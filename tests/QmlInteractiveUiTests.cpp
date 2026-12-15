@@ -47,6 +47,7 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <rhi/qshader.h>
+#include "IsolatedTestProfile.h"
 #include <QSettings>
 #include <QStyleHints>
 #include <QTemporaryDir>
@@ -447,13 +448,7 @@ void QmlInteractiveUiTests::initTestCase()
       QStringLiteral(":/qml/assets/fonts/HarmonyOS_Sans_SC_Bold.ttf"));
 
   tempDir_ = std::make_unique<QTemporaryDir>();
-  QVERIFY(tempDir_->isValid());
-  QStandardPaths::setTestModeEnabled(true);
-  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
-  QCoreApplication::setApplicationName(QDir(tempDir_->path()).dirName());
-  QSettings::setDefaultFormat(QSettings::IniFormat);
-  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
-                     tempDir_->filePath(QStringLiteral("settings")));
+  QVERIFY(installIsolatedTestProfile(*tempDir_));
   QGuiApplication::styleHints()->setCursorFlashTime(0);
 
   engine_ = new QQmlApplicationEngine;
@@ -873,9 +868,8 @@ void QmlInteractiveUiTests::presetDialogsStayWithTheirOrigin()
   QmlScriptErrorCapture errors;
   QTemporaryDir dir;
   QVERIFY(dir.isValid());
-  const auto previousApp = QCoreApplication::applicationName();
-  QCoreApplication::setApplicationName(QStringLiteral("PresetDialogs"));
-  const auto restore = qScopeGuard([&] { QCoreApplication::setApplicationName(previousApp); });
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
   PresetService presets;
   presets.setUserPresetDir(dir.path());
   ProjectService project;
@@ -2021,18 +2015,11 @@ void QmlInteractiveUiTests::filamentSlotRowMenuGateAndUnifiedDelete()
   )QML";
 
   // User presets persist under AppDataLocation/user/presets keyed by the
-  // org/app identity; switch to a scratch identity and wipe that tree so
+  // org/app identity; switch to a fresh identity so
   // every run starts from the same on-disk state (same isolation the
   // ViewModelSmokeTests preset fixtures use).
-  const QString prevOrg = QCoreApplication::organizationName();
-  const QString prevApp = QCoreApplication::applicationName();
-  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
-  QCoreApplication::setApplicationName(QStringLiteral("Batch2FilMenu"));
-  QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
-      .removeRecursively();
-  QSettings settingsIsolation;
-  settingsIsolation.remove(QStringLiteral("presets/selectedPrinter"));
-  settingsIsolation.sync();
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
 
   PresetService presets;
   ProjectService project;
@@ -2241,8 +2228,6 @@ void QmlInteractiveUiTests::filamentSlotRowMenuGateAndUnifiedDelete()
   // gate also hides them (their visible bindings read canAddRemoveFilamentSlots).
   QVERIFY(!config.canAddRemoveFilamentSlots());
 
-  QCoreApplication::setOrganizationName(prevOrg);
-  QCoreApplication::setApplicationName(prevApp);
 }
 namespace
 {
@@ -2322,9 +2307,8 @@ void QmlInteractiveUiTests::layerHeightWarningAdjustsOrKeepsInput()
   QmlScriptErrorCapture errors;
   QTemporaryDir dir;
   QVERIFY(dir.isValid());
-  const auto previousApp = QCoreApplication::applicationName();
-  QCoreApplication::setApplicationName(QStringLiteral("LayerHeightDialog"));
-  const auto restore = qScopeGuard([&] { QCoreApplication::setApplicationName(previousApp); });
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
   PresetService presets;
   presets.setUserPresetDir(dir.path());
   ProjectService project;
@@ -2390,16 +2374,9 @@ void QmlInteractiveUiTests::layerHeightWarningAdjustsOrKeepsInput()
 void QmlInteractiveUiTests::mixedFilamentDialogInteractiveFlow()
 {
   // Same isolation the filament menu test uses: scratch org/app identity,
-  // wiped preset tree, local service stack injected into the harness.
-  const QString prevOrg = QCoreApplication::organizationName();
-  const QString prevApp = QCoreApplication::applicationName();
-  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
-  QCoreApplication::setApplicationName(QStringLiteral("B4MixedDialog"));
-  QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
-      .removeRecursively();
-  QSettings settingsIsolation;
-  settingsIsolation.remove(QStringLiteral("presets/selectedPrinter"));
-  settingsIsolation.sync();
+  // fresh preset tree, local service stack injected into the harness.
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
 
   PresetService presets;
   ProjectService project;
@@ -2553,8 +2530,6 @@ void QmlInteractiveUiTests::mixedFilamentDialogInteractiveFlow()
   QCOMPARE(state.mixedGradientRange.value(2), QStringLiteral("0.9000,0.1000"));
 
   delete win;
-  QCoreApplication::setOrganizationName(prevOrg);
-  QCoreApplication::setApplicationName(prevApp);
 }
 
 // Multi-nozzle batch B: the Plate Settings dialog on a 0.4+0.6mm two-extruder
@@ -2593,15 +2568,8 @@ void QmlInteractiveUiTests::multiNozzlePlateMappingDialogFlow()
   )QML";
 
   // Scratch identity so the injected user presets never leak across runs.
-  const QString prevOrg = QCoreApplication::organizationName();
-  const QString prevApp = QCoreApplication::applicationName();
-  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
-  QCoreApplication::setApplicationName(QStringLiteral("MultiNozzleDialog"));
-  QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
-      .removeRecursively();
-  QSettings settingsIsolation;
-  settingsIsolation.remove(QStringLiteral("presets/selectedPrinter"));
-  settingsIsolation.sync();
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
 
   PresetService presets;
   ProjectService project;
@@ -2846,8 +2814,6 @@ void QmlInteractiveUiTests::multiNozzlePlateMappingDialogFlow()
   win->hide();
   win->deleteLater();
   QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-  QCoreApplication::setOrganizationName(prevOrg);
-  QCoreApplication::setApplicationName(prevApp);
 }
 
 
@@ -2950,14 +2916,10 @@ void QmlInteractiveUiTests::supportFilamentRowIsAComboBoxWithColorChips()
   )QML";
 
   // The Backend singleton shares the app PresetService; switch to a scratch
-  // identity and wipe the user preset tree (same isolation as the merge
+  // identity with a fresh preset tree (same isolation as the merge
   // window test).
-  const QString prevOrg = QCoreApplication::organizationName();
-  const QString prevApp = QCoreApplication::applicationName();
-  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
-  QCoreApplication::setApplicationName(QStringLiteral("W3SupportCombo"));
-  QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
-      .removeRecursively();
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
 
   QObject *cfgVm = backend_->property("configViewModel").value<QObject *>();
   QVERIFY(cfgVm != nullptr);
@@ -3110,8 +3072,6 @@ void QmlInteractiveUiTests::supportFilamentRowIsAComboBoxWithColorChips()
   win->hide();
   win->deleteLater();
   QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-  QCoreApplication::setOrganizationName(prevOrg);
-  QCoreApplication::setApplicationName(prevApp);
 }
 
 // W4: the real rename chain (row edit button -> preset edit menu ->
@@ -3136,15 +3096,8 @@ void QmlInteractiveUiTests::filamentComboUpdatesAfterRenameThroughSettingsUi()
     }
   )QML";
 
-  const QString prevOrg = QCoreApplication::organizationName();
-  const QString prevApp = QCoreApplication::applicationName();
-  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
-  QCoreApplication::setApplicationName(QStringLiteral("W4RenameCombo"));
-  QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
-      .removeRecursively();
-  QSettings settingsIsolation;
-  settingsIsolation.remove(QStringLiteral("presets/selectedPrinter"));
-  settingsIsolation.sync();
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
 
   PresetService presets;
   ProjectService project;
@@ -3297,8 +3250,6 @@ void QmlInteractiveUiTests::filamentComboUpdatesAfterRenameThroughSettingsUi()
   win->hide();
   win->deleteLater();
   QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-  QCoreApplication::setOrganizationName(prevOrg);
-  QCoreApplication::setApplicationName(prevApp);
 }
 
 void QmlInteractiveUiTests::assemblyViewDragBehavior()
@@ -4479,14 +4430,8 @@ void QmlInteractiveUiTests::primitiveSizeDialogRealFlow()
   editor.setUndoRedoManager(&undoManager);
   // The save-as-default / don't-show-again preferences ride the app
   // settings store; run against a scratch identity so nothing persists.
-  const QString prevOrg = QCoreApplication::organizationName();
-  const QString prevApp = QCoreApplication::applicationName();
-  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
-  QCoreApplication::setApplicationName(QStringLiteral("PrimitiveSizeFlow"));
-  {
-    QSettings cleanup;
-    cleanup.clear();
-  }
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
   AppSettingsService scratchSettings;
   editor.setAppSettingsService(&scratchSettings);
 
@@ -4830,8 +4775,6 @@ void QmlInteractiveUiTests::primitiveSizeDialogRealFlow()
   win->deleteLater();
   QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   QCoreApplication::processEvents();
-  QCoreApplication::setOrganizationName(prevOrg);
-  QCoreApplication::setApplicationName(prevApp);
 }
 
 // ── 5.2 batch 3: real-window assemble context menus + pure-render hide/show ─
@@ -6414,12 +6357,8 @@ void QmlInteractiveUiTests::calibrationPrinterWriteBackOpensSaveAsDialog()
 {
   // Scratch identity so the app config's current printer preset is the
   // read-only builtin and the user preset tree starts clean.
-  const QString prevOrg = QCoreApplication::organizationName();
-  const QString prevApp = QCoreApplication::applicationName();
-  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
-  QCoreApplication::setApplicationName(QStringLiteral("W1CalibSaveAs"));
-  QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
-      .removeRecursively();
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
 
   QObject *cfgVm = backend_->property("configViewModel").value<QObject *>();
   QVERIFY(cfgVm != nullptr);
@@ -6539,8 +6478,6 @@ void QmlInteractiveUiTests::calibrationPrinterWriteBackOpensSaveAsDialog()
   win->hide();
   win->deleteLater();
   QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-  QCoreApplication::setOrganizationName(prevOrg);
-  QCoreApplication::setApplicationName(prevApp);
 }
 
 // W2: the topbar calibration menu reaches the cornering and input-shaping
@@ -7591,22 +7528,7 @@ void QmlInteractiveUiTests::shellShortcutContextRouting()
     if (o->property("sequence").toString() == sequence)
       return true;
     const QKeySequence wanted(sequence);
-    // The plural property round-trips badly through QVariant for some
-    // sequences (StandardKey.Undo entries print as '?'), so compare the
-    // DECODED key sequences. Read the sequences() getter first; the
-    // QVariant-list path backs it up.
-    // macOS quirk: a StandardKey.Undo entry decodes to non-printable native
-    // key codes (toString empty), so compare the STANDARD sequence too.
-    static const QKeySequence stdUndo(QKeySequence::Undo);
-    QList<QKeySequence> seqs;
-    if (QMetaObject::invokeMethod(o, "sequences",
-                                  Q_RETURN_ARG(QList<QKeySequence>, seqs))) {
-      for (const QKeySequence &s : seqs) {
-        if (s == wanted || s == stdUndo
-            || s.toString(QKeySequence::PortableText) == sequence)
-          return true;
-      }
-    }
+    // QQuickShortcut exposes sequences as a property, not an invokable.
     const QVariantList rawSeqs = o->property("sequences").value<QVariantList>();
     for (const QVariant &s : rawSeqs) {
       const QKeySequence seq = s.value<QKeySequence>();
@@ -7814,24 +7736,34 @@ void QmlInteractiveUiTests::shellShortcutContextRouting()
   fire(shortcutFor(QStringLiteral("Ctrl+1")));
   QVERIFY2(labels(prepareViewport) != defaultLabels,
            "Ctrl+1 (ViewTop) must re-aim the active viewport camera");
-  // ViewPlate keeps the camera distance (select_plate_view aims the oblique
-  // orientation at the current plate WITHOUT the zoom-to-bed refit): zoom
-  // in after the Ctrl+0 fit, fire Ctrl+7, and the projection must still be
-  // the ZOOMED one -- only the orientation resets, never the framing.
+  // A label also includes the animated viewport inset. Verify the actual
+  // camera pose so a layout change cannot mask a no-op or a spurious refit.
+  const auto offset = [&] {
+    return prepareViewport->cameraEye() - prepareViewport->cameraTarget();
+  };
   fire(shortcutFor(QStringLiteral("Ctrl+0")));
-  // ViewPlate (Ctrl+7) keeps the camera distance and only re-aims at the
-  // current plate -- that zoom-keep semantic is locked exactly at the camera
-  // layer by CameraParityTests::viewPlateOverKeepsDistanceAndReAims (the
-  // navigator labels here are rotation-keyed, so at the default framing the
-  // honest window-level assertion is orientation parity with ViewDefault,
-  // and the projection returns unchanged on both chords).
+  const QVector3D fittedTarget = prepareViewport->cameraTarget();
+  const QVector3D fittedOffset = offset();
+  const QVector3D topFront = QVector3D(0, 1, 1).normalized();
+  QVERIFY((fittedOffset.normalized() - topFront).length() < 1e-5f);
+  prepareViewport->requestZoom(2.f);
+  fire(shortcutFor(QStringLiteral("Ctrl+1")));
+  const float zoomed = offset().length();
+  QVERIFY(zoomed < fittedOffset.length());
+  QVERIFY((offset().normalized() - topFront).length() > 0.5f);
   fire(shortcutFor(QStringLiteral("Ctrl+7")));
-  QVERIFY2(labels(prepareViewport) == defaultLabels,
-           "Ctrl+7 (ViewPlate) must keep the oblique plate orientation and"
-           " the current framing");
+  float dx, dz;
+  PrepareSceneData::plateGridOffset(prepareViewport->currentPlateIndex(),
+      prepareViewport->plateCount(), prepareViewport->bedWidth(),
+      prepareViewport->bedDepth(), dx, dz);
+  const QVector3D plateCenter(prepareViewport->bedOriginX() + prepareViewport->bedWidth() / 2 + dx,
+                              0, -(prepareViewport->bedOriginY() + prepareViewport->bedDepth() / 2) + dz);
+  QCOMPARE(prepareViewport->cameraTarget(), plateCenter);
+  QCOMPARE(offset().length(), zoomed);
+  QVERIFY((offset().normalized() - topFront).length() < 1e-5f);
   fire(shortcutFor(QStringLiteral("Ctrl+0")));
-  QVERIFY2(labels(prepareViewport) == defaultLabels,
-           "Ctrl+0 must restore the zoom-to-bed default framing");
+  QCOMPARE(prepareViewport->cameraTarget(), fittedTarget);
+  QCOMPARE(offset(), fittedOffset);
   // On Preview the same chords route to the PREVIEW canvas slot.
   selectTab(tpPreview);
   RhiViewport *previewViewport = nullptr;
@@ -8187,8 +8119,25 @@ void QmlInteractiveUiTests::measureViewportSignalChainRealWindow()
     }
   }
   QVERIFY2(viewport != nullptr, "the shared Prepare viewport must exist");
-  // Arm the measure gizmo (the property the toolbar write path sets).
-  viewport->setGizmoMode(int(RhiViewport::GizmoMeasure));
+  // The last tool must stay visible and clickable even at the minimum
+  // supported window width. The left edge must not cover the sidebar.
+  editor->selectObject(0);
+  auto *strip = window->findChild<QQuickItem *>(QStringLiteral("prepareActionToolbar"));
+  auto *measure = window->findChild<QQuickItem *>(QStringLiteral("prepareMeasureButton"));
+  QVERIFY(strip && measure && strip->parentItem());
+  const auto stripFits = [&] {
+    const QRectF bounds = strip->mapRectToItem(strip->parentItem(), strip->boundingRect());
+    return bounds.width() > 0 && strip->parentItem()->boundingRect().contains(bounds);
+  };
+  window->resize(1920, 900);
+  QTRY_VERIFY(stripFits() && strip->scale() == 1);
+  window->resize(window->minimumWidth(), 900);
+  QTRY_VERIFY(stripFits() && strip->scale() < 1);
+  QCOMPARE(strip->parentItem()->property("viewport3d").value<QObject *>(), viewport);
+  QTRY_VERIFY(measure->isEnabled());
+  QSignalSpy clicked(measure, SIGNAL(clicked()));
+  QVERIFY(clickItemCenter(window, measure));
+  QCOMPARE(clicked.size(), 1);
   QCOMPARE(viewport->property("gizmoMode").toInt(), int(RhiViewport::GizmoMeasure));
 
   // Click A through the REAL QML chain: PrepareViewportBridge forwards
@@ -9275,9 +9224,8 @@ void QmlInteractiveUiTests::filamentCreationUsesEachPrinterChoice()
   QmlScriptErrorCapture errors;
   QTemporaryDir dir;
   QVERIFY(dir.isValid());
-  const auto previousApp = QCoreApplication::applicationName();
-  const auto restore = qScopeGuard([&] { QCoreApplication::setApplicationName(previousApp); });
-  QCoreApplication::setApplicationName(QDir(dir.path()).dirName());
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
   PresetService presets;
   presets.setUserPresetDir(dir.path());
   ProjectService project;
@@ -9344,9 +9292,8 @@ void QmlInteractiveUiTests::wizardVendorSelectionCanBeCancelledAndReopened()
   QmlScriptErrorCapture errors;
   QTemporaryDir dir;
   QVERIFY(dir.isValid());
-  const auto previousApp = QCoreApplication::applicationName();
-  const auto restore = qScopeGuard([&] { QCoreApplication::setApplicationName(previousApp); });
-  QCoreApplication::setApplicationName(QDir(dir.path()).dirName());
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
   PresetService presets;
   presets.setUserPresetDir(dir.path());
   ProjectService project;
@@ -9414,9 +9361,8 @@ void QmlInteractiveUiTests::transferPresetAndSaveInsideProjectFromDialogs()
   QmlScriptErrorCapture errors;
   QTemporaryDir dir;
   QVERIFY(dir.isValid());
-  const auto previousApp = QCoreApplication::applicationName();
-  const auto restore = qScopeGuard([&] { QCoreApplication::setApplicationName(previousApp); });
-  QCoreApplication::setApplicationName(QDir(dir.path()).dirName());
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
   PresetService presets;
   presets.setUserPresetDir(dir.path());
   const QString source = QStringLiteral("Layer fine");
@@ -9486,9 +9432,8 @@ void QmlInteractiveUiTests::transferPresetAndSaveInsideProjectFromDialogs()
 void QmlInteractiveUiTests::printerWizardSavesOffsetGeometry()
 {
   QmlScriptErrorCapture errors;
-  const auto previousApp = QCoreApplication::applicationName();
-  QCoreApplication::setApplicationName(previousApp + QStringLiteral("-printer-wizard"));
-  const auto restore = qScopeGuard([&] { QCoreApplication::setApplicationName(previousApp); });
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
   QTemporaryDir dir;
   QVERIFY(dir.isValid());
   PresetService presets;
@@ -9563,9 +9508,8 @@ void QmlInteractiveUiTests::firstRunOnboardingConfigWizardToSliceFlow()
   // the preset directory keeps previous tests' in-memory process overrides.
   QTemporaryDir dir;
   QVERIFY(dir.isValid());
-  const auto previousApp = QCoreApplication::applicationName();
-  const auto restoreApp = qScopeGuard([&] { QCoreApplication::setApplicationName(previousApp); });
-  QCoreApplication::setApplicationName(QDir(dir.path()).dirName());
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
   QQmlApplicationEngine engine;
   auto *backend = engine.singletonInstance<BackendContext *>("OWzx", "Backend");
   QVERIFY(backend);

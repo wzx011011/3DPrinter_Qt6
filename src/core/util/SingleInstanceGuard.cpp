@@ -1,19 +1,23 @@
 #include "SingleInstanceGuard.h"
 
 #include <QCoreApplication>
-#include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonValue>
 #include <QLocalServer>
 #include <QLocalSocket>
-
-#include <memory>
+#include <QTimer>
 
 namespace SingleInstanceGuard
 {
 namespace
 {
+// One newline-terminated JSON array per connection. Bound incomplete
+// requests while allowing for escaped paths from a full command line.
+constexpr qsizetype maxRequestBytes = 4 * 1024 * 1024;
+constexpr int receiptTimeoutMs = 10000;
+constexpr char receipt = '+';
+
 bool envFlagIsSet(const char *name, const char *value)
 {
   const QString actual = qEnvironmentVariable(name);
@@ -48,17 +52,38 @@ void deliverPaths(const QStringList &paths)
   g_forwardedPaths.append(paths);
 }
 
-void consumeForwardedPaths(const QByteArray &raw)
+void receiveRequest(QLocalSocket *client)
 {
-  const QJsonDocument doc = QJsonDocument::fromJson(raw);
-  if (!doc.isArray())
+  if (client->bytesAvailable() > maxRequestBytes)
+  {
+    client->abort();
     return;
+  }
+  if (!client->canReadLine())
+    return;
+
+  QObject::disconnect(client, &QLocalSocket::readyRead, client, nullptr);
+  const QJsonDocument doc = QJsonDocument::fromJson(client->readLine());
+  if (!doc.isArray())
+  {
+    client->abort();
+    return;
+  }
   QStringList paths;
   for (const QJsonValue &item : doc.array())
   {
-    if (item.isString())
-      paths.append(item.toString());
+    if (!item.isString())
+    {
+      client->abort();
+      return;
+    }
+    paths.append(item.toString());
   }
+
+  // Acknowledge the full request before a potentially slow model import.
+  // The secondary closes the pipe once it has read this byte.
+  client->putChar(receipt);
+  client->flush();
   deliverPaths(paths);
 }
 
@@ -82,17 +107,11 @@ void installNewConnectionHandler(QLocalServer *server)
       QLocalSocket *client = server->nextPendingConnection();
       if (!client)
         break;
-      // Shared buffer: the readyRead/disconnected lambdas must outlive the
-      // loop iteration that created them.
-      const auto buffer = std::make_shared<QByteArray>();
-      QObject::connect(client, &QLocalSocket::readyRead, client,
-                       [client, buffer]() { buffer->append(client->readAll()); });
-      QObject::connect(client, &QLocalSocket::disconnected, client,
-                       [client, buffer]() {
-                         buffer->append(client->readAll());
-                         consumeForwardedPaths(*buffer);
-                         client->deleteLater();
-                       });
+      QObject::connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
+      client->setReadBufferSize(maxRequestBytes + 1);
+      QTimer::singleShot(receiptTimeoutMs, client, &QLocalSocket::abort);
+      QObject::connect(client, &QLocalSocket::readyRead, client, [client] { receiveRequest(client); });
+      receiveRequest(client);
     }
   });
 }
@@ -149,25 +168,33 @@ void stopPrimary()
   QLocalServer *server = serverInstance();
   if (server->isListening())
     server->close(); // unlinks the socket file
+  // close() leaves accepted sockets alive. They can still deliver requests
+  // after shutdown and keep the Windows pipe name busy for the next launch.
+  for (auto *client : server->findChildren<QLocalSocket *>(Qt::FindDirectChildrenOnly))
+    client->abort();
 }
 
-void forwardPaths(const QStringList &paths)
+bool forwardPaths(const QStringList &paths)
 {
+  QByteArray request = QJsonDocument(QJsonArray::fromStringList(paths)).toJson(QJsonDocument::Compact);
+  request.append('\n');
+  if (request.size() > maxRequestBytes)
+    return false;
+
   QLocalSocket socket;
   socket.connectToServer(socketName());
   if (!socket.waitForConnected(500))
-    return;
-  QJsonArray array;
-  for (const QString &path : paths)
-    array << path;
-  socket.write(QJsonDocument(array).toJson());
+    return false;
+  if (socket.write(request) != request.size())
+    return false;
+
+  // Windows named-pipe writes can still be pending after flush(). Keep the
+  // process and socket alive until the primary has consumed the whole frame.
   socket.flush();
-  // Flush the payload before the secondary exits: disconnectFromServer()
-  // writes out buffered bytes first, but wait for the close handshake so the
-  // primary always sees the whole JSON array.
-  socket.disconnectFromServer();
-  if (socket.state() != QLocalSocket::UnconnectedState)
-    socket.waitForDisconnected(500);
+  if (!socket.bytesAvailable() && !socket.waitForReadyRead(receiptTimeoutMs))
+    return false;
+  char reply;
+  return socket.getChar(&reply) && reply == receipt;
 }
 
 QStringList takeForwardedPaths()

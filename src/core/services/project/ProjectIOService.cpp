@@ -81,6 +81,10 @@
 #include <libslic3r/SLA/Hollowing.hpp>   // Phase HOLLOW: sla::DrainHole for hollow gizmo
 #include <libslic3r/miniz_extension.hpp>  // Phase 97: open_zip_reader/close_zip_reader for thumbnail extraction
 #include <cstring> // memcpy
+#ifdef Q_OS_WIN
+#include <boost/nowide/filesystem.hpp>
+#include <stdexcept>
+#endif
 
 // Phase 97 (THUMBRT-01): forward declaration -- the definition (with full
 // root-cause writeup) is below near qimageToThumbnailData. The model-load
@@ -88,6 +92,20 @@
 
 using namespace OWzx::ProjectInternal;
 
+#ifdef Q_OS_WIN
+// Match OrcaSlicer.cpp before any project workers start. The 3MF writer
+// opens its temporary file with Nowide, then renames it with Boost.Filesystem.
+// Both must interpret the same path bytes as UTF-8.
+static void initializeSlic3rFilesystem()
+{
+  try {
+    boost::nowide::nowide_filesystem();
+  } catch (const std::runtime_error &error) {
+    qFatal("Cannot initialize UTF-8 filesystem paths for libslic3r: %s", error.what());
+  }
+}
+Q_COREAPP_STARTUP_FUNCTION(initializeSlic3rFilesystem)
+#endif
 
 // Phase 236 (DLG-03): static helpers shared by the archive/3MF/mtl readers
 // below. All read through the miniz wrapper already used for plate
@@ -294,8 +312,8 @@ QString ProjectService::extractArchiveEntry(const QString &archivePath, const QS
     index = mz_zip_reader_locate_file(&archive, entryName.toStdString().c_str(), nullptr, 0);
   if (index >= 0)
   {
-    if (mz_zip_reader_extract_to_file(&archive, static_cast<mz_uint>(index),
-                                      QDir::toNativeSeparators(destPath).toStdString().c_str(), 0))
+    if (Slic3r::extract_zip_entry_to_file(&archive, static_cast<mz_uint>(index),
+                                          QDir::toNativeSeparators(destPath).toStdString()))
       result = destPath;
   }
   Slic3r::close_zip_reader(&archive);
@@ -544,7 +562,9 @@ bool ProjectService::loadFile(const QString &filePath)
         if (cancelFlag && cancelFlag->load()) {
           loaded = Slic3r::Model();
         } else {
-          loaded = Slic3r::Model::read_from_file(localPath.toStdString(),
+          // STL, OBJ and DRC readers split object names on DIR_SEPARATOR.
+          // A Qt "/" on Windows would leak the absolute path into M486.
+          loaded = Slic3r::Model::read_from_file(QDir::toNativeSeparators(localPath).toStdString(),
                                                  nullptr,
                                                  nullptr,
                                                  loadStrategy,
@@ -1272,12 +1292,12 @@ bool ProjectService::reloadFromDisk(int objectIndex)
       const QString dir = projInfo.absolutePath();
       // Extract the filename portion of inputFile (handles both bare filenames
       // and full paths consistently; avoids a boost::filesystem dependency here).
-      const QString inputQ = QString::fromLocal8Bit(inputFile.c_str());
+      const QString inputQ = QString::fromStdString(inputFile);
       const QString leaf = QFileInfo(inputQ).fileName();
       if (!leaf.isEmpty())
       {
         const QString resolved = QDir(dir).absoluteFilePath(leaf);
-        const std::string resolvedStd = resolved.toLocal8Bit().constData();
+        const std::string resolvedStd = QDir::toNativeSeparators(resolved).toStdString();
         Slic3r::TriangleMesh probe2;
         if (probe2.ReadSTLFile(resolvedStd.c_str()))
           return resolvedStd;
@@ -1348,7 +1368,7 @@ bool ProjectService::replaceVolume(int objectIndex, int volumeIndex, const QStri
 
   try
   {
-    Slic3r::Model loaded = Slic3r::Model::read_from_file(stlPath.toStdString());
+    Slic3r::Model loaded = Slic3r::Model::read_from_file(QDir::toNativeSeparators(stlPath).toStdString());
     if (loaded.objects.empty() || !loaded.objects.front() || loaded.objects.front()->volumes.empty())
     {
       lastError_ = tr("替换失败：STL 文件为空或格式错误");
@@ -1636,7 +1656,7 @@ bool ProjectService::replaceAllOnPlateWithFiles(int plateIndex, const QStringLis
         imported = readStepModel(fileInfo.absoluteFilePath(), loadStrategy, stepMeshPrompt_, &stepCancelled);
       } else if (!tryReadBinaryStlFast(fileInfo.absoluteFilePath(), loadStrategy, imported, {})) {
         imported = Slic3r::Model::read_from_file(
-            fileInfo.absoluteFilePath().toStdString(), nullptr, nullptr, loadStrategy);
+            QDir::toNativeSeparators(fileInfo.absoluteFilePath()).toStdString(), nullptr, nullptr, loadStrategy);
       }
       if (stepCancelled)
         continue;  // upstream skips a cancelled STEP file without an error

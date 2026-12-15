@@ -1684,13 +1684,32 @@ namespace
     case Slic3r::coEnum:
     case Slic3r::coEnums:
     {
-      const int intVal = def->get_default_value<Slic3r::ConfigOptionEnumGeneric>()->value;
-      // Try to find the enum label for the default value
-      const auto &enumValues = def->enum_values;
-      const auto &enumLabels = def->enum_labels;
-      if (intVal >= 0 && intVal < static_cast<int>(enumValues.size()) && intVal < static_cast<int>(enumLabels.size()))
-        return QString::fromUtf8(enumLabels[intVal].c_str());
-      return intVal;
+      // A typed scalar (e.g. InputShaperType) may occupy just one byte.
+      // Both nullable and regular enum vectors derive from ConfigOptionInts.
+      int value;
+      if (def->type == Slic3r::coEnum)
+        value = def->default_value->getInt();
+      else
+      {
+        const auto &entries = def->get_default_value<Slic3r::ConfigOptionInts>()->values;
+        if (entries.empty())
+          return {};
+        value = entries.front();
+      }
+      // The display order may differ from the engine's enum values.
+      for (size_t i = 0; i < def->enum_values.size() && i < def->enum_labels.size(); ++i)
+      {
+        if (def->enum_keys_map)
+        {
+          const auto it = def->enum_keys_map->find(def->enum_values[i]);
+          if (it == def->enum_keys_map->end() || it->second != value)
+            continue;
+        }
+        else if (static_cast<int>(i) != value)
+          continue;
+        return QString::fromUtf8(def->enum_labels[i].c_str());
+      }
+      return value;
     }
     case Slic3r::coFloatOrPercent:
     {
@@ -2645,16 +2664,33 @@ namespace {
 // Vector row values as a list, for both QVariantList and QStringList storage.
 QVariantList rowListValue(const QVariant &value)
 {
-  if (value.typeId() == QMetaType::QStringList)
-  {
-    QVariantList out;
-    const QStringList strs = value.toStringList();
-    out.reserve(strs.size());
-    for (const QString &s : strs)
-      out.append(s);
-    return out;
+  // QString is iterable in Qt. Treat a scalar preset token as one value,
+  // otherwise "Standard" becomes a list of QChars (83, 116, ...).
+  if (value.typeId() == QMetaType::QVariantList || value.typeId() == QMetaType::QStringList)
+    return value.toList();
+  return value.isValid() && !value.isNull() ? QVariantList{value} : QVariantList{};
+}
+
+template<class Enum>
+int variantTypeAt(const QVariantList &values, int index, Enum fallback)
+{
+  if (index < 0 || index >= values.size())
+    return int(fallback);
+  const auto &keys = Slic3r::ConfigOptionEnum<Enum>::get_enum_values();
+  const QVariant &value = values.at(index);
+  bool ok = false;
+  const int number = value.toInt(&ok);
+  if (ok) {
+    // The numeric ID is persisted, and need not equal the combo index.
+    for (const auto &item : keys)
+      if (item.second == number)
+        return number;
+  } else {
+    const auto it = keys.find(value.toString().toStdString());
+    if (it != keys.end())
+      return it->second;
   }
-  return value.toList();
+  return int(fallback);
 }
 
 int enumIntAt(const QVariantList &list, int index, int fallback)
@@ -2696,8 +2732,21 @@ int ConfigOptionModel::nozzleTypeForExtruder(int extruder) const
   if (nozzleRow < 0)
     nozzleRow = findIndex(QStringLiteral("nozzle_volume_type"));
   if (nozzleRow >= 0)
-    return enumIntAt(rowListValue(m_options[nozzleRow].value), extruder, int(Slic3r::nvtStandard));
+    return variantTypeAt(rowListValue(m_options[nozzleRow].value), extruder, Slic3r::nvtStandard);
   return int(Slic3r::nvtStandard);
+}
+
+QVector<int> ConfigOptionModel::configuredNozzleVolumeTypes() const
+{
+  const int row = findIndex(QStringLiteral("default_nozzle_volume_type"));
+  if (row < 0)
+    return {};
+  const auto values = rowListValue(m_options[row].value);
+  QVector<int> types;
+  types.reserve(values.size());
+  for (int i = 0; i < values.size(); ++i)
+    types.append(variantTypeAt(values, i, Slic3r::nvtStandard));
+  return types;
 }
 
 void ConfigOptionModel::setNozzleVolumeTypes(const QVector<int> &types)
@@ -2885,7 +2934,7 @@ int ConfigOptionModel::printerVariantIndex(unsigned stride) const
 
   int extruderType = 0;
   if (const int typeRow = findIndex(QStringLiteral("extruder_type")); typeRow >= 0)
-    extruderType = enumIntAt(rowListValue(m_options[typeRow].value), m_activeExtruder, 0);
+    extruderType = variantTypeAt(rowListValue(m_options[typeRow].value), m_activeExtruder, Slic3r::etDirectDrive);
   int nozzleType = int(Slic3r::nvtStandard);
   // Upstream Tab keeps the switcher's chosen nozzle type per extruder
   // (m_actual_nozzle_volumes) and get_index_for_extruder reads it; a

@@ -1,4 +1,5 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
+#include "core/services/project/MeshExport.h"
 
 using namespace OWzx::EditorInternal;
 bool EditorViewModel::canDeletePlate(int plateIndex) const
@@ -1665,58 +1666,15 @@ bool EditorViewModel::exportModel(const QString &filePath, const QString &format
       auto snapshot = std::make_shared<Slic3r::Model>(*liveModel);
       const QPointer<EditorViewModel> receiver(this);
       (void)QtConcurrent::run([receiver, snapshot, filePath, ext]() {
-        // Merge loop mirrors ProjectService::exportModel's STL branch
-        // (upstream export_stl as_one semantics: every object's model-part
-        // volumes with volume + instance transforms applied).
-        Slic3r::TriangleMesh combined;
-        for (const Slic3r::ModelObject *object : snapshot->objects)
-        {
-          if (!object)
-            continue;
-          for (const Slic3r::ModelVolume *volume : object->volumes)
-          {
-            if (!volume || !volume->is_model_part())
-              continue;
-            Slic3r::TriangleMesh volumeMesh(volume->mesh());
-            volumeMesh.transform(volume->get_transformation().get_matrix(), true);
-            if (object->instances.empty())
-            {
-              combined.merge(volumeMesh);
-              continue;
-            }
-            for (const Slic3r::ModelInstance *instance : object->instances)
-            {
-              if (!instance)
-                continue;
-              Slic3r::TriangleMesh instanceMesh(volumeMesh);
-              instanceMesh.transform(instance->get_transformation().get_matrix(), true);
-              combined.merge(instanceMesh);
-            }
-          }
-        }
-        bool ok = false;
+        const auto result = OWzx::exportModelMesh(*snapshot, filePath, ext);
+        const bool ok = result == OWzx::MeshExportResult::Written;
         QString error;
-        if (combined.empty())
-        {
+        if (result == OWzx::MeshExportResult::Empty)
           error = EditorViewModel::tr("没有可导出的网格");
-        }
-        else
-        {
-          const QByteArray nativePath = QFile::encodeName(filePath);
-          if (ext == QLatin1String("stl"))
-          {
-            ok = combined.write_binary(nativePath.constData());
-            if (!ok)
-              error = EditorViewModel::tr("STL 写入失败: %1").arg(filePath);
-          }
-          else
-          {
-            // Upstream parity: WriteOBJFile reports no status (void); the
-            // export is reported as started-and-written like the old path.
-            combined.WriteOBJFile(nativePath.constData());
-            ok = true;
-          }
-        }
+        else if (!ok)
+          error = ext == QLatin1String("stl")
+              ? EditorViewModel::tr("STL 写入失败: %1").arg(filePath)
+              : EditorViewModel::tr("模型导出失败");
         if (!receiver)
           return;
         QMetaObject::invokeMethod(receiver, [receiver, ok, error, filePath]() {

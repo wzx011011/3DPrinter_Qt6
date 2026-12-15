@@ -3526,17 +3526,8 @@ void ConfigViewModel::applyScopeValues()
   // Print/Object tab variant switch entries + column resolution. Push the
   // same source into the print-tier model (shared by global and object
   // scopes) so its switcher and indexed rows resolve identical columns.
-  {
-    const QVariantList nozzleTypes =
-        effectivePresetValuesForTier(QStringLiteral("printer"))
-            .value(QStringLiteral("default_nozzle_volume_type"))
-            .toList();
-    QVector<int> types;
-    types.reserve(nozzleTypes.size());
-    for (const QVariant &v : nozzleTypes)
-      types.append(v.toInt());
-    printOptions_->setNozzleVolumeTypes(types);
-  }
+  if (machineOptions_)
+    printOptions_->setNozzleVolumeTypes(machineOptions_->configuredNozzleVolumeTypes());
   if (filamentOptions_) {
     filamentOptions_->setReferenceValues(referenceValuesForTier(QStringLiteral("filament")));
     filamentOptions_->applyValues(effectivePresetValuesForTier(QStringLiteral("filament")));

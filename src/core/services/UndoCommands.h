@@ -548,7 +548,8 @@ public:
 private:
   int m_objectIndex;
   int m_operationType;  ///< 0=text, 1=svg, 2=emboss
-  QString m_param;       ///< text string, svg file path, or emboss text
+  QString m_param;       ///< text string, SVG volume name, or emboss text
+  QByteArray m_svgSnapshot;
   int m_volumeCountBefore;
   ProjectService *m_service;
   EditorViewModel *m_viewModel;

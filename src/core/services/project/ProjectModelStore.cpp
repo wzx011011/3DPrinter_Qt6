@@ -501,7 +501,7 @@ bool ProjectService::addVolumeFromFile(int objectIndex, const QString &filePath,
     bool stepCancelled = false;
     Slic3r::Model loaded = isStepModelPath(filePath)
         ? readStepModel(filePath, Slic3r::LoadStrategy::Default, stepMeshPrompt_, &stepCancelled)
-        : Slic3r::Model::read_from_file(filePath.toStdString());
+        : Slic3r::Model::read_from_file(QDir::toNativeSeparators(filePath).toStdString());
     if (stepCancelled) {
       lastError_.clear();
       return false;

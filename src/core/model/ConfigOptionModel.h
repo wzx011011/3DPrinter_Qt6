@@ -312,6 +312,7 @@ public:
   int variantSwitchIndex() const { return m_variantSwitchIndex; }
   void setVariantSwitchIndex(int index);
   bool variantSwitchVisible() const { return m_variantSwitchVisible; }
+  QVector<int> configuredNozzleVolumeTypes() const;
   /// Per-extruder nozzle volume types pushed by ConfigViewModel from the
   /// effective printer values (upstream project_config.nozzle_volume_type
   /// sync source); empty means derive from model rows.

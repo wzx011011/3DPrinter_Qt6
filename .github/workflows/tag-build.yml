@@ -245,6 +245,8 @@ jobs:
         run: |
           $env:OWZX_QT_ROOT = (qtpaths --query QT_INSTALL_PREFIX).Trim()
           if (-not (Test-Path "$env:OWZX_QT_ROOT/bin/Qt6Core.dll")) { throw "Qt kit unavailable" }
+          Get-CimInstance Win32_Processor | Format-Table Name, NumberOfCores, NumberOfLogicalProcessors
+          Get-CimInstance Win32_OperatingSystem | Format-Table Caption, Version, TotalVisibleMemorySize
           $workspaceDrive = (Get-Item -LiteralPath $env:GITHUB_WORKSPACE).PSDrive.Name
           Write-Host "Available workspace space before Windows verification:"
           Get-PSDrive -Name $workspaceDrive | Format-Table Name, Used, Free
@@ -328,7 +330,14 @@ jobs:
             third_party/OrcaSlicer/deps/build/**/*-stamp/*.log
           if-no-files-found: warn
 
+      # Manual acceptance can exercise the installed binaries once the
+      # build has reached QtTest, even if an independent check failed. Keep
+      # all failures blocking, and never publish from a manual run.
       - name: Package release zip (self-contained)
+        id: payload
+        if: >-
+          success() || (!cancelled() && github.event_name == 'workflow_dispatch' &&
+          steps.verify.outcome == 'failure' && hashFiles('build/*.verify.txt') != '')
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -372,6 +381,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "windeployqt failed ($LASTEXITCODE)" }
 
       - name: Pre-pack verification (self-contained payload)
+        id: package_check
+        if: "!cancelled() && steps.payload.outcome == 'success'"
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -411,6 +422,8 @@ jobs:
           Write-Host "Pre-pack verification OK: 6 catalogs, profiles, textures, exe present."
 
       - name: Create portable zip
+        id: portable
+        if: "!cancelled() && steps.package_check.outcome == 'success'"
         shell: pwsh
         run: |
           $zipPath = Join-Path build "OWzxSlicer-$env:ARTIFACT_NAME-windows.zip"
@@ -418,6 +431,8 @@ jobs:
           Compress-Archive -Path "build/release/*" -DestinationPath $zipPath
 
       - name: Build Inno Setup installer
+        id: installer
+        if: "!cancelled() && steps.portable.outcome == 'success'"
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -431,6 +446,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup compile failed ($LASTEXITCODE)" }
 
       - name: Verify isolated Windows installation
+        id: install_check
+        if: "!cancelled() && steps.installer.outcome == 'success'"
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP "OWzx installation"

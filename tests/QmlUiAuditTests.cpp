@@ -8426,7 +8426,7 @@ void QmlUiAuditTests::v50EmbossWiringAndSvgWired()
   // EMB-07: SVG emboss path must use the real libslic3r loader.
   QVERIFY2(projSvcH.contains(QStringLiteral("addSvgVolume")),
            "EMB-07: ProjectService must expose addSvgVolume");
-  QVERIFY2(projSvc.contains(QStringLiteral("svgModel.read_from_file")),
+  QVERIFY2(projSvc.contains(QStringLiteral("svgModel = Slic3r::Model::read_from_file")),
            "EMB-07: addSvgVolume must call Model::read_from_file (real libslic3r SVG loader)");
   QVERIFY2(projSvc.contains(QStringLiteral("ProjectVolumeType::SvgEmboss")),
            "EMB-07: SVG volumes must map to ProjectVolumeType::SvgEmboss");

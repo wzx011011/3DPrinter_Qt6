@@ -276,6 +276,19 @@ private slots:
         QString gcode = findGcodeInDir(tmpDir.path());
         QVERIFY2(!gcode.isEmpty(), "No .gcode file found in output dir");
         QVERIFY2(validateGcode(gcode), qPrintable(QStringLiteral("Gcode validation failed: ") + gcode));
+        // The small STL takes the stock loader. Its object label must be
+        // portable across checkout locations, just like the fast STL path.
+        QFile output(gcode);
+        QVERIFY(output.open(QIODevice::ReadOnly | QIODevice::Text));
+        const auto lines = output.readAll().split('\n');
+        int labels = 0;
+        for (const auto &line : lines) {
+            if (line.startsWith("M486 A")) {
+                QCOMPARE(line, QByteArray("M486 ABlock20XY.stl_id_0_copy_0"));
+                ++labels;
+            }
+        }
+        QCOMPARE(labels, 1);
     }
 
     void testSliceNonexistent()

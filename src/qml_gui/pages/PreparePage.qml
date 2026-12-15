@@ -587,7 +587,7 @@ Item {
                     anchors.fill: parent
                     z: 100
                     editorVm: root.editorVm
-                    viewport3d: viewport3d
+                    viewport3d: root.viewport3d
                     onAddModelRequested: fileDialogs.openFile()
                     onSliceRequested: if (root.editorVm) root.editorVm.requestSlice()
                     // vp-3: variable layer height toolbar entry.

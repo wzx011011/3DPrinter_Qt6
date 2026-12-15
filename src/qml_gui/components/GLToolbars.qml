@@ -177,6 +177,11 @@ Item {
     // the gizmo row.
     Rectangle {
         id: viewportActionToolbar
+        objectName: "prepareActionToolbar"
+        // GLCanvas3D::_check_and_update_toolbar_icon_scale fits the whole
+        // row to the available canvas. Scale hit targets with the artwork.
+        transformOrigin: Item.Top
+        scale: Math.min(1, Math.max(0, root.width - 16) / width)
         anchors.top: parent.top
         anchors.topMargin: 8
         anchors.horizontalCenter: parent.horizontalCenter
@@ -336,7 +341,7 @@ Item {
             // AU-3: upstream BrimEars gizmo (GLGizmosManager EType::BrimEars)
             // registered in the strip after Emboss, matching upstream order.
             GizmoToolButton { toolId: GLViewport.GizmoBrimEars; textTip: qsTr("Brim ears") }
-            GizmoToolButton { toolId: GLViewport.GizmoMeasure; textTip: qsTr("Measure") }
+            GizmoToolButton { objectName: "prepareMeasureButton"; toolId: GLViewport.GizmoMeasure; textTip: qsTr("Measure") }
         }
     }
 

@@ -59,6 +59,13 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 - `ViewModelSmokeTests::loadFailureAndCancelAllowReimport` 在两盘工程中导入损坏文件和主动取消，核对原工程的模型、盘、选中项、文档路径与状态指纹。另存后新建工程应清空保存目标，随后导出副本不改变当前工程。
 - `ViewModelSmokeTests::projectOnlyPresetsFollowProjectLifetime` 覆盖定时恢复快照中的预设、喷头和体积映射。`projectArchiveFailurePreservesExistingDestination` 在派发时取消，逐字节比较原件并核对临时文件清理。Windows 另测目标文件被锁定时的行为。
 
+### Windows 验收和跨进程隔离
+
+- `scripts/auto_verify_with_vcvars.ps1` 一次构建全部测试目标，依次运行 18 套 Qt 测试，含 E2E。每套核对进程退出、实际通过数、跳过数与结束标识。通过后检查开发版启动、退出和切片门禁。手动工作流在测试失败时仍收集可独立运行的切片、打包和隔离安装证据，作业保持失败，只有通过发布门禁的标签构建才能上传发行包。
+- `IsolatedTestProfile.h` 同时隔离 QSettings 和 AppDataLocation 中的 JSON 预设。对照截图前核对未继承其他进程生成的预设名。`singleInstanceGuardForwardsPathsToPrimary` 启动独立子进程，验证启动排队、实时接收、断开和无效帧。
+- `editorSinksAcceptDialogUrls` 验证 Unicode 路径、同步与后台导出字节、拒绝写入目录，以及选中对象后导入 SVG 和源文件移除后的撤销重做。`CliTests::testSliceBlock20XY` 对生成的 M486 标签逐条检查，防止输出本地目录。
+- `shellShortcutContextRouting` 从真实相机读取 Ctrl+7 目标、朝向和距离，Ctrl+0 恢复适配。`measureViewportSignalChainRealWindow` 检查宽屏与最小窗口的工具条边界，在窄窗口实际点击末端测量工具并验证读数。
+
 ### 引擎依赖
 
 `ServiceSeamTests::openVdbEngineMeshRoundTrip` 从固定引擎生成 12 mm 立方体，经 `mesh_to_grid` 和 `grid_to_mesh` 往返。检查活跃体素、三角网格及各轴尺寸误差小于 1 mm。该项只验证 OpenVDB 的实际构建、加载和转换能力，完整 SLA 工作流仍待产品定界。

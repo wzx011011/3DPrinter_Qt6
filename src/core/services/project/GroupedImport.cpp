@@ -51,7 +51,7 @@ bool ProjectService::loadImportModels(const QStringList &filePaths, bool failFas
         else if (!tryReadBinaryStlFast(fileInfo.absoluteFilePath(), loadStrategy, imported, {}))
         {
           imported = Slic3r::Model::read_from_file(
-              fileInfo.absoluteFilePath().toStdString(), nullptr, nullptr, loadStrategy);
+              QDir::toNativeSeparators(fileInfo.absoluteFilePath()).toStdString(), nullptr, nullptr, loadStrategy);
         }
         if (stepCancelled)
         {

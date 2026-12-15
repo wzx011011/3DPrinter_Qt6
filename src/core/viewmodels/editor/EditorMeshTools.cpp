@@ -1908,7 +1908,8 @@ bool EditorViewModel::importSVG()
     return false;
 
   // Capture undo command before adding SVG volume
-  auto *cmd = new AddVolumeCommand(idx, 1 /* svg */, m_svgFilePath, projectService_, this);
+  auto cmd = std::make_unique<AddVolumeCommand>(
+      idx, 1 /* svg */, QFileInfo(m_svgFilePath).completeBaseName(), projectService_, this);
 
   // Delegate to the real addSvgVolume API (对齐上游 GLGizmoSVG → Model::read_from_file).
   // Phase 158 (EMBO-F02): forward the depth-modifier so the imported mesh's Z
@@ -1917,14 +1918,11 @@ bool EditorViewModel::importSVG()
   if (ok)
   {
     if (m_undoManager)
-      m_undoManager->push(cmd);
+      m_undoManager->push(cmd.release());
+    invalidateSliceResultsForCurrentPlate();
     rebuildObjectEntriesFromService();
     refreshMeshCacheAndFitHint();
     emit stateChanged();
-  }
-  else
-  {
-    delete cmd;
   }
   return ok;
 }

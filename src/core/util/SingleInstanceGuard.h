@@ -26,9 +26,9 @@ bool tryBecomePrimary();
 // unlinked by the server.
 void stopPrimary();
 
-// Secondary instance: send the positional file paths (JSON array) to the
-// primary instance and let it open/import them.
-void forwardPaths(const QStringList &paths);
+// Secondary process only, before entering its event loop. True means the
+// primary acknowledged receipt. Opening/importing the files happens separately.
+bool forwardPaths(const QStringList &paths);
 
 // Paths received by the primary from a secondary, drained by the primary.
 QStringList takeForwardedPaths();

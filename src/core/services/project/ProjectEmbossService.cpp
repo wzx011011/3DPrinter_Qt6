@@ -545,14 +545,16 @@ bool ProjectService::addSvgVolume(int objectIndex, const QString &svgFilePath, f
   {
     try
     {
-      Slic3r::Model svgModel;
-      svgModel.read_from_file(svgFilePath.toLocal8Bit().constData());
-      if (!svgModel.objects.empty() && !svgModel.objects.front()->volumes.empty())
+      const auto svgModel = Slic3r::Model::read_from_file(
+          QDir::toNativeSeparators(svgFilePath).toStdString());
+      // The SVG reader returns one object with a volume per filled shape.
+      // Preserve all contours in the one editable volume owned by this action.
+      if (!svgModel.objects.empty() && svgModel.objects.front())
       {
-        auto *srcVol = svgModel.objects.front()->volumes.front();
-        if (srcVol && !srcVol->mesh().empty())
+        auto mesh = svgModel.objects.front()->raw_mesh();
+        if (!mesh.empty())
         {
-          auto *newVol = model_->objects[size_t(objectIndex)]->add_volume(*srcVol);
+          auto *newVol = model_->objects[size_t(objectIndex)]->add_volume(std::move(mesh));
           if (newVol)
           {
             newVol->name = baseName.toStdString();

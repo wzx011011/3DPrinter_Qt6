@@ -9,6 +9,7 @@
 #include <libslic3r/CSGMesh/PerformCSGMeshBooleans.hpp> // X3: mcut CSG union
 
 #include "core/services/ProjectService.h"
+#include "core/services/project/MeshExport.h"
 #include "core/services/project/ProjectServiceInternal.h"
 #include "core/services/SliceArtifactExtractor.h"  // Batch 4A slice_info fill
 #include "core/rendering/SceneRenderStore.h"
@@ -61,7 +62,6 @@
 #include <libslic3r/Format/3mf.hpp>
 #include <libslic3r/Format/bbs_3mf.hpp>
 #include <libslic3r/Format/DRC.hpp>
-#include <libslic3r/Format/STL.hpp>
 #include <libslic3r/PrintConfig.hpp>
 #include <libslic3r/Emboss.hpp>
 #include <libslic3r/TextConfiguration.hpp>
@@ -85,61 +85,81 @@
 
 using namespace OWzx::ProjectInternal;
 
+namespace {
 
-// v2.4 IO-02: 导出模型（STL/3MF/OBJ）
+// Match export_stl(as_one): include each model part once per instance,
+// applying volume and instance transforms in that order.
+void appendExportMesh(Slic3r::TriangleMesh &combined, const Slic3r::ModelObject &object)
+{
+  for (const auto *volume : object.volumes) {
+    if (!volume || !volume->is_model_part())
+      continue;
+    Slic3r::TriangleMesh volumeMesh(volume->mesh());
+    volumeMesh.transform(volume->get_transformation().get_matrix(), true);
+    if (object.instances.empty()) {
+      combined.merge(volumeMesh);
+      continue;
+    }
+    for (const auto *instance : object.instances) {
+      if (!instance)
+        continue;
+      Slic3r::TriangleMesh instanceMesh(volumeMesh);
+      instanceMesh.transform(instance->get_transformation().get_matrix(), true);
+      combined.merge(instanceMesh);
+    }
+  }
+}
+
+bool writeMesh(Slic3r::TriangleMesh &mesh, const QString &path, QStringView format)
+{
+  // These writers use boost::nowide::fopen, which requires UTF-8 on Windows.
+  // store_stl and WriteOBJFile discard the underlying open failure.
+  const QByteArray utf8Path = path.toUtf8();
+  if (format == u"stl")
+    return mesh.write_binary(utf8Path.constData());
+  if (format == u"obj")
+    return its_write_obj(mesh.its, utf8Path.constData());
+  if (format == u"drc")
+    return Slic3r::store_drc(utf8Path.constData(), &mesh, DRC_BITS_DEFAULT);
+  return false;
+}
+
+} // namespace
+
+OWzx::MeshExportResult OWzx::exportModelMesh(const Slic3r::Model &model, const QString &path,
+                                             QStringView format)
+{
+  Slic3r::TriangleMesh combined;
+  for (const auto *object : model.objects)
+    if (object)
+      appendExportMesh(combined, *object);
+  if (combined.empty())
+    return MeshExportResult::Empty;
+  return writeMesh(combined, path, format) ? MeshExportResult::Written : MeshExportResult::WriteFailed;
+}
+
 bool ProjectService::exportModel(const QString &filePath, const QString &format)
 {
-    if (!model_) {
-        qWarning("[Project] exportModel: no model loaded");
-        return false;
-    }
-    auto ext = format.toLower().toStdString();
-    if (ext == "stl" || ext == "obj") {
-        // v5.16 (CIRC-05): upstream export_stl(as_one) merges every object's
-        // instance meshes. The old branch exported only objects.front() and
-        // ignored instance transforms. Mirrors exportObjects' meshForObject.
-        Slic3r::TriangleMesh combined;
-        for (const Slic3r::ModelObject *object : model_->objects) {
-            if (!object)
-                continue;
-            for (const Slic3r::ModelVolume *volume : object->volumes) {
-                if (!volume || !volume->is_model_part())
-                    continue;
-                Slic3r::TriangleMesh volumeMesh(volume->mesh());
-                volumeMesh.transform(volume->get_transformation().get_matrix(), true);
-                if (object->instances.empty()) {
-                    combined.merge(volumeMesh);
-                    continue;
-                }
-                for (const Slic3r::ModelInstance *instance : object->instances) {
-                    if (!instance)
-                        continue;
-                    Slic3r::TriangleMesh instanceMesh(volumeMesh);
-                    instanceMesh.transform(instance->get_transformation().get_matrix(), true);
-                    combined.merge(instanceMesh);
-                }
-            }
-        }
-        if (combined.empty()) {
-            lastError_ = tr("No printable mesh to export");
-            return false;
-        }
-        const QByteArray nativePath = QFile::encodeName(filePath);
-        if (ext == "stl")
-            return combined.write_binary(nativePath.constData());
-        combined.WriteOBJFile(nativePath.constData());
-        return true;
-    } else if (ext == "3mf") {
-        // R-P0.4: export the FULL project archive (plate_data_list +
-        // thumbnails + overlay config) via writeProjectSnapshot -- the same
-        // writer as Save but WITHOUT project bookkeeping, so exporting a copy
-        // never hijacks currentProjectPath_/sourceFilePath_ (upstream
-        // "Export as 3MF" keeps the current project, Plater.cpp:12165 saves,
-        // export stays side-effect free).
-        return writeProjectSnapshot(filePath);
-    }
-    qWarning("[Project] exportModel: unsupported format %s", format.toUtf8().constData());
+  if (!model_) {
+    qWarning("[Project] exportModel: no model loaded");
     return false;
+  }
+  const auto ext = format.toLower();
+  if (ext == "stl" || ext == "obj") {
+    const auto result = OWzx::exportModelMesh(*model_, filePath, ext);
+    if (result == OWzx::MeshExportResult::Written) {
+      lastError_.clear();
+      return true;
+    }
+    lastError_ = result == OWzx::MeshExportResult::Empty
+        ? tr("No printable mesh to export") : tr("Export failed");
+    return false;
+  }
+  // Export a full archive without changing the current project's identity.
+  if (ext == "3mf")
+    return writeProjectSnapshot(filePath);
+  qWarning("[Project] exportModel: unsupported format %s", format.toUtf8().constData());
+  return false;
 }
 
 QVariantMap ProjectService::takeProjectPresetSelection()
@@ -290,45 +310,18 @@ bool ProjectService::exportObjects(const QList<int> &objectIndices,
     return false;
   }
 
-  auto meshForObject = [](const Slic3r::ModelObject &object) {
-    Slic3r::TriangleMesh combined;
-    for (const Slic3r::ModelVolume *volume : object.volumes) {
-      if (!volume || !volume->is_model_part())
-        continue;
-      Slic3r::TriangleMesh volumeMesh(volume->mesh());
-      volumeMesh.transform(volume->get_transformation().get_matrix(), true);
-      if (object.instances.empty()) {
-        combined.merge(volumeMesh);
-        continue;
-      }
-      for (const Slic3r::ModelInstance *instance : object.instances) {
-        if (!instance)
-          continue;
-        Slic3r::TriangleMesh instanceMesh(volumeMesh);
-        instanceMesh.transform(instance->get_transformation().get_matrix(), true);
-        combined.merge(instanceMesh);
-      }
-    }
-    return combined;
-  };
-
   const QString extension = drcFormat ? QStringLiteral("drc") : QStringLiteral("stl");
-  auto store = [&](const QString &path, Slic3r::TriangleMesh &mesh) {
-    const QByteArray nativePath = QFile::encodeName(path);
-    return drcFormat ? Slic3r::store_drc(nativePath.constData(), &mesh, DRC_BITS_DEFAULT)
-                     : Slic3r::store_stl(nativePath.constData(), &mesh, true);
-  };
-
   if (separateFiles) {
     for (int objectIndex : uniqueIndices) {
-      Slic3r::TriangleMesh mesh = meshForObject(*model_->objects[size_t(objectIndex)]);
+      Slic3r::TriangleMesh mesh;
+      appendExportMesh(mesh, *model_->objects[size_t(objectIndex)]);
       if (mesh.empty()) {
         lastError_ = tr("Selected object has no printable mesh");
         return false;
       }
       QString baseName = objectNames_.value(objectIndex, QStringLiteral("object"));
       baseName.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|]")), QStringLiteral("_"));
-      if (!store(outputDirectory.filePath(baseName + QLatin1Char('.') + extension), mesh)) {
+      if (!writeMesh(mesh, outputDirectory.filePath(baseName + QLatin1Char('.') + extension), extension)) {
         lastError_ = tr("Export failed");
         return false;
       }
@@ -336,8 +329,8 @@ bool ProjectService::exportObjects(const QList<int> &objectIndices,
   } else {
     Slic3r::TriangleMesh combined;
     for (int objectIndex : uniqueIndices)
-      combined.merge(meshForObject(*model_->objects[size_t(objectIndex)]));
-    if (combined.empty() || !store(localOutputPath, combined)) {
+      appendExportMesh(combined, *model_->objects[size_t(objectIndex)]);
+    if (combined.empty() || !writeMesh(combined, localOutputPath, extension)) {
       lastError_ = tr("Export failed");
       return false;
     }

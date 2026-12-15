@@ -42,6 +42,7 @@
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickWindow>
+#include "IsolatedTestProfile.h"
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QFile>
@@ -226,9 +227,7 @@ void QmlSmokeTests::initTestCase()
   // old TestUiSettingsStore stand-in, which existed only because the class
   // was cpp-local and un-linkable — it lives in the module now.)
   tempDir_ = std::make_unique<QTemporaryDir>();
-  QSettings::setDefaultFormat(QSettings::IniFormat);
-  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
-                     tempDir_->filePath(QStringLiteral("settings")));
+  QVERIFY(installIsolatedTestProfile(*tempDir_));
 
   engine_ = new QQmlApplicationEngine;
 
@@ -1402,8 +1401,6 @@ int main(int argc, char *argv[])
             OWZX_QT_PLATFORM_PLUGIN_DIR);
 
   QGuiApplication app(argc, argv);
-  app.setOrganizationName(QStringLiteral("OWzx"));
-  app.setApplicationName(QStringLiteral("OWzxSlicer"));
 
   QmlSmokeTests tc;
   return QTest::qExec(&tc, argc, argv);

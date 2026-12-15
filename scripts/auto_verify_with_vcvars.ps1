@@ -527,17 +527,17 @@ Get-ChildItem -Path . -Filter '*_autogen' -Directory -ErrorAction SilentlyContin
 # Reduce MSVC memory pressure in large TUs/autogen files
 $env:CL = "/Zm300 /bigobj $env:CL"
 
-# One list for compilation and execution. E2E runs after the app launch check.
+# Compile and run every independent suite, including the slicing pipeline.
 $acceptanceSuites = @(
   'ServiceSeamTests', 'PreviewToolpathGeometryTests', 'CliTests',
   'PrepareSceneDataTests', 'PartPlateTests', 'AppToolTests', 'ObjectPickingTests',
   'ViewModelSmokeTests', 'QmlUiAuditTests', 'QmlSmokeTests', 'QmlInteractiveUiTests',
   'VisualRegressionTests', 'GizmoGeometryTests', 'NavigatorCubeTests',
-  'CameraParityTests', 'ViewportContextMenuTests', 'PreviewParserTests'
+  'CameraParityTests', 'ViewportContextMenuTests', 'PreviewParserTests', 'E2EWorkflowTests'
 )
 
 function Invoke-VerificationBuild([string[]]$Suites, [bool]$WithRenderer) {
-  $targets = @('OWzxSlicer.exe', 'PerfBench', 'owzx-cli', 'E2EWorkflowTests') + $Suites
+  $targets = @('OWzxSlicer.exe', 'PerfBench', 'owzx-cli') + $Suites
   if ($WithRenderer) { $targets += 'owzx-render-bench' }
   $knownTargets = ninja -t targets all 2>$null
   if ($LASTEXITCODE -ne 0) { Fail-Stage 'Build' 'Cannot list Ninja targets' $LASTEXITCODE }
@@ -786,27 +786,6 @@ if (-not $p.CloseMainWindow() -or -not $p.WaitForExit(15000)) {
 }
 if ($p.ExitCode -ne 0) { Fail-Stage 'Launch' 'Application failed during shutdown' $p.ExitCode }
 
-# ── Run E2E Pipeline Tests ──
-# BLOCKING again as of 2026-10-12 (Q13 + Q12): the Q12 environment probe
-# (E2EWorkflowTests.cpp initTestCase) skips — counted and reported — only when
-# a static slicing prerequisite is missing; with prerequisites present a slice
-# failure FAILs. Measured on this canonical host: 32 passed / 0 failed /
-# 0 skipped, so a red run here is a real pipeline signal, not a missing-env
-# false red.
-Write-Stage 'E2E' "Running pipeline tests"
-$e2eExe = './E2EWorkflowTests.exe'
-if (Test-Path $e2eExe) {
-  $e2eExitCode = Invoke-QtTestReport $e2eExe 'E2EWorkflowTests.verify.txt'
-  if ($e2eExitCode -ne 0) {
-    Write-Host "[E2E] Pipeline tests failed" -ForegroundColor Red
-    exit $e2eExitCode
-  }
-  Write-Host "[E2E] All pipeline tests passed" -ForegroundColor Green
-} else {
-  Write-Host "[E2E] E2EWorkflowTests.exe not found" -ForegroundColor Red
-  exit 1
-}
-
 # ── Slice regression gate (conditional: fires only when slicing code changed) ──
 # Runs scripts/perf/run_slice_gate.ps1 when uncommitted changes or the commits
 # since the last green gate run touch the slicing surface (list below).
@@ -814,6 +793,7 @@ if (Test-Path $e2eExe) {
 # = PerfBench slice min-of-N vs baseline thresholds (hard fail, exit 2).
 # OWZX_SLICE_GATE=0 skips; OWZX_SLICE_GATE=force runs regardless of the diff.
 $sliceGateSurface = @(
+  'src/core/model/ConfigOptionModel.*',
   'src/core/services/SliceService.*',
   'src/core/services/ProjectService.*',
   'src/core/services/PresetService.*',

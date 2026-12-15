@@ -13,6 +13,7 @@
 #include <QRegularExpression>
 #include <QSignalSpy>
 #include <QXmlStreamReader>  // Batch 4A: slice_info.config well-formedness
+#include "IsolatedTestProfile.h"
 #include "core/util/DiagnosticPaths.h"
 #include <QDir>
 #include <QFile>
@@ -207,27 +208,13 @@ namespace
   struct ScopedApplicationIdentity
   {
     ScopedApplicationIdentity(const QString &org, const QString &app)
-        : oldOrg(QCoreApplication::organizationName()),
-          oldApp(QCoreApplication::applicationName())
     {
-      QCoreApplication::setOrganizationName(org);
-      QCoreApplication::setApplicationName(app);
-      // v5.16 (PSET2-01): PresetService now persists user presets under
-      // AppDataLocation/user/presets, which is keyed by the org/app identity.
-      // Wipe that tree on entry so every run starts from the same on-disk
-      // state (QSettings itself lives in the Windows registry, not here).
-      QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
-          .removeRecursively();
+      if (!profile.isValid() || QCoreApplication::organizationName() != org)
+        QTest::qFail(qPrintable(QStringLiteral("Cannot isolate test profile %1/%2").arg(org, app)),
+                     __FILE__, __LINE__);
     }
 
-    ~ScopedApplicationIdentity()
-    {
-      QCoreApplication::setOrganizationName(oldOrg);
-      QCoreApplication::setApplicationName(oldApp);
-    }
-
-    QString oldOrg;
-    QString oldApp;
+    ScopedTestProfile profile;
   };
 
   // v5.16 (PSET2-01): scoped user-preset dir redirect. For tests that must
@@ -1087,12 +1074,7 @@ bool ViewModelSmokeTests::hasLibslic3r() const
 void ViewModelSmokeTests::initTestCase()
 {
   static QTemporaryDir settingsDir;
-  QVERIFY(settingsDir.isValid());
-  QSettings::setDefaultFormat(QSettings::IniFormat);
-  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
-  QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settingsDir.filePath("system"));
-  QCoreApplication::setOrganizationName(QStringLiteral("OWzx"));
-  QCoreApplication::setApplicationName(QStringLiteral("OWzxSlicer"));
+  QVERIFY(installIsolatedTestProfile(settingsDir));
   if (!hasLibslic3r())
     QSKIP("ViewModel smoke tests require HAS_LIBSLIC3R -- skipping all tests");
   QVERIFY2(QFileInfo::exists(kStlPath), qPrintable(
@@ -1320,6 +1302,21 @@ void ViewModelSmokeTests::wizardSelectionsPersistAcrossVendorsWithoutLeakingCanc
   QVERIFY(config.wizardLoadVendor("Creality"));
   QVERIFY(!config.wizardApplySelection("printer", 0, "Creality", {current, "unknown"}, {}, {}));
   QVERIFY(!presets.hasPreset(other.first()));
+
+  // A real edit must still block switching to a newly enabled printer.
+  auto *machine = qobject_cast<ConfigOptionModel *>(config.machineOptions());
+  QVERIFY(machine);
+  const int notes = machine->indexOfKey("printer_notes");
+  QVERIFY(notes >= 0);
+  machine->setValue(notes, QStringLiteral("unsaved wizard edit"));
+  QCOMPARE(config.tierModifiedKeys("printer"), QStringList{"printer_notes"});
+  QVERIFY(!config.wizardApplySelection("printer", 0, "BBL", {other.first()}, {}, {}));
+  QCOMPARE(config.currentPrinterPreset(), current);
+  QCOMPARE(machine->optValue(notes).toString(), QStringLiteral("unsaved wizard edit"));
+  QVERIFY(!presets.hasPreset(other.first()));
+  QVERIFY(config.revertPresetForTier("printer"));
+  QCOMPARE(config.tierModifiedKeys("printer"), QStringList{});
+
   QVERIFY2(config.wizardApplySelection("printer", 0, "Creality", {other.first(), current}, {}, {}),
            qPrintable(config.lastPresetError()));
   config.wizardEndSelection();
@@ -2088,6 +2085,25 @@ void ViewModelSmokeTests::testUpstreamDefaultsContainVectorKeys()
   // coEnum type -- previously skipped
   QVERIFY2(defaults.contains(QStringLiteral("gcode_flavor")),
            "gcode_flavor missing from upstream defaults (coEnum)");
+
+  // The settings model presents the upstream labels for both byte-sized
+  // scalar enums and the first entry of per-extruder enum vectors.
+  ConfigOptionModel machine;
+  machine.loadMachineSchema();
+  const auto machineDefaults = machine.defaultValuesByKey();
+  QCOMPARE(machineDefaults.value("gcode_flavor").toString(), QStringLiteral("Marlin (legacy)"));
+  QCOMPARE(machineDefaults.value("input_shaping_type").toString(), QStringLiteral("Default"));
+  QCOMPARE(machineDefaults.value("z_hop_types").toString(), QStringLiteral("Slope"));
+  QCOMPARE(machineDefaults.value("nozzle_type").toString(), QStringLiteral("Undefined"));
+
+  // Sparse infill omits the two monotonic patterns from the combo box.
+  // Resolve the displayed default back to the same key as the engine.
+  ConfigOptionModel print;
+  print.loadFromUpstreamSchema();
+  const int pattern = print.indexOfKey("sparse_infill_pattern");
+  QVERIFY(pattern >= 0);
+  const int selected = print.enumIndexOf(pattern, print.optValue(pattern));
+  QCOMPARE(print.optEnumValuesList(pattern).value(selected), defaults.value("sparse_infill_pattern").toString());
 
   // coPoints type -- previously skipped
   QVERIFY2(defaults.contains(QStringLiteral("printable_area")),
@@ -3407,6 +3423,13 @@ void ViewModelSmokeTests::configPresetDirtyTracksActiveTierAgainstSelectedPreset
   const int speedIdx = machineOpts->indexOfKey(QStringLiteral("machine_max_speed_x"));
   QVERIFY(layerIdx >= 0);
   QVERIFY(speedIdx >= 0);
+
+  // An omitted shaper should display the supported firmware default without
+  // synthesizing an edit in the selected printer preset.
+  const int shaperIdx = machineOpts->indexOfKey(QStringLiteral("input_shaping_type"));
+  QVERIFY(shaperIdx >= 0);
+  QCOMPARE(machineOpts->optValue(shaperIdx).toString(), QStringLiteral("Default"));
+  QCOMPARE(config.tierModifiedKeys("printer"), QStringList{});
 
   config.setActivePresetTier(QStringLiteral("print"));
   QVERIFY(!config.isPresetDirty());
@@ -6276,6 +6299,22 @@ void ViewModelSmokeTests::variantRowEditsPreserveOtherColumns()
   QCOMPARE(editOf(&printer, speedRow), QVariantList{25.0});
   QCOMPARE(editOf(&printer, retractRow), QVariantList{0.8});
 
+  // Names from JSON presets and the integral 3MF IDs resolve to the same
+  // columns, even when the numeric IDs have a gap in the upstream map.
+  machine.insert("default_nozzle_volume_type", QStringList{"Standard", "High Flow"});
+  printer.applyValues(machine);
+  QCOMPARE(printer.configuredNozzleVolumeTypes(), QVector<int>({0, 1}));
+  QCOMPARE(editOf(&printer, retractRow), QVariantList{0.8});
+  printer.setActiveExtruder(1);
+  QCOMPARE(editOf(&printer, retractRow), QVariantList{1.1});
+  machine.insert("default_nozzle_volume_type", QStringLiteral("Standard"));
+  printer.applyValues(machine);
+  QCOMPARE(printer.configuredNozzleVolumeTypes(), QVector<int>{0});
+  QCOMPARE(editOf(&printer, retractRow), QVariantList{1.0});
+  machine.insert("default_nozzle_volume_type", QStringList{"E3D High Flow", "Extra High Flow"});
+  printer.applyValues(machine);
+  QCOMPARE(printer.configuredNozzleVolumeTypes(), QVector<int>({5, 6}));
+
   // Filament tier: variant rows keep the unedited variant column.
   ConfigOptionModel filament;
   filament.loadTierSchema(1);
@@ -6313,6 +6352,7 @@ void ViewModelSmokeTests::variantRowEditsPreserveOtherColumns()
 
 void ViewModelSmokeTests::slicingPipelinePluginStaysHiddenAndPreserved()
 {
+  ScopedApplicationIdentity identity("OWzxTests", "PluginPipeline");
   PresetService preset;
   ProjectService project;
   ConfigViewModel config(&preset, &project);
@@ -7329,6 +7369,7 @@ void ViewModelSmokeTests::firstModelImportEnablesAutoSave()
     auto printers = config->printerPresetNames();
     printers.removeAll(config->currentPrinterPreset());
     QVERIFY(!printers.isEmpty());
+    QCOMPARE(config->tierModifiedKeys("printer"), QStringList{});
     QVERIFY2(config->wizardApplySelection({}, 0, vendor, {printers.first()}, {}, {}),
              qPrintable(config->lastPresetError()));
     QCOMPARE(config->currentPrinterPreset(), printers.first());
@@ -18509,6 +18550,25 @@ void ViewModelSmokeTests::editorSinksAcceptDialogUrls()
     Stack s;
     QVERIFY2(s.editor.importSvgFile(urlOf(svgPath)), qPrintable(s.project.lastError()));
     QCOMPARE(s.project.modelCount(), 1);
+    // The same Unicode URL on a selection must consume the loader's return
+    // value and add an embossed volume. Redo must not reread the source.
+    s.editor.selectObject(0);
+    const int before = s.project.objectVolumeCount(0);
+    QVERIFY(before > 0);
+    s.editor.setSvgDepthModifier(2.0f);
+    QVERIFY2(s.editor.importSvgFile(urlOf(svgPath)), qPrintable(s.project.lastError()));
+    QCOMPARE(s.project.modelCount(), 1);
+    QCOMPARE(s.project.objectVolumeCount(0), before + 1);
+    QCOMPARE(s.project.objectVolumeType(0, before), int(ProjectVolumeType::SvgEmboss));
+    const auto saved = s.project.captureVolumeMeshSnapshot(0, before);
+    QVERIFY(!saved.isEmpty());
+    s.undo.undo();
+    QCOMPARE(s.project.objectVolumeCount(0), before);
+    QVERIFY(QFile::remove(svgPath));
+    s.undo.redo();
+    QCOMPARE(s.project.objectVolumeCount(0), before + 1);
+    QCOMPARE(s.project.objectVolumeType(0, before), int(ProjectVolumeType::SvgEmboss));
+    QCOMPARE(s.project.captureVolumeMeshSnapshot(0, before), saved);
   }
 
   // exportAllObjects: one DRC at a url-named file, one STL per object in a
@@ -18517,7 +18577,7 @@ void ViewModelSmokeTests::editorSinksAcceptDialogUrls()
     Stack s;
     QVERIFY(s.editor.addPrimitiveToPlate(0));
     QCOMPARE(s.project.modelCount(), 1);
-    const QString drcPath = dir.filePath(QStringLiteral("中文 全部 对象.drc"));
+    const QString drcPath = QDir(pickDir).filePath(QStringLiteral("中文 全部 对象 #1 %25.drc"));
     QVERIFY2(s.editor.exportAllObjects(urlOf(drcPath), false, true), qPrintable(s.project.lastError()));
     QVERIFY(QFileInfo::exists(drcPath) && QFileInfo(drcPath).size() > 0);
     const QString stlDir = dir.filePath(QStringLiteral("中文 分别 STL"));
@@ -18526,6 +18586,27 @@ void ViewModelSmokeTests::editorSinksAcceptDialogUrls()
     const QStringList stls = QDir(stlDir).entryList({QStringLiteral("*.stl")}, QDir::Files);
     QCOMPARE(stls.size(), 1);
     QVERIFY(QFileInfo(QDir(stlDir).filePath(stls.first())).size() > 0);
+
+    // The synchronous and worker paths must address the same Unicode files.
+    // A directory in place of an output file must never count as a write.
+    for (const auto &format : {QStringLiteral("stl"), QStringLiteral("obj")}) {
+      const auto path = QDir(pickDir).filePath(QStringLiteral("模型 #1 %25 \U0001F680.") + format);
+      QVERIFY2(s.project.exportModel(path, format), qPrintable(s.project.lastError()));
+      QFile output(path);
+      QVERIFY(output.open(QIODevice::ReadOnly));
+      const auto bytes = output.readAll();
+      QVERIFY(!bytes.isEmpty());
+      QVERIFY(output.remove());
+      QSignalSpy finished(&s.editor, &EditorViewModel::modelExportFinished);
+      QVERIFY(s.editor.exportModel(path, format));
+      QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 30000);
+      QVERIFY2(finished.first().first().toBool(), qPrintable(finished.first().last().toString()));
+      QCOMPARE(finished.first().at(1).toString(), path);
+      QVERIFY(output.open(QIODevice::ReadOnly));
+      QCOMPARE(output.readAll(), bytes);
+      QVERIFY(!s.project.exportModel(pickDir, format));
+    }
+    QVERIFY(!s.project.exportObjects({0}, pickDir, false, false));
   }
 
   // Archive import: the entries of a url-named archive are listed, and one
@@ -22947,15 +23028,8 @@ void ViewModelSmokeTests::primitiveSizeDialogPreferencePersistence()
   // AppSettingsService round trip of enable_primitive_size_dialog +
   // primitive_size/<Type> + auto_arrange. Defaults: dialog on (upstream
   // AppConfig.cpp:708-709), auto-arrange on (AppConfig.cpp:512-513).
-  const QString prevOrg = QCoreApplication::organizationName();
-  const QString prevApp = QCoreApplication::applicationName();
-  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
-  QCoreApplication::setApplicationName(QStringLiteral("PrimitiveSizePrefs"));
+  ScopedApplicationIdentity identity("OWzxTests", "PrimitiveSizePrefs");
   {
-    // Scratch store for this test only.
-    QSettings cleanup;
-    cleanup.clear();
-
     AppSettingsService first;
     QCOMPARE(first.primitiveSizeDialogEnabled(), true);
     QCOMPARE(first.cloneAutoArrange(), true);
@@ -22973,8 +23047,6 @@ void ViewModelSmokeTests::primitiveSizeDialogPreferencePersistence()
              QStringLiteral("40 30 20"));
     QCOMPARE(second.primitiveSize(int(OWzx::Primitives::Type::Torus)), QString());
   }
-  QCoreApplication::setOrganizationName(prevOrg);
-  QCoreApplication::setApplicationName(prevApp);
 }
 
 // ── 5.2 batch 2: CloneDialog flow ───────────────────────────────────────────
@@ -24118,17 +24190,21 @@ void ViewModelSmokeTests::archiveChineseEntryNamesListAndExtract()
 
   QTemporaryDir temp;
   QVERIFY(temp.isValid());
-  const QString extracted = project.extractArchiveEntry(archivePath, QStringLiteral("测试模型.stl"), temp.path());
+  const auto dest = temp.filePath(QStringLiteral("解压 #1 %25"));
+  const QString extracted = project.extractArchiveEntry(archivePath, QStringLiteral("测试模型.stl"), dest);
   QVERIFY2(!extracted.isEmpty(), "GBK-named entry must extract by its decoded name");
-  QCOMPARE(QFileInfo(extracted).fileName(), QStringLiteral("测试模型.stl"));
+  QCOMPARE(extracted, QDir(dest).filePath(QStringLiteral("测试模型.stl")));
   QFile extractedFile(extracted);
   QVERIFY(extractedFile.open(QIODevice::ReadOnly));
   QCOMPARE(extractedFile.readAll(), stlBytes);
 
   const QString extractedUtf8 =
-      project.extractArchiveEntry(archivePath, QStringLiteral("utf8模型.stl"), temp.path());
+      project.extractArchiveEntry(archivePath, QStringLiteral("utf8模型.stl"), dest);
   QVERIFY(!extractedUtf8.isEmpty());
-  QCOMPARE(QFileInfo(extractedUtf8).fileName(), QStringLiteral("utf8模型.stl"));
+  QCOMPARE(extractedUtf8, QDir(dest).filePath(QStringLiteral("utf8模型.stl")));
+  QFile utf8File(extractedUtf8);
+  QVERIFY(utf8File.open(QIODevice::ReadOnly));
+  QCOMPARE(utf8File.readAll(), stlBytes);
 
   QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
   QVERIFY(project.loadFile(extracted));

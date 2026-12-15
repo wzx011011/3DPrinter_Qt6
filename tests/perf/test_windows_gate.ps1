@@ -126,8 +126,8 @@ exit $fixtureExit
                 $global:LASTEXITCODE = $ninjaExit
             }
             $ninjaExit = 0
-            Invoke-VerificationBuild @('FirstTests','LastTests') $false
-            Assert-True ($calls.Count -eq 1 -and $calls[0] -eq '-j3 -k 0 OWzxSlicer.exe PerfBench owzx-cli E2EWorkflowTests FirstTests LastTests test-slice-direct') 'Hosted build submits all targets together'
+            Invoke-VerificationBuild @('FirstTests','LastTests','E2EWorkflowTests') $false
+            Assert-True ($calls.Count -eq 1 -and $calls[0] -eq '-j3 -k 0 OWzxSlicer.exe PerfBench owzx-cli FirstTests LastTests E2EWorkflowTests test-slice-direct') 'Hosted build submits all targets together'
             $ninjaExit = 1
             Assert-Rejected { Invoke-VerificationBuild @('FirstTests') $true } 'Compiler failures block verification'
             Assert-True ($calls[1].Contains('owzx-render-bench')) 'Renderer target remains opt-in'

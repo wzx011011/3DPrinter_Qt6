@@ -658,7 +658,7 @@ int main(int argc, char *argv[])
 
   // Single-instance guard: a second user instance forwards its positional
   // file paths to the primary instance over the local socket (JSON array)
-  // and exits 0 cleanly; the primary opens them through the regular
+  // and exits 0 after receipt. The primary opens them through the regular
   // file-open path and raises its window. Runs right after argv parsing so
   // the forwarded paths are the parser's real positional arguments (option
   // values never masquerade as documents). Bypassed by
@@ -666,8 +666,10 @@ int main(int argc, char *argv[])
   // offscreen/test mode so parallel CTest runs never interfere.
   if (!SingleInstanceGuard::shouldBypass() && !SingleInstanceGuard::tryBecomePrimary())
   {
-    SingleInstanceGuard::forwardPaths(startupOpenRequest.positionalPaths);
-    return 0;
+    if (SingleInstanceGuard::forwardPaths(startupOpenRequest.positionalPaths))
+      return 0;
+    appendStartupLog(QStringLiteral("Primary instance did not confirm file path receipt"));
+    return 1;
   }
 
 #ifdef Q_OS_WIN

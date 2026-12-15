@@ -388,7 +388,7 @@ int ProjectService::restoreFullObjectSnapshot(const QByteArray &snapshot, int in
     temp.close();
 
     Slic3r::Model loaded = Slic3r::Model::read_from_file(
-        temp.fileName().toStdString(), nullptr, nullptr,
+        QDir::toNativeSeparators(temp.fileName()).toStdString(), nullptr, nullptr,
         Slic3r::LoadStrategy::AddDefaultInstances | Slic3r::LoadStrategy::LoadModel);
     if (loaded.objects.empty() || !loaded.objects.front())
       return -1;
@@ -660,6 +660,8 @@ bool ProjectService::restoreVolumeSnapshot(int objectIndex, int volumeIndex,
       return false;
     vol->set_transformation(trafo);
     vol->name = volName.toStdString();
+    if (volType == int(ProjectVolumeType::SvgEmboss))
+      vol->emboss_shape.emplace();
     if (snapExtruder >= 0)
       vol->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(snapExtruder));
     vol->set_new_unique_id();

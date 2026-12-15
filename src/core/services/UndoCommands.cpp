@@ -1007,6 +1007,8 @@ void AddVolumeCommand::redo()
   // (FB-R4-06: duplicate "AB" volume right after the first Execute).
   if (!m_firstRedoDone)
   {
+    if (m_operationType == 1 && m_service)
+      m_svgSnapshot = m_service->captureVolumeMeshSnapshot(m_objectIndex, m_volumeCountBefore);
     m_firstRedoDone = true;
     return;
   }
@@ -1019,7 +1021,10 @@ void AddVolumeCommand::redo()
     m_service->addTextVolume(m_objectIndex, m_param);
     break;
   case 1: // svg
-    m_service->addSvgVolume(m_objectIndex, m_param);
+    // Redo preserves the imported geometry and depth even if the original
+    // file has since moved or changed.
+    m_service->restoreVolumeSnapshot(m_objectIndex, m_volumeCountBefore, m_svgSnapshot,
+                                     m_param, int(ProjectVolumeType::SvgEmboss));
     break;
   case 2: // emboss (same as text for volume add)
     m_service->addTextVolume(m_objectIndex, m_param);

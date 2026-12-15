@@ -78,6 +78,7 @@
 #include <QQuickWindow>
 #include <QScreen>
 #include <QSet>
+#include "IsolatedTestProfile.h"
 #include <QSettings>
 #include <QStyleHints>
 #include <QTemporaryDir>
@@ -324,9 +325,7 @@ void VisualRegressionTests::initTestCase()
   // Registry isolation, same as QmlSmokeTests: the AppSettings singleton is
   // QSettings-backed; redirect to a temp INI before the engine exists.
   tempDir_ = std::make_unique<QTemporaryDir>();
-  QSettings::setDefaultFormat(QSettings::IniFormat);
-  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
-                     tempDir_->filePath(QStringLiteral("settings")));
+  QVERIFY(installIsolatedTestProfile(*tempDir_));
 
   // Disable cursor blinking BEFORE any page exists: a focused text input's
   // blink phase is wall-clock driven and would make text fields flicker
@@ -738,8 +737,6 @@ int main(int argc, char *argv[])
     qputenv("QT_QPA_PLATFORM_PLUGIN_PATH", OWZX_QT_PLATFORM_PLUGIN_DIR);
 
   QGuiApplication app(argc, argv);
-  app.setOrganizationName(QStringLiteral("OWzx"));
-  app.setApplicationName(QStringLiteral("OWzxSlicer"));
 
   VisualRegressionTests tc;
   return QTest::qExec(&tc, argc, argv);

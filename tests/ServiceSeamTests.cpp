@@ -24,9 +24,13 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QGuiApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocalSocket>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QVariantMap>
@@ -483,9 +487,16 @@ void ServiceSeamTests::singleInstanceBypassIsExplicitlyFlagged()
 
 void ServiceSeamTests::singleInstanceGuardForwardsPathsToPrimary()
 {
-    SingleInstanceGuard::stopPrimary();
-    SingleInstanceGuard::setPathHandler(nullptr);
-    SingleInstanceGuard::takeForwardedPaths(); // drain anything stale
+    const QString previousName = QCoreApplication::applicationName();
+    const QString name = QStringLiteral("ipc-%1").arg(QCoreApplication::applicationPid());
+    QCoreApplication::setApplicationName(name);
+    QList<QStringList> deliveries;
+    const auto cleanup = qScopeGuard([&] {
+        SingleInstanceGuard::setPathHandler(nullptr);
+        SingleInstanceGuard::stopPrimary();
+        SingleInstanceGuard::takeForwardedPaths();
+        QCoreApplication::setApplicationName(previousName);
+    });
 
     QVERIFY2(SingleInstanceGuard::tryBecomePrimary(),
              "the first instance must own the socket");
@@ -494,29 +505,61 @@ void ServiceSeamTests::singleInstanceGuardForwardsPathsToPrimary()
     QVERIFY2(SingleInstanceGuard::isAnotherInstanceAlive(),
              "the live primary must answer probes");
 
-    // Queued delivery: paths forwarded before a handler is installed stay
-    // queued and flush through the handler the moment it is installed.
-    SingleInstanceGuard::forwardPaths({QStringLiteral("/tmp/a.3mf"),
-                                       QStringLiteral("/tmp/b.3mf")});
-    QStringList queued;
-    SingleInstanceGuard::setPathHandler(
-        [&queued](const QStringList &paths) { queued = paths; });
-    // Delivery runs on the primary's event loop; in-process tests must pump
-    // it (a real secondary is a separate process with its own loop).
-    QTRY_COMPARE(queued, (QStringList{QStringLiteral("/tmp/a.3mf"),
-                                      QStringLiteral("/tmp/b.3mf")}));
+    // Keep the primary's event loop running while the secondary waits for
+    // receipt. A synchronous in-thread sender starves Windows pipe reads.
+    QProcess secondary;
+    secondary.setProgram(QCoreApplication::applicationFilePath());
+    const QStringList queued{QStringLiteral("/tmp/a.3mf"), QStringLiteral("/tmp/b.3mf")};
+    secondary.setArguments(QStringList{QStringLiteral("--forward-paths"), name} + queued);
+    secondary.start();
+    QVERIFY2(secondary.waitForStarted(), qPrintable(secondary.errorString()));
+    QTRY_COMPARE_WITH_TIMEOUT(secondary.state(), QProcess::NotRunning, 15000);
+    QCOMPARE(secondary.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(secondary.exitCode(), 0);
 
-    // Live delivery: a secondary showing up while the primary is running is
-    // handed straight to the installed handler.
-    QStringList live;
+    // The secondary has already exited. Installing the handler must drain
+    // the queued batch synchronously, even without another event-loop turn.
     SingleInstanceGuard::setPathHandler(
-        [&live](const QStringList &paths) { live = paths; });
-    SingleInstanceGuard::forwardPaths({QStringLiteral("/tmp/c.3mf")});
-    QTRY_COMPARE(live, (QStringList{QStringLiteral("/tmp/c.3mf")}));
+        [&](const QStringList &paths) { deliveries.append(paths); });
+    QCOMPARE(deliveries, QList<QStringList>{queued});
+
+    const QStringList live{QStringLiteral("C:\\models\\part \u96f6.3mf")};
+    secondary.setArguments(QStringList{QStringLiteral("--forward-paths"), name} + live);
+    secondary.start();
+    QVERIFY2(secondary.waitForStarted(), qPrintable(secondary.errorString()));
+    QTRY_COMPARE_WITH_TIMEOUT(secondary.state(), QProcess::NotRunning, 15000);
+    QCOMPARE(secondary.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(secondary.exitCode(), 0);
+    QCOMPARE(deliveries, (QList<QStringList>{queued, live}));
+
+    // A complete JSON value without its terminator is still a partial frame.
+    QLocalSocket client;
+    client.connectToServer(SingleInstanceGuard::socketName());
+    QVERIFY(client.waitForConnected());
+    const QStringList split{QStringLiteral("/tmp/c.3mf")};
+    const QByteArray json = QJsonDocument(QJsonArray::fromStringList(split)).toJson(QJsonDocument::Compact);
+    QCOMPARE(client.write(json), json.size());
+    QTRY_COMPARE(client.bytesToWrite(), 0);
+    QCOMPARE(deliveries.size(), 2);
+    QCOMPARE(client.write("\n"), 1);
+    QTRY_COMPARE(deliveries, (QList<QStringList>{queued, live, split}));
+    QTRY_COMPARE(client.bytesAvailable(), 1);
+    QCOMPARE(client.readAll(), QByteArrayLiteral("+"));
+
+    // Invalid batches must not open a subset of their paths or get a receipt.
+    QLocalSocket invalid;
+    invalid.connectToServer(SingleInstanceGuard::socketName());
+    QVERIFY(invalid.waitForConnected());
+    const QByteArray malformed = QByteArrayLiteral("[\"/tmp/invalid.stl\",42]\n");
+    QCOMPARE(invalid.write(malformed), malformed.size());
+    QTRY_COMPARE(invalid.state(), QLocalSocket::UnconnectedState);
+    QCOMPARE(invalid.bytesAvailable(), 0);
+    QCOMPARE(deliveries.size(), 3);
 
     SingleInstanceGuard::stopPrimary();
+    QTRY_COMPARE(client.state(), QLocalSocket::UnconnectedState);
     QVERIFY(!SingleInstanceGuard::isAnotherInstanceAlive());
-    SingleInstanceGuard::setPathHandler(nullptr);
+    QVERIFY(!SingleInstanceGuard::forwardPaths(live));
     QVERIFY(SingleInstanceGuard::takeForwardedPaths().isEmpty());
 }
 
@@ -782,5 +825,22 @@ void ServiceSeamTests::pendingRecoveryRestoreAndDiscardLifecycle()
     QVERIFY(!QFile::exists(fresh.recoveryFilePath() + QStringLiteral(".tmp")));
 }
 
-QTEST_MAIN(ServiceSeamTests)
+int main(int argc, char **argv)
+{
+    if (argc >= 3 && QByteArray(argv[1]) == "--forward-paths")
+    {
+        QCoreApplication app(argc, argv);
+        const QStringList args = app.arguments();
+        app.setApplicationName(args.at(2));
+        if (SingleInstanceGuard::tryBecomePrimary())
+            return 1;
+        return SingleInstanceGuard::forwardPaths(args.mid(3)) ? 0 : 2;
+    }
+
+    QGuiApplication app(argc, argv);
+    app.setAttribute(Qt::AA_Use96Dpi);
+    ServiceSeamTests tests;
+    QTEST_SET_MAIN_SOURCE_PATH
+    return QTest::qExec(&tests, argc, argv);
+}
 #include "ServiceSeamTests.moc"
