@@ -1033,11 +1033,13 @@ private slots:
 
         const QString overrideDir = dir.filePath(QStringLiteral("overridden"));
         QVERIFY(QDir().mkpath(overrideDir));
+        const QString overriddenProject = dir.filePath(QStringLiteral("overridden.3mf"));
         QList<QByteArray> overrideLines;
         sliceToGcodeLines({
             QStringLiteral("--load"), projectPath,
             QStringLiteral("--load-settings"), overrideSettings.fileName(),
             QStringLiteral("--printer_settings_id"), QStringLiteral("Override Printer"),
+            QStringLiteral("--export-3mf"), overriddenProject,
             QStringLiteral("--arrange")
         }, overrideDir, &overrideLines);
         if (QTest::currentTestFailed())
@@ -1047,6 +1049,36 @@ private slots:
         verifyConfigValue(overrideLines, "print_settings_id", "Settings Process");
         verifyConfigValue(overrideLines, "filament_settings_id",
                           "\"Generic PLA @Creality\";;\"Custom;Semi\";\"Generic PETG @Creality\"");
+
+        // Reload the CLI export with no settings file or CLI overrides.
+        // Old OWzx aliases must not resurrect the project's previous IDs.
+        const QString reopenedDir = dir.filePath(QStringLiteral("overridden-reopened"));
+        QVERIFY(QDir().mkpath(reopenedDir));
+        QList<QByteArray> reopenedLines;
+        sliceToGcodeLines({"--load", overriddenProject, "--arrange"}, reopenedDir, &reopenedLines);
+        if (QTest::currentTestFailed())
+            return;
+        verifyConfigValue(reopenedLines, "printer_settings_id", "Override Printer");
+        verifyConfigValue(reopenedLines, "print_settings_id", "Settings Process");
+        verifyConfigValue(reopenedLines, "filament_settings_id",
+                          "\"Generic PLA @Creality\";;\"Custom;Semi\";\"Generic PETG @Creality\"");
+
+        const QString materialProject = dir.filePath(QStringLiteral("material.3mf"));
+        const auto materialExport = runCli({"--load", projectPath, "--filament_settings_id",
+                                            "OverridePLA;;CustomPETG", "--export-3mf", materialProject});
+        QVERIFY2(materialExport.finished && materialExport.exitStatus == QProcess::NormalExit
+                 && materialExport.exitCode == 0, qPrintable(materialExport.stderr_));
+        const QString materialDir = dir.filePath(QStringLiteral("material"));
+        QVERIFY(QDir().mkpath(materialDir));
+        QList<QByteArray> materialLines;
+        sliceToGcodeLines({"--load", materialProject, "--arrange"}, materialDir, &materialLines);
+        if (QTest::currentTestFailed())
+            return;
+        verifyConfigValue(materialLines, "filament_settings_id", "OverridePLA;;CustomPETG");
+        verifyConfigValue(materialLines, "printer_settings_id", "Creality CR-10 0.4 nozzle");
+        verifyConfigValue(materialLines, "printable_area", "0x0,300x0,300x300,0x300");
+        verifyConfigValue(materialLines, "printable_height", "400");
+        verifyConfigValue(materialLines, "gcode_flavor", "marlin");
     }
 
     void outOfBedProjectSliceFailsWithoutHanging()

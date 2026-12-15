@@ -11,7 +11,9 @@
 #include <QFileInfo>
 #include <QEventLoop>
 #include <QDir>
+#include <algorithm>
 #include <cmath>
+#include <initializer_list>
 
 #include <libslic3r/Model.hpp>
 #include <libslic3r/Print.hpp>
@@ -30,41 +32,58 @@ namespace {
 // Resolve a bed within each layer so a legacy bed_shape override can replace
 // a lower-priority printable_area without ever reaching the engine as a key.
 QHash<QString, QVariant> buildMergedPresetConfig(
-    const PresetService &presets, const QVariantMap &project,
-    const QVariantMap &resolvedProjectIds,
+    const QVariantMap &project, const QVariantList &embedded,
     const QHash<QString, QVariant> &settings, const QHash<QString, QString> &overrides)
 {
     QHash<QString, QVariant> merged;
     const auto area = QStringLiteral("printable_area");
     const auto legacy = QStringLiteral("bed_shape");
-    const auto apply = [&](const auto &layer) {
+    const auto apply = [&](auto &target, const auto &layer) {
         for (auto it = layer.cbegin(); it != layer.cend(); ++it)
             if (it.key() != area && it.key() != legacy)
-                merged.insert(it.key(), it.value());
+                target.insert(it.key(), it.value());
         for (const auto &key : {area, legacy}) {
             const auto it = layer.constFind(key);
             if (it != layer.cend() && !owzx::printableAreaPointsMm(QVariant(it.value())).isEmpty()) {
-                merged.insert(area, it.value());
+                target.insert(area, it.value());
                 break;
             }
         }
     };
+    // Resolve names within the highest layer that names each category.
+    // Aliases from a lower layer otherwise win again after saving a 3MF.
+    QVariantMap authored;
+    apply(authored, project);
+    const auto overlay = [&](const auto &layer) {
+        const auto replaceSelection = [&](std::initializer_list<QString> keys) {
+            if (std::any_of(keys.begin(), keys.end(), [&](const QString &key) { return layer.contains(key); }))
+                for (const auto &key : keys)
+                    authored.remove(key);
+        };
+        replaceSelection({"printer_preset_id", "printer_settings_id"});
+        replaceSelection({"print_preset_id", "print_settings_id"});
+        replaceSelection({"filament_presets", "filament_preset_id", "filament_settings_id"});
+        apply(authored, layer);
+    };
+    overlay(settings);
+    overlay(overrides);
+    PresetService presets(nullptr, PresetService::Startup::FactoryOnly);
+    const auto resolvedIds = presets.applyProjectPresetSelection(authored, embedded);
+
     // Resolve the printer first and use its compatible process and filament.
     // The three independent category lists have unrelated vendor ordering.
     const QString printer = presets.selectedPresetForCategory(PresetService::PrinterCat);
     const QString filament = presets.selectedPresetForCategory(PresetService::FilamentCat);
     const QString process = presets.selectedPresetForCategory(PresetService::PrintCat);
-    apply(presets.presetValues(printer));
-    apply(presets.presetValues(filament));
-    apply(presets.presetValues(process));
+    apply(merged, presets.presetValues(printer));
+    apply(merged, presets.presetValues(filament));
+    apply(merged, presets.presetValues(process));
     merged.insert(QStringLiteral("printer_settings_id"), printer);
     merged.insert(QStringLiteral("filament_settings_id"), QStringList{filament});
     merged.insert(QStringLiteral("filament_colour"), QStringList{presets.filamentColourForPreset(filament)});
     merged.insert(QStringLiteral("print_settings_id"), process);
-    apply(project);
-    apply(resolvedProjectIds);
-    apply(settings);
-    apply(overrides);
+    apply(merged, authored);
+    apply(merged, resolvedIds);
     if (!merged.contains(area))
         merged.insert(area, QStringLiteral("0x0,220x0,220x220,0x220"));
     return merged;
@@ -387,11 +406,8 @@ int CliRunner::run()
         QHash<QString, QVariant> settings;
         if (!loadSettingsPath_.isEmpty() && !loadSettingsJson(loadSettingsPath_, settings))
             return CLI_CONFIG_FILE_ERROR;
-        PresetService presets(nullptr, PresetService::Startup::FactoryOnly);
-        const QVariantMap resolvedProjectIds =
-            presets.applyProjectPresetSelection(projectPresetSelection_, projectEmbeddedPresets_);
         mergedConfig_ = buildMergedPresetConfig(
-            presets, projectPresetSelection_, resolvedProjectIds, settings, configOverrides_);
+            projectPresetSelection_, projectEmbeddedPresets_, settings, configOverrides_);
     }
 
     // Phase 241 (CLI-01): pre-slice transforms run after loading, before

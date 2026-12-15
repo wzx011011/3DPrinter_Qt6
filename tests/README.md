@@ -124,7 +124,7 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 
 从 `5a1393f5` 加入 PRESET-06 后，CLI 以空白配置启动，按 GUI 首启的机型兼容关系选择工艺与耗材。即使用户保存过其他选择，命令行也不读取或改写用户预设。项目中的值覆盖出厂值，`--load-settings` 覆盖项目，显式参数优先级最高。用 `CliTests::factoryDefaultsMatchFirstRun`、`explicitInputsOverrideFactoryDefaults` 和 `E2EWorkflowTests::userPrintOverridesSurviveStartupAndSlice` 分别检查输出、优先级和重启隔离。
 
-2026-12-15 在 macOS 上用上述两份门禁输入各重复切片两次。下表使用完成 PRESET-09 后的 Release CLI，SHA-256 以 `462961334d76` 开头。只显式指定常规层高 0.15 mm。每个模型两次的归一化输出逐行一致。K1C 的首层为 0.20 mm，按实际 `;Z:` 序列逐层加 0.15 mm，最后恰好到达模型顶部。方块与球均比旧组合少一层。默认工艺关闭圆弧拟合。
+2026-12-15 在 macOS 上用上述两份门禁输入各重复切片两次。下表使用完成 PRESET-09 后的 Release CLI，SHA-256 以 `462961334d76` 开头。补齐覆盖预设后另存的优先级后，`c0cfd00550bb` 再次对每个模型各切两次，归一化哈希均与前一版一致。只显式指定常规层高 0.15 mm。每个模型两次的归一化输出逐行一致。K1C 的首层为 0.20 mm，按实际 `;Z:` 序列逐层加 0.15 mm，最后恰好到达模型顶部。方块与球均比旧组合少一层。默认工艺关闭圆弧拟合。
 
 | 输入 | 首层至末层 Z（mm） | 换层数 | G1 | G2 + G3 | 运动指令 E 字和 | 文件标注用料 mm |
 |---|---|---:|---:|---:|---:|---:|
@@ -156,6 +156,8 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 在 `Metadata/project_settings.config` 中只保留 `printer_settings_id=Creality CR-10 0.4 nozzle`、`layer_height=0.16` 和 `wall_loops=3`。用 `--load <工程> --arrange --slice` 切片，再在 `--arrange` 前追加 `--load <STL>`。两份输出都应包含 CR-10 机型、Marlin、300 × 300 mm 床面、400 mm 打印高度、0.16 mm 层高和 3 层墙。保存工程时若已显式写入床面和高度，这两个项目值优先。追加模型不得清空工程配置。
 
 另用 `Metadata/process_settings_1.config` 与 `Metadata/filament_settings_1.config` 存放只覆盖部分参数的子预设。检查子预设的层高和温度、同类别父预设的外墙速度和流量比例、项目层覆盖的墙数，并在另存的 3MF 中确认两个内嵌项都还存在。
+
+用 `projectPresetIdsFollowActiveSelectionAndPreserveSlots` 核验同时含 OWzx 本地预设名和上游预设名的工程。对 `dd937aa2` 另存并重开时，命令行指定的打印机名和 JSON 指定的工艺名又变回原 CR-10 预设。原用例只验证了另存前的覆盖。修正后，每个类别先取最高优先级来源的名称，再解析同一来源内的别名及依赖默认值。追加测试在不传覆盖参数的全新 CLI 进程中重开，验证三个类别、耗材空槽和带分号的名称。仅由设置文件指定 CR-10 时也核对 Marlin、300 mm 方床及 400 mm 高度。
 
 无可切片对象时，`SliceService::failSliceStart` 在调用线程直接发送 `sliceFailed`。修复前 `CliRunner::runSlice` 会在收到失败后再进入等待，复现工程 60 秒后仍未退出。验收要求进程正常终止、退出码非零、错误中明确盘号及原因，且没有生成 G-code。超时与崩溃均判失败。
 
@@ -244,5 +246,13 @@ env -i HOME="$profile" CFFIXED_USER_HOME="$profile" OWZX_ISOLATED_HOME="$profile
 | 安装后 CLI | `258967b35772cfe0c68ce6239ddba8dbdb368ec90ad6c43845a51804c296de04` |
 | 系统保存框导出的 `owzx-slots09.gcode` | `e0047d9453421d94321ef8cab4cf4cf34c195ad6afcbfe885fd1c462b34be0a8` |
 | CLI 重开工程导出的 `sample_PLA_20m9s.gcode` | `46a7f280a128660dc3e9ab53d453ddcb96a0eb6bc44a706fb6f39ed0b4c7967b` |
+
+补齐另存时的预设优先级后，完整离屏测试再次通过（29 套，242.07 秒，1,315 项通过、零失败、零跳过，含跨卷导出）。同机三轮 40 万面切片为 516、527、485 ms，预览解析为 34、35、35 ms，均为 250 层。200 万面加载为 110、52、51 ms，场景展开均为 9 ms，拾取一致。两次隔离安装均通过。随包 CLI 的默认输出经归一化与上表版本逐行相同，并在独立目录实测了 CR-10 工程覆盖打印机、工艺、耗材名后另存重开。开发版 GUI 二进制 SHA-256 保持不变，安装版 GUI 重新签名，Mach-O UUID 相同。窗口操作记录来自上表版本。
+
+| 重打包产物 | SHA-256 |
+|---|---|
+| DMG | `55a974458f8f654b595e876ae06d3421a0c2861260a6d583d02845685e3af164` |
+| 安装后 GUI | `99b7d3c6fa91d2cb28e81acce1060146f621253630fb984b3d086b2cb3d6a0b1` |
+| 安装后 CLI | `84eff9978b6bbeff130bb1280fbfaf82c2ac9d7307dbb70f05fc442a29d9033c` |
 
 当前 OpenCV 动态库的最低版本标记为 macOS 27.2，链接目标为 27.0。本机 27.0 已完成上述流程，仍需在正式分发前核实最低系统兼容性。正式签名和公证待办。
