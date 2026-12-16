@@ -119,6 +119,12 @@ Item {
     property bool isFlowRateCalibration: calibrationVm.selectedIndex >= 0
                                          && calibrationVm.calibItemId(calibrationVm.selectedIndex) === "flow_rate"
 
+    readonly property bool paResult: calibrationVm.hasCalibrationResult
+                                     && calibrationVm.filamentPresetSaveSupported && !isFlowRateCalibration
+    // While editing, don't save a previously confirmed value behind incomplete text.
+    readonly property bool resultReady: calibrationVm.calibrationResultSavable
+                                        && (!paResult || kSpinBox.matchesCurrentK)
+
     Connections {
         target: root.calibrationVm
         function onSelectionChanged() { reloadSteps() }
@@ -752,13 +758,20 @@ Item {
                                             ResultSpinBox {
                                                 objectName: "calibration_primaryValue"
                                                 id: kSpinBox
+                                                readonly property real editedK: root.paResult && contentItem
+                                                    ? root.resultNumber(contentItem.text, locale) : NaN
+                                                readonly property bool validK: isFinite(editedK)
+                                                    && editedK >= from / factor && editedK <= to / factor
+                                                readonly property bool matchesCurrentK: validK
+                                                    && Math.round(editedK * factor) === Math.round(root.calibrationVm.currentKValue * factor)
                                                 value: Math.round((root.isFlowRateCalibration
                                                                    ? root.calibrationVm.currentFlowRate
-                                                                   : root.calibrationVm.currentKValue) * 1000)
-                                                from: Math.round(root.calibrationVm.primaryValueMin * 1000)
-                                                to: Math.round(root.calibrationVm.primaryValueMax * 1000)
-                                                stepSize: 1
-                                                decimals: 3
+                                                                   : root.calibrationVm.currentKValue) * factor)
+                                                from: Math.round(root.calibrationVm.primaryValueMin * factor)
+                                                to: Math.round(root.calibrationVm.primaryValueMax * factor)
+                                                // Preserve the fourth decimal accepted by the PA range editor.
+                                                stepSize: root.paResult ? 10 : 1
+                                                decimals: root.paResult ? 4 : 3
                                                 onValueModified: {
                                                     if (root.isFlowRateCalibration)
                                                         root.calibrationVm.currentFlowRate = realValue
@@ -881,7 +894,7 @@ Item {
                                             radius: Theme.radiusMD
                                             color: Theme.bgElevated
                                             border.width: 1
-                                            border.color: root.calibrationVm.hasCalibrationResult ? Theme.statusSuccess : Theme.borderSubtle
+                                            border.color: root.resultReady ? Theme.statusSuccess : Theme.borderSubtle
 
                                             ColumnLayout {
                                                 id: saveSummaryCol
@@ -897,12 +910,36 @@ Item {
                                                 }
 
                                                 Text {
-                                                    visible: root.calibrationVm.hasCalibrationResult
+                                                    visible: root.resultReady
                                                     Layout.fillWidth: true
                                                     elide: Text.ElideMiddle
-                                                    text: root.calibrationVm.calibrationResultSummary
+                                                    text: root.resultReady ? root.calibrationVm.calibrationResultSummary : ""
                                                     color: Theme.textSecondary
                                                     font.pixelSize: Theme.fontSizeSM
+                                                }
+
+                                                RowLayout {
+                                                    visible: root.paResult && !root.resultReady
+                                                    Layout.fillWidth: true
+                                                    spacing: Theme.spacingSM
+                                                    Text {
+                                                        Layout.fillWidth: true
+                                                        wrapMode: Text.WordWrap
+                                                        text: qsTr("请根据打印样件输入或确认本轮校准范围内的 K 值。")
+                                                        color: Theme.textSecondary
+                                                        font.pixelSize: Theme.fontSizeSM
+                                                    }
+                                                    CxButton {
+                                                        objectName: "calibration_confirmK"
+                                                        text: qsTr("确认 K 值")
+                                                        cxStyle: CxButton.Style.Secondary
+                                                        enabled: kSpinBox.validK
+                                                        onClicked: {
+                                                            if (!kSpinBox.matchesCurrentK)
+                                                                root.calibrationVm.currentKValue = kSpinBox.editedK
+                                                            root.calibrationVm.confirmCurrentKValue()
+                                                        }
+                                                    }
                                                 }
 
                                                 Text {
@@ -930,7 +967,7 @@ Item {
                                                         objectName: "calibration_savePreset"
                                                         text: qsTr("保存到预设")
                                                         cxStyle: CxButton.Style.Primary
-                                                        enabled: root.calibrationVm.hasCalibrationResult
+                                                        enabled: root.resultReady
                                                                  && root.calibrationVm.filamentPresetSaveSupported
                                                         onClicked: {
                                                             var ok = root.calibrationVm.saveCalibrationResultToPreset()
@@ -940,9 +977,10 @@ Item {
                                                     }
 
                                                     CxButton {
+                                                        objectName: "calibration_saveHistory"
                                                         text: qsTr("保存到历史")
                                                         cxStyle: CxButton.Style.Secondary
-                                                        enabled: root.calibrationVm.hasCalibrationResult
+                                                        enabled: root.resultReady
                                                         onClicked: root.calibrationVm.saveCalibrationResult()
                                                     }
                                                 }

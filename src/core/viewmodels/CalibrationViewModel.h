@@ -49,6 +49,7 @@ class CalibrationViewModel : public QObject
     Q_PROPERTY(bool showParamInputs READ showParamInputs NOTIFY calibrationParamsChanged)
     /// 校准结果摘要（对齐上游 CalibrationWizardSavePage）
     Q_PROPERTY(bool fineCalibrationAvailable READ fineCalibrationAvailable NOTIFY calibrationParamsChanged)
+    Q_PROPERTY(bool calibrationResultSavable READ calibrationResultSavable NOTIFY calibrationParamsChanged)
     Q_PROPERTY(bool hasCalibrationResult READ hasCalibrationResult NOTIFY calibrationParamsChanged)
     Q_PROPERTY(QString calibrationResultSummary READ calibrationResultSummary NOTIFY calibrationParamsChanged)
     /// Phase 125 (CALIB-02): user-editable calibration sweep range. READ returns
@@ -168,6 +169,8 @@ public:
     bool showParamInputs() const;
     bool fineCalibrationAvailable() const;
     bool hasCalibrationResult() const;
+    bool calibrationResultSavable() const;
+    Q_INVOKABLE bool confirmCurrentKValue();
     QString calibrationResultSummary() const;
 
     // Phase 125 (CALIB-02): range accessors/setters. The getter reads the
@@ -369,6 +372,7 @@ private:
     ConfigViewModel *m_configVm = nullptr;
     QString m_selectedFilamentPreset;
     QString m_resultFilament;
+    bool m_kConfirmed = false;
     float m_currentKValue = 0.0f;
     float m_currentFlowRate = 1.0f;
     float m_currentNValue = 0.4f;

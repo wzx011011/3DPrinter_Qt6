@@ -1902,6 +1902,22 @@
     <context>
         <name>CalibrationDialog</name>
         <message>
+            <source>多个数值用英文逗号分隔，留空使用默认值。</source>
+            <translation>多个数值用英文逗号分隔，留空使用默认值。</translation>
+        </message>
+        <message>
+            <source>速度（mm/s）</source>
+            <translation>速度（mm/s）</translation>
+        </message>
+        <message>
+            <source>加速度（mm/s²）</source>
+            <translation>加速度（mm/s²）</translation>
+        </message>
+        <message>
+            <source>打印数字</source>
+            <translation>打印数字</translation>
+        </message>
+        <message>
             <source>设置压力提前（PA）范围和步长。</source>
             <translation>设置压力提前（PA）范围和步长。</translation>
         </message>
@@ -2057,6 +2073,14 @@
     </context>
     <context>
         <name>CalibrationPage</name>
+        <message>
+            <source>请根据打印样件输入或确认本轮校准范围内的 K 值。</source>
+            <translation>请根据打印样件输入或确认本轮校准范围内的 K 值。</translation>
+        </message>
+        <message>
+            <source>确认 K 值</source>
+            <translation>确认 K 值</translation>
+        </message>
         <message>
             <location filename="../src/qml_gui/pages/CalibrationPage.qml" line="+201" />
             <source>Calibration Center</source>
@@ -2280,6 +2304,14 @@
     </context>
     <context>
         <name>CalibrationService</name>
+        <message>
+            <source>最小加速度必须大于最大速度。</source>
+            <translation>最小加速度必须大于最大速度。</translation>
+        </message>
+        <message>
+            <source>速度和加速度请填写正整数，多个数值用英文逗号分隔。</source>
+            <translation>速度和加速度请填写正整数，多个数值用英文逗号分隔。</translation>
+        </message>
         <message>
             <location filename="../src/core/services/CalibrationService.cpp" line="+399" />
             <source>Input Shaping Frequency</source>

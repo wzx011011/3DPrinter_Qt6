@@ -13,8 +13,6 @@
 #include <QDir>
 #include <QTemporaryFile>
 #include <QFileInfo>
-#include <QTextStream>
-#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -144,6 +142,11 @@ namespace {
 constexpr int kCalibModePA_Line    = static_cast<int>(Slic3r::CalibMode::Calib_PA_Line);
 constexpr int kCalibModePA_Pattern = static_cast<int>(Slic3r::CalibMode::Calib_PA_Pattern);
 constexpr int kCalibModePA_Tower   = static_cast<int>(Slic3r::CalibMode::Calib_PA_Tower);
+bool isPaMode(int mode)
+{
+    return mode == kCalibModePA_Line || mode == kCalibModePA_Tower || mode == kCalibModePA_Pattern;
+}
+
 constexpr int kCalibModeFlowRate   = static_cast<int>(Slic3r::CalibMode::Calib_Flow_Rate);
 constexpr int kCalibModeTempTower  = static_cast<int>(Slic3r::CalibMode::Calib_Temp_Tower);
 constexpr int kCalibModeVolSpeed   = static_cast<int>(Slic3r::CalibMode::Calib_Vol_speed_Tower);
@@ -226,13 +229,7 @@ void CalibrationService::initCalibrationCatalog()
         {"save",    tr("Save Result"), tr("Review calibration result and save to preset.")}
     };
 
-    // Phase 241 (PAGE-03): PA Pattern — upstream Plater::calib_pa routes
-    // Calib_PA_Pattern to _calib_pa_pattern (Plater.cpp:9408), which builds
-    // the pattern in-code via CalibPressureAdvancePattern (handle cube +
-    // per-layer custom G-code) and applies the SuggestedConfigCalibPAPattern
-    // overrides. OWzx mirrors the generation + dispatch with default config
-    // values (documented delta: preset-derived accel/jerk normalization is
-    // upstream-only; the sweep geometry itself is engine-generated).
+    // The job overlay generates custom G-code from the selected presets.
     CalibrationType paPattern;
     paPattern.id = "pa_pattern";
     paPattern.name = tr("PA Pattern");
@@ -758,6 +755,51 @@ void CalibrationService::setCalibRange(int typeIndex, double start, double end, 
 
 // -- WP2/WP3: unified parameter storage + save-step metadata ----------------
 
+namespace {
+struct PatternInputs {
+    QList<double> speeds;
+    QList<double> accelerations;
+    QString error;
+};
+
+PatternInputs parsePatternInputs(const CalibrationType &type)
+{
+    PatternInputs result;
+    if (type.calibMode != kCalibModePA_Pattern)
+        return result;
+    const auto parse = [](const QString &text, QList<double> &values) {
+        if (text.trimmed().isEmpty())
+            return true;
+        for (const auto &group : text.split(QLatin1Char(','))) {
+            if (group.trimmed().isEmpty())
+                return false;
+            for (const auto &token : group.simplified().split(QLatin1Char(' '))) {
+                bool ok = false;
+                const int value = token.toInt(&ok);
+                if (!ok || value <= 0)
+                    return false;
+                values.append(value);
+            }
+        }
+        return true;
+    };
+    if (!parse(type.patternSpeeds, result.speeds) || !parse(type.patternAccelerations, result.accelerations))
+        result.error = CalibrationService::tr("速度和加速度请填写正整数，多个数值用英文逗号分隔。");
+    else if (!result.speeds.empty() && !result.accelerations.empty()
+             && *std::min_element(result.accelerations.cbegin(), result.accelerations.cend())
+                <= *std::max_element(result.speeds.cbegin(), result.speeds.cend()))
+        result.error = CalibrationService::tr("最小加速度必须大于最大速度。");
+    return result;
+}
+}
+
+QString CalibrationService::patternInputError(int typeIndex) const
+{
+    if (typeIndex < 0 || typeIndex >= m_calibTypes.size())
+        return {};
+    return parsePatternInputs(m_calibTypes[typeIndex]).error;
+}
+
 QVariant CalibrationService::calibParam(int typeIndex, const QString &fieldId) const
 {
     if (typeIndex < 0 || typeIndex >= m_calibTypes.size())
@@ -766,6 +808,10 @@ QVariant CalibrationService::calibParam(int typeIndex, const QString &fieldId) c
     if (fieldId == QLatin1String("start")) return t.calibStart;
     if (fieldId == QLatin1String("end")) return t.calibEnd;
     if (fieldId == QLatin1String("step")) return t.calibStep;
+    if (t.calibMode == kCalibModePA_Pattern) {
+        if (fieldId == QLatin1String("speeds")) return t.patternSpeeds;
+        if (fieldId == QLatin1String("accelerations")) return t.patternAccelerations;
+    }
     if (fieldId == QLatin1String("print_numbers")) return t.printNumbers;
     if (fieldId == QLatin1String("nozzle_based_resize")) return t.nozzleBasedResize;
     if (fieldId == QLatin1String("test_model")) return t.testModel;
@@ -782,6 +828,12 @@ bool CalibrationService::setCalibParam(int typeIndex, const QString &fieldId, co
     if (typeIndex < 0 || typeIndex >= m_calibTypes.size())
         return false;
     CalibrationType &t = m_calibTypes[typeIndex];
+    if (t.calibMode == kCalibModePA_Pattern
+        && (fieldId == QLatin1String("speeds") || fieldId == QLatin1String("accelerations"))) {
+        auto &text = fieldId == QLatin1String("speeds") ? t.patternSpeeds : t.patternAccelerations;
+        text = value.toString();
+        return true;
+    }
     if (fieldId == QLatin1String("nozzle_based_resize") && (t.calibMode == kCalibModeTempTower || t.calibMode == kCalibModeVFA)) {
         t.nozzleBasedResize = value.toBool();
         return true;
@@ -1019,6 +1071,39 @@ void CalibrationService::setStatus(int typeIndex, CalibrationStatus status)
 
 // --- Actions ---
 
+bool CalibrationService::ownsPaModel(int mode) const
+{
+    return isPaMode(mode) && mode == m_paMode && m_paObjectId && m_projectService
+        && m_projectService->modelCount() == 1 && m_projectService->plateCount() == 1
+        && m_projectService->currentProjectPath().isEmpty()
+        && m_projectService->objectStableId(0) == m_paObjectId
+        && m_projectService->projectStateFingerprint() == m_paFingerprint;
+}
+
+void CalibrationService::rememberPaModel(int mode)
+{
+    disconnect(m_paEdited);
+    m_paMode = mode;
+    m_paObjectId = m_projectService->objectStableId(0);
+    m_paFingerprint = m_projectService->projectStateFingerprint();
+    m_paEdited = connect(m_projectService, &ProjectService::projectChanged,
+        this, [this] { m_paObjectId = 0; }, Qt::SingleShotConnection);
+}
+
+bool CalibrationService::ownsSlice() const
+{
+    return m_isRunning && m_sliceGeneration && m_sliceService
+        && m_sliceGeneration == m_sliceService->sliceGeneration();
+}
+
+void CalibrationService::startCalibrationSlice()
+{
+    // beginSlice increments the generation before emitting its first signal.
+    // Reserve it now so a direct slicingChanged handler can cancel immediately.
+    m_sliceGeneration = m_sliceService->sliceGeneration() + 1;
+    m_sliceService->startCurrentPlate(m_material);
+}
+
 void CalibrationService::startCalibration(int itemIndex)
 {
     startWithMaterial(itemIndex, {});
@@ -1042,6 +1127,11 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
     }
     const int mode = m_calibTypes[itemIndex].calibMode;
     const auto &range = m_calibTypes[itemIndex];
+    const auto pattern = parsePatternInputs(range);
+    if (!pattern.error.isEmpty()) {
+        emit calibrationFinished(false);
+        return;
+    }
     if (mode == kCalibModeVolSpeed
         && !OWzx::validVolumetricRange(range.calibStart, range.calibEnd, range.calibStep)) {
         emit calibrationFinished(false);
@@ -1063,8 +1153,8 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
         emit calibrationFinished(false);
         return;
     }
-    if (mode == kCalibModePA_Tower
-        && !OWzx::validPaTowerRange(range.calibStart, range.calibEnd, range.calibStep)) {
+    if (isPaMode(mode)
+        && !OWzx::validPaRange(range.calibStart, range.calibEnd, range.calibStep)) {
         emit calibrationFinished(false);
         return;
     }
@@ -1074,7 +1164,9 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
     const bool ownsFlowModel = flow && m_projectService && !m_flowSource.isEmpty()
         && m_projectService->sourceFilePath() == m_flowSource
         && m_projectService->projectStateFingerprint() == m_flowFingerprint;
-    if (needsIsolatedGeometry && m_projectService && m_projectService->modelCount() > 0 && !ownsFlowModel) {
+    const bool reusePa = ownsPaModel(mode);
+    if (needsIsolatedGeometry && m_projectService && m_projectService->modelCount() > 0
+        && !ownsFlowModel && !reusePa) {
         // Upstream starts these jobs in a new calibration project. Until OWzx
         // owns an isolated model context, fail closed instead of replacing or
         // mutating the user's live workspace.
@@ -1098,6 +1190,8 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
         return;
     }
 
+    const quint64 serial = ++m_runSerial;
+    m_sliceGeneration = 0;
     m_material = material;
     m_currentItem = itemIndex;
     m_progress = 0;
@@ -1109,6 +1203,8 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
     emit progressChanged();
     emit stepChanged();
 
+    if (!m_isRunning || serial != m_runSerial)
+        return;
     bool dispatchedRealSlice = false;
     // v2.7 P1: real calibration via SliceService (path B, mirrors upstream CalibUtils::send_to_print).
     // Set Print.calib_params, run the full slice->export pipeline; GCode::do_export then takes the
@@ -1134,27 +1230,35 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
             emit calibrationSliceRequested(calibType.calibMode, calibType.calibStart, calibType.calibEnd,
                                            calibType.calibStep, calibType.printNumbers, projectName);
 
-            // Phase 241 (PAGE-03): PA Pattern bypasses the tower-model path —
-            // its geometry + sweep come from in-code generation
-            // (CalibPressureAdvancePattern), mirroring upstream
-            // Plater::_calib_pa_pattern (Plater.cpp:9418-9563).
-            if (calibType.calibMode == kCalibModePA_Pattern) {
-                if (generateAndDispatchPaPattern(projectName)) {
-                    dispatchedRealSlice = true;
-                } else {
-                    qWarning("[Calib] PA pattern generation failed - aborting");
-                    setStatus(itemIndex, CalibrationStatus::Failed);
-                    m_isRunning = false;
-                    emit isRunningChanged();
-                    emit calibrationFinished(false);
+            if (!m_isRunning || serial != m_runSerial)
+                return;
+            if (reusePa && (!ownsPaModel(mode) || m_projectService->loading()
+                            || m_projectService->isSaving())) {
+                onSliceFailed(QStringLiteral("PA calibration project changed"));
+                return;
+            }
+
+            // The pattern needs a printable handle. The slice overlay sizes
+            // and positions it using the resolved nozzle, process and bed.
+            if (mode == kCalibModePA_Pattern && !reusePa) {
+                if (!m_projectService || m_projectService->loading() || m_projectService->isSaving()
+                    || m_projectService->modelCount() || !m_projectService->currentProjectPath().isEmpty()
+                    || m_projectService->plateCount() > 1 || m_sliceService->slicing()
+                    || m_sliceService->exportBusy() || m_projectService->addPrimitiveToPlate(0, {5, 5, 1}) < 0) {
+                    onSliceFailed(QStringLiteral("PA pattern requires an empty, idle project"));
                     return;
                 }
+                if (serial != m_runSerial)
+                    return;
+                rememberPaModel(mode);
+                if (!m_isRunning)
+                    return;
             }
 
             // Never run a tower sweep on ordinary plate geometry if loading
             // the required calibration asset failed or the project is busy.
             const QString towerQrc = towerModelQrcPathForMode(calibType.calibMode, m_flowRatePass, testModel);
-            if (!towerQrc.isEmpty()) {
+            if (!towerQrc.isEmpty() && !reusePa) {
                 if (!m_projectService || m_projectService->loading() || m_projectService->isSaving()
                     || m_sliceService->slicing()) {
                     onSliceFailed(QStringLiteral("Calibration project unavailable"));
@@ -1167,10 +1271,18 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
                 }
                 m_pendingCalibTowerLoad = true;
                 const auto loaded = connect(m_projectService, &ProjectService::loadFinished, this,
-                    [this, run = calibType, flow, path, vfaLayerHeight](bool ok, const QString &message) {
-                        if (!m_pendingCalibTowerLoad) return;
+                    [this, run = calibType, flow, path, vfaLayerHeight, serial, project = m_projectService]
+                    (bool ok, const QString &message) {
+                        if (serial != m_runSerial || m_projectService != project) return;
+                        // Cancellation can arrive after model adoption, before this
+                        // signal. Keep the owned PA model retryable in that case.
+                        const bool loadedPa = ok && isPaMode(run.calibMode) && project->sourceFilePath() == path;
+                        if (loadedPa)
+                            rememberPaModel(run.calibMode);
+                        if (!m_pendingCalibTowerLoad || !m_isRunning) return;
                         m_pendingCalibTowerLoad = false;
-                        if (!ok || !m_sliceService || m_sliceService->slicing() || m_sliceService->exportBusy()) {
+                        if (!ok || !m_sliceService || m_sliceService->slicing() || m_sliceService->exportBusy()
+                            || (isPaMode(run.calibMode) && (!loadedPa || !ownsPaModel(run.calibMode)))) {
                             onSliceFailed(message);
                             return;
                         }
@@ -1184,11 +1296,11 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
                         m_sliceService->setCalibParams(run.calibMode, run.calibStart, run.calibEnd,
                             run.calibStep, run.printNumbers, run.testModel, run.freqStartX,
                             run.freqEndX, run.freqStartY, run.freqEndY, run.shaperType, run.nozzleBasedResize, vfaLayerHeight);
-                        m_sliceService->startCurrentPlate(m_material);
+                        startCalibrationSlice();
                     }, Qt::SingleShotConnection);
                 const bool isolated = flow || mode == kCalibModeTempTower || mode == kCalibModeVFA
                     || mode == kCalibModeVolSpeed || mode == kCalibModeRetract
-                    || mode == kCalibModePA_Tower;
+                    || mode == kCalibModePA_Tower || mode == kCalibModePA_Line;
                 const bool started = isolated
                     ? m_projectService->loadCalibrationModel(path, ownsFlowModel ? m_flowSource : QString{})
                     : m_projectService->loadFile(path);
@@ -1207,12 +1319,17 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
             }
 
             if (!dispatchedRealSlice) {
+                if (m_sliceService->slicing() || m_sliceService->exportBusy()) {
+                    onSliceFailed(QStringLiteral("Calibration slice unavailable"));
+                    return;
+                }
                 m_sliceService->setCalibParams(calibType.calibMode, calibType.calibStart, calibType.calibEnd,
                                                calibType.calibStep, calibType.printNumbers, testModel,
                                                calibType.freqStartX, calibType.freqEndX,
                                                calibType.freqStartY, calibType.freqEndY,
-                                               calibType.shaperType);
-                m_sliceService->startCurrentPlate(m_material);
+                                               calibType.shaperType, calibType.nozzleBasedResize, vfaLayerHeight,
+                                               pattern.speeds, pattern.accelerations);
+                startCalibrationSlice();
                 dispatchedRealSlice = true;
                 qDebug("[Calib] calib slice dispatched: mode=%d start=%.3f end=%.3f step=%.4f",
                        calibType.calibMode, calibType.calibStart, calibType.calibEnd, calibType.calibStep);
@@ -1236,15 +1353,18 @@ void CalibrationService::cancelCalibration()
 {
     if (!m_isRunning) return;
     m_timer->stop();
+    const bool cancelSlice = ownsSlice() && m_sliceService->slicing();
     m_isRunning = false;
+    m_sliceGeneration = 0;
+    if (cancelSlice)
+        m_sliceService->cancelSlice();
 
-    // Phase 197: if a dedicated tower-model load is in flight, drop the
-    // one-shot loadFinished connection so the deferred slice never starts.
-    if (m_pendingCalibTowerLoad && m_projectService) {
-        disconnect(m_projectService, &ProjectService::loadFinished, this, nullptr);
-        m_projectService->cancelLoad();
-    }
+    // Disarm dispatch first. The one-shot completion still records an
+    // already committed PA model, but cannot start the cancelled run.
+    const bool cancelLoad = m_pendingCalibTowerLoad && m_projectService;
     m_pendingCalibTowerLoad = false;
+    if (cancelLoad)
+        m_projectService->cancelLoad();
 
     // Revert to NotStarted on cancel
     if (m_currentItem >= 0)
@@ -1316,6 +1436,15 @@ float CalibrationService::historyNozzleDiameter(int index) const
 QString CalibrationService::historyTimestamp(int index) const
 {
     return (index >= 0 && index < m_history.size()) ? m_history[index].timestamp : QString{};
+}
+
+bool CalibrationService::historyHasUserReading(int index) const
+{
+    if (index < 0 || index >= m_history.size()) return false;
+    const auto &entry = m_history[index];
+    // Legacy sweeps saved either their endpoint or a placeholder guidance row.
+    // An explicit user reading of zero is valid.
+    return !entry.hasRealReadback && entry.notes != manualInterpretationNote(entry.name);
 }
 
 bool CalibrationService::historyHasRealReadback(int index) const
@@ -1428,76 +1557,6 @@ void CalibrationService::persistHistoryToDisk()
     file.close();
 }
 
-// Phase 125 (CALIB-03): parse the last PA K-value the slice engine wrote into
-// the generated G-code. Mirrors upstream GCodeWriter::set_pressure_advance
-// (GCodeWriter.cpp:370-392) which emits one of:
-//   Marlin/BBL   -> "M900 K<value> [L1000 M10 ] ; Override pressure advance"
-//   Klipper      -> "SET_PRESSURE_ADVANCE ADVANCE=<value>"
-//   RepRap       -> "M572 D0 S<value>"
-//   Repetier     -> "M233 X<value> Y<value>"
-// We scan the whole file and keep the LAST match (the engine writes the final
-// PA value last, after any per-layer overrides). Returns false when no marker
-// is present (the honest "no machine-readable readback" case for non-PA modes
-// or a failed slice). Reference: upstream CalibUtils never reads the K back
-// from G-code -- it stores the configured value -- so this is the OWzx-native
-// readback path that closes the CALIB-03 mock gap.
-bool CalibrationService::parsePressureAdvanceFromGcode(const QString &gcodePath, float &outK)
-{
-    if (gcodePath.isEmpty()) return false;
-    QFile file(gcodePath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        qWarning("[Calib] PA readback: cannot open gcode %s",
-                 gcodePath.toUtf8().constData());
-        return false;
-    }
-
-    // Order matters: check the Klipper/RepRap/Repetier patterns BEFORE the
-    // generic M900 K so a flavor that emits a different marker still matches.
-    // Each regex is anchored to the start of a G-code line (after optional
-    // whitespace) and requires the numeric value immediately after the prefix
-    // (mirrors the exact string GCodeWriter writes).
-    static const QRegularExpression patterns[] = {
-        // Klipper: "SET_PRESSURE_ADVANCE ADVANCE=0.045"
-        QRegularExpression(QStringLiteral("(?:^|\\n)\\s*SET_PRESSURE_ADVANCE\\s+ADVANCE=([0-9]+(?:\\.[0-9]+)?)")),
-        // RepRap: "M572 D0 S0.045"
-        QRegularExpression(QStringLiteral("(?:^|\\n)\\s*M572\\s+D0\\s+S([0-9]+(?:\\.[0-9]+)?)")),
-        // Repetier: "M233 X0.045 Y..." (X is the K/linear component)
-        QRegularExpression(QStringLiteral("(?:^|\\n)\\s*M233\\s+X([0-9]+(?:\\.[0-9]+)?)")),
-        // Marlin/BBL: "M900 K0.045" (optionally followed by L1000 M10)
-        QRegularExpression(QStringLiteral("(?:^|\\n)\\s*M900\\s+K([0-9]+(?:\\.[0-9]+)?)")),
-    };
-
-    bool found = false;
-    float lastK = 0.0f;
-    QTextStream in(&file);
-    in.setEncoding(QStringConverter::Utf8);
-    while (!in.atEnd()) {
-        const QString line = in.readLine();
-        for (const auto &re : patterns) {
-            const QRegularExpressionMatch m = re.match(line);
-            if (m.hasMatch()) {
-                bool ok = false;
-                const float v = m.captured(1).toFloat(&ok);
-                if (ok && v >= 0.0f) {
-                    lastK = v;
-                    found = true;
-                }
-                break; // a line matches at most one flavor
-            }
-        }
-    }
-
-    if (found) {
-        outK = lastK;
-        qDebug("[Calib] PA readback: parsed K=%.4f from %s",
-               outK, gcodePath.toUtf8().constData());
-    } else {
-        qDebug("[Calib] PA readback: no M900 K / SET_PRESSURE_ADVANCE marker in %s",
-               gcodePath.toUtf8().constData());
-    }
-    return found;
-}
-
 // Phase 125 (CALIB-03): honest manual-interpretation guidance for the tower
 // modes whose result is read from the physical print (band/layer inspection),
 // not from a machine-readable marker. Upstream CalibUtils never auto-parses
@@ -1558,7 +1617,7 @@ void CalibrationService::onTick()
             // reads the calibration print by eye (mirrors upstream CalibUtils,
             // which has no auto-readback for the timer-only fallback either).
             const int mode = m_calibTypes[m_currentItem].calibMode;
-            if (mode != kCalibModePA_Pattern && mode != kCalibModePA_Tower) {
+            if (!isPaMode(mode)) {
                 addHistoryEntry(
                     m_calibTypes[m_currentItem].name,
                     m_material.name,
@@ -1580,7 +1639,7 @@ void CalibrationService::onTick()
 void CalibrationService::onSliceProgressUpdated(int percent, const QString &label)
 {
     Q_UNUSED(label);
-    if (!m_isRunning || m_pendingCalibTowerLoad) return;
+    if (!m_isRunning || (m_sliceService && !ownsSlice())) return;
     m_progress = qBound(0, percent, 100);
     emit progressChanged();
 
@@ -1601,7 +1660,7 @@ void CalibrationService::onSliceProgressUpdated(int percent, const QString &labe
 void CalibrationService::onSliceFinished(const QString &estimatedTime)
 {
     Q_UNUSED(estimatedTime);
-    if (!m_isRunning || m_pendingCalibTowerLoad) return;
+    if (!m_isRunning || (m_sliceService && !ownsSlice())) return;
     m_progress = 100;
     m_isRunning = false;
     m_timer->stop();
@@ -1613,46 +1672,9 @@ void CalibrationService::onSliceFinished(const QString &estimatedTime)
         setStatus(m_currentItem, CalibrationStatus::Completed);
         emit stepChanged();
 
-        // Phase 125 (CALIB-03) + Phase 241 (PAGE-03): real K-value readback
-        // replaces the mock 0.04f + item*0.01. For the PA modes (PA_Line,
-        // PA_Pattern, PA_Tower) the slice engine wrote an M900 K /
-        // SET_PRESSURE_ADVANCE marker into the generated G-code; we parse it
-        // now and store the REAL value with hasRealReadback=true. For every
-        // other mode (FlowRate/TempTower/Vol_speed/VFA/Retraction) the
-        // outcome is read from the physical print (band/layer inspection)
-        // -- upstream CalibUtils never auto-parses those either -- so we
-        // store the honest manual-interpretation note with kValue=0 and
-        // hasRealReadback=false. No fabricated values.
-        const int calibMode = m_calibTypes[m_currentItem].calibMode;
-        const QString modeName = m_calibTypes[m_currentItem].name;
-        float realK = 0.0f;
-        bool parsed = false;
-        if ((calibMode == kCalibModePA_Line || calibMode == kCalibModePA_Pattern
-             || calibMode == kCalibModePA_Tower)
-            && m_sliceService) {
-            const QString gcodePath = m_sliceService->outputPath();
-            parsed = parsePressureAdvanceFromGcode(gcodePath, realK);
-        }
-
-        const bool requiresUserSelection = calibMode == kCalibModePA_Pattern
-            || calibMode == kCalibModePA_Tower;
-        if (requiresUserSelection) {
-            // Upstream saves Pattern/Tower only after the user selects the best
-            // row or height. The sweep endpoint is not a measured result.
-        } else if (parsed) {
-            addHistoryEntry(
-                modeName,
-                m_material.name,
-                realK,
-                0.4f,
-                QDateTime::currentDateTime().toString(Qt::ISODate),
-                true,                                       // hasRealReadback
-                QStringLiteral("PA K-value read back from sliced G-code (M900 K / SET_PRESSURE_ADVANCE).")
-            );
-        } else {
-            // Honest path: no machine-readable marker (non-PA mode, or PA slice
-            // that produced no marker). Document that the user interprets the
-            // print manually; never store a fabricated K.
+        // A PA sweep encodes test values. Only the user's choice is a result.
+        if (!isPaMode(type.calibMode)) {
+            const QString modeName = type.name;
             addHistoryEntry(
                 modeName,
                 m_material.name,
@@ -1688,6 +1710,8 @@ void CalibrationService::onSliceFailed(const QString &message)
 void CalibrationService::setSliceService(SliceService *slice)
 {
     if (m_sliceService == slice) return;
+    if (m_isRunning)
+        cancelCalibration();
     if (m_sliceService) {
         disconnect(m_sliceService, nullptr, this, nullptr);
     }
@@ -1698,7 +1722,16 @@ void CalibrationService::setSliceService(SliceService *slice)
         connect(m_sliceService, &SliceService::sliceFinished,
                 this, &CalibrationService::onSliceFinished);
         connect(m_sliceService, &SliceService::sliceFailed,
-                this, &CalibrationService::onSliceFailed);
+                this, [this](const QString &message) {
+                    if (ownsSlice())
+                        onSliceFailed(message);
+                });
+        // A synchronous preflight failure never reaches beginSlice. A reset
+        // cancels the active request and suppresses its completion signal.
+        connect(m_sliceService, &SliceService::sliceStateChanged, this, [this] {
+            if (m_isRunning && m_sliceGeneration && !ownsSlice())
+                onSliceFailed(m_sliceService->statusLabel());
+        });
     }
 }
 
@@ -1708,6 +1741,11 @@ void CalibrationService::setProjectService(ProjectService *project)
     // (created in BackendContext). We only store the pointer for the tower
     // loadFile() path; no signal wiring is needed because loadFile emits its
     // own loadFinished and we do not block on it here.
+    if (m_projectService == project) return;
+    if (m_isRunning)
+        cancelCalibration();
+    disconnect(m_paEdited);
+    m_paObjectId = 0;
     m_projectService = project;
 }
 
@@ -1719,11 +1757,9 @@ void CalibrationService::setProjectService(ProjectService *project)
 //   calib_retraction      -> resources/calib/retraction/retraction_tower.drc         (Plater.cpp:17778)
 //   _calib_pa_tower       -> resources/calib/pressure_advance/tower_with_seam.drc    (Plater.cpp:17156)
 //   calib_flow_rate       -> resources/calib/filament_flow/flowrate-test-passN.3mf   (Plater.cpp:9784-9791)
-// The bundled copies live under qrc:/qml/assets/calib/ (registered in
-// qml.qrc). PA_Line (engine-drawn lines) and PA_Pattern (in-code generated)
-// intentionally have no tower model here: their geometry is generated by the
-// slicing engine / CalibPressureAdvancePattern, so those modes keep using the
-// current-plate geometry / the generation path.
+//   calib_pa (Line)       -> resources/calib/pressure_advance/pressure_advance_test.drc (Plater.cpp:16885)
+// PA Line still needs its bundled model even though the engine draws the lines.
+// PA Pattern generates geometry separately in CalibPressureAdvancePattern.
 QString CalibrationService::towerModelQrcPathForMode(int calibMode, int flowRatePass, int testModel)
 {
     switch (calibMode) {
@@ -1733,6 +1769,7 @@ QString CalibrationService::towerModelQrcPathForMode(int calibMode, int flowRate
         case kCalibModeVolSpeed: return QStringLiteral(":/qml/assets/calib/SpeedTestStructure.drc");
         case kCalibModeVFA: return QStringLiteral(":/qml/assets/calib/vfa.drc");
         case kCalibModeRetract: return QStringLiteral(":/qml/assets/calib/retraction_tower.drc");
+        case kCalibModePA_Line: return QStringLiteral(":/qml/assets/calib/pressure_advance_test.drc");
         // Phase 241 (PAGE-03): PA Tower uses the upstream tower-with-seam
         // model; the engine sweeps PA per layer (GCode.cpp:3721).
         case kCalibModePA_Tower: return QStringLiteral(":/qml/assets/calib/tower_with_seam.drc");
@@ -1773,98 +1810,6 @@ int CalibrationService::calibModePaLine() { return kCalibModePA_Line; }
 int CalibrationService::calibModePaPattern() { return kCalibModePA_Pattern; }
 int CalibrationService::calibModePaTower() { return kCalibModePA_Tower; }
 int CalibrationService::calibModeFlowRate() { return kCalibModeFlowRate; }
-
-// Phase 241 (PAGE-03): in-code PA Pattern generation, mirroring upstream
-// Plater::_calib_pa_pattern (Plater.cpp:9418-9563). The upstream flow:
-// add a handle cube, apply the SuggestedConfigCalibPAPattern overrides
-// (retraction off, fixed accel/jerk, optimal PA speed), construct
-// CalibPressureAdvancePattern over the full config, and let it write the
-// pattern into the model as per-layer custom G-code (consumed by
-// Print.cpp:470 through model.plates_custom_gcodes). OWzx mirrors the
-// generation with default-config values. Documented deltas: (a) the preset-
-// derived accel/jerk normalization collapses to engine defaults, (b) the
-// anchor is a regular printable cube primitive instead of an INVALID-type
-// handle cube (the pattern itself is drawn entirely by the generated custom
-// G-code, the cube only anchors the print).
-bool CalibrationService::generateAndDispatchPaPattern(const QString &projectName)
-{
-    if (!m_projectService || !m_sliceService)
-        return false;
-    Slic3r::Model *model = m_projectService->rawModel();
-    if (!model)
-        return false;
-
-    try {
-        // Anchor object: upstream adds a Cube handle first
-        // (Plater.cpp:9421 load_generic_subobject("Cube", INVALID)).
-        if (model->objects.empty() || model->objects.front()->volumes.empty())
-            if (m_projectService->addPrimitiveToPlate(0) < 0)
-                return false;
-
-        const auto &calibType = m_calibTypes[m_currentItem];
-        Slic3r::Calib_Params params;
-        params.mode = Slic3r::CalibMode::Calib_PA_Pattern;
-        params.start = calibType.calibStart;
-        params.end = calibType.calibEnd;
-        params.step = calibType.calibStep;
-        params.print_numbers = calibType.printNumbers;
-
-        Slic3r::DynamicPrintConfig config =
-            Slic3r::DynamicPrintConfig::full_print_config();
-        // Upstream retraction overrides for a clean PA readout
-        // (Plater.cpp:9430-9433).
-        config.set_key_value("wipe", new Slic3r::ConfigOptionBool{false});
-        config.set_key_value("retract_when_changing_layer", new Slic3r::ConfigOptionBool{false});
-        config.set_key_value("filament_retract_when_changing_layer",
-                             new Slic3r::ConfigOptionBoolsNullable{false});
-        config.set_key_value("filament_wipe", new Slic3r::ConfigOptionBoolsNullable{false});
-        // SuggestedConfigCalibPAPattern overrides (8b93cc5df Calib.hpp:293-302;
-        // the float overrides member is floats_pairs).
-        // floats_pairs values are default vectors; upstream takes the first
-        // element into a ConfigOptionFloatsNullable (Plater.cpp:13664-13666).
-        for (const auto &pair : Slic3r::SuggestedConfigCalibPAPattern().floats_pairs)
-            config.set_key_value(
-                pair.first,
-                new Slic3r::ConfigOptionFloatsNullable{
-                    pair.second.empty() ? 0.0 : pair.second[0]});
-        for (const auto &pair : Slic3r::SuggestedConfigCalibPAPattern().nozzle_ratio_pairs) {
-            const double nozzle = config.opt_float("nozzle_diameter", 0);
-            config.set_key_value(pair.first,
-                                 new Slic3r::ConfigOptionFloatOrPercent(
-                                     nozzle * pair.second / 100, false));
-        }
-        for (const auto &pair : Slic3r::SuggestedConfigCalibPAPattern().int_pairs)
-            config.set_key_value(pair.first, new Slic3r::ConfigOptionInt(pair.second));
-        config.set_key_value(Slic3r::SuggestedConfigCalibPAPattern().brim_pair.first,
-                             new Slic3r::ConfigOptionEnum<Slic3r::BrimType>(
-                                 Slic3r::SuggestedConfigCalibPAPattern().brim_pair.second));
-
-        // Generate the pattern into the live model (writes
-        // model.plates_custom_gcodes for the current plate; consumed by
-        // Print.cpp:470 during slicing). 8b93cc5df takes the anchor
-        // ModelObject& directly, exactly like upstream passes its handle
-        // cube (Plater.cpp:13719-13728).
-        Slic3r::ModelObject &anchorObject = *model->objects.front();
-        Slic3r::CalibPressureAdvancePattern paPattern(
-            params, config, /*is_bbl_machine=*/false, anchorObject,
-            Slic3r::Vec3d::Zero());
-        paPattern.generate_custom_gcodes(config, /*is_bbl_machine=*/false,
-                                         anchorObject, Slic3r::Vec3d::Zero());
-
-        m_sliceService->setCalibParams(kCalibModePA_Pattern, calibType.calibStart,
-                                       calibType.calibEnd, calibType.calibStep,
-                                       calibType.printNumbers);
-        m_sliceService->startCurrentPlate(m_material);
-        qDebug("[Calib] PA pattern generated in-code and dispatched");
-        return true;
-    } catch (const std::exception &ex) {
-        qWarning("[Calib] PA pattern generation threw: %s", ex.what());
-        return false;
-    } catch (...) {
-        qWarning("[Calib] PA pattern generation threw an unknown exception");
-        return false;
-    }
-}
 
 // Phase 197: libslic3r's Model::read_from_file uses plain filesystem I/O
 // (load_stl/load_step via boost::nowide), so it cannot read Qt's virtual qrc

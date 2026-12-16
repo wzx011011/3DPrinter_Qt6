@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QList>
 #include <QMap>
 #include <QHash>
 #include <QVariant>
@@ -160,6 +161,8 @@ struct PlateSliceArtifacts {
 struct SliceStepTiming;
 
 struct PlateSliceResult {
+  bool hasOutputFile() const;
+
   std::shared_ptr<const std::vector<SliceStepTiming>> stepTimeline;
   QString estimatedTimeLabel;
   QString stealthTimeLabel;
@@ -175,6 +178,9 @@ struct PlateSliceResult {
   QVector<double> perExtruderLengthMm;
   QVector<double> perExtruderWeightG;
   int source = 0;
+  /// Calibration G-code remains available for preview/export, but cannot
+  /// satisfy an ordinary Slice All request for the same plate geometry.
+  bool calibration = false;
   std::shared_ptr<const PlateSliceArtifacts> artifacts;
   /// Batch 4A (slice_info): the per-plate slice_info.config capture made in
   /// the slice worker (SliceArtifactExtractor::extractSliceInfo). Immutable
@@ -408,6 +414,7 @@ public:
   Q_INVOKABLE void startSlicePlate(int plateIndex);
   /// Reuse valid results and slice pending plates with bounded concurrency.
   Q_INVOKABLE void startSliceAllPlates(const QList<int> &plateIndices);
+  quint64 sliceGeneration() const { return sliceGeneration_; }
   Q_INVOKABLE void cancelSlice();
   /// Phase 239 (ENGN-03): cancels an in-flight G-code export (the copy runs on
   /// a QtConcurrent worker). Mirrors cancelSlice's flag semantics -- the worker
@@ -515,7 +522,8 @@ public:
                       double freqStartX = 0.0, double freqEndX = 0.0,
                       double freqStartY = 0.0, double freqEndY = 0.0,
                       const QString &shaperType = QString(), bool nozzleBasedResize = true,
-                      double vfaLayerHeight = 0);
+                      double vfaLayerHeight = 0, const QList<double> &speeds = {},
+                      const QList<double> &accelerations = {});
 
   /// v2.8 W3: inject AppSettingsService for persisted bed size lookup.
   void setAppSettings(AppSettingsService *appSettings) { appSettings_ = appSettings; }
@@ -653,6 +661,8 @@ private:
     std::string shaperType;
     bool nozzleBasedResize = true;
     double vfaLayerHeight = 0;
+    QList<double> speeds;
+    QList<double> accelerations;
   } calibConfig_;
   QString m_loadCachedDataDir;  ///< AU-slicedata: --load-slicedata root (empty=off)
 

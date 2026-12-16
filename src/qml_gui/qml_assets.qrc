@@ -316,6 +316,7 @@
         <file alias="assets/calib/SpeedTestStructure.drc">../../third_party/OrcaSlicer/resources/calib/volumetric_speed/SpeedTestStructure.drc</file>
         <file>assets/calib/flowrate-test-pass1.3mf</file>
         <file>assets/calib/flowrate-test-pass2.3mf</file>
+        <file alias="assets/calib/pressure_advance_test.drc">../../third_party/OrcaSlicer/resources/calib/pressure_advance/pressure_advance_test.drc</file>
         <file alias="assets/calib/tower_with_seam.drc">../../third_party/OrcaSlicer/resources/calib/pressure_advance/tower_with_seam.drc</file>
         <file>assets/calib/ringing_tower.drc</file>
         <file>assets/calib/fast_tower_test.drc</file>

@@ -53,6 +53,8 @@ struct CalibrationType
     double      calibEnd = 0.0;
     double      calibStep = 0.0;
     bool        printNumbers = false;
+    QString     patternSpeeds;
+    QString     patternAccelerations;
     // Input-shaping sweep fields forwarded to SliceService::setCalibParams
     // (upstream Calib_Params::freqStartX/Y, freqEndX/Y, shaper_type).
     double      freqStartX = 0.0;
@@ -89,13 +91,7 @@ struct CalibrationHistoryEntry
     float flowRate;         // Flow ratio result; 0 when not a Flow Rate result
     float nozzleDiameter;   // Nozzle diameter used
     QString timestamp;      // ISO timestamp
-    // Phase 125 (CALIB-03): honest result bookkeeping. hasRealReadback is true
-    // only when libslic3r emitted a machine-readable result marker (PA M900 K /
-    // SET_PRESSURE_ADVANCE). For FlowRate/TempTower/Vol_speed/VFA/Retraction
-    // the calibration outcome is read from the physical print (band/layer
-    // inspection) -- upstream CalibUtils never auto-parses those -- so
-    // hasRealReadback stays false and notes carries the manual-interpretation
-    // guidance instead of a fabricated value.
+    // Legacy histories tagged the last PA sweep command as a readback.
     bool hasRealReadback = false;
     QString notes;          // Status/manual-interpretation text (no fabricated K)
 };
@@ -198,6 +194,7 @@ public:
     /// print_numbers / test_model / freq_start_x / freq_end_x /
     /// freq_start_y / freq_end_y / shaper_type). Invalid QVariant for an
     /// unknown field or index.
+    QString patternInputError(int typeIndex) const;
     Q_INVOKABLE QVariant calibParam(int typeIndex, const QString &fieldId) const;
     /// Unified parameter storage write. Doubles must be finite; test_model
     /// must index testModels. Returns false when rejected. Dialect-dependent
@@ -247,6 +244,7 @@ public:
     Q_INVOKABLE QString historyTimestamp(int index) const;
     /// Phase 125 (CALIB-03): true when the K-value was read back from a real
     /// machine-readable marker (PA M900 K). False for manual-interpretation modes.
+    bool historyHasUserReading(int index) const;
     Q_INVOKABLE bool historyHasRealReadback(int index) const;
     /// Phase 125 (CALIB-03): status/manual-interpretation notes (no fabricated K).
     Q_INVOKABLE QString historyNotes(int index) const;
@@ -276,6 +274,10 @@ private slots:
 
 private:
     void initCalibrationCatalog();
+    void startCalibrationSlice();
+    bool ownsSlice() const;
+    bool ownsPaModel(int mode) const;
+    void rememberPaModel(int mode);
     void setStatus(int typeIndex, CalibrationStatus status);
     void advanceStep();
     /// Phase 241 (PAGE-03): calibration history persistence — JSON file in
@@ -286,17 +288,6 @@ private:
     QString historyFilePath() const;
     void loadHistoryFromDisk();
     void persistHistoryToDisk();
-    /// Phase 125 (CALIB-03): parse the last PA K-value from a sliced G-code
-    /// file. Recognizes the markers emitted by upstream GCodeWriter::
-    /// set_pressure_advance (GCodeWriter.cpp:370-392):
-    ///   Marlin/BBL   -> "M900 K<value>"
-    ///   Klipper      -> "SET_PRESSURE_ADVANCE ADVANCE=<value>"
-    ///   RepRap       -> "M572 D0 S<value>"
-    ///   Repetier     -> "M233 X<value>"
-    /// Returns true + outK when a marker was found, false otherwise. Mirrors
-    /// the upstream CalibUtils result-parsing intent (read the value the engine
-    /// actually wrote, not a fabricated constant).
-    static bool parsePressureAdvanceFromGcode(const QString &gcodePath, float &outK);
     /// Build the manual-interpretation note for non-PA tower modes
     /// (FlowRate/TempTower/Vol_speed/VFA/Retraction). The result of those
     /// calibrations is read by inspecting the physical print (band/layer
@@ -341,16 +332,17 @@ private:
     /// Gates the one-shot loadFinished connection in startCalibration so a
     /// later user-initiated loadFile is not mistaken for the calibration load.
     bool m_pendingCalibTowerLoad = false;
+    quint64 m_runSerial = 0;
+    quint64 m_sliceGeneration = 0;
+    // Retry only the exact PA geometry we created. Never clear the live plate.
+    int m_paMode = 0;
+    quint64 m_paObjectId = 0;
+    quint64 m_paFingerprint = 0;
+    QMetaObject::Connection m_paEdited;
     QString m_flowSource;
     quint64 m_flowFingerprint = 0;
     QMetaObject::Connection m_flowEdited;
     /// Phase 241 (PAGE-03): selected Flow Rate pass (1=coarse pass1, 2=fine
     /// pass2). Selects the bundled flowrate-test-passN.3mf model.
     int m_flowRatePass = 1;
-    /// Phase 241 (PAGE-03): in-code PA Pattern generation path (upstream
-    /// Plater::_calib_pa_pattern, Plater.cpp:9418). Builds the pattern
-    /// custom-G-code into the live model via CalibPressureAdvancePattern,
-    /// then dispatches the Calib_PA_Pattern slice. Returns false (and keeps
-    /// the calibration state honest) when the model/service is unavailable.
-    bool generateAndDispatchPaPattern(const QString &projectName);
 };

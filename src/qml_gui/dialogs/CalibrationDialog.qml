@@ -34,8 +34,11 @@ CxDialog {
     readonly property bool vfaTower: modeId === "vfa_tower"
     readonly property bool volumeTower: modeId === "max_volumetric_speed"
     readonly property bool retractTower: modeId === "retraction_tune"
+    readonly property bool paLine: modeId === "flow_dynamics"
+    readonly property bool paPattern: modeId === "pa_pattern"
     readonly property bool paTower: modeId === "pa_tower"
     readonly property bool localTower: temperatureTower || vfaTower || volumeTower || retractTower || paTower
+    readonly property bool localRange: localTower || paLine || paPattern
     readonly property bool caliRunning: root.calibrationVm ? root.calibrationVm.isRunning : false
     readonly property bool caliDone: root.calibrationVm
                                      ? (!root.calibrationVm.isRunning
@@ -107,7 +110,18 @@ CxDialog {
     property var _paramRows: []
     property string _paramError: ""
     property string _paramWarning: ""
+    property bool _paLinePrintNumbers: false
     function reloadParams() {
+        _paLinePrintNumbers = root.paLine && root.calibrationVm.calibParam("print_numbers")
+        if (root.paPattern) {
+            const accelerations = root.calibrationVm.calibParam("accelerations")
+            const speeds = root.calibrationVm.calibParam("speeds")
+            // Preserve the cursor and selection when our own edit refreshes validation.
+            if (paAccelerations.text !== accelerations)
+                paAccelerations.text = accelerations
+            if (paSpeeds.text !== speeds)
+                paSpeeds.text = speeds
+        }
         var rows = []
         if (root.calibrationVm && root.calibrationVm.printerPresetWriteSupported) {
             var n = root.calibrationVm.paramFieldCount()
@@ -275,7 +289,7 @@ CxDialog {
 
         // Local tower calibration has no device steps.
         RowLayout {
-            visible: !root.localTower
+            visible: !root.localRange
             Layout.fillWidth: true
             spacing: 8
 
@@ -524,7 +538,7 @@ CxDialog {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: Theme.spacingXS
-            visible: !root.localTower && root.calibrationVm
+            visible: !root.localRange && root.calibrationVm
                      && (root.caliRunning || root.calibrationVm.progress > 0)
 
             RowLayout {
@@ -573,7 +587,7 @@ CxDialog {
                 font.bold: true
             }
             Text {
-                text: root.paTower ? qsTr("设置压力提前（PA）范围和步长。")
+                text: (root.paTower || root.paLine || root.paPattern) ? qsTr("设置压力提前（PA）范围和步长。")
                       : root.retractTower ? qsTr("设置回抽长度范围和步长（mm）。")
                       : root.volumeTower ? qsTr("设置体积速度范围（mm³/s）。塔每升高 1 mm，流量增加一个步长。")
                       : root.vfaTower ? qsTr("设置外墙速度范围和步长（mm/s）。")
@@ -657,6 +671,58 @@ CxDialog {
                 }
             }
 
+            GridLayout {
+                visible: root.paPattern
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: Theme.spacingMD
+                rowSpacing: Theme.spacingXS
+
+                Text {
+                    id: accelerationLabel
+                    text: qsTr("加速度（mm/s²）")
+                    color: Theme.borderActive
+                    font.pixelSize: Theme.fontSizeXS
+                }
+                CxTextField {
+                    id: paAccelerations
+                    objectName: "paAccelerations"
+                    Accessible.name: accelerationLabel.text
+                    Layout.fillWidth: true
+                    placeholderText: "1000,2000"
+                    onTextEdited: root.calibrationVm.setCalibParam("accelerations", text)
+                }
+                Text {
+                    id: speedLabel
+                    text: qsTr("速度（mm/s）")
+                    color: Theme.borderActive
+                    font.pixelSize: Theme.fontSizeXS
+                }
+                CxTextField {
+                    id: paSpeeds
+                    objectName: "paSpeeds"
+                    Accessible.name: speedLabel.text
+                    Layout.fillWidth: true
+                    placeholderText: "60,100"
+                    onTextEdited: root.calibrationVm.setCalibParam("speeds", text)
+                }
+                Text {
+                    Layout.columnSpan: 2
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: qsTr("多个数值用英文逗号分隔，留空使用默认值。")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSizeXS
+                }
+            }
+            CxCheckBox {
+                objectName: "paPrintNumbers"
+                visible: root.paLine || root.paPattern
+                enabled: root.paLine
+                text: qsTr("打印数字")
+                checked: root.paPattern || root._paLinePrintNumbers
+                onToggled: root.calibrationVm.setCalibParam("print_numbers", checked)
+            }
             CxCheckBox {
                 id: towerResize
                 objectName: root.vfaTower ? "vfaNozzleScale" : "temperatureNozzleScale"
@@ -674,23 +740,28 @@ CxDialog {
                 onToggled: root.calibrationVm.vfaAutoAdjust = checked
             }
             Text {
-                visible: root.localTower && root._paramError !== ""
+                visible: root.localRange && root._paramError !== ""
                 Layout.fillWidth: true
                 color: Theme.statusError
                 wrapMode: Text.WordWrap
                 text: root._paramError
             }
             CxButton {
-                objectName: root.paTower ? "paStartButton"
+                objectName: root.paLine ? "paLineStartButton"
+                            : root.paPattern ? "paPatternStartButton"
+                            : root.paTower ? "paStartButton"
                             : root.retractTower ? "retractionStartButton"
                             : root.volumeTower ? "volumeStartButton"
                             : root.vfaTower ? "vfaStartButton" : "temperatureStartButton"
-                visible: root.localTower
+                visible: root.localRange
                 Layout.alignment: Qt.AlignRight
                 text: qsTr("开始校准")
                 cxStyle: CxButton.Style.Primary
                 enabled: root.inputsValid && root._paramError === "" && !root.caliRunning
                 onClicked: {
+                    if (root.paPattern && !root.calibrationVm.calibParam("print_numbers")
+                        && !root.calibrationVm.setCalibParam("print_numbers", true))
+                        return
                     root.calibrationVm.startCalibration()
                     if (root.calibrationVm.isRunning)
                         root.close()

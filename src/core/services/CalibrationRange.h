@@ -5,7 +5,7 @@
 
 namespace OWzx {
 // PA_Calibration_Dlg::on_start requires a minimum step of 10 * EPSILON.
-inline bool validPaTowerRange(double start, double end, double step)
+inline bool validPaRange(double start, double end, double step)
 {
     return std::isfinite(start) && std::isfinite(end) && std::isfinite(step)
         && start >= 0 && step >= 0.001 && end > start && end >= start + step;

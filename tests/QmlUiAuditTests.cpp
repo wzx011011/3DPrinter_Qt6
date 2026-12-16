@@ -505,15 +505,7 @@ private slots:
   // with CALIB-01-named messages). Source-level only; runs in the regression
   // ctest.
   void calibrationTowerModesDispatchToLibslic3r();
-  // Phase 125 (CALIB-02 + CALIB-03): source-audit lock that (a)
-  // CalibrationDialog.qml has the range input fields (start/end/step) bound to
-  // the ViewModel; (b) CalibrationViewModel exposes the calibStart/calibEnd/
-  // calibStep Q_PROPERTYs that forward to setCalibParams; (c) the mock
-  // 0.04f + item*0.01 K-value writeback is GONE, replaced by the real PA
-  // G-code readback (M900 K / SET_PRESSURE_ADVANCE parse) for PA + an honest
-  // manual-interpretation note for non-PA tower modes. Mirrors the Phase
-  // 124 source-audit pattern (readSource + QVERIFY2 with CALIB-02/CALIB-03-
-  // named messages). Source-level only; runs in the regression ctest.
+  // The PA sweep never determines the user-selected result.
   void calibrationRangeInputAndKValueReadback();
   // Wave 3 (MALL-01): Model Mall is blocked because no approved Web container,
   // service contract, or authentication flow exists. The removed page and its
@@ -7596,23 +7588,7 @@ void QmlUiAuditTests::calibrationTowerModesDispatchToLibslic3r()
 
 void QmlUiAuditTests::calibrationRangeInputAndKValueReadback()
 {
-  // Phase 125 (CALIB-02 + CALIB-03): source-audit lock that (a) the
-  // CalibrationDialog.qml has the range input fields (start/end/step) bound to
-  // the ViewModel; (b) CalibrationViewModel exposes the calibStart/calibEnd/
-  // calibStep Q_PROPERTYs that forward the user-edited range to
-  // CalibrationService::setCalibParams before startSlice; (c) the mock
-  // 0.04f + item*0.01 K-value writeback is GONE, replaced by a real PA G-code
-  // readback (M900 K / SET_PRESSURE_ADVANCE parse) for PA + an honest
-  // manual-interpretation note for non-PA tower modes (no fabricated K).
-  // Mirrors the Phase 124 source-audit pattern (readSource + QVERIFY2 with
-  // CALIB-02/CALIB-03-named messages). Source-level only; runs in the
-  // regression ctest.
-
-  // --- CALIB-02: range input UI + ViewModel range Q_PROPERTYs ---
-
-  // (a) CalibrationDialog.qml has the range input fields. The dialog must bind
-  // three CxTextField controls to calibStart/calibEnd/calibStep (the
-  // Q_PROPERTY names), with DoubleValidator on each.
+  // The PA sweep never determines the user-selected result.
   const QString dialogSource =
       readSource(QStringLiteral("src/qml_gui/dialogs/CalibrationDialog.qml"));
   QVERIFY2(!dialogSource.isEmpty(), "Unable to read CalibrationDialog.qml");
@@ -7664,14 +7640,8 @@ void QmlUiAuditTests::calibrationRangeInputAndKValueReadback()
   QVERIFY2(!calibSource.contains(QStringLiteral("0.04f + (m_currentItem * 0.01f)")),
            "CALIB-03/CR-03: the mock 0.04f + item*0.01 K-value writeback must be removed (replace with real PA readback or honest manual-interpretation note)");
 
-  // The real readback path must exist: a parser for the PA markers the slice
-  // engine writes (M900 K for Marlin/BBL, SET_PRESSURE_ADVANCE for Klipper).
-  QVERIFY2(calibSource.contains(QStringLiteral("parsePressureAdvanceFromGcode")),
-           "CALIB-03/CR-03: CalibrationService must implement parsePressureAdvanceFromGcode (real PA K readback from sliced G-code)");
-  QVERIFY2(calibSource.contains(QStringLiteral("M900")),
-           "CALIB-03/CR-03: the PA readback parser must recognize the M900 K marker (Marlin/BBL)");
-  QVERIFY2(calibSource.contains(QStringLiteral("SET_PRESSURE_ADVANCE")),
-           "CALIB-03/CR-03: the PA readback parser must recognize the SET_PRESSURE_ADVANCE marker (Klipper)");
+  QVERIFY2(!calibSource.contains(QStringLiteral("parsePressureAdvanceFromGcode")),
+           "PA sweep endpoints must not be treated as measured calibration results");
 
   // The honest manual-interpretation path must exist for non-PA modes (no
   // fabricated K). The note helper + the history hasRealReadback/notes fields.
@@ -10246,6 +10216,7 @@ void QmlUiAuditTests::v56CrossWorkstreamRegressionLocked()
       QStringLiteral("third_party/OrcaSlicer/resources/calib/volumetric_speed/SpeedTestStructure.drc"),
       QStringLiteral("third_party/OrcaSlicer/resources/calib/vfa/vfa.drc"),
       QStringLiteral("third_party/OrcaSlicer/resources/calib/retraction/retraction_tower.drc"),
+      QStringLiteral("third_party/OrcaSlicer/resources/calib/pressure_advance/pressure_advance_test.drc"),
       QStringLiteral("src/qml_gui/assets/calib/ringing_tower.drc"),
       QStringLiteral("src/qml_gui/assets/calib/fast_tower_test.drc"),
       QStringLiteral("src/qml_gui/assets/calib/SCV-V2.drc"),
@@ -10267,7 +10238,10 @@ void QmlUiAuditTests::v56CrossWorkstreamRegressionLocked()
              "GATE-01/FEAT-02: CalibrationService must use QTemporaryFile for the tower materialization");
     const auto assets = readSource(QStringLiteral("src/qml_gui/qml_assets.qrc"));
     QVERIFY(assets.contains(QStringLiteral("assets/calib/retraction_tower.drc")));
+    QVERIFY(assets.contains(QStringLiteral("assets/calib/pressure_advance_test.drc")));
+    QVERIFY(calibSvc.contains(QStringLiteral(":/qml/assets/calib/pressure_advance_test.drc")));
     QString calibSvcNoBundled = calibSvc;
+    calibSvcNoBundled.remove(QStringLiteral("pressure_advance_test.drc"));
     calibSvcNoBundled.remove(QStringLiteral("temperature_tower.drc"));
     calibSvcNoBundled.remove(QStringLiteral("vfa.drc"));
     calibSvcNoBundled.remove(QStringLiteral("SpeedTestStructure.drc"));

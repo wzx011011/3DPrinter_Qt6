@@ -1,6 +1,8 @@
 #include "core/services/CalibrationSliceOverlay.h"
 #include "core/services/CalibrationRange.h"
 
+#include <libslic3r/Arrange.hpp>
+#include <libslic3r/ClipperUtils.hpp>
 #include <libslic3r/CutUtils.hpp>
 #include <libslic3r/Flow.hpp>
 #include <libslic3r/ParameterUtils.hpp>
@@ -330,12 +332,212 @@ void cutTower(Model &model, double height, ModelObjectCutAttribute keep)
     model.add_object(*part)->ensure_on_bed();
 }
 
-// Plater::calib_pa and _calib_pa_tower, ordinary upright printers.
+// Plater::calib_pa applies these settings before dispatching any PA method.
+void applyPaCommon(DynamicPrintConfig &config, const Calib_Params &params)
+{
+  if (!validPaRange(params.start, params.end, params.step))
+    throw std::invalid_argument("Invalid pressure advance range");
+  if (params.mode != CalibMode::Calib_PA_Tower) {
+    if (config.opt_bool("belt_printer"))
+      throw std::invalid_argument("PA Line and Pattern are unavailable on belt printers");
+    if (std::ceil((params.end - params.start) / params.step) >= std::numeric_limits<int>::max())
+      throw std::invalid_argument("Too many pressure advance samples");
+  }
+  config.set_key_value("overhang_reverse", new ConfigOptionBool(false));
+  config.set_key_value("precise_z_height", new ConfigOptionBool(false));
+  config.set_key_value("wipe_inward", new ConfigOptionBool(false));
+  config.set_key_value("resonance_avoidance", new ConfigOptionBool(false));
+}
+
+// Plater::_calib_pa_pattern. The dialog supplies positive integer speeds
+// (mm/s) and accelerations (mm/s²). Only compare explicitly supplied lists.
+void configurePaPattern(DynamicPrintConfig &config, const Calib_Params &params)
+{
+  const auto positiveInteger = [](double value) {
+    return value > 0 && value <= std::numeric_limits<int>::max() && std::floor(value) == value;
+  };
+  // CalibPressureAdvance::speed_adjust converts to mm/min using int arithmetic.
+  for (double speed : params.speeds)
+    if (!positiveInteger(speed) || speed > std::numeric_limits<int>::max() / 60)
+      throw std::invalid_argument("Invalid PA pattern speed");
+  for (double accel : params.accelerations)
+    if (!positiveInteger(accel))
+      throw std::invalid_argument("Invalid PA pattern acceleration");
+  if (!params.speeds.empty() && !params.accelerations.empty() &&
+      *std::min_element(params.accelerations.begin(), params.accelerations.end()) <=
+          *std::max_element(params.speeds.begin(), params.speeds.end()))
+    throw std::invalid_argument("PA pattern accelerations must exceed all speeds");
+  const double nozzle = firstOrNaN(config, "nozzle_diameter");
+  const double layer = config.opt_float("layer_height");
+  const double firstLayer = config.opt_float("initial_layer_print_height");
+  if (!std::isfinite(nozzle) || nozzle <= 0 || !std::isfinite(layer) || layer <= 0 ||
+      !std::isfinite(firstLayer) || firstLayer <= 0)
+    throw std::invalid_argument("Invalid PA pattern nozzle or layer height");
+  for (const char *key : {"filament_retract_when_changing_layer", "filament_wipe"})
+    setAllElements<ConfigOptionBoolsNullable>(config, key, false);
+  for (const char *key : {"wipe", "retract_when_changing_layer"})
+    setAllElements<ConfigOptionBools>(config, key, false);
+
+  const auto wallValue = [&](const char *outer, const char *inner, const char *fallback) {
+    double value = config.get_abs_value_at(outer, params.extruder_id);
+    if (value == 0)
+      value = config.get_abs_value_at(inner, params.extruder_id);
+    return value == 0 ? config.get_abs_value_at(fallback, params.extruder_id) : value;
+  };
+  const double accel = params.accelerations.empty()
+      ? wallValue("outer_wall_acceleration", "inner_wall_acceleration", "default_acceleration")
+      : *std::max_element(params.accelerations.begin(), params.accelerations.end());
+  if (!std::isfinite(accel) || accel < 0 || accel > std::numeric_limits<int>::max())
+    throw std::invalid_argument("Invalid PA pattern acceleration");
+  setAllElements<ConfigOptionFloatsNullable>(config, "outer_wall_acceleration", accel);
+  config.set_key_value("print_sequence", new ConfigOptionEnum<PrintSequence>(PrintSequence::ByLayer));
+  if (hasJunctionDeviation(config)) {
+    setAllElements<ConfigOptionFloatsNullable>(config, "default_junction_deviation", 0.0);
+  } else if (config.get_abs_value_at("default_jerk", params.extruder_id) > 0) {
+    const double jerk = wallValue("outer_wall_jerk", "inner_wall_jerk", "default_jerk");
+    for (const char *key : {"default_jerk", "outer_wall_jerk", "inner_wall_jerk",
+                            "top_surface_jerk", "infill_jerk", "travel_jerk"})
+      setAllElements<ConfigOptionFloatsNullable>(config, key, jerk);
+  }
+
+  const SuggestedConfigCalibPAPattern suggested;
+  for (const auto &[key, values] : suggested.floats_pairs)
+    setAllElements<ConfigOptionFloatsNullable>(config, key.c_str(), values.front());
+  for (const auto &[key, ratio] : suggested.nozzle_ratio_pairs)
+    config.set_key_value(key, new ConfigOptionFloatOrPercent(nozzle * ratio / 100, false));
+  for (const auto &[key, value] : suggested.int_pairs)
+    config.set_key_value(key, new ConfigOptionInt(value));
+  config.set_key_value(suggested.brim_pair.first, new ConfigOptionEnum<BrimType>(suggested.brim_pair.second));
+  config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+
+  const double speed = params.speeds.empty()
+      ? CalibPressureAdvance::find_optimal_PA_speed(config, config.get_abs_value("line_width", nozzle), layer, 0, 0)
+      : params.speeds.front();
+  if (!std::isfinite(speed) || speed <= 0 || speed > std::numeric_limits<int>::max() / 60)
+    throw std::invalid_argument("Invalid PA pattern speed");
+  if (params.speeds.size() <= 1)
+    setAllElements<ConfigOptionFloatsNullable>(config, "outer_wall_speed", speed);
+}
+
+void applyPaPattern(DynamicPrintConfig &config, Model &model, Calib_Params &params,
+                    const Vec2d &plateOrigin, bool isBblPrinter)
+{
+  configurePaPattern(config, params);
+  params.print_numbers = true;
+  const Points bed = get_bed_shape(config);
+  if (bed.size() < 3 || !plateOrigin.allFinite())
+    throw std::invalid_argument("Invalid PA pattern bed");
+  const Vec3d origin(plateOrigin.x(), plateOrigin.y(), 0);
+  model.clear_objects();
+  auto *handle = model.add_object("pa_pattern", "", make_cube(1, 1, 1));
+  handle->center_around_origin();
+  handle->add_instance();
+  CalibPressureAdvancePattern pattern(params, config, isBblPrinter, *handle, origin);
+
+  // Arrange the full footprint with Plater's 4 mm allowance. The actual
+  // printable mesh is only the handle, so ordinary object checks cannot
+  // detect a pattern that crosses the bed boundary or an exclusion.
+  const double width = pattern.print_size_x() + 4;
+  const double height = pattern.max_layer_z();
+  const Vec2d bedSize = get_extents(config.option<ConfigOptionPoints>("printable_area")->values).size();
+  if (!std::isfinite(width) || width <= 0 || width > bedSize.x() ||
+      height > config.opt_float("printable_height"))
+    throw std::invalid_argument("PA pattern exceeds printable area or height");
+  const double depth = pattern.print_size_y() + 4;
+  if (!std::isfinite(depth) || depth <= 0 || depth > bedSize.y())
+    throw std::invalid_argument("PA pattern exceeds printable depth");
+  const size_t speedCount = std::max<size_t>(1, params.speeds.size());
+  const size_t accelCount = std::max<size_t>(1, params.accelerations.size());
+  // Bound the Cartesian product before allocating any arrangement or G-code.
+  if (speedCount > std::numeric_limits<size_t>::max() / accelCount ||
+      speedCount * accelCount > (bedSize.x() / width) * (bedSize.y() / depth))
+    throw std::invalid_argument("PA patterns exceed one print bed");
+  const size_t count = speedCount * accelCount;
+  arrangement::ArrangeParams options;
+  const Point half = Point::new_scale(width / 2, depth / 2);
+  arrangement::ArrangePolygon footprint;
+  footprint.poly.contour = BoundingBox(Point(-half.x(), -half.y()), half).polygon();
+  footprint.bed_idx = 0;
+  footprint.height = height;
+  arrangement::ArrangePolygons items(count, footprint);
+  arrangement::ArrangePolygons exclusions;
+  for (const auto &region : get_bed_excluded_regions(config, params.extruder_id)) {
+    if (region.has_z_range && (region.z_min > height || region.z_max < 0))
+      continue;
+    arrangement::ArrangePolygon obstacle;
+    obstacle.poly.contour = region.polygon;
+    obstacle.bed_idx = 0;
+    obstacle.is_virt_object = true;
+    exclusions.emplace_back(std::move(obstacle));
+  }
+  arrangement::arrange(items, exclusions, arrangement::get_shrink_bedpts(&config, options), options);
+  const Polygon bedPolygon(bed);
+  Polygons placed;
+  placed.reserve(count);
+  for (const auto &item : items) {
+    // Custom G-code is axis-aligned. A new logical bed is not available
+    // inside this single-plate slice job.
+    if (item.bed_idx != 0 || item.rotation != 0)
+      throw std::invalid_argument("PA patterns do not fit one print bed");
+    Polygon area = item.transformed_poly().contour;
+    if (!diff(area, bedPolygon).empty())
+      throw std::invalid_argument("PA pattern exceeds the print bed");
+    for (const auto &obstacle : exclusions)
+      if (!intersection(area, obstacle.poly.contour).empty())
+        throw std::invalid_argument("PA pattern overlaps a bed exclusion");
+    for (const auto &previous : placed)
+      if (!intersection(area, previous).empty())
+        throw std::invalid_argument("Overlapping PA patterns");
+    placed.push_back(std::move(area));
+  }
+
+  handle->scale(pattern.handle_xy_size(), pattern.handle_xy_size(), height);
+  // Size and place every handle using the largest acceleration label before
+  // generate_custom_gcodes refreshes the generator with per-object settings.
+  const Vec3d offset = pattern.handle_pos_offset();
+  CustomGCode::Info merged;
+  for (size_t i = 0; i < count; ++i) {
+    const double speed = params.speeds.empty()
+        ? config.get_abs_value_at("outer_wall_speed", params.extruder_id)
+        : params.speeds[i % speedCount];
+    const double accel = params.accelerations.empty()
+        ? config.get_abs_value_at("outer_wall_acceleration", params.extruder_id)
+        : params.accelerations[i / speedCount];
+    auto *object = i == 0 ? handle : model.add_object(*handle);
+    object->name = "pa_pattern_" + std::to_string(static_cast<int>(speed)) + "_" +
+                   std::to_string(static_cast<int>(accel));
+    if (speedCount > 1)
+      object->config.set_key_value("outer_wall_speed", new ConfigOptionFloatsNullable(1, speed));
+    if (accelCount > 1)
+      object->config.set_key_value("outer_wall_acceleration", new ConfigOptionFloatsNullable(1, accel));
+    const auto &xy = items[i].translation;
+    const Vec3d center(unscale<double>(xy.x()), unscale<double>(xy.y()), 0);
+    object->instances.front()->set_offset(origin + center + offset);
+    object->ensure_on_bed();
+
+    // Merge as each object is generated, keeping one Custom entry per Z.
+    auto codes = pattern.generate_custom_gcodes(config, isBblPrinter, *object, origin);
+    if (i == 0) {
+      merged = std::move(codes);
+      continue;
+    }
+    if (codes.mode != merged.mode || codes.gcodes.size() != merged.gcodes.size())
+      throw std::runtime_error("Inconsistent PA pattern layers");
+    for (size_t layer = 0; layer < merged.gcodes.size(); ++layer) {
+      auto &target = merged.gcodes[layer];
+      const auto &source = codes.gcodes[layer];
+      if (source.type != target.type || source.print_z != target.print_z)
+        throw std::runtime_error("Mismatched PA pattern layer height");
+      target.extra += source.extra;
+    }
+  }
+  model.plates_custom_gcodes[model.curr_plate_index] = std::move(merged);
+}
+
+// Plater::_calib_pa_tower, ordinary upright printers.
 void applyPaTower(DynamicPrintConfig &config, Model &model, const Calib_Params &params,
                   const Vec2d &plateOrigin)
 {
-  if (!validPaTowerRange(params.start, params.end, params.step))
-    throw std::invalid_argument("Invalid PA tower range");
   if (model.objects.size() != 1 || !model.objects.front() ||
       model.objects.front()->instances.size() != 1 || model.objects.front()->volumes.empty())
     throw std::invalid_argument("PA calibration requires one tower");
@@ -368,10 +570,6 @@ void applyPaTower(DynamicPrintConfig &config, Model &model, const Calib_Params &
       values->values[column] = speed;
     }
   }
-  config.set_key_value("overhang_reverse", new ConfigOptionBool(false));
-  config.set_key_value("precise_z_height", new ConfigOptionBool(false));
-  config.set_key_value("wipe_inward", new ConfigOptionBool(false));
-  config.set_key_value("resonance_avoidance", new ConfigOptionBool(false));
   auto &obj_cfg = model.objects.front()->config;
   config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
   config.set_key_value("slow_down_layer_time", new ConfigOptionFloats{ 1.0f });
@@ -584,15 +782,21 @@ void applyRetraction(DynamicPrintConfig &config, Model &model, const Calib_Param
 
 bool apply(Slic3r::DynamicPrintConfig &config,
            Slic3r::Model &model,
-           Calib_Params &params, const Vec2d &plateOrigin)
+           Calib_Params &params, const Vec2d &plateOrigin, bool isBblPrinter)
 {
   switch (params.mode)
   {
   case CalibMode::Calib_Flow_Rate:
     applyFlowRate(config, model);
     return true;
+  case CalibMode::Calib_PA_Line:
+  case CalibMode::Calib_PA_Pattern:
   case CalibMode::Calib_PA_Tower:
-    applyPaTower(config, model, params, plateOrigin);
+    applyPaCommon(config, params);
+    if (params.mode == CalibMode::Calib_PA_Pattern)
+      applyPaPattern(config, model, params, plateOrigin, isBblPrinter);
+    else if (params.mode == CalibMode::Calib_PA_Tower)
+      applyPaTower(config, model, params, plateOrigin);
     return true;
   case CalibMode::Calib_Vol_speed_Tower:
     applyVolumetric(config, model, params, plateOrigin);

@@ -96,7 +96,7 @@ struct SlicePlateJobInput
   int targetResultKey = -1;
   Slic3r::Vec3d plateOrigin = Slic3r::Vec3d::Zero();
   QString targetPlateLabel;
-  QString sourcePath;
+  QString outputStem;
   QString outputDir;
   std::unique_ptr<Slic3r::Model> modelForSlice;
   std::shared_ptr<PersistentSlice> persistentSlot;
@@ -116,6 +116,8 @@ struct SlicePlateJobInput
   std::string calibShaperType;
   bool calibNozzleBasedResize = true;
   double calibVfaLayerHeight = 0;
+  QList<double> calibSpeeds;
+  QList<double> calibAccelerations;
   QString loadCachedDataDir;  // AU-slicedata: per-job cache root (empty=off)
   OWzx::PreviewPackOptions packOptions;
   bool buildPreviewPackage = true;
@@ -170,6 +172,7 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
   out.reusedPersistentPrint = job.reusedPersistentPrint;
   auto &result = out.result;
   result.source = int(SliceService::ResultSource::ModelSlice);
+  result.calibration = job.calibMode != 0;
   const auto timeline = std::make_shared<std::vector<SliceStepTiming>>();
   result.stepTimeline = timeline;
   auto artifacts = std::make_shared<PlateSliceArtifacts>();
@@ -299,7 +302,12 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
       cp.shaper_type = job.calibShaperType;
       cp.nozzle_based_resize = job.calibNozzleBasedResize;
       cp.vfa_layer_height = job.calibVfaLayerHeight;
-      OWzx::CalibrationSliceOverlay::apply(config, *modelForSlicePtr, cp, job.plateOrigin.head<2>());
+      if (cp.mode == Slic3r::CalibMode::Calib_PA_Pattern) {
+        cp.speeds.assign(job.calibSpeeds.cbegin(), job.calibSpeeds.cend());
+        cp.accelerations.assign(job.calibAccelerations.cbegin(), job.calibAccelerations.cend());
+      }
+      OWzx::CalibrationSliceOverlay::apply(config, *modelForSlicePtr, cp, job.plateOrigin.head<2>(),
+                                           job.configInputs.isBblPrinter);
     }
     // Print::apply already builds layer ranges. A non-positive layer height
     // can stall it before the subsequent geometry validation is reached.
@@ -391,9 +399,8 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
     }
 
     auto processorResult = std::make_shared<Slic3r::GCodeProcessorResult>();
-    const QString baseName = QFileInfo(job.sourcePath).completeBaseName();
     const QString fileName = QStringLiteral("%1_p%2_%3.gcode")
-                                 .arg(baseName)
+                                 .arg(job.outputStem)
                                  .arg(job.targetResultKey >= 0 ? job.targetResultKey : 0)
                                  .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz")));
     const QString targetPath = QDir(job.outputDir).filePath(fileName);
@@ -760,8 +767,11 @@ void SliceService::startSlice(const QString &projectName)
 
 void SliceService::startCurrentPlate(const OWzx::CalibrationMaterial &material)
 {
-  if (slicing() || exportActive_)
+  if (slicing() || exportActive_) {
+    // A rejected dispatch must not arm the next ordinary slice.
+    calibConfig_ = {};
     return;
+  }
   if (!projectService_ || !projectService_->currentPlateCanSlice())
   {
     failSliceStart(QStringLiteral("Current plate is outside the printable area"));
@@ -800,7 +810,8 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
     if (idx < 0 || uniquePlates.contains(idx) || !projectService_->isPlateReadyForSlice(idx))
       continue;
     uniquePlates.append(idx);
-    if (!hasPlateResult(idx))
+    const auto *result = resultForPlateIndex(idx);
+    if (!result || result->calibration || !result->hasOutputFile())
       pendingPlates.append(idx);
   }
   if (uniquePlates.isEmpty())
@@ -855,16 +866,17 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
                                   const OWzx::CalibrationMaterial &material)
 {
   const QString sourcePath = projectService_->sourceFilePath();
-  if (sourcePath.isEmpty()) {
-    failSliceStart(QStringLiteral("No sliceable model found"));
-    return;
-  }
+  // In-memory primitives have no source file. Plate readiness and the
+  // printable model snapshot below determine whether this job can slice.
+  const QString outputStem = sourcePath.isEmpty()
+      ? OWzx::GCodeExportService::sanitizeFileStem(projectService_->projectName())
+      : QFileInfo(sourcePath).completeBaseName();
 
   reconcilePersistentSlices();
   const auto request = std::make_shared<SliceRequest>();
   request->batch = batch;
   const QStringList plateNames = projectService_->plateNames();
-  const CalibConfig calibSnapshot = calibConfig_;
+  const CalibConfig calibSnapshot = batch ? CalibConfig{} : calibConfig_;
   const QString loadCachedDataDirSnapshot = m_loadCachedDataDir;
   const OWzx::PreviewPackOptions packOptionsSnapshot = preferredPackOptions_;
   const bool buildPreviewPackage = buildPreviewPackageEnabled_;
@@ -891,7 +903,7 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
       job.targetPlateLabel = plateNames[plateIndex];
     else
       job.targetPlateLabel = QObject::tr("Plate %1").arg(plateIndex + 1);
-    job.sourcePath = sourcePath;
+    job.outputStem = outputStem;
     job.outputDir = sliceWorkspace_->path();
     job.packOptions = packOptionsSnapshot;
     job.buildPreviewPackage = buildPreviewPackage;
@@ -908,6 +920,8 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
     job.calibShaperType = calibSnapshot.shaperType;
     job.calibNozzleBasedResize = calibSnapshot.nozzleBasedResize;
     job.calibVfaLayerHeight = calibSnapshot.vfaLayerHeight;
+    job.calibSpeeds = calibSnapshot.speeds;
+    job.calibAccelerations = calibSnapshot.accelerations;
     job.loadCachedDataDir = loadCachedDataDirSnapshot;
     // Capture on the GUI thread for the engine's ThumbnailsGeneratorCallback.
     job.plateThumbnail = projectService_->plateThumbnailImage(plateIndex);
@@ -999,7 +1013,7 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
     outcomePromise->start();
     lastSliceOutcome_ = outcomePromise->future();
   }
-  calibConfig_.mode = 0;
+  calibConfig_ = {};
   initSlic3rPathsOnGuiThread();
   const int total = int(jobs->size());
   qInfo("[SliceService] slice start plates=%d source=%s", total, qPrintable(sourcePath));
@@ -1857,10 +1871,15 @@ void SliceService::cancelExport()
   emit sliceStateChanged();
 }
 
+bool PlateSliceResult::hasOutputFile() const
+{
+  return !outputPath.isEmpty() && QFileInfo::exists(outputPath);
+}
+
 bool SliceService::hasPlateResult(int plateIndex) const
 {
   const PlateSliceResult *result = resultForPlateIndex(plateIndex);
-  return result && !result->outputPath.isEmpty() && QFileInfo::exists(result->outputPath);
+  return result && result->hasOutputFile();
 }
 
 QString SliceService::plateEstimatedTime(int plateIndex) const
@@ -2095,9 +2114,10 @@ void SliceService::setCalibParams(int mode, double start, double end, double ste
                                   bool printNumbers, int testModel,
                                   double freqStartX, double freqEndX,
                                   double freqStartY, double freqEndY,
-                                  const QString &shaperType, bool nozzleBasedResize, double vfaLayerHeight)
+                                  const QString &shaperType, bool nozzleBasedResize, double vfaLayerHeight,
+                                  const QList<double> &speeds, const QList<double> &accelerations)
 {
   calibConfig_ = {mode,   start,       end,      step,    printNumbers, testModel,
                   freqStartX, freqEndX, freqStartY, freqEndY,
-                  shaperType.toStdString(), nozzleBasedResize, vfaLayerHeight};
+                  shaperType.toStdString(), nozzleBasedResize, vfaLayerHeight, speeds, accelerations};
 }

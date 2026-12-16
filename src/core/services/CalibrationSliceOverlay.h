@@ -25,6 +25,8 @@ namespace OWzx::CalibrationSliceOverlay
 /// temperature towers use Plater::calib_temp (17520-17584). Retraction uses
 /// Plater::calib_retraction (17778-17838), including the horizontal cut.
 /// VFA uses Plater::calib_VFA (17843-17912) for band scaling and spiral mode.
+/// PA Line, Tower and Pattern use Plater::calib_pa (16874-17203). Pattern
+/// replaces the isolated job model with one handle and per-layer custom G-code.
 /// Input shaping and cornering use the rules below. Other modes return
 /// false and leave both the config and the model untouched.
 ///
@@ -62,5 +64,6 @@ namespace OWzx::CalibrationSliceOverlay
 bool apply(Slic3r::DynamicPrintConfig &config,
            Slic3r::Model &model,
            Slic3r::Calib_Params &params,
-           const Slic3r::Vec2d &plateOrigin = Slic3r::Vec2d::Zero());
+           const Slic3r::Vec2d &plateOrigin = Slic3r::Vec2d::Zero(),
+           bool isBblPrinter = false);
 } // namespace OWzx::CalibrationSliceOverlay

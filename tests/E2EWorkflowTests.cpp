@@ -195,6 +195,10 @@ private slots:
   void flowRateFineKeepsCoarseFilament();
   void volumetricTowerUsesPhysicalFlow_data();
   void volumetricTowerUsesPhysicalFlow();
+  void pressureAdvancePatternCancelAndRetry_data();
+  void pressureAdvancePatternCancelAndRetry();
+  void pressureAdvancePatternSlicesKlipperWalls_data();
+  void pressureAdvancePatternSlicesKlipperWalls();
   void pressureAdvanceTowerSlicesKlipperBands();
   void vfaTowerSlicesSpeedBands();
   void temperatureTowerUsesDescendingBands_data();
@@ -1212,6 +1216,190 @@ void E2EWorkflowTests::volumetricTowerUsesPhysicalFlow()
   QVERIFY(normal.gcode.contains("; filament_max_volumetric_speed = 4\n"));
   QVERIFY(normal.gcode.contains("; spiral_mode = 0"));
   QVERIFY(normal.gcode.contains("; max_layer_height = 0.28"));
+}
+
+void E2EWorkflowTests::pressureAdvancePatternCancelAndRetry_data()
+{
+  QTest::addColumn<bool>("edited");
+  QTest::newRow("unchanged") << false;
+  QTest::newRow("movedHandle") << true;
+}
+
+void E2EWorkflowTests::pressureAdvancePatternCancelAndRetry()
+{
+  QFETCH(bool, edited);
+  ProjectService project;
+  SliceService slice(&project);
+  applyMinimalPrinterConfig(slice, project);
+  CalibrationService service;
+  service.setProjectService(&project);
+  service.setSliceService(&slice);
+  const int type = service.calibTypeIndexById(QStringLiteral("pa_pattern"));
+  QVERIFY(type >= 0);
+  QSignalSpy done(&service, &CalibrationService::calibrationFinished);
+  QSignalSpy finished(&slice, &SliceService::sliceFinished);
+  service.startCalibration(type);
+  QVERIFY(slice.slicing());
+  service.cancelCalibration();
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 30000);
+  QVERIFY(!service.isRunning());
+  QCOMPARE(slice.sliceState(), SliceService::State::Cancelled);
+  QVERIFY(done.isEmpty() && finished.isEmpty());
+  QVERIFY(slice.outputPath().isEmpty() && !slice.hasPlateResult(0));
+
+  // Moving the handle keeps the object count unchanged but transfers ownership.
+  QCOMPARE(project.modelCount(), 1);
+  if (edited)
+    QVERIFY(project.setObjectPosition(0, 70.0f, 0.0f, -90.0f));
+  const auto fingerprint = project.projectStateFingerprint();
+  service.startCalibration(type);
+  QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 30000);
+  QCOMPARE(done.first().first().toBool(), !edited);
+  QCOMPARE(finished.size(), edited ? 0 : 1);
+  QVERIFY(!slice.slicing());
+  QCOMPARE(project.modelCount(), 1);
+  if (edited)
+    QCOMPARE(project.projectStateFingerprint(), fingerprint);
+}
+
+void E2EWorkflowTests::pressureAdvancePatternSlicesKlipperWalls_data()
+{
+  QTest::addColumn<bool>("multiple");
+  QTest::newRow("single") << false;
+  QTest::newRow("twoSpeedsTwoAccelerations") << true;
+}
+
+void E2EWorkflowTests::pressureAdvancePatternSlicesKlipperWalls()
+{
+  QFETCH(bool, multiple);
+  ProjectService project;
+  const int size = multiple ? 400 : 220;
+  project.setBedSize(size, size);
+  SliceService slice(&project);
+  CalibrationService service;
+  service.setProjectService(&project);
+  service.setSliceService(&slice);
+  slice.setBedShape({QPointF(0, 0), QPointF(size, 0), QPointF(size, size), QPointF(0, size)});
+  slice.setMergedPresetConfig({{"printable_height", 250.0}, {"nozzle_diameter", QVariantList{0.4}},
+      {"filament_diameter", QVariantList{1.75}}, {"filament_flow_ratio", QVariantList{1.0}},
+      {"layer_height", 0.2}, {"initial_layer_print_height", 0.2}, {"gcode_flavor", "klipper"},
+      {"use_relative_e_distances", true}, {"enable_pressure_advance", QVariantList{false}},
+      {"wall_loops", 2}});
+  const int type = service.calibTypeIndexById(QStringLiteral("pa_pattern"));
+  QVERIFY(type >= 0);
+  service.setCalibRange(type, 0, 0.08, 0.005);
+  if (multiple) {
+    QVERIFY(service.setCalibParam(type, "speeds", QStringLiteral("40,60")));
+    QVERIFY(service.setCalibParam(type, "accelerations", QStringLiteral("500,800")));
+  }
+  QSignalSpy done(&service, &CalibrationService::calibrationFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  QCOMPARE(project.modelCount(), 0);
+  service.startCalibration(type);
+  QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty(), 30000);
+  QVERIFY2(done.first().first().toBool(), qPrintable(failed.value(0).value(0).toString()));
+  QFile file(slice.outputPath());
+  QVERIFY(file.open(QIODevice::ReadOnly));
+
+  // calib.cpp generate_custom_gcodes: PA for the frame, labels, each group of
+  // three chevrons and the final reset. Associate actual extrusion with each PA.
+  using Motion = QPair<int, int>; // G1 F (mm/min), Klipper ACCEL (mm/s²)
+  struct Command {
+    int layer;
+    int pa;
+    QList<QPointF> legs;
+    QSet<Motion> motions;
+  };
+  QList<Command> commands;
+  QList<int> heights;
+  const QByteArray prefix("SET_PRESSURE_ADVANCE ADVANCE=");
+  const QByteArray accelPrefix("SET_VELOCITY_LIMIT ACCEL=");
+  int acceleration = 0;
+  Slic3r::GCodeConfig config;
+  config.use_relative_e_distances.value = true;
+  Slic3r::GCodeReader reader;
+  reader.apply_config(config);
+  reader.parse_buffer(file.readAll().toStdString(), [&](Slic3r::GCodeReader &state,
+                                                       const Slic3r::GCodeReader::GCodeLine &line) {
+    if (line.raw().rfind(";Z:", 0) == 0)
+      heights.append(qRound(std::stod(line.raw().substr(3)) * 1000));
+    if (heights.isEmpty())
+      return;
+    if (line.raw().rfind(accelPrefix.constData(), 0) == 0) {
+      acceleration = QByteArray::fromStdString(line.raw()).mid(accelPrefix.size()).split(' ').first().toInt();
+    } else if (line.raw().rfind(prefix.constData(), 0) == 0) {
+      bool ok = false;
+      const double pa = QByteArray::fromStdString(line.raw()).mid(prefix.size()).split(';').first().toDouble(&ok);
+      commands.append(Command{int(heights.size()), ok ? qRound(pa * 1000000) : -1, {}, {}});
+    } else if (!commands.isEmpty() && line.cmd_is("G1") && line.extruding(state)
+               && std::abs(line.dist_X(state)) > 15 && line.dist_Y(state) > 15) {
+      commands.last().motions.insert({qRound(line.new_F(state)), acceleration});
+      commands.last().legs.append(QPointF(line.dist_X(state), line.dist_Y(state)));
+    }
+  });
+  QCOMPARE(heights, (QList<int>{200, 400, 600, 800}));
+  // calib.hpp: four layers, 17 inclusive PA values, 30 mm sides at 45 degrees.
+  constexpr int patterns = 17;
+  const int copies = multiple ? 4 : 1;
+  QCOMPARE(commands.size(), copies * (4 * patterns + 3));
+  int index = 0;
+  for (int layer = 0; layer < 4; ++layer) {
+    // Each layer merges all handles. Only layers above the anchor use the
+    // requested pairs. Arrangement order and the preceding trick line vary.
+    QSet<Motion> remaining;
+    if (multiple && layer > 0)
+      remaining = {{40 * 60, 500}, {60 * 60, 500}, {40 * 60, 800}, {60 * 60, 800}};
+    for (int copy = 0; copy < copies; ++copy) {
+      if (layer < 2)
+        QCOMPARE(commands.at(index++).pa, 0);
+      QSet<Motion> sweep;
+      for (int j = 0; j < patterns; ++j) {
+        const auto &command = commands.at(index++);
+        QCOMPARE(command.layer, layer + 1);
+        QCOMPARE(command.pa, j * 5000);
+        QCOMPARE(command.legs.size(), 6);
+        sweep.unite(command.motions);
+        for (int k = 0; k < 6; ++k) {
+          const auto leg = command.legs.at(k);
+          // The first layer reserves two line spacings and 2/3 of a 140% line.
+          constexpr double width = 0.4 * 1.4;
+          const double inset = 2 * (width - 0.2 * (1 - std::acos(-1.0) / 4)) + width * 2 / 3;
+          const double projection = 30 / std::sqrt(2.0) - (layer ? 0 : inset);
+          QVERIFY(std::abs(leg.y() - projection) < 0.01);
+          QVERIFY(std::abs(leg.x() - (k % 2 ? -leg.y() : leg.y())) < 0.01);
+        }
+      }
+      if (multiple && layer > 0) {
+        QCOMPARE(sweep.size(), 1);
+        QVERIFY(remaining.remove(*sweep.cbegin()));
+      }
+      if (layer == 3)
+        QCOMPARE(commands.at(index++).pa, 0);
+    }
+    QVERIFY(remaining.isEmpty());
+  }
+
+  // An ordinary batch must render the project, even if this plate still has
+  // a valid calibration preview and export file.
+  file.close();
+  QSignalSpy batch(&slice, &SliceService::sliceAllCompleted);
+  slice.startSliceAllPlates({0});
+  QTRY_COMPARE_WITH_TIMEOUT(batch.size(), 1, 30000);
+  QCOMPARE(batch.first().at(0).toInt(), 1);
+  QVERIFY(slice.outputPath() != file.fileName());
+  QFile ordinary(slice.outputPath());
+  QVERIFY(ordinary.open(QIODevice::ReadOnly));
+  QVERIFY(!ordinary.readAll().contains(prefix));
+
+  project.clearProject();
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(kObjPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+  QVERIFY(loaded.first().first().toBool());
+  const auto normal = sliceAndReadGcode(slice, project, "after_pa_pattern", nullptr);
+  QVERIFY2(normal.ok, qPrintable(normal.failReason));
+  QVERIFY(!normal.gcode.contains(QLatin1String(prefix)));
+  QVERIFY(normal.gcode.contains("; wall_loops = 2\n"));
 }
 
 void E2EWorkflowTests::pressureAdvanceTowerSlicesKlipperBands()

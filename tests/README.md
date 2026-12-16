@@ -495,3 +495,15 @@ macOS 27.0 arm64、Qt 6.12.0、Release，关闭 QML 热加载。合并工作树�
 - **MAC-20**。离屏和 Cocoa/Metal 运行 `QmlInteractiveUiTests vfaTowerRequiresFlowConfirmation towerDialogValidatesAndStarts flowRateResultControlsDriveFinePassAndSave calibrationPrinterWriteBackOpensSaveAsDialog`。测试在控件上设置德语或英语区域，键入 6,15 和 0.01，拒绝德语分组形式 6.150。流量输入 0,965 后恢复 0,970，两阶段微调保存 0.972。转角测试用计时器完成校准，验证动态创建的结果框能输入 12,5 并打开只读预设另存对话框。Metal 共 9 项通过，含初始化与清理，未跳过。
 
 本批离屏 CTest 排除 Windows VisualRegressionTests 后 29/29 通过，276.02 秒，Qt Test 1352 项通过、零失败、零跳过。六语 lrelease 和五种非中文语言严格审计通过。同机 PerfBench 三轮中位数为 40 万面加载 10 ms、切片 483 ms、预览解析 36 ms，200 万面加载 52 ms。本机临时签名 DMG 的 SHA-256 为 `d65ffe5632830d47fc65be9c628ee92847116768609ff42a2de295bd92992099`，隔离安装验证 283 个 arm64 Mach-O、工程往返和 248476 字节 CLI G-code。上述 Metal 窗口为开发测试目标，最终安装版 GUI 全流程仍待验。
+
+### MAC-21 和 MAC-22 压力提前线和图案
+
+在 macOS 27.0 arm64、Qt 6.12 Release 和固定 OrcaSlicer 40c05129 上验证。测试命令沿用本页的隔离环境。
+
+- `ViewModelSmokeTests calibrationPaLineUsesSelectedFilamentForSliceAndSave` 从空盘开始。旧实现报告 No sliceable model found。加载上游 DRC 后实切使用 B 的 229°C 和多值 PA。切片结束时历史数量不变，改选 A 后手工确认 0.032 仍写入 B。切普通模型恢复 A 的 207°C，再次启动校准时保留原工程。
+- `E2EWorkflowTests pressureAdvancePatternSlicesKlipperWalls` 用 0.4 mm 喷嘴，层高 0.2 mm，PA 从 0 到 0.08，步长 0.005。220 mm 方床单图案共四层，含 71 条 Klipper PA 指令、408 段折线挤出。400 mm 方床四图案共 284 条 PA 指令、1,632 段折线挤出。首层检查边框内缩，第 2–4 层逐段核对 40 和 60 mm/s 与 500 和 800 mm/s² 的四种配对。普通批切不得命中校准缓存。
+- `QmlInteractiveUiTests towerDialogValidatesAndStarts:paLine towerDialogValidatesAndStarts:paPattern` 在离屏和 Cocoa/Metal 均通过。验证范围、编号开关、无效分隔符和速度加速度颠倒的拒绝，并通过按钮实际切片。图案要求空白单盘。传送带机型按上游限制只允许 PA 塔。上述验证未进行实体打印。
+- `pressureAdvancePatternCancelAndRetry` 在切片启动后立即取消，确认无成功信号、无输出、无缓存结果。保留的锚块可重试，移动后拒绝接管。PA 线、图案、塔的 Metal 窗口均验证确认前禁用保存，确认后允许保存。VM 另验明确选择 K=0、超出本轮范围、旧自动记录和上次读数的处理。
+- 本批全量构建和离屏 CTest（排除 VisualRegressionTests）29/29，Qt 1,358 项通过、零跳过，286.19 秒。日志 `build/mac22batch-olYREw/all.log`。与 MAC-20 同样有 59 条 QML TypeError 或 ReferenceError 警告，校准用例未见此类告警。Metal 窗口证据在 `build/mac22metal-B8a3GH`。
+- PerfBench 同机 400k 模型切片三次 509、494、508 ms，打包和 CTest 结束后独立复测 520、502、503 ms。独立复测中位数 503 ms，相对 MAC-20 的 483 ms 增加 4.1%。预览解析中位数同为 36 ms，2M 载入中位数从 52 ms 到 51 ms。不同时间测量无法直接归因，保留切片性能对照待办。
+- 临时签名 DMG SHA-256 为 `5dfff30948917b64c724c6da5bc6f85d52e901eb249b3a4bc1de3bcb30b12027`。283 个 arm64 Mach-O 通过审计，隔离安装 CLI 完成工程往返并生成 248,476 字节 G-code。安装副本 GUI 全流程留给最终候选版本复验。

@@ -11,6 +11,15 @@
 #include <cmath>
 #include <utility>
 
+namespace {
+bool pressureAdvanceMode(int mode)
+{
+    return mode == CalibrationService::calibModePaLine()
+        || mode == CalibrationService::calibModePaPattern()
+        || mode == CalibrationService::calibModePaTower();
+}
+}
+
 CalibrationViewModel::CalibrationViewModel(CalibrationService *service, QObject *parent)
     : QObject(parent), m_service(service)
 {
@@ -29,6 +38,9 @@ CalibrationViewModel::CalibrationViewModel(CalibrationService *service, QObject 
                 m_hasResult = success && m_service->runItem() >= 0;
                 m_resultMode = m_hasResult ? m_service->calibTypeMode(m_service->runItem()) : -1;
                 m_resultFilament = m_hasResult ? m_service->runMaterial().name : QString{};
+                m_kConfirmed = false;
+                if (pressureAdvanceMode(m_resultMode))
+                    m_currentKValue = float(m_lastRunParams.start);
                 if (m_resultMode == CalibrationService::calibModeFlowRate())
                     m_currentFlowRate = m_service->runMaterial().flowRatio();
                 emit runningChanged();
@@ -459,7 +471,9 @@ void CalibrationViewModel::resetParameters()
 
 void CalibrationViewModel::setCurrentKValue(float v)
 {
-    if (qFuzzyCompare(m_currentKValue, v)) return;
+    const bool confirmed = hasCalibrationResult() && !isRunning() && pressureAdvanceMode(m_resultMode);
+    if (m_currentKValue == v && m_kConfirmed == confirmed) return;
+    m_kConfirmed = confirmed;
     m_currentKValue = v;
     emit calibrationParamsChanged();
 }
@@ -480,11 +494,15 @@ void CalibrationViewModel::setCurrentNValue(float v)
 
 float CalibrationViewModel::primaryValueMin() const
 {
+    if (hasCalibrationResult() && pressureAdvanceMode(m_resultMode) && !m_resultFromHistory)
+        return float(m_lastRunParams.start);
     return isFlowRateSelection() ? 0.5f : 0.0f;
 }
 
 float CalibrationViewModel::primaryValueMax() const
 {
+    if (hasCalibrationResult() && pressureAdvanceMode(m_resultMode) && !m_resultFromHistory)
+        return float(m_lastRunParams.end);
     return isFlowRateSelection() ? 1.5f : 1.0f;
 }
 
@@ -505,6 +523,24 @@ bool CalibrationViewModel::hasCalibrationResult() const
 {
     return m_hasResult && m_service && m_selectedIndex >= 0
         && m_service->calibTypeMode(m_selectedIndex) == m_resultMode;
+}
+
+bool CalibrationViewModel::calibrationResultSavable() const
+{
+    if (isRunning() || !hasCalibrationResult())
+        return false;
+    if (!pressureAdvanceMode(m_resultMode))
+        return true;
+    return m_kConfirmed && std::isfinite(m_currentKValue)
+        && m_currentKValue >= primaryValueMin() && m_currentKValue <= primaryValueMax();
+}
+
+bool CalibrationViewModel::confirmCurrentKValue()
+{
+    if (!hasCalibrationResult() || !pressureAdvanceMode(m_resultMode) || isRunning())
+        return false;
+    setCurrentKValue(m_currentKValue);
+    return calibrationResultSavable();
 }
 
 QString CalibrationViewModel::calibrationResultSummary() const
@@ -651,7 +687,7 @@ void CalibrationViewModel::setCalibStep(double v)
 
 void CalibrationViewModel::saveCalibrationResult()
 {
-    if (!m_service || !hasCalibrationResult()) return;
+    if (!calibrationResultSavable()) return;
     const int resultMode = m_service->calibTypeMode(m_selectedIndex);
     const bool isFlowRate = resultMode == CalibrationService::calibModeFlowRate();
     m_service->addHistoryEntry(
@@ -673,7 +709,7 @@ bool CalibrationViewModel::saveCalibrationResultToPreset()
     // the PA K-value into the filament preset's pressure_advance and the flow
     // ratio into filament_flow_ratio. Read-modify-write keeps every other
     // preset value intact; savePresetValues rejects read-only presets.
-    if (!m_service || !hasCalibrationResult() || !m_presetService)
+    if (!calibrationResultSavable() || !m_presetService)
         return false;
 
     const int mode = m_service->calibTypeMode(m_selectedIndex);
@@ -741,13 +777,17 @@ void CalibrationViewModel::loadHistoryEntry(int index)
         }
     }
     m_hasResult = false;
-    if (!found || (m_service->calibTypeMode(m_selectedIndex) == CalibrationService::calibModeFlowRate()
+    m_kConfirmed = false;
+    if (!found || (pressureAdvanceMode(m_service->calibTypeMode(m_selectedIndex))
+                   && !m_service->historyHasUserReading(index))
+        || (m_service->calibTypeMode(m_selectedIndex) == CalibrationService::calibModeFlowRate()
                    && !(m_service->historyFlowRate(index) > 0 && std::isfinite(m_service->historyFlowRate(index))))) {
         emit calibrationParamsChanged();
         return;
     }
     m_resultFromHistory = true;
     m_resultFilament = m_service->historyFilamentId(index);
+    m_kConfirmed = true;
     m_currentKValue = m_service->historyKValue(index);
     m_currentFlowRate = m_service->historyFlowRate(index);
     m_currentNValue = m_service->historyNozzleDiameter(index);
@@ -982,9 +1022,12 @@ QString CalibrationViewModel::validateStartParamsImpl(QString *warning) const
 {
     if (!m_service || m_selectedIndex < 0)
         return {};
-    if (m_service->calibTypeId(m_selectedIndex) == QLatin1String("pa_tower")
-        && !OWzx::validPaTowerRange(calibStart(), calibEnd(), calibStep()))
+    const auto mode = m_service->calibTypeMode(m_selectedIndex);
+    if (pressureAdvanceMode(mode)
+        && !OWzx::validPaRange(calibStart(), calibEnd(), calibStep()))
         return tr("起始 PA 不能为负，步长至少为 0.001，范围至少包含一个步长。");
+    if (mode == CalibrationService::calibModePaPattern())
+        return m_service->patternInputError(m_selectedIndex);
     if (m_service->calibTypeId(m_selectedIndex) == QLatin1String("max_volumetric_speed")
         && !OWzx::validVolumetricRange(calibStart(), calibEnd(), calibStep()))
         return tr("起始流量和步长须大于零，范围至少包含一个步长。");

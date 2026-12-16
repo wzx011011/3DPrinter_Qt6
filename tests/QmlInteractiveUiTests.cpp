@@ -6660,6 +6660,8 @@ void QmlInteractiveUiTests::towerDialogValidatesAndStarts_data()
   QTest::newRow("volumetric") << QStringLiteral("max_volumetric_speed") << QStringLiteral("volume") << 20.0 << 0 << 6.15;
   QTest::newRow("retraction") << QStringLiteral("retraction_tune") << QStringLiteral("retraction") << 2.0 << 2 << 1.0;
   QTest::newRow("pa") << QStringLiteral("pa_tower") << QStringLiteral("pa") << 0.1 << 1 << 0.01;
+  QTest::newRow("paLine") << QStringLiteral("flow_dynamics") << QStringLiteral("paLine") << 0.1 << 1 << 0.01;
+  QTest::newRow("paPattern") << QStringLiteral("pa_pattern") << QStringLiteral("paPattern") << 0.08 << 1 << 0.01;
 }
 
 void QmlInteractiveUiTests::towerDialogValidatesAndStarts()
@@ -6670,6 +6672,8 @@ void QmlInteractiveUiTests::towerDialogValidatesAndStarts()
   QFETCH(int, invalid);
   QFETCH(double, valid);
   const bool temperature = tower == QStringLiteral("temperature");
+  const bool paLine = mode == "flow_dynamics";
+  const bool paPattern = mode == "pa_pattern";
   const ScopedTestProfile profile;
   QVERIFY(profile.isValid());
   ProjectService project;
@@ -6680,6 +6684,9 @@ void QmlInteractiveUiTests::towerDialogValidatesAndStarts()
   CalibrationViewModel vm(&service);
   QVERIFY(vm.selectItemById(mode));
   QCOMPARE(vm.calibEnd(), end);
+  // A stale unchecked setting must not disable the pattern's mandatory labels.
+  if (paPattern)
+    QVERIFY(vm.setCalibParam("print_numbers", false));
   QmlScriptErrorCapture errors;
   QQuickWindow win;
   auto page = showCalibrationPage(engine_, vm, win);
@@ -6688,9 +6695,20 @@ void QmlInteractiveUiTests::towerDialogValidatesAndStarts()
   QVERIFY(clickItemCenter(&win, namedVisualChild(win.contentItem(), "calibration_run")));
   auto *start = page->findChild<QQuickItem *>(tower + QStringLiteral("StartButton"));
   auto *scale = page->findChild<QQuickItem *>("temperatureNozzleScale");
-  QVERIFY(start && scale);
+  auto *numbers = page->findChild<QQuickItem *>("paPrintNumbers");
+  QVERIFY(start && scale && numbers);
   QTRY_VERIFY_WITH_TIMEOUT(start->isVisible() && scale->isVisible() == temperature, 2000);
   pumpWindow(&win);
+  QCOMPARE(numbers->isVisible(), paLine || paPattern);
+  if (paLine || paPattern) {
+    QVERIFY(numbers->property("checked").toBool());
+    QCOMPARE(numbers->isEnabled(), paLine);
+    if (paLine) {
+      QVERIFY(clickItemCenter(&win, numbers));
+      QTRY_VERIFY(!vm.calibParam("print_numbers").toBool());
+      QVERIFY(!numbers->property("checked").toBool());
+    }
+  }
   if (!shotsDir_.isEmpty())
     QVERIFY(!grabRenderedFrame(&win, tower + QStringLiteral(".png")).isNull());
   if (temperature) {
@@ -6713,13 +6731,48 @@ void QmlInteractiveUiTests::towerDialogValidatesAndStarts()
   enterCalibrationNumber(&win, field, locale.toString(valid, 'f', temperature ? 0 : 2));
   QTRY_COMPARE(vm.calibStart(), valid);
   QTRY_VERIFY(start->isEnabled());
+  if (paLine || paPattern) {
+    auto *step = page->findChild<QQuickItem *>("calibrationRangeStep");
+    QVERIFY(step && step->isVisible());
+    QVERIFY(step->setProperty("numberLocale", locale));
+    enterCalibrationNumber(&win, step, QStringLiteral("0.0005"));
+    QTRY_COMPARE(vm.calibStep(), 0.0005);
+    QTRY_VERIFY(!start->isEnabled());
+    QVERIFY(!project.loading() && !slice.slicing());
+    enterCalibrationNumber(&win, step, QStringLiteral("0.005"));
+    QTRY_COMPARE(vm.calibStep(), 0.005);
+    QTRY_VERIFY(start->isEnabled());
+  }
+  if (paPattern) {
+    auto *speeds = page->findChild<QQuickItem *>("paSpeeds");
+    auto *accels = page->findChild<QQuickItem *>("paAccelerations");
+    QVERIFY(speeds && speeds->isVisible() && accels && accels->isVisible());
+    enterCalibrationNumber(&win, speeds, "60,,80");
+    QTRY_VERIFY(!start->isEnabled());
+    enterCalibrationNumber(&win, speeds, "60,80");
+    QTRY_COMPARE(vm.calibParam("speeds").toString(), QStringLiteral("60,80"));
+    enterCalibrationNumber(&win, accels, "80");
+    QTRY_VERIFY(!start->isEnabled());
+    enterCalibrationNumber(&win, accels, "1100");
+    QTRY_VERIFY(start->isEnabled());
+  }
   QSignalSpy done(&service, &CalibrationService::calibrationFinished);
   QVERIFY(clickItemCenter(&win, start));
   QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty(), 30000);
   QVERIFY(done.first().first().toBool());
   const auto summary = vm.calibrationResultSummary();
-  if (tower == "pa")
-    QVERIFY(summary.contains("K ="));
+  if (paLine || paPattern)
+    QCOMPARE(vm.calibParam("print_numbers").toBool(), paPattern);
+  if (tower == "pa" || paLine || paPattern) {
+    auto *confirm = page->findChild<QQuickItem *>("calibration_confirmK");
+    auto *save = page->findChild<QQuickItem *>("calibration_saveHistory");
+    QVERIFY(confirm && save);
+    QTRY_VERIFY(confirm->isVisible() && confirm->isEnabled());
+    QVERIFY(!save->isEnabled());
+    QVERIFY(clickItemCenter(&win, confirm));
+    QTRY_VERIFY(vm.calibrationResultSavable() && save->isEnabled());
+    QVERIFY(vm.calibrationResultSummary().contains("K ="));
+  }
   else
     QVERIFY2(!summary.contains("K =") && summary.contains(QString::number(valid))
              && summary.contains(QString::number(end)), qPrintable(summary));

@@ -6767,12 +6767,6 @@ void ViewModelSmokeTests::calibrationPaLineUsesSelectedFilamentForSliceAndSave()
   ScopedUserPresetDir dir(presets);
   QVERIFY(dir.temp->isValid());
   ProjectService project;
-  QSignalSpy loaded(&project, &ProjectService::loadFinished);
-  const auto path = QDir::cleanPath(QStringLiteral(QT_TESTCASE_SOURCEDIR)
-      + QStringLiteral("/third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl"));
-  QVERIFY(project.loadFile(path));
-  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
-  QVERIFY2(loaded.first().at(0).toBool(), qPrintable(loaded.first().at(1).toString()));
 
   const QString a = QStringLiteral("PA active A"), b = QStringLiteral("PA selected B");
   const auto material = [](int temperature) {
@@ -6826,16 +6820,30 @@ void ViewModelSmokeTests::calibrationPaLineUsesSelectedFilamentForSliceAndSave()
     QCOMPARE(values.size() > 1, calibration);
   };
 
+  QCOMPARE(project.modelCount(), 0);
+  vm.setCurrentKValue(0.08f);
+  const int beforeRun = vm.historyCount();
   vm.startCalibration();
+  QVERIFY(vm.isRunning());
   checkSlice(229, 207, true);
   if (QTest::currentTestFailed())
     return;
   QVERIFY(!vm.isRunning());
+  QVERIFY(project.modelCount() > 0);
   config.setCurrentFilamentPreset(a);
   vm.setSelectedFilamentPreset(a);
   QCOMPARE(config.currentFilamentPreset(), a);
   QCOMPARE(vm.selectedFilamentPreset(), a);
   const int beforeSave = vm.historyCount();
+  QCOMPARE(beforeSave, beforeRun);
+  QCOMPARE(vm.currentKValue(), 0.f);
+  QVERIFY(!vm.calibrationResultSavable());
+  QVERIFY(!vm.saveCalibrationResultToPreset());
+  vm.saveCalibrationResult();
+  QCOMPARE(vm.historyCount(), beforeRun);
+  vm.setCalibEnd(0.2);
+  vm.setCurrentKValue(0.15f);
+  QVERIFY(!vm.saveCalibrationResultToPreset());
   vm.setCurrentKValue(0.032f);
   QVERIFY(vm.saveCalibrationResultToPreset());
   QCOMPARE(presets.presetValues(a), originalA);
@@ -6844,10 +6852,38 @@ void ViewModelSmokeTests::calibrationPaLineUsesSelectedFilamentForSliceAndSave()
   QCOMPARE(vm.historyFilamentId(0), b);
   QCOMPARE(vm.historyKValue(0), 0.032f);
 
-  // Reuse the same service without reinjecting A or clearing calibration state.
+  // Switch to a user model without reinjecting A or resetting the slice service.
+  project.clearProject();
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  const auto path = QDir::cleanPath(QStringLiteral(QT_TESTCASE_SOURCEDIR)
+      + QStringLiteral("/third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl"));
+  QVERIFY(project.loadFile(path));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+  QVERIFY2(loaded.first().at(0).toBool(), qPrintable(loaded.first().at(1).toString()));
   finished.clear();
   slice.startSlice(QStringLiteral("ordinary-after-pa"));
   checkSlice(207, 229, false);
+  if (QTest::currentTestFailed())
+    return;
+
+  // Starting a second PA line must not replace or slice the user's live project.
+  const auto fingerprint = project.projectStateFingerprint();
+  const auto source = project.sourceFilePath();
+  const int count = project.modelCount();
+  QVERIFY(count > 0);
+  QSignalSpy done(&calib, &CalibrationService::calibrationFinished);
+  vm.startCalibration();
+  QCOMPARE(done.count(), 1);
+  QVERIFY(!done.first().first().toBool());
+  QVERIFY(!vm.isRunning());
+  QVERIFY(!project.loading());
+  QVERIFY(!slice.slicing());
+  QCOMPARE(project.modelCount(), count);
+  QCOMPARE(project.sourceFilePath(), source);
+  QCOMPARE(project.projectStateFingerprint(), fingerprint);
+  QCOMPARE(loaded.count(), 1);
+  QCOMPARE(finished.count(), 1);
+  QVERIFY(failed.isEmpty());
 }
 
 void ViewModelSmokeTests::calibrationSaveToPresetWritesPresetValues()
@@ -6899,6 +6935,21 @@ void ViewModelSmokeTests::calibrationSaveToPresetWritesPresetValues()
   QCOMPARE(preset.presetValue(presetName, QStringLiteral("pressure_advance")).toFloat(), 0.032f);
   // The pre-existing flow ratio survives the read-modify-write.
   QCOMPARE(preset.presetValue(presetName, QStringLiteral("filament_flow_ratio")).toDouble(), 0.98);
+
+  // A legacy automatic endpoint cannot be replayed as a reading. A user
+  // choosing the zero endpoint explicitly must still be able to save it.
+  calib.addHistoryEntry(calib.calibTypeName(calib.calibTypeIndexById("flow_dynamics")),
+                        presetName, 0.1f, 0.4f, QString(), true);
+  vm.loadHistoryEntry(0);
+  QVERIFY(!vm.saveCalibrationResultToPreset());
+  vm.startCalibration();
+  for (int i = 0; i < 50 && calib.isRunning(); ++i)
+    QVERIFY(QMetaObject::invokeMethod(&calib, "onTick", Qt::DirectConnection));
+  QCOMPARE(vm.currentKValue(), 0.f);
+  QVERIFY(!vm.calibrationResultSavable());
+  QVERIFY(vm.confirmCurrentKValue());
+  QVERIFY(vm.saveCalibrationResultToPreset());
+  QCOMPARE(preset.presetValue(presetName, "pressure_advance").toFloat(), 0.f);
 
   // FlowRate mode writes filament_flow_ratio after its own completed sweep.
   QVERIFY(vm.selectItemById(QStringLiteral("flow_rate")));
@@ -26531,12 +26582,20 @@ void ViewModelSmokeTests::calibrationSliceOverlayMatchesUpstreamPlaterRules()
                              OWzx::CalibrationSliceOverlay::apply(config, model, params));
   }
 
-  // Non-target modes: no overlay, zero changes.
-  const QList<Slic3r::CalibMode> untouchedModes = {
-      Slic3r::CalibMode::Calib_None,
-      Slic3r::CalibMode::Calib_PA_Line,
-      Slic3r::CalibMode::Calib_PA_Pattern,
-  };
+  {
+    auto config = conflictingSliceConfig(true);
+    auto model = oneObjectModel();
+    Slic3r::Calib_Params params;
+    params.mode = Slic3r::CalibMode::Calib_PA_Line;
+    params.start = 0;
+    params.end = 0.08;
+    params.step = 0.005;
+    QVERIFY(OWzx::CalibrationSliceOverlay::apply(config, model, params));
+    QVERIFY(!config.option<Slic3r::ConfigOptionBool>("resonance_avoidance")->value);
+    QCOMPARE(config.option<Slic3r::ConfigOptionInt>("wall_loops")->value, 3);
+  }
+
+  const QList<Slic3r::CalibMode> untouchedModes = {Slic3r::CalibMode::Calib_None};
   for (const Slic3r::CalibMode mode : untouchedModes)
   {
     Slic3r::DynamicPrintConfig config = conflictingSliceConfig(true);

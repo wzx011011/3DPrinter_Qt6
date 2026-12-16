@@ -964,7 +964,9 @@ if(BUILD_TESTING)
         ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
     )
 
-    qt_add_executable(ViewModelSmokeTests tests/ViewModelSmokeTests.cpp)
+    qt_add_executable(ViewModelSmokeTests tests/ViewModelSmokeTests.cpp
+        src/qml_gui/qml_assets.qrc
+    )
     # The ~12k-line test TU at /O2 needs more compiler heap than this machine
     # reliably has while other workloads (WSL) hold memory: cl C1060 "out of
     # heap space". Tests do not need optimisation; /Od keeps the compile small.

@@ -2092,6 +2092,22 @@ zu assemble sie together.</translation>
     <context>
         <name>CalibrationDialog</name>
         <message>
+            <source>多个数值用英文逗号分隔，留空使用默认值。</source>
+            <translation>Werte durch Kommas trennen. Leer lassen für Standardwerte.</translation>
+        </message>
+        <message>
+            <source>速度（mm/s）</source>
+            <translation>Geschwindigkeit (mm/s)</translation>
+        </message>
+        <message>
+            <source>加速度（mm/s²）</source>
+            <translation>Beschleunigung (mm/s²)</translation>
+        </message>
+        <message>
+            <source>打印数字</source>
+            <translation>Zahlen drucken</translation>
+        </message>
+        <message>
             <source>设置压力提前（PA）范围和步长。</source>
             <translation>Bereich und Schrittweite für Pressure Advance (PA) festlegen.</translation>
         </message>
@@ -2295,6 +2311,14 @@ Es keeps der Gerät performing bei sein best.</translation>
     </context>
     <context>
         <name>CalibrationPage</name>
+        <message>
+            <source>请根据打印样件输入或确认本轮校准范围内的 K 值。</source>
+            <translation>Prüfen Sie den Druck und geben Sie einen K-Wert im Kalibrierbereich ein oder bestätigen Sie ihn.</translation>
+        </message>
+        <message>
+            <source>确认 K 值</source>
+            <translation>K bestätigen</translation>
+        </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/CalibrationPage.qml" line="129" />
             <source>重置参数</source>
@@ -2561,6 +2585,14 @@ Es keeps der Gerät performing bei sein best.</translation>
     </context>
     <context>
         <name>CalibrationService</name>
+        <message>
+            <source>最小加速度必须大于最大速度。</source>
+            <translation>Die kleinste Beschleunigung muss größer als die höchste Geschwindigkeit sein.</translation>
+        </message>
+        <message>
+            <source>速度和加速度请填写正整数，多个数值用英文逗号分隔。</source>
+            <translation>Für Geschwindigkeit und Beschleunigung positive ganze Zahlen durch Kommas getrennt eingeben.</translation>
+        </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="86" />
             <source>Flow Dynamics</source>

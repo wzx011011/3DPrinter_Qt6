@@ -2092,6 +2092,22 @@
     <context>
         <name>CalibrationDialog</name>
         <message>
+            <source>多个数值用英文逗号分隔，留空使用默认值。</source>
+            <translation>複数の値は半角コンマで区切ります。空欄の場合は既定値を使用します。</translation>
+        </message>
+        <message>
+            <source>速度（mm/s）</source>
+            <translation>速度（mm/s）</translation>
+        </message>
+        <message>
+            <source>加速度（mm/s²）</source>
+            <translation>加速度（mm/s²）</translation>
+        </message>
+        <message>
+            <source>打印数字</source>
+            <translation>数字を印刷</translation>
+        </message>
+        <message>
             <source>设置压力提前（PA）范围和步长。</source>
             <translation>圧力補正（PA）の範囲と増分を設定します。</translation>
         </message>
@@ -2295,6 +2311,14 @@
     </context>
     <context>
         <name>CalibrationPage</name>
+        <message>
+            <source>请根据打印样件输入或确认本轮校准范围内的 K 值。</source>
+            <translation>印刷したサンプルを確認し、今回の校正範囲内で K 値を入力または確定してください。</translation>
+        </message>
+        <message>
+            <source>确认 K 值</source>
+            <translation>K 値を確定</translation>
+        </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/CalibrationPage.qml" line="129" />
             <source>重置参数</source>
@@ -2561,6 +2585,14 @@
     </context>
     <context>
         <name>CalibrationService</name>
+        <message>
+            <source>最小加速度必须大于最大速度。</source>
+            <translation>最小加速度は最大速度よりも大きくしてください。</translation>
+        </message>
+        <message>
+            <source>速度和加速度请填写正整数，多个数值用英文逗号分隔。</source>
+            <translation>速度と加速度には正の整数を半角コンマで区切って入力してください。</translation>
+        </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="86" />
             <source>Flow Dynamics</source>

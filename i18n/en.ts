@@ -2088,6 +2088,22 @@ to assemble them together.</translation>
     <context>
         <name>CalibrationDialog</name>
         <message>
+            <source>多个数值用英文逗号分隔，留空使用默认值。</source>
+            <translation>Separate values with commas. Leave blank to use defaults.</translation>
+        </message>
+        <message>
+            <source>速度（mm/s）</source>
+            <translation>Speed (mm/s)</translation>
+        </message>
+        <message>
+            <source>加速度（mm/s²）</source>
+            <translation>Acceleration (mm/s²)</translation>
+        </message>
+        <message>
+            <source>打印数字</source>
+            <translation>Print numbers</translation>
+        </message>
+        <message>
             <source>设置压力提前（PA）范围和步长。</source>
             <translation>Set the pressure advance (PA) range and step.</translation>
         </message>
@@ -2291,6 +2307,14 @@ It keeps the device performing at its best.</translation>
     </context>
     <context>
         <name>CalibrationPage</name>
+        <message>
+            <source>请根据打印样件输入或确认本轮校准范围内的 K 值。</source>
+            <translation>Inspect the print, then enter or confirm a K value within this calibration range.</translation>
+        </message>
+        <message>
+            <source>确认 K 值</source>
+            <translation>Confirm K</translation>
+        </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/CalibrationPage.qml" line="129" />
             <source>重置参数</source>
@@ -2557,6 +2581,14 @@ It keeps the device performing at its best.</translation>
     </context>
     <context>
         <name>CalibrationService</name>
+        <message>
+            <source>最小加速度必须大于最大速度。</source>
+            <translation>The lowest acceleration must exceed the highest speed.</translation>
+        </message>
+        <message>
+            <source>速度和加速度请填写正整数，多个数值用英文逗号分隔。</source>
+            <translation>Enter positive integers for speed and acceleration, separated by commas.</translation>
+        </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="86" />
             <source>Flow Dynamics</source>
