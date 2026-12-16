@@ -1444,9 +1444,11 @@ QVariantList ConfigViewModel::wizardPrinterPickerGroups(const QString &vendor) c
   }
   for (const QString &model : modelOrder)
   {
+    const auto variants = byModel.value(model);
     QVariantMap cell;
     cell.insert(QStringLiteral("model"), model);
-    cell.insert(QStringLiteral("variants"), byModel.value(model));
+    cell.insert(QStringLiteral("variants"), variants);
+    cell.insert(QStringLiteral("coverUrl"), wizardCatalogue()->printerCoverUrlForPreset(variants.front()));
     groups.append(cell);
   }
   return groups;

@@ -10165,12 +10165,26 @@ void QmlInteractiveUiTests::firstRunOnboardingConfigWizardToSliceFlow()
   const QString name = QStringLiteral("Wizard offset printer");
   const QStringList vendors = config->wizardAvailableVendorNames();
   QVERIFY2(!vendors.isEmpty(), "the wizard must list at least one vendor");
-  wizard->setProperty("activeVendor", vendors.first());
-  config->wizardLoadVendor(vendors.first());
+  const auto vendor = custom ? vendors.first() : QStringLiteral("Creality");
+  QVERIFY(vendors.contains(vendor));
+  wizard->setProperty("activeVendor", vendor);
+  config->wizardLoadVendor(vendor);
   QCoreApplication::processEvents();
 
   const QVariantList groups = wizard->property("pickerGroups").toList();
   QVERIFY2(!groups.isEmpty(), "the chosen vendor must expose printer choices");
+  if (!custom) {
+    const auto cover = groups.first().toMap().value("coverUrl").toUrl();
+    QVERIFY2(cover.isLocalFile(), qPrintable(cover.toString()));
+    QVERIFY(QFileInfo::exists(cover.toLocalFile()));
+    auto *image = namedVisualChild(window->contentItem(), "wizardPrinterCover0");
+    auto *fallback = namedVisualChild(window->contentItem(), "wizardPrinterFallback0");
+    QVERIFY(image && fallback);
+    QCOMPARE(image->property("source").toUrl(), cover);
+    QTRY_VERIFY(image->isVisible() && !fallback->isVisible());
+    if (!shotsDir_.isEmpty())
+      QVERIFY(!grabRenderedFrame(window, QStringLiteral("wizard-covers.png")).isNull());
+  }
   const QVariantMap group = groups.first().toMap();
   const QStringList variants = group.value(QStringLiteral("variants")).toStringList();
   QVERIFY2(!variants.isEmpty(), "the printer group must expose a preset");

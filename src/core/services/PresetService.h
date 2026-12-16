@@ -6,6 +6,7 @@
 #include <QVariant>
 #include <QMap>
 #include <QSet>
+#include <QUrl>
 
 class PresetService final : public QObject
 {
@@ -60,6 +61,8 @@ public:
   Q_INVOKABLE QStringList vendors() const;
   /// Printer (machine) preset names whose vendor matches `vendor`.
   Q_INVOKABLE QStringList printerModelsForVendor(const QString &vendor) const;
+  /// Local WebGuide cover for a machine preset, or an empty URL for the placeholder.
+  QUrl printerCoverUrlForPreset(const QString &presetName) const;
   /// Filament preset names whose vendor matches `vendor`.
   Q_INVOKABLE QStringList materialsForVendor(const QString &vendor) const;
   /// Supported bed-surface types for a printer model. The upstream bundle
@@ -328,6 +331,7 @@ private:
   void registerRenamedFrom(const QString &presetName, const QStringList &aliases);
   void loadSelectedPresets(Startup startup);
   void updateSelectedPresetFallback(int category);
+  QString compatibleMachineDefault(int category, const QString &printer) const;
   static QString selectionSettingsKey(int category);
   static QString bundleCategoryName(int category);
 

@@ -321,6 +321,14 @@ void PresetService::updateSelectedPresetFallback(int category)
   }
 
   const QString printer = selectedPresetForCategory(PrinterCat);
+  const QString preferred = compatibleMachineDefault(category, printer);
+  m_selectedPresets[category] = preferred.isEmpty()
+      ? findCompatiblePresetForCategory(category, printer) : preferred;
+}
+
+QString PresetService::compatibleMachineDefault(int category, const QString &printer) const
+{
+  const auto names = m_categoryPresets.value(category);
   const QString key = category == PrintCat ? QStringLiteral("default_print_profile")
                                            : QStringLiteral("default_filament_profile");
   const auto defaults = variantStringList(m_presetStore.value(printer).value(key));
@@ -336,12 +344,9 @@ void PresetService::updateSelectedPresetFallback(int category)
         candidate = resolvePresetName(profile.left(suffix));
     }
     if (isPresetCompatibleWithPrinter(category, candidate, printer))
-    {
-      m_selectedPresets[category] = candidate;
-      return;
-    }
+      return candidate;
   }
-  m_selectedPresets[category] = findCompatiblePresetForCategory(category, printer);
+  return {};
 }
 
 // ── v5.16 (PSET2-01): user preset disk persistence ───────────────────────
@@ -1953,6 +1958,41 @@ QStringList PresetService::printerModelsForVendor(const QString &vendor) const
   return result;
 }
 
+QUrl PresetService::printerCoverUrlForPreset(const QString &presetName) const
+{
+  // WebGuideDialog.cpp:1397-1411. The vendor directory is the bundle key
+  // (e.g. BBL), and printer_model is independent of the nozzle preset label.
+  const QString name = resolvePresetName(presetName);
+  const QString vendorDir = m_presetVendorDir.value(name);
+  const auto preset = m_presetStore.constFind(name);
+  if (vendorDir.isEmpty() || preset == m_presetStore.cend())
+    return {};
+  const auto models = variantStringList(preset->value(QStringLiteral("printer_model")));
+  if (models.size() != 1)
+    return {};
+  const QString &model = models.front();
+  if (model.isEmpty() || model == QLatin1String(".") || model == QLatin1String("..")
+      || model.contains('/') || model.contains('\\') || model.contains(':') || model.contains(QChar::Null))
+    return {};
+
+  // Resolve the resource root before joining either path. Reject symlinks
+  // redirecting the vendor directory, fallback directory or image elsewhere.
+  const QFileInfo vendor(vendorDir);
+  const QString root = QFileInfo(QDir::cleanPath(vendorDir + QStringLiteral("/../.."))).canonicalFilePath();
+  if (root.isEmpty())
+    return {};
+  const QString file = model + QStringLiteral("_cover.png");
+  const auto cover = [&file](const QString &dir) -> QUrl {
+    const QFileInfo image(QDir(dir).filePath(file));
+    if (!image.isFile() || !image.isReadable() || image.size() == 0
+        || image.canonicalFilePath() != image.absoluteFilePath())
+      return {};
+    return QUrl::fromLocalFile(image.absoluteFilePath());
+  };
+  const QUrl local = cover(root + QStringLiteral("/profiles/") + vendor.fileName());
+  return local.isEmpty() ? cover(root + QStringLiteral("/web/image/printer")) : local;
+}
+
 QStringList PresetService::materialsForVendor(const QString &vendor) const
 {
   QStringList result;
@@ -2599,7 +2639,17 @@ QString PresetService::findCompatiblePresetForCategory(int category, const QStri
       preferredType = QStringLiteral("PLA");
   }
   QString best;
-  std::tuple<bool, bool, bool> bestRank{};
+  // PresetBundle::PreferedPrintProfileMatch scores the old alias first,
+  // then layer height, machine default and visibility. Preserve the local
+  // machine-specific tie break for equally ranked processes.
+  const auto previous = m_selectedPresets.value(category);
+  const auto machineDefault = category == PrintCat ? compatibleMachineDefault(category, printerName) : QString{};
+  double previousHeight = 0;
+  if (category == PrintCat && hasPreset(previous)) {
+    preferredAlias = alias(previous);
+    previousHeight = presetValue(previous, "layer_height").toDouble();
+  }
+  std::tuple<bool, int, bool> bestRank{};
   const QStringList names = m_categoryPresets.value(category);
   for (const QString &name : names)
   {
@@ -2611,12 +2661,18 @@ QString PresetService::findCompatiblePresetForCategory(int category, const QStri
                           explicitlyMatchesPrinter(values, printerName, parentPrinter);
     const bool sameAlias = !preferredAlias.isEmpty() && alias(name) == preferredAlias;
     const bool sameType = !preferredType.isEmpty() && type(name) == preferredType;
-    const auto rank = std::make_tuple(sameAlias, sameType, specific);
+    int score = int(sameType);
+    if (category == PrintCat) {
+      score = 1 + int(name == machineDefault) + int(systemPresetVisible(category, name));
+      if (previousHeight > 0 && std::abs(values.value("layer_height").toDouble() - previousHeight) < 0.0005)
+        score *= 10;
+    }
+    const auto rank = std::make_tuple(sameAlias, score, specific);
     if (best.isEmpty() || rank > bestRank)
     {
       best = name;
       bestRank = rank;
-      if (specific && (category != FilamentCat || (sameAlias && sameType)))
+      if (specific && sameAlias && (category == PrintCat || sameType))
         break;
     }
   }

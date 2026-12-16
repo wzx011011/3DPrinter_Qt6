@@ -3956,6 +3956,45 @@ void ViewModelSmokeTests::presetDefaultsFollowSelectedPrinter()
   settings.setValue("presets/selectedPrint", "Removed process");
   settings.sync();
   check("Creality K1C_CFS-C 0.4 nozzle", "0.20mm Standard @Creality K1C_CFS-C 0.4 nozzle");
+
+  // Follow the sidebar's live switch path. Both printers offer a matching
+  // Standard process even though finer compatible profiles appear first.
+  snapshot.clear();
+  PresetService presets;
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  const QString k1c = QStringLiteral("Creality K1C 0.4 nozzle");
+  const QString cr10 = QStringLiteral("Creality CR-10 0.4 nozzle");
+  QCOMPARE(config.currentPrinterPreset(), k1c);
+  for (const auto &machine : {k1c, cr10, k1c}) {
+    if (machine != config.currentPrinterPreset())
+      QVERIFY2(config.requestCurrentPrinterPreset(machine), qPrintable(config.lastPresetError()));
+    QCOMPARE(config.currentPrinterPreset(), machine);
+    const auto variant = config.printerVariantPresets().indexOf(machine);
+    QVERIFY(variant >= 0);
+    QCOMPARE(config.printerVariantLabels().value(variant).toDouble(), 0.4);
+    QVERIFY2(config.currentPresetCombinationValid(), qPrintable(config.currentPresetCompatibilityMessage()));
+    QCOMPARE(config.filamentPresetForSlot(0), config.currentFilamentPreset());
+    const auto merged = config.mergedConfigValues();
+    const auto nozzle = merged.value("nozzle_diameter");
+    QCOMPARE(nozzle.toList().value(0, nozzle).toDouble(), 0.4);
+    QCOMPARE(config.currentPrintPreset(), machine == k1c
+        ? QStringLiteral("0.20mm Standard @Creality K1C")
+        : QStringLiteral("0.20mm Standard @Creality CR-10 0.4 nozzle"));
+    QCOMPARE(merged.value("layer_height").toDouble(), 0.2);
+  }
+
+  // A compatible non-default quality must beat the machine default. A
+  // missing quality falls back to Standard, not the first sorted profile.
+  QVERIFY(config.requestCurrentPrintPreset("0.16mm Optimal @Creality K1C"));
+  QVERIFY(config.requestCurrentPrinterPreset(cr10));
+  QCOMPARE(config.currentPrintPreset(), QStringLiteral("0.16mm Optimal @Creality CR-10 0.4 nozzle"));
+  QCOMPARE(config.mergedConfigValues().value("layer_height").toDouble(), 0.16);
+  QVERIFY(config.requestCurrentPrinterPreset(k1c));
+  QVERIFY(config.requestCurrentPrintPreset("0.12mm Fine @Creality K1C"));
+  QVERIFY(config.requestCurrentPrinterPreset(cr10));
+  QCOMPARE(config.currentPrintPreset(), QStringLiteral("0.20mm Standard @Creality CR-10 0.4 nozzle"));
+  QCOMPARE(config.mergedConfigValues().value("layer_height").toDouble(), 0.20);
 }
 
 void ViewModelSmokeTests::presetServiceSelectionPersistsAcrossInstances()

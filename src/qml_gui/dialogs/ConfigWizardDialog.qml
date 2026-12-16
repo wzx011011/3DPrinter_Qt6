@@ -719,18 +719,34 @@ CxDialog {
                             Layout.alignment: Qt.AlignTop
                             spacing: Theme.spacingXS
 
-                            // Model thumbnail. The Qt6 preset store carries no
-                            // per-model bitmap, so the printer icon plays the
-                            // upstream printer_placeholder.png role
-                            // (ConfigWizard.cpp:230-236).
+                            // The catalogue resolves the vendor and shared
+                            // cover paths (WebGuideDialog.cpp:1397-1411).
                             Rectangle {
+                                id: coverFrame
+                                readonly property int edge: 120
                                 Layout.bottomMargin: Theme.insetXL
-                                Layout.preferredWidth: 120
-                                Layout.preferredHeight: 120
+                                Layout.preferredWidth: edge
+                                Layout.preferredHeight: edge
                                 color: Theme.bgInset
                                 radius: Theme.radiusMD
                                 Image {
+                                    id: printerCover
+                                    objectName: "wizardPrinterCover" + pickerCell.index
+                                    anchors.fill: parent
+                                    source: pickerCell.group.coverUrl ?? ""
+                                    sourceSize: {
+                                        const pixels = Math.ceil(coverFrame.edge * Screen.devicePixelRatio)
+                                        return Qt.size(pixels, pixels)
+                                    }
+                                    fillMode: Image.PreserveAspectFit
+                                    asynchronous: true
+                                    retainWhileLoading: false
+                                    visible: status === Image.Ready
+                                }
+                                Image {
+                                    objectName: "wizardPrinterFallback" + pickerCell.index
                                     anchors.centerIn: parent
+                                    visible: printerCover.status !== Image.Ready
                                     source: "qrc:/qml/assets/icons/printer.svg"
                                     sourceSize.width: 72
                                     sourceSize.height: 72
