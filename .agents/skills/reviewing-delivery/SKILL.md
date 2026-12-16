@@ -16,18 +16,11 @@ description: "独立复审 OWzx 改动、Worker 交付或发布候选，按实�
 
 ## 按实际变更选门禁
 
-以 `AGENTS.md` 和 `.codex/rules/build-rules.md` 的现行命令与通过标准为准。仅使用 `build/`，运行时协调单一执行者。
+以[分级验证](../../../.codex/rules/build-rules.md#verification-by-change)为唯一门禁选择依据。按[证据约定](../evidence.md#按需读取和交接)复用同一状态下的有效结果，先查摘要和失败上下文。
 
-| 变更 | 所需证据 |
-|---|---|
-| 仅文档或技能说明 | 校验引用、格式、示例与相关工作流，明确未重编产品 |
-| C++、QML、测试、构建脚本 | 定向回归和最终集成态的平台全量门禁 |
-| 切片链路及规则规定的触发文件 | 额外核实 Windows 切片金样、效率、步骤画像及允许的复测，检查是否被跳过 |
-| 加载、网格、展开、拾取、切片、预览解析或渲染提交 | 补同机阶段性能验证，见[性能对标](../benchmarking-performance/SKILL.md) |
-| 用户可见交互、GPU 或安装体验 | 核对相应实机范围，见[产品体验验收](../validating-product-experience/SKILL.md)，安装包需核实实际安装和启动 |
-
-- macOS 先运行 `cmake --build build --parallel`，成功后运行 `QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure -E '^VisualRegressionTests$'`。按需运行原生 PerfBench。注明排除的 Windows 视觉基线，检查测试发现数与各套件内部跳过项。
-- Windows 发布验证运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/auto_verify_with_vcvars.ps1`，按规则补跑阶段基准。逐项核对文档要求、脚本实际阻塞项、执行日志和退出码。清单有出入时报告差异，不能按固定历史套件数判绿，也不能漏掉脚本额外执行的交互和视觉套件。没有目标环境时明确缺项，不以另一平台代验。
+1. **开发与 Worker 交接**。对照实际影响和反例检查已有用例是否足够。检查新增测试有无重复、能否复用夹具、是否绑定实现字符串。只报告已证实的局部范围和待集成项。
+2. **批次交付**。汇总全部变更，核对最终集成态的本平台全量报告、实际发现数、用例跳过和失败。按触发条件核对[性能对标](../benchmarking-performance/SKILL.md)和[产品体验](../validating-product-experience/SKILL.md)。Windows 在范围内时检查规范脚本及切片门禁实际触发情况。无效或缺失的证据按构建规则补验。
+3. **发布候选**。核对包与测试版本一致，确认真实后端、隔离安装、启动和 GUI 全流程。对签名、设备及暂缓平台逐项说明覆盖边界。不能用历史套件数或单项成功判定可发布。
 
 ## 给出判定
 

@@ -5,7 +5,7 @@ native development verification below with the same `build/` directory.
 
 ## Canonical Command
 
-Run full verification with:
+For the full Windows gate, run
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/auto_verify_with_vcvars.ps1
@@ -21,8 +21,9 @@ build/
 
 ## macOS Apple Silicon Development Verification
 
-Configure the existing `build/` directory with the macOS dependencies documented
-in the README. Build and run the behavioral suites.
+Use the macOS dependencies documented in the README. For the full host gate,
+build and run the behavioral suites in the existing `build/` directory. For
+iteration follow [verification by change](#verification-by-change).
 
 ```sh
 cmake --build build --parallel
@@ -44,15 +45,37 @@ Generate missing benchmark fixtures with
 
 ## Verification by change
 
-Use only the repository's `build/` and canonical platform entry points. Never share the directory across worktrees, create alternate build scripts, disable `BUILD_LIBSLIC3R`, remove required OpenCASCADE `TK*.dll` files, or clean/delete build outputs without explicit authorization. Preserve user work and unrelated modifications.
+Use only the repository's `build/` and canonical platform entry points. Never share the directory across worktrees, create alternate build scripts, disable `BUILD_LIBSLIC3R`, remove required OpenCASCADE `TK*.dll` files, or clean/delete build outputs without explicit authorization. Preserve unrelated work. Respect the user's current platform scope. Record deferred gates separately and leave existing CI, thresholds and baseline approvals intact.
 
-| Change | Required evidence |
+### Development
+
+Choose checks by observable impact, including shared callers and failure paths. Combine applicable rows. Search registered tests and their assertions first. Reuse an existing case that detects the failure, extend it with data or an assertion if coverage is missing, and add a new scenario only for a distinct risk. See [test maintenance](../../tests/README.md#回归用例).
+
+| Impact | Evidence during iteration |
 |---|---|
-| Documentation, skill instructions or agent routing only | Check relevant links, formats, scope and examples. State that no product rebuild ran. |
-| C++, QML, tests or build scripts | Run targeted regressions and the full host gate on the final integrated state. Report each omitted or skipped case and reason. |
-| Slice inputs, computation or outputs | Check the Windows slice regression gate below. Host-only checks cannot replace the release baseline. |
-| Model load, meshData, scene expansion, picking, slicing, preview parsing or render submission | Additionally run the stage benchmark on the same machine. Use the macOS command above or the Windows command below. |
-| UI, graphics, packaging or hardware claims | Verify the applicable real backend, installed artifact or device. State the untested boundaries separately. |
+| Documentation, rules, skills or routing only | Check links, formats, instructions and examples. No product rebuild. |
+| Copy, translations, styling or layout only | Check affected locales, loading and the affected view as applicable. Check clipping, focus or accessibility when at risk. No unrelated suites. |
+| Local feature, interaction, test or build change | Build affected targets and run relevant cases. Exercise the real entry for changed routing. For registration, fixture or build changes verify discovery, affected consumers and runtime dependencies. |
+| Slice inputs or outputs, persistence, recovery, undo, concurrency | Require a real behavioral regression using the production path and a discriminating input. Verify the resulting artifact or state, including applicable failure, cancellation, stale completion and preservation cases. Use real slicing, save/reopen or controlled event ordering as relevant. |
+| Performance or rendering | Exercise affected stages and representative data. Measure on the same machine for performance claims. Verify real backend frames for visual claims. |
+| Packaging, startup or deployment | Test the affected artifact and path. Rebuild and install when the change can only be verified in the installed environment. |
+
+Example for a configured macOS build, from the repository root. Select an existing Qt Test slot or run its owning suite when setup, ordering or shared state matters. Check CTest environment and fixture requirements before invoking a binary directly.
+
+```sh
+cmake --build build --target E2EWorkflowTests --parallel &&
+  QT_QPA_PLATFORM=offscreen ./build/E2EWorkflowTests retractionTowerSlicesWithIsolatedOverrides
+```
+
+For suite selection use `ctest --test-dir build -N` to check registration and, for example, `QT_QPA_PLATFORM=offscreen ctest --test-dir build --no-tests=error -R '^E2EWorkflowTests$' --output-on-failure`. Verify the named cases actually ran, with no unexpected skips. Widen to all affected suites for shared contracts, order-dependent failures or changes to common fixtures. Run the full host gate early if the impact cannot be bounded or the user requests it.
+
+### Integration and release
+
+- Group related work sharing a workflow, dependency or acceptance scenario. Identify the batch boundary and outstanding checks before starting. Verify each changed behavior as it is developed. A worker return, local checkpoint or individual fix does not by itself close a batch.
+- At a stage handoff, before merging for delivery, or when the agreed implementation scope ends, run the full applicable host gate once on the final combined product, tests and build inputs. A standalone implementation delivered as a finished stage also closes a batch. A progress update alone does not. Use the macOS build and offscreen CTest above or the canonical Windows script for Windows. Documentation-only batches retain the lightweight checks. Do not indefinitely defer integration by extending a batch.
+- Combine the batch's affected paths. For model loading, meshData, scene expansion, picking, slicing, preview parsing or render submission, include the same-machine stage benchmark once on the integrated state. Use the applicable [performance protocol](../../.agents/skills/benchmarking-performance/SKILL.md). Check the Windows slice gate for slicing changes when Windows is in scope. Exercise affected native interactions and GPU paths. Packaging changes require isolated install and launch.
+- For release candidates verify the full host gate, applicable slice and performance checks, real graphics backend and isolated installation of the exact candidate. Exercise first run, import, slice, preview, export and reopen via the installed GUI. Verify signing and distribution requirements within scope. A CLI check alone cannot certify the GUI. Keep any unverified platform or distribution requirement open.
+- Reuse a completed check across stages only when its tested inputs, binary or package identity, environment, scenarios and required depth match. Verify the diff including uncommitted files. Documentation-only edits outside the build inputs do not invalidate product checks. Rebuild changed targets and rerun affected checks after fixes. A change to integrated build or test inputs requires a fresh full gate at handoff. A failed gate remains failed until the required gate passes. Diagnose with focused reruns first.
 
 Windows stage benchmark after the canonical build:
 
@@ -145,9 +168,4 @@ If a report conflicts with a suite count in historical notes, check the current 
 
 ## Verification Reporting
 
-When reporting verification, state:
-
-- The exact command run.
-- Whether configure/build/app smoke/E2E tests passed.
-- Whether `ViewModelSmokeTests.exe` was built only or also executed.
-- Any environment-dependent checks that were skipped or require manual validation.
+Keep full logs under `build/` per run. Use the [evidence format](../../.agents/skills/evidence.md) for the command, version, scope, exit status, counts, skips, missing checks and first useful failure. For full gates reconcile configuration, compilation, deployment, smoke and E2E with actual reports. Distinguish targets built from tests executed, including `ViewModelSmokeTests`.

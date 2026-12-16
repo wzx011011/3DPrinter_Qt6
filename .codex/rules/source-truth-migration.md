@@ -76,8 +76,8 @@ Do not mark a workflow complete merely because a UI surface, class, or enum exis
 
 ## Required Verification
 
-- Use the applicable platform commands from `.codex/rules/build-rules.md` for full verification.
-- Lightweight text checks are acceptable for documentation-only phases.
+- Follow [verification by change](build-rules.md#verification-by-change). During implementation reuse or extend relevant behavioral checks. Run the host gate once per integrated delivery and verify the actual candidate for release. Keep pending integration visible in the tracker.
+- Each scenario needs evidence. One check may cover several requirements when its assertions distinguish them. Avoid duplicate fixtures and checks tied to source spelling.
 - When a test is built but not run, state that explicitly.
 - When a workflow requires live hardware, credentials or human review, request the necessary access or review through the authorized channel. Record actual verification separately from automated regression coverage. Never put secrets in requests or logs.
 

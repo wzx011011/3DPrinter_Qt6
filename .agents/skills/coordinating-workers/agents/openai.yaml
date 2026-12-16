@@ -1,4 +1,4 @@
 interface:
   display_name: "OWzx 研发任务调度"
-  short_description: "按技术风险、授权和可用模型分配任务，规划独立复审与串行验证"
+  short_description: "按风险分配职责，统一调度定向测试、批次验收和独立复审"
   default_prompt: "使用 $coordinating-workers 为下一批核心功能列出分工与验收条件，先只做计划。"
