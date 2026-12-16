@@ -339,6 +339,9 @@ private:
     /// Gates the one-shot loadFinished connection in startCalibration so a
     /// later user-initiated loadFile is not mistaken for the calibration load.
     bool m_pendingCalibTowerLoad = false;
+    QString m_flowSource;
+    quint64 m_flowFingerprint = 0;
+    QMetaObject::Connection m_flowEdited;
     /// Phase 241 (PAGE-03): selected Flow Rate pass (1=coarse pass1, 2=fine
     /// pass2). Selects the bundled flowrate-test-passN.3mf model.
     int m_flowRatePass = 1;

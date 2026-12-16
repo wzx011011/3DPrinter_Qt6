@@ -1,6 +1,8 @@
 #include "CalibrationService.h"
 #include "core/services/CalibrationRange.h"
 #include "SliceService.h"
+#include "SliceConfigBuilder.h"
+#include <libslic3r/ParameterUtils.hpp>
 #include "ProjectService.h"
 #include <QTimer>
 #include <QDateTime>
@@ -20,6 +22,61 @@
 
 #include <libslic3r/calib.hpp>
 #include <libslic3r/PrintConfig.hpp>
+
+namespace {
+const QString flowKey = QStringLiteral("filament_flow_ratio");
+
+QVariantList flowColumns(const QVariant &value)
+{
+    if (value.metaType().id() == QMetaType::QString && value.toString().contains(','))
+        return QVariant(value.toString().split(',')).toList();
+    return value.toList();
+}
+
+// Calibration runs on the primary tool. Resolve its column from the frozen
+// machine and filament, even if the user has changed the active slot since.
+int flowColumn(const OWzx::CalibrationMaterial &material, qsizetype count)
+{
+    if (count <= 1)
+        return 0;
+    if (material.merged.isEmpty())
+        return -1;
+    using namespace Slic3r;
+    const auto config = OWzx::SliceConfigBuilder::makeResolvedPlateConfig(material.merged, nullptr);
+    const auto *tools = config.option<ConfigOptionEnumsGeneric>("extruder_type");
+    const auto *volumes = config.option<ConfigOptionEnumsGeneric>("nozzle_volume_type");
+    if (!tools || tools->values.empty() || !volumes || volumes->values.empty())
+        return -1;
+    return get_index_for_extruder_parameter(config, "filament_flow_ratio", 0,
+        ExtruderType(tools->get_at(0)), NozzleVolumeType(volumes->get_at(0)));
+}
+}
+
+float OWzx::CalibrationMaterial::flowRatio() const
+{
+    const auto raw = filament.value(flowKey, merged.value(flowKey, 1.0));
+    const auto columns = flowColumns(raw);
+    return columns.isEmpty() ? raw.toFloat() : columns.value(flowColumn(*this, columns.size())).toFloat();
+}
+
+QVariant OWzx::CalibrationMaterial::withFlowRatio(const QVariant &ratios, float value) const
+{
+    auto columns = flowColumns(ratios);
+    if (columns.isEmpty())
+        return value;
+    const int index = flowColumn(*this, columns.size());
+    if (index < 0 || index >= columns.size())
+        return {};
+    columns[index] = value;
+    return columns;
+}
+
+void OWzx::CalibrationMaterial::setFlowRatio(float value)
+{
+    const auto updated = withFlowRatio(filament.value(flowKey, merged.value(flowKey)), value);
+    filament.insert(flowKey, updated);
+    merged.insert(flowKey, updated);
+}
 
 // v5.16 (CIRC-02): upstream deleted Calib_Auto_PA_Line (cb35e89f) and the
 // CalibMode enum shifted down by one. The previously hardcoded ints made every
@@ -858,6 +915,18 @@ QString CalibrationService::stepDesc(int typeIndex, int stepIndex) const
     return (stepIndex >= 0 && stepIndex < steps.size()) ? steps[stepIndex].description : QString{};
 }
 
+// A single flow slice covers one pass, never the whole wizard.
+static int flowPassStep(const CalibrationType &type, int pass, bool result)
+{
+    const auto id = pass == 1
+        ? (result ? QStringLiteral("coarse_save") : QStringLiteral("cali"))
+        : (result ? QStringLiteral("fine_save") : QStringLiteral("fine_cali"));
+    for (int i = 0; i < type.steps.size(); ++i)
+        if (type.steps[i].id == id)
+            return i;
+    return -1;
+}
+
 int CalibrationService::stepState(int typeIndex, int stepIndex) const
 {
     // Align upstream StepCtrl: 0=pending, 1=active, 2=completed
@@ -866,6 +935,9 @@ int CalibrationService::stepState(int typeIndex, int stepIndex) const
     const auto &steps = m_calibTypes[typeIndex].steps;
     if (stepIndex >= steps.size()) return 0;
 
+    if (m_currentItem == typeIndex && m_calibTypes[typeIndex].calibMode == kCalibModeFlowRate
+        && m_statusMap.value(typeIndex) == CalibrationStatus::Completed)
+        return stepIndex <= m_currentStepIndex ? 2 : 0;
     // If the calibration type is completed, all steps are completed
     if (m_statusMap.value(typeIndex, CalibrationStatus::NotStarted) == CalibrationStatus::Completed)
         return 2;
@@ -926,7 +998,11 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
     }
     const bool needsIsolatedGeometry = mode == kCalibModePA_Pattern
         || !towerModelQrcPathForMode(mode, m_flowRatePass).isEmpty();
-    if (needsIsolatedGeometry && m_projectService && m_projectService->modelCount() > 0) {
+    const bool flow = mode == kCalibModeFlowRate;
+    const bool ownsFlowModel = flow && m_projectService && !m_flowSource.isEmpty()
+        && m_projectService->sourceFilePath() == m_flowSource
+        && m_projectService->projectStateFingerprint() == m_flowFingerprint;
+    if (needsIsolatedGeometry && m_projectService && m_projectService->modelCount() > 0 && !ownsFlowModel) {
         // Upstream starts these jobs in a new calibration project. Until OWzx
         // owns an isolated model context, fail closed instead of replacing or
         // mutating the user's live workspace.
@@ -953,7 +1029,7 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
     m_material = material;
     m_currentItem = itemIndex;
     m_progress = 0;
-    m_currentStepIndex = 0;
+    m_currentStepIndex = flow ? flowPassStep(m_calibTypes[itemIndex], m_flowRatePass, false) : 0;
     m_isRunning = true;
 
     setStatus(itemIndex, CalibrationStatus::InProgress);
@@ -1012,19 +1088,29 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
                 }
                 m_pendingCalibTowerLoad = true;
                 const auto loaded = connect(m_projectService, &ProjectService::loadFinished, this,
-                    [this, run = calibType](bool ok, const QString &message) {
+                    [this, run = calibType, flow, path](bool ok, const QString &message) {
                         if (!m_pendingCalibTowerLoad) return;
                         m_pendingCalibTowerLoad = false;
                         if (!ok || !m_sliceService || m_sliceService->slicing() || m_sliceService->exportBusy()) {
                             onSliceFailed(message);
                             return;
                         }
+                        if (flow) {
+                            disconnect(m_flowEdited);
+                            m_flowSource = path;
+                            m_flowFingerprint = m_projectService->projectStateFingerprint();
+                            m_flowEdited = connect(m_projectService, &ProjectService::projectChanged,
+                                this, [this] { m_flowSource.clear(); }, Qt::SingleShotConnection);
+                        }
                         m_sliceService->setCalibParams(run.calibMode, run.calibStart, run.calibEnd,
                             run.calibStep, run.printNumbers, run.testModel, run.freqStartX,
                             run.freqEndX, run.freqStartY, run.freqEndY, run.shaperType);
                         m_sliceService->startCurrentPlate(m_material);
                     }, Qt::SingleShotConnection);
-                if (!m_projectService->loadFile(path)) {
+                const bool started = flow
+                    ? m_projectService->loadCalibrationModel(path, ownsFlowModel ? m_flowSource : QString{})
+                    : m_projectService->loadFile(path);
+                if (!started) {
                     disconnect(loaded);
                     m_pendingCalibTowerLoad = false;
                     QFile::remove(path);
@@ -1362,7 +1448,9 @@ void CalibrationService::onTick()
     // Advance wizard step at key progress thresholds
     if (m_currentItem >= 0 && m_currentItem < m_calibTypes.size()) {
         int totalSteps = m_calibTypes[m_currentItem].steps.size();
-        int newStep = qMin(totalSteps - 1, (int)((double)m_progress / 100.0 * totalSteps));
+        const int newStep = m_calibTypes[m_currentItem].calibMode == kCalibModeFlowRate
+            ? flowPassStep(m_calibTypes[m_currentItem], m_flowRatePass, false)
+            : qMin(totalSteps - 1, (int)((double)m_progress / 100.0 * totalSteps));
         if (newStep != m_currentStepIndex) {
             m_currentStepIndex = newStep;
             emit stepChanged();
@@ -1376,8 +1464,9 @@ void CalibrationService::onTick()
         m_timer->stop();
 
         if (m_currentItem >= 0) {
-            // Set to the last step
-            m_currentStepIndex = m_calibTypes[m_currentItem].steps.size() - 1;
+            const auto &type = m_calibTypes[m_currentItem];
+            m_currentStepIndex = type.calibMode == kCalibModeFlowRate
+                ? flowPassStep(type, m_flowRatePass, true) : type.steps.size() - 1;
             setStatus(m_currentItem, CalibrationStatus::Completed);
             emit stepChanged();
 
@@ -1416,7 +1505,9 @@ void CalibrationService::onSliceProgressUpdated(int percent, const QString &labe
     // Advance wizard step based on progress
     if (m_currentItem >= 0 && m_currentItem < m_calibTypes.size()) {
         int totalSteps = m_calibTypes[m_currentItem].steps.size();
-        int newStep = qMin(totalSteps - 1, (int)((double)m_progress / 100.0 * totalSteps));
+        const int newStep = m_calibTypes[m_currentItem].calibMode == kCalibModeFlowRate
+            ? flowPassStep(m_calibTypes[m_currentItem], m_flowRatePass, false)
+            : qMin(totalSteps - 1, (int)((double)m_progress / 100.0 * totalSteps));
         if (newStep != m_currentStepIndex) {
             m_currentStepIndex = newStep;
             emit stepChanged();
@@ -1434,7 +1525,9 @@ void CalibrationService::onSliceFinished(const QString &estimatedTime)
     m_timer->stop();
 
     if (m_currentItem >= 0) {
-        m_currentStepIndex = m_calibTypes[m_currentItem].steps.size() - 1;
+        const auto &type = m_calibTypes[m_currentItem];
+        m_currentStepIndex = type.calibMode == kCalibModeFlowRate
+            ? flowPassStep(type, m_flowRatePass, true) : type.steps.size() - 1;
         setStatus(m_currentItem, CalibrationStatus::Completed);
         emit stepChanged();
 

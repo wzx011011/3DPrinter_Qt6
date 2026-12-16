@@ -2,6 +2,10 @@
 #include "core/services/CalibrationRange.h"
 
 #include <libslic3r/CutUtils.hpp>
+#include <libslic3r/Flow.hpp>
+#include <libslic3r/ParameterUtils.hpp>
+#include <charconv>
+#include <set>
 #include <libslic3r/Model.hpp>
 #include <stdexcept>
 #include <libslic3r/PrintConfig.hpp>
@@ -191,6 +195,124 @@ void applyCommon(Slic3r::DynamicPrintConfig &config,
     object->config.set_key_value("brim_object_gap", new ConfigOptionFloat{0.0});
   }
 }
+// CalibUtils::generate_max_speed_parameter_value, percentage mode.
+std::vector<double> flowSpeeds(const DynamicPrintConfig &config, const char *key,
+                               double volumePerMm, bool coarse)
+{
+  const auto *tools = config.option<ConfigOptionEnumsGeneric>("extruder_type");
+  const auto *volumes = config.option<ConfigOptionEnumsGeneric>("nozzle_volume_type");
+  const auto *limits = config.option<ConfigOptionFloats>("filament_max_volumetric_speed");
+  const auto *speeds = config.option<ConfigOptionFloatsNullable>(key);
+  if (!tools || !volumes || !limits || !speeds || tools->values.empty() ||
+      volumes->values.empty() || limits->values.empty() || speeds->values.empty())
+    throw std::invalid_argument("Incomplete flow calibration speed settings");
+
+  std::vector<double> result;
+  for (size_t i = 0; i < tools->values.size(); ++i) {
+    const auto index = [&](const char *option) {
+      return get_index_for_extruder_parameter(config, option, int(i),
+          ExtruderType(tools->get_at(i)), NozzleVolumeType(volumes->get_at(i)));
+    };
+    const double limit = limits->get_at(index("filament_max_volumetric_speed"));
+    const double maxSpeed = limit / (volumePerMm * (coarse ? 1.2 : 1.0));
+    const double speed = std::floor(std::min(speeds->get_at(index(key)), maxSpeed));
+    result.insert(result.end(), volumes->values.size(), speed);
+  }
+  return result;
+}
+
+// Plater::adjust_settings_for_flowrate_calib. Validate the complete set before
+// changing any geometry. The suffix is a signed percentage, independent of locale.
+void applyFlowRate(DynamicPrintConfig &config, Model &model)
+{
+  std::vector<int> modifiers;
+  BoundingBoxf3 bounds;
+  for (const auto *object : model.objects) {
+    if (!object || object->instances.empty() || object->volumes.empty() ||
+        object->name.compare(0, 9, "flowrate_") != 0)
+      throw std::invalid_argument("Missing flow calibration coupon");
+    const auto &name = object->name;
+    const char *first = name.data() + 9;
+    const char *last = name.data() + name.size();
+    const bool negative = first != last && *first == 'm';
+    int value = 0;
+    const auto parsed = std::from_chars(first + int(negative), last, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != last || value < 0)
+      throw std::invalid_argument("Invalid flow calibration modifier");
+    modifiers.push_back(negative ? -value : value);
+    bounds.merge(object->bounding_box_exact());
+  }
+  const bool coarse = modifiers.size() == 9;
+  const std::set<int> expected = coarse ? std::set<int>{-20,-15,-10,-5,0,5,10,15,20}
+                                        : std::set<int>{-9,-8,-7,-6,-5,-4,-3,-2,-1,0};
+  if (modifiers.size() != expected.size() ||
+      std::set<int>(modifiers.begin(), modifiers.end()) != expected)
+    throw std::invalid_argument("Unexpected flow calibration coupon set");
+
+  const double nozzle = firstOrNaN(config, "nozzle_diameter");
+  if (!std::isfinite(nozzle) || nozzle <= 0)
+    throw std::invalid_argument("Missing flow calibration nozzle diameter");
+  const double height = nozzle / 2;
+  const double firstHeight = std::max(config.opt_float("initial_layer_print_height"), height);
+  const double xy = nozzle / 0.6 > 1.2 ? nozzle / 0.6 : 1.0;
+  const Vec3d scale(xy, xy, (firstHeight + 9 * height) / 2);
+  const Vec3d center = bounds.center();
+  const float infill_line_width = float(nozzle * 1.2);
+  const double volume = Flow(infill_line_width, float(height), float(nozzle)).mm3_per_mm();
+  const auto internal_solid_speeds = flowSpeeds(config, "internal_solid_infill_speed", volume, coarse);
+  const auto top_surface_speeds = flowSpeeds(config, "top_surface_speed", volume, coarse);
+  for (size_t i = 0; i < model.objects.size(); ++i) {
+    auto *object = model.objects[i];
+    for (auto *instance : object->instances) {
+      instance->set_scaling_factor(instance->get_scaling_factor().cwiseProduct(scale));
+      instance->set_offset(center + (instance->get_offset() - center).cwiseProduct(scale));
+    }
+    object->invalidate_bounding_box();
+    object->ensure_on_bed();
+    object->config.set_key_value("wall_loops", new ConfigOptionInt(1));
+    object->config.set_key_value("only_one_wall_top", new ConfigOptionBool(true));
+    object->config.set_key_value("thick_internal_bridges", new ConfigOptionBool(false));
+    object->config.set_key_value("enable_extra_bridge_layer", new ConfigOptionEnum<EnableExtraBridgeLayer>(eblDisabled));
+    object->config.set_key_value("internal_bridge_density", new ConfigOptionPercent(100));
+    object->config.set_key_value("sparse_infill_density", new ConfigOptionPercent(35));
+    object->config.set_key_value("min_width_top_surface", new ConfigOptionFloatOrPercent(100,true));
+    object->config.set_key_value("bottom_shell_layers", new ConfigOptionInt(2));
+    object->config.set_key_value("top_shell_layers", new ConfigOptionInt(5));
+    object->config.set_key_value("top_shell_thickness", new ConfigOptionFloat(0));
+    object->config.set_key_value("bottom_shell_thickness", new ConfigOptionFloat(0));
+    object->config.set_key_value("detect_thin_wall", new ConfigOptionBool(true));
+    object->config.set_key_value("filter_out_gap_fill", new ConfigOptionFloat(0));
+    object->config.set_key_value("sparse_infill_pattern", new ConfigOptionEnum<InfillPattern>(ipRectilinear));
+    object->config.set_key_value("top_surface_line_width", new ConfigOptionFloatOrPercent(infill_line_width, false));
+    object->config.set_key_value("internal_solid_infill_line_width", new ConfigOptionFloatOrPercent(infill_line_width, false));
+    object->config.set_key_value("top_surface_pattern", new ConfigOptionEnum<InfillPattern>(ipArchimedeanChords));
+    const auto *top_solid_flow = dynamic_cast<const ConfigOptionFloatsNullable *>(object->config.option("top_solid_infill_flow_ratio"));
+    object->config.set_key_value("top_solid_infill_flow_ratio",
+                               new ConfigOptionFloatsNullable(top_solid_flow ? top_solid_flow->size() : 1, 1.0f));
+    object->config.set_key_value("infill_direction", new ConfigOptionFloat(45));
+    object->config.set_key_value("solid_infill_direction", new ConfigOptionFloat(135));
+    object->config.set_key_value("center_of_surface_pattern", new ConfigOptionEnum<CenterOfSurfacePattern>(CenterOfSurfacePattern::Each_Surface));
+    object->config.set_key_value("separated_infills", new ConfigOptionBool(false));
+    object->config.set_key_value("align_infill_direction_to_model", new ConfigOptionBool(true));
+    object->config.set_key_value("ironing_type", new ConfigOptionEnum<IroningType>(IroningType::NoIroning));
+    object->config.set_key_value("internal_solid_infill_speed", new ConfigOptionFloatsNullable(internal_solid_speeds));
+    object->config.set_key_value("top_surface_speed", new ConfigOptionFloatsNullable(top_surface_speeds));
+    object->config.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
+    object->config.set_key_value("gap_fill_target", new ConfigOptionEnum<GapFillTarget>(GapFillTarget::gftNowhere));
+    object->config.set_key_value("calib_flowrate_topinfill_special_order", new ConfigOptionBool(true));
+    object->config.set_key_value("top_surface_fill_order", new ConfigOptionEnum<SurfaceFillOrder>(SurfaceFillOrder::Default));
+
+    object->config.set_key_value("print_flow_ratio", new ConfigOptionFloat(1.0 + modifiers[i] / 100.0));
+  }
+  config.set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0));
+  config.set_key_value("layer_height", new ConfigOptionFloat(height));
+  config.set_key_value("initial_layer_print_height", new ConfigOptionFloat(firstHeight));
+  config.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+  config.set_key_value("reduce_crossing_wall", new ConfigOptionBool(true));
+  config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+  config.set_key_value("resonance_avoidance", new ConfigOptionBool(false));
+}
+
 // Plater::calib_retraction and Plater::cut_horizontal. All changes are
 // private to the model and config handed to this worker's Print::apply.
 void applyRetraction(DynamicPrintConfig &config, Model &model, const Calib_Params &params)
@@ -250,6 +372,9 @@ bool apply(Slic3r::DynamicPrintConfig &config,
 {
   switch (params.mode)
   {
+  case CalibMode::Calib_Flow_Rate:
+    applyFlowRate(config, model);
+    return true;
   case CalibMode::Calib_Retraction_tower:
     applyRetraction(config, model, params);
     return true;

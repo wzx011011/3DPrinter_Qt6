@@ -6852,6 +6852,17 @@ void ViewModelSmokeTests::calibrationPaLineUsesSelectedFilamentForSliceAndSave()
 
 void ViewModelSmokeTests::calibrationSaveToPresetWritesPresetValues()
 {
+  OWzx::CalibrationMaterial variants;
+  const QString ratioKey = QStringLiteral("filament_flow_ratio");
+  variants.filament = {{ratioKey, QVariantList{0.88, 0.97}},
+                       {"filament_extruder_variant", QStringList{"Direct Drive High Flow", "Direct Drive Standard"}}};
+  variants.merged = variants.filament;
+  QCOMPARE(variants.flowRatio(), 0.97f);
+  variants.setFlowRatio(0.94f);
+  QCOMPARE(variants.filament.value(ratioKey).toList(), (QVariantList{0.88, 0.94f}));
+  QCOMPARE(variants.merged.value(ratioKey), variants.filament.value(ratioKey));
+  QVERIFY(!OWzx::CalibrationMaterial{}.withFlowRatio(variants.filament.value(ratioKey), 0.91f).isValid());
+
   // Phase 241 (PAGE-03): "save to preset" writes the measured value into the
   // filament preset through PresetService::savePresetValues (upstream
   // CalibrationWizardSavePage on_save): PA modes -> pressure_advance,
@@ -6897,6 +6908,8 @@ void ViewModelSmokeTests::calibrationSaveToPresetWritesPresetValues()
     QVERIFY(QMetaObject::invokeMethod(&calib, "onTick", Qt::DirectConnection));
   QVERIFY(vm.fineCalibrationAvailable());
   vm.setCurrentFlowRate(0);
+  vm.startFineCalibration();
+  QVERIFY(vm.fineCalibrationAvailable());
   QVERIFY(!vm.saveCalibrationResultToPreset());
   vm.setCurrentFlowRate(0.95f);
   QVERIFY(vm.saveCalibrationResultToPreset());
@@ -6906,6 +6919,7 @@ void ViewModelSmokeTests::calibrationSaveToPresetWritesPresetValues()
   for (int i = 0; i < 50 && calib.isRunning(); ++i)
     QVERIFY(QMetaObject::invokeMethod(&calib, "onTick", Qt::DirectConnection));
   QCOMPARE(calib.flowRatePass(), 2);
+  QCOMPARE(calib.runMaterial().flowRatio(), 0.95f);
   QVERIFY(!vm.fineCalibrationAvailable());
   vm.loadHistoryEntry(0);
   QVERIFY(!vm.hasCalibrationResult());
@@ -26465,13 +26479,22 @@ void ViewModelSmokeTests::calibrationSliceOverlayMatchesUpstreamPlaterRules()
                              OWzx::CalibrationSliceOverlay::apply(config, model, params));
   }
 
+  // A normal object must never be treated as a calibration coupon.
+  {
+    auto config = conflictingSliceConfig(true);
+    auto model = oneObjectModel();
+    Slic3r::Calib_Params params;
+    params.mode = Slic3r::CalibMode::Calib_Flow_Rate;
+    QVERIFY_THROWS_EXCEPTION(std::invalid_argument,
+                             OWzx::CalibrationSliceOverlay::apply(config, model, params));
+  }
+
   // Non-target modes: no overlay, zero changes.
   const QList<Slic3r::CalibMode> untouchedModes = {
       Slic3r::CalibMode::Calib_None,
       Slic3r::CalibMode::Calib_PA_Line,
       Slic3r::CalibMode::Calib_PA_Pattern,
       Slic3r::CalibMode::Calib_PA_Tower,
-      Slic3r::CalibMode::Calib_Flow_Rate,
       Slic3r::CalibMode::Calib_Temp_Tower,
       Slic3r::CalibMode::Calib_Vol_speed_Tower,
       Slic3r::CalibMode::Calib_VFA_Tower,

@@ -403,7 +403,16 @@ bool ProjectService::loadFileForEditor(const QString &filePath)
   return loadFileImpl(filePath, true);
 }
 
-bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene)
+bool ProjectService::loadCalibrationModel(const QString &filePath, const QString &expectedSource)
+{
+  if (!currentProjectPath_.isEmpty() || plateCount() > 1
+      || (modelCount() > 0 && (expectedSource.isEmpty() || expectedSource != sourceFilePath_)))
+    return false;
+  return loadFileImpl(filePath, true, CalibrationImport{sourceFilePath_, projectStateFingerprint()});
+}
+
+bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
+                                  std::optional<CalibrationImport> calibration)
 {
   if (loading_)
   {
@@ -439,12 +448,18 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene)
   lastLoadCanceled_ = false;
   loadProgress_ = 0;
   activeCancelFlag_ = std::make_shared<std::atomic_bool>(false);
+  const auto cancelFlag = activeCancelFlag_;
+  // Plate metadata is outside the model fingerprint. Watch document edits
+  // through the last synchronous progress notification, before adoption.
+  QMetaObject::Connection editGuard;
+  if (calibration)
+    editGuard = connect(this, &ProjectService::projectChanged, this,
+                        [cancelFlag] { cancelFlag->store(true); }, Qt::SingleShotConnection);
   emit loadingChanged();
   emit loadProgressChanged();
 
   const QString localPath = fi.absoluteFilePath();
   const QPointer<ProjectService> receiver(this);
-  const auto cancelFlag = activeCancelFlag_;
 
   // Qt 6.12 (G2): QtConcurrent::run is [[nodiscard]] -- the discarded QFuture
   // is deliberate. QtConcurrent captures worker exceptions into that future,
@@ -453,7 +468,7 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene)
   // coverage is partial by design (failures are delivered via signals below).
   const std::shared_ptr<StepMeshPrompt> stepPrompt = stepMeshPrompt_;
   const std::shared_ptr<MultipartPrompt> multipartPrompt = multipartPrompt_;
-  (void)QtConcurrent::run([receiver, localPath, cancelFlag, stepPrompt, multipartPrompt, prepareScene]()
+  (void)QtConcurrent::run([receiver, localPath, cancelFlag, stepPrompt, multipartPrompt, prepareScene, calibration, editGuard]()
                     {
     auto loadedModel = std::make_unique<Slic3r::Model>();
     std::vector<std::shared_ptr<const OWzx::MeshChunk>> prepared;
@@ -943,10 +958,12 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene)
       return;
 
     QMetaObject::invokeMethod(receiver, [receiver, loadedModel = std::move(loadedModel),
-        prepared = std::move(prepared), ok, cancelFlag, errorText,
+        prepared = std::move(prepared), ok, cancelFlag, errorText, calibration, editGuard,
         loadedProjectName, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedPlateInstancePairs, loadedRealPlateData, loadedBedWidthMm, loadedBedDepthMm, embeddedPayload, selectionPayload, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, pendingImexModes, pendingImexHeadMaps]() mutable {
-      if (!receiver || receiver->activeCancelFlag_ != cancelFlag)
+      if (!receiver || receiver->activeCancelFlag_ != cancelFlag) {
+        QObject::disconnect(editGuard);
         return;
+      }
       const bool canceled = cancelFlag->load();
       if (canceled)
         errorText = QObject::tr("已取消加载");
@@ -962,7 +979,18 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene)
         emit receiver->loadProgressUpdated(100, QObject::tr("完成导入"));
       }
 
-      if (ok && !canceled)
+      // The reader runs off-thread. A document edit or switch during the read
+      // invalidates permission to replace the previous calibration geometry.
+      QObject::disconnect(editGuard);
+      const bool changed = calibration && (cancelFlag->load() || receiver->loading_ || receiver->saving_
+          || !receiver->currentProjectPath_.isEmpty() || receiver->plateCount() > 1
+          || receiver->sourceFilePath_ != calibration->source
+          || receiver->projectStateFingerprint() != calibration->fingerprint);
+      if (changed) {
+        receiver->lastLoadCanceled_ = true;
+        errorText = QObject::tr("已取消加载");
+      }
+      if (ok && !canceled && !changed)
       {
         // findReusable validates the mesh address and exact volume transform
         // again on the first snapshot, including after a merge assigns new IDs.
@@ -998,7 +1026,7 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene)
         // plate data. NOTE: the merge call mutates receiver->model_ (it
         // appends the parsed objects) and is deliberately the last operand.
         const bool mergeIntoProject =
-            !loadedRealPlateData
+            !calibration && !loadedRealPlateData
             && receiver->model_ && !receiver->model_->objects.empty()
             && receiver->m_plateList && receiver->m_plateList->plateCount() > 0
             && receiver->mergeImportedModelIntoCurrentPlate(loadedModel.get());

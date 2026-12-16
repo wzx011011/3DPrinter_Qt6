@@ -316,6 +316,7 @@ private slots:
   // W1/W2 (5.2 WP1-WP3): the calibration save step opens the printer-tier
   // SavePresetDialog for a read-only target, and the topbar menu reaches
   // the cornering / input-shaping modes.
+  void flowRateResultControlsDriveFinePassAndSave();
   void calibrationPrinterWriteBackOpensSaveAsDialog();
   void topbarCalibrationMenuReachesCorneringAndInputShaping();
   // WP10: the printhost_port Refresh button drives the core provider and
@@ -6549,6 +6550,78 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
   QCOMPARE(session.presets->presetValue(target, walls),
            session.presets->presetValue(session.initialPrint, walls));
 }
+void QmlInteractiveUiTests::flowRateResultControlsDriveFinePassAndSave()
+{
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  PresetService presets;
+  presets.setUserPresetDir(dir.path());
+  const QString name = QStringLiteral("Window flow PLA");
+  QVERIFY(presets.createCustomPreset(PresetService::FilamentCat, name,
+      {{"filament_flow_ratio", 0.97}, {"nozzle_temperature", 225}}));
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  SliceService slice(&project);
+  CalibrationService service;
+  service.setProjectService(&project);
+  service.setSliceService(&slice);
+  CalibrationViewModel vm(&service);
+  vm.setConfigViewModel(&config);
+  vm.setPresetService(&presets);
+  QVERIFY(vm.selectItemById(QStringLiteral("flow_rate")));
+  vm.setSelectedFilamentPreset(name);
+
+  QmlScriptErrorCapture errors;
+  QQuickWindow win;
+  win.resize(1100, 800);
+  QQmlComponent component(engine_);
+  component.setData("import QtQuick\nimport OWzx\nCalibrationPage { anchors.fill: parent }",
+                    QUrl(QStringLiteral("qrc:/qml/OWzx/pages/FlowHarness.qml")));
+  std::unique_ptr<QObject> page(component.createWithInitialProperties(
+      {{"calibrationVm", QVariant::fromValue<QObject *>(&vm)}}));
+  QVERIFY2(page, qPrintable(component.errorString()));
+  qobject_cast<QQuickItem *>(page.get())->setParentItem(win.contentItem());
+  win.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&win));
+  auto click = [&](const QString &id) {
+    auto *item = page->findChild<QQuickItem *>(QStringLiteral("calibration_") + id);
+    if (!item || !item->isVisible() || !item->isEnabled()) return false;
+    const auto point = item->mapToScene(item->boundingRect().center()).toPoint();
+    if (!win.contentItem()->boundingRect().contains(point)) return false;
+    QTest::mouseClick(&win, Qt::LeftButton, Qt::NoModifier, point);
+    return true;
+  };
+  QSignalSpy done(&service, &CalibrationService::calibrationFinished);
+  pumpWindow(&win);
+  QVERIFY(click(QStringLiteral("run")));
+  QTRY_VERIFY_WITH_TIMEOUT(vm.isRunning() || !done.isEmpty(), 1500);
+  for (int pass : {1, 2}) {
+    QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty(), 30000);
+    QVERIFY(done.takeFirst().first().toBool());
+    pumpWindow(&win);
+    QCOMPARE(vm.currentStepId(), pass == 1 ? QStringLiteral("coarse_save") : QStringLiteral("fine_save"));
+    QCOMPARE(vm.stepState(5), pass == 1 ? 0 : 2);
+    auto *run = page->findChild<QQuickItem *>(QStringLiteral("calibration_run"));
+    QVERIFY(run && run->width() >= run->implicitWidth());
+    if (!shotsDir_.isEmpty())
+      QVERIFY(!grabRenderedFrame(&win, QStringLiteral("flow-%1.png").arg(pass)).isNull());
+    auto *input = page->findChild<QQuickItem *>(QStringLiteral("calibration_primaryValue"));
+    QVERIFY(input && input->isVisible());
+    QCOMPARE(input->property("value").toInt(), 969 + pass);
+    QVERIFY(click(QStringLiteral("increment")));
+    QTRY_COMPARE(vm.currentFlowRate(), (970 + pass) / 1000.0f);
+    QCOMPARE(presets.presetValue(name, "filament_flow_ratio").toFloat(), 0.97f);
+    if (pass == 1)
+      QVERIFY(click(QStringLiteral("run")));
+    else
+      QVERIFY(click(QStringLiteral("savePreset")));
+  }
+  QTRY_COMPARE(presets.presetValue(name, "filament_flow_ratio").toFloat(), 0.972f);
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral("; "))));
+}
+
 // W1: the calibration save step writes the edited printer preset and, for a
 // read-only target, the Save-as entry opens the printer-tier
 // SavePresetDialog (upstream wizard save flow routed through the standard

@@ -11,5 +11,9 @@ struct CalibrationMaterial {
     QString colour;
     QHash<QString, QVariant> filament;
     QHash<QString, QVariant> merged;
+
+    float flowRatio() const;
+    QVariant withFlowRatio(const QVariant &ratios, float value) const;
+    void setFlowRatio(float value);
 };
 }

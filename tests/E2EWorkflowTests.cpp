@@ -27,6 +27,7 @@
 #include <libslic3r/GCodeReader.hpp>
 #include <libslic3r/miniz_extension.hpp>  // multi-nozzle batch A: slice_info.config zip read
 #endif
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -39,6 +40,7 @@
 #include "core/services/SliceArtifactExtractor.h"
 #include "core/services/SliceConfigBuilder.h"
 #include "core/services/CalibrationService.h"
+#include "core/viewmodels/CalibrationViewModel.h"
 #include "core/services/SliceService.h"
 #include "core/services/PreviewRenderPackage.h"
 #include "core/services/UndoRedoManager.h"
@@ -187,6 +189,8 @@ private slots:
   void initTestCase();
   void cleanupTestCase();
   void calibrationTowerRefusesBusyProjectAndCancelsPendingLoad();
+  void flowRateCoarseThenFineWithoutClearingPlate();
+  void flowRateFineKeepsCoarseFilament();
   void retractionTowerSlicesWithIsolatedOverrides();
   void test_config_injection_applies_preset_values();
   void userPrintOverridesSurviveStartupAndSlice();
@@ -928,6 +932,190 @@ void E2EWorkflowTests::calibrationTowerRefusesBusyProjectAndCancelsPendingLoad()
   QVERIFY(!slice.slicing());
   QVERIFY(sliced.isEmpty());
   QVERIFY(done.isEmpty());
+}
+
+void E2EWorkflowTests::flowRateFineKeepsCoarseFilament()
+{
+  ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
+  PresetService presets;
+  QTemporaryDir userPresets;
+  QVERIFY(userPresets.isValid());
+  presets.setUserPresetDir(userPresets.path());
+  const QString material = QStringLiteral("Flow test B");
+  QVERIFY(presets.createCustomPreset(PresetService::FilamentCat, material,
+      {{"nozzle_temperature", 229}, {"nozzle_temperature_initial_layer", 229},
+       {"filament_flow_ratio", 0.97}}));
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  const QString original = QStringLiteral("Flow active A");
+  QVERIFY(presets.createCustomPreset(PresetService::FilamentCat, original,
+      {{"nozzle_temperature", 207}, {"nozzle_temperature_initial_layer", 207},
+       {"filament_flow_ratio", 1.02}}));
+  config.setCurrentFilamentPreset(original);
+  QCOMPARE(config.currentFilamentPreset(), original);
+  SliceService slice(&project);
+  CalibrationService service;
+  service.setProjectService(&project);
+  service.setSliceService(&slice);
+  CalibrationViewModel vm(&service);
+  vm.setPresetService(&presets);
+  vm.setConfigViewModel(&config);
+  QVERIFY(vm.selectItemById(QStringLiteral("flow_rate")));
+  vm.setSelectedFilamentPreset(material);
+  QSignalSpy done(&service, &CalibrationService::calibrationFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  for (int pass : {1, 2}) {
+    if (pass == 1) {
+      vm.startCalibration();
+      vm.setSelectedFilamentPreset(original);
+    } else {
+      QVERIFY(vm.fineCalibrationAvailable());
+      QCOMPARE(vm.currentFlowRate(), 0.97f);
+      vm.setCurrentFlowRate(0.94f);
+      vm.startFineCalibration();
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty() || !failed.isEmpty(), 30000);
+    QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
+    QVERIFY(done.takeFirst().first().toBool());
+    QCOMPARE(service.flowRatePass(), pass);
+    QCOMPARE(config.currentFilamentPreset(), original);
+    QCOMPARE(vm.historyFilamentId(0), material);
+    QFile file(slice.outputPath());
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto code = file.readAll();
+    QCOMPARE(code.count(";LAYER_CHANGE"), 10);
+    QVERIFY(code.contains("; nozzle_temperature = 229"));
+    QVERIFY(code.contains(pass == 1 ? "; filament_flow_ratio = 0.97"
+                                    : "; filament_flow_ratio = 0.94"));
+    QCOMPARE(presets.presetValue(material, "filament_flow_ratio").toFloat(), 0.97f);
+  }
+  QVERIFY(!vm.fineCalibrationAvailable());
+  vm.setCurrentFlowRate(0.96f);
+  QVERIFY(vm.saveCalibrationResultToPreset());
+  QCOMPARE(presets.presetValue(material, "filament_flow_ratio").toFloat(), 0.96f);
+}
+
+void E2EWorkflowTests::flowRateCoarseThenFineWithoutClearingPlate()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("Flow calibration requires libslic3r");
+#else
+  ProjectService project;
+  SliceService slice(&project);
+  CalibrationService calibration;
+  calibration.setProjectService(&project);
+  calibration.setSliceService(&slice);
+  slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+  slice.setMergedPresetConfig({
+      {"printable_height", 250.0}, {"nozzle_diameter", QVariantList{0.4}},
+      {"layer_height", 0.16}, {"initial_layer_print_height", 0.2},
+      {"use_relative_e_distances", true}});
+  const int type = calibration.calibTypeIndexById(QStringLiteral("flow_rate"));
+  QVERIFY(type >= 0);
+  QCOMPARE(project.modelCount(), 0);
+  // A plate edit made by a loadingChanged handler is outside the mesh fingerprint.
+  {
+    ProjectService other;
+    QSignalSpy loaded(&other, &ProjectService::loadFinished);
+    connect(&other, &ProjectService::loadingChanged, &other, [&other] {
+      if (!other.loading())
+        QVERIFY(other.renamePlate(0, QStringLiteral("Keep this plate")));
+    });
+    QVERIFY(other.loadCalibrationModel(kObjPath, {}));
+    QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 10000);
+    QVERIFY(!loaded.first().first().toBool());
+    QCOMPARE(other.modelCount(), 0);
+    QCOMPARE(other.plateNames().first(), QStringLiteral("Keep this plate"));
+  }
+  for (int pass : {1, 2}) {
+    const QString asset = QStringLiteral(":/qml/assets/calib/flowrate-test-pass%1.3mf").arg(pass);
+    QVERIFY2(QFile::exists(asset), qPrintable(asset));
+    if (pass == 2) {
+      QVERIFY(project.modelCount() > 0);
+      calibration.setFlowRatePass(2);
+    }
+    QCOMPARE(calibration.flowRatePass(), pass);
+    QSignalSpy loaded(&project, &ProjectService::loadFinished);
+    QSignalSpy finished(&slice, &SliceService::sliceFinished);
+    QSignalSpy failed(&slice, &SliceService::sliceFailed);
+    QSignalSpy done(&calibration, &CalibrationService::calibrationFinished);
+    calibration.startCalibration(type);
+    QVERIFY2(calibration.isRunning() || !done.isEmpty(), qPrintable(asset));
+    QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty() || !failed.isEmpty(), 120000);
+    QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
+    QCOMPARE(done.size(), 1);
+    QVERIFY2(done.first().first().toBool(), qPrintable(asset));
+    QVERIFY(!calibration.isRunning());
+    QCOMPARE(loaded.size(), 1);
+    QVERIFY(loaded.first().first().toBool());
+    QCOMPARE(finished.size(), 1);
+
+    QFile file(slice.outputPath());
+    QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(file.errorString()));
+    const QByteArray code = file.readAll();
+    QCOMPARE(code.count(";LAYER_CHANGE"), 10);
+    QCOMPARE(project.modelCount(), pass == 1 ? 9 : 10);
+
+    // Archimedean chords use short segments. Compare each coupon's median
+    // extrusion per mm to the neutral coupon, excluding very short turns.
+    Slic3r::GCodeConfig config;
+    config.use_relative_e_distances.value = true;
+    Slic3r::GCodeReader reader;
+    reader.apply_config(config);
+    QMap<QString, QList<double>> rates;
+    QString coupon;
+    bool top = false;
+    reader.parse_buffer(code.toStdString(), [&](Slic3r::GCodeReader &state,
+                                               const Slic3r::GCodeReader::GCodeLine &line) {
+      const auto &raw = line.raw();
+      if (raw.rfind("; printing object ", 0) == 0)
+        coupon = QString::fromStdString(raw).section(QLatin1Char(' '), 3, 3);
+      if (raw.rfind("; stop printing object ", 0) == 0)
+        coupon.clear();
+      if (raw.rfind(";TYPE:", 0) == 0)
+        top = raw.rfind(";TYPE:Top surface", 0) == 0;
+      if (!coupon.isEmpty() && top && line.cmd_is("G1") && line.extruding(state)
+          && line.dist_XY(state) >= 0.5f)
+        rates[coupon].append(line.dist_E(state) / line.dist_XY(state));
+    });
+    QCOMPARE(rates.size(), project.modelCount());
+    QMap<QString, double> medians;
+    for (auto it = rates.begin(); it != rates.end(); ++it) {
+      auto &samples = it.value();
+      QVERIFY2(samples.size() >= 50, qPrintable(it.key()));
+      std::sort(samples.begin(), samples.end());
+      medians.insert(it.key(), samples.at(samples.size() / 2));
+    }
+    const double neutral = medians.value(QStringLiteral("flowrate_0"));
+    QVERIFY(neutral > 0);
+    for (int percent = pass == 1 ? -20 : -9; percent <= (pass == 1 ? 20 : 0);
+         percent += pass == 1 ? 5 : 1) {
+      const QString key = QStringLiteral("flowrate_%1").arg(percent).replace('-', 'm');
+      const double ratio = medians.value(key) / neutral;
+      QVERIFY2(std::abs(ratio - (1.0 + percent / 100.0)) < 0.002,
+               qPrintable(QStringLiteral("%1 measured ratio %2").arg(key).arg(ratio)));
+    }
+    qInfo() << "Flow pass" << pass << "top E/mm" << medians;
+  }
+
+  // A change between dispatch and queued delivery must win over the reload.
+  calibration.setFlowRatePass(1);
+  QSignalSpy done(&calibration, &CalibrationService::calibrationFinished);
+  calibration.startCalibration(type);
+  QVERIFY(project.loading());
+  QVERIFY(project.renameObject(0, QStringLiteral("Edited coupon")));
+  const auto edited = project.projectStateFingerprint();
+  QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 10000);
+  QVERIFY(!done.takeFirst().first().toBool());
+  QCOMPARE(project.projectStateFingerprint(), edited);
+  QVERIFY(!slice.slicing());
+  calibration.startCalibration(type);
+  QCOMPARE(done.size(), 1);
+  QVERIFY(!done.first().first().toBool());
+  QCOMPARE(project.projectStateFingerprint(), edited);
+  QVERIFY(project.objectNames().contains(QStringLiteral("Edited coupon")));
+#endif
 }
 
 void E2EWorkflowTests::retractionTowerSlicesWithIsolatedOverrides()

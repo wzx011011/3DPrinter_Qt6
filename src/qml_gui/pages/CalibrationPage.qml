@@ -59,13 +59,13 @@ Item {
         // Bounds ride the VM per selected mode (flow ratio 0.5-1.5, PA K 0-1).
         var adjusted = Math.max(calibrationVm.primaryValueMin, Math.min(calibrationVm.primaryValueMax, current + delta))
         if (isFlowRateCalibration)
-            calibrationVm.setCurrentFlowRate(adjusted)
+            calibrationVm.currentFlowRate = adjusted
         else
-            calibrationVm.setCurrentKValue(adjusted)
+            calibrationVm.currentKValue = adjusted
     }
 
     function adjustNozzleDiameter(delta) {
-        calibrationVm.setCurrentNValue(Math.max(calibrationVm.nozzleValueMin, Math.min(calibrationVm.nozzleValueMax, calibrationVm.currentNValue + delta)))
+        calibrationVm.currentNValue = Math.max(calibrationVm.nozzleValueMin, Math.min(calibrationVm.nozzleValueMax, calibrationVm.currentNValue + delta))
     }
 
     function reloadSteps() {
@@ -143,8 +143,9 @@ Item {
         signal activated()
         property int kind: 0
         property string label: ""
-        width: Math.max(64, pillLabel.implicitWidth + 24)
-        height: 24
+        implicitWidth: Math.max(64, pillLabel.implicitWidth + 24)
+        implicitHeight: 24
+        Layout.minimumWidth: implicitWidth
         radius: Theme.radiusXL
         opacity: enabled ? 1.0 : 0.45
 
@@ -661,7 +662,7 @@ Item {
                                                     root.calibrationVm.currentStepIndex + 1).arg(
                                                     root.calibrationVm.currentStepTitle)
                                             if (root.calibrationVm.selectedStatus === 2)
-                                                return qsTr("Calibration Complete")
+                                                return root.calibrationVm.currentStepTitle
                                             if (root.calibrationVm.totalStepCount > 0)
                                                 return qsTr("Step 1: %1").arg(
                                                     root.calibrationVm.stepCount() > 0 ? root.calibrationVm.stepTitle(0) : "")
@@ -677,7 +678,7 @@ Item {
                                             if (root.calibrationVm.isRunning)
                                                 return root.calibrationVm.currentStepDesc
                                             if (root.calibrationVm.selectedStatus === 2)
-                                                return qsTr("Calibration finished successfully. Results have been saved.")
+                                                return root.calibrationVm.currentStepDesc
                                             if (root.calibrationVm.stepCount() > 0)
                                                 return root.calibrationVm.stepDesc(0)
                                             return ""
@@ -715,6 +716,7 @@ Item {
                                             }
 
                                             CxSpinBox {
+                                                objectName: "calibration_primaryValue"
                                                 id: kSpinBox
                                                 value: Math.round((root.isFlowRateCalibration
                                                                    ? root.calibrationVm.currentFlowRate
@@ -728,9 +730,9 @@ Item {
                                                 valueFromText: function(text, locale) { return Math.round(parseFloat(text) * 1000) }
                                                 onValueModified: {
                                                     if (root.isFlowRateCalibration)
-                                                        root.calibrationVm.setCurrentFlowRate(realValue)
+                                                        root.calibrationVm.currentFlowRate = realValue
                                                     else
-                                                        root.calibrationVm.setCurrentKValue(realValue)
+                                                        root.calibrationVm.currentKValue = realValue
                                                 }
                                                 // Q11 (校准页细节): the calibration
                                                 // parameter inputs carry hover tooltips
@@ -761,6 +763,7 @@ Item {
                                             Rectangle {
                                                 width: 24; height: 24
                                                 radius: Theme.radiusSM
+                                                objectName: "calibration_increment"
                                                 color: kFineInc.containsMouse ? Theme.bgHover : Theme.bgPanel
                                                 border.color: Theme.borderSubtle
                                                 border.width: 1
@@ -800,7 +803,7 @@ Item {
                                                 property real realValue: value / 100.0
                                                 textFromValue: function(v, locale) { return (v / 100.0).toFixed(2) }
                                                 valueFromText: function(text, locale) { return Math.round(parseFloat(text) * 100) }
-                                                onValueModified: root.calibrationVm.setCurrentNValue(realValue)
+                                                onValueModified: root.calibrationVm.currentNValue = realValue
                                                 // Q11 (校准页细节): hover tooltip.
                                                 HoverHandler { id: nSpinHover }
                                                 ToolTip.visible: nSpinHover.hovered
@@ -895,6 +898,7 @@ Item {
                                                     // actually supports instead of
                                                     // offering a guaranteed failure.
                                                     CxButton {
+                                                        objectName: "calibration_savePreset"
                                                         text: qsTr("保存到预设")
                                                         cxStyle: CxButton.Style.Primary
                                                         enabled: root.calibrationVm.hasCalibrationResult
@@ -1177,7 +1181,7 @@ Item {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: Theme.spacingSM
-                                visible: root.calibrationVm.isRunning || root.calibrationVm.progress > 0
+                                visible: root.calibrationVm.isRunning
 
                                 RowLayout {
                                     Layout.fillWidth: true
@@ -1206,8 +1210,9 @@ Item {
                         }
                     }
 
-                    // Preview area (aligned with upstream bitmap area)
+                    // Manual results are read from the printed coupons.
                     Rectangle {
+                        visible: !root.calibrationVm.filamentPresetSaveSupported
                         Layout.fillWidth: true
                         Layout.preferredHeight: 140
                         color: Theme.bgSurface
@@ -1265,6 +1270,7 @@ Item {
                                            : qsTr("Recalibrate")
                                 return qsTr("Start Calibration")
                             }
+                            objectName: "calibration_run"
                             kind: root.calibrationVm.isRunning ? 2 : 0
                             enabled: root.calibrationVm.selectedIndex >= 0
                                      && (root.calibrationVm.isRunning
@@ -1275,6 +1281,8 @@ Item {
                                 else if (root.calibrationVm.calibItemStartable(root.calibrationVm.selectedIndex)) {
                                     if (root.calibrationVm.fineCalibrationAvailable)
                                         root.calibrationVm.startFineCalibration()
+                                    else if (root.isFlowRateCalibration)
+                                        root.calibrationVm.startCalibration()
                                     else
                                         calibDlg.open()
                                 }

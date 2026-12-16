@@ -364,6 +364,7 @@ private:
     float m_currentFlowRate = 1.0f;
     float m_currentNValue = 0.4f;
     bool m_hasResult = false;
+    bool m_resultFromHistory = false;
     int m_resultMode = -1;
     /// Start-time snapshot of the mode's swept parameters (plan 5.2
     /// section 2.4E): result readings validate against the range the run

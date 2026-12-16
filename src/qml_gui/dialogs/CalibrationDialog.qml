@@ -742,10 +742,9 @@ CxDialog {
                                 color: Theme.textSecondary
                                 font.pixelSize: Theme.fontSizeSM
                             }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: if (root.calibrationVm)
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            TapHandler {
+                                onTapped: if (root.calibrationVm)
                                     root.calibrationVm.setCalibParam("test_model", modelChoice.index)
                             }
                         }

@@ -23,9 +23,12 @@ CalibrationViewModel::CalibrationViewModel(CalibrationService *service, QObject 
         connect(m_service, &CalibrationService::historyChanged, this, &CalibrationViewModel::historyChanged);
         connect(m_service, &CalibrationService::calibrationFinished, this, [this](bool success)
             {
+                m_resultFromHistory = false;
                 m_hasResult = success && m_service->runItem() >= 0;
                 m_resultMode = m_hasResult ? m_service->calibTypeMode(m_service->runItem()) : -1;
                 m_resultFilament = m_hasResult ? m_service->runMaterial().name : QString{};
+                if (m_resultMode == CalibrationService::calibModeFlowRate())
+                    m_currentFlowRate = m_service->runMaterial().flowRatio();
                 emit runningChanged();
                 emit progressChanged();
                 emit stepChanged();
@@ -341,7 +344,7 @@ void CalibrationViewModel::startCalibration()
 
 bool CalibrationViewModel::fineCalibrationAvailable() const
 {
-    return !isRunning() && hasCalibrationResult()
+    return !isRunning() && !m_resultFromHistory && hasCalibrationResult()
         && m_resultMode == CalibrationService::calibModeFlowRate()
         && m_service->runItem() == m_selectedIndex && m_service->flowRatePass() == 1
         && m_service->runMaterial().name == m_resultFilament;
@@ -350,7 +353,13 @@ bool CalibrationViewModel::fineCalibrationAvailable() const
 void CalibrationViewModel::startFineCalibration()
 {
     if (!fineCalibrationAvailable()) return;
-    const auto material = m_service->runMaterial();
+    if (!std::isfinite(m_currentFlowRate) || m_currentFlowRate <= 0)
+        return;
+    // CalibrationWizard.cpp uses a temporary filament for the fine pass.
+    auto material = m_service->runMaterial();
+    material.setFlowRatio(m_currentFlowRate);
+    if (!material.filament.value(QStringLiteral("filament_flow_ratio")).isValid())
+        return;
     m_hasResult = false;
     m_service->setFlowRatePass(2);
     m_service->startWithMaterial(m_selectedIndex, material);
@@ -414,8 +423,9 @@ float CalibrationViewModel::primaryValueMax() const
 
 bool CalibrationViewModel::showParamInputs() const
 {
-    const QString id = currentStepId();
-    return id.contains(QStringLiteral("cali"));
+    if (filamentPresetSaveSupported())
+        return !isRunning() && hasCalibrationResult();
+    return currentStepId().contains(QStringLiteral("cali"));
 }
 
 bool CalibrationViewModel::isFlowRateSelection() const
@@ -572,7 +582,15 @@ bool CalibrationViewModel::saveCalibrationResultToPreset()
     if (!std::isfinite(resultValue) || resultValue < 0 || (isFlowRate && resultValue == 0))
         return false;
     QHash<QString, QVariant> values = m_presetService->presetValues(presetName);
-    values.insert(key, resultValue);
+    // Older history entries lack tool identity. Never borrow the most
+    // recent run's nozzle column for an unrelated multi-variant preset.
+    const auto &material = m_resultFromHistory ? OWzx::CalibrationMaterial{} : m_service->runMaterial();
+    const auto updated = isFlowRate
+        ? material.withFlowRatio(values.value(key), resultValue)
+        : QVariant(resultValue);
+    if (!updated.isValid())
+        return false;
+    values.insert(key, updated);
     if (!m_presetService->savePresetValues(presetName, values))
         return false;
 
@@ -612,6 +630,7 @@ void CalibrationViewModel::loadHistoryEntry(int index)
         emit calibrationParamsChanged();
         return;
     }
+    m_resultFromHistory = true;
     m_resultFilament = m_service->historyFilamentId(index);
     m_currentKValue = m_service->historyKValue(index);
     m_currentFlowRate = m_service->historyFlowRate(index);

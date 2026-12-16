@@ -319,6 +319,8 @@ public:
   /// Load 3MF/STL/OBJ and other model files (real libslic3r path)
   Q_INVOKABLE bool loadFile(const QString &filePath);
   bool loadFileForEditor(const QString &filePath);
+  // Only replace the unedited, temporary model produced by this calibration.
+  bool loadCalibrationModel(const QString &filePath, const QString &expectedSource);
   /// Phase 237 (VIEW-04): unit-inference hint for one object, porting the
   /// upstream saved-unit heuristics (Model.cpp:763-815): the object's raw STL
   /// volume is compared against volume_threshold_meters (0.008 = 0.2m cube)
@@ -1665,7 +1667,12 @@ signals:
   void savingChanged();
 
 private:
-  bool loadFileImpl(const QString &filePath, bool prepareScene);
+  struct CalibrationImport {
+    QString source;
+    quint64 fingerprint;
+  };
+  bool loadFileImpl(const QString &filePath, bool prepareScene,
+                    std::optional<CalibrationImport> calibration = std::nullopt);
   /// MP6 (dev plan 多盘 2026-10-20): shift member objects to their plates'
   /// new grid slots after addPlate/deletePlate/movePlate reflow the grid
   /// (upstream update_all_plates_pos_and_size with_instance_move,

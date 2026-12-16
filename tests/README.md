@@ -431,3 +431,18 @@ QT_QPA_PLATFORM=offscreen build/E2EWorkflowTests calibrationTowerRefusesBusyProj
 - 本机三轮 PerfBench 中位数为 40 万面加载 11 ms、切片 495 ms、预览解析 34 ms，200 万面加载 51 ms。Cocoa/Metal 隔离窗口 24 项通过、零跳过。第 1、6、1 盘请求预览到下一次窗口交换为 67、63、59 ms，含轮询。
 - 临时签名 DMG 的 SHA-256 为 `4c1bbabc0bac4e22c0fad415e57644d3fcefb77f10c28334f90a57d007b03245`。隔离安装验证 283 个 arm64 Mach-O 文件。CLI 工程往返后仍为 K1C 0.4、标准工艺、Generic PLA、220°C、100 层。与 MAC-11 同一样本比较，按行首大写字母筛选的 6683 行完全相同。
 - 本机离屏 CTest 排除 VisualRegressionTests 后 29/29 通过，Qt Test 共 1336 项通过、0 失败、0 跳过，用时 279.00 秒。
+
+### MAC-13 两阶段流量校准
+
+```sh
+QT_QPA_PLATFORM=offscreen build/E2EWorkflowTests flowRateCoarseThenFineWithoutClearingPlate flowRateFineKeepsCoarseFilament
+QT_QPA_PLATFORM=offscreen build/ViewModelSmokeTests calibrationSaveToPresetWritesPresetValues
+```
+
+- 本机 macOS 27.0，0.4 mm 喷嘴，普通层高 0.16 mm。修复前粗调切出 12 层。修复后两轮均为 10 层，粗调 9 块、精调 10 块。按试片统计顶面每毫米路径的挤出量中位数，与同轮零修正试片相比，每块实测比例与标称比例的绝对差均小于 0.002。
+- 选 B 后切换到 A，B 的流量初值为 0.97。输入 0.94 后精调 G-code 使用 0.94，两轮喷温均为 B 的 229°C。保存前 B 仍为 0.97，手动设置结果并调用保存后为 0.96。另用反序的高流量和标准喷嘴配置检查未选列保持不变。
+- 两轮之间无需清盘。读取期间改模型名、加载结束通知中改盘名，均应拒绝替换并保留编辑。上述工程保护用例运行于服务层。
+- 同一台 Mac 在独立用户目录运行 `QmlInteractiveUiTests flowRateResultControlsDriveFinePassAndSave`。Cocoa/Metal 下从校准页点击开始，实切后检查粗调结果、未开始的精调步骤和输入框。点击加号从 0.970 调到 0.971，启动精调后再调至 0.972，点击保存并回读临时预设。另复测打印机另存和顶栏入口。该窗口使用测试预设，未做实物打印。
+- 三轮 PerfBench 中位数为 40 万面加载 10 ms、切片 486 ms、预览解析 34 ms，200 万面加载 49 ms。首轮两种模型加载分别为 22 和 104 ms。
+- 临时签名 DMG 的 SHA-256 为 `d95cb31a0d5e98a32928f3eba7938f84ce7861efa997e541f9f397c3314d002a`。隔离安装核对了 283 个 arm64 Mach-O、工程往返及 248476 字节的 CLI G-code。上述窗口证据来自开发测试目标，最终安装版的 GUI 全流程单独验收。
+- 合并工作树的 macOS 离屏 CTest 排除 Windows 截图基线套件后，29/29 通过，Qt Test 共 1339 项通过、零失败、零跳过，耗时 273.41 秒。
