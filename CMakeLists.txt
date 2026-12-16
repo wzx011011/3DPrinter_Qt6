@@ -251,6 +251,8 @@ endif()
         src/core/services/OptionToggleRules.h
         src/core/services/PresetValueTransaction.cpp
         src/core/services/PresetValueTransaction.h
+        src/core/services/BeltCalibration.cpp
+        src/core/services/BeltCalibration.h
         src/core/services/CalibrationSliceOverlay.cpp
         src/core/services/CalibrationSliceOverlay.h
         src/core/services/PrintHostPrinterList.cpp
@@ -1716,6 +1718,8 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/SliceConfigBuilder.h
         src/core/services/MultiNozzleService.cpp
         src/core/services/MultiNozzleService.h
+        src/core/services/BeltCalibration.cpp
+        src/core/services/BeltCalibration.h
         src/core/services/CalibrationSliceOverlay.cpp
         src/core/services/CalibrationSliceOverlay.h
         src/core/services/SliceArtifactExtractor.cpp

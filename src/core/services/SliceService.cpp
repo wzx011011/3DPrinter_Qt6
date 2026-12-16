@@ -13,6 +13,7 @@
 #include "core/services/ProjectService.h"
 #include "core/services/SliceArtifactExtractor.h"
 #include "core/services/SliceConfigBuilder.h"
+#include "core/services/BeltCalibration.h"
 #include "core/services/CalibrationSliceOverlay.h"
 #include "core/util/LocalPath.h"
 #include "core/util/RuntimeResources.h"
@@ -309,6 +310,7 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
       }
       OWzx::CalibrationSliceOverlay::apply(config, *modelForSlicePtr, cp, job.plateOrigin.head<2>(),
                                            job.configInputs.isBblPrinter);
+      OWzx::applyBeltCalibration(config, *modelForSlicePtr, cp);
     }
     // Print::apply already builds layer ranges. A non-positive layer height
     // can stall it before the subsequent geometry validation is reached.
@@ -320,7 +322,10 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
     print.apply(*modelForSlicePtr, config);
 
     if (job.calibMode != 0) {
-      print.set_calib_params(cp);
+      // Overhang provini switch temperatures via discrete custom G-code.
+      if (!(cp.mode == Slic3r::CalibMode::Calib_Temp_Tower && cp.test_model >= 1
+            && config.opt_bool("belt_printer")))
+        print.set_calib_params(cp);
       job.persistentSlot->calibParamsApplied = true;
     }
 

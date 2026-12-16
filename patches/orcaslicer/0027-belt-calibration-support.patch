@@ -1,0 +1,66 @@
+Subject: [PATCH 0027] Generate the missing belt calibration support wedge below the first object slice
+
+diff --git a/src/libslic3r/Support/TreeSupport.cpp b/src/libslic3r/Support/TreeSupport.cpp
+--- a/src/libslic3r/Support/TreeSupport.cpp
++++ b/src/libslic3r/Support/TreeSupport.cpp
+@@ -1945,6 +1945,60 @@
+     profiler.stage_finish(STAGE_DRAW_CIRCLES);
+ 
+ 
++
++    // Counter-rotated calibration models have a horizontal bottom in slicing
++    // space. Manual tree detection has no lower object slice to seed it from.
++    // Extend that footprint down to the inclined conveyor, retaining the
++    // configured contact gap and using the ordinary hybrid-tree path generator.
++    BeltFloorContext floor;
++    const auto mode = m_object->print()->calib_mode();
++    if (mode != CalibMode::Calib_None && mode != CalibMode::Calib_Temp_Tower &&
++        m_raft_layers == 0 && m_object_config->support_type.value == stTree &&
++        m_support_params.support_style == smsTreeHybrid && floor.init(m_slicing_params, *m_print_config)) {
++        const Layer *bottom = nullptr;
++        for (const Layer *layer : m_object->layers())
++            if (!layer->lslices.empty()) {
++                bottom = layer;
++                break;
++            }
++        if (bottom && bottom->height > EPSILON) {
++            const double h = bottom->height;
++            const double top = bottom->bottom_z() - std::max(0., double(top_z_distance));
++            double low = top;
++            for (const auto &island : bottom->lslices)
++                for (const auto &p : island.contour.points)
++                    low = std::min(low, floor.floor_print_z(p));
++            auto &layers = m_object->support_layers();
++            const size_t old_size = layers.size();
++            for (int i = 0; top - i * h > low + EPSILON; ++i) {
++                if (m_object->print()->canceled())
++                    return;
++                const double z = top - i * h;
++                auto areas = intersection_ex(bottom->lslices, floor.valid_region_polygon(z));
++                if (areas.empty())
++                    break;
++                auto *layer = m_object->add_tree_support_layer(0, h, z, z - h * 0.5);
++                const bool roof = i < m_object_config->support_interface_top_layers.value;
++                auto &regions = roof ? layer->roof_areas : layer->base_areas;
++                regions = std::move(areas);
++                for (auto &region : regions) {
++                    layer->area_groups.emplace_back(&region, roof ? SupportLayer::RoofType : SupportLayer::BaseType, i * h);
++                    layer->area_groups.back().interface_id = i;
++                    layer->area_groups.back().need_infill = true;
++                    layer->lslices_bboxes.emplace_back(get_extents(region));
++                }
++                layer->lslices = regions;
++                layer->backup_untyped_slices();
++            }
++            std::reverse(layers.begin() + old_size, layers.end());
++            std::rotate(layers.begin(), layers.begin() + old_size, layers.end());
++            for (size_t i = 0; i < layers.size(); ++i) {
++                layers[i]->set_id(i);
++                layers[i]->lower_layer = i ? layers[i - 1] : nullptr;
++                layers[i]->upper_layer = i + 1 < layers.size() ? layers[i + 1] : nullptr;
++            }
++        }
++    }
+ 
+     profiler.stage_start(STAGE_GENERATE_TOOLPATHS);
+     m_object->print()->set_status(70, _u8L("Generating support"));

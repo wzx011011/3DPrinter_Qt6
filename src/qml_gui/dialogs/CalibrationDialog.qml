@@ -107,6 +107,7 @@ CxDialog {
     // WP3: metadata-driven snapshot of the selected mode's dialog
     // parameters; rebuilt whenever the mode, the run state or the edited
     // values change (Q_INVOKABLE reads do not auto-refresh bindings).
+    property int _selectedModel: 0
     property var _paramRows: []
     property string _paramError: ""
     property string _paramWarning: ""
@@ -137,6 +138,8 @@ CxDialog {
                 })
             }
         }
+        if (root.temperatureTower || rows.some(function (r) { return r.isModel }))
+            root._selectedModel = root.calibrationVm.calibParam("test_model")
         _paramRows = rows
         _paramError = root.calibrationVm ? root.calibrationVm.validateStartParams() : ""
         _paramWarning = root.calibrationVm ? root.calibrationVm.startParamWarning() : ""
@@ -211,6 +214,63 @@ CxDialog {
     // (Calibration.cpp:38/:118/:123/:164)
     width:  553
     height: contentCol.implicitHeight + 80
+
+    Component {
+        id: modelPicker
+        RowLayout {
+            spacing: Theme.spacingMD
+
+            Text {
+                text: qsTr("测试模型")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontSizeSM
+                Layout.preferredWidth: 110
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spacingLG
+
+                Repeater {
+                    model: root.calibrationVm ? root.calibrationVm.testModelLabels : []
+
+                    delegate: RowLayout {
+                        id: modelChoice
+                        required property int index
+                        required property string modelData
+                        objectName: "calibrationTestModel" + index
+                        spacing: 6
+
+                        Rectangle {
+                            width: 16; height: 16; radius: Theme.radiusSM
+                            color: root._selectedModel === modelChoice.index
+                                   ? Theme.accent : "transparent"
+                            border.color: Theme.borderInput
+                            border.width: 1.5
+                            Text {
+                                anchors.centerIn: parent
+                                visible: root._selectedModel === modelChoice.index
+                                text: "✓"
+                                color: Theme.textOnAccent
+                                font.pixelSize: Theme.fontSizeSM
+                                font.bold: true
+                            }
+                        }
+                        Text {
+                            text: modelChoice.modelData
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontSizeSM
+                        }
+                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                        TapHandler {
+                            onTapped: if (root.calibrationVm)
+                                root.calibrationVm.setCalibParam("test_model", modelChoice.index)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // One hardware option row: 18px checkbox + 5px vertical padding + 11px
     // gap + 13px label, 15px indent, tooltip (upstream create_check_option,
@@ -599,6 +659,22 @@ CxDialog {
                 wrapMode: Text.WordWrap
             }
 
+            Loader {
+                objectName: "temperatureModelPicker"
+                Layout.fillWidth: true
+                active: root.temperatureTower && root.calibrationVm.beltPrinter
+                onActiveChanged: if (root.temperatureTower) root.reloadParams()
+                visible: active
+                sourceComponent: modelPicker
+            }
+            Text {
+                visible: root.temperatureTower && root._paramError !== ""
+                text: root._paramError
+                color: Theme.statusError
+                font.pixelSize: Theme.fontSizeXS
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+            }
             CxComboBox {
                 id: temperatureMaterial
                 objectName: "temperatureMaterial"
@@ -860,61 +936,11 @@ CxDialog {
                 }
             }
 
-            // Test model radio row (upstream RadioGroup, default = Ringing Tower).
-            RowLayout {
-                visible: root._paramRows.some(function (r) { return r.isModel })
+            Loader {
                 Layout.fillWidth: true
-                spacing: Theme.spacingMD
-
-                Text {
-                    text: qsTr("测试模型")
-                    color: Theme.textPrimary
-                    font.pixelSize: Theme.fontSizeSM
-                    Layout.preferredWidth: 110
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Theme.spacingLG
-
-                    Repeater {
-                        model: root.calibrationVm ? root.calibrationVm.testModelCount() : 0
-
-                        delegate: RowLayout {
-                            id: modelChoice
-                            required property int index
-                            spacing: 6
-
-                            Rectangle {
-                                width: 16; height: 16; radius: Theme.radiusSM
-                                color: (root.calibrationVm
-                                        && root.calibrationVm.calibParam("test_model") === modelChoice.index)
-                                       ? Theme.accent : "transparent"
-                                border.color: Theme.borderInput
-                                border.width: 1.5
-                                Text {
-                                    anchors.centerIn: parent
-                                    visible: (root.calibrationVm
-                                              && root.calibrationVm.calibParam("test_model") === modelChoice.index)
-                                    text: "✓"
-                                    color: Theme.textOnAccent
-                                    font.pixelSize: Theme.fontSizeSM
-                                    font.bold: true
-                                }
-                            }
-                            Text {
-                                text: root.calibrationVm ? root.calibrationVm.testModelLabel(modelChoice.index) : ""
-                                color: Theme.textSecondary
-                                font.pixelSize: Theme.fontSizeSM
-                            }
-                            HoverHandler { cursorShape: Qt.PointingHandCursor }
-                            TapHandler {
-                                onTapped: if (root.calibrationVm)
-                                    root.calibrationVm.setCalibParam("test_model", modelChoice.index)
-                            }
-                        }
-                    }
-                }
+                active: root._paramRows.some(function (r) { return r.isModel })
+                visible: active
+                sourceComponent: modelPicker
             }
 
             // Live validation + the non-blocking cornering high-value note

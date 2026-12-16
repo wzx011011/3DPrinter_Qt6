@@ -645,3 +645,13 @@ MAC-36 和 MAC-37 共用 `build/mac36final-Nkmx1T`。macOS 27.0 全量编译及�
 MAC-38 和 MAC-39 共用 `build/mac38final-VsuQio`。macOS 27.0 全量编译，离屏 CTest 排除 VisualRegressionTests 后 29/29 通过，337.93 秒，QtTest 1,379 通过、零失败和跳过。五个外语目录各覆盖 3,792 条源文。三轮同机中位数对照 MAC-35，200 万面加载 50 → 53 ms、排版 213 → 214 ms，40 万面切片 479 → 480 ms、预览解析 35 → 33 ms。
 
 临时签名 DMG SHA-256 为 `5bf254e1a896550b9411d87f14365da2c1d581216c374b99b4d31ff332d97c71`。隔离安装核对 283 个 arm64 Mach-O、11 个上游样件、工程往返和 248,476 字节 G-code。另将离屏测试程序置于独立 MacOS 目录，同级 Resources 指向只读挂载的 DMG 资源，空白工作目录下跑通公差样件入口与实切。未操作安装版原生窗口或实物打印。
+
+### MAC-40 皮带机校准
+
+固定上游 `40c05129` 的 `Plater.cpp:16712–16853` 对倾斜带面反向旋转单实例并指定手动混合树支撑。该版本的 `TreeSupport::generate` 未生成模型首层下方的楔形支撑。修复前 45° X 回抽塔首层 Z 为 55.1185 mm，支撑路径数为零。补丁 0027 仅在皮带校准的手动混合树路径下延伸首层轮廓，按倾斜带面逐层裁剪，沿用树支撑填充。温度塔走 `Plater.cpp:17410–17520,17603–17694` 的独立路径。
+
+- `E2EWorkflowTests retractionTowerSlicesWithIsolatedOverrides` 同测平床和 X 轴 45° 皮带。支撑先于模型挤出，随后按模型底面计算 32 层至 6.4 mm，检查实际负 E 动作。首个模型层的 `;HEIGHT:` 包含 0.2 mm 支撑间隙和 0.2 mm 层厚，依据 `GCode.cpp:6774`。
+- `temperatureTowerUsesDescendingBands` 检查标准塔三个分块名和实际 230、225、220 ℃ 指令，原工程保留单一模型。`beltTemperatureOverhangUsesEmbossedZones` 在导入前拒绝无刻字资源的 230–220 ℃ 悬垂塔，实切 230–190 ℃ 并检查 8 次 M104 降温。
+- `ViewModelSmokeTests calibrationDialogParamsMatchUpstreamDialogs` 验证缺资源时拒绝启动，以及从皮带机切回平床后清除悬垂选择。PA 线和图案保留机型限制。
+
+macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过，离屏 CTest 排除 VisualRegressionTests 后 29/29 通过（341.63 秒），含 PatchStateCheck，Qt 用例 1382 通过、0 失败、0 跳过。三轮 PerfBench 的 200 万面加载、40 万面切片和预览解析中位数依次为 48、480、35 ms，上一轮为 53、480、33 ms。临时签名 DMG 的 283 个 arm64 文件、隔离安装、CLI 工程往返和 248476 字节 G-code 通过。尚未验证 Y 轴皮带、多件校准排布和实体打印效果，原生 GUI 保存仍待实机验收。

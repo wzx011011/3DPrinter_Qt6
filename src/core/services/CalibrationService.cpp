@@ -457,6 +457,10 @@ void CalibrationService::initCalibrationCatalog()
     tempTower.calibEnd = 190.0;
     tempTower.calibStep = 5.0;
     tempTower.printNumbers = true;
+    tempTower.testModelLabels = {tr("Standard"), tr("Overhang")};
+    tempTower.paramFields = {
+        {QStringLiteral("test_model"), tr("Test model"), QString(), 0, 0}
+    };
     tempTower.steps = {
         {"start",  tr("Introduction"), tr("Learn when to use Temp Tower calibration.")},
         {"preset", tr("Select Filament"), tr("Choose filament and temperature range.")},
@@ -1090,6 +1094,12 @@ bool CalibrationService::writesPrinterPreset(int typeIndex) const
     return (typeIndex >= 0 && typeIndex < m_calibTypes.size()) ? m_calibTypes[typeIndex].writesPrinterPreset : false;
 }
 
+QString CalibrationService::beltTemperatureAsset(int start, int end)
+{
+    const auto path = QStringLiteral(":/qml/assets/calib/belt_temp_tower_%1_%2.stl").arg(start).arg(end);
+    return QFile::exists(path) ? path : QString{};
+}
+
 int CalibrationService::testModelCount(int typeIndex) const
 {
     return (typeIndex >= 0 && typeIndex < m_calibTypes.size()) ? m_calibTypes[typeIndex].testModelLabels.size() : 0;
@@ -1271,6 +1281,15 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
         emit calibrationFinished(false);
         return;
     }
+    QString overhangAsset;
+    if (mode == kCalibModeTempTower && range.testModel >= 1) {
+        // The embossed numbers must match the requested range exactly.
+        overhangAsset = beltTemperatureAsset(qRound(range.calibStart), qRound(range.calibEnd));
+        if (overhangAsset.isEmpty()) {
+            emit calibrationFinished(false);
+            return;
+        }
+    }
     if (mode == kCalibModeRetract
         && !OWzx::validRetractionRange(range.calibStart, range.calibEnd, range.calibStep)) {
         emit calibrationFinished(false);
@@ -1376,7 +1395,9 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
 
             // Never run a tower sweep on ordinary plate geometry if loading
             // the required calibration asset failed or the project is busy.
-            const QString towerQrc = towerModelQrcPathForMode(calibType.calibMode, m_flowRatePass, testModel);
+            const QString towerQrc = overhangAsset.isEmpty()
+                ? towerModelQrcPathForMode(calibType.calibMode, m_flowRatePass, testModel)
+                : overhangAsset;
             if (!towerQrc.isEmpty() && !reusePa) {
                 if (!m_projectService || m_projectService->loading() || m_projectService->isSaving()
                     || m_sliceService->slicing()) {

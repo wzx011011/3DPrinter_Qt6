@@ -2598,6 +2598,14 @@
     <context>
         <name>CalibrationService</name>
         <message>
+            <source>Standard</source>
+            <translation>標準</translation>
+        </message>
+        <message>
+            <source>Overhang</source>
+            <translation>オーバーハング</translation>
+        </message>
+        <message>
             <source>最小加速度必须大于最大速度。</source>
             <translation>最小加速度は最大速度よりも大きくしてください。</translation>
         </message>
@@ -3460,6 +3468,10 @@ Inspect  printed tower: each band shows  corner quality で その limit; pick  
     </context>
     <context>
         <name>CalibrationViewModel</name>
+        <message>
+            <source>没有刻有此温度范围的皮带机悬垂塔模型。建议使用 230–190 ℃。</source>
+            <translation>この温度範囲が刻印されたベルト式プリンター用オーバーハングタワーはありません。230–190 ℃ をお試しください。</translation>
+        </message>
         <message>
             <source>起始 PA 不能为负，步长至少为 0.001，范围至少包含一个步长。</source>
             <translation>開始 PA は 0 以上、増分は 0.001 以上、範囲は増分以上にしてください。</translation>

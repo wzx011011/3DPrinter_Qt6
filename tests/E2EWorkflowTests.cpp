@@ -205,6 +205,8 @@ private slots:
   void motionCalibrationTowerSweeps();
   void temperatureTowerUsesDescendingBands_data();
   void temperatureTowerUsesDescendingBands();
+  void beltTemperatureOverhangUsesEmbossedZones();
+  void retractionTowerSlicesWithIsolatedOverrides_data();
   void retractionTowerSlicesWithIsolatedOverrides();
   void test_config_injection_applies_preset_values();
   void userPrintOverridesSurviveStartupAndSlice();
@@ -1621,9 +1623,11 @@ void E2EWorkflowTests::temperatureTowerUsesDescendingBands_data()
   QTest::addColumn<bool>("resize");
   QTest::addColumn<int>("height");
   QTest::addColumn<int>("layers");
-  QTest::newRow("PLA-default") << 0.4 << true << 90 << 450;
-  QTest::newRow("PETG-scaled") << 0.6 << true << 75 << 250;
-  QTest::newRow("PETG-reference") << 0.6 << false << 50 << 250;
+  QTest::addColumn<bool>("belt");
+  QTest::newRow("PLA-default") << 0.4 << true << 90 << 450 << false;
+  QTest::newRow("PETG-scaled") << 0.6 << true << 75 << 250 << false;
+  QTest::newRow("PETG-reference") << 0.6 << false << 50 << 250 << false;
+  QTest::newRow("PLA-belt-x-45") << 0.4 << true << 0 << 0 << true;
 }
 
 void E2EWorkflowTests::temperatureTowerUsesDescendingBands()
@@ -1632,15 +1636,20 @@ void E2EWorkflowTests::temperatureTowerUsesDescendingBands()
   QFETCH(bool, resize);
   QFETCH(int, height);
   QFETCH(int, layers);
+  QFETCH(bool, belt);
   ProjectService project;
   SliceService slice(&project);
   CalibrationService calibration;
   calibration.setProjectService(&project);
   calibration.setSliceService(&slice);
   slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
-  slice.setMergedPresetConfig({{"printable_height", 250.0}, {"nozzle_diameter", QVariantList{nozzle}},
+  QHash<QString, QVariant> config{{"printable_height", 250.0}, {"nozzle_diameter", QVariantList{nozzle}},
       {"layer_height", resize ? 0.16 : 0.2}, {"initial_layer_print_height", resize ? 0.24 : 0.2},
-      {"nozzle_temperature", QVariantList{207}}, {"nozzle_temperature_initial_layer", QVariantList{211}}});
+      {"nozzle_temperature", QVariantList{207}}, {"nozzle_temperature_initial_layer", QVariantList{211}}};
+  if (belt)
+    config.insert({{"belt_printer", true}, {"belt_slice_rotation", "x"},
+                   {"belt_slice_rotation_angle", 45.0}, {"gcode_label_objects", true}});
+  slice.setMergedPresetConfig(config);
   const int type = calibration.calibTypeIndexById(QStringLiteral("temp_tower"));
   QVERIFY(type >= 0);
   CalibrationViewModel vm(&calibration);
@@ -1654,6 +1663,10 @@ void E2EWorkflowTests::temperatureTowerUsesDescendingBands()
   } else
     vm.selectTemperatureRange(vm.temperatureRangeChoices().indexOf(QStringLiteral("PETG")));
   QVERIFY(vm.setCalibParam("nozzle_based_resize", resize));
+  if (belt) {
+    QCOMPARE(calibration.calibParam(type, "test_model").toInt(), 0);
+    vm.setCalibEnd(220);
+  }
   QSignalSpy done(&calibration, &CalibrationService::calibrationFinished);
   QSignalSpy failed(&slice, &SliceService::sliceFailed);
   vm.startCalibration();
@@ -1662,8 +1675,15 @@ void E2EWorkflowTests::temperatureTowerUsesDescendingBands()
   QFile file(slice.outputPath());
   QVERIFY(file.open(QIODevice::ReadOnly));
   const auto code = file.readAll();
-  QCOMPARE(code.count(";LAYER_CHANGE"), layers);
-  QVERIFY(code.contains(";Z:" + QByteArray::number(height) + "\n"));
+  if (belt) {
+    // Plater::_calib_temp_belt_sectioned cuts only the slice copy.
+    QCOMPARE(project.modelCount(), 1);
+    QCOMPARE(project.objectRotation(0), QVector3D());
+    QVERIFY(code.contains("; skirt_loops = 0"));
+  } else {
+    QCOMPARE(code.count(";LAYER_CHANGE"), layers);
+    QVERIFY(code.contains(";Z:" + QByteArray::number(height) + "\n"));
+  }
   const auto first = QByteArray::number(pla ? 230 : 250);
   QVERIFY(code.contains("; nozzle_temperature_initial_layer = " + first));
   QVERIFY(code.contains("; nozzle_temperature = " + first));
@@ -1679,9 +1699,27 @@ void E2EWorkflowTests::temperatureTowerUsesDescendingBands()
     if (t > 0 && (bands.isEmpty() || bands.last() != t))
       bands.append(t);
   }
-  const QList<int> expected = pla ? QList<int>{230,225,220,215,210,205,200,195,190}
+  const QList<int> expected = belt ? QList<int>{230,225,220}
+                                  : pla ? QList<int>{230,225,220,215,210,205,200,195,190}
                                   : QList<int>{250,245,240,235,230};
   QCOMPARE(bands, expected);
+  if (belt) {
+    // GCode.cpp:6875 takes the temperature from each section's object name.
+    const QRegularExpression section(QStringLiteral(R"((?m)^; printing object temp_(\d+) )"));
+    auto labels = section.globalMatch(text);
+    auto commands = temp.globalMatch(text);
+    QList<int> sections;
+    int active = 0;
+    while (labels.hasNext()) {
+      const auto label = labels.next();
+      while (commands.hasNext() && commands.peekNext().capturedStart() < label.capturedStart())
+        active = commands.next().captured(1).toInt();
+      QCOMPARE(active, label.captured(1).toInt());
+      if (sections.isEmpty() || sections.last() != active)
+        sections.append(active);
+    }
+    QCOMPARE(sections, expected);
+  }
   if (pla) {
     project.clearProject();
     QSignalSpy loaded(&project, &ProjectService::loadFinished);
@@ -1692,11 +1730,83 @@ void E2EWorkflowTests::temperatureTowerUsesDescendingBands()
     QVERIFY2(normal.ok, qPrintable(normal.failReason));
     QVERIFY(normal.gcode.contains("; nozzle_temperature_initial_layer = 211"));
     QVERIFY(normal.gcode.contains("; nozzle_temperature = 207"));
+    QVERIFY(!normal.gcode.contains("; printing object temp_"));
   }
+}
+
+void E2EWorkflowTests::beltTemperatureOverhangUsesEmbossedZones()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  CalibrationService calibration;
+  calibration.setProjectService(&project);
+  calibration.setSliceService(&slice);
+  slice.setBedShape({{0, 0}, {220, 0}, {220, 1000}, {0, 1000}});
+  slice.setMergedPresetConfig({{"belt_printer", true}, {"belt_slice_rotation", "x"},
+      {"belt_slice_rotation_angle", 45.0}, {"printable_height", 250.0},
+      {"nozzle_diameter", QVariantList{0.4}}, {"layer_height", 0.2}, {"initial_layer_print_height", 0.2},
+      {"nozzle_temperature", QVariantList{207}}, {"nozzle_temperature_initial_layer", QVariantList{211}}});
+  const int type = calibration.calibTypeIndexById(QStringLiteral("temp_tower"));
+  QVERIFY(type >= 0);
+  QVERIFY(calibration.setCalibParam(type, "test_model", 1));
+  QSignalSpy loading(&project, &ProjectService::loadingChanged);
+  QSignalSpy done(&calibration, &CalibrationService::calibrationFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+
+  // No matching embossed asset. Reject before importing a different tower.
+  calibration.setCalibRange(type, 230, 220, 5);
+  calibration.startCalibration(type);
+  QCOMPARE(done.count(), 1);
+  QVERIFY(!done.takeFirst().first().toBool());
+  QVERIFY(loading.isEmpty());
+  QCOMPARE(project.modelCount(), 0);
+  QVERIFY(!slice.slicing());
+
+  calibration.setCalibRange(type, 230, 190, 5);
+  calibration.startCalibration(type);
+  QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 120000);
+  QVERIFY2(done.first().first().toBool(), qPrintable(failed.value(0).value(0).toString()));
+  QCOMPARE(project.modelCount(), 1);
+  QFile file(slice.outputPath());
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  const auto code = QString::fromUtf8(file.readAll());
+  QVERIFY(code.contains("; nozzle_temperature_initial_layer = 230"));
+  QVERIFY(code.contains("; nozzle_temperature = 230"));
+  // Plater::calib_temp emits discrete M104 events, with no interpolated sweep.
+  const QRegularExpression command(QStringLiteral(R"((?m)^M10[49]\b[^;\r\n]*?\bS(\d+)[^\r\n]*)"));
+  auto matches = command.globalMatch(code);
+  int active = 0;
+  int zones = 0;
+  while (matches.hasNext()) {
+    const auto match = matches.next();
+    const int t = match.captured(1).toInt();
+    if (!t)
+      continue;
+    if (!active)
+      QCOMPARE(t, 230);
+    if (match.captured(0).contains("belt temp zone")) {
+      ++zones;
+      QCOMPARE(t, 230 - 5 * zones);
+      QCOMPARE(match.captured(0), QStringLiteral("M104 S%1 ; belt temp zone %1").arg(t));
+    } else if (active) {
+      QCOMPARE(t, active);
+    }
+    active = t;
+  }
+  QCOMPARE(zones, 8);
+  QCOMPARE(active, 190);
+}
+
+void E2EWorkflowTests::retractionTowerSlicesWithIsolatedOverrides_data()
+{
+  QTest::addColumn<bool>("belt");
+  QTest::newRow("flat") << false;
+  QTest::newRow("belt-x-45") << true;
 }
 
 void E2EWorkflowTests::retractionTowerSlicesWithIsolatedOverrides()
 {
+  QFETCH(bool, belt);
   ProjectService project;
   SliceService slice(&project);
   CalibrationService calibration;
@@ -1705,7 +1815,8 @@ void E2EWorkflowTests::retractionTowerSlicesWithIsolatedOverrides()
   slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
   slice.setMergedPresetConfig({
       {"printable_height", 250.0}, {"nozzle_diameter", QVariantList{0.4}},
-      {"layer_height", 0.16}, {"initial_layer_print_height", 0.24},
+      {"support_top_z_distance", 0.2}, {"layer_height", 0.16}, {"initial_layer_print_height", 0.24},
+      {"belt_printer", belt}, {"belt_slice_rotation", "x"}, {"belt_slice_rotation_angle", 45.0},
       {"use_relative_e_distances", true}, {"wipe", QVariantList{false}},
       {"retraction_length", QVariantList{0.75}}, {"use_firmware_retraction", true}});
 
@@ -1726,6 +1837,10 @@ void E2EWorkflowTests::retractionTowerSlicesWithIsolatedOverrides()
   QCOMPARE(finished.size(), 1);
   QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 5000);
   QVERIFY(done.first().first().toBool());
+  QCOMPARE(project.objectRotation(0), QVector3D());
+  const auto *tower = project.rawModel()->objects.front();
+  QCOMPARE(tower->instances.size(), size_t(1));
+  QVERIFY(tower->instances.front()->get_rotation().isZero(1e-8));
 
   QFile file(slice.outputPath());
   QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(file.errorString()));
@@ -1735,21 +1850,41 @@ void E2EWorkflowTests::retractionTowerSlicesWithIsolatedOverrides()
   const QRegularExpression layer(
       QStringLiteral(R"(^;LAYER_CHANGE\r?\n;Z:([\d.]+)\r?\n;HEIGHT:([\d.]+)\r?$)"),
       QRegularExpression::MultilineOption);
-  auto layers = layer.globalMatch(code);
-  QCOMPARE(code.count(";LAYER_CHANGE"), 32);
-  QCOMPARE(code.count("; Calib_Retraction_tower:"), 32);
+  // The belt wedge is below the tower. GCode.cpp:6849 references calibration
+  // heights to the first nonempty object layer, not the first support layer.
+  qsizetype start = 0;
+  if (belt) {
+    const auto wall = code.indexOf("; Calib_Retraction_tower: Z_HEIGHT: 0.2,");
+    QVERIFY(wall > 0);
+    start = code.lastIndexOf(";LAYER_CHANGE", wall);
+    QVERIFY(start > 0);
+    const auto wedge = QStringView(code).left(start);
+    QVERIFY(wedge.contains(u";TYPE:Support"));
+    QVERIFY(wedge.contains(QRegularExpression(QStringLiteral(R"((?m)^G1 [XY][^;\r\n]* E[0-9.]+)"))));
+  }
+  auto layers = layer.globalMatch(code, start);
+  QCOMPARE(QStringView(code).mid(start).count(u";LAYER_CHANGE"), 32);
+  QCOMPARE(QStringView(code).mid(start).count(u"; Calib_Retraction_tower:"), 32);
   const QRegularExpression band(
       QStringLiteral(R"(; Calib_Retraction_tower: Z_HEIGHT: ([\d.]+), length:([\d.]+))"));
   const QRegularExpression retract(
       QStringLiteral(R"(^G1\s+E-([\d.]+)(?:\s|;|$))"), QRegularExpression::MultilineOption);
   QSet<int> actions;
   int previous = 0;
+  int baseZ = 0;
   for (int n = 1; n <= 32; ++n) {
     QVERIFY(layers.hasNext());
     const auto header = layers.next();
     const int z = n * 200;
-    QCOMPARE(qRound(header.captured(1).toDouble() * 1000), z);
-    QCOMPARE(qRound(header.captured(2).toDouble() * 1000), 200);
+    const int printZ = qRound(header.captured(1).toDouble() * 1000);
+    if (belt && n == 1) {
+      baseZ = printZ - z;
+      QVERIFY(baseZ > 0);
+    }
+    QCOMPARE(printZ - baseZ, z);
+    // GCode.cpp:6774 reports the distance from the previous printed plane.
+    // The first object move crosses the 0.2 mm support gap as well.
+    QCOMPARE(qRound(header.captured(2).toDouble() * 1000), belt && n == 1 ? 400 : 200);
     const auto end = layers.hasNext() ? layers.peekNext().capturedStart() : code.size();
     const auto body = QStringView(code).mid(header.capturedEnd(), end - header.capturedEnd());
     const auto marker = band.matchView(body);
@@ -1772,6 +1907,9 @@ void E2EWorkflowTests::retractionTowerSlicesWithIsolatedOverrides()
   }
   for (int distance = 200; distance <= 1000; distance += 200)
     QVERIFY2(actions.contains(distance), qPrintable(QString::number(distance)));
+
+  if (belt)
+    return;
 
   // Keep the same service and preset. A regular job must recover the user's
   // heights and firmware retraction without reinjecting the configuration.

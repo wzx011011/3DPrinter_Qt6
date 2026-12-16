@@ -2598,6 +2598,14 @@
     <context>
         <name>CalibrationService</name>
         <message>
+            <source>Standard</source>
+            <translation>표준</translation>
+        </message>
+        <message>
+            <source>Overhang</source>
+            <translation>오버행</translation>
+        </message>
+        <message>
             <source>最小加速度必须大于最大速度。</source>
             <translation>최소 가속도는 최대 속도보다 커야 합니다.</translation>
         </message>
@@ -3460,6 +3468,10 @@ Inspect  printed tower: each band shows  corner quality 에서 그의 limit; pic
     </context>
     <context>
         <name>CalibrationViewModel</name>
+        <message>
+            <source>没有刻有此温度范围的皮带机悬垂塔模型。建议使用 230–190 ℃。</source>
+            <translation>이 온도 범위가 새겨진 벨트 프린터용 오버행 타워가 없습니다. 230–190 ℃ 범위를 사용해 보세요.</translation>
+        </message>
         <message>
             <source>起始 PA 不能为负，步长至少为 0.001，范围至少包含一个步长。</source>
             <translation>시작 PA는 0 이상, 증가폭은 0.001 이상이어야 하며 범위는 한 단계 이상이어야 합니다.</translation>

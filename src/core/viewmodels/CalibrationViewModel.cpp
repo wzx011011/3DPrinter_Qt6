@@ -306,6 +306,10 @@ void CalibrationViewModel::respondToVfa(bool accepted)
 void CalibrationViewModel::startImpl(const QVariantList &confirmation)
 {
     if (m_selectedIndex < 0 || isRunning()) return;
+    // The cached dialog can retain Overhang after a switch to an upright printer.
+    if (calibItemId(m_selectedIndex) == QLatin1String("temp_tower") && !beltPrinter()
+        && calibParam(QStringLiteral("test_model")).toInt() != 0)
+        setCalibParam(QStringLiteral("test_model"), 0);
     OWzx::CalibrationMaterial material;
     if (filamentPresetSaveSupported() && m_presetService) {
         const QString name = selectedFilamentPreset();
@@ -1047,9 +1051,13 @@ QString CalibrationViewModel::validateStartParamsImpl(QString *warning) const
     if (m_service->calibTypeId(m_selectedIndex) == QLatin1String("vfa_tower")
         && !OWzx::validVfaRange(calibStart(), calibEnd(), calibStep()))
         return tr("起始速度须大于 10 mm/s，步长须大于零，范围至少包含一个步长。");
-    if (m_service->calibTypeId(m_selectedIndex) == QLatin1String("temp_tower")
-        && !OWzx::validTemperatureRange(calibStart(), calibEnd(), calibStep()))
-        return tr("起始温度不能超过 500°C，结束温度不能低于 155°C。请输入整数，每段降温 5°C，至少降温 5°C。");
+    if (m_service->calibTypeId(m_selectedIndex) == QLatin1String("temp_tower")) {
+        if (!OWzx::validTemperatureRange(calibStart(), calibEnd(), calibStep()))
+            return tr("起始温度不能超过 500°C，结束温度不能低于 155°C。请输入整数，每段降温 5°C，至少降温 5°C。");
+        if (calibParam(QStringLiteral("test_model")).toInt() >= 1 && beltPrinter()
+            && CalibrationService::beltTemperatureAsset(qRound(calibStart()), qRound(calibEnd())).isEmpty())
+            return tr("没有刻有此温度范围的皮带机悬垂塔模型。建议使用 230–190 ℃。");
+    }
     if (m_service->calibTypeId(m_selectedIndex) == QLatin1String("retraction_tune")
         && !OWzx::validRetractionRange(calibStart(), calibEnd(), calibStep()))
         return tr("回抽起点不能为负，步长必须大于零，范围至少要包含一个步长。");
@@ -1198,6 +1206,20 @@ int CalibrationViewModel::paramFieldDecimals(int i) const
 {
     const int src = paramFieldSourceIndex(i);
     return src >= 0 ? m_service->paramFieldDecimals(m_selectedIndex, src) : 2;
+}
+
+bool CalibrationViewModel::beltPrinter() const
+{
+    return m_configVm && m_configVm->effectiveTierValue(
+        QStringLiteral("printer"), QStringLiteral("belt_printer")).toBool();
+}
+
+QStringList CalibrationViewModel::testModelLabels() const
+{
+    QStringList labels;
+    for (int i = 0; i < testModelCount(); ++i)
+        labels.append(testModelLabel(i));
+    return labels;
 }
 
 int CalibrationViewModel::testModelCount() const

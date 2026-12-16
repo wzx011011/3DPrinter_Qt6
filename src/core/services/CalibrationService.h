@@ -191,6 +191,7 @@ public:
     Q_INVOKABLE bool writesPrinterPreset(int typeIndex) const;
     /// Test model radio rows (upstream RadioGroup labels, index =
     /// Calib_Params::test_model) and their default selection.
+    static QString beltTemperatureAsset(int start, int end);
     Q_INVOKABLE int testModelCount(int typeIndex) const;
     Q_INVOKABLE QString testModelLabel(int typeIndex, int i) const;
     Q_INVOKABLE int testModelDefault(int typeIndex) const;

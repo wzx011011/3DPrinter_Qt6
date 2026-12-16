@@ -14,6 +14,8 @@ struct RunContext;
 class CalibrationViewModel : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(bool beltPrinter READ beltPrinter NOTIFY stateChanged)
+    Q_PROPERTY(QStringList testModelLabels READ testModelLabels NOTIFY selectionChanged)
     Q_PROPERTY(int selectedIndex READ selectedIndex WRITE selectItem NOTIFY selectionChanged)
     Q_PROPERTY(QString selectedTitle READ selectedTitle NOTIFY selectionChanged)
     Q_PROPERTY(QString selectedDescription READ selectedDescription NOTIFY selectionChanged)
@@ -283,6 +285,8 @@ public:
     Q_INVOKABLE QString paramFieldUnit(int i) const;
     Q_INVOKABLE double paramFieldDefault(int i) const;
     Q_INVOKABLE int paramFieldDecimals(int i) const;
+    bool beltPrinter() const;
+    QStringList testModelLabels() const;
     Q_INVOKABLE int testModelCount() const;
     Q_INVOKABLE QString testModelLabel(int i) const;
     /// Cornering: re-seed the sweep defaults from the printer dialect

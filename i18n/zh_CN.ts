@@ -2317,6 +2317,14 @@
     <context>
         <name>CalibrationService</name>
         <message>
+            <source>Standard</source>
+            <translation>标准</translation>
+        </message>
+        <message>
+            <source>Overhang</source>
+            <translation>悬垂</translation>
+        </message>
+        <message>
             <source>最小加速度必须大于最大速度。</source>
             <translation>最小加速度必须大于最大速度。</translation>
         </message>
@@ -18417,6 +18425,10 @@ Please note that saving will overwrite the current preset.</source>
     </context>
     <context>
         <name>CalibrationViewModel</name>
+        <message>
+            <source>没有刻有此温度范围的皮带机悬垂塔模型。建议使用 230–190 ℃。</source>
+            <translation>没有刻有此温度范围的皮带机悬垂塔模型。建议使用 230–190 ℃。</translation>
+        </message>
         <message>
             <source>起始 PA 不能为负，步长至少为 0.001，范围至少包含一个步长。</source>
             <translation>起始 PA 不能为负，步长至少为 0.001，范围至少包含一个步长。</translation>

@@ -26861,6 +26861,31 @@ void ViewModelSmokeTests::calibrationDialogParamsMatchUpstreamDialogs()
                         QStringLiteral("3HUMP_EI")}));
   QVERIFY(!klipperChoices.contains(QStringLiteral("Disable")));
 
+  // The overhang tower is embossed for specific temperature ranges only.
+  const QString belt = QStringLiteral("WP3 Belt Printer");
+  QVERIFY(preset.createCustomPreset(PresetService::PrinterCat, belt, {{"belt_printer", true}}));
+  config.setCurrentPrinterPreset(belt);
+  QVERIFY(vm.beltPrinter());
+  QVERIFY(vm.selectItemById("temp_tower"));
+  QVERIFY(vm.setCalibParam("test_model", 1));
+  vm.setCalibStart(230);
+  vm.setCalibEnd(220);
+  QVERIFY(!vm.validateStartParams().isEmpty());
+  vm.startCalibration();
+  QVERIFY(!calib.isRunning());
+  vm.setCalibEnd(190);
+  QVERIFY(vm.validateStartParams().isEmpty());
+  vm.startCalibration();
+  QVERIFY(calib.isRunning());
+  vm.cancelCalibration();
+  QCOMPARE(vm.calibParam("test_model").toInt(), 1);
+  config.setCurrentPrinterPreset(klipperPrinter);
+  QVERIFY(!vm.beltPrinter());
+  vm.startCalibration();
+  QVERIFY(calib.isRunning());
+  QCOMPARE(vm.calibParam("test_model").toInt(), 0);
+  vm.cancelCalibration();
+
   // The result-adjustment bounds ride the VM per selected mode; the page
   // carries no hardcoded K / flow ranges.
   QVERIFY(vm.selectItemById(QStringLiteral("flow_rate")));

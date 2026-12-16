@@ -1,4 +1,5 @@
 #include "core/services/CalibrationSliceOverlay.h"
+#include "core/services/BeltCalibration.h"
 #include "core/services/CalibrationRange.h"
 
 #include <libslic3r/Arrange.hpp>
@@ -317,9 +318,9 @@ void applyFlowRate(DynamicPrintConfig &config, Model &model)
 
 // Plater::calib_retraction and Plater::cut_horizontal. All changes are
 // private to the model and config handed to this worker's Print::apply.
-void cutTower(Model &model, double height, ModelObjectCutAttribute keep)
+void cutTower(Model &model, double height, ModelObjectCutAttribute keep, size_t index = 0)
 {
-  auto *object = model.objects.front();
+  auto *object = model.objects[index];
   if (height >= object->bounding_box_exact().size().z())
     return;
   const Vec3d offset = object->instances.front()->get_offset();
@@ -327,7 +328,7 @@ void cutTower(Model &model, double height, ModelObjectCutAttribute keep)
   const auto &parts = cut.perform_with_plane();
   if (parts.empty())
     throw std::runtime_error("Calibration tower cut produced no geometry");
-  model.delete_object(size_t(0));
+  model.delete_object(index);
   for (const auto *part : parts)
     model.add_object(*part)->ensure_on_bed();
 }
@@ -697,16 +698,92 @@ void applyVfa(DynamicPrintConfig &config, Model &model, const Calib_Params &para
   config.set_key_value("precise_z_height", new ConfigOptionBool(false));
 }
 
-// Plater::calib_temp, standard upright tower. Each labelled 5 C band is 10 mm.
-void applyTemperature(DynamicPrintConfig &config, Model &model, const Calib_Params &params)
+void configureTemperatureObject(ModelObject &object)
+{
+  auto &settings = object.config;
+  settings.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+  settings.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
+  settings.set_key_value("overhang_reverse", new ConfigOptionBool(false));
+  settings.set_key_value("precise_z_height", new ConfigOptionBool(false));
+}
+
+// Plater::_calib_temp_belt_sectioned. GCode.cpp reads the temperature from
+// each object's name. Keep the blocks in native belt orientation.
+void applySectionedTemperature(DynamicPrintConfig &config, Model &model,
+                               const Calib_Params &params, const Vec2d &plateOrigin)
+{
+  double nozzle = 0.4;
+  const auto *diameters = config.option<ConfigOptionFloats>("nozzle_diameter");
+  if (diameters && !diameters->values.empty()) {
+    const size_t index = std::min(size_t(std::max(0, params.extruder_id)), diameters->values.size() - 1);
+    const double selected = diameters->values[index];
+    if (std::isfinite(selected) && selected > 0.)
+      nozzle = selected;
+  }
+  const double scale = nozzle / 0.4;
+  const auto *axis = config.option<ConfigOptionEnum<BeltRotationAxis>>("belt_slice_rotation");
+  const auto *degrees = config.option<ConfigOptionFloat>("belt_slice_rotation_angle");
+  const double angle = axis && degrees && (axis->value == BeltRotationAxis::X || axis->value == BeltRotationAxis::Y)
+      ? std::abs(Geometry::deg2rad(degrees->value)) : 0.;
+  const double cotangent = 1. / std::max(0.1, std::tan(angle));
+  double cursor = plateOrigin.y() + 20.;
+  const int start = int(std::lround(params.start));
+  const int end = int(std::lround(params.end));
+  // Keep the original DRC intact until all blocks have been cut. add_object
+  // clones it with fresh IDs; cutTower replaces the object at the tail.
+  const auto *tower = model.objects.front();
+  const double fullHeight = tower->bounding_box_exact().size().z();
+  for (int temperature = start; temperature >= end; temperature -= 5) {
+    const double bottom = std::lround((500 - temperature) / 5.) * 10.;
+    const size_t index = model.objects.size();
+    model.add_object(*tower);
+    if (bottom + 10. < fullHeight)
+      cutTower(model, bottom + 10. - EPSILON, ModelObjectCutAttribute::KeepLower, index);
+    if (bottom > 0.)
+      cutTower(model, bottom + EPSILON, ModelObjectCutAttribute::KeepUpper, index);
+    if (model.objects.size() != index + 1 || model.objects.back()->instances.size() != 1)
+      throw std::runtime_error("Invalid belt temperature block geometry");
+
+    auto *block = model.objects.back();
+    if (std::abs(scale - 1.) > EPSILON)
+      block->scale(scale, scale, scale);
+    block->name = "temp_" + std::to_string(temperature);
+    block->config.set_key_value("layer_height", new ConfigOptionFloat(nozzle / 2));
+    configureTemperatureObject(*block);
+    block->ensure_on_bed();
+    const auto bounds = block->instance_bounding_box(0);
+    auto *instance = block->instances.front();
+    instance->set_offset(Y, instance->get_offset(Y) + cursor - bounds.min.y());
+    block->invalidate_bounding_box();
+    cursor += bounds.size().y() + bounds.size().z() * cotangent + 5.;
+  }
+  model.delete_object(size_t(0));
+  config.set_key_value("nozzle_temperature_initial_layer", new ConfigOptionInts(1, start));
+  config.set_key_value("nozzle_temperature", new ConfigOptionInts(1, start));
+  config.set_key_value("initial_layer_print_height", new ConfigOptionFloat(nozzle / 2));
+  config.set_key_value("skirt_loops", new ConfigOptionInt(0));
+}
+
+// Plater::calib_temp. Each labelled 5 C band of the standard tower is 10 mm.
+void applyTemperature(DynamicPrintConfig &config, Model &model, Calib_Params &params,
+                      const Vec2d &plateOrigin)
 {
   if (!validTemperatureRange(params.start, params.end, params.step))
     throw std::invalid_argument("Invalid temperature tower range");
+  const bool belt = config.opt_bool("belt_printer");
+  if (belt && params.test_model >= 1) {
+    OWzx::applyBeltTemperatureOverhang(config, model, params);
+    return;
+  }
   if (model.objects.size() != 1 || !model.objects.front() ||
       model.objects.front()->instances.size() != 1 || model.objects.front()->volumes.empty())
     throw std::invalid_argument("Temperature calibration requires one tower");
-  if (config.opt_bool("belt_printer"))
-    throw std::invalid_argument("A belt printer requires a dedicated temperature calibration model");
+  config.set_key_value("resonance_avoidance", new ConfigOptionBool(false));
+  config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+  if (belt) {
+    applySectionedTemperature(config, model, params, plateOrigin);
+    return;
+  }
   const double nozzle = firstOrNaN(config, "nozzle_diameter");
   if (!std::isfinite(nozzle) || nozzle <= 0)
     throw std::invalid_argument("Missing temperature tower nozzle diameter");
@@ -725,18 +802,13 @@ void applyTemperature(DynamicPrintConfig &config, Model &model, const Calib_Para
     config.set_key_value("initial_layer_print_height", new ConfigOptionFloat(nozzle / 2));
   }
   object->ensure_on_bed();
-  config.set_key_value("resonance_avoidance", new ConfigOptionBool(false));
-  config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
   setAllElements<ConfigOptionInts>(config, "nozzle_temperature_initial_layer", int(params.start));
   setAllElements<ConfigOptionInts>(config, "nozzle_temperature", int(params.start));
   auto &settings = object->config;
   settings.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
   settings.set_key_value("brim_width", new ConfigOptionFloat(5.0));
   settings.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
-  settings.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
-  settings.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
-  settings.set_key_value("overhang_reverse", new ConfigOptionBool(false));
-  settings.set_key_value("precise_z_height", new ConfigOptionBool(false));
+  configureTemperatureObject(*object);
 }
 
 void applyRetraction(DynamicPrintConfig &config, Model &model, const Calib_Params &params)
@@ -805,7 +877,7 @@ bool apply(Slic3r::DynamicPrintConfig &config,
     applyVfa(config, model, params);
     return true;
   case CalibMode::Calib_Temp_Tower:
-    applyTemperature(config, model, params);
+    applyTemperature(config, model, params, plateOrigin);
     return true;
   case CalibMode::Calib_Retraction_tower:
     applyRetraction(config, model, params);
