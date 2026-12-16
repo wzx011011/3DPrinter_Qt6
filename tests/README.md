@@ -457,7 +457,7 @@ QT_QPA_PLATFORM=offscreen build/ViewModelSmokeTests calibrationSaveToPresetWrite
 | PETG 250→230°C | 0.6 mm | 开 | 250 | 75 mm |
 | PETG 250→230°C | 0.6 mm | 关 | 250 | 50 mm |
 
-各段降低 5°C。PLA 用例复用同一服务重切普通模型，首层及后续喷温恢复 211°C 和 207°C。离屏及独立 Cocoa/Metal 窗口运行 `QmlInteractiveUiTests temperatureTowerDialogValidatesAndStarts`，关闭自动缩放、输入 180→190°C 拒绝启动，再改为 200→190°C，点击启动并检查结果摘要。未实物打印。
+各段降低 5°C。PLA 用例复用同一服务重切普通模型，首层及后续喷温恢复 211°C 和 207°C。离屏及独立 Cocoa/Metal 窗口运行 `QmlInteractiveUiTests towerDialogValidatesAndStarts:temperature`，关闭自动缩放、输入 180→190°C 拒绝启动，再改为 200→190°C，点击启动并检查结果摘要。未实物打印。
 
 ### MAC-15 配置耗时对照
 
@@ -468,7 +468,7 @@ QT_QPA_PLATFORM=offscreen build/ViewModelSmokeTests calibrationSaveToPresetWrite
 - macOS 27.0 Release，固定上游 40c05129。原 STL 在 250 mm 打印限高下失败。改用上游 vfa.drc，资源逐字节核对。E2EWorkflowTests 的 `vfaTowerSlicesSpeedBands` 以 0.4 mm 喷嘴、0.16 mm 工艺层高、0.24 mm 首层高度和 20 mm³/s 上限实切 40–70 mm/s，步长 10 mm/s。
 - 开启按喷嘴缩放后，实测 100 个成形高度，从 0.2 到 20 mm。相对挤出时上游 SpiralVase.cpp 追加同高度的渐减挤出收尾圈，故有 101 个换层标记。逐层解析第 2–100 层带挤出的外墙移动，进给从 2400 mm/min 起，在第 26、51、76 层分别变为 3000、3600、4200 mm/min。
 - 流量计算另测 0.42 mm 线宽、10 mm³/s 上限。目标 200 mm/s 时取兼容工艺的 0.12 mm，目标 400 mm/s 时建议 0.08 mm、310 mm/s。关闭缩放保留 0.16 mm 并提示限速。
-- `QmlInteractiveUiTests vfaTowerRequiresFlowConfirmation temperatureTowerDialogValidatesAndStarts` 在独立用户目录用离屏和 Cocoa/Metal 通过。4 mm³/s 测试耗材下关闭自动调整，取消后工程为空，重复确认不会启动。重新启用后确认并实切，首层低于 0.2 mm，结果摘要显示调整后的范围，原终速输入仍为 200 mm/s。确认与取消通过弹窗 accept/reject 方法触发。未验证实际打印表面质量。
+- `QmlInteractiveUiTests vfaTowerRequiresFlowConfirmation towerDialogValidatesAndStarts:temperature` 在独立用户目录用离屏和 Cocoa/Metal 通过。4 mm³/s 测试耗材下关闭自动调整，取消后工程为空，重复确认不会启动。重新启用后确认并实切，首层低于 0.2 mm，结果摘要显示调整后的范围，原终速输入仍为 200 mm/s。确认与取消通过弹窗 accept/reject 方法触发。未验证实际打印表面质量。
 
 ### MAC-14 至 MAC-16 集成验证
 
@@ -483,3 +483,15 @@ macOS 27.0 arm64、Qt 6.12.0、Release，关闭 QML 热加载。合并工作树�
 | 本批单独复测 | 10 | 492 | 35 | 51 |
 
 本机临时签名 DMG 的 SHA-256 为 `e0a576a2ab14b6d550ab4492f11b38a7b276b315133bd5af6338ff0e5a3fe815`。隔离安装通过 283 个 arm64 Mach-O、版本与文件关联、工程往返及 248476 字节 CLI G-code 检查。窗口用例来自开发测试目标。最终安装副本的首启、导出及重开仍待验证。
+
+### MAC-17 至 MAC-20 校准塔和小数输入
+
+固定上游 40c05129，macOS 27.0 Release。下列切片均在工程副本上应用作业参数，未实际打印。
+
+- **MAC-17**。原 STEP 整体超过 250 mm 限高。改用上游 SpeedTestStructure.drc，默认 5–20 mm³/s、步长 0.5。E2EWorkflowTests 的 `volumetricTowerUsesPhysicalFlow` 实切 5–9 mm³/s，喷嘴 0.4 mm，线宽 0.70 mm，层高 0.32 mm，耗材流量比 0.95。裁高遵循 Plater.cpp 的 (9 − 5 + 1) / 0.5 = 10 mm。解析 Z 大于 1 mm 的外墙挤出进给，按实际高度、Flow 截面积和耗材比核对。复用同一服务切普通模型，恢复 4 mm³/s 耗材上限、0.28 mm 层高上限并退出螺旋模式。
+- 120 mm 窄床初测外墙 X 为 73.85–183.15 mm。裁切后按实际可打印区域居中，220 × 220、120 × 220、原点 (−60, −110) 的 120 × 220 mm 床面均通过。全部外墙挤出移动的起终点离四边至少 5 mm，两种窄床的 X 跨度均超过 108 mm。未覆盖任意凹形床和禁入区。
+- **MAC-18**。回抽塔沿用 MAC-11 实切检查。窗口验证起点与终点同为 2 时禁用启动，将起点改为 1 后实切，摘要显示回抽范围。加载取消和忙碌工程保护见 `calibrationTowerRefusesBusyProjectAndCancelsPendingLoad`。
+- **MAC-19**。PA 塔直驱默认值 0–0.1，步长 0.002。用 `pressureAdvanceTowerSlicesKlipperBands` 实切短范围 0–0.02，步长 0.005。0.2 mm 层高得到 25 层至 5 mm。逐层核对 Klipper 的 SET_PRESSURE_ADVANCE，每 5 层增加 0.005。普通切片恢复墙数、减速时间并去除校准指令。
+- **MAC-20**。离屏和 Cocoa/Metal 运行 `QmlInteractiveUiTests vfaTowerRequiresFlowConfirmation towerDialogValidatesAndStarts flowRateResultControlsDriveFinePassAndSave calibrationPrinterWriteBackOpensSaveAsDialog`。测试在控件上设置德语或英语区域，键入 6,15 和 0.01，拒绝德语分组形式 6.150。流量输入 0,965 后恢复 0,970，两阶段微调保存 0.972。转角测试用计时器完成校准，验证动态创建的结果框能输入 12,5 并打开只读预设另存对话框。Metal 共 9 项通过，含初始化与清理，未跳过。
+
+本批离屏 CTest 排除 Windows VisualRegressionTests 后 29/29 通过，276.02 秒，Qt Test 1352 项通过、零失败、零跳过。六语 lrelease 和五种非中文语言严格审计通过。同机 PerfBench 三轮中位数为 40 万面加载 10 ms、切片 483 ms、预览解析 36 ms，200 万面加载 52 ms。本机临时签名 DMG 的 SHA-256 为 `d65ffe5632830d47fc65be9c628ee92847116768609ff42a2de295bd92992099`，隔离安装验证 283 个 arm64 Mach-O、工程往返和 248476 字节 CLI G-code。上述 Metal 窗口为开发测试目标，最终安装版 GUI 全流程仍待验。

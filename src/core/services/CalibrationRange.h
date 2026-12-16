@@ -4,6 +4,20 @@
 #include <limits>
 
 namespace OWzx {
+// PA_Calibration_Dlg::on_start requires a minimum step of 10 * EPSILON.
+inline bool validPaTowerRange(double start, double end, double step)
+{
+    return std::isfinite(start) && std::isfinite(end) && std::isfinite(step)
+        && start >= 0 && step >= 0.001 && end > start && end >= start + step;
+}
+
+inline bool validVolumetricRange(double start, double end, double step)
+{
+    return std::isfinite(start) && std::isfinite(end) && std::isfinite(step)
+        && start > 0 && step > 0 && end > start && end >= start + step
+        && std::isfinite((end - start + 1) / step);
+}
+
 inline bool validVfaRange(double start, double end, double step)
 {
     return std::isfinite(start) && std::isfinite(end) && std::isfinite(step)

@@ -54,6 +54,40 @@ Item {
 
     onActiveFilterChanged: reloadCalibItems()
 
+    // Result fields use the same ungrouped decimal notation as CalibrationDialog.
+    function resultNumber(text, locale) {
+        if (locale.groupSeparator && text.includes(locale.groupSeparator))
+            return NaN
+        try {
+            return Number.fromLocaleString(locale, text)
+        } catch (error) {
+            return NaN
+        }
+    }
+
+    component ResultSpinBox: CxSpinBox {
+        id: spin
+        required property int decimals
+        readonly property int factor: Math.pow(10, decimals)
+        readonly property real realValue: value / factor
+        editable: true
+        validator: DoubleValidator {
+            locale: spin.locale.name
+            bottom: spin.from / spin.factor
+            top: spin.to / spin.factor
+            decimals: spin.decimals
+            notation: DoubleValidator.StandardNotation
+        }
+        textFromValue: function(v, locale) {
+            return (v / spin.factor).toLocaleString(locale, "f", spin.decimals)
+        }
+        valueFromText: function(text, locale) {
+            const parsed = root.resultNumber(text, locale)
+            const scaled = Math.round(parsed * spin.factor)
+            return isFinite(parsed) && scaled >= spin.from && scaled <= spin.to ? scaled : spin.value
+        }
+    }
+
     function adjustPrimaryValue(delta) {
         var current = isFlowRateCalibration ? calibrationVm.currentFlowRate : calibrationVm.currentKValue
         // Bounds ride the VM per selected mode (flow ratio 0.5-1.5, PA K 0-1).
@@ -715,7 +749,7 @@ Item {
                                                 Layout.fillWidth: true
                                             }
 
-                                            CxSpinBox {
+                                            ResultSpinBox {
                                                 objectName: "calibration_primaryValue"
                                                 id: kSpinBox
                                                 value: Math.round((root.isFlowRateCalibration
@@ -724,10 +758,7 @@ Item {
                                                 from: Math.round(root.calibrationVm.primaryValueMin * 1000)
                                                 to: Math.round(root.calibrationVm.primaryValueMax * 1000)
                                                 stepSize: 1
-                                                editable: true
-                                                property real realValue: value / 1000.0
-                                                textFromValue: function(v, locale) { return (v / 1000.0).toFixed(3) }
-                                                valueFromText: function(text, locale) { return Math.round(parseFloat(text) * 1000) }
+                                                decimals: 3
                                                 onValueModified: {
                                                     if (root.isFlowRateCalibration)
                                                         root.calibrationVm.currentFlowRate = realValue
@@ -742,11 +773,11 @@ Item {
                                                 ToolTip.delay: 400
                                                 ToolTip.text: root.isFlowRateCalibration
                                                     ? qsTr("Filament Flow Ratio（挤出流量比率），校准结果微调起点，范围 %1 ~ %2")
-                                                        .arg(root.calibrationVm.primaryValueMin.toFixed(3))
-                                                        .arg(root.calibrationVm.primaryValueMax.toFixed(3))
+                                                        .arg(root.calibrationVm.primaryValueMin.toLocaleString(kSpinBox.locale, "f", 3))
+                                                        .arg(root.calibrationVm.primaryValueMax.toLocaleString(kSpinBox.locale, "f", 3))
                                                     : qsTr("Pressure Advance K 值（压力提前补偿），校准结果微调起点，范围 %1 ~ %2")
-                                                        .arg(root.calibrationVm.primaryValueMin.toFixed(3))
-                                                        .arg(root.calibrationVm.primaryValueMax.toFixed(3))
+                                                        .arg(root.calibrationVm.primaryValueMin.toLocaleString(kSpinBox.locale, "f", 3))
+                                                        .arg(root.calibrationVm.primaryValueMax.toLocaleString(kSpinBox.locale, "f", 3))
                                             }
 
                                             // Fine adjustment buttons
@@ -793,24 +824,22 @@ Item {
                                                 Layout.fillWidth: true
                                             }
 
-                                            CxSpinBox {
+                                            ResultSpinBox {
                                                 id: nSpinBox
+                                                objectName: "calibration_nozzleValue"
                                                 value: Math.round(root.calibrationVm.currentNValue * 100)
                                                 from: Math.round(root.calibrationVm.nozzleValueMin * 100)
                                                 to: Math.round(root.calibrationVm.nozzleValueMax * 100)
                                                 stepSize: 5
-                                                editable: true
-                                                property real realValue: value / 100.0
-                                                textFromValue: function(v, locale) { return (v / 100.0).toFixed(2) }
-                                                valueFromText: function(text, locale) { return Math.round(parseFloat(text) * 100) }
+                                                decimals: 2
                                                 onValueModified: root.calibrationVm.currentNValue = realValue
                                                 // Q11 (校准页细节): hover tooltip.
                                                 HoverHandler { id: nSpinHover }
                                                 ToolTip.visible: nSpinHover.hovered
                                                 ToolTip.delay: 400
                                                 ToolTip.text: qsTr("喷嘴直径（mm），用于流量与线宽换算，范围 %1 ~ %2")
-                                                    .arg(root.calibrationVm.nozzleValueMin.toFixed(2))
-                                                    .arg(root.calibrationVm.nozzleValueMax.toFixed(2))
+                                                    .arg(root.calibrationVm.nozzleValueMin.toLocaleString(nSpinBox.locale, "f", 2))
+                                                    .arg(root.calibrationVm.nozzleValueMax.toLocaleString(nSpinBox.locale, "f", 2))
                                             }
 
                                             // Fine adjustment buttons
@@ -941,7 +970,8 @@ Item {
                                         }
 
                                         Repeater {
-                                            model: root.calibrationVm.printerResultFieldCount()
+                                            model: root.calibrationVm.printerResultReady
+                                                   ? root.calibrationVm.printerResultFieldCount() : 0
 
                                             delegate: RowLayout {
                                                 id: printerResultRow
@@ -961,17 +991,21 @@ Item {
 
                                                 CxNumericEdit {
                                                     id: printerResultEdit
+                                                    objectName: "calibration_printerResult_" + printerResultRow.fieldId
+                                                    property var numberLocale: Qt.locale()
+                                                    validatorLocale: numberLocale.name
+                                                    parseValue: function(text) { return root.resultNumber(text, numberLocale) }
                                                     Layout.preferredWidth: 130
                                                     decimals: root.calibrationVm.printerResultFieldDecimals(printerResultRow.index)
                                                     suffix: root.calibrationVm.printerResultFieldUnit(printerResultRow.index)
-                                                    text: root.calibrationVm.printerResultValue(printerResultRow.fieldId).toFixed(
-                                                              root.calibrationVm.printerResultFieldDecimals(printerResultRow.index))
+                                                    text: root.calibrationVm.printerResultValue(printerResultRow.fieldId).toLocaleString(
+                                                              numberLocale, "f", decimals).split(numberLocale.groupSeparator).join("")
                                                     // The field-level validator runs on the
                                                     // VM; the error text renders beside the
                                                     // editor instead of a second clamp here.
                                                     onCommit: function (valueText) {
-                                                        var v = parseFloat(valueText)
-                                                        if (!isNaN(v))
+                                                        const v = parseValue(valueText)
+                                                        if (isFinite(v))
                                                             root.calibrationVm.setPrinterResultValue(
                                                                 printerResultRow.fieldId, v)
                                                     }

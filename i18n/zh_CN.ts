@@ -1902,6 +1902,18 @@
     <context>
         <name>CalibrationDialog</name>
         <message>
+            <source>设置压力提前（PA）范围和步长。</source>
+            <translation>设置压力提前（PA）范围和步长。</translation>
+        </message>
+        <message>
+            <source>设置回抽长度范围和步长（mm）。</source>
+            <translation>设置回抽长度范围和步长（mm）。</translation>
+        </message>
+        <message>
+            <source>设置体积速度范围（mm³/s）。塔每升高 1 mm，流量增加一个步长。</source>
+            <translation>设置体积速度范围（mm³/s）。塔每升高 1 mm，流量增加一个步长。</translation>
+        </message>
+        <message>
             <source>按耗材流量上限自动调整层高</source>
             <translation>按耗材流量上限自动调整层高</translation>
         </message>
@@ -18333,6 +18345,22 @@ Please note that saving will overwrite the current preset.</source>
     </context>
     <context>
         <name>CalibrationViewModel</name>
+        <message>
+            <source>起始 PA 不能为负，步长至少为 0.001，范围至少包含一个步长。</source>
+            <translation>起始 PA 不能为负，步长至少为 0.001，范围至少包含一个步长。</translation>
+        </message>
+        <message>
+            <source>回抽塔 %1–%2 mm。选择拉丝和积料最少的区段。</source>
+            <translation>回抽塔 %1–%2 mm。选择拉丝和积料最少的区段。</translation>
+        </message>
+        <message>
+            <source>起始流量和步长须大于零，范围至少包含一个步长。</source>
+            <translation>起始流量和步长须大于零，范围至少包含一个步长。</translation>
+        </message>
+        <message>
+            <source>体积速度塔 %1–%2 mm³/s。检查从哪个高度开始出现挤出不足。</source>
+            <translation>体积速度塔 %1–%2 mm³/s。检查从哪个高度开始出现挤出不足。</translation>
+        </message>
         <message>
             <source>起始速度须大于 10 mm/s，步长须大于零，范围至少包含一个步长。</source>
             <translation>起始速度须大于 10 mm/s，步长须大于零，范围至少包含一个步长。</translation>

@@ -318,7 +318,8 @@ private slots:
   // the cornering / input-shaping modes.
   void flowRateResultControlsDriveFinePassAndSave();
   void vfaTowerRequiresFlowConfirmation();
-  void temperatureTowerDialogValidatesAndStarts();
+  void towerDialogValidatesAndStarts_data();
+  void towerDialogValidatesAndStarts();
   void calibrationPrinterWriteBackOpensSaveAsDialog();
   void topbarCalibrationMenuReachesCorneringAndInputShaping();
   // WP10: the printhost_port Refresh button drives the core provider and
@@ -6638,8 +6639,37 @@ void QmlInteractiveUiTests::vfaTowerRequiresFlowConfirmation()
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral("; "))));
 }
 
-void QmlInteractiveUiTests::temperatureTowerDialogValidatesAndStarts()
+static void enterCalibrationNumber(QQuickWindow *window, QQuickItem *field, const QString &text)
 {
+  field->forceActiveFocus();
+  QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+  for (QChar ch : text)
+    QTest::keyClick(window, ch == ',' ? Qt::Key_Comma : ch == '.' ? Qt::Key_Period
+                                                                  : Qt::Key(Qt::Key_0 + ch.digitValue()));
+  QTest::keyClick(window, Qt::Key_Return);
+}
+
+void QmlInteractiveUiTests::towerDialogValidatesAndStarts_data()
+{
+  QTest::addColumn<QString>("mode");
+  QTest::addColumn<QString>("tower");
+  QTest::addColumn<double>("end");
+  QTest::addColumn<int>("invalid");
+  QTest::addColumn<double>("valid");
+  QTest::newRow("temperature") << QStringLiteral("temp_tower") << QStringLiteral("temperature") << 190.0 << 180 << 200.0;
+  QTest::newRow("volumetric") << QStringLiteral("max_volumetric_speed") << QStringLiteral("volume") << 20.0 << 0 << 6.15;
+  QTest::newRow("retraction") << QStringLiteral("retraction_tune") << QStringLiteral("retraction") << 2.0 << 2 << 1.0;
+  QTest::newRow("pa") << QStringLiteral("pa_tower") << QStringLiteral("pa") << 0.1 << 1 << 0.01;
+}
+
+void QmlInteractiveUiTests::towerDialogValidatesAndStarts()
+{
+  QFETCH(QString, mode);
+  QFETCH(QString, tower);
+  QFETCH(double, end);
+  QFETCH(int, invalid);
+  QFETCH(double, valid);
+  const bool temperature = tower == QStringLiteral("temperature");
   const ScopedTestProfile profile;
   QVERIFY(profile.isValid());
   ProjectService project;
@@ -6648,44 +6678,51 @@ void QmlInteractiveUiTests::temperatureTowerDialogValidatesAndStarts()
   service.setProjectService(&project);
   service.setSliceService(&slice);
   CalibrationViewModel vm(&service);
-  QVERIFY(vm.selectItemById(QStringLiteral("temp_tower")));
+  QVERIFY(vm.selectItemById(mode));
+  QCOMPARE(vm.calibEnd(), end);
   QmlScriptErrorCapture errors;
   QQuickWindow win;
   auto page = showCalibrationPage(engine_, vm, win);
   QVERIFY(page);
   pumpWindow(&win);
   QVERIFY(clickItemCenter(&win, namedVisualChild(win.contentItem(), "calibration_run")));
-  auto *start = page->findChild<QQuickItem *>("temperatureStartButton");
+  auto *start = page->findChild<QQuickItem *>(tower + QStringLiteral("StartButton"));
   auto *scale = page->findChild<QQuickItem *>("temperatureNozzleScale");
   QVERIFY(start && scale);
-  QTRY_VERIFY_WITH_TIMEOUT(start->isVisible() && scale->isVisible(), 2000);
+  QTRY_VERIFY_WITH_TIMEOUT(start->isVisible() && scale->isVisible() == temperature, 2000);
   pumpWindow(&win);
   if (!shotsDir_.isEmpty())
-    QVERIFY(!grabRenderedFrame(&win, QStringLiteral("temperature.png")).isNull());
-  QVERIFY(scale->property("checked").toBool());
-  QVERIFY(clickItemCenter(&win, scale));
-  QTRY_VERIFY(!vm.calibParam("nozzle_based_resize").toBool());
+    QVERIFY(!grabRenderedFrame(&win, tower + QStringLiteral(".png")).isNull());
+  if (temperature) {
+    QVERIFY(scale->property("checked").toBool());
+    QVERIFY(clickItemCenter(&win, scale));
+    QTRY_VERIFY(!vm.calibParam("nozzle_based_resize").toBool());
+  }
   auto *field = page->findChild<QQuickItem *>("calibrationRangeStart");
   QVERIFY(field);
-  auto edit = [&](const QString &text) {
-    field->forceActiveFocus();
-    QTest::keyClick(&win, Qt::Key_A, Qt::ControlModifier);
-    for (QChar digit : text)
-      QTest::keyClick(&win, Qt::Key(Qt::Key_0 + digit.digitValue()));
-    QTest::keyClick(&win, Qt::Key_Return);
-  };
-  edit("180");
-  QTRY_COMPARE(vm.calibStart(), 180.0);
+  const QLocale locale(tower == "volume" ? "de_DE" : "en_US");
+  QVERIFY(field->setProperty("numberLocale", locale));
+  enterCalibrationNumber(&win, field, QString::number(invalid));
+  QTRY_COMPARE(vm.calibStart(), double(invalid));
   QVERIFY(!start->isEnabled());
   QVERIFY(!project.loading());
-  edit("200");
+  if (tower == "volume") {
+    field->setProperty("text", QStringLiteral("6.150"));
+    QTRY_VERIFY(!start->isEnabled());
+  }
+  enterCalibrationNumber(&win, field, locale.toString(valid, 'f', temperature ? 0 : 2));
+  QTRY_COMPARE(vm.calibStart(), valid);
   QTRY_VERIFY(start->isEnabled());
   QSignalSpy done(&service, &CalibrationService::calibrationFinished);
   QVERIFY(clickItemCenter(&win, start));
   QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty(), 30000);
   QVERIFY(done.first().first().toBool());
-  QVERIFY(vm.calibrationResultSummary().contains("200"));
-  QVERIFY(vm.calibrationResultSummary().contains("190"));
+  const auto summary = vm.calibrationResultSummary();
+  if (tower == "pa")
+    QVERIFY(summary.contains("K ="));
+  else
+    QVERIFY2(!summary.contains("K =") && summary.contains(QString::number(valid))
+             && summary.contains(QString::number(end)), qPrintable(summary));
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral("; "))));
 }
 
@@ -6741,6 +6778,15 @@ void QmlInteractiveUiTests::flowRateResultControlsDriveFinePassAndSave()
     auto *input = page->findChild<QQuickItem *>(QStringLiteral("calibration_primaryValue"));
     QVERIFY(input && input->isVisible());
     QCOMPARE(input->property("value").toInt(), 969 + pass);
+    if (pass == 1) {
+      QVERIFY(input->setProperty("locale", QLocale("de_DE")));
+      auto *edit = findFirstByClassName(input, "QQuickTextInput");
+      QVERIFY(edit);
+      enterCalibrationNumber(&win, edit, "0,965");
+      QTRY_COMPARE(vm.currentFlowRate(), 0.965f);
+      enterCalibrationNumber(&win, edit, "0,970");
+      QTRY_COMPARE(vm.currentFlowRate(), 0.970f);
+    }
     QVERIFY(click(QStringLiteral("increment")));
     QTRY_COMPARE(vm.currentFlowRate(), (970 + pass) / 1000.0f);
     QCOMPARE(presets.presetValue(name, "filament_flow_ratio").toFloat(), 0.97f);
@@ -6792,7 +6838,8 @@ void QmlInteractiveUiTests::calibrationPrinterWriteBackOpensSaveAsDialog()
   comp.setData(QByteArray(harness),
                QUrl(QStringLiteral("qrc:/qml/OWzx/pages/CalibrationSaveAsHarness.qml")));
   QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
-  QQuickWindow *win = new QQuickWindow;
+  QQuickWindow window;
+  auto *win = &window;
   win->resize(1100, 800);
   std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
       QVariantMap{{"calibrationVm", QVariant::fromValue<QObject *>(&calibrationVm)}}));
@@ -6821,7 +6868,14 @@ void QmlInteractiveUiTests::calibrationPrinterWriteBackOpensSaveAsDialog()
   QVERIFY(calibrationVm.hasCalibrationResult());
   QVERIFY(calibrationVm.printerResultReady());
 
-  calibrationVm.setPrinterResultValue(QStringLiteral("result_cornering"), 12.0);
+  pumpWindow(win);
+  auto *result = namedVisualChild(page, QStringLiteral("calibration_printerResult_result_cornering"));
+  QVERIFY(result && result->isVisible());
+  auto *field = findFirstByClassName(result, "QQuickTextInput");
+  QVERIFY(field);
+  QVERIFY(result->setProperty("numberLocale", QLocale("de_DE")));
+  enterCalibrationNumber(win, field, "12,5");
+  QTRY_COMPARE(calibrationVm.printerResultValue(QStringLiteral("result_cornering")), 12.5);
   const QVariantMap applied = calibrationVm.applyPrinterResultToPreset();
   QVERIFY2(applied.value(QStringLiteral("ok")).toBool(),
            qPrintable(applied.value(QStringLiteral("message")).toString()));
@@ -6880,8 +6934,7 @@ void QmlInteractiveUiTests::calibrationPrinterWriteBackOpensSaveAsDialog()
   QTRY_VERIFY_WITH_TIMEOUT(!cfgVm->property("isPrinterPresetDirty").toBool(), 2000);
 
   win->hide();
-  win->deleteLater();
-  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
 }
 
 // W2: the topbar calibration menu reaches the cornering and input-shaping

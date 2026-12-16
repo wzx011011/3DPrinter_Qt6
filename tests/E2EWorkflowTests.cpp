@@ -25,6 +25,7 @@
 
 #ifdef HAS_LIBSLIC3R
 #include <libslic3r/GCodeReader.hpp>
+#include <libslic3r/Flow.hpp>
 #include <libslic3r/miniz_extension.hpp>  // multi-nozzle batch A: slice_info.config zip read
 #endif
 #include <algorithm>
@@ -92,7 +93,7 @@ namespace
     {
       const QString path = QDir::toNativeSeparators(it.next());
       // Phase 197 (FEAT-02) ships upstream calibration tower models under
-      // assets/calib/ (vfa.drc, SpeedTestStructure.step, etc.).
+      // assets/calib/ (vfa.drc, SpeedTestStructure.drc, etc.).
       // These are slice-input geometry, not import-format test fixtures, so
       // exclude the calib asset directory from the import-coverage scan.
       // v5.12: the 0632bae8 submodule baseline also ships calib geometry under
@@ -192,6 +193,9 @@ private slots:
   void calibrationTowerRefusesBusyProjectAndCancelsPendingLoad();
   void flowRateCoarseThenFineWithoutClearingPlate();
   void flowRateFineKeepsCoarseFilament();
+  void volumetricTowerUsesPhysicalFlow_data();
+  void volumetricTowerUsesPhysicalFlow();
+  void pressureAdvanceTowerSlicesKlipperBands();
   void vfaTowerSlicesSpeedBands();
   void temperatureTowerUsesDescendingBands_data();
   void temperatureTowerUsesDescendingBands();
@@ -1120,6 +1124,148 @@ void E2EWorkflowTests::flowRateCoarseThenFineWithoutClearingPlate()
   QCOMPARE(project.projectStateFingerprint(), edited);
   QVERIFY(project.objectNames().contains(QStringLiteral("Edited coupon")));
 #endif
+}
+
+void E2EWorkflowTests::volumetricTowerUsesPhysicalFlow_data()
+{
+  QTest::addColumn<QRectF>("bed");
+  QTest::newRow("standard") << QRectF(0, 0, 220, 220);
+  QTest::newRow("narrow") << QRectF(0, 0, 120, 220);
+  QTest::newRow("offset") << QRectF(-60, -110, 120, 220);
+}
+
+void E2EWorkflowTests::volumetricTowerUsesPhysicalFlow()
+{
+  QFETCH(QRectF, bed);
+  ProjectService project;
+  project.setBedSize(qRound(bed.width()), qRound(bed.height()));
+  SliceService slice(&project);
+  CalibrationService service;
+  service.setProjectService(&project);
+  service.setSliceService(&slice);
+  slice.setBedShape({bed.topLeft(), bed.topRight(), bed.bottomRight(), bed.bottomLeft()});
+  slice.setMergedPresetConfig({{"printable_height", 250.0}, {"nozzle_diameter", QVariantList{0.4}},
+      {"max_layer_height", QVariantList{0.28}}, {"layer_height", 0.2},
+      {"initial_layer_print_height", 0.2}, {"use_relative_e_distances", true},
+      {"filament_flow_ratio", QVariantList{0.95}}, {"filament_max_volumetric_speed", QVariantList{4.0}}});
+  const int type = service.calibTypeIndexById(QStringLiteral("max_volumetric_speed"));
+  QVERIFY(type >= 0);
+  QFile asset(":/qml/assets/calib/SpeedTestStructure.drc");
+  QFile pinned(QStringLiteral(QT_TESTCASE_SOURCEDIR "/third_party/OrcaSlicer/resources/calib/volumetric_speed/SpeedTestStructure.drc"));
+  QVERIFY(asset.open(QIODevice::ReadOnly) && pinned.open(QIODevice::ReadOnly));
+  QCOMPARE(asset.readAll(), pinned.readAll());
+  service.setCalibRange(type, 5, 9, 0.5);
+  QSignalSpy done(&service, &CalibrationService::calibrationFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  service.startCalibration(type);
+  QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty(), 30000);
+  QVERIFY2(done.first().first().toBool(), qPrintable(failed.value(0).value(0).toString()));
+  QFile file(slice.outputPath());
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  const auto code = file.readAll();
+  QVERIFY(code.contains("; spiral_mode = 1"));
+  Slic3r::GCodeConfig config;
+  config.use_relative_e_distances.value = true;
+  Slic3r::GCodeReader reader;
+  reader.apply_config(config);
+  double z = 0;
+  bool outer = false;
+  QMap<int, int> feeds;
+  float minX = bed.right(), maxX = bed.left();
+  float minY = bed.bottom(), maxY = bed.top();
+  reader.parse_buffer(code.toStdString(), [&](Slic3r::GCodeReader &state,
+                                             const Slic3r::GCodeReader::GCodeLine &line) {
+    if (line.raw().rfind(";Z:", 0) == 0)
+      z = std::stod(line.raw().substr(3));
+    if (line.raw().rfind(";TYPE:", 0) == 0)
+      outer = line.raw().rfind(";TYPE:Outer wall", 0) == 0;
+    if (!outer || !line.cmd_is("G1") || !line.extruding(state) || line.dist_XY(state) <= 0)
+      return;
+    if (line.dist_XY(state) > 1)
+      feeds[qRound(z * 1000)] = qRound(line.new_F(state));
+    minX = std::min({minX, state.x(), line.new_X(state)});
+    maxX = std::max({maxX, state.x(), line.new_X(state)});
+    minY = std::min({minY, state.y(), line.new_Y(state)});
+    maxY = std::max({maxY, state.y(), line.new_Y(state)});
+  });
+  QVERIFY(feeds.size() >= 30);
+  QVERIFY(std::abs(feeds.lastKey() - 10000) <= 160);
+  const double area = Slic3r::Flow(0.70f, 0.32f, 0.4f).mm3_per_mm() * 0.95;
+  for (auto it = feeds.cbegin(); it != feeds.cend(); ++it)
+    if (it.key() > 1000)
+      QCOMPARE(it.value(), 60 * qRound((5 + it.key() * 0.0005) / area));
+
+  const QRectF walls(QPointF(minX, minY), QPointF(maxX, maxY));
+  QVERIFY2(bed.adjusted(5, 5, -5, -5).contains(walls),
+           qPrintable(QString("X=%1..%2 Y=%3..%4").arg(minX).arg(maxX).arg(minY).arg(maxY)));
+  if (bed.width() == 120) {
+    QVERIFY(walls.width() > bed.width() - 12);
+    return;
+  }
+  project.clearProject();
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(kObjPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+  QVERIFY(loaded.first().first().toBool());
+  const auto normal = sliceAndReadGcode(slice, project, "after_volume_tower", nullptr);
+  QVERIFY2(normal.ok, qPrintable(normal.failReason));
+  QVERIFY(normal.gcode.contains("; filament_max_volumetric_speed = 4\n"));
+  QVERIFY(normal.gcode.contains("; spiral_mode = 0"));
+  QVERIFY(normal.gcode.contains("; max_layer_height = 0.28"));
+}
+
+void E2EWorkflowTests::pressureAdvanceTowerSlicesKlipperBands()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  CalibrationService service;
+  service.setProjectService(&project);
+  service.setSliceService(&slice);
+  slice.setBedShape({{0, 0}, {220, 0}, {220, 220}, {0, 220}});
+  slice.setMergedPresetConfig({{"printable_height", 250.0}, {"nozzle_diameter", QVariantList{0.4}},
+      {"layer_height", 0.2}, {"initial_layer_print_height", 0.2}, {"gcode_flavor", "klipper"},
+      {"enable_pressure_advance", QVariantList{false}}, {"wall_loops", 3},
+      {"slow_down_layer_time", QVariantList{12.0}}});
+  const int type = service.calibTypeIndexById(QStringLiteral("pa_tower"));
+  QVERIFY(type >= 0);
+  service.setCalibRange(type, 0, 0.02, 0.005);
+  QSignalSpy done(&service, &CalibrationService::calibrationFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  service.startCalibration(type);
+  QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty(), 30000);
+  QVERIFY2(done.first().first().toBool(), qPrintable(failed.value(0).value(0).toString()));
+  QFile file(slice.outputPath());
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  const QByteArray prefix("SET_PRESSURE_ADVANCE ADVANCE=");
+  int layers = 0, commands = 0;
+  for (const auto &line : file.readAll().split('\n')) {
+    if (line.startsWith(";Z:")) {
+      QCOMPARE(commands, layers);
+      ++layers;
+      QCOMPARE(qRound(line.mid(3).toDouble() * 1000), layers * 200);
+    } else if (layers && line.startsWith(prefix)) {
+      QCOMPARE(commands + 1, layers);
+      bool ok = false;
+      const double pa = line.mid(prefix.size()).split(';').first().toDouble(&ok);
+      QVERIFY2(ok, line.constData());
+      // Five equal bands across 25 layers, including the top layer at 5 mm.
+      QCOMPARE(qRound(pa * 1000000), (commands / 5) * 5000);
+      ++commands;
+    }
+  }
+  QCOMPARE(layers, 25);
+  QCOMPARE(commands, layers);
+
+  project.clearProject();
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(kObjPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+  QVERIFY(loaded.first().first().toBool());
+  const auto normal = sliceAndReadGcode(slice, project, "after_pa_tower", nullptr);
+  QVERIFY2(normal.ok, qPrintable(normal.failReason));
+  QVERIFY(!normal.gcode.contains(QLatin1String(prefix)));
+  QVERIFY(normal.gcode.contains("; wall_loops = 3\n"));
+  QVERIFY(normal.gcode.contains("; slow_down_layer_time = 12\n"));
 }
 
 void E2EWorkflowTests::vfaTowerSlicesSpeedBands()

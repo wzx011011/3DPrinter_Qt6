@@ -313,10 +313,10 @@
         <file>assets/calib/tolerance_test.stl</file>
         <file alias="assets/calib/vfa.drc">../../third_party/OrcaSlicer/resources/calib/vfa/vfa.drc</file>
         <file alias="assets/calib/retraction_tower.drc">../../third_party/OrcaSlicer/resources/calib/retraction/retraction_tower.drc</file>
-        <file>assets/calib/SpeedTestStructure.step</file>
+        <file alias="assets/calib/SpeedTestStructure.drc">../../third_party/OrcaSlicer/resources/calib/volumetric_speed/SpeedTestStructure.drc</file>
         <file>assets/calib/flowrate-test-pass1.3mf</file>
         <file>assets/calib/flowrate-test-pass2.3mf</file>
-        <file>assets/calib/tower_with_seam.stl</file>
+        <file alias="assets/calib/tower_with_seam.drc">../../third_party/OrcaSlicer/resources/calib/pressure_advance/tower_with_seam.drc</file>
         <file>assets/calib/ringing_tower.drc</file>
         <file>assets/calib/fast_tower_test.drc</file>
         <file>assets/calib/SCV-V2.drc</file>

@@ -2092,6 +2092,18 @@
     <context>
         <name>CalibrationDialog</name>
         <message>
+            <source>设置压力提前（PA）范围和步长。</source>
+            <translation>압력 선행 보정(PA) 범위와 증가폭을 설정하세요.</translation>
+        </message>
+        <message>
+            <source>设置回抽长度范围和步长（mm）。</source>
+            <translation>리트랙션 길이 범위와 증가폭(mm)을 설정하세요.</translation>
+        </message>
+        <message>
+            <source>设置体积速度范围（mm³/s）。塔每升高 1 mm，流量增加一个步长。</source>
+            <translation>체적 유량 범위(mm³/s)를 설정하세요. 높이가 1 mm 늘 때마다 유량이 한 단계 증가합니다.</translation>
+        </message>
+        <message>
             <source>按耗材流量上限自动调整层高</source>
             <translation>필라멘트 유량 한도에 맞게 레이어 높이 자동 조정</translation>
         </message>
@@ -3404,6 +3416,22 @@ Inspect  printed tower: each band shows  corner quality 에서 그의 limit; pic
     </context>
     <context>
         <name>CalibrationViewModel</name>
+        <message>
+            <source>起始 PA 不能为负，步长至少为 0.001，范围至少包含一个步长。</source>
+            <translation>시작 PA는 0 이상, 증가폭은 0.001 이상이어야 하며 범위는 한 단계 이상이어야 합니다.</translation>
+        </message>
+        <message>
+            <source>回抽塔 %1–%2 mm。选择拉丝和积料最少的区段。</source>
+            <translation>리트랙션 타워 %1–%2 mm. 실 끌림과 뭉침이 가장 적은 구간을 선택하세요.</translation>
+        </message>
+        <message>
+            <source>起始流量和步长须大于零，范围至少包含一个步长。</source>
+            <translation>시작 유량과 증가폭은 양수여야 하며 범위는 한 단계 이상이어야 합니다.</translation>
+        </message>
+        <message>
+            <source>体积速度塔 %1–%2 mm³/s。检查从哪个高度开始出现挤出不足。</source>
+            <translation>체적 유량 타워 %1–%2 mm³/s. 압출 부족이 시작되는 높이를 확인하세요.</translation>
+        </message>
         <message>
             <source>起始速度须大于 10 mm/s，步长须大于零，范围至少包含一个步长。</source>
             <translation>시작 속도는 10 mm/s보다 커야 합니다. 양수 증가폭과 한 단계 이상의 범위를 설정하세요.</translation>

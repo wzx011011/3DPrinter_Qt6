@@ -24,6 +24,8 @@ Rectangle {
     id: editor
 
     property alias text: edit.text
+    property alias validatorLocale: numberValidator.locale
+    property var parseValue: parseFloat
     property int decimals: 3
     property bool monospace: true
     // Unit side text rendered INSIDE the field, right-aligned. Upstream merges
@@ -75,7 +77,7 @@ Rectangle {
     // fires for in-range numeric text; anything else shows the error state
     // and keeps the typed text on screen.
     function tryCommit() {
-        const parsed = parseFloat(edit.text)
+        const parsed = editor.parseValue(edit.text)
         if (isNaN(parsed)) {
             editor.error = true
             editor.errorText = qsTr("请输入有效数字")
@@ -115,6 +117,7 @@ Rectangle {
         selectByMouse: true
         readOnly: !editor.enabled
         validator: DoubleValidator {
+            id: numberValidator
             decimals: editor.decimals
             notation: DoubleValidator.StandardNotation
         }

@@ -91,6 +91,8 @@ SpinBox {
     }
 
     contentItem: Item {
+        // QQuickSpinBox reads contentItem.text on Return and focus loss.
+        property alias text: spinInput.text
         implicitWidth: childrenRect.width
         implicitHeight: childrenRect.height
 

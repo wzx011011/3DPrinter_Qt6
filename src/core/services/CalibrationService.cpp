@@ -259,10 +259,7 @@ void CalibrationService::initCalibrationCatalog()
         {"save",   tr("Save Result"), tr("Pick the cleanest row and save its PA value to the preset.")}
     };
 
-    // Phase 241 (PAGE-03): PA Tower — upstream _calib_pa_tower
-    // (Plater.cpp:9584) adds resources/calib/pressure_advance/
-    // tower_with_seam.stl; the engine sweeps PA per layer
-    // (GCode.cpp:3721: start + int(print_z) * step).
+    // PA_Calibration_Dlg::reset_params, direct-drive tower defaults.
     CalibrationType paTower;
     paTower.id = "pa_tower";
     paTower.name = tr("PA Tower");
@@ -279,8 +276,8 @@ void CalibrationService::initCalibrationCatalog()
     paTower.startable = true;
     paTower.calibMode = kCalibModePA_Tower;
     paTower.calibStart = 0.0;
-    paTower.calibEnd = 0.06;
-    paTower.calibStep = 0.005;
+    paTower.calibEnd = 0.1;
+    paTower.calibStep = 0.002;
     paTower.printNumbers = false;
     paTower.steps = {
         {"start",  tr("Introduction"), tr("Learn when to use the PA tower calibration.")},
@@ -409,10 +406,6 @@ void CalibrationService::initCalibrationCatalog()
         {"save",   tr("Apply Result"), tr("Review resonance data and apply compensation.")}
     };
 
-    // Calib_Vol_speed_Tower = 7 (calib.hpp:24). libslic3r GCode.cpp:4617 sweeps
-    // outer_wall_speed per mm of tower height using start/end/step. The generic
-    // dispatch path (calibMode != 0 -> SliceService::setCalibParams) forwards
-    // these transparently; no SliceService/Print/GCode change is needed.
     CalibrationType maxVolSpeed;
     maxVolSpeed.id = "max_volumetric_speed";
     maxVolSpeed.name = tr("Max Volumetric Speed");
@@ -429,10 +422,9 @@ void CalibrationService::initCalibrationCatalog()
     maxVolSpeed.implemented = true;
     maxVolSpeed.startable = true;
     maxVolSpeed.calibMode = kCalibModeVolSpeed;
-    // Sweep outer_wall_speed across the tower (mm/s). Range aligned to the
-    // volumetric-speed sweep upstream exposes for the speed tower.
+    // User values stay in mm^3/s until the slice worker resolves line geometry.
     maxVolSpeed.calibStart = 5.0;
-    maxVolSpeed.calibEnd = 30.0;
+    maxVolSpeed.calibEnd = 20.0;
     maxVolSpeed.calibStep = 0.5;
     maxVolSpeed.printNumbers = true;
     maxVolSpeed.steps = {
@@ -1050,6 +1042,11 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
     }
     const int mode = m_calibTypes[itemIndex].calibMode;
     const auto &range = m_calibTypes[itemIndex];
+    if (mode == kCalibModeVolSpeed
+        && !OWzx::validVolumetricRange(range.calibStart, range.calibEnd, range.calibStep)) {
+        emit calibrationFinished(false);
+        return;
+    }
     if (mode == kCalibModeVFA && (!OWzx::validVfaRange(range.calibStart,
             vfaEnd != 0 ? vfaEnd : range.calibEnd, range.calibStep)
             || !std::isfinite(vfaLayerHeight) || vfaLayerHeight < 0)) {
@@ -1063,6 +1060,11 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
     }
     if (mode == kCalibModeRetract
         && !OWzx::validRetractionRange(range.calibStart, range.calibEnd, range.calibStep)) {
+        emit calibrationFinished(false);
+        return;
+    }
+    if (mode == kCalibModePA_Tower
+        && !OWzx::validPaTowerRange(range.calibStart, range.calibEnd, range.calibStep)) {
         emit calibrationFinished(false);
         return;
     }
@@ -1114,6 +1116,11 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
     // We never construct CalibPressureAdvanceLine directly (its only construction site is inside
     // do_export, needing a live GCode engine).
     auto calibType = m_calibTypes[itemIndex];
+    if (mode == kCalibModeVolSpeed
+        && !OWzx::validVolumetricRange(range.calibStart, range.calibEnd, range.calibStep)) {
+        emit calibrationFinished(false);
+        return;
+    }
     if (mode == kCalibModeVFA && vfaEnd != 0)
         calibType.calibEnd = vfaEnd;
     // WP3: the selected test model travels to the slice (upstream
@@ -1179,7 +1186,10 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
                             run.freqEndX, run.freqStartY, run.freqEndY, run.shaperType, run.nozzleBasedResize, vfaLayerHeight);
                         m_sliceService->startCurrentPlate(m_material);
                     }, Qt::SingleShotConnection);
-                const bool started = flow || mode == kCalibModeTempTower || mode == kCalibModeVFA
+                const bool isolated = flow || mode == kCalibModeTempTower || mode == kCalibModeVFA
+                    || mode == kCalibModeVolSpeed || mode == kCalibModeRetract
+                    || mode == kCalibModePA_Tower;
+                const bool started = isolated
                     ? m_projectService->loadCalibrationModel(path, ownsFlowModel ? m_flowSource : QString{})
                     : m_projectService->loadFile(path);
                 if (!started) {
@@ -1704,10 +1714,10 @@ void CalibrationService::setProjectService(ProjectService *project)
 // Phase 197 + Phase 241 (PAGE-03): map a CalibMode to its bundled tower-model
 // qrc path. Mirrors the per-mode add_model() call site in upstream Plater.cpp:
 //   calib_temp            -> resources/calib/temperature_tower/temperature_tower.drc  (Plater.cpp:17521)
-//   calib_max_vol_speed   -> resources/calib/volumetric_speed/SpeedTestStructure.step (Plater.cpp:9853)
+//   calib_max_vol_speed   -> resources/calib/volumetric_speed/SpeedTestStructure.drc (Plater.cpp:17703)
 //   calib_VFA             -> resources/calib/vfa/vfa.drc (Plater.cpp:17849)
 //   calib_retraction      -> resources/calib/retraction/retraction_tower.drc         (Plater.cpp:17778)
-//   _calib_pa_tower       -> resources/calib/pressure_advance/tower_with_seam.stl    (Plater.cpp:9585)
+//   _calib_pa_tower       -> resources/calib/pressure_advance/tower_with_seam.drc    (Plater.cpp:17156)
 //   calib_flow_rate       -> resources/calib/filament_flow/flowrate-test-passN.3mf   (Plater.cpp:9784-9791)
 // The bundled copies live under qrc:/qml/assets/calib/ (registered in
 // qml.qrc). PA_Line (engine-drawn lines) and PA_Pattern (in-code generated)
@@ -1720,12 +1730,12 @@ QString CalibrationService::towerModelQrcPathForMode(int calibMode, int flowRate
         // v5.16 (CIRC-02): symbolic cases — the old ints 6/7/8/9 predate the
         // upstream enum shift and no longer match the dispatched modes.
         case kCalibModeTempTower: return QStringLiteral(":/qml/assets/calib/temperature_tower.drc");
-        case kCalibModeVolSpeed: return QStringLiteral(":/qml/assets/calib/SpeedTestStructure.step");
+        case kCalibModeVolSpeed: return QStringLiteral(":/qml/assets/calib/SpeedTestStructure.drc");
         case kCalibModeVFA: return QStringLiteral(":/qml/assets/calib/vfa.drc");
         case kCalibModeRetract: return QStringLiteral(":/qml/assets/calib/retraction_tower.drc");
         // Phase 241 (PAGE-03): PA Tower uses the upstream tower-with-seam
         // model; the engine sweeps PA per layer (GCode.cpp:3721).
-        case kCalibModePA_Tower: return QStringLiteral(":/qml/assets/calib/tower_with_seam.stl");
+        case kCalibModePA_Tower: return QStringLiteral(":/qml/assets/calib/tower_with_seam.drc");
         // WP3: the test model picks the tower like upstream add_model --
         // input shaping: ringing_tower.drc for test_model < 1, else
         // fast_tower_test.drc (Plater.cpp:17929-17932); cornering: 0 =

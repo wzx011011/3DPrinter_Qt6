@@ -10243,7 +10243,7 @@ void QmlUiAuditTests::v56CrossWorkstreamRegressionLocked()
     const QDir sourceDir(QStringLiteral(QT_TESTCASE_SOURCEDIR));
     const QStringList towerModels = {
       QStringLiteral("third_party/OrcaSlicer/resources/calib/temperature_tower/temperature_tower.drc"),
-      QStringLiteral("src/qml_gui/assets/calib/SpeedTestStructure.step"),
+      QStringLiteral("third_party/OrcaSlicer/resources/calib/volumetric_speed/SpeedTestStructure.drc"),
       QStringLiteral("third_party/OrcaSlicer/resources/calib/vfa/vfa.drc"),
       QStringLiteral("third_party/OrcaSlicer/resources/calib/retraction/retraction_tower.drc"),
       QStringLiteral("src/qml_gui/assets/calib/ringing_tower.drc"),
@@ -10270,6 +10270,8 @@ void QmlUiAuditTests::v56CrossWorkstreamRegressionLocked()
     QString calibSvcNoBundled = calibSvc;
     calibSvcNoBundled.remove(QStringLiteral("temperature_tower.drc"));
     calibSvcNoBundled.remove(QStringLiteral("vfa.drc"));
+    calibSvcNoBundled.remove(QStringLiteral("SpeedTestStructure.drc"));
+    calibSvcNoBundled.remove(QStringLiteral("tower_with_seam.drc"));
     calibSvcNoBundled.remove(QStringLiteral("retraction_tower.drc"));
     // The bundled upstream IS/cornering towers (Plater.cpp:17929-17932 /
     // 18060-18063 load exactly these three by Calib_Params::test_model).
@@ -12026,7 +12028,7 @@ void QmlUiAuditTests::pageHonestyAndCliSourceAudit()
   QVERIFY2(!calibVmHeader.isEmpty(), "Unable to read CalibrationViewModel.h");
   QVERIFY2(calibService.contains(QStringLiteral("kCalibModePA_Pattern")),
            "PAGE-03: the PA Pattern mode must be routed symbolically");
-  QVERIFY2(calibService.contains(QStringLiteral("tower_with_seam.stl")),
+  QVERIFY2(calibService.contains(QStringLiteral("tower_with_seam.drc")),
            "PAGE-03: the PA Tower mode must load the bundled tower_with_seam model");
   QVERIFY2(calibService.contains(QStringLiteral("flowrate-test-pass2.3mf")),
            "PAGE-03: the Flow Rate fine pass must load the pass2 asset");

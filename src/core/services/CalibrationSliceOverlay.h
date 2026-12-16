@@ -57,7 +57,10 @@ namespace OWzx::CalibrationSliceOverlay
 /// Upstream dereferences printer vectors unguarded (front() / get_at(0));
 /// here an empty vector skips its derived write instead of crashing the
 /// slice worker (the only intentional deviation, documented per site).
+/// For the volumetric tower only, convert the job-local sweep to linear
+/// speeds after resolving the nozzle and filament (Plater.cpp 17696-17776).
 bool apply(Slic3r::DynamicPrintConfig &config,
            Slic3r::Model &model,
-           const Slic3r::Calib_Params &params);
+           Slic3r::Calib_Params &params,
+           const Slic3r::Vec2d &plateOrigin = Slic3r::Vec2d::Zero());
 } // namespace OWzx::CalibrationSliceOverlay

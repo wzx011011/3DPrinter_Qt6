@@ -6026,12 +6026,12 @@ void ViewModelSmokeTests::calibrationImplementedModesExposeStableRouting()
       {"flow_dynamics", static_cast<int>(Slic3r::CalibMode::Calib_PA_Line), 0.0, 0.1, 0.002, true},
       // Phase 241 (PAGE-03): the two upstream PA modes routed from
       // Plater::calib_pa (Plater.cpp:9401-9413) — pattern via in-code
-      // generation, tower via tower_with_seam.stl.
+      // generation, tower via tower_with_seam.drc.
       {"pa_pattern", static_cast<int>(Slic3r::CalibMode::Calib_PA_Pattern), 0.0, 0.08, 0.005, true},
-      {"pa_tower", static_cast<int>(Slic3r::CalibMode::Calib_PA_Tower), 0.0, 0.06, 0.005, false},
+      {"pa_tower", static_cast<int>(Slic3r::CalibMode::Calib_PA_Tower), 0.0, 0.1, 0.002, false},
       {"flow_rate", static_cast<int>(Slic3r::CalibMode::Calib_Flow_Rate), 0.90, 1.10, 0.01, true},
       {"temp_tower", static_cast<int>(Slic3r::CalibMode::Calib_Temp_Tower), 230.0, 190.0, 5.0, true},
-      {"max_volumetric_speed", static_cast<int>(Slic3r::CalibMode::Calib_Vol_speed_Tower), 5.0, 30.0, 0.5, true},
+      {"max_volumetric_speed", static_cast<int>(Slic3r::CalibMode::Calib_Vol_speed_Tower), 5.0, 20.0, 0.5, true},
       {"vfa_tower", static_cast<int>(Slic3r::CalibMode::Calib_VFA_Tower), 40.0, 200.0, 10.0, true},
       {"retraction_tune", static_cast<int>(Slic3r::CalibMode::Calib_Retraction_tower), 0.0, 2.0, 0.1, true},
       {"input_shaping_freq", static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_freq), 0.0, 0.0, 0.0, false},
@@ -6077,7 +6077,7 @@ void ViewModelSmokeTests::calibrationImplementedModesEmitSliceRequests()
       // generation path (generation itself needs a project service, absent
       // here by design); PA tower mirrors the other tower modes.
       {"pa_pattern", static_cast<int>(Slic3r::CalibMode::Calib_PA_Pattern), 0.0, 0.08, 0.005, true},
-      {"pa_tower", static_cast<int>(Slic3r::CalibMode::Calib_PA_Tower), 0.0, 0.06, 0.005, false},
+      {"pa_tower", static_cast<int>(Slic3r::CalibMode::Calib_PA_Tower), 0.0, 0.1, 0.002, false},
       {"flow_rate", static_cast<int>(Slic3r::CalibMode::Calib_Flow_Rate), 0.90, 1.10, 0.01, true},
       {"temp_tower", static_cast<int>(Slic3r::CalibMode::Calib_Temp_Tower), 230.0, 190.0, 5.0, true},
       {"input_shaping_freq", static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_freq), 0.0, 0.0, 0.0, false},
@@ -26505,10 +26505,28 @@ void ViewModelSmokeTests::calibrationSliceOverlayMatchesUpstreamPlaterRules()
     auto config = conflictingSliceConfig(true);
     auto model = oneObjectModel();
     Slic3r::Calib_Params params;
+    params.mode = Slic3r::CalibMode::Calib_Vol_speed_Tower;
+    params.start = 0;
+    params.end = 20;
+    params.step = 0.5;
+    QVERIFY_THROWS_EXCEPTION(std::invalid_argument,
+                             OWzx::CalibrationSliceOverlay::apply(config, model, params));
     params.mode = Slic3r::CalibMode::Calib_VFA_Tower;
     params.start = 40;
     params.end = 70;
     params.step = 0;
+    QVERIFY_THROWS_EXCEPTION(std::invalid_argument,
+                             OWzx::CalibrationSliceOverlay::apply(config, model, params));
+  }
+
+  {
+    auto config = conflictingSliceConfig(true);
+    auto model = oneObjectModel();
+    Slic3r::Calib_Params params;
+    params.mode = Slic3r::CalibMode::Calib_PA_Tower;
+    params.start = 0;
+    params.end = 0.1;
+    params.step = 0.0009;
     QVERIFY_THROWS_EXCEPTION(std::invalid_argument,
                              OWzx::CalibrationSliceOverlay::apply(config, model, params));
   }
@@ -26518,8 +26536,6 @@ void ViewModelSmokeTests::calibrationSliceOverlayMatchesUpstreamPlaterRules()
       Slic3r::CalibMode::Calib_None,
       Slic3r::CalibMode::Calib_PA_Line,
       Slic3r::CalibMode::Calib_PA_Pattern,
-      Slic3r::CalibMode::Calib_PA_Tower,
-      Slic3r::CalibMode::Calib_Vol_speed_Tower,
   };
   for (const Slic3r::CalibMode mode : untouchedModes)
   {

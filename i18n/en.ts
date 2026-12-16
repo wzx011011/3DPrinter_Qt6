@@ -2088,6 +2088,18 @@ to assemble them together.</translation>
     <context>
         <name>CalibrationDialog</name>
         <message>
+            <source>设置压力提前（PA）范围和步长。</source>
+            <translation>Set the pressure advance (PA) range and step.</translation>
+        </message>
+        <message>
+            <source>设置回抽长度范围和步长（mm）。</source>
+            <translation>Set the retraction length range and increment (mm).</translation>
+        </message>
+        <message>
+            <source>设置体积速度范围（mm³/s）。塔每升高 1 mm，流量增加一个步长。</source>
+            <translation>Set the volumetric speed range (mm³/s). Flow increases by one step per mm of height.</translation>
+        </message>
+        <message>
             <source>按耗材流量上限自动调整层高</source>
             <translation>Adjust layer height to the filament flow limit</translation>
         </message>
@@ -3402,6 +3414,22 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     </context>
     <context>
         <name>CalibrationViewModel</name>
+        <message>
+            <source>起始 PA 不能为负，步长至少为 0.001，范围至少包含一个步长。</source>
+            <translation>Start PA must be nonnegative. Use a step of at least 0.001 and a range of at least one step.</translation>
+        </message>
+        <message>
+            <source>回抽塔 %1–%2 mm。选择拉丝和积料最少的区段。</source>
+            <translation>Retraction tower %1–%2 mm. Choose the band with the least stringing and blobs.</translation>
+        </message>
+        <message>
+            <source>起始流量和步长须大于零，范围至少包含一个步长。</source>
+            <translation>Start flow and step must be positive. The range must cover at least one step.</translation>
+        </message>
+        <message>
+            <source>体积速度塔 %1–%2 mm³/s。检查从哪个高度开始出现挤出不足。</source>
+            <translation>Volumetric speed tower %1–%2 mm³/s. Check where under-extrusion begins.</translation>
+        </message>
         <message>
             <source>起始速度须大于 10 mm/s，步长须大于零，范围至少包含一个步长。</source>
             <translation>Start above 10 mm/s. Use a positive step and a range of at least one step.</translation>

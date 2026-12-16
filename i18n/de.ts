@@ -2092,6 +2092,18 @@ zu assemble sie together.</translation>
     <context>
         <name>CalibrationDialog</name>
         <message>
+            <source>设置压力提前（PA）范围和步长。</source>
+            <translation>Bereich und Schrittweite für Pressure Advance (PA) festlegen.</translation>
+        </message>
+        <message>
+            <source>设置回抽长度范围和步长（mm）。</source>
+            <translation>Bereich und Schrittweite der Rückzugslänge festlegen (mm).</translation>
+        </message>
+        <message>
+            <source>设置体积速度范围（mm³/s）。塔每升高 1 mm，流量增加一个步长。</source>
+            <translation>Volumenstrombereich (mm³/s) festlegen. Pro mm Höhe steigt der Volumenstrom um eine Schrittweite.</translation>
+        </message>
+        <message>
             <source>按耗材流量上限自动调整层高</source>
             <translation>Schichthöhe automatisch an den maximalen Volumenstrom anpassen</translation>
         </message>
@@ -3404,6 +3416,22 @@ Inspect der printed tower: each band shows der corner quality bei sein limit; pi
     </context>
     <context>
         <name>CalibrationViewModel</name>
+        <message>
+            <source>起始 PA 不能为负，步长至少为 0.001，范围至少包含一个步长。</source>
+            <translation>PA-Startwert ab 0, Schrittweite mindestens 0,001. Der Bereich muss mindestens einen Schritt umfassen.</translation>
+        </message>
+        <message>
+            <source>回抽塔 %1–%2 mm。选择拉丝和积料最少的区段。</source>
+            <translation>Rückzugsturm %1–%2 mm. Den Abschnitt mit den wenigsten Fäden und Materialklumpen wählen.</translation>
+        </message>
+        <message>
+            <source>起始流量和步长须大于零，范围至少包含一个步长。</source>
+            <translation>Startvolumenstrom und Schrittweite müssen positiv sein. Der Bereich muss mindestens einen Schritt umfassen.</translation>
+        </message>
+        <message>
+            <source>体积速度塔 %1–%2 mm³/s。检查从哪个高度开始出现挤出不足。</source>
+            <translation>Volumenstromturm %1–%2 mm³/s. Prüfen Sie, ab welcher Höhe die Unterextrusion beginnt.</translation>
+        </message>
         <message>
             <source>起始速度须大于 10 mm/s，步长须大于零，范围至少包含一个步长。</source>
             <translation>Start über 10 mm/s. Die Schrittweite muss positiv sein und mindestens einmal in den Bereich passen.</translation>

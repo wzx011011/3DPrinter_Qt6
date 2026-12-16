@@ -28,11 +28,14 @@ CxDialog {
 
     // U03: capability-gated options hide and force-unselect per upstream
     // update_cali (Calibration.cpp:210-254). Vibration is never gated.
-    readonly property bool temperatureTower: calibrationVm && calibrationVm.selectedIndex >= 0
-                                             && calibrationVm.calibItemId(calibrationVm.selectedIndex) === "temp_tower"
-    readonly property bool vfaTower: calibrationVm && calibrationVm.selectedIndex >= 0
-                                    && calibrationVm.calibItemId(calibrationVm.selectedIndex) === "vfa_tower"
-    readonly property bool localTower: temperatureTower || vfaTower
+    readonly property string modeId: calibrationVm && calibrationVm.selectedIndex >= 0
+                                     ? calibrationVm.calibItemId(calibrationVm.selectedIndex) : ""
+    readonly property bool temperatureTower: modeId === "temp_tower"
+    readonly property bool vfaTower: modeId === "vfa_tower"
+    readonly property bool volumeTower: modeId === "max_volumetric_speed"
+    readonly property bool retractTower: modeId === "retraction_tune"
+    readonly property bool paTower: modeId === "pa_tower"
+    readonly property bool localTower: temperatureTower || vfaTower || volumeTower || retractTower || paTower
     readonly property bool caliRunning: root.calibrationVm ? root.calibrationVm.isRunning : false
     readonly property bool caliDone: root.calibrationVm
                                      ? (!root.calibrationVm.isRunning
@@ -44,12 +47,53 @@ CxDialog {
                                            && !hardwareVibration && !hardwareMotor
                                            && !hardwareNozzleOffset && !hardwareHeatbed
 
+    // Use the control's locale throughout. Grouping is ambiguous in editable
+    // ranges (e.g. "0.125" in German), so never display or accept it.
+    component CalibrationNumberField: CxTextField {
+        id: numberField
+        property var numberLocale: Qt.locale()
+        required property real value
+        required property int precision
+        property real minimum: -Infinity
+        property int maxDecimals: 4
+        readonly property real parsedValue: {
+            if (!acceptableInput || (numberLocale.groupSeparator && text.includes(numberLocale.groupSeparator)))
+                return NaN
+            try {
+                return Number.fromLocaleString(numberLocale, text)
+            } catch (error) {
+                return NaN
+            }
+        }
+        readonly property bool validNumber: isFinite(parsedValue)
+        text: value.toLocaleString(numberLocale, "f", precision).split(numberLocale.groupSeparator).join("")
+        validator: DoubleValidator {
+            locale: numberField.numberLocale.name
+            bottom: numberField.minimum
+            decimals: numberField.maxDecimals
+            notation: DoubleValidator.StandardNotation
+        }
+        color: validNumber ? Theme.textPrimary : Theme.statusError
+        font.pixelSize: Theme.fontSizeSM
+    }
+
+    readonly property bool inputsValid: {
+        if (rangeSection.visible)
+            return rangeStartField.validNumber && rangeEndField.validNumber && rangeStepField.validNumber
+        for (let i = 0; i < paramRepeater.count; ++i) {
+            const row = paramRepeater.itemAt(i)
+            if (row && row.visible && !row.validNumber)
+                return false
+        }
+        return true
+    }
+
     // U03: flush the seven checkboxes onto the shared VM right before start,
     // mirroring upstream on_start_calibration -> command_start_calibration
     // (Calibration.cpp:324-341). Previously these selections were dead
     // dialog-local state that nothing consumed.
     function startCali() {
-        if (!root.calibrationVm) return
+        if (!root.calibrationVm || !root.inputsValid) return
         root.calibrationVm.setHardwareOptions(hardwareLidar, hardwareBedLevel,
                                               hardwareVibration, hardwareMotor,
                                               hardwareNozzleOffset, hardwareHeatbed,
@@ -229,7 +273,7 @@ CxDialog {
         width: root.width - 50   // upstream body margins wxALL 25 (Calibration.cpp:164)
         spacing: Theme.spacingLG
 
-        // The upright temperature tower is a local slice with no device steps.
+        // Local tower calibration has no device steps.
         RowLayout {
             visible: !root.localTower
             Layout.fillWidth: true
@@ -459,7 +503,7 @@ CxDialog {
                     width: 100
                     height: 32
                     cxStyle: CxButton.Style.Primary
-                    enabled: !root.caliRunning && !(root.noStepSelected && !root.caliDone)
+                    enabled: !root.caliRunning && (root.caliDone || (!root.noStepSelected && root.inputsValid))
                     text: root.caliRunning ? qsTr("校准中")
                         : root.caliDone ? qsTr("已完成")
                         : root.noStepSelected ? qsTr("未选择步骤")
@@ -515,6 +559,7 @@ CxDialog {
         // WITHOUT dialog metadata is selected (hardware modes and the WP3
         // printer-preset modes have their own sections).
         ColumnLayout {
+            id: rangeSection
             Layout.fillWidth: true
             spacing: Theme.spacingMD
             visible: (!root.calibrationVm || !root.calibrationVm.isRunning)
@@ -528,7 +573,10 @@ CxDialog {
                 font.bold: true
             }
             Text {
-                text: root.vfaTower ? qsTr("设置外墙速度范围和步长（mm/s）。")
+                text: root.paTower ? qsTr("设置压力提前（PA）范围和步长。")
+                      : root.retractTower ? qsTr("设置回抽长度范围和步长（mm）。")
+                      : root.volumeTower ? qsTr("设置体积速度范围（mm³/s）。塔每升高 1 mm，流量增加一个步长。")
+                      : root.vfaTower ? qsTr("设置外墙速度范围和步长（mm/s）。")
                       : root.temperatureTower ? qsTr("从高温向低温打印，每段降低 5°C。")
                                             : qsTr("编辑扫描范围（起始 / 结束 / 步长），覆盖默认值")
                 color: Theme.borderActive
@@ -553,24 +601,17 @@ CxDialog {
                     Layout.fillWidth: true
                     spacing: Theme.spacingXS
                     Text { text: qsTr("起始"); color: Theme.borderActive; font.pixelSize: Theme.fontSizeXS }
-                    CxTextField {
+                    CalibrationNumberField {
                         id: rangeStartField
                         objectName: "calibrationRangeStart"
                         onTextEdited: if (root.temperatureTower) temperatureMaterial.currentIndex = temperatureMaterial.count - 1
                         Layout.fillWidth: true
-                        text: root.calibrationVm ? root.calibrationVm.calibStart.toFixed(root.temperatureTower ? 0 : 3) : "0"
-                        validator: DoubleValidator {
-                            bottom: 0.0
-                            decimals: 4
-                            notation: DoubleValidator.StandardNotation
-                        }
-                        color: Theme.textPrimary
-                        font.pixelSize: Theme.fontSizeSM
+                        value: root.calibrationVm ? root.calibrationVm.calibStart : 0
+                        precision: root.temperatureTower ? 0 : 3
+                        minimum: 0
                         onEditingFinished: {
-                            if (!root.calibrationVm) return
-                            var v = parseFloat(text)
-                            if (!isNaN(v)) root.calibrationVm.calibStart = v
-                            else text = root.calibrationVm.calibStart.toFixed(root.temperatureTower ? 0 : 3)
+                            if (root.calibrationVm && validNumber)
+                                root.calibrationVm.calibStart = parsedValue
                         }
                     }
                 }
@@ -580,24 +621,17 @@ CxDialog {
                     Layout.fillWidth: true
                     spacing: Theme.spacingXS
                     Text { text: qsTr("结束"); color: Theme.borderActive; font.pixelSize: Theme.fontSizeXS }
-                    CxTextField {
+                    CalibrationNumberField {
                         id: rangeEndField
                         objectName: "calibrationRangeEnd"
                         onTextEdited: if (root.temperatureTower) temperatureMaterial.currentIndex = temperatureMaterial.count - 1
                         Layout.fillWidth: true
-                        text: root.calibrationVm ? root.calibrationVm.calibEnd.toFixed(root.temperatureTower ? 0 : 3) : "0"
-                        validator: DoubleValidator {
-                            bottom: 0.0
-                            decimals: 4
-                            notation: DoubleValidator.StandardNotation
-                        }
-                        color: Theme.textPrimary
-                        font.pixelSize: Theme.fontSizeSM
+                        value: root.calibrationVm ? root.calibrationVm.calibEnd : 0
+                        precision: root.temperatureTower ? 0 : 3
+                        minimum: 0
                         onEditingFinished: {
-                            if (!root.calibrationVm) return
-                            var v = parseFloat(text)
-                            if (!isNaN(v)) root.calibrationVm.calibEnd = v
-                            else text = root.calibrationVm.calibEnd.toFixed(root.temperatureTower ? 0 : 3)
+                            if (root.calibrationVm && validNumber)
+                                root.calibrationVm.calibEnd = parsedValue
                         }
                     }
                 }
@@ -607,24 +641,17 @@ CxDialog {
                     Layout.fillWidth: true
                     spacing: Theme.spacingXS
                     Text { text: qsTr("步长"); color: Theme.borderActive; font.pixelSize: Theme.fontSizeXS }
-                    CxTextField {
+                    CalibrationNumberField {
                         id: rangeStepField
                         objectName: "calibrationRangeStep"
                         readOnly: root.temperatureTower
                         Layout.fillWidth: true
-                        text: root.calibrationVm ? root.calibrationVm.calibStep.toFixed(root.temperatureTower ? 0 : 4) : "0"
-                        validator: DoubleValidator {
-                            bottom: 0.0001
-                            decimals: 4
-                            notation: DoubleValidator.StandardNotation
-                        }
-                        color: Theme.textPrimary
-                        font.pixelSize: Theme.fontSizeSM
+                        value: root.calibrationVm ? root.calibrationVm.calibStep : 0
+                        precision: root.temperatureTower ? 0 : 4
+                        minimum: 0.0001
                         onEditingFinished: {
-                            if (!root.calibrationVm) return
-                            var v = parseFloat(text)
-                            if (!isNaN(v)) root.calibrationVm.calibStep = v
-                            else text = root.calibrationVm.calibStep.toFixed(root.temperatureTower ? 0 : 4)
+                            if (root.calibrationVm && validNumber)
+                                root.calibrationVm.calibStep = parsedValue
                         }
                     }
                 }
@@ -633,7 +660,7 @@ CxDialog {
             CxCheckBox {
                 id: towerResize
                 objectName: root.vfaTower ? "vfaNozzleScale" : "temperatureNozzleScale"
-                visible: root.localTower
+                visible: root.temperatureTower || root.vfaTower
                 text: qsTr("按喷嘴直径自动缩放")
                 checked: root.localTower && root.calibrationVm.calibParam("nozzle_based_resize")
                 onToggled: root.calibrationVm.setCalibParam("nozzle_based_resize", checked)
@@ -654,13 +681,15 @@ CxDialog {
                 text: root._paramError
             }
             CxButton {
-                objectName: root.vfaTower ? "vfaStartButton" : "temperatureStartButton"
+                objectName: root.paTower ? "paStartButton"
+                            : root.retractTower ? "retractionStartButton"
+                            : root.volumeTower ? "volumeStartButton"
+                            : root.vfaTower ? "vfaStartButton" : "temperatureStartButton"
                 visible: root.localTower
                 Layout.alignment: Qt.AlignRight
                 text: qsTr("开始校准")
                 cxStyle: CxButton.Style.Primary
-                enabled: rangeStartField.acceptableInput && rangeEndField.acceptableInput
-                         && rangeStepField.acceptableInput && root._paramError === "" && !root.caliRunning
+                enabled: root.inputsValid && root._paramError === "" && !root.caliRunning
                 onClicked: {
                     root.calibrationVm.startCalibration()
                     if (root.calibrationVm.isRunning)
@@ -688,10 +717,12 @@ CxDialog {
             }
 
             Repeater {
+                id: paramRepeater
                 model: root._paramRows
 
                 delegate: RowLayout {
                     id: paramRow
+                    readonly property bool validNumber: paramField.validNumber
                     required property var modelData
                     Layout.fillWidth: true
                     spacing: Theme.spacingMD
@@ -705,25 +736,16 @@ CxDialog {
                         Layout.preferredWidth: 110
                     }
 
-                    CxTextField {
+                    CalibrationNumberField {
+                        id: paramField
                         Layout.fillWidth: true
-                        property real paramValue: root.calibrationVm
-                            ? root.calibrationVm.calibParam(paramRow.modelData.id).valueOf() : 0
-                        text: paramValue.toFixed(paramRow.modelData.decimals)
-                        validator: DoubleValidator {
-                            decimals: 6
-                            notation: DoubleValidator.StandardNotation
-                        }
-                        color: Theme.textPrimary
-                        font.pixelSize: Theme.fontSizeSM
+                        value: paramRow.visible && root.calibrationVm
+                               ? root.calibrationVm.calibParam(paramRow.modelData.id).valueOf() : 0
+                        precision: paramRow.modelData.decimals
+                        maxDecimals: 6
                         onEditingFinished: {
-                            if (!root.calibrationVm) return
-                            var v = parseFloat(text)
-                            if (!isNaN(v) && root.calibrationVm.setCalibParam(paramRow.modelData.id, v))
-                                text = root.calibrationVm.calibParam(paramRow.modelData.id).valueOf().toFixed(paramRow.modelData.decimals)
-                            else
-                                text = paramValue.toFixed(paramRow.modelData.decimals)
-                            root.reloadParams()
+                            if (root.calibrationVm && validNumber)
+                                root.calibrationVm.setCalibParam(paramRow.modelData.id, parsedValue)
                         }
                     }
 

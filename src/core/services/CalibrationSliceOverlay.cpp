@@ -330,6 +330,132 @@ void cutTower(Model &model, double height, ModelObjectCutAttribute keep)
     model.add_object(*part)->ensure_on_bed();
 }
 
+// Plater::calib_pa and _calib_pa_tower, ordinary upright printers.
+void applyPaTower(DynamicPrintConfig &config, Model &model, const Calib_Params &params,
+                  const Vec2d &plateOrigin)
+{
+  if (!validPaTowerRange(params.start, params.end, params.step))
+    throw std::invalid_argument("Invalid PA tower range");
+  if (model.objects.size() != 1 || !model.objects.front() ||
+      model.objects.front()->instances.size() != 1 || model.objects.front()->volumes.empty())
+    throw std::invalid_argument("PA calibration requires one tower");
+  const double nozzle = firstOrNaN(config, "nozzle_diameter");
+  const double layer = config.opt_float("layer_height");
+  if (!std::isfinite(nozzle) || nozzle <= 0 || !std::isfinite(layer) || layer <= 0)
+    throw std::invalid_argument("Invalid PA tower nozzle or layer height");
+  double width = config.get_abs_value("line_width", nozzle);
+  if (width <= 0)
+    width = Flow::auto_extrusion_width(frPerimeter, nozzle);
+  const double area = Flow(width, layer, nozzle).mm3_per_mm();
+  const auto *tools = config.option<ConfigOptionEnumsGeneric>("extruder_type");
+  const auto *volumes = config.option<ConfigOptionEnumsGeneric>("nozzle_volume_type");
+  const auto *limits = config.option<ConfigOptionFloats>("filament_max_volumetric_speed");
+  if (!tools || !volumes || !limits || tools->values.empty() || volumes->values.empty() ||
+      limits->values.empty() || !std::isfinite(area) || area <= 0)
+    throw std::invalid_argument("Incomplete PA tower speed settings");
+  // CalibUtils::update_speed_parameter resolves each tool's own speed column.
+  for (size_t i = 0; i < tools->values.size(); ++i) {
+    const auto index = [&](const char *key) {
+      return get_index_for_extruder_parameter(config, key, int(i),
+          ExtruderType(tools->get_at(i)), NozzleVolumeType(volumes->get_at(i)));
+    };
+    const double speed = limits->get_at(index("filament_max_volumetric_speed")) / area;
+    for (const char *key : {"outer_wall_speed", "inner_wall_speed"}) {
+      auto *values = config.option<ConfigOptionFloatsNullable>(key);
+      const int column = index(key);
+      if (!values || column < 0 || size_t(column) >= values->values.size())
+        throw std::invalid_argument("Missing PA tower wall speed");
+      values->values[column] = speed;
+    }
+  }
+  config.set_key_value("overhang_reverse", new ConfigOptionBool(false));
+  config.set_key_value("precise_z_height", new ConfigOptionBool(false));
+  config.set_key_value("wipe_inward", new ConfigOptionBool(false));
+  config.set_key_value("resonance_avoidance", new ConfigOptionBool(false));
+  auto &obj_cfg = model.objects.front()->config;
+  config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+  config.set_key_value("slow_down_layer_time", new ConfigOptionFloats{ 1.0f });
+  obj_cfg.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+  obj_cfg.set_key_value("seam_position", new ConfigOptionEnum<SeamPosition>(spRear));
+  obj_cfg.set_key_value("wall_loops", new ConfigOptionInt(2));
+  obj_cfg.set_key_value("top_shell_layers", new ConfigOptionInt(0));
+  obj_cfg.set_key_value("bottom_shell_layers", new ConfigOptionInt(0));
+  obj_cfg.set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
+  obj_cfg.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btEar));
+  obj_cfg.set_key_value("brim_object_gap", new ConfigOptionFloat(.0f));
+  obj_cfg.set_key_value("brim_ears_max_angle", new ConfigOptionFloat(135.f));
+  obj_cfg.set_key_value("brim_width", new ConfigOptionFloat(6.f));
+  obj_cfg.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
+  config.set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0));
+  const double height = std::ceil((params.end - params.start) / params.step) + 1;
+  cutTower(model, height, ModelObjectCutAttribute::KeepLower);
+  const auto *bed = config.option<ConfigOptionPoints>("printable_area");
+  if (bed && bed->values.size() >= 3)
+    model.center_instances_around_point(get_extents(bed->values).center() + plateOrigin);
+}
+
+// Plater::calib_max_vol_speed. Keep the geometric cut in volumetric units.
+void applyVolumetric(DynamicPrintConfig &config, Model &model, Calib_Params &params,
+                     const Vec2d &plateOrigin)
+{
+  if (!validVolumetricRange(params.start, params.end, params.step))
+    throw std::invalid_argument("Invalid volumetric speed range");
+  if (model.objects.size() != 1 || !model.objects.front() ||
+      model.objects.front()->instances.size() != 1 || model.objects.front()->volumes.empty())
+    throw std::invalid_argument("Volumetric calibration requires one tower");
+  const auto *bed = config.option<ConfigOptionPoints>("printable_area");
+  const double nozzle = firstOrNaN(config, "nozzle_diameter");
+  const double ratio = firstOrNaN(config, "filament_flow_ratio");
+  if (!bed || bed->values.size() < 3 || !std::isfinite(nozzle) || nozzle <= 0 ||
+      !std::isfinite(ratio) || ratio <= 0)
+    throw std::invalid_argument("Invalid bed, nozzle or filament flow ratio");
+  const double line_width = nozzle * 1.75;
+  const double layer_height = nozzle * 0.8;
+  const double area = Flow(line_width, layer_height, nozzle).mm3_per_mm() * ratio;
+  if (!std::isfinite(area) || area <= 0)
+    throw std::invalid_argument("Invalid volumetric calibration extrusion area");
+  auto *object = model.objects.front();
+  const double width = object->bounding_box_exact().size().x();
+  const auto bounds = get_extents(bed->values);
+  const double available = bounds.size().x() - 10;
+  if (!(available > 0 && width > 0))
+    throw std::invalid_argument("Insufficient bed width for volumetric calibration");
+  if (width > available)
+    object->scale(available / width, 1, 1);
+  if (auto *limits = config.option<ConfigOptionFloats>("max_layer_height"))
+    for (double &limit : limits->values)
+      limit = std::max(limit, layer_height);
+  setAllElements<ConfigOptionFloats>(config, "filament_max_volumetric_speed",
+      std::max(200.0, firstOrNaN(config, "filament_max_volumetric_speed")));
+  auto &obj_cfg = object->config;
+  config.set_key_value("slow_down_layer_time", new ConfigOptionFloats{0.0});
+  config.set_key_value("resonance_avoidance", new ConfigOptionBool{false});
+  obj_cfg.set_key_value("enable_overhang_speed", new ConfigOptionBoolsNullable(1, false));
+  obj_cfg.set_key_value("wall_loops", new ConfigOptionInt(1));
+  obj_cfg.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+  obj_cfg.set_key_value("top_shell_layers", new ConfigOptionInt(0));
+  obj_cfg.set_key_value("bottom_shell_layers", new ConfigOptionInt(0));
+  obj_cfg.set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
+  obj_cfg.set_key_value("outer_wall_line_width", new ConfigOptionFloatOrPercent(line_width, false));
+  obj_cfg.set_key_value("layer_height", new ConfigOptionFloat(layer_height));
+  obj_cfg.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterAndInner));
+  obj_cfg.set_key_value("brim_width", new ConfigOptionFloat(5.0));
+  obj_cfg.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
+  obj_cfg.set_key_value("precise_z_height", new ConfigOptionBool(false));
+  config.set_key_value("timelapse_type", new ConfigOptionEnum<TimelapseType>(tlTraditional));
+  config.set_key_value("spiral_mode", new ConfigOptionBool(true));
+  config.set_key_value("spiral_starting_flow_ratio", new ConfigOptionFloat(1));
+  config.set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0));
+  config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+  cutTower(model, (params.end - params.start + 1) / params.step, ModelObjectCutAttribute::KeepLower);
+  // Import placed the unscaled asset. Recenter the final geometry in the
+  // configured printable area, including printers with a centered origin.
+  model.center_instances_around_point(bounds.center() + plateOrigin);
+  params.start /= area;
+  params.end /= area;
+  params.step /= area;
+}
+
 // Plater::calib_VFA cuts in reference coordinates before scaling the bands.
 void applyVfa(DynamicPrintConfig &config, Model &model, const Calib_Params &params)
 {
@@ -458,12 +584,18 @@ void applyRetraction(DynamicPrintConfig &config, Model &model, const Calib_Param
 
 bool apply(Slic3r::DynamicPrintConfig &config,
            Slic3r::Model &model,
-           const Calib_Params &params)
+           Calib_Params &params, const Vec2d &plateOrigin)
 {
   switch (params.mode)
   {
   case CalibMode::Calib_Flow_Rate:
     applyFlowRate(config, model);
+    return true;
+  case CalibMode::Calib_PA_Tower:
+    applyPaTower(config, model, params, plateOrigin);
+    return true;
+  case CalibMode::Calib_Vol_speed_Tower:
+    applyVolumetric(config, model, params, plateOrigin);
     return true;
   case CalibMode::Calib_VFA_Tower:
     applyVfa(config, model, params);

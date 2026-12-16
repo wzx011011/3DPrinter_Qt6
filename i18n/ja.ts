@@ -2092,6 +2092,18 @@
     <context>
         <name>CalibrationDialog</name>
         <message>
+            <source>设置压力提前（PA）范围和步长。</source>
+            <translation>圧力補正（PA）の範囲と増分を設定します。</translation>
+        </message>
+        <message>
+            <source>设置回抽长度范围和步长（mm）。</source>
+            <translation>リトラクション長さの範囲と増分（mm）を設定します。</translation>
+        </message>
+        <message>
+            <source>设置体积速度范围（mm³/s）。塔每升高 1 mm，流量增加一个步长。</source>
+            <translation>体積流量の範囲（mm³/s）を設定します。高さが 1 mm 増すごとに流量が 1 段階増えます。</translation>
+        </message>
+        <message>
             <source>按耗材流量上限自动调整层高</source>
             <translation>フィラメントの最大体積流量に合わせて積層ピッチを自動調整</translation>
         </message>
@@ -3404,6 +3416,22 @@ Inspect  printed tower: each band shows  corner quality で その limit; pick  
     </context>
     <context>
         <name>CalibrationViewModel</name>
+        <message>
+            <source>起始 PA 不能为负，步长至少为 0.001，范围至少包含一个步长。</source>
+            <translation>開始 PA は 0 以上、増分は 0.001 以上、範囲は増分以上にしてください。</translation>
+        </message>
+        <message>
+            <source>回抽塔 %1–%2 mm。选择拉丝和积料最少的区段。</source>
+            <translation>リトラクションタワー %1–%2 mm。糸引きや樹脂の塊が最も少ない段を選んでください。</translation>
+        </message>
+        <message>
+            <source>起始流量和步长须大于零，范围至少包含一个步长。</source>
+            <translation>開始流量と増分は正の値にし、範囲は増分以上にしてください。</translation>
+        </message>
+        <message>
+            <source>体积速度塔 %1–%2 mm³/s。检查从哪个高度开始出现挤出不足。</source>
+            <translation>体積流量タワー %1–%2 mm³/s。押出不足が始まる高さを確認してください。</translation>
+        </message>
         <message>
             <source>起始速度须大于 10 mm/s，步长须大于零，范围至少包含一个步长。</source>
             <translation>開始速度は 10 mm/s を超え、増分は正の値、範囲は増分以上にしてください。</translation>

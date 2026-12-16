@@ -2092,6 +2092,18 @@ Paramètres → Réseau → LAN Accès Code</translation>
     <context>
         <name>CalibrationDialog</name>
         <message>
+            <source>设置压力提前（PA）范围和步长。</source>
+            <translation>Définissez la plage et le pas de l’avance de pression (PA).</translation>
+        </message>
+        <message>
+            <source>设置回抽长度范围和步长（mm）。</source>
+            <translation>Réglez la plage et le pas de longueur de rétraction (mm).</translation>
+        </message>
+        <message>
+            <source>设置体积速度范围（mm³/s）。塔每升高 1 mm，流量增加一个步长。</source>
+            <translation>Définissez la plage de débit (mm³/s). Le débit augmente d’un pas par mm de hauteur.</translation>
+        </message>
+        <message>
             <source>按耗材流量上限自动调整层高</source>
             <translation>Adapter la hauteur de couche au débit maximal du filament</translation>
         </message>
@@ -3404,6 +3416,22 @@ Inspect le printed tower: each band shows le corner quality à son limit; pick l
     </context>
     <context>
         <name>CalibrationViewModel</name>
+        <message>
+            <source>起始 PA 不能为负，步长至少为 0.001，范围至少包含一个步长。</source>
+            <translation>La valeur PA initiale doit être positive ou nulle. Le pas minimal est de 0,001 et la plage doit couvrir au moins un pas.</translation>
+        </message>
+        <message>
+            <source>回抽塔 %1–%2 mm。选择拉丝和积料最少的区段。</source>
+            <translation>Tour de rétraction %1–%2 mm. Choisissez la section avec le moins de fils et de dépôts.</translation>
+        </message>
+        <message>
+            <source>起始流量和步长须大于零，范围至少包含一个步长。</source>
+            <translation>Le débit initial et le pas doivent être positifs. La plage doit couvrir au moins un pas.</translation>
+        </message>
+        <message>
+            <source>体积速度塔 %1–%2 mm³/s。检查从哪个高度开始出现挤出不足。</source>
+            <translation>Tour de débit %1–%2 mm³/s. Repérez la hauteur où commence la sous-extrusion.</translation>
+        </message>
         <message>
             <source>起始速度须大于 10 mm/s，步长须大于零，范围至少包含一个步长。</source>
             <translation>Commencez au-dessus de 10 mm/s avec un pas positif et une plage couvrant au moins un pas.</translation>

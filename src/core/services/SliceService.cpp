@@ -299,7 +299,7 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
       cp.shaper_type = job.calibShaperType;
       cp.nozzle_based_resize = job.calibNozzleBasedResize;
       cp.vfa_layer_height = job.calibVfaLayerHeight;
-      OWzx::CalibrationSliceOverlay::apply(config, *modelForSlicePtr, cp);
+      OWzx::CalibrationSliceOverlay::apply(config, *modelForSlicePtr, cp, job.plateOrigin.head<2>());
     }
     // Print::apply already builds layer ranges. A non-positive layer height
     // can stall it before the subsequent geometry validation is reached.

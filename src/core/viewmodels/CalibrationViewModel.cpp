@@ -323,12 +323,15 @@ void CalibrationViewModel::startImpl(const QVariantList &confirmation)
     }
 
     OWzx::VfaPlan plan;
-    if (calibItemId(m_selectedIndex) == QLatin1String("vfa_tower") && m_configVm) {
+    const auto itemId = calibItemId(m_selectedIndex);
+    if (m_configVm && (itemId == QLatin1String("max_volumetric_speed") || itemId == QLatin1String("vfa_tower"))) {
         material = m_configVm->calibrationMaterial(m_configVm->currentFilamentPreset());
         if (material.merged.isEmpty()) {
             emit calibrationStartRejected(tr("请选择有效的耗材预设。"));
             return;
         }
+    }
+    if (itemId == QLatin1String("vfa_tower") && m_configVm) {
         const bool resize = calibParam(QStringLiteral("nozzle_based_resize")).toBool();
         QList<double> heights;
         if (resize && m_vfaAutoAdjust && m_presetService) {
@@ -513,6 +516,16 @@ QString CalibrationViewModel::calibrationResultSummary() const
     // line; the printer-preset modes report their actual sweep and point at
     // the reading inputs instead of showing a fabricated K.
     const QString modeId = m_service->calibTypeId(m_selectedIndex);
+    if (modeId == QLatin1String("retraction_tune")) {
+        const auto ctx = makeRunContext(true);
+        return tr("回抽塔 %1–%2 mm。选择拉丝和积料最少的区段。")
+            .arg(ctx.start).arg(ctx.end);
+    }
+    if (modeId == QLatin1String("max_volumetric_speed")) {
+        const auto ctx = makeRunContext(true);
+        return tr("体积速度塔 %1–%2 mm³/s。检查从哪个高度开始出现挤出不足。")
+            .arg(ctx.start).arg(ctx.end);
+    }
     if (modeId == QLatin1String("vfa_tower")) {
         const auto ctx = makeRunContext(true);
         return tr("VFA 速度塔 %1–%2 mm/s。比较各段的竖纹，选择外墙速度。")
@@ -969,6 +982,12 @@ QString CalibrationViewModel::validateStartParamsImpl(QString *warning) const
 {
     if (!m_service || m_selectedIndex < 0)
         return {};
+    if (m_service->calibTypeId(m_selectedIndex) == QLatin1String("pa_tower")
+        && !OWzx::validPaTowerRange(calibStart(), calibEnd(), calibStep()))
+        return tr("起始 PA 不能为负，步长至少为 0.001，范围至少包含一个步长。");
+    if (m_service->calibTypeId(m_selectedIndex) == QLatin1String("max_volumetric_speed")
+        && !OWzx::validVolumetricRange(calibStart(), calibEnd(), calibStep()))
+        return tr("起始流量和步长须大于零，范围至少包含一个步长。");
     if (m_service->calibTypeId(m_selectedIndex) == QLatin1String("vfa_tower")
         && !OWzx::validVfaRange(calibStart(), calibEnd(), calibStep()))
         return tr("起始速度须大于 10 mm/s，步长须大于零，范围至少包含一个步长。");
