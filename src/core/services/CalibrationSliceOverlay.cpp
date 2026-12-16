@@ -315,6 +315,106 @@ void applyFlowRate(DynamicPrintConfig &config, Model &model)
 
 // Plater::calib_retraction and Plater::cut_horizontal. All changes are
 // private to the model and config handed to this worker's Print::apply.
+void cutTower(Model &model, double height, ModelObjectCutAttribute keep)
+{
+  auto *object = model.objects.front();
+  if (height >= object->bounding_box_exact().size().z())
+    return;
+  const Vec3d offset = object->instances.front()->get_offset();
+  Cut cut(object, 0, Geometry::translation_transform(height * Vec3d::UnitZ() - offset), keep);
+  const auto &parts = cut.perform_with_plane();
+  if (parts.empty())
+    throw std::runtime_error("Calibration tower cut produced no geometry");
+  model.delete_object(size_t(0));
+  for (const auto *part : parts)
+    model.add_object(*part)->ensure_on_bed();
+}
+
+// Plater::calib_VFA cuts in reference coordinates before scaling the bands.
+void applyVfa(DynamicPrintConfig &config, Model &model, const Calib_Params &params)
+{
+  if (!validVfaRange(params.start, params.end, params.step) ||
+      !std::isfinite(params.vfa_layer_height) || params.vfa_layer_height < 0)
+    throw std::invalid_argument("Invalid VFA range or layer height");
+  if (model.objects.size() != 1 || !model.objects.front() ||
+      model.objects.front()->instances.size() != 1 || model.objects.front()->volumes.empty())
+    throw std::invalid_argument("VFA calibration requires one tower");
+  const double nozzle = firstOrNaN(config, "nozzle_diameter");
+  if (!std::isfinite(nozzle) || nozzle <= 0)
+    throw std::invalid_argument("Missing VFA nozzle diameter");
+  const double height = vfa_base_block_height * ((params.end - params.start) / params.step + 1);
+  cutTower(model, height - EPSILON, ModelObjectCutAttribute::KeepLower);
+  auto *object = model.objects.front();
+  if (params.nozzle_based_resize) {
+    const double layer_height = params.vfa_layer_height > 0 ? params.vfa_layer_height : nozzle / 2;
+    const double xy = nozzle / vfa_base_nozzle_diameter;
+    const double z = vfa_layers_per_block * layer_height / vfa_base_block_height;
+    if (std::abs(xy - 1) > EPSILON || std::abs(z - 1) > EPSILON)
+      object->scale(xy, xy, z);
+    object->config.set_key_value("layer_height", new ConfigOptionFloat(layer_height));
+    config.set_key_value("initial_layer_print_height", new ConfigOptionFloat(layer_height));
+  }
+  object->ensure_on_bed();
+  object->config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
+  object->config.set_key_value("brim_width", new ConfigOptionFloat(3.0));
+  object->config.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
+  setAllElements<ConfigOptionBools>(config, "enable_overhang_speed", false);
+  config.set_key_value("resonance_avoidance", new ConfigOptionBool{false});
+  config.set_key_value("slow_down_layer_time", new ConfigOptionFloats { 0.0 });
+  config.set_key_value("timelapse_type", new ConfigOptionEnum<TimelapseType>(tlTraditional));
+  config.set_key_value("wall_loops", new ConfigOptionInt(1));
+  config.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+  config.set_key_value("top_shell_layers", new ConfigOptionInt(0));
+  config.set_key_value("bottom_shell_layers", new ConfigOptionInt(1));
+  config.set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
+  config.set_key_value("detect_thin_wall", new ConfigOptionBool(false));
+  config.set_key_value("spiral_mode", new ConfigOptionBool(true));
+  config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+  config.set_key_value("precise_z_height", new ConfigOptionBool(false));
+}
+
+// Plater::calib_temp, standard upright tower. Each labelled 5 C band is 10 mm.
+void applyTemperature(DynamicPrintConfig &config, Model &model, const Calib_Params &params)
+{
+  if (!validTemperatureRange(params.start, params.end, params.step))
+    throw std::invalid_argument("Invalid temperature tower range");
+  if (model.objects.size() != 1 || !model.objects.front() ||
+      model.objects.front()->instances.size() != 1 || model.objects.front()->volumes.empty())
+    throw std::invalid_argument("Temperature calibration requires one tower");
+  if (config.opt_bool("belt_printer"))
+    throw std::invalid_argument("A belt printer requires a dedicated temperature calibration model");
+  const double nozzle = firstOrNaN(config, "nozzle_diameter");
+  if (!std::isfinite(nozzle) || nozzle <= 0)
+    throw std::invalid_argument("Missing temperature tower nozzle diameter");
+
+  const auto top = std::lround((500 - params.end) / 5 + 1);
+  const auto bottom = std::lround((500 - params.start) / 5);
+  cutTower(model, top * 10.0 - EPSILON, ModelObjectCutAttribute::KeepLower);
+  if (bottom > 0)
+    cutTower(model, bottom * 10.0 + EPSILON, ModelObjectCutAttribute::KeepUpper);
+  auto *object = model.objects.front();
+  if (params.nozzle_based_resize) {
+    const double scale = nozzle / 0.4;
+    if (std::abs(scale - 1) > EPSILON)
+      object->scale(scale, scale, scale);
+    object->config.set_key_value("layer_height", new ConfigOptionFloat(nozzle / 2));
+    config.set_key_value("initial_layer_print_height", new ConfigOptionFloat(nozzle / 2));
+  }
+  object->ensure_on_bed();
+  config.set_key_value("resonance_avoidance", new ConfigOptionBool(false));
+  config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+  setAllElements<ConfigOptionInts>(config, "nozzle_temperature_initial_layer", int(params.start));
+  setAllElements<ConfigOptionInts>(config, "nozzle_temperature", int(params.start));
+  auto &settings = object->config;
+  settings.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
+  settings.set_key_value("brim_width", new ConfigOptionFloat(5.0));
+  settings.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
+  settings.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+  settings.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
+  settings.set_key_value("overhang_reverse", new ConfigOptionBool(false));
+  settings.set_key_value("precise_z_height", new ConfigOptionBool(false));
+}
+
 void applyRetraction(DynamicPrintConfig &config, Model &model, const Calib_Params &params)
 {
   if (!validRetractionRange(params.start, params.end, params.step))
@@ -352,17 +452,7 @@ void applyRetraction(DynamicPrintConfig &config, Model &model, const Calib_Param
   if (object->instances.empty() || object->volumes.empty())
     throw std::invalid_argument("Missing retraction tower geometry");
   const double height = 1.4 + (params.end - params.start) / params.step - EPSILON;
-  if (height >= object->bounding_box_exact().size().z())
-    return;
-  const Vec3d offset = object->instances.front()->get_offset();
-  Cut cut(object, 0, Geometry::translation_transform(height * Vec3d::UnitZ() - offset),
-          ModelObjectCutAttribute::KeepLower);
-  const auto &lower = cut.perform_with_plane();
-  if (lower.empty())
-    throw std::runtime_error("Retraction tower cut produced no geometry");
-  model.delete_object(size_t(0));
-  for (const auto *part : lower)
-    model.add_object(*part)->ensure_on_bed();
+  cutTower(model, height, ModelObjectCutAttribute::KeepLower);
 }
 } // namespace
 
@@ -374,6 +464,12 @@ bool apply(Slic3r::DynamicPrintConfig &config,
   {
   case CalibMode::Calib_Flow_Rate:
     applyFlowRate(config, model);
+    return true;
+  case CalibMode::Calib_VFA_Tower:
+    applyVfa(config, model, params);
+    return true;
+  case CalibMode::Calib_Temp_Tower:
+    applyTemperature(config, model, params);
     return true;
   case CalibMode::Calib_Retraction_tower:
     applyRetraction(config, model, params);

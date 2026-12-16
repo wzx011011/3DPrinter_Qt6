@@ -317,6 +317,8 @@ private slots:
   // SavePresetDialog for a read-only target, and the topbar menu reaches
   // the cornering / input-shaping modes.
   void flowRateResultControlsDriveFinePassAndSave();
+  void vfaTowerRequiresFlowConfirmation();
+  void temperatureTowerDialogValidatesAndStarts();
   void calibrationPrinterWriteBackOpensSaveAsDialog();
   void topbarCalibrationMenuReachesCorneringAndInputShaping();
   // WP10: the printhost_port Refresh button drives the core provider and
@@ -6550,6 +6552,143 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
   QCOMPARE(session.presets->presetValue(target, walls),
            session.presets->presetValue(session.initialPrint, walls));
 }
+static std::unique_ptr<QObject> showCalibrationPage(QQmlEngine *engine,
+                                                     CalibrationViewModel &vm,
+                                                     QQuickWindow &win)
+{
+  win.resize(1100, 800);
+  QQmlComponent component(engine);
+  component.setData("import QtQuick\nimport OWzx\nCalibrationPage { anchors.fill: parent }",
+                    QUrl(QStringLiteral("qrc:/qml/OWzx/pages/CalibrationHarness.qml")));
+  std::unique_ptr<QObject> page(component.createWithInitialProperties(
+      {{"calibrationVm", QVariant::fromValue<QObject *>(&vm)}}));
+  if (!page) { qWarning() << component.errorString(); return {}; }
+  qobject_cast<QQuickItem *>(page.get())->setParentItem(win.contentItem());
+  win.show();
+  if (!QTest::qWaitForWindowExposed(&win)) return {};
+  return page;
+}
+
+void QmlInteractiveUiTests::vfaTowerRequiresFlowConfirmation()
+{
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  PresetService presets;
+  presets.setUserPresetDir(dir.path());
+  const QString name = QStringLiteral("VFA test PLA");
+  QVERIFY(presets.createCustomPreset(PresetService::FilamentCat, name,
+      {{"filament_max_volumetric_speed", QVariantList{4.0}}, {"filament_type", QStringList{"PLA"}}}));
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  config.setCurrentFilamentPreset(name);
+  QCOMPARE(config.currentFilamentPreset(), name);
+  SliceService slice(&project);
+  CalibrationService service;
+  service.setProjectService(&project);
+  service.setSliceService(&slice);
+  CalibrationViewModel vm(&service);
+  vm.setConfigViewModel(&config);
+  vm.setPresetService(&presets);
+  QVERIFY(vm.selectItemById(QStringLiteral("vfa_tower")));
+  QmlScriptErrorCapture errors;
+  QQuickWindow win;
+  auto page = showCalibrationPage(engine_, vm, win);
+  QVERIFY(page);
+  pumpWindow(&win);
+  QVERIFY(clickItemCenter(&win, namedVisualChild(win.contentItem(), "calibration_run")));
+  auto *start = page->findChild<QQuickItem *>("vfaStartButton");
+  auto *adjust = page->findChild<QQuickItem *>("vfaAutoAdjust");
+  auto *confirm = page->findChild<QObject *>("vfaConfirm");
+  QVERIFY(start && adjust && confirm);
+  QTRY_VERIFY(start->isVisible() && adjust->isVisible());
+  pumpWindow(&win);
+  if (!shotsDir_.isEmpty())
+    QVERIFY(!grabRenderedFrame(&win, QStringLiteral("vfa.png")).isNull());
+  QVERIFY(adjust->property("checked").toBool());
+  QVERIFY(clickItemCenter(&win, adjust));
+  QVERIFY(!vm.property("vfaAutoAdjust").toBool());
+  QVERIFY(clickItemCenter(&win, start));
+  QTRY_VERIFY(confirm->property("visible").toBool());
+  QVERIFY(!project.loading() && !vm.isRunning());
+  QVERIFY(QMetaObject::invokeMethod(confirm, "reject"));
+  QTRY_VERIFY(!confirm->property("visible").toBool());
+  vm.respondToVfa(true);
+  QVERIFY(!project.loading() && !vm.isRunning());
+  QCOMPARE(project.modelCount(), 0);
+  QVERIFY(clickItemCenter(&win, adjust));
+  QVERIFY(clickItemCenter(&win, start));
+  QTRY_VERIFY(confirm->property("visible").toBool());
+  QSignalSpy done(&service, &CalibrationService::calibrationFinished);
+  QVERIFY(QMetaObject::invokeMethod(confirm, "accept"));
+  QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty(), 30000);
+  QVERIFY(done.first().first().toBool());
+  QVERIFY(vm.calibrationResultSummary().contains("VFA"));
+  QVERIFY(!vm.calibrationResultSummary().contains("200"));
+  QCOMPARE(vm.calibEnd(), 200.0);
+  QFile result(slice.outputPath());
+  QVERIFY(result.open(QIODevice::ReadOnly));
+  const auto code = result.readAll();
+  const auto first = code.indexOf(";Z:");
+  QVERIFY(first >= 0);
+  const double height = code.mid(first + 3, code.indexOf('\n', first) - first - 3).toDouble();
+  QVERIFY2(height > 0 && height < 0.2, qPrintable(QString::number(height)));
+  QVERIFY(code.contains("; spiral_mode = 1"));
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral("; "))));
+}
+
+void QmlInteractiveUiTests::temperatureTowerDialogValidatesAndStarts()
+{
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
+  ProjectService project;
+  SliceService slice(&project);
+  CalibrationService service;
+  service.setProjectService(&project);
+  service.setSliceService(&slice);
+  CalibrationViewModel vm(&service);
+  QVERIFY(vm.selectItemById(QStringLiteral("temp_tower")));
+  QmlScriptErrorCapture errors;
+  QQuickWindow win;
+  auto page = showCalibrationPage(engine_, vm, win);
+  QVERIFY(page);
+  pumpWindow(&win);
+  QVERIFY(clickItemCenter(&win, namedVisualChild(win.contentItem(), "calibration_run")));
+  auto *start = page->findChild<QQuickItem *>("temperatureStartButton");
+  auto *scale = page->findChild<QQuickItem *>("temperatureNozzleScale");
+  QVERIFY(start && scale);
+  QTRY_VERIFY_WITH_TIMEOUT(start->isVisible() && scale->isVisible(), 2000);
+  pumpWindow(&win);
+  if (!shotsDir_.isEmpty())
+    QVERIFY(!grabRenderedFrame(&win, QStringLiteral("temperature.png")).isNull());
+  QVERIFY(scale->property("checked").toBool());
+  QVERIFY(clickItemCenter(&win, scale));
+  QTRY_VERIFY(!vm.calibParam("nozzle_based_resize").toBool());
+  auto *field = page->findChild<QQuickItem *>("calibrationRangeStart");
+  QVERIFY(field);
+  auto edit = [&](const QString &text) {
+    field->forceActiveFocus();
+    QTest::keyClick(&win, Qt::Key_A, Qt::ControlModifier);
+    for (QChar digit : text)
+      QTest::keyClick(&win, Qt::Key(Qt::Key_0 + digit.digitValue()));
+    QTest::keyClick(&win, Qt::Key_Return);
+  };
+  edit("180");
+  QTRY_COMPARE(vm.calibStart(), 180.0);
+  QVERIFY(!start->isEnabled());
+  QVERIFY(!project.loading());
+  edit("200");
+  QTRY_VERIFY(start->isEnabled());
+  QSignalSpy done(&service, &CalibrationService::calibrationFinished);
+  QVERIFY(clickItemCenter(&win, start));
+  QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty(), 30000);
+  QVERIFY(done.first().first().toBool());
+  QVERIFY(vm.calibrationResultSummary().contains("200"));
+  QVERIFY(vm.calibrationResultSummary().contains("190"));
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral("; "))));
+}
+
 void QmlInteractiveUiTests::flowRateResultControlsDriveFinePassAndSave()
 {
   const ScopedTestProfile profile;
@@ -6575,16 +6714,8 @@ void QmlInteractiveUiTests::flowRateResultControlsDriveFinePassAndSave()
 
   QmlScriptErrorCapture errors;
   QQuickWindow win;
-  win.resize(1100, 800);
-  QQmlComponent component(engine_);
-  component.setData("import QtQuick\nimport OWzx\nCalibrationPage { anchors.fill: parent }",
-                    QUrl(QStringLiteral("qrc:/qml/OWzx/pages/FlowHarness.qml")));
-  std::unique_ptr<QObject> page(component.createWithInitialProperties(
-      {{"calibrationVm", QVariant::fromValue<QObject *>(&vm)}}));
-  QVERIFY2(page, qPrintable(component.errorString()));
-  qobject_cast<QQuickItem *>(page.get())->setParentItem(win.contentItem());
-  win.show();
-  QVERIFY(QTest::qWaitForWindowExposed(&win));
+  auto page = showCalibrationPage(engine_, vm, win);
+  QVERIFY(page);
   auto click = [&](const QString &id) {
     auto *item = page->findChild<QQuickItem *>(QStringLiteral("calibration_") + id);
     if (!item || !item->isVisible() || !item->isEnabled()) return false;

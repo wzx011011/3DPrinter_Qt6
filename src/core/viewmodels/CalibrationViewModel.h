@@ -57,6 +57,7 @@ class CalibrationViewModel : public QObject
     /// CalibrationService::setCalibRange so the edited sweep flows into
     /// setCalibParams -> startSlice. Re-emits on selectionChanged (new mode's
     /// defaults) and on the explicit setter (user edit).
+    Q_PROPERTY(bool vfaAutoAdjust MEMBER m_vfaAutoAdjust NOTIFY calibrationParamsChanged)
     Q_PROPERTY(double calibStart READ calibStart WRITE setCalibStart NOTIFY selectionChanged)
     Q_PROPERTY(double calibEnd READ calibEnd WRITE setCalibEnd NOTIFY selectionChanged)
     Q_PROPERTY(double calibStep READ calibStep WRITE setCalibStep NOTIFY selectionChanged)
@@ -176,6 +177,8 @@ public:
     double calibStart() const;
     double calibEnd() const;
     double calibStep() const;
+    Q_INVOKABLE QStringList temperatureRangeChoices() const;
+    Q_INVOKABLE void selectTemperatureRange(int index);
     void setCalibStart(double v);
     void setCalibEnd(double v);
     void setCalibStep(double v);
@@ -313,7 +316,10 @@ public:
     Q_INVOKABLE QString historyTimestamp(int index) const;
     Q_INVOKABLE void clearHistory();
 
+    Q_INVOKABLE void respondToVfa(bool accepted);
+
 signals:
+    void vfaConfirmationRequested(const QString &message);
     void selectionChanged();
     void runningChanged();
     void progressChanged();
@@ -336,6 +342,9 @@ public slots:
     void resetParameters();
 
 private:
+    bool m_vfaAutoAdjust = true;
+    QVariantList m_pendingVfa;
+    void startImpl(const QVariantList &confirmation);
     /// Run-context builder for CalibrationResultBatch: the CURRENT edited
     /// parameters when `snapshot` is false, the start-time snapshot
     /// otherwise. The printer dialect flags always read live (a flavor

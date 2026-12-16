@@ -1826,6 +1826,22 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
     endif()
 endif()
 
+# Qt's executable finalizer scans the entire source directory per target to
+# discover static QML plugins. On macOS with shared Qt, our NO_PLUGIN module
+# is linked directly and tests load Qt plugins dynamically. Keep the app's
+# import scan for deployment and leave static Qt configurations untouched.
+if(APPLE AND BUILD_TESTING)
+    get_target_property(_owzx_qml_type Qt6::Qml TYPE)
+    if(_owzx_qml_type STREQUAL "SHARED_LIBRARY")
+        get_property(_owzx_tests DIRECTORY PROPERTY TESTS)
+        foreach(_test IN LISTS _owzx_tests ITEMS PerfBench)
+            if(TARGET "${_test}")
+                set_property(TARGET "${_test}" PROPERTY QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
+            endif()
+        endforeach()
+    endif()
+endif()
+
 # I2 -- i18n 翻译文件
 set(owzx_translation_targets OWzxSlicer)
 if(TARGET QmlInteractiveUiTests)

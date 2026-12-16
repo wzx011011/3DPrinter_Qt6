@@ -40,6 +40,7 @@
 #include "core/services/SliceArtifactExtractor.h"
 #include "core/services/SliceConfigBuilder.h"
 #include "core/services/CalibrationService.h"
+#include "core/services/VfaPlan.h"
 #include "core/viewmodels/CalibrationViewModel.h"
 #include "core/services/SliceService.h"
 #include "core/services/PreviewRenderPackage.h"
@@ -91,7 +92,7 @@ namespace
     {
       const QString path = QDir::toNativeSeparators(it.next());
       // Phase 197 (FEAT-02) ships upstream calibration tower models under
-      // assets/calib/ (temperature_tower.stl, SpeedTestStructure.step, etc.).
+      // assets/calib/ (vfa.drc, SpeedTestStructure.step, etc.).
       // These are slice-input geometry, not import-format test fixtures, so
       // exclude the calib asset directory from the import-coverage scan.
       // v5.12: the 0632bae8 submodule baseline also ships calib geometry under
@@ -191,6 +192,9 @@ private slots:
   void calibrationTowerRefusesBusyProjectAndCancelsPendingLoad();
   void flowRateCoarseThenFineWithoutClearingPlate();
   void flowRateFineKeepsCoarseFilament();
+  void vfaTowerSlicesSpeedBands();
+  void temperatureTowerUsesDescendingBands_data();
+  void temperatureTowerUsesDescendingBands();
   void retractionTowerSlicesWithIsolatedOverrides();
   void test_config_injection_applies_preset_values();
   void userPrintOverridesSurviveStartupAndSlice();
@@ -1116,6 +1120,158 @@ void E2EWorkflowTests::flowRateCoarseThenFineWithoutClearingPlate()
   QCOMPARE(project.projectStateFingerprint(), edited);
   QVERIFY(project.objectNames().contains(QStringLiteral("Edited coupon")));
 #endif
+}
+
+void E2EWorkflowTests::vfaTowerSlicesSpeedBands()
+{
+  QFile asset(":/qml/assets/calib/vfa.drc");
+  QFile pinned(QStringLiteral(QT_TESTCASE_SOURCEDIR "/third_party/OrcaSlicer/resources/calib/vfa/vfa.drc"));
+  QVERIFY(asset.open(QIODevice::ReadOnly) && pinned.open(QIODevice::ReadOnly));
+  QCOMPARE(asset.readAll(), pinned.readAll());
+  ProjectService project;
+  SliceService slice(&project);
+  CalibrationService service;
+  service.setProjectService(&project);
+  service.setSliceService(&slice);
+  slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+  slice.setMergedPresetConfig({{"printable_height", 250.0}, {"nozzle_diameter", QVariantList{0.4}},
+      {"layer_height", 0.16}, {"initial_layer_print_height", 0.24}, {"wall_loops", 3},
+      {"use_relative_e_distances", true}, {"filament_max_volumetric_speed", QVariantList{20.0}}});
+  const int type = service.calibTypeIndexById(QStringLiteral("vfa_tower"));
+  QVERIFY(type >= 0);
+  service.setCalibRange(type, 40, 70, 10);
+  QSignalSpy done(&service, &CalibrationService::calibrationFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  service.startCalibration(type);
+  QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty(), 30000);
+  QVERIFY2(done.first().first().toBool(), qPrintable(failed.value(0).value(0).toString()));
+  QFile file(slice.outputPath());
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  const auto code = file.readAll();
+  // SpiralVase::process_layer appends a tapered pass at the same final Z for relative E.
+  QList<int> heights;
+  for (const auto &line : code.split('\n'))
+    if (line.startsWith(";Z:"))
+      heights.append(qRound(line.mid(3).toDouble() * 1000));
+  QCOMPARE(heights.size(), 101);
+  for (int i = 0; i < 100; ++i)
+    QCOMPARE(heights[i], (i + 1) * 200);
+  QCOMPARE(heights.last(), 20000);
+  QVERIFY(code.contains("; spiral_mode = 1"));
+  Slic3r::GCodeConfig config;
+  config.use_relative_e_distances.value = true;
+  Slic3r::GCodeReader reader;
+  reader.apply_config(config);
+  int layer = 0;
+  bool outer = false;
+  QMap<int, int> feeds;
+  reader.parse_buffer(code.toStdString(), [&](Slic3r::GCodeReader &state,
+                                             const Slic3r::GCodeReader::GCodeLine &line) {
+    if (line.raw().rfind(";LAYER_CHANGE", 0) == 0)
+      ++layer;
+    if (line.raw().rfind(";TYPE:", 0) == 0)
+      outer = line.raw().rfind(";TYPE:Outer wall", 0) == 0;
+    if (outer && line.cmd_is("G1") && line.extruding(state) && line.dist_XY(state) > 0.5f)
+      feeds[layer] = qRound(line.new_F(state));
+  });
+  for (int i = 2; i <= 100; ++i)
+    QCOMPARE(feeds.value(i), (40 + 10 * ((i - 1) / 25)) * 60);
+
+  OWzx::CalibrationMaterial material;
+  material.merged = {{"nozzle_diameter", QVariantList{0.4}}, {"layer_height", 0.16},
+                     {"outer_wall_line_width", 0.42}, {"filament_max_volumetric_speed", QVariantList{10.0}},
+                     {"min_layer_height", QVariantList{0.08}}, {"max_layer_height", QVariantList{0.28}}};
+  const QList<double> candidates{0.04, 0.12, 0.08, 0.16, 0.2};
+  const auto adjusted = OWzx::planVfa(material, 40, 200, 10, true, true, candidates);
+  QCOMPARE(adjusted.action, OWzx::VfaPlan::ReduceHeight);
+  QCOMPARE(adjusted.layerHeight, 0.12);
+  const auto reduced = OWzx::planVfa(material, 40, 400, 10, true, true, candidates);
+  QCOMPARE(reduced.action, OWzx::VfaPlan::ReduceSpeed);
+  QCOMPARE(reduced.layerHeight, 0.08);
+  QCOMPARE(reduced.end, 310.0);
+  const auto manual = OWzx::planVfa(material, 40, 400, 10, false, true, candidates);
+  QCOMPARE(manual.action, OWzx::VfaPlan::WarnLimit);
+  QCOMPARE(manual.layerHeight, 0.16);
+}
+
+void E2EWorkflowTests::temperatureTowerUsesDescendingBands_data()
+{
+  QTest::addColumn<double>("nozzle");
+  QTest::addColumn<bool>("resize");
+  QTest::addColumn<int>("height");
+  QTest::addColumn<int>("layers");
+  QTest::newRow("PLA-default") << 0.4 << true << 90 << 450;
+  QTest::newRow("PETG-scaled") << 0.6 << true << 75 << 250;
+  QTest::newRow("PETG-reference") << 0.6 << false << 50 << 250;
+}
+
+void E2EWorkflowTests::temperatureTowerUsesDescendingBands()
+{
+  QFETCH(double, nozzle);
+  QFETCH(bool, resize);
+  QFETCH(int, height);
+  QFETCH(int, layers);
+  ProjectService project;
+  SliceService slice(&project);
+  CalibrationService calibration;
+  calibration.setProjectService(&project);
+  calibration.setSliceService(&slice);
+  slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+  slice.setMergedPresetConfig({{"printable_height", 250.0}, {"nozzle_diameter", QVariantList{nozzle}},
+      {"layer_height", resize ? 0.16 : 0.2}, {"initial_layer_print_height", resize ? 0.24 : 0.2},
+      {"nozzle_temperature", QVariantList{207}}, {"nozzle_temperature_initial_layer", QVariantList{211}}});
+  const int type = calibration.calibTypeIndexById(QStringLiteral("temp_tower"));
+  QVERIFY(type >= 0);
+  CalibrationViewModel vm(&calibration);
+  QVERIFY(vm.selectItemById(QStringLiteral("temp_tower")));
+  const bool pla = nozzle == 0.4;
+  if (pla) {
+    QFile asset(":/qml/assets/calib/temperature_tower.drc");
+    QFile pinned(QStringLiteral(QT_TESTCASE_SOURCEDIR "/third_party/OrcaSlicer/resources/calib/temperature_tower/temperature_tower.drc"));
+    QVERIFY(asset.open(QIODevice::ReadOnly) && pinned.open(QIODevice::ReadOnly));
+    QVERIFY(asset.readAll() == pinned.readAll());
+  } else
+    vm.selectTemperatureRange(vm.temperatureRangeChoices().indexOf(QStringLiteral("PETG")));
+  QVERIFY(vm.setCalibParam("nozzle_based_resize", resize));
+  QSignalSpy done(&calibration, &CalibrationService::calibrationFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  vm.startCalibration();
+  QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty(), 30000);
+  QVERIFY2(done.takeFirst().first().toBool(), qPrintable(failed.value(0).value(0).toString()));
+  QFile file(slice.outputPath());
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  const auto code = file.readAll();
+  QCOMPARE(code.count(";LAYER_CHANGE"), layers);
+  QVERIFY(code.contains(";Z:" + QByteArray::number(height) + "\n"));
+  const auto first = QByteArray::number(pla ? 230 : 250);
+  QVERIFY(code.contains("; nozzle_temperature_initial_layer = " + first));
+  QVERIFY(code.contains("; nozzle_temperature = " + first));
+  QVERIFY(vm.calibrationResultSummary().contains(QString::fromLatin1(first)));
+  // The PLA tower has nine 10 mm blocks. Check actual firmware commands.
+  const QRegularExpression temp(QStringLiteral(R"(^M10[49]\b[^;\n]*?\bS(\d+))"),
+                                QRegularExpression::MultilineOption);
+  const QString text = QString::fromUtf8(code);
+  auto matches = temp.globalMatch(text);
+  QList<int> bands;
+  while (matches.hasNext()) {
+    const int t = matches.next().captured(1).toInt();
+    if (t > 0 && (bands.isEmpty() || bands.last() != t))
+      bands.append(t);
+  }
+  const QList<int> expected = pla ? QList<int>{230,225,220,215,210,205,200,195,190}
+                                  : QList<int>{250,245,240,235,230};
+  QCOMPARE(bands, expected);
+  if (pla) {
+    project.clearProject();
+    QSignalSpy loaded(&project, &ProjectService::loadFinished);
+    QVERIFY(project.loadFile(kObjPath));
+    QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+    QVERIFY(loaded.first().first().toBool());
+    const auto normal = sliceAndReadGcode(slice, project, "after_temperature_tower", nullptr);
+    QVERIFY2(normal.ok, qPrintable(normal.failReason));
+    QVERIFY(normal.gcode.contains("; nozzle_temperature_initial_layer = 211"));
+    QVERIFY(normal.gcode.contains("; nozzle_temperature = 207"));
+  }
 }
 
 void E2EWorkflowTests::retractionTowerSlicesWithIsolatedOverrides()

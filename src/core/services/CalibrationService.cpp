@@ -1,4 +1,6 @@
 #include "CalibrationService.h"
+#include "VfaPlan.h"
+#include <libslic3r/Flow.hpp>
 #include "core/services/CalibrationRange.h"
 #include "SliceService.h"
 #include "SliceConfigBuilder.h"
@@ -22,6 +24,62 @@
 
 #include <libslic3r/calib.hpp>
 #include <libslic3r/PrintConfig.hpp>
+
+// calib_dlg.cpp: VFA speed is limited by the active filament, not just the printer.
+OWzx::VfaPlan OWzx::planVfa(const CalibrationMaterial &material, double start, double end,
+                             double step, bool resize, bool autoAdjust,
+                             const QList<double> &compatibleHeights)
+{
+    using namespace Slic3r;
+    if (!validVfaRange(start, end, step))
+        throw std::invalid_argument("Invalid VFA speed range");
+    const auto config = SliceConfigBuilder::makeResolvedPlateConfig(material.merged, nullptr);
+    const auto first = [&](const char *key) {
+        const auto *option = config.option<ConfigOptionFloats>(key);
+        return option && !option->values.empty() ? option->values.front() : 0.0;
+    };
+    const double nozzle = first("nozzle_diameter");
+    const double volume = first("filament_max_volumetric_speed");
+    if (!(nozzle > 0) || !std::isfinite(nozzle))
+        throw std::invalid_argument("Invalid VFA nozzle diameter");
+    const double preset = config.opt_float("layer_height");
+    const double initial = resize || preset <= 0 ? nozzle / 2 : preset;
+    double width = config.get_abs_value("outer_wall_line_width", nozzle);
+    if (width <= 0)
+        width = config.get_abs_value("line_width", nozzle);
+    if (width <= 0)
+        width = nozzle;
+    const auto limit = [&](double height) {
+        const double area = Flow(width, height, nozzle).mm3_per_mm();
+        return area > 0 ? volume / area : 1e9;
+    };
+    const double reachable = limit(initial);
+    if (volume <= 0 || end <= reachable)
+        return {VfaPlan::Unchanged, initial, end, reachable};
+    if (resize && autoAdjust) {
+        const double low = first("min_layer_height");
+        const double high = first("max_layer_height");
+        double smallest = 0;
+        double best = 0;
+        for (double height : compatibleHeights) {
+            if (!std::isfinite(height) || height <= 0 || height < low - 1e-6 ||
+                (high > 0 && height > high + 1e-6))
+                continue;
+            if (!smallest || height < smallest)
+                smallest = height;
+            if (height <= initial + 1e-6 && height > best && limit(height) >= end)
+                best = height;
+        }
+        if (best > 0)
+            return {VfaPlan::ReduceHeight, best, end, limit(best)};
+        if (smallest > 0) {
+            const double speed = limit(smallest);
+            return {VfaPlan::ReduceSpeed, smallest,
+                    std::max(start + step, std::floor(speed / step) * step), speed};
+        }
+    }
+    return {VfaPlan::WarnLimit, initial, end, reachable};
+}
 
 namespace {
 const QString flowKey = QStringLiteral("filament_flow_ratio");
@@ -274,8 +332,8 @@ void CalibrationService::initCalibrationCatalog()
     tempTower.implemented = true;
     tempTower.startable = true;
     tempTower.calibMode = kCalibModeTempTower;
-    tempTower.calibStart = 190.0;
-    tempTower.calibEnd = 240.0;
+    tempTower.calibStart = 230.0;
+    tempTower.calibEnd = 190.0;
     tempTower.calibStep = 5.0;
     tempTower.printNumbers = true;
     tempTower.steps = {
@@ -384,17 +442,14 @@ void CalibrationService::initCalibrationCatalog()
         {"save",   tr("Save Result"), tr("Review result and save to filament preset.")}
     };
 
-    // Calib_VFA_Tower = 8 (calib.hpp:25). libslic3r GCode.cpp:4612 sweeps
-    // outer_wall_speed in 5mm height bands using start/end/step. Transparently
-    // dispatched via the generic calibMode != 0 path.
     CalibrationType vfaTower;
     vfaTower.id = "vfa_tower";
     vfaTower.name = tr("VFA Tower");
     vfaTower.icon = "";
     vfaTower.category = "slice";
-    vfaTower.description = tr("Volumetric flow artifact (VFA) test");
+    vfaTower.description = tr("Vertical fine artifacts (VFA) test");
     vfaTower.longDesc = tr(
-        "VFA (Volumetric Flow Artifact) calibration prints a speed tower so you "
+        "VFA (Vertical Fine Artifacts) calibration prints a speed tower so you "
         "can identify the outer wall speeds at which surface artifacts (vertical "
         "fine lines / ringing) appear for the selected filament.\n\n"
         "Use the result to choose a maximum outer wall speed that minimizes VFAs "
@@ -403,11 +458,9 @@ void CalibrationService::initCalibrationCatalog()
     vfaTower.implemented = true;
     vfaTower.startable = true;
     vfaTower.calibMode = kCalibModeVFA;
-    // Sweep outer_wall_speed across the tower (mm/s). 5mm bands per step,
-    // matching GCode.cpp:4613 (std::floor(print_z / 5.0) * step).
-    vfaTower.calibStart = 10.0;
-    vfaTower.calibEnd = 100.0;
-    vfaTower.calibStep = 5.0;
+    vfaTower.calibStart = 40.0;
+    vfaTower.calibEnd = 200.0;
+    vfaTower.calibStep = 10.0;
     vfaTower.printNumbers = true;
     vfaTower.steps = {
         {"start",  tr("Introduction"), tr("Learn when to use VFA calibration.")},
@@ -722,6 +775,7 @@ QVariant CalibrationService::calibParam(int typeIndex, const QString &fieldId) c
     if (fieldId == QLatin1String("end")) return t.calibEnd;
     if (fieldId == QLatin1String("step")) return t.calibStep;
     if (fieldId == QLatin1String("print_numbers")) return t.printNumbers;
+    if (fieldId == QLatin1String("nozzle_based_resize")) return t.nozzleBasedResize;
     if (fieldId == QLatin1String("test_model")) return t.testModel;
     if (fieldId == QLatin1String("freq_start_x")) return t.freqStartX;
     if (fieldId == QLatin1String("freq_end_x")) return t.freqEndX;
@@ -736,6 +790,10 @@ bool CalibrationService::setCalibParam(int typeIndex, const QString &fieldId, co
     if (typeIndex < 0 || typeIndex >= m_calibTypes.size())
         return false;
     CalibrationType &t = m_calibTypes[typeIndex];
+    if (fieldId == QLatin1String("nozzle_based_resize") && (t.calibMode == kCalibModeTempTower || t.calibMode == kCalibModeVFA)) {
+        t.nozzleBasedResize = value.toBool();
+        return true;
+    }
     if (fieldId == QLatin1String("start") || fieldId == QLatin1String("end")
         || fieldId == QLatin1String("step")
         || fieldId == QLatin1String("freq_start_x") || fieldId == QLatin1String("freq_end_x")
@@ -974,7 +1032,8 @@ void CalibrationService::startCalibration(int itemIndex)
     startWithMaterial(itemIndex, {});
 }
 
-void CalibrationService::startWithMaterial(int itemIndex, const OWzx::CalibrationMaterial &material)
+void CalibrationService::startWithMaterial(int itemIndex, const OWzx::CalibrationMaterial &material,
+                                           double vfaLayerHeight, double vfaEnd)
 {
     if (m_isRunning) return;
     if (itemIndex < 0 || itemIndex >= m_calibTypes.size()) return;
@@ -991,6 +1050,17 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
     }
     const int mode = m_calibTypes[itemIndex].calibMode;
     const auto &range = m_calibTypes[itemIndex];
+    if (mode == kCalibModeVFA && (!OWzx::validVfaRange(range.calibStart,
+            vfaEnd != 0 ? vfaEnd : range.calibEnd, range.calibStep)
+            || !std::isfinite(vfaLayerHeight) || vfaLayerHeight < 0)) {
+        emit calibrationFinished(false);
+        return;
+    }
+    if (mode == kCalibModeTempTower
+        && !OWzx::validTemperatureRange(range.calibStart, range.calibEnd, range.calibStep)) {
+        emit calibrationFinished(false);
+        return;
+    }
     if (mode == kCalibModeRetract
         && !OWzx::validRetractionRange(range.calibStart, range.calibEnd, range.calibStep)) {
         emit calibrationFinished(false);
@@ -1043,7 +1113,9 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
     // Calib_PA_Line / Calib_Flow_Rate / Calib_Temp_Tower branch and auto-generates calib G-code.
     // We never construct CalibPressureAdvanceLine directly (its only construction site is inside
     // do_export, needing a live GCode engine).
-    const auto &calibType = m_calibTypes[itemIndex];
+    auto calibType = m_calibTypes[itemIndex];
+    if (mode == kCalibModeVFA && vfaEnd != 0)
+        calibType.calibEnd = vfaEnd;
     // WP3: the selected test model travels to the slice (upstream
     // Calib_Params::test_model picks the tower model at add_model time).
     const int testModel = calibType.testModel;
@@ -1088,7 +1160,7 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
                 }
                 m_pendingCalibTowerLoad = true;
                 const auto loaded = connect(m_projectService, &ProjectService::loadFinished, this,
-                    [this, run = calibType, flow, path](bool ok, const QString &message) {
+                    [this, run = calibType, flow, path, vfaLayerHeight](bool ok, const QString &message) {
                         if (!m_pendingCalibTowerLoad) return;
                         m_pendingCalibTowerLoad = false;
                         if (!ok || !m_sliceService || m_sliceService->slicing() || m_sliceService->exportBusy()) {
@@ -1104,10 +1176,10 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
                         }
                         m_sliceService->setCalibParams(run.calibMode, run.calibStart, run.calibEnd,
                             run.calibStep, run.printNumbers, run.testModel, run.freqStartX,
-                            run.freqEndX, run.freqStartY, run.freqEndY, run.shaperType);
+                            run.freqEndX, run.freqStartY, run.freqEndY, run.shaperType, run.nozzleBasedResize, vfaLayerHeight);
                         m_sliceService->startCurrentPlate(m_material);
                     }, Qt::SingleShotConnection);
-                const bool started = flow
+                const bool started = flow || mode == kCalibModeTempTower || mode == kCalibModeVFA
                     ? m_projectService->loadCalibrationModel(path, ownsFlowModel ? m_flowSource : QString{})
                     : m_projectService->loadFile(path);
                 if (!started) {
@@ -1631,9 +1703,9 @@ void CalibrationService::setProjectService(ProjectService *project)
 
 // Phase 197 + Phase 241 (PAGE-03): map a CalibMode to its bundled tower-model
 // qrc path. Mirrors the per-mode add_model() call site in upstream Plater.cpp:
-//   calib_temp            -> resources/calib/temperature_tower/temperature_tower.stl  (Plater.cpp:9804)
+//   calib_temp            -> resources/calib/temperature_tower/temperature_tower.drc  (Plater.cpp:17521)
 //   calib_max_vol_speed   -> resources/calib/volumetric_speed/SpeedTestStructure.step (Plater.cpp:9853)
-//   calib_VFA             -> resources/calib/vfa/VFA.stl                              (Plater.cpp:9971)
+//   calib_VFA             -> resources/calib/vfa/vfa.drc (Plater.cpp:17849)
 //   calib_retraction      -> resources/calib/retraction/retraction_tower.drc         (Plater.cpp:17778)
 //   _calib_pa_tower       -> resources/calib/pressure_advance/tower_with_seam.stl    (Plater.cpp:9585)
 //   calib_flow_rate       -> resources/calib/filament_flow/flowrate-test-passN.3mf   (Plater.cpp:9784-9791)
@@ -1647,9 +1719,9 @@ QString CalibrationService::towerModelQrcPathForMode(int calibMode, int flowRate
     switch (calibMode) {
         // v5.16 (CIRC-02): symbolic cases — the old ints 6/7/8/9 predate the
         // upstream enum shift and no longer match the dispatched modes.
-        case kCalibModeTempTower: return QStringLiteral(":/qml/assets/calib/temperature_tower.stl");
+        case kCalibModeTempTower: return QStringLiteral(":/qml/assets/calib/temperature_tower.drc");
         case kCalibModeVolSpeed: return QStringLiteral(":/qml/assets/calib/SpeedTestStructure.step");
-        case kCalibModeVFA: return QStringLiteral(":/qml/assets/calib/VFA.stl");
+        case kCalibModeVFA: return QStringLiteral(":/qml/assets/calib/vfa.drc");
         case kCalibModeRetract: return QStringLiteral(":/qml/assets/calib/retraction_tower.drc");
         // Phase 241 (PAGE-03): PA Tower uses the upstream tower-with-seam
         // model; the engine sweeps PA per layer (GCode.cpp:3721).

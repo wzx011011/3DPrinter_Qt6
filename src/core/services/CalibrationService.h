@@ -61,6 +61,7 @@ struct CalibrationType
     double      freqEndY = 0.0;
     QString     shaperType;
     // Upstream Calib_Params::test_model (RadioGroup selection, 0-based).
+    bool        nozzleBasedResize = true;
     int         testModel = 0;
     // WP2/WP3: dialog parameter + save-step result metadata (calib_dlg.cpp).
     // Empty paramFields/resultFields = the legacy start/end/step-only modes.
@@ -212,7 +213,8 @@ public:
 
     // Actions
     Q_INVOKABLE void startCalibration(int itemIndex);
-    void startWithMaterial(int itemIndex, const OWzx::CalibrationMaterial &material);
+    void startWithMaterial(int itemIndex, const OWzx::CalibrationMaterial &material,
+                           double vfaLayerHeight = 0, double vfaEnd = 0);
     int runItem() const { return m_currentItem; }
     const OWzx::CalibrationMaterial &runMaterial() const { return m_material; }
     Q_INVOKABLE void cancelCalibration();

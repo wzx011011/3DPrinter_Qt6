@@ -9,7 +9,7 @@ class Model;
 }
 
 // CalibrationSliceOverlay - the generation-time job config overlay for the
-// flow, retraction and printer-preset calibration modes (upstream
+// flow, temperature, retraction and printer-preset calibration modes (upstream
 // Plater.cpp:17778-17838, 17916-18118). Upstream mutates the active calibration project's
 // printer / print / filament / object[0] configs before slicing so user
 // settings (resonance avoidance, low jerk/JD limits, active input shaper,
@@ -21,8 +21,10 @@ class Model;
 namespace OWzx::CalibrationSliceOverlay
 {
 /// Apply calibration overrides to the slice job only. Percentage flow tests
-/// use Plater::adjust_settings_for_flowrate_calib (17226-17347). Retraction uses
+/// use Plater::adjust_settings_for_flowrate_calib (17226-17347). Upright
+/// temperature towers use Plater::calib_temp (17520-17584). Retraction uses
 /// Plater::calib_retraction (17778-17838), including the horizontal cut.
+/// VFA uses Plater::calib_VFA (17843-17912) for band scaling and spiral mode.
 /// Input shaping and cornering use the rules below. Other modes return
 /// false and leave both the config and the model untouched.
 ///

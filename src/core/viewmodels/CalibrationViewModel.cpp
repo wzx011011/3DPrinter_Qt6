@@ -1,4 +1,5 @@
 #include "CalibrationViewModel.h"
+#include "core/services/VfaPlan.h"
 #include "core/services/CalibrationRange.h"
 #include "../services/CalibrationService.h"
 #include "../services/PresetService.h"
@@ -8,6 +9,7 @@
 #include "../services/OptionToggleRules.h"
 #include <QDateTime>
 #include <cmath>
+#include <utility>
 
 CalibrationViewModel::CalibrationViewModel(CalibrationService *service, QObject *parent)
     : QObject(parent), m_service(service)
@@ -277,6 +279,20 @@ void CalibrationViewModel::setHardwareOptions(bool lidar, bool bedLevel, bool vi
 
 void CalibrationViewModel::startCalibration()
 {
+    m_pendingVfa.clear();
+    startImpl({});
+}
+
+void CalibrationViewModel::respondToVfa(bool accepted)
+{
+    const auto pending = std::exchange(m_pendingVfa, {});
+    if (accepted && !pending.isEmpty() && m_configVm &&
+        calibItemId(m_selectedIndex) == QLatin1String("vfa_tower"))
+        startImpl(pending);
+}
+
+void CalibrationViewModel::startImpl(const QVariantList &confirmation)
+{
     if (m_selectedIndex < 0 || isRunning()) return;
     OWzx::CalibrationMaterial material;
     if (filamentPresetSaveSupported() && m_presetService) {
@@ -306,6 +322,54 @@ void CalibrationViewModel::startCalibration()
         return;
     }
 
+    OWzx::VfaPlan plan;
+    if (calibItemId(m_selectedIndex) == QLatin1String("vfa_tower") && m_configVm) {
+        material = m_configVm->calibrationMaterial(m_configVm->currentFilamentPreset());
+        if (material.merged.isEmpty()) {
+            emit calibrationStartRejected(tr("请选择有效的耗材预设。"));
+            return;
+        }
+        const bool resize = calibParam(QStringLiteral("nozzle_based_resize")).toBool();
+        QList<double> heights;
+        if (resize && m_vfaAutoAdjust && m_presetService) {
+            for (const auto &name : m_configVm->compatiblePrintPresetNames())
+                heights.append(m_presetService->presetValue(name, QStringLiteral("layer_height")).toDouble());
+        }
+        try {
+            plan = OWzx::planVfa(material, calibStart(), calibEnd(), calibStep(), resize,
+                                 m_vfaAutoAdjust, heights);
+        } catch (const std::exception &e) {
+            emit calibrationStartRejected(QString::fromUtf8(e.what()));
+            return;
+        }
+        QString prompt;
+        if (plan.action == OWzx::VfaPlan::ReduceHeight)
+            warning = tr("为达到目标速度，已将本次层高调至 %1 mm。").arg(plan.layerHeight);
+        if (plan.action == OWzx::VfaPlan::ReduceSpeed)
+            prompt = tr("流量限制下，%1 mm 层高约可达 %2 mm/s。改用该层高和 %3 mm/s 终速？")
+                .arg(plan.layerHeight).arg(plan.limit, 0, 'f', 1).arg(plan.end);
+        if (plan.action == OWzx::VfaPlan::WarnLimit)
+            prompt = tr("耗材流量限制了外墙速度，约为 %1 mm/s。高速度段可能相同，仍要继续吗？")
+                .arg(plan.limit, 0, 'f', 1);
+        if (!prompt.isEmpty())
+            prompt.prepend(QStringLiteral("%1 · %2–%3 mm/s (+%4)\n")
+                .arg(material.name).arg(calibStart()).arg(calibEnd()).arg(calibStep()));
+        // Compare the actual settings, never rounded or translated text. Only
+        // the message crosses QML, and a cancelled proposal cannot be replayed.
+        const QVariantList request{material.name, material.merged, calibStart(), calibEnd(),
+            calibStep(), resize, m_vfaAutoAdjust, int(plan.action), plan.layerHeight,
+            plan.end, plan.limit};
+        if (!confirmation.isEmpty() && request != confirmation) {
+            emit calibrationStartRejected(tr("参数已改变，请重新开始校准。"));
+            return;
+        }
+        if (!prompt.isEmpty() && confirmation.isEmpty()) {
+            m_pendingVfa = request;
+            emit vfaConfirmationRequested(prompt);
+            return;
+        }
+    }
+
     // WP2: snapshot the swept parameters for the save step -- readings
     // validate against the range this run actually used (plan 5.2 section
     // 2.4E), never against the possibly re-edited current values.
@@ -317,7 +381,7 @@ void CalibrationViewModel::startCalibration()
     m_lastRunParams.freqStartY = m_service ? m_service->calibParam(m_selectedIndex, QStringLiteral("freq_start_y")).toDouble() : 0.0;
     m_lastRunParams.freqEndY = m_service ? m_service->calibParam(m_selectedIndex, QStringLiteral("freq_end_y")).toDouble() : 0.0;
     m_lastRunParams.start = m_service ? m_service->calibTypeStart(m_selectedIndex) : 0.0;
-    m_lastRunParams.end = m_service ? m_service->calibTypeEnd(m_selectedIndex) : 0.0;
+    m_lastRunParams.end = plan.end > 0 ? plan.end : calibEnd();
     m_lastRunParams.shaperType = m_service ? m_service->calibParam(m_selectedIndex, QStringLiteral("shaper_type")).toString() : QString();
     m_lastRunParams.allowedShaperKeys = shaperTypeChoices();
     resetPrinterResults();
@@ -334,7 +398,7 @@ void CalibrationViewModel::startCalibration()
     if (m_service)
         m_service->setFlowRatePass(1);
     if (m_service && m_service->calibTypeStartable(m_selectedIndex))
-        m_service->startWithMaterial(m_selectedIndex, material);
+        m_service->startWithMaterial(m_selectedIndex, material, plan.layerHeight, plan.end);
     else
     {
         emit runningChanged();
@@ -449,6 +513,16 @@ QString CalibrationViewModel::calibrationResultSummary() const
     // line; the printer-preset modes report their actual sweep and point at
     // the reading inputs instead of showing a fabricated K.
     const QString modeId = m_service->calibTypeId(m_selectedIndex);
+    if (modeId == QLatin1String("vfa_tower")) {
+        const auto ctx = makeRunContext(true);
+        return tr("VFA 速度塔 %1–%2 mm/s。比较各段的竖纹，选择外墙速度。")
+            .arg(ctx.start).arg(ctx.end);
+    }
+    if (modeId == QLatin1String("temp_tower")) {
+        const auto ctx = makeRunContext(true);
+        return tr("温度塔 %1°C → %2°C。打印后对比各段，选择成形最稳定的温度。")
+            .arg(ctx.start).arg(ctx.end);
+    }
     const QString target = m_resultFilament.isEmpty() ? QString{} : m_resultFilament + QStringLiteral(" · ");
     if (m_service->calibTypeMode(m_selectedIndex) == CalibrationService::calibModeFlowRate()) {
         return target + QStringLiteral("Flow ratio = %1, nozzle = %2 mm")
@@ -509,6 +583,35 @@ double CalibrationViewModel::calibStep() const
 {
     if (!m_service || m_selectedIndex < 0) return 0.0;
     return m_service->calibTypeStep(m_selectedIndex);
+}
+
+namespace {
+// Temp_Calibration_Dlg::on_filament_type_changed. These choices only
+// seed the sweep range. They do not change the active filament preset.
+struct TemperatureRange { const char *material; int start; int end; };
+constexpr TemperatureRange temperatureRanges[] = {
+    {"PLA", 230, 190}, {"ABS/ASA", 270, 230}, {"PETG", 250, 230},
+    {"PCTG", 280, 240}, {"TPU", 240, 210}, {"PA-CF", 320, 280}, {"PET-CF", 320, 280}
+};
+}
+
+QStringList CalibrationViewModel::temperatureRangeChoices() const
+{
+    QStringList names;
+    for (const auto &range : temperatureRanges)
+        names.append(QString::fromLatin1(range.material));
+    names.append(tr("自定义"));
+    return names;
+}
+
+void CalibrationViewModel::selectTemperatureRange(int index)
+{
+    if (!m_service || isRunning() || calibItemId(m_selectedIndex) != QLatin1String("temp_tower")
+        || index < 0 || index > int(std::size(temperatureRanges)))
+        return;
+    const auto &range = temperatureRanges[index == int(std::size(temperatureRanges)) ? 0 : index];
+    m_service->setCalibRange(m_selectedIndex, range.start, range.end, 5);
+    emit selectionChanged();
 }
 
 void CalibrationViewModel::setCalibStart(double v)
@@ -866,6 +969,12 @@ QString CalibrationViewModel::validateStartParamsImpl(QString *warning) const
 {
     if (!m_service || m_selectedIndex < 0)
         return {};
+    if (m_service->calibTypeId(m_selectedIndex) == QLatin1String("vfa_tower")
+        && !OWzx::validVfaRange(calibStart(), calibEnd(), calibStep()))
+        return tr("起始速度须大于 10 mm/s，步长须大于零，范围至少包含一个步长。");
+    if (m_service->calibTypeId(m_selectedIndex) == QLatin1String("temp_tower")
+        && !OWzx::validTemperatureRange(calibStart(), calibEnd(), calibStep()))
+        return tr("起始温度不能超过 500°C，结束温度不能低于 155°C。请输入整数，每段降温 5°C，至少降温 5°C。");
     if (m_service->calibTypeId(m_selectedIndex) == QLatin1String("retraction_tune")
         && !OWzx::validRetractionRange(calibStart(), calibEnd(), calibStep()))
         return tr("回抽起点不能为负，步长必须大于零，范围至少要包含一个步长。");

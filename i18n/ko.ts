@@ -2092,6 +2092,26 @@
     <context>
         <name>CalibrationDialog</name>
         <message>
+            <source>按耗材流量上限自动调整层高</source>
+            <translation>필라멘트 유량 한도에 맞게 레이어 높이 자동 조정</translation>
+        </message>
+        <message>
+            <source>设置外墙速度范围和步长（mm/s）。</source>
+            <translation>외벽 속도 범위와 증가폭(mm/s)을 설정하세요.</translation>
+        </message>
+        <message>
+            <source>VFA 速度塔</source>
+            <translation>VFA 속도 타워</translation>
+        </message>
+        <message>
+            <source>从高温向低温打印，每段降低 5°C。</source>
+            <translation>높은 온도에서 시작해 구간마다 5°C씩 낮춰 출력합니다.</translation>
+        </message>
+        <message>
+            <source>按喷嘴直径自动缩放</source>
+            <translation>노즐 직경에 맞게 크기 자동 조정</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/CalibrationDialog.qml" line="121" />
             <source>校准</source>
             <translation>캘리브레이션</translation>
@@ -3054,17 +3074,15 @@ Over-extrusion 또는 under-extrusion 에서 high speeds indicates  need 용 이
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="337" />
-            <source>Volumetric flow artifact (VFA) test</source>
-            <translation>Volumetric 플로우 artifact (VFA) 테스트</translation>
+            <source>Vertical fine artifacts (VFA) test</source>
+            <translation>미세 세로 무늬(VFA) 테스트</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="338" />
-            <source>VFA (Volumetric Flow Artifact) calibration prints a speed tower so you can identify the outer wall speeds at which surface artifacts (vertical fine lines / ringing) appear for the selected filament.
+            <source>VFA (Vertical Fine Artifacts) calibration prints a speed tower so you can identify the outer wall speeds at which surface artifacts (vertical fine lines / ringing) appear for the selected filament.
 
 Use the result to choose a maximum outer wall speed that minimizes VFAs while keeping print time reasonable.</source>
-            <translation>VFA (Volumetric 플로우 Artifact) 캘리브레이션 prints  속도 tower so 사용자 할 수 있습니다 identify  outer 벽 speeds 에서 which 표면 artifacts (vertical fine lines / ringing) appear 용  선택됨 filament.
-
-사용  결과 으로 choose  maximum outer 벽 속도 that minimizes VFAs 중 keeping 인쇄 시간 reasonable.</translation>
+            <translation>속도 타워를 출력해 선택한 필라멘트의 세로 무늬를 비교하고 표면 품질과 출력 시간의 균형을 맞추는 외벽 속도를 선택합니다.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="344" />
@@ -3386,6 +3404,42 @@ Inspect  printed tower: each band shows  corner quality 에서 그의 limit; pic
     </context>
     <context>
         <name>CalibrationViewModel</name>
+        <message>
+            <source>起始速度须大于 10 mm/s，步长须大于零，范围至少包含一个步长。</source>
+            <translation>시작 속도는 10 mm/s보다 커야 합니다. 양수 증가폭과 한 단계 이상의 범위를 설정하세요.</translation>
+        </message>
+        <message>
+            <source>VFA 速度塔 %1–%2 mm/s。比较各段的竖纹，选择外墙速度。</source>
+            <translation>VFA 타워 %1–%2 mm/s. 세로 줄무늬를 비교해 외벽 속도를 선택하세요.</translation>
+        </message>
+        <message>
+            <source>参数已改变，请重新开始校准。</source>
+            <translation>설정이 변경되었습니다. 보정을 다시 시작하세요.</translation>
+        </message>
+        <message>
+            <source>耗材流量限制了外墙速度，约为 %1 mm/s。高速度段可能相同，仍要继续吗？</source>
+            <translation>유량에 따라 외벽 속도가 약 %1 mm/s로 제한됩니다. 고속 구간의 속도가 같을 수 있습니다. 계속할까요?</translation>
+        </message>
+        <message>
+            <source>流量限制下，%1 mm 层高约可达 %2 mm/s。改用该层高和 %3 mm/s 终速？</source>
+            <translation>높이 %1 mm에서 유량 한계는 약 %2 mm/s입니다. 이 높이와 최종 속도 %3 mm/s를 사용할까요?</translation>
+        </message>
+        <message>
+            <source>为达到目标速度，已将本次层高调至 %1 mm。</source>
+            <translation>목표 속도에 도달하도록 이번 레이어 높이를 %1 mm로 낮췄습니다.</translation>
+        </message>
+        <message>
+            <source>自定义</source>
+            <translation>사용자 지정</translation>
+        </message>
+        <message>
+            <source>温度塔 %1°C → %2°C。打印后对比各段，选择成形最稳定的温度。</source>
+            <translation>온도 타워 %1°C → %2°C. 출력한 구간을 비교해 가장 안정적으로 출력된 온도를 선택하세요.</translation>
+        </message>
+        <message>
+            <source>起始温度不能超过 500°C，结束温度不能低于 155°C。请输入整数，每段降温 5°C，至少降温 5°C。</source>
+            <translation>시작 온도는 500°C 이하, 종료 온도는 155°C 이상의 정수로 입력하세요. 시작 온도는 종료 온도보다 5°C 이상 높아야 합니다.</translation>
+        </message>
         <message>
             <source>请选择有效的耗材预设。</source>
             <translation>유효한 필라멘트 프리셋을 선택하세요.</translation>

@@ -114,6 +114,8 @@ struct SlicePlateJobInput
   double calibFreqStartY = 0.0;
   double calibFreqEndY = 0.0;
   std::string calibShaperType;
+  bool calibNozzleBasedResize = true;
+  double calibVfaLayerHeight = 0;
   QString loadCachedDataDir;  // AU-slicedata: per-job cache root (empty=off)
   OWzx::PreviewPackOptions packOptions;
   bool buildPreviewPackage = true;
@@ -295,6 +297,8 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
       cp.freqStartY = job.calibFreqStartY;
       cp.freqEndY = job.calibFreqEndY;
       cp.shaper_type = job.calibShaperType;
+      cp.nozzle_based_resize = job.calibNozzleBasedResize;
+      cp.vfa_layer_height = job.calibVfaLayerHeight;
       OWzx::CalibrationSliceOverlay::apply(config, *modelForSlicePtr, cp);
     }
     // Print::apply already builds layer ranges. A non-positive layer height
@@ -902,6 +906,8 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
     job.calibFreqStartY = calibSnapshot.freqStartY;
     job.calibFreqEndY = calibSnapshot.freqEndY;
     job.calibShaperType = calibSnapshot.shaperType;
+    job.calibNozzleBasedResize = calibSnapshot.nozzleBasedResize;
+    job.calibVfaLayerHeight = calibSnapshot.vfaLayerHeight;
     job.loadCachedDataDir = loadCachedDataDirSnapshot;
     // Capture on the GUI thread for the engine's ThumbnailsGeneratorCallback.
     job.plateThumbnail = projectService_->plateThumbnailImage(plateIndex);
@@ -2089,9 +2095,9 @@ void SliceService::setCalibParams(int mode, double start, double end, double ste
                                   bool printNumbers, int testModel,
                                   double freqStartX, double freqEndX,
                                   double freqStartY, double freqEndY,
-                                  const QString &shaperType)
+                                  const QString &shaperType, bool nozzleBasedResize, double vfaLayerHeight)
 {
   calibConfig_ = {mode,   start,       end,      step,    printNumbers, testModel,
                   freqStartX, freqEndX, freqStartY, freqEndY,
-                  shaperType.toStdString()};
+                  shaperType.toStdString(), nozzleBasedResize, vfaLayerHeight};
 }

@@ -10242,9 +10242,9 @@ void QmlUiAuditTests::v56CrossWorkstreamRegressionLocked()
   {
     const QDir sourceDir(QStringLiteral(QT_TESTCASE_SOURCEDIR));
     const QStringList towerModels = {
-      QStringLiteral("src/qml_gui/assets/calib/temperature_tower.stl"),
+      QStringLiteral("third_party/OrcaSlicer/resources/calib/temperature_tower/temperature_tower.drc"),
       QStringLiteral("src/qml_gui/assets/calib/SpeedTestStructure.step"),
-      QStringLiteral("src/qml_gui/assets/calib/VFA.stl"),
+      QStringLiteral("third_party/OrcaSlicer/resources/calib/vfa/vfa.drc"),
       QStringLiteral("third_party/OrcaSlicer/resources/calib/retraction/retraction_tower.drc"),
       QStringLiteral("src/qml_gui/assets/calib/ringing_tower.drc"),
       QStringLiteral("src/qml_gui/assets/calib/fast_tower_test.drc"),
@@ -10268,6 +10268,8 @@ void QmlUiAuditTests::v56CrossWorkstreamRegressionLocked()
     const auto assets = readSource(QStringLiteral("src/qml_gui/qml_assets.qrc"));
     QVERIFY(assets.contains(QStringLiteral("assets/calib/retraction_tower.drc")));
     QString calibSvcNoBundled = calibSvc;
+    calibSvcNoBundled.remove(QStringLiteral("temperature_tower.drc"));
+    calibSvcNoBundled.remove(QStringLiteral("vfa.drc"));
     calibSvcNoBundled.remove(QStringLiteral("retraction_tower.drc"));
     // The bundled upstream IS/cornering towers (Plater.cpp:17929-17932 /
     // 18060-18063 load exactly these three by Calib_Params::test_model).

@@ -446,3 +446,40 @@ QT_QPA_PLATFORM=offscreen build/ViewModelSmokeTests calibrationSaveToPresetWrite
 - 三轮 PerfBench 中位数为 40 万面加载 10 ms、切片 486 ms、预览解析 34 ms，200 万面加载 49 ms。首轮两种模型加载分别为 22 和 104 ms。
 - 临时签名 DMG 的 SHA-256 为 `d95cb31a0d5e98a32928f3eba7938f84ce7861efa997e541f9f397c3314d002a`。隔离安装核对了 283 个 arm64 Mach-O、工程往返及 248476 字节的 CLI G-code。上述窗口证据来自开发测试目标，最终安装版的 GUI 全流程单独验收。
 - 合并工作树的 macOS 离屏 CTest 排除 Windows 截图基线套件后，29/29 通过，Qt Test 共 1339 项通过、零失败、零跳过，耗时 273.41 秒。
+
+### MAC-14 普通热床温度塔
+
+在 macOS 27.0 的 Release 构建运行 `E2EWorkflowTests temperatureTowerUsesDescendingBands`。旧模型高 370 mm，限高 250 mm 时实测切片失败。改用上游 DRC 后校验资源字节、G-code 层数、末层高度、首层温度和实际 M104/M109 序列。
+
+| 温区 | 喷嘴 | 自动缩放 | 层数 | 成形高度 |
+|---|---|---|---:|---:|
+| PLA 230→190°C | 0.4 mm | 开 | 450 | 90 mm |
+| PETG 250→230°C | 0.6 mm | 开 | 250 | 75 mm |
+| PETG 250→230°C | 0.6 mm | 关 | 250 | 50 mm |
+
+各段降低 5°C。PLA 用例复用同一服务重切普通模型，首层及后续喷温恢复 211°C 和 207°C。离屏及独立 Cocoa/Metal 窗口运行 `QmlInteractiveUiTests temperatureTowerDialogValidatesAndStarts`，关闭自动缩放、输入 180→190°C 拒绝启动，再改为 200→190°C，点击启动并检查结果摘要。未实物打印。
+
+### MAC-15 配置耗时对照
+
+在同一 macOS、Qt 6.12 动态库和 Ninja Release 工作树比较 CMake 配置。变更前 20 份 `build/.qt/qml_imports/*_conf.cmake` 内容一致。测试和基准不再各自扫描目录发现静态 QML 插件后，主应用仍执行扫描。对比 `ctest --test-dir build -N` 和 Ninja 的 `-t commands -s` 输出，全部 30 项测试注册和 31 条可执行文件链接命令逐字节一致。单次配置 311.1 秒和 22.5 秒，不包含编译或测试运行时间。
+
+### MAC-16 VFA 速度塔
+
+- macOS 27.0 Release，固定上游 40c05129。原 STL 在 250 mm 打印限高下失败。改用上游 vfa.drc，资源逐字节核对。E2EWorkflowTests 的 `vfaTowerSlicesSpeedBands` 以 0.4 mm 喷嘴、0.16 mm 工艺层高、0.24 mm 首层高度和 20 mm³/s 上限实切 40–70 mm/s，步长 10 mm/s。
+- 开启按喷嘴缩放后，实测 100 个成形高度，从 0.2 到 20 mm。相对挤出时上游 SpiralVase.cpp 追加同高度的渐减挤出收尾圈，故有 101 个换层标记。逐层解析第 2–100 层带挤出的外墙移动，进给从 2400 mm/min 起，在第 26、51、76 层分别变为 3000、3600、4200 mm/min。
+- 流量计算另测 0.42 mm 线宽、10 mm³/s 上限。目标 200 mm/s 时取兼容工艺的 0.12 mm，目标 400 mm/s 时建议 0.08 mm、310 mm/s。关闭缩放保留 0.16 mm 并提示限速。
+- `QmlInteractiveUiTests vfaTowerRequiresFlowConfirmation temperatureTowerDialogValidatesAndStarts` 在独立用户目录用离屏和 Cocoa/Metal 通过。4 mm³/s 测试耗材下关闭自动调整，取消后工程为空，重复确认不会启动。重新启用后确认并实切，首层低于 0.2 mm，结果摘要显示调整后的范围，原终速输入仍为 200 mm/s。确认与取消通过弹窗 accept/reject 方法触发。未验证实际打印表面质量。
+
+### MAC-14 至 MAC-16 集成验证
+
+macOS 27.0 arm64、Qt 6.12.0、Release，关闭 QML 热加载。合并工作树的 29 套离屏 CTest 通过，326.48 秒，Qt Test 汇总 1345 项通过、0 失败、0 跳过。排除 Windows 截图套件 VisualRegressionTests。另用 Cocoa/Metal 运行温度塔和 VFA 两条窗口用例并检查画面。
+
+同机 PerfBench 三轮中位数（ms）。本批构建后首组三轮的切片时间为 623、636、554 ms。完整测试和打包退出后原二进制单独复测为 514、492、484 ms。两组均保留，未确定首组变慢的原因。
+
+| 测量 | 40 万面加载 | 切片 | 预览解析 | 200 万面加载 |
+|---|---:|---:|---:|---:|
+| MAC-13 | 10 | 486 | 34 | 49 |
+| 本批构建后 | 11 | 623 | 39 | 66 |
+| 本批单独复测 | 10 | 492 | 35 | 51 |
+
+本机临时签名 DMG 的 SHA-256 为 `e0a576a2ab14b6d550ab4492f11b38a7b276b315133bd5af6338ff0e5a3fe815`。隔离安装通过 283 个 arm64 Mach-O、版本与文件关联、工程往返及 248476 字节 CLI G-code 检查。窗口用例来自开发测试目标。最终安装副本的首启、导出及重开仍待验证。

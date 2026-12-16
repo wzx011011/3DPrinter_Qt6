@@ -2092,6 +2092,26 @@ zu assemble sie together.</translation>
     <context>
         <name>CalibrationDialog</name>
         <message>
+            <source>按耗材流量上限自动调整层高</source>
+            <translation>Schichthöhe automatisch an den maximalen Volumenstrom anpassen</translation>
+        </message>
+        <message>
+            <source>设置外墙速度范围和步长（mm/s）。</source>
+            <translation>Bereich und Schrittweite der Außenwandgeschwindigkeit festlegen (mm/s).</translation>
+        </message>
+        <message>
+            <source>VFA 速度塔</source>
+            <translation>VFA-Geschwindigkeitsturm</translation>
+        </message>
+        <message>
+            <source>从高温向低温打印，每段降低 5°C。</source>
+            <translation>Die Temperatur sinkt pro Abschnitt um 5 °C.</translation>
+        </message>
+        <message>
+            <source>按喷嘴直径自动缩放</source>
+            <translation>Automatisch an den Düsendurchmesser anpassen</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/CalibrationDialog.qml" line="121" />
             <source>校准</source>
             <translation>Kalibrierung</translation>
@@ -3054,17 +3074,15 @@ Over-extrusion oder under-extrusion bei high speeds indicates der need für dies
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="337" />
-            <source>Volumetric flow artifact (VFA) test</source>
-            <translation>Volumetric Fluss artifact (VFA) Test</translation>
+            <source>Vertical fine artifacts (VFA) test</source>
+            <translation>Test auf feine vertikale Streifen (VFA)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="338" />
-            <source>VFA (Volumetric Flow Artifact) calibration prints a speed tower so you can identify the outer wall speeds at which surface artifacts (vertical fine lines / ringing) appear for the selected filament.
+            <source>VFA (Vertical Fine Artifacts) calibration prints a speed tower so you can identify the outer wall speeds at which surface artifacts (vertical fine lines / ringing) appear for the selected filament.
 
 Use the result to choose a maximum outer wall speed that minimizes VFAs while keeping print time reasonable.</source>
-            <translation>VFA (Volumetric Fluss Artifact) Kalibrierung prints ein Geschwindigkeit tower so Sie können identify der outer Wand speeds bei which Oberfläche artifacts (vertical fine lines / ringing) appear für der ausgewählt filament.
-
-Verwenden der Ergebnis zu choose ein maximum outer Wand Geschwindigkeit that minimizes VFAs während keeping drucken Zeit reasonable.</translation>
+            <translation>Drucken Sie einen Geschwindigkeitsturm und vergleichen Sie die vertikalen Linien des gewählten Filaments. Wählen Sie eine Außenwandgeschwindigkeit, die Oberflächenqualität und Druckzeit ausbalanciert.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="344" />
@@ -3386,6 +3404,42 @@ Inspect der printed tower: each band shows der corner quality bei sein limit; pi
     </context>
     <context>
         <name>CalibrationViewModel</name>
+        <message>
+            <source>起始速度须大于 10 mm/s，步长须大于零，范围至少包含一个步长。</source>
+            <translation>Start über 10 mm/s. Die Schrittweite muss positiv sein und mindestens einmal in den Bereich passen.</translation>
+        </message>
+        <message>
+            <source>VFA 速度塔 %1–%2 mm/s。比较各段的竖纹，选择外墙速度。</source>
+            <translation>VFA-Turm %1–%2 mm/s. Vertikale Linien vergleichen und Außenwandgeschwindigkeit wählen.</translation>
+        </message>
+        <message>
+            <source>参数已改变，请重新开始校准。</source>
+            <translation>Einstellungen geändert. Kalibrierung neu starten.</translation>
+        </message>
+        <message>
+            <source>耗材流量限制了外墙速度，约为 %1 mm/s。高速度段可能相同，仍要继续吗？</source>
+            <translation>Der Volumenstrom begrenzt die Außenwände auf etwa %1 mm/s. Schnellere Abschnitte können gleich schnell sein. Fortfahren?</translation>
+        </message>
+        <message>
+            <source>流量限制下，%1 mm 层高约可达 %2 mm/s。改用该层高和 %3 mm/s 终速？</source>
+            <translation>Bei %1 mm erlaubt der Volumenstrom etwa %2 mm/s. Diese Schichthöhe und %3 mm/s als Endgeschwindigkeit verwenden?</translation>
+        </message>
+        <message>
+            <source>为达到目标速度，已将本次层高调至 %1 mm。</source>
+            <translation>Für die Zielgeschwindigkeit wurde die Schichthöhe für diesen Test auf %1 mm reduziert.</translation>
+        </message>
+        <message>
+            <source>自定义</source>
+            <translation>Benutzerdefiniert</translation>
+        </message>
+        <message>
+            <source>温度塔 %1°C → %2°C。打印后对比各段，选择成形最稳定的温度。</source>
+            <translation>Temperaturturm %1 °C → %2 °C. Vergleichen Sie die gedruckten Abschnitte und wählen Sie die Temperatur mit dem gleichmäßigsten Ergebnis.</translation>
+        </message>
+        <message>
+            <source>起始温度不能超过 500°C，结束温度不能低于 155°C。请输入整数，每段降温 5°C，至少降温 5°C。</source>
+            <translation>Geben Sie ganze Grad ein. Die Starttemperatur darf höchstens 500 °C betragen, die Endtemperatur mindestens 155 °C. Die Starttemperatur muss mindestens 5 °C über der Endtemperatur liegen.</translation>
+        </message>
         <message>
             <source>请选择有效的耗材预设。</source>
             <translation>Wählen Sie ein gültiges Filamentprofil aus.</translation>

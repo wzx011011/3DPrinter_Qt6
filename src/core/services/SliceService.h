@@ -514,7 +514,8 @@ public:
                       bool printNumbers = false, int testModel = 0,
                       double freqStartX = 0.0, double freqEndX = 0.0,
                       double freqStartY = 0.0, double freqEndY = 0.0,
-                      const QString &shaperType = QString());
+                      const QString &shaperType = QString(), bool nozzleBasedResize = true,
+                      double vfaLayerHeight = 0);
 
   /// v2.8 W3: inject AppSettingsService for persisted bed size lookup.
   void setAppSettings(AppSettingsService *appSettings) { appSettings_ = appSettings; }
@@ -650,6 +651,8 @@ private:
     double freqStartY = 0.0;
     double freqEndY = 0.0;
     std::string shaperType;
+    bool nozzleBasedResize = true;
+    double vfaLayerHeight = 0;
   } calibConfig_;
   QString m_loadCachedDataDir;  ///< AU-slicedata: --load-slicedata root (empty=off)
 

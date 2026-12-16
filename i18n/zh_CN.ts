@@ -1902,6 +1902,26 @@
     <context>
         <name>CalibrationDialog</name>
         <message>
+            <source>按耗材流量上限自动调整层高</source>
+            <translation>按耗材流量上限自动调整层高</translation>
+        </message>
+        <message>
+            <source>设置外墙速度范围和步长（mm/s）。</source>
+            <translation>设置外墙速度范围和步长（mm/s）。</translation>
+        </message>
+        <message>
+            <source>VFA 速度塔</source>
+            <translation>VFA 速度塔</translation>
+        </message>
+        <message>
+            <source>从高温向低温打印，每段降低 5°C。</source>
+            <translation>从高温向低温打印，每段降低 5°C。</translation>
+        </message>
+        <message>
+            <source>按喷嘴直径自动缩放</source>
+            <translation>按喷嘴直径自动缩放</translation>
+        </message>
+        <message>
             <location filename="../src/qml_gui/dialogs/CalibrationDialog.qml" line="+80" />
             <source>校准</source>
             <translation>校准</translation>
@@ -2838,17 +2858,15 @@ Over-extrusion or under-extrusion at high speeds indicates the need for this cal
         </message>
         <message>
             <location line="+3" />
-            <source>Volumetric flow artifact (VFA) test</source>
-            <translation>体积流量振纹（VFA）测试</translation>
+            <source>Vertical fine artifacts (VFA) test</source>
+            <translation>竖直细纹（VFA）测试</translation>
         </message>
         <message>
             <location line="+1" />
-            <source>VFA (Volumetric Flow Artifact) calibration prints a speed tower so you can identify the outer wall speeds at which surface artifacts (vertical fine lines / ringing) appear for the selected filament.
+            <source>VFA (Vertical Fine Artifacts) calibration prints a speed tower so you can identify the outer wall speeds at which surface artifacts (vertical fine lines / ringing) appear for the selected filament.
 
 Use the result to choose a maximum outer wall speed that minimizes VFAs while keeping print time reasonable.</source>
-            <translation>VFA（容积流量振纹）校准会打印速度塔，用于找出所选耗材外墙速度在何值开始出现表面振纹（竖直细纹/振铃）。
-
-根据结果选择既能最小化 VFA、又保持合理打印时间的最大外墙速度。</translation>
+            <translation>打印速度塔，对比所选耗材在不同外墙速度下的竖直细纹，选择兼顾表面质量和打印耗时的速度。</translation>
         </message>
         <message>
             <location line="+6" />
@@ -18315,6 +18333,42 @@ Please note that saving will overwrite the current preset.</source>
     </context>
     <context>
         <name>CalibrationViewModel</name>
+        <message>
+            <source>起始速度须大于 10 mm/s，步长须大于零，范围至少包含一个步长。</source>
+            <translation>起始速度须大于 10 mm/s，步长须大于零，范围至少包含一个步长。</translation>
+        </message>
+        <message>
+            <source>VFA 速度塔 %1–%2 mm/s。比较各段的竖纹，选择外墙速度。</source>
+            <translation>VFA 速度塔 %1–%2 mm/s。比较各段的竖纹，选择外墙速度。</translation>
+        </message>
+        <message>
+            <source>参数已改变，请重新开始校准。</source>
+            <translation>参数已改变，请重新开始校准。</translation>
+        </message>
+        <message>
+            <source>耗材流量限制了外墙速度，约为 %1 mm/s。高速度段可能相同，仍要继续吗？</source>
+            <translation>耗材流量限制了外墙速度，约为 %1 mm/s。高速度段可能相同，仍要继续吗？</translation>
+        </message>
+        <message>
+            <source>流量限制下，%1 mm 层高约可达 %2 mm/s。改用该层高和 %3 mm/s 终速？</source>
+            <translation>流量限制下，%1 mm 层高约可达 %2 mm/s。改用该层高和 %3 mm/s 终速？</translation>
+        </message>
+        <message>
+            <source>为达到目标速度，已将本次层高调至 %1 mm。</source>
+            <translation>为达到目标速度，已将本次层高调至 %1 mm。</translation>
+        </message>
+        <message>
+            <source>自定义</source>
+            <translation>自定义</translation>
+        </message>
+        <message>
+            <source>温度塔 %1°C → %2°C。打印后对比各段，选择成形最稳定的温度。</source>
+            <translation>温度塔 %1°C → %2°C。打印后对比各段，选择成形最稳定的温度。</translation>
+        </message>
+        <message>
+            <source>起始温度不能超过 500°C，结束温度不能低于 155°C。请输入整数，每段降温 5°C，至少降温 5°C。</source>
+            <translation>起始温度不能超过 500°C，结束温度不能低于 155°C。请输入整数，每段降温 5°C，至少降温 5°C。</translation>
+        </message>
         <message>
             <source>请选择有效的耗材预设。</source>
             <translation>请选择有效的耗材预设。</translation>

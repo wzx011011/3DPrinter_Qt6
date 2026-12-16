@@ -28,6 +28,11 @@ CxDialog {
 
     // U03: capability-gated options hide and force-unselect per upstream
     // update_cali (Calibration.cpp:210-254). Vibration is never gated.
+    readonly property bool temperatureTower: calibrationVm && calibrationVm.selectedIndex >= 0
+                                             && calibrationVm.calibItemId(calibrationVm.selectedIndex) === "temp_tower"
+    readonly property bool vfaTower: calibrationVm && calibrationVm.selectedIndex >= 0
+                                    && calibrationVm.calibItemId(calibrationVm.selectedIndex) === "vfa_tower"
+    readonly property bool localTower: temperatureTower || vfaTower
     readonly property bool caliRunning: root.calibrationVm ? root.calibrationVm.isRunning : false
     readonly property bool caliDone: root.calibrationVm
                                      ? (!root.calibrationVm.isRunning
@@ -102,8 +107,24 @@ CxDialog {
         reloadSteps()
         reloadParams()
     }
+    ConfirmDialog {
+        id: vfaConfirm
+        objectName: "vfaConfirm"
+        dialogTitle: qsTr("VFA 速度塔")
+        destructive: false
+        onRejected: root.calibrationVm.respondToVfa(false)
+        onAccepted: {
+            root.calibrationVm.respondToVfa(true)
+            if (root.calibrationVm.isRunning)
+                root.close()
+        }
+    }
     Connections {
         target: root.calibrationVm
+        function onVfaConfirmationRequested(message) {
+            vfaConfirm.message = message
+            vfaConfirm.open()
+        }
         function onSelectionChanged() { root.reloadParams(); root.reloadSteps() }
         function onCalibrationParamsChanged() { root.reloadParams() }
         function onCalibrationStartRejected(message) {
@@ -208,8 +229,9 @@ CxDialog {
         width: root.width - 50   // upstream body margins wxALL 25 (Calibration.cpp:164)
         spacing: Theme.spacingLG
 
-        // ---- Two-column body (Calibration.cpp:34-38/:116-123) ----
+        // The upright temperature tower is a local slice with no device steps.
         RowLayout {
+            visible: !root.localTower
             Layout.fillWidth: true
             spacing: 8
 
@@ -458,7 +480,7 @@ CxDialog {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: Theme.spacingXS
-            visible: root.calibrationVm
+            visible: !root.localTower && root.calibrationVm
                      && (root.caliRunning || root.calibrationVm.progress > 0)
 
             RowLayout {
@@ -506,13 +528,23 @@ CxDialog {
                 font.bold: true
             }
             Text {
-                text: qsTr("编辑扫描范围（起始 / 结束 / 步长），覆盖默认值")
+                text: root.vfaTower ? qsTr("设置外墙速度范围和步长（mm/s）。")
+                      : root.temperatureTower ? qsTr("从高温向低温打印，每段降低 5°C。")
+                                            : qsTr("编辑扫描范围（起始 / 结束 / 步长），覆盖默认值")
                 color: Theme.borderActive
                 font.pixelSize: Theme.fontSizeXS
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
             }
 
+            CxComboBox {
+                id: temperatureMaterial
+                objectName: "temperatureMaterial"
+                visible: root.temperatureTower
+                Layout.fillWidth: true
+                model: root.temperatureTower ? root.calibrationVm.temperatureRangeChoices() : []
+                onActivated: function(index) { root.calibrationVm.selectTemperatureRange(index) }
+            }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Theme.spacingMD
@@ -523,8 +555,10 @@ CxDialog {
                     Text { text: qsTr("起始"); color: Theme.borderActive; font.pixelSize: Theme.fontSizeXS }
                     CxTextField {
                         id: rangeStartField
+                        objectName: "calibrationRangeStart"
+                        onTextEdited: if (root.temperatureTower) temperatureMaterial.currentIndex = temperatureMaterial.count - 1
                         Layout.fillWidth: true
-                        text: root.calibrationVm ? root.calibrationVm.calibStart.toFixed(3) : "0"
+                        text: root.calibrationVm ? root.calibrationVm.calibStart.toFixed(root.temperatureTower ? 0 : 3) : "0"
                         validator: DoubleValidator {
                             bottom: 0.0
                             decimals: 4
@@ -536,7 +570,7 @@ CxDialog {
                             if (!root.calibrationVm) return
                             var v = parseFloat(text)
                             if (!isNaN(v)) root.calibrationVm.calibStart = v
-                            else text = root.calibrationVm.calibStart.toFixed(3)
+                            else text = root.calibrationVm.calibStart.toFixed(root.temperatureTower ? 0 : 3)
                         }
                     }
                 }
@@ -548,8 +582,10 @@ CxDialog {
                     Text { text: qsTr("结束"); color: Theme.borderActive; font.pixelSize: Theme.fontSizeXS }
                     CxTextField {
                         id: rangeEndField
+                        objectName: "calibrationRangeEnd"
+                        onTextEdited: if (root.temperatureTower) temperatureMaterial.currentIndex = temperatureMaterial.count - 1
                         Layout.fillWidth: true
-                        text: root.calibrationVm ? root.calibrationVm.calibEnd.toFixed(3) : "0"
+                        text: root.calibrationVm ? root.calibrationVm.calibEnd.toFixed(root.temperatureTower ? 0 : 3) : "0"
                         validator: DoubleValidator {
                             bottom: 0.0
                             decimals: 4
@@ -561,7 +597,7 @@ CxDialog {
                             if (!root.calibrationVm) return
                             var v = parseFloat(text)
                             if (!isNaN(v)) root.calibrationVm.calibEnd = v
-                            else text = root.calibrationVm.calibEnd.toFixed(3)
+                            else text = root.calibrationVm.calibEnd.toFixed(root.temperatureTower ? 0 : 3)
                         }
                     }
                 }
@@ -573,8 +609,10 @@ CxDialog {
                     Text { text: qsTr("步长"); color: Theme.borderActive; font.pixelSize: Theme.fontSizeXS }
                     CxTextField {
                         id: rangeStepField
+                        objectName: "calibrationRangeStep"
+                        readOnly: root.temperatureTower
                         Layout.fillWidth: true
-                        text: root.calibrationVm ? root.calibrationVm.calibStep.toFixed(4) : "0"
+                        text: root.calibrationVm ? root.calibrationVm.calibStep.toFixed(root.temperatureTower ? 0 : 4) : "0"
                         validator: DoubleValidator {
                             bottom: 0.0001
                             decimals: 4
@@ -586,15 +624,49 @@ CxDialog {
                             if (!root.calibrationVm) return
                             var v = parseFloat(text)
                             if (!isNaN(v)) root.calibrationVm.calibStep = v
-                            else text = root.calibrationVm.calibStep.toFixed(4)
+                            else text = root.calibrationVm.calibStep.toFixed(root.temperatureTower ? 0 : 4)
                         }
                     }
                 }
             }
 
-            // Reset to defaults: switching away and back to the mode reloads its
-            // hardcoded seeds (Phase 124 defaults). The text fields re-bind via
-            // the calibStart/calibEnd/calibStep NOTIFY on selectionChanged.
+            CxCheckBox {
+                id: towerResize
+                objectName: root.vfaTower ? "vfaNozzleScale" : "temperatureNozzleScale"
+                visible: root.localTower
+                text: qsTr("按喷嘴直径自动缩放")
+                checked: root.localTower && root.calibrationVm.calibParam("nozzle_based_resize")
+                onToggled: root.calibrationVm.setCalibParam("nozzle_based_resize", checked)
+            }
+            CxCheckBox {
+                objectName: "vfaAutoAdjust"
+                visible: root.vfaTower
+                enabled: towerResize.checked
+                text: qsTr("按耗材流量上限自动调整层高")
+                checked: root.vfaTower && root.calibrationVm.vfaAutoAdjust
+                onToggled: root.calibrationVm.vfaAutoAdjust = checked
+            }
+            Text {
+                visible: root.localTower && root._paramError !== ""
+                Layout.fillWidth: true
+                color: Theme.statusError
+                wrapMode: Text.WordWrap
+                text: root._paramError
+            }
+            CxButton {
+                objectName: root.vfaTower ? "vfaStartButton" : "temperatureStartButton"
+                visible: root.localTower
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("开始校准")
+                cxStyle: CxButton.Style.Primary
+                enabled: rangeStartField.acceptableInput && rangeEndField.acceptableInput
+                         && rangeStepField.acceptableInput && root._paramError === "" && !root.caliRunning
+                onClicked: {
+                    root.calibrationVm.startCalibration()
+                    if (root.calibrationVm.isRunning)
+                        root.close()
+                }
+            }
         }
 
         // WP3: metadata-driven dialog parameters for the printer-preset
