@@ -300,18 +300,46 @@ private slots:
 
     void testExportGcode3mfPerPlate()
     {
-        // The former (misnamed) --export-slicedata behavior lives on under
-        // its accurate name: per-plate .gcode.3mf files.
+        // Count invocations outside the G-code so a second run on the
+        // archive writer's private copy cannot go unnoticed.
         QTemporaryDir tmpDir;
         QVERIFY(tmpDir.isValid());
+#ifdef Q_OS_WIN
+        QFile script(tmpDir.filePath("rename.cmd"));
+        const QByteArray body = "@echo off\r\necho ran>>\"%~dp0calls.txt\"\r\n"
+                                "echo renamed.gcode>\"%~1.output_name\"\r\n";
+        const QString command = QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(script.fileName()));
+#else
+        QFile script(tmpDir.filePath("rename.sh"));
+        const QByteArray body = "echo ran >> \"${0%/*}/calls.txt\"\n"
+                                "echo renamed.gcode > \"$1.output_name\"\n";
+        const QString command = QStringLiteral("/bin/sh '%1'").arg(
+            script.fileName().replace("'", "'\\''"));
+#endif
+        QVERIFY(script.open(QIODevice::WriteOnly));
+        QCOMPARE(script.write(body), body.size());
+        script.close();
+        QFile settings(tmpDir.filePath("post.json"));
+        QVERIFY(settings.open(QIODevice::WriteOnly));
+        const auto json = QJsonDocument(QJsonObject{{"post_process", QJsonArray{command}}}).toJson();
+        QCOMPARE(settings.write(json), json.size());
+        settings.close();
         const QString g3Dir = tmpDir.path() + QStringLiteral("/g3mf");
         auto r = runCli({
             QStringLiteral("--load"), modelPath(QStringLiteral("profiles/hotend.stl")),
+            QStringLiteral("--load-settings"), settings.fileName(),
             QStringLiteral("--slice"),
             QStringLiteral("--export-gcode3mf"), g3Dir,
             QStringLiteral("--output-dir"), tmpDir.path() + QStringLiteral("/out")
         }, 120000);
-        QCOMPARE(r.exitCode, 0);
+        QVERIFY2(r.finished && r.exitStatus == QProcess::NormalExit && r.exitCode == 0,
+                 qPrintable(r.stderr_));
+        const QString renamed = tmpDir.filePath("out/renamed.gcode");
+        QVERIFY(validateGcode(renamed));
+        QVERIFY2(r.stdout_.contains("G-code written: " + renamed), qPrintable(r.stdout_));
+        QFile calls(tmpDir.filePath("calls.txt"));
+        QVERIFY(calls.open(QIODevice::ReadOnly | QIODevice::Text));
+        QCOMPARE(calls.readAll(), QByteArray("ran\n"));
         const QStringList files = QDir(g3Dir).entryList({QStringLiteral("*.gcode.3mf")}, QDir::Files);
         QVERIFY2(!files.isEmpty(), "export-gcode3mf must write per-plate .gcode.3mf files");
     }

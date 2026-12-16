@@ -8,6 +8,7 @@
 #include <libslic3r/CSGMesh/ModelToCSGMesh.hpp>        // X3: model_to_csgmesh
 #include <libslic3r/CSGMesh/PerformCSGMeshBooleans.hpp> // X3: mcut CSG union
 
+#include <filesystem>
 #include "core/services/ProjectService.h"
 #include "core/services/project/ProjectServiceInternal.h"
 #include "core/rendering/SceneRenderStore.h"
@@ -1142,9 +1143,6 @@ static bool storeArchive(ProjectSavePayload &payload, QString &errText)
 
 bool runStoreBbs3mf(ProjectSavePayload &payload, QString &errText, const std::atomic_bool *cancel)
 {
-  if (payload.sidecarBytes.isEmpty())
-    return storeArchive(payload, errText); // sliced-file archive uses the engine format
-
   const QString destination = QString::fromStdString(payload.params.path);
   const QFileInfo info(destination);
   QTemporaryDir staging(info.dir().absoluteFilePath(QStringLiteral(".owzx-XXXXXX")));
@@ -1156,6 +1154,17 @@ bool runStoreBbs3mf(ProjectSavePayload &payload, QString &errText, const std::at
   payload.params.path = staged.toStdString();
   if (!storeArchive(payload, errText))
     return false;
+  if (payload.sidecarBytes.isEmpty()) {
+    // Sliced archives have no OWzx sidecar. Keep the engine's .tmp path
+    // private and publish the finished ZIP on the same filesystem.
+    if (cancel && cancel->load())
+      return false;
+    std::error_code ec;
+    std::filesystem::rename(QFileInfo(staged).filesystemFilePath(), info.filesystemFilePath(), ec);
+    if (ec)
+      errText = QString::fromStdString(ec.message());
+    return !ec;
+  }
   if (!publishProjectArchive(staged, destination, payload.sidecarBytes, cancel)) {
     errText = ProjectService::tr("Unable to write OWzx plate state");
     return false;

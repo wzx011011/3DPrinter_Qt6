@@ -161,6 +161,7 @@ struct PlateSliceArtifacts {
 struct SliceStepTiming;
 
 struct PlateSliceResult {
+  quint64 resultId = 0;
   bool hasOutputFile() const;
 
   std::shared_ptr<const std::vector<SliceStepTiming>> stepTimeline;
@@ -394,6 +395,7 @@ public:
   Q_INVOKABLE QString plateCost(int plateIndex) const;
   Q_INVOKABLE int plateLayerCount(int plateIndex) const;
   Q_INVOKABLE QString plateOutputPath(int plateIndex) const;
+  quint64 plateResultId(int plateIndex) const;
   Q_INVOKABLE int plateResultSource(int plateIndex) const;
   Q_INVOKABLE bool activatePlateResult(int plateIndex);
   /// Batch 4A (slice_info): the per-plate slice_info capture (null when the
@@ -428,7 +430,8 @@ public:
   Q_INVOKABLE QString defaultExportGCodeFileName(int plateIndex = -1) const;
   Q_INVOKABLE bool exportGCodeToPath(const QString &targetPath);
   Q_INVOKABLE bool exportPlateGCodeToPath(int plateIndex, const QString &targetPath);
-  Q_INVOKABLE bool exportAllPlateGCodeToDirectory(const QString &directoryPath, const QString &baseName = QString());
+  Q_INVOKABLE bool exportAllPlateGCodeToDirectory(const QString &directoryPath, const QString &baseName = QString(),
+      const QStringList &approvedPaths = QStringList());
   Q_INVOKABLE void clearResults();
   /// Invalidate slice results and preview cache for one plate (targetPlateIndex >= 0)
   /// or all plates (targetPlateIndex < 0) while preserving persistent Slic3r::Print
@@ -581,6 +584,7 @@ signals:
   /// serious = upstream SeriousWarningNotificationLevel.
   void sliceStepWarning(const QString &message, bool serious);
   void exportStarted(const QString &stage);
+  void batchGcodeOverwriteRequested(const QString &directory, const QString &baseName, const QStringList &files);
   void exportFinished(const QString &filePath);
   void exportFailed(const QString &message);
 

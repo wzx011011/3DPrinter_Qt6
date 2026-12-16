@@ -1371,6 +1371,8 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
         refreshCollisionVolumes();
         emitSelectionClusterChanged(); });
 
+  connect(sliceService_, &SliceService::batchGcodeOverwriteRequested,
+          this, &EditorViewModel::batchGcodeOverwriteRequested);
   connect(sliceService_, &SliceService::slicingChanged, this, [this]()
           {
     if (sliceService_->slicing())

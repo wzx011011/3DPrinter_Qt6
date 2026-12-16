@@ -2267,8 +2267,7 @@ void E2EWorkflowTests::test_gcode_export_embeds_thumbnails_and_filename_format()
 // Batch 4A (post_process): the configured script runs on the exported G-code
 // (upstream BackgroundSlicingProcess::finalize_gcode) — a marker-appending
 // /bin/sh script must leave its line in the exported file, and a failing
-// script must fail the export (exportFailed) with nothing usable at the
-// destination.
+// script must fail the export without creating or replacing the destination.
 void E2EWorkflowTests::test_gcode_export_runs_post_process_scripts()
 {
   ProjectService project;
@@ -2343,6 +2342,35 @@ void E2EWorkflowTests::test_gcode_export_runs_post_process_scripts()
   QVERIFY2(gcodeBytes.contains("; POST_PROCESSED_MARKER"),
            "the post_process script must have appended its marker to the export");
 
+#ifdef HAS_LIBSLIC3R
+  const auto bytes = [](const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+  };
+  const QString archivePath = scriptDir.filePath("processed.gcode.3mf");
+  QFile sibling(archivePath + ".tmp");
+  QVERIFY(sibling.open(QIODevice::WriteOnly));
+  QCOMPARE(sibling.write("independent"), 11);
+  sibling.close();
+  const auto original = bytes(slice.outputPath());
+  QVERIFY(!original.isEmpty());
+  QSignalSpy packed(&project, &ProjectService::gcode3mfExportFinished);
+  QVERIFY(!project.exportGcode3mfAsync(0, slice.outputPath(), {{0, slice.outputPath()}}, slice.plateSliceInfos()));
+  QVERIFY(project.exportGcode3mfAsync(0, archivePath, {{0, slice.outputPath()}}, slice.plateSliceInfos()));
+  QTRY_COMPARE_WITH_TIMEOUT(packed.count(), 1, 30000);
+  QVERIFY2(packed.first().first().toBool(), qPrintable(packed.first().last().toString()));
+  QCOMPARE(bytes(slice.outputPath()), original);
+  QCOMPARE(bytes(sibling.fileName()), QByteArray("independent"));
+  mz_zip_archive archive{};
+  QVERIFY(Slic3r::open_zip_reader(&archive, QDir::toNativeSeparators(archivePath).toStdString()));
+  QByteArray plate(gcodeBytes.size(), Qt::Uninitialized);
+  const bool extracted = mz_zip_reader_extract_file_to_mem(
+      &archive, "Metadata/plate_1.gcode", plate.data(), plate.size(), 0);
+  Slic3r::close_zip_reader(&archive);
+  QVERIFY(extracted);
+  QCOMPARE(plate, gcodeBytes);
+#endif
+
   // ── Failure path: a script exiting non-zero fails the export cleanly ──
 #ifdef Q_OS_WIN
   const QString failingScript = scriptDir.filePath(QStringLiteral("failing.cmd"));
@@ -2399,6 +2427,46 @@ void E2EWorkflowTests::test_gcode_export_runs_post_process_scripts()
            "the script's stderr must reach the export failure reason");
   QVERIFY2(!QFileInfo::exists(failExportPath),
            "a failed post-processing export must leave no file at the destination");
+
+#ifdef HAS_LIBSLIC3R
+  // Mutate the script input before failing. Neither the cached slice nor the
+  // last successfully packed archive may change, even on this partial run.
+  const auto originalArchive = bytes(archivePath);
+  const auto secondSlice = bytes(slice.outputPath());
+  QVERIFY(!originalArchive.isEmpty() && !secondSlice.isEmpty());
+  auto infos = slice.plateSliceInfos();
+  infos[0].postProcessScripts.prepend(markerScriptCmd);
+  packed.clear();
+  QVERIFY(project.exportGcode3mfAsync(0, archivePath, {{0, slice.outputPath()}}, infos));
+  QTRY_COMPARE_WITH_TIMEOUT(packed.count(), 1, 30000);
+  QVERIFY(!packed.first().first().toBool());
+  QVERIFY2(packed.first().last().toString().contains("post-process boom"),
+           qPrintable(packed.first().last().toString()));
+  QCOMPARE(bytes(slice.outputPath()), secondSlice);
+  QCOMPARE(bytes(archivePath), originalArchive);
+#endif
+
+  // The successful, marker-bearing export must survive both replacement paths.
+  exportFail2.clear();
+  QVERIFY(slice.exportGCodeToPath(exportPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!exportOk2.isEmpty() || !exportFail2.isEmpty(), 30000);
+  QVERIFY(exportOk2.isEmpty());
+  QCOMPARE(exportFail2.count(), 1);
+  QVERIFY(exportFail2.first().first().toString().contains("post-process boom"));
+  QVERIFY(exported.open(QIODevice::ReadOnly));
+  QCOMPARE(exported.readAll(), gcodeBytes);
+  exported.close();
+
+  const auto batch = OWzx::GCodeExportService::copyPlateBatchChunked(
+      {{slice.outputPath(), exportPath, {failingScriptCmd}, {}}},
+      std::make_shared<std::atomic_bool>(false), {});
+  QVERIFY(!batch.cancelled);
+  QVERIFY(batch.exportedPaths.isEmpty());
+  QCOMPARE(batch.failureTarget, exportPath);
+  QVERIFY2(batch.failureReason.contains("post-process boom"), qPrintable(batch.failureReason));
+  QVERIFY(exported.open(QIODevice::ReadOnly));
+  QCOMPARE(exported.readAll(), gcodeBytes);
+  exported.close();
 
   QFile::remove(exportPath);
   QFile::remove(failExportPath);
@@ -4156,6 +4224,7 @@ void E2EWorkflowTests::test_export_all_plates_content_failure_and_cross_volume()
   {
     QTemporaryDir outDir(QDir::tempPath() + QStringLiteral("/owzx_export_all_content_XXXXXX"));
     QVERIFY2(outDir.isValid(), "temporary all-plate export directory should be available");
+    QSignalSpy overwrite(&slice, &SliceService::batchGcodeOverwriteRequested);
     QSignalSpy finishedSpy(&slice, &SliceService::exportFinished);
     QSignalSpy failedSpy(&slice, &SliceService::exportFailed);
     QVERIFY(finishedSpy.isValid() && failedSpy.isValid());
@@ -4168,8 +4237,37 @@ void E2EWorkflowTests::test_export_all_plates_content_failure_and_cross_volume()
                             .arg(failedSpy.isEmpty() ? QString() : failedSpy.constFirst().at(0).toString())));
     QCOMPARE(dirListing(outDir.path()),
              QStringList({QStringLiteral("allx_plate1.gcode"), QStringLiteral("allx_plate2.gcode")}));
-    QCOMPARE(hashFile(outDir.filePath(QStringLiteral("allx_plate1.gcode"))), hash0);
-    QCOMPARE(hashFile(outDir.filePath(QStringLiteral("allx_plate2.gcode"))), hash1);
+    const QString first = outDir.filePath(QStringLiteral("allx_plate1.gcode"));
+    const QString second = outDir.filePath(QStringLiteral("allx_plate2.gcode"));
+    QCOMPARE(hashFile(first), hash0);
+    QCOMPARE(hashFile(second), hash1);
+    QVERIFY(overwrite.isEmpty());
+
+    // A repeat export must wait for confirmation of the entire conflict list.
+    const QByteArray sentinel("keep this plate");
+    QFile existing(second);
+    QVERIFY(existing.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QCOMPARE(existing.write(sentinel), sentinel.size());
+    existing.close();
+    finishedSpy.clear();
+    QVERIFY(!slice.exportAllPlateGCodeToDirectory(outDir.path(), QStringLiteral("allx")));
+    QVERIFY(!slice.exportBusy());
+    QVERIFY(finishedSpy.isEmpty() && failedSpy.isEmpty());
+    QCOMPARE(overwrite.count(), 1);
+    const auto request = overwrite.takeFirst();
+    QCOMPARE(request.at(0).toString(), outDir.path());
+    QCOMPARE(request.at(1).toString(), QStringLiteral("allx"));
+    const auto files = request.at(2).toStringList();
+    QCOMPARE(files, (QStringList{first, second}));
+    QCOMPARE(hashFile(first), hash0);
+    QCOMPARE(hashFile(second), QCryptographicHash::hash(sentinel, QCryptographicHash::Sha256));
+
+    QVERIFY(slice.exportAllPlateGCodeToDirectory(request.at(0).toString(), request.at(1).toString(), files));
+    QTRY_VERIFY_WITH_TIMEOUT(!slice.exportBusy(), 30000);
+    QCOMPARE(finishedSpy.count(), 2);
+    QVERIFY(failedSpy.isEmpty() && overwrite.isEmpty());
+    QCOMPARE(hashFile(first), hash0);
+    QCOMPARE(hashFile(second), hash1);
   }
 
   // Pre-validation failure: plate 2's target path is occupied by a directory.
@@ -4319,6 +4417,19 @@ void E2EWorkflowTests::test_gcode_batch_export_service_failure_semantics()
                         QStringLiteral("c.gcode"),
                         QStringLiteral("out_plate1.gcode")}));
   QVERIFY2(QFileInfo::exists(srcA) && QFileInfo::exists(srcC), "batch export must preserve sources");
+
+  // Another writer may create a destination after the directory was checked.
+  const auto late = OWzx::GCodeExportService::copyPlateBatchChunked(
+      {{srcA, tgtB, {}, {}, false}}, cancelFlag, [&](int) {
+        QFile other(tgtB);
+        if (other.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+          other.write("independent");
+      });
+  QVERIFY(!late.failureReason.isEmpty());
+  QVERIFY(late.exportedPaths.isEmpty());
+  QFile independent(tgtB);
+  QVERIFY(independent.open(QIODevice::ReadOnly));
+  QCOMPARE(independent.readAll(), QByteArray("independent"));
 
   // Pre-cancelled batch: nothing is exported, outcome reports cancellation.
   const auto cancelledFlag = std::make_shared<std::atomic_bool>(true);

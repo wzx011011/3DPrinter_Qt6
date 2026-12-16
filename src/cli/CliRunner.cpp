@@ -702,9 +702,13 @@ int CliRunner::runExports(const QHash<int, QString> &slicedGcodes)
         // .gcode.3mf archives carry the same slice_info.config metadata the
         // GUI export writes (upstream CLI export path reads the same
         // background-process slice results).
-        const QMap<int, OWzx::PlateSliceExportInfo> sliceInfoByPlate =
+        QMap<int, OWzx::PlateSliceExportInfo> sliceInfoByPlate =
             sliceService_ ? sliceService_->plateSliceInfos()
                           : QMap<int, OWzx::PlateSliceExportInfo>{};
+        // These paths already contain the post-processed exports. Keep the
+        // slice metadata, but never run the scripts again while packing.
+        for (auto &info : sliceInfoByPlate)
+            info.postProcessScripts.clear();
         for (auto it = slicedGcodes.constBegin(); it != slicedGcodes.constEnd(); ++it) {
             const QString dest = exportGcode3mfDir_ + QStringLiteral("/")
                                  + baseName + QStringLiteral("_plate%1.gcode.3mf").arg(it.key() + 1);
@@ -938,9 +942,11 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
         bool exportDone = false;
         int exportExitCode = CLI_SLICING_ERROR;
         QString exportError;
+        QString exportedPath;
         QEventLoop exportLoop;
         connect(sliceService_, &SliceService::exportFinished,
-                &exportLoop, [&](const QString &) {
+                &exportLoop, [&](const QString &finalPath) {
+            exportedPath = finalPath;
             exportDone = true;
             exportExitCode = CLI_SUCCESS;
             if (exportLoop.isRunning())
@@ -977,7 +983,7 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
         }
 
         if (!quiet_)
-            out << "G-code written: " << gcodeDest << "\n";
+            out << "G-code written: " << exportedPath << "\n";
 
         // AU-slicedata: upstream export_cached_data per plate (dir/<plate+1>/obj_*.json).
         if (!exportSlicedataDir_.isEmpty()) {
@@ -995,10 +1001,9 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
                 out << "Slice data written: " << plateDir << "\n";
         }
 
-        // Phase 241 (CLI-02): record the per-plate gcode path so
-        // --export-slicedata can bundle them as .gcode.3mf.
+        // A post-processor can rename the file via .output_name.
         if (slicedGcodes)
-            slicedGcodes->insert(plate, gcodeDest);
+            slicedGcodes->insert(plate, exportedPath);
     }
 
     return CLI_SUCCESS;

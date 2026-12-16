@@ -5412,6 +5412,10 @@ To add presets for more printers, go to Printer Selection</translation>
     <context>
         <name>EditorViewModel</name>
         <message>
+            <source>打印盘或切片结果已更改，请重新导出。</source>
+            <translation>The plate or slice result has changed. Please export again.</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/editor/EditorCloneActions.cpp" line="113" />
             <source>Selection-clone</source>
             <translation>Selection-clone</translation>
@@ -21861,6 +21865,18 @@ and discard changes made in
     </context>
     <context>
         <name>main</name>
+        <message>
+            <source>覆盖已有 G-code 文件？</source>
+            <translation>Overwrite existing G-code files?</translation>
+        </message>
+        <message>
+            <source>目标文件夹中已有 %1 个同名文件。覆盖后无法恢复原文件。</source>
+            <translation>The destination folder contains %1 files with matching names. Overwriting them cannot be undone.</translation>
+        </message>
+        <message>
+            <source>覆盖</source>
+            <translation>Overwrite</translation>
+        </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="21" />
             <source>OWzx Slicer</source>

@@ -9738,10 +9738,50 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
   };
   show(0, QStringLiteral("plate-a"));
   if (QTest::currentTestFailed()) return;
+  // A current-plate export follows the selection guard. An explicit plate
+  // export remains valid while its original slice result is still available.
+  QTemporaryDir batchDir;
+  QVERIFY(batchDir.isValid());
+  QFile previous(batchDir.filePath(QStringLiteral("batch_plate6.gcode")));
+  QVERIFY(previous.open(QIODevice::WriteOnly));
+  QCOMPARE(previous.write("existing"), qint64(8));
+  previous.close();
+  QVERIFY(!editor->requestExportAllGCode(batchDir.path(), QStringLiteral("batch")));
+  auto *confirm = window->findChild<QObject *>(QStringLiteral("batchGcodeOverwriteDialog"));
+  QVERIFY(confirm);
+  QTRY_VERIFY(confirm->property("visible").toBool());
+  QVERIFY(confirm->property("message").toString().contains(QLatin1Char('1')));
+  QFile late(batchDir.filePath(QStringLiteral("batch_plate1.gcode")));
+  QVERIFY(late.open(QIODevice::WriteOnly));
+  QCOMPARE(late.write("new"), qint64(3));
+  late.close();
+  QVERIFY(QMetaObject::invokeMethod(confirm, "accept"));
+  QTRY_VERIFY(confirm->property("visible").toBool()
+              && confirm->property("message").toString().contains(QLatin1Char('2')));
+  QVERIFY(QMetaObject::invokeMethod(confirm, "reject"));
+  QTRY_VERIFY(!confirm->property("visible").toBool());
+  QVERIFY(previous.open(QIODevice::ReadOnly));
+  QCOMPARE(previous.readAll(), QByteArray("existing"));
+  QVERIFY(late.open(QIODevice::ReadOnly));
+  QCOMPARE(late.readAll(), QByteArray("new"));
+  QCOMPARE(QDir(batchDir.path()).entryList(QDir::Files).size(), 2);
+
+  const QString allExport = editor->gcodeExportIdentity(-2);
+  QVERIFY(!allExport.isEmpty());
+  const QString currentExport = editor->gcodeExportIdentity();
+  const QString plateExport = editor->gcodeExportIdentity(0);
+  QVERIFY(!currentExport.isEmpty() && !plateExport.isEmpty());
+  QVERIFY(editor->gcodeExportValidationError(currentExport).isEmpty());
+  QVERIFY(editor->gcodeExportValidationError(plateExport, 0).isEmpty());
   show(5, QStringLiteral("plate-b"));
   if (QTest::currentTestFailed()) return;
+  QVERIFY(!editor->gcodeExportValidationError(currentExport).isEmpty());
+  QVERIFY(editor->gcodeExportValidationError(allExport, -2).isEmpty());
+  QVERIFY(editor->gcodeExportValidationError(plateExport, 0).isEmpty());
+  QVERIFY(!editor->gcodeExportValidationError(plateExport, 5).isEmpty());
   show(0, QStringLiteral("plate-a-return"));
   if (QTest::currentTestFailed()) return;
+  QVERIFY(editor->gcodeExportValidationError(currentExport).isEmpty());
 
   // Six cards need more than the minimum window height. Navigate through
   // the preview rail itself, including wheel scrolling and real clicks.
@@ -9798,6 +9838,12 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
   QTRY_VERIFY(view->currentPreviewSnapshot() && view->currentPreviewSnapshot()->package
               && view->currentPreviewSnapshot()->package->resultId != first->resultId);
   QCOMPARE(view->currentPreviewSnapshot()->package->plateResultKey, first->plateResultKey);
+  QVERIFY(!editor->gcodeExportValidationError(currentExport).isEmpty());
+  QVERIFY(!editor->gcodeExportValidationError(plateExport, 0).isEmpty());
+  QVERIFY(!editor->gcodeExportValidationError(allExport, -2).isEmpty());
+  const QString freshExport = editor->gcodeExportIdentity();
+  QVERIFY(!freshExport.isEmpty());
+  QVERIFY(editor->gcodeExportValidationError(freshExport).isEmpty());
   if (native) {
     QTRY_VERIFY_WITH_TIMEOUT(!redrawn.isEmpty(), 10000);
     QCOMPARE(redrawn.first().at(1).toInt(), first->plateResultKey);

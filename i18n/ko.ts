@@ -5430,6 +5430,10 @@ Note: 노즐 온도, 베드 온도 및 최대 volumetric 속도 significantly af
     <context>
         <name>EditorViewModel</name>
         <message>
+            <source>打印盘或切片结果已更改，请重新导出。</source>
+            <translation>플레이트 또는 슬라이싱 결과가 변경되었습니다. 다시 내보내세요.</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/editor/EditorCloneActions.cpp" line="113" />
             <source>Selection-clone</source>
             <translation>Selection-clone</translation>
@@ -21940,6 +21944,18 @@ Please note that saving will overwrite the current preset.</source>
     </context>
     <context>
         <name>main</name>
+        <message>
+            <source>覆盖已有 G-code 文件？</source>
+            <translation>기존 G-code 파일을 덮어쓸까요?</translation>
+        </message>
+        <message>
+            <source>目标文件夹中已有 %1 个同名文件。覆盖后无法恢复原文件。</source>
+            <translation>대상 폴더에 이름이 같은 파일이 %1개 있습니다. 덮어쓰면 원래 파일을 복구할 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>覆盖</source>
+            <translation>덮어쓰기</translation>
+        </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="21" />
             <source>OWzx Slicer</source>

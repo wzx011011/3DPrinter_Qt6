@@ -5430,6 +5430,10 @@ Note: buse température, plateau température et max volumetric vitesse signific
     <context>
         <name>EditorViewModel</name>
         <message>
+            <source>打印盘或切片结果已更改，请重新导出。</source>
+            <translation>Le plateau ou le résultat du tranchage a changé. Relancez l’exportation.</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/editor/EditorCloneActions.cpp" line="113" />
             <source>Selection-clone</source>
             <translation>Selection-clone</translation>
@@ -21940,6 +21944,18 @@ et abandonner modifications made dans
     </context>
     <context>
         <name>main</name>
+        <message>
+            <source>覆盖已有 G-code 文件？</source>
+            <translation>Écraser les fichiers G-code existants ?</translation>
+        </message>
+        <message>
+            <source>目标文件夹中已有 %1 个同名文件。覆盖后无法恢复原文件。</source>
+            <translation>Le dossier cible contient %1 fichiers de même nom. Leur remplacement est irréversible.</translation>
+        </message>
+        <message>
+            <source>覆盖</source>
+            <translation>Écraser</translation>
+        </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="21" />
             <source>OWzx Slicer</source>

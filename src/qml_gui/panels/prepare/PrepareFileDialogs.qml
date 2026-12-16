@@ -12,16 +12,27 @@ Item {
 
     function openFile() { openFileDlg.open() }
     function openExportGCode() {
-        if (root.editorVm)
-            exportGCodeDlg.selectedFile = root.editorVm.defaultExportGCodeUrl()
+        if (!root.editorVm || exportGCodeDlg.visible)
+            return
+        exportGCodeDlg.exportIdentity = root.editorVm.gcodeExportIdentity()
+        exportGCodeDlg.selectedFile = root.editorVm.defaultExportGCodeUrl()
         exportGCodeDlg.open()
     }
     function openExportPlateGCode(plateIndex) {
-        if (!root.editorVm || plateIndex < 0)
+        if (!root.editorVm || plateIndex < 0 || exportPlateGCodeDlg.visible)
             return
         exportPlateGCodeDlg.targetPlateIndex = plateIndex
+        exportPlateGCodeDlg.exportIdentity = root.editorVm.gcodeExportIdentity(plateIndex)
         exportPlateGCodeDlg.selectedFile = root.editorVm.defaultExportGCodeUrl(plateIndex)
         exportPlateGCodeDlg.open()
+    }
+    function validateExport(identity, plateIndex) {
+        if (!root.editorVm)
+            return false
+        const error = root.editorVm.gcodeExportValidationError(identity, plateIndex)
+        if (error.length > 0)
+            Backend.postPlaterWarning(error)
+        return error.length === 0
     }
     function openReplaceWithStl() { replaceWithStlDlg.open() }
     function openAddModels() { addModelsToContextPlateDlg.open() }
@@ -207,12 +218,13 @@ Item {
     FileDialog {
         id: exportGCodeDlg
         objectName: "exportGCodeDlg"
+        property string exportIdentity: ""
         title: qsTr("导出 G-code")
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("G-code 文件 (*.gcode)")]
         defaultSuffix: "gcode"
         onAccepted: {
-            if (root.editorVm) {
+            if (root.validateExport(exportIdentity, -1)) {
                 root.editorVm.rememberGCodeDialogSelection(selectedFile)
                 root.editorVm.requestExportGCode(selectedFile.toString())
             }
@@ -222,13 +234,14 @@ Item {
     FileDialog {
         id: exportPlateGCodeDlg
         objectName: "exportPlateGCodeDlg"
+        property string exportIdentity: ""
         property int targetPlateIndex: -1
         title: qsTr("导出当前盘 G-code")
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("G-code 文件 (*.gcode)")]
         defaultSuffix: "gcode"
         onAccepted: {
-            if (root.editorVm && targetPlateIndex >= 0) {
+            if (targetPlateIndex >= 0 && root.validateExport(exportIdentity, targetPlateIndex)) {
                 root.editorVm.rememberGCodeDialogSelection(selectedFile)
                 root.editorVm.exportPlateGCodeToPath(targetPlateIndex, selectedFile.toString())
             }

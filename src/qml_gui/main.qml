@@ -83,7 +83,6 @@ ApplicationWindow {
     property string pendingGuardAction: ""
     property string pendingOpenPath: ""
     property bool openDialogGuardApproved: false
-    property bool gcode3mfExportAll: false  // AU-gcode3mf: dialog mode (single vs all plates)
     // AU-dirty guard flow (upstream Plater::close_with_confirm): tri-state
     // remembered choice (Backend.dirtyProjectChoice 0=ask/1=save/2=discard).
     property bool guardSaveInFlight: false
@@ -494,22 +493,38 @@ ApplicationWindow {
     // Plater.cpp:11436-11448). No defaultSuffix: the target carries a
     // double extension (.gcode.3mf) and the ViewModel appends it when
     // missing (upstream appends .3mf the same way, Plater.cpp:11546-11547).
+    function openGcode3mfExport(allPlates) {
+        const editor = Backend.editorViewModel
+        if (!editor || (exportGcode3mfDialog.item && exportGcode3mfDialog.item.visible))
+            return
+        exportGcode3mfDialog.setProp("exportAll", allPlates)
+        exportGcode3mfDialog.setProp("exportIdentity", editor.gcodeExportIdentity(allPlates ? -2 : -1))
+        exportGcode3mfDialog.setProp("selectedFile", editor.defaultExportGCodeUrl(-1, true))
+        exportGcode3mfDialog.open()
+    }
+
     CxDialogHost {
         id: exportGcode3mfDialog
         deferredGate: root.dialogsReady
         sourceComponent: FileDialog {
-        title: qsTr("保存切片文件")
-        fileMode: FileDialog.SaveFile
-        nameFilters: [qsTr("切片文件 (*.gcode.3mf)")]
-        onAccepted: {
-            if (Backend.editorViewModel) {
-                Backend.editorViewModel.rememberGCodeDialogSelection(selectedFile)
-                if (root.gcode3mfExportAll)
-                    Backend.editorViewModel.requestExportGcode3mfAll(selectedFile.toString())
+            objectName: "exportGcode3mfDialog"
+            property bool exportAll: false
+            property string exportIdentity: ""
+            title: qsTr("保存切片文件")
+            fileMode: FileDialog.SaveFile
+            nameFilters: [qsTr("切片文件 (*.gcode.3mf)")]
+            onAccepted: {
+                const editor = Backend.editorViewModel
+                if (!editor)
+                    return
+                if (!root.validateGcodeExport(exportIdentity, exportAll ? -2 : -1))
+                    return
+                editor.rememberGCodeDialogSelection(selectedFile)
+                if (exportAll)
+                    editor.requestExportGcode3mfAll(selectedFile.toString())
                 else
-                    Backend.editorViewModel.requestExportGcode3mf(selectedFile.toString())
+                    editor.requestExportGcode3mf(selectedFile.toString())
             }
-        }
         }
     }
 
@@ -532,17 +547,75 @@ ApplicationWindow {
         }
     }
 
-    // Latency 跟踪迁移：endLatency 在 currentPage 改变后触发
-    // (替代旧 onFrameSwapped + pendingSwitchTargetPage 逻辑 — Pitfall 3)
+    function validateGcodeExport(identity, plateIndex) {
+        const editor = Backend.editorViewModel
+        if (!editor)
+            return false
+        const error = editor.gcodeExportValidationError(identity, plateIndex)
+        if (error.length > 0)
+            Backend.postPlaterWarning(error)
+        return error.length === 0
+    }
+
+    function openAllGcodeExport() {
+        const editor = Backend.editorViewModel
+        if (!editor || (exportAllGcodeDialog.item && exportAllGcodeDialog.item.visible)
+                || (batchGcodeOverwrite.item && batchGcodeOverwrite.item.visible))
+            return
+        exportAllGcodeDialog.setProp("exportIdentity", editor.gcodeExportIdentity(-2))
+        exportAllGcodeDialog.open()
+    }
+
     CxDialogHost {
         id: exportAllGcodeDialog
         deferredGate: root.dialogsReady
         sourceComponent: FolderDialog {
-        title: qsTr("导出全部平板 G-code")
-        onAccepted: {
-            if (Backend.editorViewModel)
-                Backend.editorViewModel.requestExportAllGCode(selectedFolder.toString())
+            objectName: "exportAllGcodeDialog"
+            property string exportIdentity: ""
+            title: qsTr("导出全部平板 G-code")
+            onAccepted: {
+                if (root.validateGcodeExport(exportIdentity, -2))
+                    Backend.editorViewModel.requestExportAllGCode(selectedFolder.toString())
+            }
         }
+    }
+
+    CxDialogHost {
+        id: batchGcodeOverwrite
+        deferredGate: root.dialogsReady
+        sourceComponent: ConfirmDialog {
+            objectName: "batchGcodeOverwriteDialog"
+            property var pendingExport: null
+            dialogTitle: qsTr("覆盖已有 G-code 文件？")
+            message: qsTr("目标文件夹中已有 %1 个同名文件。覆盖后无法恢复原文件。")
+                     .arg(pendingExport ? pendingExport.files.length : 0)
+            confirmText: qsTr("覆盖")
+            onRejected: pendingExport = null
+            onAccepted: {
+                const request = pendingExport
+                pendingExport = null
+                // Rechecking the directory can immediately request a new
+                // confirmation. Finish closing this dialog before reopening.
+                Qt.callLater(function() {
+                    if (request && root.validateGcodeExport(request.identity, -2))
+                        Backend.editorViewModel.requestExportAllGCode(request.directory, request.baseName, request.files)
+                })
+            }
+        }
+    }
+
+    Connections {
+        target: Backend.editorViewModel
+        function onBatchGcodeOverwriteRequested(directory, baseName, files) {
+            if (!files.length || (batchGcodeOverwrite.item && batchGcodeOverwrite.item.visible))
+                return
+            batchGcodeOverwrite.setProp("pendingExport", {
+                directory: directory,
+                baseName: baseName,
+                files: files.slice(),
+                identity: Backend.editorViewModel.gcodeExportIdentity(-2)
+            })
+            batchGcodeOverwrite.open()
         }
     }
 
@@ -1111,11 +1184,7 @@ ApplicationWindow {
         // export_gcode_3mf, Plater.cpp:7298)
         sequence: "Ctrl+G"
         enabled: Backend.editorViewModel && Backend.editorViewModel.canExportGCode
-        onActivated: {
-            root.gcode3mfExportAll = false
-            exportGcode3mfDialog.setProp("selectedFile", Backend.editorViewModel.defaultExportGCodeUrl(-1, true))
-            exportGcode3mfDialog.open()
-        }
+        onActivated: root.openGcode3mfExport(false)
     }
     Shortcut {
         // Print plate (upstream Ctrl+Shift+G "Print plate",
@@ -1307,7 +1376,7 @@ ApplicationWindow {
                     openModelDialog.open()
                 }
                 onExportGcodeRequested: { const p = root.preparePage(); if (p) p.openExportDialog() }
-                onExportAllGcodeRequested: exportAllGcodeDialog.open()
+                onExportAllGcodeRequested: root.openAllGcodeExport()
                 onExportProjectRequested: exportProject3mfDialog.open()
                 onExportModelRequested: exportModelDialog.open()
                 onExportStlsRequested: exportStlsFolderDialog.open()
@@ -1366,19 +1435,11 @@ ApplicationWindow {
                 }
                 onImportConfigsRequested: importConfigsDialog.open()
                 // Phase 237 (VIEW-06): export plate sliced file (.gcode.3mf).
-                onExportSlicedFileRequested: {
-                    root.gcode3mfExportAll = false
-                    exportGcode3mfDialog.setProp("selectedFile", Backend.editorViewModel.defaultExportGCodeUrl(-1, true))
-                    exportGcode3mfDialog.open()
-                }
+                onExportSlicedFileRequested: root.openGcode3mfExport(false)
                 onExportProject3mfRequested: {
                     exportProject3mfDialog.open()
                 }
-                onExportAllGcode3mfRequested: {
-                    root.gcode3mfExportAll = true
-                    exportGcode3mfDialog.setProp("selectedFile", Backend.editorViewModel.defaultExportGCodeUrl(-1, true))
-                    exportGcode3mfDialog.open()
-                }
+                onExportAllGcode3mfRequested: root.openGcode3mfExport(true)
                 onBellClicked: notificationCenterPopup.open()
                 onWindowMinimizeRequested: root.showMinimized()
                 onWindowMaximizeRequested: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()

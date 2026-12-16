@@ -2641,11 +2641,15 @@ public:
   Q_INVOKABLE void cancelSlice();
   Q_INVOKABLE QString defaultExportGCodeFileName(int plateIndex = -1) const;
   Q_INVOKABLE QUrl defaultExportGCodeUrl(int plateIndex = -1, bool slicedProject = false) const;
+  // Keep the publication ID opaque to QML (quint64 exceeds JS integer precision).
+  Q_INVOKABLE QString gcodeExportIdentity(int plateIndex = -1) const;
+  Q_INVOKABLE QString gcodeExportValidationError(const QString &identity, int plateIndex = -1) const;
   Q_INVOKABLE void rememberGCodeDialogSelection(const QUrl &file);
   Q_INVOKABLE bool requestExportGCode(const QString &targetPath);
   Q_INVOKABLE void requestExportPlateGCode(int plateIndex);
   Q_INVOKABLE bool exportPlateGCodeToPath(int plateIndex, const QString &targetPath);
-  Q_INVOKABLE bool requestExportAllGCode(const QString &directoryPath, const QString &baseName = QString());
+  Q_INVOKABLE bool requestExportAllGCode(const QString &directoryPath, const QString &baseName = QString(),
+      const QStringList &approvedPaths = QStringList());
   /// 请求切换到预览页面（对齐上游 Plater::priv::on_preview）
   Q_INVOKABLE void switchToPreview();
   Q_INVOKABLE bool canActivateGizmo(int gizmoMode) const;
@@ -3005,6 +3009,7 @@ signals:
   /// zoom onto that plate.
   void sliceAllAdvanced(int plateIndex);
   void plateGCodeExportRequested(int plateIndex);
+  void batchGcodeOverwriteRequested(const QString &directory, const QString &baseName, const QStringList &files);
   /// MP9-followup (dev plan 多盘 2026-10-20): per-slice progress ticks for
   /// the rail's live percentage label — a dedicated carrier so the hot
   /// per-percent updates do NOT ride plateChanged (which rebuilds the rail's

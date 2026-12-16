@@ -4496,6 +4496,10 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <context>
         <name>EditorViewModel</name>
         <message>
+            <source>打印盘或切片结果已更改，请重新导出。</source>
+            <translation>打印盘或切片结果已更改，请重新导出。</translation>
+        </message>
+        <message>
             <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="+1083" />
             <source>Text volume updated</source>
             <translation>文字部件已更新</translation>
@@ -17132,6 +17136,18 @@ Please note that saving will overwrite the current preset.</source>
     </context>
     <context>
         <name>main</name>
+        <message>
+            <source>覆盖已有 G-code 文件？</source>
+            <translation>覆盖已有 G-code 文件？</translation>
+        </message>
+        <message>
+            <source>目标文件夹中已有 %1 个同名文件。覆盖后无法恢复原文件。</source>
+            <translation>目标文件夹中已有 %1 个同名文件。覆盖后无法恢复原文件。</translation>
+        </message>
+        <message>
+            <source>覆盖</source>
+            <translation>覆盖</translation>
+        </message>
         <message>
             <location filename="../src/qml_gui/main.qml" line="+301" />
             <source>打开模型文件</source>

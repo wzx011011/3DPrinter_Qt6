@@ -607,3 +607,13 @@ macOS 27.0 本机 `build/mac32final-TYLa6h` 全量构建通过，离屏 CTest �
 - `build/mac34-HstlTt/before.log` 复现第二槽保存成功后旧工程值 0.019 仍遮蔽新值 0.037。`ViewModelSmokeTests::calibrationPaLineUsesSelectedFilamentForSliceAndSave` 通过校准历史明确启用并写入，重存和重开后实切核对 PA 和喷温。第一槽不变，第二槽工程 233°C、预设 229°C。`calibrationSaveToPresetWritesPresetValues` 验证流量值展开和喷嘴列重排保护。
 - `build/mac34final-R2wTyY` 的 macOS 27.0 全量构建及离屏 CTest 排除 VisualRegressionTests 后 29/29，336.67 秒，QtTest 1,368 通过、零失败和跳过。三轮中位数与 MAC-33 对照，200 万面加载 52 → 49 ms，40 万面切片 484 → 481 ms，预览解析 33 → 34 ms。
 - 临时签名 DMG 的 SHA-256 为 `26920db8be1e26dd082190109ea6cb561fe9f87913d3bcb73a27c43f11d733cb`。隔离安装验证 283 个 arm64 Mach-O，生成 248,476 字节 G-code。另用包内 CLI 对 Block20XY 指定双槽 PA 0.014/0.037，仅第二槽启用。重开前后各一条 `SET_PRESSURE_ADVANCE ADVANCE=0.037`，8,971 条指令一致。单槽重开保持 213/215°C。本轮未操作原生保存框、Metal 窗口或实物打印。
+
+### MAC-35 导出结果归属和失败保护
+
+上游 `BackgroundSlicingProcess.cpp:865–888`、`PostProcessor.cpp:400–510` 在副本上执行后处理并读取输出名。参照 `Plater.cpp` 的覆盖确认，目录批量导出先核对全部冲突，再逐盘提交。中途某盘失败时保留此前已成功的盘，停止后续盘。
+
+- `build/mac35-TBI0tR/log` 和 `build/mac35-MZavDY/log` 使用 Block20XY、预置同名 G-code 和退出码 7 的脚本。旧版报错后原件消失，修正版返回失败且保留原文。`CliTests::testExportGcode3mfPerPlate` 检查改名后的文件与切片包，脚本仅执行一次。
+- `E2EWorkflowTests` 的后处理、批量失败与跨卷用例覆盖目标原件、同名 .tmp、源切片、归档内 G-code、确认后重写和预检后出现的新文件。
+- `QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult` 用两份切片验证切盘、重切时的结果身份。首次确认期间同名文件从一个变为两个，第二次提示取消后两份原件均保留。
+- `build/mac35final-oG7cHd` 在 macOS 27.0 全量构建，离屏 CTest 排除 VisualRegressionTests 后 29/29 通过，356.78 秒，QtTest 1,368 通过、零失败和跳过。同机三轮中位数对照 MAC-34，200 万面加载 49 → 50 ms，40 万面切片 481 → 479 ms，预览解析 34 → 35 ms。
+- 首次隔离安装空间不足，清理已卸载的测试镜像后重新打包通过。临时签名 DMG 的 SHA-256 为 `c4c41b044fbeb8a74138d6c8bebe0b676b320de28d46ce5e3c4a93e34f2d4f4c`，隔离安装核对 283 个 arm64 Mach-O 和 248,476 字节 G-code。另从只读挂载的包运行 CLI，双槽重开前后 8,971 条指令一致，单槽保持 213/215°C，故意报错的脚本保留目标原件。未复测原生 Save 按钮、Metal 画面或实物打印。

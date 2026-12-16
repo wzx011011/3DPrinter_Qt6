@@ -16,9 +16,8 @@
 #include "core/services/SliceArtifactExtractor.h"  // PlateSliceExportInfo fill
 #include "core/services/GCodePostProcessor.h"
 
-#include <QCoreApplication>
 #include <QFile>
-#include <QDir>
+#include <QFileInfo>
 #include <QMap>
 #include <QMetaObject>
 #include <QPointer>
@@ -43,31 +42,6 @@ using namespace OWzx::ProjectInternal;
 // it populates PlateData exactly like upstream PartPlateList::
 // store_to_3mf_structure (PartPlate.cpp:8466-8510) + Plater::export_3mf's
 // type/color fill (Plater.cpp:20640-20655) before store_bbs_3mf runs.
-static bool runPostProcessForGcode3mf(const QMap<int, QString> &gcodeByPlate,
-                                      const QSet<int> &exportedPlates,
-                                      const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate,
-                                      QString &error)
-{
-  for (int plateIdx : exportedPlates) {
-    const auto it = sliceInfoByPlate.constFind(plateIdx);
-    if (it == sliceInfoByPlate.constEnd() || !it->valid || it->postProcessScripts.isEmpty())
-      continue;
-    const QString src = gcodeByPlate.value(plateIdx);
-    const auto outcome = OWzx::GCodePostProcessor::runScripts(it->postProcessScripts,
-                                                              src,
-                                                              it->postProcessEnv,
-                                                              QStringLiteral("File"),
-                                                              QFileInfo(src).fileName());
-    if (!outcome.ok && outcome.ranScripts) {
-      error = outcome.error.isEmpty()
-                  ? QStringLiteral("Post-processing script failed for plate %1").arg(plateIdx + 1)
-                  : outcome.error;
-      return false;
-    }
-  }
-  return true;
-}
-
 bool ProjectService::prepareGcode3mfPayload(int plateIndex,
                             const QMap<int, QString> &gcodeByPlate, const QString &destPath,
                             const std::shared_ptr<std::atomic_bool> &cancel,
@@ -83,6 +57,15 @@ bool ProjectService::prepareGcode3mfPayload(int plateIndex,
   {
     error = tr("Export path is empty");
     return false;
+  }
+  // Never publish a sliced archive over one of its cached inputs.
+  const QFileInfo destination(destPath);
+  for (const QString &source : gcodeByPlate) {
+    const QFileInfo input(source);
+    if (input.exists() && input == destination) {
+      error = QObject::tr("Choose a different G-code export path");
+      return false;
+    }
   }
   const auto plateReadyWithGcode = [&](int idx) {
     const OWzx::PartPlate *plate = m_plateList ? m_plateList->plate(idx) : nullptr;
@@ -226,12 +209,6 @@ bool ProjectService::prepareGcode3mfPayload(int plateIndex,
   QString overlayPrinterModel;
   if (const Slic3r::ConfigOption *opt = out->overlayConfig.option("printer_model"))
     overlayPrinterModel = QString::fromStdString(opt->serialize());
-  // Run post_process scripts on each plate gcode BEFORE packing into the
-  // .gcode.3mf archive (upstream finalize_gcode runs before export/pack;
-  // store_bbs_3mf then reads the file and writes its md5).
-  if (!runPostProcessForGcode3mf(gcodeByPlate, exportedPlates, sliceInfoByPlate, error))
-    return false;
-
   for (Slic3r::PlateData *pd : out->plateData)
   {
     if (!pd || !exportedPlates.contains(pd->plate_index))
@@ -330,6 +307,52 @@ bool ProjectService::prepareGcode3mfPayload(int plateIndex,
   return true;
 }
 
+// The writer computes the checksum and reads each plate from gcode_file.
+// Keep scripted copies in the payload's private directory until packing ends.
+static bool storeGcode3mf(ProjectSavePayload &payload,
+                          const QMap<int, OWzx::PlateSliceExportInfo> &infos,
+                          QString &error, const std::atomic_bool *cancel = nullptr)
+{
+  for (auto *plate : payload.plateData) {
+    if (cancel && cancel->load())
+      return false;
+    if (!plate || !plate->is_sliced_valid || plate->gcode_file.empty())
+      continue;
+    const auto info = infos.constFind(plate->plate_index);
+    if (info == infos.cend() || !info->valid || info->postProcessScripts.isEmpty())
+      continue;
+    if (!payload.embedDir.isValid()) {
+      error = payload.embedDir.errorString();
+      return false;
+    }
+    QFile source(QString::fromStdString(plate->gcode_file));
+    const QString copy = payload.embedDir.filePath(
+        QStringLiteral("plate_%1.gcode").arg(plate->plate_index + 1));
+    if (!source.copy(copy)) {
+      error = source.errorString();
+      return false;
+    }
+    if (cancel && cancel->load())
+      return false;
+    const auto outcome = OWzx::GCodePostProcessor::runScripts(
+        info->postProcessScripts, copy, info->postProcessEnv,
+        QStringLiteral("File"), QFileInfo(source).fileName());
+    if (!outcome.ok) {
+      error = outcome.error;
+      return false;
+    }
+    const QFileInfo processed(copy);
+    if (!processed.isFile() || processed.isSymLink() || processed.size() <= 0) {
+      error = QObject::tr("G-code export verification failed");
+      return false;
+    }
+    plate->gcode_file = copy.toStdString();
+  }
+  if (cancel && cancel->load())
+    return false;
+  return runStoreBbs3mf(payload, error, cancel);
+}
+
 bool ProjectService::exportGcode3mf(int plateIndex, const QString &destPath,
                                     const QString &gcodeSourcePath,
                                     const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate)
@@ -348,7 +371,7 @@ bool ProjectService::exportGcode3mf(int plateIndex, const QString &destPath,
   bool ok = false;
   try
   {
-    ok = runStoreBbs3mf(*payload, errText);
+    ok = storeGcode3mf(*payload, sliceInfoByPlate, errText);
   }
   catch (const std::exception &ex)
   {
@@ -360,7 +383,6 @@ bool ProjectService::exportGcode3mf(int plateIndex, const QString &destPath,
   }
   if (!ok)
   {
-    QFile::remove(destPath + QStringLiteral(".tmp"));
     lastError_ = errText.isEmpty() ? tr("Unable to assemble the sliced-file archive") : errText;
     return false;
   }
@@ -391,12 +413,12 @@ bool ProjectService::exportGcode3mfAsync(int plateIndex, const QString &destPath
   emit gcode3mfExportingChanged();
 
   const QPointer<ProjectService> receiver(this);
-  (void)QtConcurrent::run([receiver, payload, destPath, cancel]() {
+  (void)QtConcurrent::run([receiver, payload, destPath, cancel, sliceInfoByPlate]() {
     QString errText;
     bool ok = false;
     try
     {
-      ok = runStoreBbs3mf(*payload, errText);
+      ok = storeGcode3mf(*payload, sliceInfoByPlate, errText, cancel.get());
     }
     catch (const std::exception &ex)
     {
@@ -408,13 +430,10 @@ bool ProjectService::exportGcode3mfAsync(int plateIndex, const QString &destPath
       ok = false;
       errText = ProjectService::tr("3MF 保存异常");
     }
-    if (cancel->load())
+    if (!ok && cancel->load())
     {
-      ok = false;
       errText = ProjectService::tr("Sliced-file export cancelled");
     }
-    if (!ok)
-      QFile::remove(destPath + QStringLiteral(".tmp"));  // engine tmp staging
     if (!receiver)
       return;
     QMetaObject::invokeMethod(receiver, [receiver, ok, destPath, errText]() {

@@ -5430,6 +5430,10 @@ Zu hinzufügen Profile für mehr Drucker, gehen zu Drucker Auswahl</translation>
     <context>
         <name>EditorViewModel</name>
         <message>
+            <source>打印盘或切片结果已更改，请重新导出。</source>
+            <translation>Die Druckplatte oder das Slicing-Ergebnis hat sich geändert. Bitte erneut exportieren.</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/editor/EditorCloneActions.cpp" line="113" />
             <source>Selection-clone</source>
             <translation>Selection-clone</translation>
@@ -21940,6 +21944,18 @@ und verwerfen Änderungen made in
     </context>
     <context>
         <name>main</name>
+        <message>
+            <source>覆盖已有 G-code 文件？</source>
+            <translation>Vorhandene G-Code-Dateien überschreiben?</translation>
+        </message>
+        <message>
+            <source>目标文件夹中已有 %1 个同名文件。覆盖后无法恢复原文件。</source>
+            <translation>Im Zielordner gibt es %1 gleichnamige Dateien. Das Überschreiben kann nicht rückgängig gemacht werden.</translation>
+        </message>
+        <message>
+            <source>覆盖</source>
+            <translation>Überschreiben</translation>
+        </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="21" />
             <source>OWzx Slicer</source>

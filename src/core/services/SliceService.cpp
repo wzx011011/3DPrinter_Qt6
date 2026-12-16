@@ -10,7 +10,6 @@
 
 #include "core/services/AppSettingsService.h"
 #include "core/services/GCodeExportService.h"
-#include "core/services/GCodePostProcessor.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceArtifactExtractor.h"
 #include "core/services/SliceConfigBuilder.h"
@@ -596,6 +595,12 @@ const PlateSliceResult *SliceService::resultForPlateIndex(int plateIndex) const
   return it == plateResults_.constEnd() ? nullptr : &it.value();
 }
 
+quint64 SliceService::plateResultId(int plateIndex) const
+{
+  const auto *result = resultForPlateIndex(plateIndex);
+  return result ? result->resultId : 0;
+}
+
 const PlateSliceResult *SliceService::activeResult() const
 {
   const auto it = plateResults_.constFind(activeResultKey_);
@@ -1097,15 +1102,15 @@ void SliceService::storePlateResult(int plateIndex, OWzx::SlicePlateJobOutput &o
     else
       ++persistentSliceRebuildCount_;
   }
+  out.result.resultId = ++processorResultId_;
   if (out.previewPackage) {
-    out.previewPackage->resultId = ++processorResultId_;
+    out.previewPackage->resultId = out.result.resultId;
     out.previewPackage->plateResultKey = key;
     previewCache_.insert(out.result.outputPath, key, out.previewPackage);
     if (projectService_)
       projectService_->setPlateToolpathOutside(plateIndex, !out.previewPackage->toolpathsContainedInBed);
   } else if (out.processorResult && !out.processorResult->moves.empty()) {
     activeProcessorResult_ = std::move(out.processorResult);
-    ++processorResultId_;
   }
   plateResults_.insert(key, std::move(out.result));
   setDomainResultValid(plateIndex, true);
@@ -1508,7 +1513,8 @@ bool SliceService::exportPlateGCodeToPath(int plateIndex, const QString &targetP
                             result->sliceInfo);
 }
 
-bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, const QString &baseName)
+bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, const QString &baseName,
+                                                   const QStringList &approvedPaths)
 {
   if (!projectService_ || !projectService_->isAllSliceResultReadyForExport())
   {
@@ -1628,7 +1634,11 @@ bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, 
   // plate via exportFailed, with earlier plates already exported.
   {
     QStringList seenTargets;
-    for (const OWzx::GCodePlateExportJob &job : jobs)
+    QStringList existing;
+    QSet<QString> sources;
+    for (const auto &job : std::as_const(jobs))
+      sources.insert(OWzx::GCodeExportService::comparablePath(QFileInfo(job.sourceAbs)));
+    for (auto &job : jobs)
     {
       const QFileInfo srcInfo(job.sourceAbs);
       const QFileInfo targetInfo(job.targetAbs);
@@ -1639,13 +1649,15 @@ bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, 
         reason = QObject::tr("G-code source file is empty");
       else if (targetInfo.exists() && targetInfo.isDir())
         reason = QObject::tr("G-code export target is a directory");
-      else if (OWzx::GCodeExportService::comparablePath(srcInfo) ==
-               OWzx::GCodeExportService::comparablePath(targetInfo))
+      else if (targetInfo.isSymLink() || sources.contains(OWzx::GCodeExportService::comparablePath(targetInfo)))
         reason = QObject::tr("Choose a different G-code export path");
       const QString comparableTarget = OWzx::GCodeExportService::comparablePath(targetInfo);
       if (reason.isEmpty() && seenTargets.contains(comparableTarget))
         reason = QObject::tr("G-code export targets collide");
       seenTargets.append(comparableTarget);
+      job.replaceExisting = targetInfo.exists();
+      if (job.replaceExisting)
+        existing.append(targetInfo.absoluteFilePath());
       if (!reason.isEmpty())
       {
         setExportStatus(State::Completed, progress_, reason);
@@ -1654,6 +1666,12 @@ bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, 
         emit exportFailed(reason);
         return false;
       }
+    }
+    // A folder picker never confirms replacement of individual files.
+    // Recompute the complete collision set on each approval attempt.
+    if (!existing.isEmpty() && existing != approvedPaths) {
+      emit batchGcodeOverwriteRequested(dir.absolutePath(), baseName, existing);
+      return false;
     }
   }
 
@@ -1779,35 +1797,25 @@ bool SliceService::exportSourceToPath(const QString &sourcePath, const QString &
       }, Qt::QueuedConnection);
     };
 
-    const OWzx::GCodeExportCopyOutcome outcome =
-        OWzx::GCodeExportService::copyGcodeChunked(sourceAbs, targetAbs, totalBytes, cancelFlag, onProgress);
-
-    if (!receiver)
-      return;
-
-    // Batch 4A (post_process): upstream finalize_gcode runs the configured
-    // scripts on the G-code copy BEFORE the export finishes
-    // (BackgroundSlicingProcess.cpp:871) and reports script failures as an
-    // export error with nothing usable at the destination. Our target file IS
-    // the copy (make_copy semantics), so the scripts edit it in place and a
-    // failure removes it before reporting. Runs on this QtConcurrent worker —
-    // never the GUI thread.
-    OWzx::GCodePostProcessOutcome postProcess;
-    if (outcome.ok && sliceInfo && !sliceInfo->postProcessScripts.isEmpty())
-    {
-      QMetaObject::invokeMethod(receiver, [receiver]() {
-        if (receiver)
-        {
+    OWzx::GCodePlateExportJob job{sourceAbs, targetAbs, {}, {}};
+    if (sliceInfo) {
+      job.postProcessScripts = sliceInfo->postProcessScripts;
+      job.postProcessEnv = sliceInfo->postProcessEnv;
+    }
+    const auto onScripts = [receiver]() {
+      if (receiver)
+        QMetaObject::invokeMethod(receiver, [receiver]() {
+          if (!receiver)
+            return;
           receiver->statusLabel_ = QObject::tr("Running post-processing scripts");
           emit receiver->progressUpdated(receiver->progress_, receiver->statusLabel_);
-        }
-      }, Qt::QueuedConnection);
-      postProcess = OWzx::GCodePostProcessor::runScripts(sliceInfo->postProcessScripts,
-                                                         outcome.finalPath,
-                                                         sliceInfo->postProcessEnv);
-    }
-
-    QMetaObject::invokeMethod(receiver, [receiver, outcome, postProcess, sourceAbs, targetAbs, displayName, generation]() {
+        }, Qt::QueuedConnection);
+    };
+    const auto outcome = OWzx::GCodeExportService::copyGcodeChunked(
+        job, totalBytes, cancelFlag, onProgress, onScripts);
+    if (!receiver)
+      return;
+    QMetaObject::invokeMethod(receiver, [receiver, outcome, sourceAbs, targetAbs, displayName, generation]() {
       if (!receiver || receiver->exportGeneration_ != generation)
         return;
 
@@ -1827,21 +1835,6 @@ bool SliceService::exportSourceToPath(const QString &sourcePath, const QString &
         receiver->setExportStatus(State::Completed, receiver->progress_, outcome.error);
         OWzx::GCodeExportService::logExportFailure(QStringLiteral("single"), sourceAbs, targetAbs, outcome.error);
         emit receiver->exportFailed(receiver->statusLabel_);
-        return;
-      }
-
-      // Batch 4A (post_process): a failing script leaves nothing usable at
-      // the destination (upstream ExportError path). Remove the half-processed
-      // copy and surface the script's message.
-      if (!postProcess.ok && postProcess.ranScripts)
-      {
-        QFile::remove(outcome.finalPath);
-        const QString reason = postProcess.error.isEmpty()
-            ? QObject::tr("Post-processing script failed")
-            : postProcess.error;
-        receiver->setExportStatus(State::Completed, receiver->progress_, reason);
-        OWzx::GCodeExportService::logExportFailure(QStringLiteral("single"), sourceAbs, targetAbs, reason);
-        emit receiver->exportFailed(reason);
         return;
       }
 

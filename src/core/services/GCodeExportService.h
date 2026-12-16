@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QFileInfo>
+#include <QHash>
 #include <QList>
 #include <QString>
 #include <QStringList>
@@ -30,6 +31,7 @@ struct GCodePlateExportJob
   // file). Empty = no post-processing for this plate.
   QStringList postProcessScripts;
   QHash<QString, QString> postProcessEnv;
+  bool replaceExisting = true;
 };
 
 struct GCodeBatchExportOutcome
@@ -61,14 +63,14 @@ public:
                                         qint64 *sourceBytesOut,
                                         QString *errorOut);
 
-  // Runs a 1 MiB chunked atomic copy via QSaveFile on a worker thread with
-  // per-chunk cancellation and monotonic progress callback.
+  // Scripted exports edit a private copy first. Only the final copy
+  // commits the user-visible destination, with per-chunk cancellation.
   static GCodeExportCopyOutcome copyGcodeChunked(
-      const QString &sourceAbs,
-      const QString &targetAbs,
+      const GCodePlateExportJob &job,
       qint64 totalBytes,
       const std::shared_ptr<std::atomic_bool> &cancelFlag,
-      const std::function<void(int)> &onProgress);
+      const std::function<void(int)> &onProgress,
+      const std::function<void()> &onScripts = {});
 
   // Copies a batch of plate G-code files sequentially on a worker thread.
   static GCodeBatchExportOutcome copyPlateBatchChunked(

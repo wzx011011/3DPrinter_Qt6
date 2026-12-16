@@ -5,6 +5,11 @@
 #include <QFile>
 #include <QObject>
 #include <QSaveFile>
+#include <QTemporaryDir>
+#include <QTemporaryFile>
+#ifdef Q_OS_MACOS
+#include <stdio.h>
+#endif
 #include "core/services/GCodePostProcessor.h"
 #include "core/util/LocalPath.h"
 
@@ -108,12 +113,13 @@ bool GCodeExportService::validateSingleExportPaths(const QString &sourcePath,
   return true;
 }
 
-GCodeExportCopyOutcome GCodeExportService::copyGcodeChunked(
+static GCodeExportCopyOutcome copyAtomic(
     const QString &sourceAbs,
     const QString &targetAbs,
     qint64 totalBytes,
     const std::shared_ptr<std::atomic_bool> &cancelFlag,
-    const std::function<void(int)> &onProgress)
+    const std::function<void(int)> &onProgress,
+    bool replaceExisting = true)
 {
   GCodeExportCopyOutcome outcome;
   outcome.finalPath = targetAbs;
@@ -125,8 +131,11 @@ GCodeExportCopyOutcome GCodeExportService::copyGcodeChunked(
     return outcome;
   }
 
-  QSaveFile output(targetAbs);
-  if (!output.open(QIODevice::WriteOnly))
+  QSaveFile replacement(targetAbs);
+  QTemporaryFile fresh(QFileInfo(targetAbs).absoluteDir().filePath(QStringLiteral(".owzx-export-XXXXXX")));
+  QFileDevice &output = replaceExisting ? static_cast<QFileDevice &>(replacement)
+                                       : static_cast<QFileDevice &>(fresh);
+  if (!(replaceExisting ? replacement.open(QIODevice::WriteOnly) : fresh.open()))
   {
     outcome.error = QObject::tr("Failed to open G-code export target");
     return outcome;
@@ -141,7 +150,6 @@ GCodeExportCopyOutcome GCodeExportService::copyGcodeChunked(
   {
     if (cancelFlag && cancelFlag->load())
     {
-      output.cancelWriting();
       outcome.cancelled = true;
       outcome.error = QObject::tr("Export cancelled");
       return outcome;
@@ -149,13 +157,11 @@ GCodeExportCopyOutcome GCodeExportService::copyGcodeChunked(
     const qint64 readBytes = input.read(buffer.data(), buffer.size());
     if (readBytes < 0)
     {
-      output.cancelWriting();
       outcome.error = QObject::tr("Failed to read G-code source file");
       return outcome;
     }
     if (output.write(buffer.constData(), readBytes) != readBytes)
     {
-      output.cancelWriting();
       outcome.error = QObject::tr("Failed to write G-code export target");
       return outcome;
     }
@@ -176,12 +182,31 @@ GCodeExportCopyOutcome GCodeExportService::copyGcodeChunked(
 
   if (totalBytes > 0 && copiedBytes != totalBytes)
   {
-    output.cancelWriting();
     outcome.error = QObject::tr("G-code export byte count mismatch");
     return outcome;
   }
 
-  if (!output.commit())
+  if (cancelFlag && cancelFlag->load()) {
+    outcome.cancelled = true;
+    outcome.error = QObject::tr("Export cancelled");
+    return outcome;
+  }
+  // Only paths confirmed at preflight may replace an existing file.
+  bool committed = false;
+  if (replaceExisting) {
+    committed = replacement.commit();
+  } else if (fresh.flush()) {
+    fresh.close();
+#ifdef Q_OS_MACOS
+    committed = ::renamex_np(QFile::encodeName(fresh.fileName()).constData(),
+                             QFile::encodeName(targetAbs).constData(), RENAME_EXCL) == 0;
+#else
+    committed = fresh.rename(targetAbs);
+#endif
+    if (committed)
+      fresh.setAutoRemove(false);
+  }
+  if (!committed)
   {
     outcome.error = QObject::tr("Failed to finalize G-code export");
     return outcome;
@@ -197,6 +222,73 @@ GCodeExportCopyOutcome GCodeExportService::copyGcodeChunked(
   outcome.ok = true;
   outcome.finalBytes = finalInfo.size();
   return outcome;
+}
+
+GCodeExportCopyOutcome GCodeExportService::copyGcodeChunked(
+    const GCodePlateExportJob &job, qint64 totalBytes,
+    const std::shared_ptr<std::atomic_bool> &cancelFlag,
+    const std::function<void(int)> &onProgress,
+    const std::function<void()> &onScripts)
+{
+  if (job.postProcessScripts.isEmpty())
+    return copyAtomic(job.sourceAbs, job.targetAbs, totalBytes, cancelFlag, onProgress, job.replaceExisting);
+
+  // BackgroundSlicingProcess::finalize_gcode runs scripts on a disposable
+  // copy. They may replace or delete their input, or fail after writing it.
+  QTemporaryDir staging;
+  const auto fail = [](const QString &reason) {
+    GCodeExportCopyOutcome result;
+    result.error = reason;
+    return result;
+  };
+  if (!staging.isValid())
+    return fail(staging.errorString());
+  const QString input = staging.filePath(QFileInfo(job.targetAbs).fileName());
+  const auto prepared = copyAtomic(job.sourceAbs, input, totalBytes, cancelFlag,
+                                   [&](int pct) { if (onProgress) onProgress(pct / 2); });
+  if (!prepared.ok)
+    return prepared;
+  if (onScripts)
+    onScripts();
+  const auto scripts = GCodePostProcessor::runScripts(job.postProcessScripts, input,
+      job.postProcessEnv, QStringLiteral("File"), job.targetAbs);
+  if (!scripts.ok)
+    return fail(scripts.error.isEmpty() ? QObject::tr("Post-processing script failed") : scripts.error);
+  const QFileInfo processed(input);
+  if (!processed.isFile() || processed.isSymLink() || processed.size() <= 0)
+    return fail(QObject::tr("G-code export verification failed"));
+
+  // PostProcessor.cpp accepts a bare filename or an absolute destination
+  // with an existing parent. A script may not silently replace another file.
+  QString target = job.targetAbs;
+  QFile sidecar(input + QStringLiteral(".output_name"));
+  const QFileInfo sidecarInfo(sidecar);
+  if (sidecarInfo.isSymLink() || (sidecarInfo.exists() && !sidecarInfo.isFile()))
+    return fail(QObject::tr("Choose a G-code export path"));
+  if (sidecarInfo.exists()) {
+    if (!sidecar.open(QIODevice::ReadOnly))
+      return fail(sidecar.errorString());
+    QString name = QString::fromUtf8(sidecar.readLine());
+    while (name.endsWith(QLatin1Char('\n')) || name.endsWith(QLatin1Char('\r')))
+      name.chop(1);
+    const QFileInfo requested(name);
+    if (name.trimmed().isEmpty() || requested.fileName().isEmpty()
+        || (requested.isRelative() && requested.fileName() != name))
+      return fail(QObject::tr("Choose a G-code export path"));
+    target = requested.isAbsolute() ? name : QFileInfo(job.targetAbs).absoluteDir().filePath(name);
+    const QFileInfo destination(target);
+    const QString parent = destination.absoluteDir().canonicalPath();
+    const QString scratch = QDir(staging.path()).canonicalPath();
+    if (parent.isEmpty() || destination.isDir() || parent == scratch
+        || parent.startsWith(scratch + QLatin1Char('/')))
+      return fail(QObject::tr("Choose a G-code export path"));
+    if (comparablePath(destination) != comparablePath(QFileInfo(job.targetAbs))
+        && (destination.exists() || destination.isSymLink()))
+      return fail(QObject::tr("G-code export targets collide"));
+  }
+  return copyAtomic(input, target, processed.size(), cancelFlag,
+                    [&](int pct) { if (onProgress) onProgress(50 + pct / 2); },
+                    job.replaceExisting && target == job.targetAbs);
 }
 
 GCodeBatchExportOutcome GCodeExportService::copyPlateBatchChunked(
@@ -218,7 +310,7 @@ GCodeBatchExportOutcome GCodeExportService::copyPlateBatchChunked(
     };
 
     const GCodeExportCopyOutcome outcome =
-        copyGcodeChunked(job.sourceAbs, job.targetAbs, sourceBytes, cancelFlag, onFileProgress);
+        copyGcodeChunked(job, sourceBytes, cancelFlag, onFileProgress);
     if (outcome.cancelled)
     {
       batch.cancelled = true;
@@ -233,25 +325,6 @@ GCodeBatchExportOutcome GCodeExportService::copyPlateBatchChunked(
       batch.failureSource = job.sourceAbs;
       batch.failureTarget = job.targetAbs;
       break;
-    }
-    // Batch 4A (post_process): the plate's scripts run on the exported copy
-    // (upstream finalize_gcode). A failure removes this plate's file and
-    // stops the batch — later plates are not exported (same deterministic
-    // partial-artifact contract as the copy failures above).
-    if (!job.postProcessScripts.isEmpty())
-    {
-      const GCodePostProcessOutcome postProcess = GCodePostProcessor::runScripts(
-          job.postProcessScripts, outcome.finalPath, job.postProcessEnv);
-      if (!postProcess.ok && postProcess.ranScripts)
-      {
-        QFile::remove(outcome.finalPath);
-        batch.failureReason = postProcess.error.isEmpty()
-            ? QObject::tr("Post-processing script failed")
-            : postProcess.error;
-        batch.failureSource = job.sourceAbs;
-        batch.failureTarget = job.targetAbs;
-        break;
-      }
     }
     batch.exportedPaths.append(outcome.finalPath);
     ++doneJobs;

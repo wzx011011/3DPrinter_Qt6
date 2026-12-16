@@ -730,6 +730,43 @@ namespace {
 const QString lastGCodeDirectoryKey = QStringLiteral("export/lastGCodeDirectory");
 }
 
+QString EditorViewModel::gcodeExportIdentity(int plateIndex) const
+{
+  if (!projectService_ || !sliceService_)
+    return {};
+  if (plateIndex == -2) {
+    QStringList results;
+    for (int index = 0; index < plateCount(); ++index) {
+      // Sliced 3MF includes cached results even for locked plates. Plain
+      // batch export also depends on each plate's current eligibility.
+      const auto identity = gcodeExportIdentity(index);
+      if (!identity.isEmpty()) {
+        const bool eligible = !projectService_->isPlateLocked(index)
+                              && projectService_->isPlatePrintable(index);
+        results.append(identity + (eligible ? QStringLiteral(":1") : QStringLiteral(":0")));
+      }
+    }
+    return results.join(QLatin1Char('|'));
+  }
+  const int target = plateIndex == -1 ? currentPlateIndex() : plateIndex;
+  if (target < 0 || target >= plateCount())
+    return {};
+  const int printIndex = projectService_->platePrintIndex(target);
+  const quint64 resultId = sliceService_->plateResultId(target);
+  if (printIndex < 0 || !resultId)
+    return {};
+  // The position is part of the suggested filename. A reorder can change it
+  // while the same plate and its published result are still valid.
+  return QStringLiteral("%1:%2:%3").arg(target).arg(printIndex).arg(resultId);
+}
+
+QString EditorViewModel::gcodeExportValidationError(const QString &identity, int plateIndex) const
+{
+  if (identity.isEmpty() || identity != gcodeExportIdentity(plateIndex))
+    return tr("打印盘或切片结果已更改，请重新导出。");
+  return {};
+}
+
 // Only an accepted Save dialog expresses a directory preference. Send-to-host
 // also exports a plate, but its temporary file must never seed user dialogs.
 void EditorViewModel::rememberGCodeDialogSelection(const QUrl &file)
@@ -810,7 +847,8 @@ bool EditorViewModel::exportPlateGCodeToPath(int plateIndex, const QString &targ
   return ok;
 }
 
-bool EditorViewModel::requestExportAllGCode(const QString &directoryPath, const QString &baseName)
+bool EditorViewModel::requestExportAllGCode(const QString &directoryPath, const QString &baseName,
+                                             const QStringList &approvedPaths)
 {
   if (!sliceService_)
     return false;
@@ -822,7 +860,7 @@ bool EditorViewModel::requestExportAllGCode(const QString &directoryPath, const 
   }
 
   const QString localPath = OWzx::urlToLocalPath(directoryPath);
-  const bool ok = sliceService_->exportAllPlateGCodeToDirectory(localPath, baseName);
+  const bool ok = sliceService_->exportAllPlateGCodeToDirectory(localPath, baseName, approvedPaths);
   statusText_ = sliceService_->statusLabel();
   emit stateChanged();
   return ok;
