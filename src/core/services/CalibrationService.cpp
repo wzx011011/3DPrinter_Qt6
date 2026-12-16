@@ -151,6 +151,40 @@ int filamentColumn(const OWzx::CalibrationMaterial &material, qsizetype count)
             return -1;
     return index;
 }
+
+struct CalibrationColumn {
+    qsizetype count;
+    int index;
+};
+
+CalibrationColumn calibrationColumn(const OWzx::CalibrationMaterial &material,
+                                    const QHash<QString, QVariant> &values)
+{
+    const QString key = QStringLiteral("filament_extruder_variant");
+    const auto target = filamentColumns(values.value(key));
+    const auto frozen = filamentColumns(material.filament.value(key, material.merged.value(key)));
+    // History has no tool identity. Never use a numeric column from a
+    // previous layout after the target preset or project changed.
+    if ((target.size() > 1 || frozen.size() > 1) && target != frozen)
+        return {0, -1};
+    const qsizetype count = std::max<qsizetype>(1, target.size());
+    const int index = filamentColumn(material, count);
+    return {count, index >= 0 && index < count ? index : -1};
+}
+
+// PrintConfig.cpp:11445-11454 broadcasts a single value to all variants.
+// Materialize it before replacing just the selected nozzle's column.
+QVariantList expandedColumns(const QVariant &raw, qsizetype count)
+{
+    auto columns = filamentColumns(raw);
+    if (columns.isEmpty() && raw.isValid() && raw.typeId() != QMetaType::QStringList
+        && raw.typeId() != QMetaType::QVariantList)
+        columns.append(raw);
+    if (columns.size() == 1 && count > 1)
+        return QVariantList(count, columns.first());
+    return columns;
+}
+
 }
 
 float OWzx::CalibrationMaterial::flowRatio() const
@@ -160,23 +194,34 @@ float OWzx::CalibrationMaterial::flowRatio() const
     return columns.isEmpty() ? raw.toFloat() : columns.value(filamentColumn(*this, columns.size())).toFloat();
 }
 
-QVariant OWzx::CalibrationMaterial::withFlowRatio(const QVariant &ratios, float value) const
+bool OWzx::CalibrationMaterial::applyFlowRatio(QHash<QString, QVariant> &values, float ratio) const
 {
-    auto columns = filamentColumns(ratios);
-    if (columns.isEmpty())
-        return value;
-    const int index = filamentColumn(*this, columns.size());
-    if (index < 0 || index >= columns.size())
-        return {};
-    columns[index] = value;
-    return columns;
+    const auto *def = Slic3r::print_config_def.get("filament_flow_ratio");
+    if (!std::isfinite(ratio) || ratio <= 0 || ratio > def->max)
+        return false;
+    const auto [count, index] = calibrationColumn(*this, values);
+    if (index < 0)
+        return false;
+
+    const auto raw = values.value(flowKey, 1.0);
+    auto columns = expandedColumns(raw, count);
+    if (columns.size() != count)
+        return false;
+    columns[index] = ratio;
+    values.insert(flowKey, count == 1 && !raw.canConvert<QVariantList>() ? QVariant(ratio) : QVariant(columns));
+    return true;
 }
 
-void OWzx::CalibrationMaterial::setFlowRatio(float value)
+bool OWzx::CalibrationMaterial::setFlowRatio(float value)
 {
-    const auto updated = withFlowRatio(filament.value(flowKey, merged.value(flowKey)), value);
-    filament.insert(flowKey, updated);
-    merged.insert(flowKey, updated);
+    auto target = filament;
+    if (!target.contains(flowKey) && merged.contains(flowKey))
+        target.insert(flowKey, merged.value(flowKey));
+    if (!applyFlowRatio(target, value))
+        return false;
+    filament = std::move(target);
+    merged.insert(flowKey, filament.value(flowKey));
+    return true;
 }
 
 bool OWzx::CalibrationMaterial::applyPressureAdvance(QHash<QString, QVariant> &values,
@@ -184,38 +229,19 @@ bool OWzx::CalibrationMaterial::applyPressureAdvance(QHash<QString, QVariant> &v
 {
     const QString pa = QStringLiteral("pressure_advance");
     const QString active = QStringLiteral("enable_pressure_advance");
-    const QString variants = QStringLiteral("filament_extruder_variant");
     const auto *def = Slic3r::print_config_def.get("pressure_advance");
     if (!std::isfinite(k) || k < 0 || k > def->max)
         return false;
 
-    const auto target = filamentColumns(values.value(variants));
-    const auto frozen = filamentColumns(filament.value(variants, merged.value(variants)));
-    // History has no frozen tool. A changed column layout can also make an
-    // old numeric index point to a different nozzle.
-    if ((target.size() > 1 || frozen.size() > 1) && target != frozen)
-        return false;
-    const qsizetype count = std::max<qsizetype>(1, target.size());
-    const int index = filamentColumn(*this, count);
-    if (index < 0 || index >= count)
+    const auto [count, index] = calibrationColumn(*this, values);
+    if (index < 0)
         return false;
 
-    // PrintConfig.cpp:11445-11454 broadcasts a single value to all nozzle
-    // variants. Materialize it before replacing just the chosen column.
-    const auto expand = [count](const QVariant &raw) {
-        auto columns = filamentColumns(raw);
-        if (columns.isEmpty() && raw.isValid() && raw.typeId() != QMetaType::QStringList
-            && raw.typeId() != QMetaType::QVariantList)
-            columns.append(raw);
-        if (columns.size() == 1 && count > 1)
-            columns = QVariantList(count, columns.front());
-        return columns;
-    };
     const auto *defaults = def->get_default_value<Slic3r::ConfigOptionFloats>();
     const QVariant rawPa = values.value(pa, defaults->get_at(0));
     const QVariant rawActive = values.value(active, false);
-    auto coefficients = expand(rawPa);
-    auto switches = expand(rawActive);
+    auto coefficients = expandedColumns(rawPa, count);
+    auto switches = expandedColumns(rawActive, count);
     if (coefficients.size() != count || switches.size() != count)
         return false;
     for (qsizetype i = 0; i < count; ++i) {

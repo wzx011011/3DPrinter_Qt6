@@ -13,8 +13,8 @@ struct CalibrationMaterial {
     QHash<QString, QVariant> merged;
 
     float flowRatio() const;
-    QVariant withFlowRatio(const QVariant &ratios, float value) const;
-    void setFlowRatio(float value);
+    bool applyFlowRatio(QHash<QString, QVariant> &values, float ratio) const;
+    bool setFlowRatio(float value);
     // Update the calibrated variant atomically. A false enable leaves the
     // preset's existing PA switch untouched.
     bool applyPressureAdvance(QHash<QString, QVariant> &values, float k, bool enable) const;

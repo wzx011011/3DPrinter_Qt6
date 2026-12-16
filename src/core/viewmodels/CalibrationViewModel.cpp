@@ -438,8 +438,7 @@ void CalibrationViewModel::startFineCalibration()
         return;
     // CalibrationWizard.cpp uses a temporary filament for the fine pass.
     auto material = m_service->runMaterial();
-    material.setFlowRatio(m_currentFlowRate);
-    if (!material.filament.value(QStringLiteral("filament_flow_ratio")).isValid())
+    if (!material.setFlowRatio(m_currentFlowRate))
         return;
     m_hasResult = false;
     m_service->setFlowRatePass(2);
@@ -736,7 +735,6 @@ bool CalibrationViewModel::saveCalibrationResultToPreset(bool enablePressureAdva
     const float resultValue = isFlowRate ? m_currentFlowRate : m_currentKValue;
     if (!std::isfinite(resultValue) || resultValue < 0 || (isFlowRate && resultValue == 0))
         return false;
-    QHash<QString, QVariant> values = m_presetService->presetValues(presetName);
     // Older history entries lack tool identity. Never borrow the most
     // recent run's nozzle column for an unrelated multi-variant preset.
     const auto &material = m_resultFromHistory ? OWzx::CalibrationMaterial{} : m_service->runMaterial();
@@ -745,29 +743,20 @@ bool CalibrationViewModel::saveCalibrationResultToPreset(bool enablePressureAdva
     const auto update = [&](QHash<QString, QVariant> &target) {
         if (!isFlowRate)
             return material.applyPressureAdvance(target, resultValue, enablePressureAdvance);
-        const auto ratio = material.withFlowRatio(target.value(key), resultValue);
-        if (!ratio.isValid())
-            return false;
-        target.insert(key, ratio);
-        return true;
+        return material.applyFlowRatio(target, resultValue);
     };
-    if (!update(values))
-        return false;
-    QHash<QString, QVariant> fields;
     if (m_configVm) {
-        auto live = m_configVm->calibrationMaterial(presetName).filament;
-        if (!update(live))
+        QStringList keys{key};
+        if (!isFlowRate && enablePressureAdvance)
+            keys.append(QStringLiteral("enable_pressure_advance"));
+        if (m_configVm->presetService() != m_presetService ||
+            !m_configVm->saveCalibrationFields(presetName, keys, update))
             return false;
-        fields.insert(key, live.value(key));
-        if (!isFlowRate && enablePressureAdvance) {
-            const QString active = QStringLiteral("enable_pressure_advance");
-            fields.insert(active, live.value(active));
-        }
+    } else {
+        auto values = m_presetService->presetValues(presetName);
+        if (!update(values) || !m_presetService->savePresetValues(presetName, values))
+            return false;
     }
-    if (!m_presetService->savePresetValues(presetName, values))
-        return false;
-    if (m_configVm)
-        m_configVm->applySavedCalibrationFields(presetName, fields);
 
     m_hasResult = true;
     m_resultMode = mode;

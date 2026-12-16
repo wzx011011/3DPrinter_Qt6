@@ -9,6 +9,7 @@
 #include <QList>
 #include <QPointer>
 #include <QVariant>
+#include <functional>
 #include <optional>
 
 class PresetService;
@@ -719,9 +720,10 @@ public:
 
   Q_INVOKABLE QHash<QString, QVariant> mergedConfigValues() const;
   OWzx::CalibrationMaterial calibrationMaterial(const QString &name) const;
-  /// After a successful calibration save, update only the affected live fields.
-  /// For variant vectors the caller patches the run's column in the edited value.
-  void applySavedCalibrationFields(const QString &presetName, const QHash<QString, QVariant> &fields);
+  /// Validate the selected nozzle in storage and all matching project slots
+  /// before committing the calibration. Other project edits remain independent.
+  bool saveCalibrationFields(const QString &presetName, const QStringList &keys,
+                             const std::function<bool(QHash<QString, QVariant> &)> &update);
   Q_INVOKABLE void applyProjectConfig(const QHash<QString, QVariant> &config);
 
   // -- WP1: upstream Tab::apply_preset_config_values port ------------------

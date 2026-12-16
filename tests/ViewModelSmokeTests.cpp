@@ -7121,15 +7121,15 @@ void ViewModelSmokeTests::calibrationPaLineUsesSelectedFilamentForSliceAndSave()
   QSignalSpy loaded(&project, &ProjectService::loadFinished);
   const auto path = QDir::cleanPath(QStringLiteral(QT_TESTCASE_SOURCEDIR)
       + QStringLiteral("/third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl"));
-  const auto loadUserModel = [&] {
+  const auto loadUserModel = [&](const QString &sourcePath) {
     project.clearProject();
     loaded.clear();
-    QVERIFY(project.loadFile(path));
+    QVERIFY(project.loadFile(sourcePath));
     QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
     QVERIFY2(loaded.first().at(0).toBool(), qPrintable(loaded.first().at(1).toString()));
     finished.clear();
   };
-  loadUserModel();
+  loadUserModel(path);
   if (QTest::currentTestFailed())
     return;
   slice.startSlice(QStringLiteral("ordinary-after-pa"));
@@ -7187,17 +7187,65 @@ void ViewModelSmokeTests::calibrationPaLineUsesSelectedFilamentForSliceAndSave()
   QCOMPARE(presets.presetValue(b, "nozzle_temperature_initial_layer").toInt(), 229);
   QVERIFY(config.isFilamentPresetDirty());
 
-  loadUserModel();
+  loadUserModel(path);
   if (QTest::currentTestFailed())
     return;
   syncConfig();
   slice.startSlice(QStringLiteral("ordinary-after-enabled-pa"));
   checkSlice(235, 229, false, 0.036);
+  if (QTest::currentTestFailed())
+    return;
   PresetService disk;
   disk.setUserPresetDir(dir.temp->path());
   QCOMPARE(disk.presetValue(b, "pressure_advance").toFloat(), 0.036f);
   QVERIFY(disk.presetValue(b, "enable_pressure_advance").toBool());
   QCOMPARE(disk.presetValue(b, "nozzle_temperature").toInt(), 229);
+
+  // Reopen a project whose second slot overrides both PA fields and temperature.
+  config.setCurrentFilamentPreset(a);
+  QVERIFY(config.requestFilamentPresetForSlot(1, b));
+  QVERIFY(project.setScopedOptionValue(0, -1, "extruder", 2));
+  auto overlay = config.projectPresetConfigOverlay();
+  overlay.insert("pressure_advance", QStringList{"0.015", "0.019"});
+  overlay.insert("enable_pressure_advance", QStringList{"0", "0"});
+  overlay.insert("nozzle_temperature", QStringList{"207", "233"});
+  overlay.insert("nozzle_temperature_initial_layer", QStringList{"207", "233"});
+  project.setProjectConfigOverlay(overlay);
+  const auto archive = dir.temp->filePath("secondary-pa.3mf");
+  QVERIFY2(project.saveProject(archive), qPrintable(project.lastError()));
+  loadUserModel(archive);
+  if (QTest::currentTestFailed())
+    return;
+  const auto selection = project.takeProjectPresetSelection();
+  config.applyProjectConfig(QHash<QString, QVariant>(selection.begin(), selection.end()));
+  QCOMPARE(config.slotFilamentPresetNames(), (QStringList{a, b}));
+  QCOMPARE(project.scopedOptionValue(0, -1, "extruder").toInt(), 2);
+  const auto before = config.projectPresetConfigOverlay();
+  QCOMPARE(before.value("pressure_advance").toStringList(), (QStringList{"0.015", "0.019"}));
+  QCOMPARE(before.value("enable_pressure_advance").toStringList(), (QStringList{"0", "0"}));
+  const auto primaryBefore = config.slotFilamentPresetValues().first();
+  vm.loadHistoryEntry(0);
+  vm.setCurrentKValue(0.037f);
+  QVERIFY(vm.saveCalibrationResultToPreset(true));
+  QCOMPARE(presets.presetValues(a), originalA);
+  QCOMPARE(config.slotFilamentPresetValues().first(), primaryBefore);
+  QCOMPARE(presets.presetValue(b, "nozzle_temperature").toInt(), 229);
+  const auto after = config.projectPresetConfigOverlay();
+  QCOMPARE(after.value("pressure_advance").toStringList(), (QStringList{"0.015", "0.037"}));
+  QCOMPARE(after.value("enable_pressure_advance").toStringList(), (QStringList{"0", "1"}));
+  QCOMPARE(after.value("nozzle_temperature").toStringList(), (QStringList{"207", "233"}));
+  QCOMPARE(after.value("nozzle_temperature_initial_layer"), after.value("nozzle_temperature"));
+  // The actual archive reader must not resurrect the old K or switch.
+  project.setProjectConfigOverlay(after);
+  QVERIFY2(project.saveProject(archive), qPrintable(project.lastError()));
+  loadUserModel(archive);
+  if (QTest::currentTestFailed())
+    return;
+  const auto savedSelection = project.takeProjectPresetSelection();
+  config.applyProjectConfig(QHash<QString, QVariant>(savedSelection.begin(), savedSelection.end()));
+  syncConfig();
+  slice.startSlice(QStringLiteral("ordinary-after-secondary-pa"));
+  checkSlice(233, 207, false, 0.037);
 }
 
 void ViewModelSmokeTests::calibrationSaveToPresetWritesPresetValues()
@@ -7208,10 +7256,14 @@ void ViewModelSmokeTests::calibrationSaveToPresetWritesPresetValues()
                        {"filament_extruder_variant", QStringList{"Direct Drive High Flow", "Direct Drive Standard"}}};
   variants.merged = variants.filament;
   QCOMPARE(variants.flowRatio(), 0.97f);
-  variants.setFlowRatio(0.94f);
+  QVERIFY(variants.setFlowRatio(0.94f));
   QCOMPARE(variants.filament.value(ratioKey).toList(), (QVariantList{0.88, 0.94f}));
   QCOMPARE(variants.merged.value(ratioKey), variants.filament.value(ratioKey));
-  QVERIFY(!OWzx::CalibrationMaterial{}.withFlowRatio(variants.filament.value(ratioKey), 0.91f).isValid());
+  auto broadcast = variants.filament;
+  QVERIFY(!OWzx::CalibrationMaterial{}.applyFlowRatio(broadcast, 0.91f));
+  broadcast.insert(ratioKey, 0.98);
+  QVERIFY(variants.applyFlowRatio(broadcast, 0.91f));
+  QCOMPARE(broadcast.value(ratioKey).toList(), (QVariantList{0.98, 0.91f}));
 
   auto target = variants.filament;
   target.insert("pressure_advance", QVariantList{0.015, 0.052});
@@ -7224,6 +7276,7 @@ void ViewModelSmokeTests::calibrationSaveToPresetWritesPresetValues()
   QCOMPARE(target, saved);
   target.insert("filament_extruder_variant", QStringList{"Direct Drive Standard", "Direct Drive High Flow"});
   const auto reordered = target;
+  QVERIFY(!variants.applyFlowRatio(target, 0.92f));
   QVERIFY(!variants.applyPressureAdvance(target, 0.1f, true));
   QCOMPARE(target, reordered);
 
@@ -8512,8 +8565,10 @@ void ViewModelSmokeTests::projectOnlyPresetsFollowProjectLifetime()
   QVERIFY(calibrated.value(pa) != stored.value(pa));
   for (bool changed : {true, false}) {
     const auto &values = changed ? calibrated : stored;
-    QVERIFY(presets->savePresetValues(material, values));
-    config->applySavedCalibrationFields(material, {{pa, values.value(pa)}});
+    QVERIFY(config->saveCalibrationFields(material, {pa}, [&](auto &target) {
+      target.insert(pa, values.value(pa));
+      return true;
+    }));
     QCOMPARE(config->filamentPresetForSlot(1), material);
     QTRY_COMPARE(document->isDirty(), changed);
   }

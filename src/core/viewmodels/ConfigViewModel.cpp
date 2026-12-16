@@ -1043,29 +1043,65 @@ OWzx::CalibrationMaterial ConfigViewModel::calibrationMaterial(const QString &na
   return result;
 }
 
-void ConfigViewModel::applySavedCalibrationFields(const QString &presetName,
-                                                   const QHash<QString, QVariant> &fields)
+bool ConfigViewModel::saveCalibrationFields(
+    const QString &presetName, const QStringList &keys,
+    const std::function<bool(QHash<QString, QVariant> &)> &update)
 {
-  if (!presetService_ || presetName.isEmpty() || fields.isEmpty() || applyingPresetBatch_)
-    return;
-  const bool primary = presetName == currentFilamentPreset_;
-  if (!primary && !filamentSlotPresets_.contains(presetName))
-    return;
+  if (!presetService_ || presetName.isEmpty() || keys.isEmpty() || !update || applyingPresetBatch_)
+    return false;
 
-  // Secondary slots read their own stored presets directly. Slots sharing
-  // the primary preset all use its one edited mapping, including unsaved columns.
+  const auto original = presetService_->presetValues(presetName);
+  auto stored = original;
+  if (!update(stored))
+    return false;
+  const bool primary = presetName == currentFilamentPreset_;
+  auto live = primary ? filamentPresetValues_ : original;
+  const auto base = live;
+  if (primary && !update(live))
+    return false;
+
+  // Project columns take precedence over the stored preset at slice time.
+  // Patch each existing override against its own original nozzle layout.
+  auto staged = additionalFilamentEdits_;
+  bool sliceChanged = false;
+  for (int i = 0; i < staged.size() && i + 1 < filamentSlotCount(); ++i) {
+    if (filamentPresetForSlot(i + 1) != presetName || staged.at(i).isEmpty())
+      continue;
+    auto slot = base;
+    slot.insert(staged.at(i));
+    if (!update(slot))
+      return false;
+    for (const auto &key : keys) {
+      if (!staged.at(i).contains(key))
+        continue;
+      const auto value = slot.value(key);
+      const auto inherited = (primary ? live : stored).value(key);
+      // A single 3MF column may be wrapped in a list while its preset
+      // stores a scalar. Do not leave an override masking future edits.
+      const auto columns = value.toList();
+      if (value == inherited || (columns.size() == 1 && columns.first() == inherited))
+        staged[i].remove(key);
+      else
+        staged[i].insert(key, value);
+      sliceChanged = true;
+    }
+  }
+
   QScopedValueRollback<bool> batch(applyingPresetBatch_, true);
-  bool sliceChanged = !primary;
+  if (!presetService_->savePresetValues(presetName, stored))
+    return false;
+  if (!primary && !filamentSlotPresets_.contains(presetName))
+    return true;
+  additionalFilamentEdits_ = std::move(staged);
   if (primary)
   {
     const QString tier = QStringLiteral("filament");
-    const auto stored = selectedPresetValuesForTier(tier);
     bool hasEditedColumns = false;
-    for (auto it = fields.cbegin(); it != fields.cend(); ++it)
+    for (const auto &key : keys)
     {
-      sliceChanged |= filamentPresetValues_.value(it.key()) != it.value();
-      hasEditedColumns |= stored.value(it.key()) != it.value();
-      filamentPresetValues_.insert(it.key(), it.value());
+      sliceChanged |= filamentPresetValues_.value(key) != live.value(key);
+      hasEditedColumns |= stored.value(key) != live.value(key);
+      filamentPresetValues_.insert(key, live.value(key));
     }
     if (hasEditedColumns)
       markTierHandEdited(tier);
@@ -1079,8 +1115,9 @@ void ConfigViewModel::applySavedCalibrationFields(const QString &presetName,
     applyToggleRules(buildScopeValues(), /*applyRepairs=*/false);
   }
   emit stateChanged();
-  if (sliceChanged)
+  if (!primary || sliceChanged)
     emit sliceAffectingConfigChanged();
+  return true;
 }
 
 QList<QHash<QString, QVariant>> ConfigViewModel::slotFilamentPresetValues() const

@@ -599,3 +599,11 @@ macOS 27.0 本机 `build/mac32final-TYLa6h` 全量构建通过，离屏 CTest �
 - `ViewModelSmokeTests::firstModelImportEnablesAutoSave` 直接检查标记与快照。`projectOnlyPresetsFollowProjectLifetime` 覆盖改色和复原、失败后恢复、拒绝覆盖恢复文件、另存与重开、同名内嵌耗材 PA 改为 0.037 和复原。PA 用例从存储服务写入并通知配置层，未操作校准窗口。`ServiceSeamTests` 验证其他活动会话、待决恢复和再次崩溃的归属保护。
 - 以最终 `build/mac33pa-ehf7Pe` 为准。macOS 27.0 全量编译，离屏 CTest 排除 VisualRegressionTests 后 29/29，342.69 秒，QtTest 1,368 通过，0 失败、0 跳过。五种外语严格审计各覆盖 3,785 条。与 MAC-32 同机三轮中位数相比，200 万面加载 49 → 52 ms，40 万面切片 478 → 484 ms，预览解析 34 → 33 ms。
 - 临时签名 DMG 的 SHA-256 为 `f3fee635be0b1158539c12c5270d56892def0b8f2e2e2d54995d21a1ce458731`。隔离安装验证 283 个 arm64 Mach-O，生成 248,476 字节 G-code。包内 CLI 单槽工程重开保留 213/215°C，双槽 8,970 条指令一致。未操作实屏退出弹窗、系统保存框或 Metal 窗口。
+
+### MAC-34 次槽校准覆盖
+
+上游 `PrintConfig.cpp` 的 `filament_options_with_variant` 包含流量与 PA，`GCode::set_filament_pressure_advance` 按实际耗材列的启用状态发指令。校准保存必须同时处理预设和重开工程带来的槽位覆盖。多列布局已改变、历史缺少必要工具身份或数据长度不匹配时拒绝写入。
+
+- `build/mac34-HstlTt/before.log` 复现第二槽保存成功后旧工程值 0.019 仍遮蔽新值 0.037。`ViewModelSmokeTests::calibrationPaLineUsesSelectedFilamentForSliceAndSave` 通过校准历史明确启用并写入，重存和重开后实切核对 PA 和喷温。第一槽不变，第二槽工程 233°C、预设 229°C。`calibrationSaveToPresetWritesPresetValues` 验证流量值展开和喷嘴列重排保护。
+- `build/mac34final-R2wTyY` 的 macOS 27.0 全量构建及离屏 CTest 排除 VisualRegressionTests 后 29/29，336.67 秒，QtTest 1,368 通过、零失败和跳过。三轮中位数与 MAC-33 对照，200 万面加载 52 → 49 ms，40 万面切片 484 → 481 ms，预览解析 33 → 34 ms。
+- 临时签名 DMG 的 SHA-256 为 `26920db8be1e26dd082190109ea6cb561fe9f87913d3bcb73a27c43f11d733cb`。隔离安装验证 283 个 arm64 Mach-O，生成 248,476 字节 G-code。另用包内 CLI 对 Block20XY 指定双槽 PA 0.014/0.037，仅第二槽启用。重开前后各一条 `SET_PRESSURE_ADVANCE ADVANCE=0.037`，8,971 条指令一致。单槽重开保持 213/215°C。本轮未操作原生保存框、Metal 窗口或实物打印。
