@@ -9874,6 +9874,21 @@ void QmlInteractiveUiTests::aiEntrySettingsAndKeyboardReturn()
   QVERIFY(!toggle->isVisible());
   QVERIFY(!find("aiChatEdgeTab")->isVisible());
   QVERIFY(ai->property("messages").toList().isEmpty());
+  auto *endpoint = find("aiEndpointInput");
+  auto *keyField = find("aiApiKeyInput");
+  QVERIFY(endpoint && keyField);
+  const auto previousUrl = settings->property("aiBaseUrl");
+  const auto restore = qScopeGuard([&] {
+    settings->setProperty("aiBaseUrl", previousUrl);
+    settings->setProperty("aiApiKey", QString{});
+  });
+  settings->setProperty("aiApiKey", QStringLiteral("offline-test-key"));
+  QTRY_COMPARE(keyField->property("text").toString(), QStringLiteral("offline-test-key"));
+  settings->setProperty("aiBaseUrl", QStringLiteral("http://localhost:11434/v1"));
+  QTRY_VERIFY(keyField->property("text").toString().isEmpty());
+  QCOMPARE(endpoint->property("text"), settings->property("aiBaseUrl"));
+  settings->setProperty("aiBaseUrl", QString{});
+  QTRY_VERIFY(!keyField->isEnabled());
   QTest::keyClick(window, Qt::Key_Escape);
   QTRY_VERIFY(!find("aiEnabledSwitch") || !find("aiEnabledSwitch")->isVisible());
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
@@ -10269,6 +10284,9 @@ void QmlInteractiveUiTests::firstRunOnboardingConfigWizardToSliceFlow()
 
   auto *finish = wizard->findChild<QQuickItem *>(QStringLiteral("wizardFinish"));
   QVERIFY(finish);
+  QTRY_VERIFY(wizard->property("opened").toBool());
+  QSignalSpy finishClicks(finish, SIGNAL(clicked()));
+  QVERIFY(finishClicks.isValid());
   if (custom) {
     wizard->setProperty("customWanted", true);
     wizard->setProperty("customProfileName", name);
@@ -10295,12 +10313,23 @@ void QmlInteractiveUiTests::firstRunOnboardingConfigWizardToSliceFlow()
     enter("bedHeight", "0");
     if (QTest::currentTestFailed()) return;
     QVERIFY(clickItemCenter(window, finish));
+    QCOMPARE(finishClicks.count(), 1);
     QTRY_VERIFY(!wizard->property("creationError").toString().isEmpty());
     QVERIFY(!backend->property("configWizardCompleted").toBool());
     QVERIFY(!presets->hasPreset(name));
     enter("bedHeight", "287");
+    if (QTest::currentTestFailed()) return;
+    // The inline error inserts a row above Finish. Wait for the updated
+    // layout to render before computing the next pointer position.
+    QSignalSpy frame(window, &QQuickWindow::frameSwapped);
+    window->update();
+    QTRY_VERIFY(!frame.isEmpty());
   }
+  QVERIFY(finish->isEnabled());
   QVERIFY(clickItemCenter(window, finish));
+  QCOMPARE(finishClicks.count(), custom ? 2 : 1);
+  QVERIFY2(wizard->property("creationError").toString().isEmpty(),
+           qPrintable(wizard->property("creationError").toString()));
   QTRY_VERIFY_WITH_TIMEOUT(backend->property("configWizardCompleted").toBool(), 10000);
   // finishWizard() closes the dialog component; the host's deferred loader may
   // keep the host object alive, so assert the component is no longer open.

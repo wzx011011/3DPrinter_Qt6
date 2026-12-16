@@ -187,7 +187,7 @@ Rectangle {
 
                             Text {
                                 Layout.fillWidth: true
-                                text: qsTr("尚未配置 API Key，请前往偏好设置配置")
+                                text: qsTr("请检查 AI 服务地址和密钥")
                                 color: Theme.textPrimary
                                 font.pixelSize: Theme.fontSizeMD
                                 font.bold: true

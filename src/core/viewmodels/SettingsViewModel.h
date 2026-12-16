@@ -83,6 +83,7 @@ class SettingsViewModel : public QObject
   /// AI 助手（OWzx-only 决策，docs/ai-control.md）：内嵌 Claude Agent SDK
   /// sidecar + GLM（智谱 Anthropic 兼容端点）。默认整体关闭。
   Q_PROPERTY(bool aiEnabled READ aiEnabled WRITE setAiEnabled NOTIFY settingsChanged)
+  Q_PROPERTY(bool aiEndpointValid READ aiEndpointValid NOTIFY settingsChanged)
   Q_PROPERTY(QString aiApiKey READ aiApiKey WRITE setAiApiKey NOTIFY settingsChanged)
   Q_PROPERTY(QString aiModel READ aiModel WRITE setAiModel NOTIFY settingsChanged)
   Q_PROPERTY(QString aiBaseUrl READ aiBaseUrl WRITE setAiBaseUrl NOTIFY settingsChanged)
@@ -155,7 +156,8 @@ public:
   bool glDebugContext() const { return m_glDebugContext; }
   int maxLogSizeMb() const { return m_maxLogSizeMb; }
   bool aiEnabled() const { return m_aiEnabled; }
-  QString aiApiKey() const { return m_aiApiKey; }
+  bool aiEndpointValid() const;
+  QString aiApiKey() const;
   QString aiModel() const { return m_aiModel; }
   QString aiBaseUrl() const { return m_aiBaseUrl; }
   int aiPort() const { return m_aiPort; }
@@ -299,6 +301,7 @@ private:
   // AI 助手（OWzx-only，docs/ai-control.md）
   bool m_aiEnabled = false;
   QString m_aiApiKey;
+  QString m_aiKeyOrigin;
   QString m_aiModel = QStringLiteral("glm-5.3-flash");
   QString m_aiBaseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
   int m_aiPort = 27417;

@@ -566,7 +566,7 @@ QHash<QString, QVariant> SliceConfigBuilder::projectFilamentValues(const SliceCo
   // Use exactly the same per-variant layout for a portable project and a
   // live GUI slice. vserialize preserves nil columns and literal scripts.
   QHash<QString, QVariant> values;
-  if (inputs.filamentSlotValues.size() < 2)
+  if (inputs.filamentSlotValues.isEmpty())
     return values;
   const auto config = buildFilamentBase(inputs);
   const auto capture = [&](const std::string &key) {

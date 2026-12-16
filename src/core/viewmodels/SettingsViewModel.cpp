@@ -4,6 +4,7 @@
 
 #include "core/services/StepMeshPrompt.h"
 #include <QUuid>
+#include "core/ai/AiEndpoint.h"
 
 // Preference setters update the live draft. Persistence is intentionally
 // deferred until applyPreferences(), so Cancel can restore a real transaction.
@@ -104,6 +105,8 @@ void SettingsViewModel::loadFromSettings()
   m_aiApiKey         = s.value("aiApiKey", QString()).toString();
   m_aiModel          = s.value("aiModel", QStringLiteral("glm-5.3-flash")).toString();
   m_aiBaseUrl        = s.value("aiBaseUrl", QStringLiteral("https://open.bigmodel.cn/api/anthropic")).toString();
+  // Upgrade a legacy key against the saved address, never a later draft.
+  m_aiKeyOrigin = s.value("aiKeyOrigin", OWzx::aiOrigin(m_aiBaseUrl)).toString();
   m_aiPort           = s.value("aiPort", 27417).toInt();
   m_deviceBackend = s.value(QStringLiteral("Device/Backend")).toString() == QLatin1String("moonraker")
       ? QStringLiteral("moonraker") : QStringLiteral("mock");
@@ -326,6 +329,7 @@ void SettingsViewModel::saveToSettings() const
   s.setValue(QStringLiteral("maxLogSizeMb"), m_maxLogSizeMb);
   s.setValue(QStringLiteral("aiEnabled"), m_aiEnabled);
   s.setValue(QStringLiteral("aiApiKey"), m_aiApiKey);
+  s.setValue(QStringLiteral("aiKeyOrigin"), m_aiKeyOrigin);
   s.setValue(QStringLiteral("aiModel"), m_aiModel);
   s.setValue(QStringLiteral("aiBaseUrl"), m_aiBaseUrl);
   s.setValue(QStringLiteral("aiPort"), m_aiPort);
@@ -555,9 +559,25 @@ void SettingsViewModel::setAiEnabled(bool v)
   if (m_aiEnabled != v) { m_aiEnabled = v; SAVE_SETTING("aiEnabled", v); emit settingsChanged(); }
 }
 
+bool SettingsViewModel::aiEndpointValid() const
+{
+  return OWzx::aiEndpoint(m_aiBaseUrl).isValid();
+}
+
+QString SettingsViewModel::aiApiKey() const
+{
+  return !m_aiKeyOrigin.isEmpty() && OWzx::aiOrigin(m_aiBaseUrl) == m_aiKeyOrigin
+      ? m_aiApiKey : QString{};
+}
+
 void SettingsViewModel::setAiApiKey(const QString &v)
 {
-  if (m_aiApiKey != v) { m_aiApiKey = v; SAVE_SETTING("aiApiKey", v); emit settingsChanged(); }
+  const auto origin = OWzx::aiOrigin(m_aiBaseUrl);
+  if (origin.isEmpty() || aiApiKey() == v)
+    return;
+  m_aiApiKey = v;
+  m_aiKeyOrigin = v.isEmpty() ? QString{} : origin;
+  emit settingsChanged();
 }
 
 void SettingsViewModel::setAiModel(const QString &v)
@@ -569,7 +589,7 @@ void SettingsViewModel::setAiModel(const QString &v)
 void SettingsViewModel::setAiBaseUrl(const QString &v)
 {
   const QString trimmed = v.trimmed();
-  if (!trimmed.isEmpty() && m_aiBaseUrl != trimmed) { m_aiBaseUrl = trimmed; SAVE_SETTING("aiBaseUrl", trimmed); emit settingsChanged(); }
+  if (m_aiBaseUrl != trimmed) { m_aiBaseUrl = trimmed; SAVE_SETTING("aiBaseUrl", trimmed); emit settingsChanged(); }
 }
 
 void SettingsViewModel::setAiPort(int v)

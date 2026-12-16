@@ -23,7 +23,11 @@ inline ProjectFilamentEdits splitProjectFilamentColumns(
   result.bySlot.resize(count);
   const auto split = [count](const QStringList &columns, const QStringList &indices, bool variant) {
     QList<QStringList> parts(count);
-    if (columns.size() == count) {
+    // A single material owns all nozzle variants even when a legacy file
+    // omits filament_self_index.
+    if (count == 1 && !columns.isEmpty()) {
+      parts.first() = columns;
+    } else if (columns.size() == count) {
       for (int i = 0; i < count; ++i)
         parts[i].append(columns.at(i));
     } else if (variant && columns.size() == indices.size()) {
@@ -45,11 +49,21 @@ inline ProjectFilamentEdits splitProjectFilamentColumns(
   const auto presetIndices = defaults.value(self).toStringList();
   for (const auto &option : Slic3r::Preset::filament_options()) {
     const QString key = QString::fromStdString(option);
-    if (!defaults.contains(key) || key == "filament_colour" || key == "filament_settings_id")
+    if (!config.contains(key) || key == "filament_colour" || key == "filament_settings_id")
+      continue;
+    // Nullable retract overrides need not exist in a factory profile.
+    if (!defaults.contains(key) && !Slic3r::is_filament_extruder_override_key(option))
       continue;
     QStringList columns;
-    if (!owzx::formatProjectConfigArray(config.value(key), columns))
-      continue;
+    const auto value = config.value(key);
+    if (!owzx::formatProjectConfigArray(value, columns)) {
+      // The project reader collapses one-element numeric arrays to a
+      // scalar. Keep its original type for the editable single-slot field.
+      QString scalar;
+      if (count != 1 || !owzx::formatProjectConfigScalar(value, scalar))
+        continue;
+      columns.append(scalar);
+    }
     const bool variant = option == "filament_extruder_variant" || Slic3r::filament_options_with_variant.count(option);
     const auto parts = split(columns, indices, variant);
     if (parts.isEmpty())
@@ -60,7 +74,7 @@ inline ProjectFilamentEdits splitProjectFilamentColumns(
       const bool samePreset = i && slotNames.at(i) == slotNames.first();
       if (parts.at(i) == (samePreset ? parts.first() : base.value(i)))
         continue;
-      result.bySlot[i].insert(key, parts.at(i));
+      result.bySlot[i].insert(key, count == 1 ? value : QVariant(parts.at(i)));
     }
   }
   return result;

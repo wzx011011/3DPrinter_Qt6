@@ -5050,9 +5050,8 @@ void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
   // Project vectors are flattened by slot (and sometimes by nozzle
   // variant). Split them once, before applying the remaining print keys.
   QSet<QString> consumed;
-  if (!slotNames.isEmpty())
+  if (!slotNames.isEmpty()) {
     additionalFilamentEdits_.clear();
-  if (slotNames.size() > 1) {
     OWzx::SliceConfigInputs inputs;
     inputs.filamentSlotNames = slotNames;
     inputs.filamentSlotValues = slotFilamentPresetValues();

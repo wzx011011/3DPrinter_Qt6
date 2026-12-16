@@ -13,6 +13,8 @@
 #include <QDir>
 #include <QEventLoop>
 #include <QFileInfo>
+#include <QNetworkAccessManager>
+#include <QNetworkRequest>
 #include <QSet>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -872,18 +874,31 @@ void AppToolTests::openAiSseParserReassemblesChunkedTextAndToolCalls() {
 
 void AppToolTests::nativeAiRuntimeAllowsKeylessLoopbackOnly() {
   using Runtime = OWzx::NativeAiAgentRuntime;
+  int aborted = 0;
   Runtime runtime(registry_.get());
+  const auto *manager = runtime.findChild<QNetworkAccessManager *>();
+  QVERIFY(manager);
+  QCOMPARE(manager->redirectPolicy(), QNetworkRequest::SameOriginRedirectPolicy);
+  QCOMPARE(runtime.resolvedEndpointUrl(), QUrl("https://open.bigmodel.cn/api/anthropic/v1/messages"));
   AiViewModel vm(&runtime);
   Runtime::Config cfg;
   cfg.apiKey = QStringLiteral("  ");
   QList<QPair<QByteArray, QByteArray>> captured;
   int requests = 0;
+  QUrl destination;
+  QByteArray payload;
+  Runtime::ChunkCallback chunk;
+  Runtime::FinishedCallback finish;
   runtime.setRequestSenderForTest(
-      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &headers,
-          const QByteArray &, Runtime::ChunkCallback, Runtime::FinishedCallback) {
+      [&](const QUrl &url, const QList<QPair<QByteArray, QByteArray>> &headers,
+          const QByteArray &body, Runtime::ChunkCallback onChunk, Runtime::FinishedCallback onFinished) {
         ++requests;
         captured = headers;
-        return Runtime::AbortCallback{};
+        destination = url;
+        payload = body;
+        chunk = std::move(onChunk);
+        finish = std::move(onFinished);
+        return Runtime::AbortCallback([&aborted] { ++aborted; });
       });
 
   for (const auto *url : {"http://localhost:11434/v1", "https://127.0.0.1:8080",
@@ -919,7 +934,39 @@ void AppToolTests::nativeAiRuntimeAllowsKeylessLoopbackOnly() {
     QVERIFY(!runtime.start());
     QVERIFY(!runtime.sendMessage(QStringLiteral("no request")));
   }
+  cfg.apiKey = QStringLiteral("fake-key");
+  for (const auto *url : {"", "file://localhost/test", "https:///missing-host",
+                          "http://user@localhost", "http://localhost/#fragment"}) {
+    cfg.baseUrl = QString::fromLatin1(url);
+    runtime.configure(cfg);
+    QVERIFY(!runtime.sendMessage(QStringLiteral("no request")));
+  }
   QCOMPARE(requests, 3);
+
+  cfg.baseUrl = QStringLiteral("http://localhost:8080/a/v1");
+  runtime.configure(cfg);
+  QVERIFY(runtime.sendMessage(QStringLiteral("private-old-turn")));
+  const auto oldChunk = chunk;
+  const auto oldFinish = finish;
+  const int before = aborted;
+  QSignalSpy reset(&runtime, &Runtime::conversationReset);
+  cfg.baseUrl = QStringLiteral("http://localhost:8080/b/v1?version=1");
+  runtime.configure(cfg);
+  QCOMPARE(aborted, before + 1);
+  QCOMPARE(reset.size(), 1);
+  QVERIFY(vm.messages().isEmpty());
+  QCOMPARE(runtime.historySize(), 0);
+  QVERIFY(runtime.sendMessage(QStringLiteral("new-turn")));
+  QCOMPARE(destination, QUrl("http://localhost:8080/b/v1/chat/completions?version=1"));
+  QVERIFY(payload.contains("new-turn"));
+  QVERIFY(!payload.contains("private-old-turn"));
+  QSignalSpy delta(&runtime, &Runtime::assistantDelta);
+  oldChunk(R"(data: {"choices":[{"delta":{"content":"stale"}}]})" "\n\n");
+  oldFinish(500, QStringLiteral("stale failure"));
+  QVERIFY(delta.isEmpty());
+  QVERIFY(runtime.busy());
+  QCOMPARE(runtime.historySize(), 1);
+  runtime.stop();
 }
 
 void AppToolTests::nativeAiRuntimeExecutesMultiTurnToolLoopInProcess() {

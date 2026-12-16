@@ -3202,8 +3202,8 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         </message>
         <message>
             <location filename="../src/qml_gui/panels/ChatSidebar.qml" />
-            <source>尚未配置 API Key，请前往偏好设置配置</source>
-            <translation>尚未配置 API Key，请前往偏好设置配置</translation>
+            <source>请检查 AI 服务地址和密钥</source>
+            <translation>请检查 AI 服务地址和密钥</translation>
         </message>
         <message>
             <location filename="../src/qml_gui/panels/ChatSidebar.qml" />
@@ -9715,13 +9715,13 @@ This permanently removes the plugin folder.</source>
         </message>
         <message>
             <location line="+3" />
-            <source>智谱开放平台 API Key</source>
-            <translation type="unfinished" />
+            <source>本地服务可留空</source>
+            <translation>本地服务可留空</translation>
         </message>
         <message>
             <location line="+8" />
-            <source>仅在本地保存（QSettings），用于直连智谱 Anthropic 兼容端点；软件本身不中转、不上传。</source>
-            <translation type="unfinished" />
+            <source>密钥保存在本机，仅用于相同协议、主机和端口。切换服务会清空当前对话。</source>
+            <translation>密钥保存在本机，仅用于相同协议、主机和端口。切换服务会清空当前对话。</translation>
         </message>
         <message>
             <location line="+8" />

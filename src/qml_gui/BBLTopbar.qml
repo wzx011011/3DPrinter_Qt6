@@ -675,7 +675,7 @@ Item {
                 objectName: "topbarAiToggle"
                 Accessible.name: toolTipText
                 visible: Backend && Backend.aiControlActive
-                cxStyle: CxButton.Style.Ghost
+                cxStyle: CxButton.Style.Chrome
                 compact: true
                 text: qsTr("AI")
                 toolTipText: qsTr("打开 / 关闭 AI 助手")

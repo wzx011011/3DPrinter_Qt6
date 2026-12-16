@@ -562,3 +562,23 @@ MAC-26 与 MAC-27 在 macOS 27.0 合并验收，全量构建和离屏 CTest 29/2
 2026-12-17，macOS 27.0 Release，证据目录 `build/mac28final-7Dg2TN`。与 MAC-27 同机三轮 PerfBench 中位数对照，200 万面加载 53 → 51 ms，40 万面切片 483 → 481 ms，预览解析 33 → 34 ms。临时签名 DMG 的 SHA-256 为 `4645507b4f9e70c8e576f2cda4896f4d30551ca0dfe6beee08e5aa178bdb2654`，隔离安装通过 283 个 arm64 文件审计和 248,476 字节单槽 G-code 校验。另从只读挂载卷运行包内 CLI，双槽直接切片与重开 3MF 后各 8,970 条可执行指令，去注释及行首尾空白后逐条相同，按 LF 连接的 SHA-256 均为 `abf619cbdfa5d9e4d53bc4fb3606d89e4404d988848875722304f56948ad71fd`。本版原生 GUI 保存及重开待验。
 
 最终构建后，离屏 CTest 29/29 通过，Qt 统计 1,366 通过、零失败、零跳过，耗时 341.89 秒。按 macOS 构建规则排除 Windows 视觉基线套件 VisualRegressionTests。
+
+### MAC-29 单槽温度恢复
+
+上游 `PresetBundle.cpp:6357–6375` 将单槽工程参数交给耗材预设。原先 GUI 重开时把单元素数组读成标量后归到工艺层，随后切片重新注入耗材预设，手改温度被覆盖。`ViewModelSmokeTests::sliceSettingsIdsFollowSelectionsAndProjectReload` 在修复前实切失败，修复后通过。保存和重开真实 3MF 后，G-code 含普通层 213°C、首层 215°C 以及独立指令 `M109 S215`。`presetDefaultsFollowSelectedPrinter` 另验从两槽删除首槽后重载工程参数，保留 PETG 的 247°C，切回 PLA 时恢复 220°C。证据见 `build/mac29-95mMD9/{before,vm}.log`。
+
+### MAC-30 AI 端点与会话隔离
+
+- `ViewModelSmokeTests::aiApiKeyFollowsSavedOrigin` 使用隔离 QSettings 验证旧配置、切换地址、持久化、返回原来源、清空地址、重置和取消。
+- `AppToolTests::nativeAiRuntimeAllowsKeylessLoopbackOnly` 离线捕获请求，覆盖本机免密钥、带密钥时拒绝非法地址、路径和查询参数、切换地址中止旧请求、历史隔离、迟到响应及 Qt 同源重定向策略。未连接外部模型，未实测 HTTP 重定向服务器。
+- `QmlInteractiveUiTests::aiEntrySettingsAndKeyboardReturn` 验证入口、键盘焦点、切换到本地服务后隐藏原密钥及清空地址后禁用密钥框。见 `build/mac29-95mMD9/ai30-*.log`。六语种 lrelease 通过，五个外语目录严格审计各覆盖 3,741 条源文案。中文资源沿用源文回退，lrelease 忽略 1,269 项。
+
+### MAC-31 顶栏文字可读性
+
+`QmlInteractiveUiTests::aiEntrySettingsAndKeyboardReturn` 在浅色主题 1440×900 离屏窗口验证点击、键盘切换、深链和焦点返回。对照 `build/mac30final-fNXrmn/shots/ai-guide.png` 和 `build/mac31final-uhGb5L/shots/ai-guide.png`。将截图转到 sRGB，用相对亮度计算 [1215,1241) × [8,25) 内像素对背景 (1216,8) 的最大对比度，AI 字样从 1.33∶1 提高到 11.05∶1。此结果只描述该截图，未验证完整无障碍合规或实屏效果。
+
+MAC-29 至 MAC-31 合并态性能见 `build/mac31final-uhGb5L`。与 MAC-28 同机三轮中位数对照，200 万面加载 51 → 51 ms，40 万面切片 481 → 477 ms，预览解析 34 → 33 ms。
+
+在 `mac31final-uhGb5L` 的全量测试中，自定义偏移床面用例曾在纠正无效高度后等不到完成状态。原用例独立运行五次通过，无法确认单次失败的原因。测试现在等弹窗打开、错误行插入后的新帧，并核对完成按钮两次实际点击及保存错误。厂商、自定义两行共五轮通过，未调整超时。最终全量重编检查与离屏 CTest 见 `build/mac31gate-cPeULM`，29/29，Qt 统计 1,367 通过、零失败、零跳过，275.84 秒，未含 Windows 视觉基线。
+
+临时签名 DMG SHA-256 为 `54cf4c9a55de46d38e91cab9dc78dd105afd62338456c96c506574daae349ed2`，向导测试调整后复核摘要不变。隔离安装通过 283 个 arm64 文件审计、工程往返及 248,476 字节 G-code 校验。另从挂载卷运行包内 CLI，单槽生成 M109 S215，双槽直接与重开切片各 8,970 条指令，与 MAC-28 的指令摘要相同。本次未操作桌面，当前安装版的 Metal 与原生保存框仍待验证。

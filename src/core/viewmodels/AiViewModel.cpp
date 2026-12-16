@@ -127,6 +127,10 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
             appendEntry(entry);
           });
 
+  connect(service_, &OWzx::NativeAiAgentRuntime::conversationReset, this, [this] {
+    messages_.clear();
+    emit messagesChanged();
+  });
   connect(service_, &OWzx::NativeAiAgentRuntime::stateChanged, this,
           &AiViewModel::messagesChanged);
 }
@@ -170,10 +174,8 @@ void AiViewModel::cancelTurn() {
 }
 
 void AiViewModel::clearHistory() {
-  messages_.clear();
-  if (service_ && service_->running())
+  if (service_)
     service_->resetConversation();
-  emit messagesChanged();
 }
 
 void AiViewModel::answerPermission(int callId, bool allow) {

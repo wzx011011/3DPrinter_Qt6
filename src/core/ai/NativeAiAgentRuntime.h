@@ -131,7 +131,7 @@ public:
 
   struct Config
   {
-    QString baseUrl;
+    QString baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
     QString apiKey;
     QString model = QStringLiteral("glm-5.3-flash");
     AiApiProtocol protocol = AiApiProtocol::Auto;
@@ -175,6 +175,7 @@ public slots:
 
 signals:
   void stateChanged();
+  void conversationReset();
   void runtimeReady(const QString &versionInfo);
   void assistantDelta(const QString &delta);
   void assistantTextChanged(const QString &text);

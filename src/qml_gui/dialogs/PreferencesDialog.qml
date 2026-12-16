@@ -1191,15 +1191,30 @@ CxDialog {
                         }
                     }
 
+                    // Base URL
+                    RowLayout {
+                        spacing: 16
+                        Text { text: qsTr("API 端点"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
+                        CxTextField {
+                            Layout.preferredWidth: 320
+                            objectName: "aiEndpointInput"
+                            Accessible.name: qsTr("API 端点")
+                            placeholderText: "http://localhost:11434/v1"
+                            text: root.settingsVm.aiBaseUrl
+                            onEditingFinished: root.settingsVm.setAiBaseUrl(text)
+                        }
+                    }
+
                     // API Key
                     RowLayout {
                         spacing: 16
                         Text { text: qsTr("API Key"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
                         CxTextField {
                             Layout.preferredWidth: 320
-                            placeholderText: qsTr("智谱开放平台 API Key")
+                            placeholderText: qsTr("本地服务可留空")
                             echoMode: TextInput.Password
                             objectName: "aiApiKeyInput"
+                            enabled: root.settingsVm.aiEndpointValid
                             Accessible.name: qsTr("API Key")
                             text: root.settingsVm.aiApiKey
                             onEditingFinished: root.settingsVm.setAiApiKey(text)
@@ -1207,7 +1222,7 @@ CxDialog {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: qsTr("仅在本地保存（QSettings），用于直连智谱 Anthropic 兼容端点；软件本身不中转、不上传。")
+                        text: qsTr("密钥保存在本机，仅用于相同协议、主机和端口。切换服务会清空当前对话。")
                         color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                     }
@@ -1221,18 +1236,6 @@ CxDialog {
                             placeholderText: "glm-5.3-flash"
                             text: root.settingsVm.aiModel
                             onEditingFinished: root.settingsVm.setAiModel(text)
-                        }
-                    }
-
-                    // Base URL
-                    RowLayout {
-                        spacing: 16
-                        Text { text: qsTr("API 端点"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
-                        CxTextField {
-                            Layout.preferredWidth: 320
-                            placeholderText: "https://open.bigmodel.cn/api/anthropic"
-                            text: root.settingsVm.aiBaseUrl
-                            onEditingFinished: root.settingsVm.setAiBaseUrl(text)
                         }
                     }
 

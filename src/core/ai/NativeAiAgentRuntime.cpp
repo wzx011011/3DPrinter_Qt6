@@ -1,6 +1,7 @@
 #include "core/ai/NativeAiAgentRuntime.h"
 
 #include "core/ai/AppToolRegistry.h"
+#include "core/ai/AiEndpoint.h"
 
 #include <QHostAddress>
 #include <QJsonDocument>
@@ -16,11 +17,6 @@ namespace
 {
 
 constexpr const char *kRuntimeVersion = "native-cpp-1.0";
-
-QString defaultBaseUrl()
-{
-  return QStringLiteral("https://open.bigmodel.cn/api/anthropic");
-}
 
 QString defaultSystemPrompt()
 {
@@ -332,6 +328,7 @@ NativeAiAgentRuntime::NativeAiAgentRuntime(AppToolRegistry *registry, QObject *p
     , m_nam(new QNetworkAccessManager(this))
     , m_sessionId(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
+  m_nam->setRedirectPolicy(QNetworkRequest::SameOriginRedirectPolicy);
 }
 
 NativeAiAgentRuntime::~NativeAiAgentRuntime()
@@ -344,8 +341,6 @@ void NativeAiAgentRuntime::configure(const Config &config)
   Config next = config;
   next.apiKey = next.apiKey.trimmed();
   next.baseUrl = next.baseUrl.trimmed();
-  if (next.baseUrl.isEmpty())
-    next.baseUrl = defaultBaseUrl();
   if (next.model.trimmed().isEmpty())
     next.model = QStringLiteral("glm-5.3-flash");
 
@@ -353,21 +348,24 @@ void NativeAiAgentRuntime::configure(const Config &config)
       next.model == m_config.model && next.protocol == m_config.protocol &&
       next.systemPrompt == m_config.systemPrompt)
     return;
-  // A running tool loop must never continue on a different endpoint.
+  const QUrl previousEndpoint = resolvedEndpointUrl();
+  // Invalidate callbacks before any messages can enter the next session.
   if (m_running || m_busy)
     stop();
   m_config = next;
-  emit stateChanged();
+  if (previousEndpoint != resolvedEndpointUrl())
+    resetConversation();
+  else
+    emit stateChanged();
 }
 
 bool NativeAiAgentRuntime::configured() const
 {
+  const QUrl url = resolvedEndpointUrl();
+  if (!url.isValid())
+    return false;
   if (!m_config.apiKey.isEmpty())
     return true;
-  const QUrl url(m_config.baseUrl, QUrl::StrictMode);
-  if (!url.isValid() || !url.userInfo().isEmpty() ||
-      (url.scheme() != QStringLiteral("http") && url.scheme() != QStringLiteral("https")))
-    return false;
   const QString host = url.host();
   return host.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0 ||
          QHostAddress(host).isLoopback();
@@ -377,8 +375,9 @@ AiApiProtocol NativeAiAgentRuntime::resolvedProtocol() const
 {
   if (m_config.protocol != AiApiProtocol::Auto)
     return m_config.protocol;
-  const QString lower = m_config.baseUrl.trimmed().toLower();
-  if (lower.isEmpty() || lower.contains(QStringLiteral("anthropic"))
+  const QUrl url(m_config.baseUrl, QUrl::StrictMode);
+  const QString lower = url.adjusted(QUrl::RemoveQuery | QUrl::StripTrailingSlash).toString().toLower();
+  if (lower.contains(QStringLiteral("anthropic"))
       || lower.endsWith(QStringLiteral("/v1/messages"))) {
     return AiApiProtocol::Anthropic;
   }
@@ -387,25 +386,21 @@ AiApiProtocol NativeAiAgentRuntime::resolvedProtocol() const
 
 QUrl NativeAiAgentRuntime::resolvedEndpointUrl() const
 {
-  QString base = m_config.baseUrl.trimmed();
-  if (base.isEmpty())
-    base = defaultBaseUrl();
-  while (base.endsWith(QLatin1Char('/')))
-    base.chop(1);
+  QUrl url = aiEndpoint(m_config.baseUrl);
+  if (!url.isValid())
+    return {};
 
-  if (resolvedProtocol() == AiApiProtocol::Anthropic) {
-    if (base.endsWith(QStringLiteral("/v1/messages"), Qt::CaseInsensitive))
-      return QUrl(base);
-    if (base.endsWith(QStringLiteral("/v1"), Qt::CaseInsensitive))
-      return QUrl(base + QStringLiteral("/messages"));
-    return QUrl(base + QStringLiteral("/v1/messages"));
-  }
-
-  if (base.endsWith(QStringLiteral("/chat/completions"), Qt::CaseInsensitive))
-    return QUrl(base);
-  if (base.endsWith(QStringLiteral("/v1"), Qt::CaseInsensitive))
-    return QUrl(base + QStringLiteral("/chat/completions"));
-  return QUrl(base + QStringLiteral("/v1/chat/completions"));
+  // Append to the path only, preserving encoded path separators and query parameters.
+  QString path = url.path(QUrl::FullyEncoded);
+  while (path.endsWith(QLatin1Char('/')))
+    path.chop(1);
+  const bool anthropic = resolvedProtocol() == AiApiProtocol::Anthropic;
+  const QString suffix = anthropic ? QStringLiteral("/messages") : QStringLiteral("/chat/completions");
+  const QString fullSuffix = QStringLiteral("/v1") + suffix;
+  if (!path.endsWith(anthropic ? fullSuffix : suffix, Qt::CaseInsensitive))
+    path += path.endsWith(QStringLiteral("/v1"), Qt::CaseInsensitive) ? suffix : fullSuffix;
+  url.setPath(path, QUrl::StrictMode);
+  return url;
 }
 
 bool NativeAiAgentRuntime::start()
@@ -501,6 +496,7 @@ void NativeAiAgentRuntime::resetConversation()
   cancelTurn();
   m_history.clear();
   m_sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  emit conversationReset();
   emit stateChanged();
 }
 
@@ -749,8 +745,9 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
     if (token != m_requestToken || !m_busy)
       return;
     m_rawResponseBody.append(chunk);
-    auto deltaCb = [this](const QString &delta) {
-      emit assistantDelta(delta);
+    auto deltaCb = [this, token](const QString &delta) {
+      if (token == m_requestToken && m_busy)
+        emit assistantDelta(delta);
     };
     if (m_activeProtocol == AiApiProtocol::Anthropic)
       m_anthropicParser.feed(chunk, deltaCb);
@@ -814,8 +811,12 @@ void NativeAiAgentRuntime::onStreamCompleted(int httpStatus, const QString &netw
     return;
   }
 
-  if (!parsed.assistantText.isEmpty())
+  if (!parsed.assistantText.isEmpty()) {
+    const quint64 token = m_requestToken;
     emit assistantTextChanged(parsed.assistantText);
+    if (token != m_requestToken || !m_busy)
+      return;
+  }
 
   ConversationTurn assistantTurn;
   assistantTurn.role = QStringLiteral("assistant");

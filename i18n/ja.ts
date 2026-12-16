@@ -3699,8 +3699,8 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
         </message>
         <message>
             <location filename="../src/qml_gui/panels/ChatSidebar.qml" />
-            <source>尚未配置 API Key，请前往偏好设置配置</source>
-            <translation>API Key が未設定です。環境設定で設定してください。</translation>
+            <source>请检查 AI 服务地址和密钥</source>
+            <translation>AI サービスの URL と API キーを確認してください</translation>
         </message>
         <message>
             <location filename="../src/qml_gui/panels/ChatSidebar.qml" />
@@ -11640,13 +11640,13 @@ This permanently removes the plugin folder.</source>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1124" />
-            <source>智谱开放平台 API Key</source>
-            <translation>Zhipu 開く Platform API Key</translation>
+            <source>本地服务可留空</source>
+            <translation>ローカルサービスでは省略可</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1132" />
-            <source>仅在本地保存（QSettings），用于直连智谱 Anthropic 兼容端点；软件本身不中转、不上传。</source>
-            <translation>Stored ローカルで のみ (QSettings) 用 direct 接続 へ Zhipu Anthropic-compatible endpoints;  app  ではありません relay または アップロード anything.</translation>
+            <source>密钥保存在本机，仅用于相同协议、主机和端口。切换服务会清空当前对话。</source>
+            <translation>キーはこの端末に保存され、同じスキーム、ホスト、ポートでのみ使用されます。接続先を変更すると会話が消去されます。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1140" />

@@ -330,6 +330,7 @@ private slots:
   void preferencesApplyCancelTransactionsAndRuntimeRestore();
   void cameraNavigationPreferencesRoundTrip();
   void aiEnabledActivatesControlWithoutApiKey();
+  void aiApiKeyFollowsSavedOrigin();
   void settingsResetPreservesUnownedKeysAndResetsAllProperties();
   // Phase 241 (PAGE-04): the backup primitive writes a real .3mf snapshot
   // without hijacking the current project path.
@@ -1152,6 +1153,9 @@ void ViewModelSmokeTests::sliceSettingsIdsFollowSelectionsAndProjectReload()
   EditorViewModel original(&project, &originalSlice);
   original.setConfigViewModel(&config);
   QVERIFY(original.addPrimitiveToPlate(0));
+  QCOMPARE(config.filamentSlotCount(), 1);
+  QVERIFY(config.setValue("nozzle_temperature", 213));
+  QVERIFY(config.setValue("nozzle_temperature_initial_layer", 215));
   project.setProjectConfigOverlay(config.projectPresetConfigOverlay());
   const auto path = dir.temp->filePath("active-settings.3mf");
   QVERIFY2(project.saveProject(path), qPrintable(project.lastError()));
@@ -1182,6 +1186,12 @@ void ViewModelSmokeTests::sliceSettingsIdsFollowSelectionsAndProjectReload()
   const auto gcode = output.readAll();
   QVERIFY(gcode.contains("; printer_settings_id = " + custom.toUtf8()));
   QVERIFY(gcode.contains("; print_settings_id = " + renamed.toUtf8()));
+  // Check the actual heat command as well as the exported configuration.
+  QVERIFY(gcode.contains("\nM109 S215\n") || gcode.contains("\nM109 S215\r\n"));
+  QCOMPARE(reopened.filamentSlotCount(), 1);
+  QVERIFY(gcode.contains("; nozzle_temperature = 213\n") || gcode.contains("; nozzle_temperature = 213\r\n"));
+  QVERIFY(gcode.contains("; nozzle_temperature_initial_layer = 215\n")
+          || gcode.contains("; nozzle_temperature_initial_layer = 215\r\n"));
 }
 
 void ViewModelSmokeTests::filamentCreationUsesPerMachineTemplatesAndConfirmsOverwrites()
@@ -4130,7 +4140,18 @@ void ViewModelSmokeTests::presetDefaultsFollowSelectedPrinter()
     checkColumns(restored, petg, 247);
     if (QTest::currentTestFailed()) return;
     overlay = restored.projectPresetConfigOverlay();
-    if (pass == 1) {
+    if (pass == 0) {
+      QVERIFY(restored.removeFilamentSlotAt(0));
+      const auto single = restored.projectPresetConfigOverlay();
+      ProjectService project;
+      ConfigViewModel promoted(&presets, &project);
+      promoted.applyProjectConfig(QHash<QString, QVariant>(single.begin(), single.end()));
+      QCOMPARE(promoted.filamentSlotCount(), 1);
+      QCOMPARE(promoted.currentFilamentPreset(), petg);
+      QCOMPARE(sliceConfig(promoted).opt_int("nozzle_temperature", 0), 247);
+      promoted.setCurrentFilamentPreset(pla);
+      QCOMPARE(sliceConfig(promoted).opt_int("nozzle_temperature", 0), 220);
+    } else {
       const QString tpu = QStringLiteral("CR-TPU @K1C-all");
       QVERIFY(restored.requestFilamentPresetForSlot(1, tpu));
       checkColumns(restored, tpu, 220);
@@ -7545,6 +7566,49 @@ void ViewModelSmokeTests::aiEnabledActivatesControlWithoutApiKey()
   // Disabling hides the entry again.
   settings->setAiEnabled(false);
   QVERIFY(!backend.aiControlActive());
+}
+
+void ViewModelSmokeTests::aiApiKeyFollowsSavedOrigin()
+{
+  ScopedApplicationIdentity identity("OWzxTests", "AiKeyOrigin");
+  const QString endpoint = QStringLiteral("https://provider.invalid/v1");
+  const QString key = QStringLiteral("fake-test-key");
+  QSettings legacy;
+  legacy.clear();
+  legacy.setValue("aiBaseUrl", endpoint);
+  legacy.setValue("aiApiKey", key);
+  legacy.sync();
+
+  SettingsViewModel settings;
+  QCOMPARE(settings.aiApiKey(), key);
+  settings.setAiBaseUrl("https://provider.invalid/v2");
+  QCOMPARE(settings.aiApiKey(), key);
+  for (const auto *url : {"http://provider.invalid/v1", "https://provider.invalid:8443/v1",
+                          "https://localhost/v1"}) {
+    settings.setAiBaseUrl(endpoint);
+    QCOMPARE(settings.aiApiKey(), key);
+    settings.setAiBaseUrl(url);
+    QVERIFY(settings.aiApiKey().isEmpty());
+  }
+  settings.applyPreferences();
+  SettingsViewModel reopened;
+  QCOMPARE(reopened.aiBaseUrl(), QStringLiteral("https://localhost/v1"));
+  QVERIFY(reopened.aiApiKey().isEmpty());
+  reopened.setAiBaseUrl(endpoint);
+  QCOMPARE(reopened.aiApiKey(), key);
+  reopened.applyPreferences();
+  reopened.setAiBaseUrl({});
+  QVERIFY(reopened.aiBaseUrl().isEmpty());
+  QVERIFY(reopened.aiApiKey().isEmpty());
+  reopened.cancelPreferences();
+  QCOMPARE(reopened.aiBaseUrl(), endpoint);
+  QCOMPARE(reopened.aiApiKey(), key);
+  reopened.resetPreferences();
+  QCOMPARE(reopened.aiBaseUrl(), QStringLiteral("https://open.bigmodel.cn/api/anthropic"));
+  QVERIFY(reopened.aiApiKey().isEmpty());
+  reopened.cancelPreferences();
+  QCOMPARE(reopened.aiBaseUrl(), endpoint);
+  QCOMPARE(reopened.aiApiKey(), key);
 }
 
 void ViewModelSmokeTests::settingsResetPreservesUnownedKeysAndResetsAllProperties()

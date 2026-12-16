@@ -3699,8 +3699,8 @@ Aktivieren their prerequisites under Drucker Einstellungen -&gt; Motion ability.
         </message>
         <message>
             <location filename="../src/qml_gui/panels/ChatSidebar.qml" />
-            <source>尚未配置 API Key，请前往偏好设置配置</source>
-            <translation>Noch kein API-Schlüssel konfiguriert. Bitte in den Einstellungen festlegen.</translation>
+            <source>请检查 AI 服务地址和密钥</source>
+            <translation>URL und API-Schlüssel des KI-Dienstes prüfen</translation>
         </message>
         <message>
             <location filename="../src/qml_gui/panels/ChatSidebar.qml" />
@@ -11640,13 +11640,13 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1124" />
-            <source>智谱开放平台 API Key</source>
-            <translation>Zhipu Öffnen Platform API Key</translation>
+            <source>本地服务可留空</source>
+            <translation>Für lokale Dienste optional</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1132" />
-            <source>仅在本地保存（QSettings），用于直连智谱 Anthropic 兼容端点；软件本身不中转、不上传。</source>
-            <translation>Stored lokal nur (QSettings) für direct Verbindung zu Zhipu Anthropic-compatible endpoints; der app tat nicht relay oder hochladen anything.</translation>
+            <source>密钥保存在本机，仅用于相同协议、主机和端口。切换服务会清空当前对话。</source>
+            <translation>Der Schlüssel wird lokal gespeichert und nur für dasselbe Protokoll, denselben Host und denselben Port verwendet. Ein Wechsel des Endpunkts löscht den Chat.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1140" />

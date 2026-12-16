@@ -3699,8 +3699,8 @@ Activer their prerequisites under Imprimante paramètres -&gt; Motion ability.</
         </message>
         <message>
             <location filename="../src/qml_gui/panels/ChatSidebar.qml" />
-            <source>尚未配置 API Key，请前往偏好设置配置</source>
-            <translation>Aucune clé API configurée. Veuillez la définir dans les préférences.</translation>
+            <source>请检查 AI 服务地址和密钥</source>
+            <translation>Vérifiez l’URL et la clé API du service d’IA</translation>
         </message>
         <message>
             <location filename="../src/qml_gui/panels/ChatSidebar.qml" />
@@ -11640,13 +11640,13 @@ Ce discards ce préréglage's overrides et utilise le global configuration.</tra
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1124" />
-            <source>智谱开放平台 API Key</source>
-            <translation>Zhipu Ouvrir Platform API Key</translation>
+            <source>本地服务可留空</source>
+            <translation>Facultative pour les services locaux</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1132" />
-            <source>仅在本地保存（QSettings），用于直连智谱 Anthropic 兼容端点；软件本身不中转、不上传。</source>
-            <translation>Stored localement uniquement (QSettings) pour direct connexion à Zhipu Anthropic-compatible endpoints; le app fait pas relay ou téléverser anything.</translation>
+            <source>密钥保存在本机，仅用于相同协议、主机和端口。切换服务会清空当前对话。</source>
+            <translation>La clé est stockée localement et utilisée uniquement avec le même protocole, le même hôte et le même port. Changer de point de terminaison efface la conversation.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1140" />

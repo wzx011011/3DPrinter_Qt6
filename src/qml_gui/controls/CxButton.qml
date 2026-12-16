@@ -39,7 +39,8 @@ Button {
     //   Warning     - solid amber (MonitorPage 暂停/停止延时).
     //   Info        - solid blue (MonitorPage 连接/延时摄影).
     //   GhostDanger - outline destructive (CaliHistoryDialog 清空).
-    enum Style { Primary, Secondary, Danger, Ghost, Segment, Chip, Warning, Info, GhostDanger }
+    //   Chrome - text actions on the always-dark title bar.
+    enum Style { Primary, Secondary, Danger, Ghost, Segment, Chip, Warning, Info, GhostDanger, Chrome }
 
     readonly property bool _isChip: cxStyle === CxButton.Style.Chip
     // X2 fix (X4 visual gate catch): a `url` property compared with the STRICT
@@ -73,6 +74,8 @@ Button {
             const d = !root.enabled
             const h = root.hovered
             const p = root.pressed
+            if (root.cxStyle === CxButton.Style.Chrome)
+                return d ? "transparent" : p ? Theme.chromePressed : h ? Theme.chromeHover : "transparent"
             if (root.cxStyle === CxButton.Style.Primary) {
                 // R14 (restoration-map.md:44): disabled is a neutral capsule
                 // (controlDisabledBg), replacing the old accentSubtle +
@@ -139,6 +142,7 @@ Button {
         border.color: {
             // Phase 161 (DS-02): focus border for accessibility (keyboard nav).
             if (root.activeFocus) return Theme.borderFocus
+            if (root.cxStyle === CxButton.Style.Chrome) return "transparent"
             if (root.cxStyle === CxButton.Style.Primary) return "transparent"
             if (root.cxStyle === CxButton.Style.Danger) return "transparent"
             if (root.cxStyle === CxButton.Style.Ghost) return root.hovered ? Theme.borderDefault : "transparent"
@@ -184,6 +188,8 @@ Button {
             anchors.centerIn: parent
             text: root.text
             color: {
+                if (root.cxStyle === CxButton.Style.Chrome)
+                    return root.enabled ? Theme.chromeText : Theme.chromeTextMuted
                 if (!root.enabled) {
                     // R14: Primary's neutral disabled capsule pairs with its own
                     // disabled text tone; other styles keep the generic disabled
