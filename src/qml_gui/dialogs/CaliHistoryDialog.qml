@@ -18,6 +18,7 @@ import OWzx
 // adaptation, registered).
 CxDialog {
     id: root
+    objectName: "calibrationHistoryDialog"
     required property var calibrationVm
 
     dialogTitle: qsTr("流动动力学校准结果")
@@ -34,6 +35,15 @@ CxDialog {
     // Upstream PA K-value input range: 0 < K < 2, exclusive
     // (MIN/MAX_PA_K_VALUE, CalibUtils.cpp:27-28/:427)
 
+    property bool writeFailed: false
+    readonly property string writeError: qsTr("无法保存校准历史，请检查磁盘空间和写入权限。")
+
+    function parseK(text) {
+        const value = text.trim()
+        return /^(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)$/.test(value)
+                ? Number(value.replace(",", ".")) : NaN
+    }
+
     property var _allItems: []
     property var _historyItems: []
 
@@ -47,7 +57,7 @@ CxDialog {
         destructive: true
         onAccepted: {
             if (root.calibrationVm)
-                root.calibrationVm.clearHistory()
+                root.writeFailed = !root.calibrationVm.clearHistory()
         }
     }
 
@@ -150,7 +160,7 @@ CxDialog {
                         if (newFilamentCombo.currentIndex < 0) { newErrorText.text = qsTr("必须选择耗材"); return }
                         // K range: 0 < K < 2.0 exclusive (upstream
                         // validate_input_k_value, CalibUtils.cpp:407-430)
-                        var k = parseFloat(newKField.text)
+                        var k = root.parseK(newKField.text)
                         if (isNaN(k) || k <= 0.0 || k >= 2.0) {
                             newErrorText.text = qsTr("请输入有效值（K 介于 0.0~2.0）")
                             return
@@ -166,7 +176,10 @@ CxDialog {
                             }
                         }
                         var nozzle = root._nozzleChoices[newNozzleCombo.currentIndex >= 0 ? newNozzleCombo.currentIndex : 1]
-                        root.calibrationVm.addManualHistoryEntry(name, filament, nozzle, k)
+                        if (!root.calibrationVm.addManualHistoryEntry(name, filament, nozzle, k)) {
+                            newErrorText.text = root.writeError
+                            return
+                        }
                         newEntryDialog.close()
                     }
                 }
@@ -209,6 +222,7 @@ CxDialog {
                 Text { text: qsTr("名称"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSM }
                 CxTextField {
                     id: editNameField
+                    objectName: "historyEditName"
                     Layout.fillWidth: true
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontSizeSM
@@ -234,6 +248,7 @@ CxDialog {
                 Text { text: qsTr("K 值"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSM }
                 CxTextField {
                     id: editKField
+                    objectName: "historyEditK"
                     Layout.fillWidth: true
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontSizeSM
@@ -260,21 +275,25 @@ CxDialog {
                 }
                 CxButton {
                     text: qsTr("保存")
+                    objectName: "historyEditSave"
                     cxStyle: CxButton.Style.Primary
                     onClicked: {
                         editErrorText.text = ""
                         var name = editNameField.text.trim()
                         if (name.length === 0) { editErrorText.text = qsTr("名称不能为空"); return }
                         if (name.length > 40) { editErrorText.text = qsTr("名称不能超过 40 个字符"); return }
-                        var k = parseFloat(editKField.text)
-                        if (isNaN(k) || k <= 0.0 || k >= 2.0) {
+                        var item = root._allItems[root._editSrcIndex]
+                        if (!item) return
+                        // A rename must preserve the measured float, including confirmed zero.
+                        const changedK = editKField.text !== item.kValue.toFixed(4)
+                        var k = changedK ? root.parseK(editKField.text) : item.kValue
+                        if (changedK && (isNaN(k) || k <= 0.0 || k >= 2.0)) {
                             editErrorText.text = qsTr("请输入有效值（K 介于 0.0~2.0）")
                             return
                         }
                         // Duplicate interception, excluding the entry itself
                         // (upstream :666-686: name must be unique within the
                         // same filament)
-                        var item = root._allItems[root._editSrcIndex]
                         for (var i = 0; i < root._allItems.length; ++i) {
                             if (i === root._editSrcIndex) continue
                             if (root._allItems[i].name === name
@@ -283,7 +302,10 @@ CxDialog {
                                 return
                             }
                         }
-                        root.calibrationVm.updateHistoryEntry(root._editSrcIndex, name, k)
+                        if (!root.calibrationVm.updateHistoryEntry(root._editSrcIndex, name, k)) {
+                            editErrorText.text = root.writeError
+                            return
+                        }
                         editEntryDialog.close()
                     }
                 }
@@ -293,13 +315,10 @@ CxDialog {
 
     function openEditDialog(srcIndex) {
         var item = root._allItems[srcIndex]
-        if (!item) return
+        if (!item || !item.canEditK) return
         root._editSrcIndex = srcIndex
         editNameField.text = item.name
-        // Prefill the record's own K ("%.3f", upstream :612-613). A no-K
-        // record shows "0.000" -- which then fails K validation on save --
-        // never a fabricated default K.
-        editKField.text = item.kValue.toFixed(3)
+        editKField.text = item.kValue.toFixed(4)
         editFilamentText.text = root.calibrationVm
                                 ? root.calibrationVm.historyFilamentName(srcIndex) : item.filamentId
         editErrorText.text = ""
@@ -317,6 +336,8 @@ CxDialog {
                 srcIndex: i,
                 name: calibrationVm.historyName(i),
                 filamentId: calibrationVm.historyFilamentId(i),
+                hasResult: calibrationVm.historyHasResult(i),
+                canEditK: calibrationVm.historyCanEditK(i),
                 kValue: calibrationVm.historyKValue(i),
                 flowRate: calibrationVm.historyFlowRate(i),
                 nozzleDiameter: calibrationVm.historyNozzleDiameter(i),
@@ -342,7 +363,13 @@ CxDialog {
 
     Connections {
         target: root.calibrationVm
-        function onHistoryChanged() { reloadHistory() }
+        function onHistoryChanged() {
+            // New records prepend. An open editor would now target a different row.
+            if (editEntryDialog.visible)
+                editEntryDialog.close()
+            root.writeFailed = false
+            root.reloadHistory()
+        }
         function onHistoryFilterChanged() { applyFilter() }
     }
 
@@ -412,8 +439,8 @@ CxDialog {
         // Status text (single grey line at the top of the list area)
         Text {
             Layout.fillWidth: true
-            text: root.historyStatusText
-            color: Theme.textTertiary
+            text: root.writeFailed ? root.writeError : root.historyStatusText
+            color: root.writeFailed ? Theme.statusError : Theme.textTertiary
             font.pixelSize: Theme.fontSizeSM
             elide: Text.ElideRight
         }
@@ -560,7 +587,7 @@ CxDialog {
 
                     // Factor K column (upstream "%.3f" format, :413)
                     Text {
-                        text: modelData.kValue > 0 ? modelData.kValue.toFixed(3) : qsTr("--")
+                        text: modelData.canEditK ? modelData.kValue.toFixed(4) : qsTr("--")
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeSM
                         Layout.preferredWidth: root._kColWidth
@@ -574,6 +601,7 @@ CxDialog {
 
                         CxButton {
                             text: qsTr("加载")
+                            enabled: modelData.hasResult
                             cxStyle: CxButton.Style.Secondary
                             width: 52; height: 24
                             toolTipText: qsTr("将此记录载入校准参数")
@@ -582,8 +610,8 @@ CxDialog {
                                 // (unfiltered) history; the filtered view
                                 // delegate position differs from it
                                 var index = modelData.srcIndex
-                                root.calibrationVm.loadHistoryEntry(index)
-                                root.close()
+                                if (root.calibrationVm.loadHistoryEntry(index))
+                                    root.close()
                             }
                         }
                         CxButton {
@@ -592,11 +620,12 @@ CxDialog {
                             width: 52; height: 24
                             onClicked: {
                                 var index = modelData.srcIndex
-                                root.calibrationVm.deleteHistoryEntry(index)
+                                root.writeFailed = !root.calibrationVm.deleteHistoryEntry(index)
                             }
                         }
                         CxButton {
                             text: qsTr("编辑")
+                            enabled: modelData.canEditK
                             cxStyle: CxButton.Style.Primary
                             width: 52; height: 24
                             onClicked: {

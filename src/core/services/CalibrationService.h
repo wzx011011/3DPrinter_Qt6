@@ -84,8 +84,18 @@ enum class CalibrationStatus : int
 };
 
 // Calibration history entry aligned with upstream FlowCalibHeaderView.
+struct CalibrationHistoryContext
+{
+    QString filamentId;
+    bool projectFilament = false;
+    float nozzleDiameter = 0.4f;
+    void setNozzleDiameter(const QVariant &raw);
+};
+
 struct CalibrationHistoryEntry
 {
+    QString typeId;
+    bool userReading = false;
     QString name;           // Calibration type name
     QString filamentId;     // Filament preset identifier
     bool projectFilament = false;
@@ -216,7 +226,9 @@ public:
     // Actions
     Q_INVOKABLE void startCalibration(int itemIndex);
     void startWithMaterial(int itemIndex, const OWzx::CalibrationMaterial &material,
-                           double vfaLayerHeight = 0, double vfaEnd = 0);
+                           double vfaLayerHeight = 0, double vfaEnd = 0,
+                           CalibrationHistoryContext history = {});
+    const CalibrationHistoryContext &runHistoryContext() const { return m_runHistory; }
     int runItem() const { return m_currentItem; }
     const OWzx::CalibrationMaterial &runMaterial() const { return m_material; }
     Q_INVOKABLE void cancelCalibration();
@@ -247,18 +259,24 @@ public:
     Q_INVOKABLE float historyFlowRate(int index) const;
     Q_INVOKABLE float historyNozzleDiameter(int index) const;
     Q_INVOKABLE QString historyTimestamp(int index) const;
-    /// Phase 125 (CALIB-03): true when the K-value was read back from a real
-    /// machine-readable marker (PA M900 K). False for manual-interpretation modes.
+    /// Only measured PA or flow results are replayable. Machine readbacks
+    /// from older archives are sweep settings, not a user measurement.
     bool historyHasUserReading(int index) const;
+    bool historyCanEditK(int index) const;
+    QString historyTypeId(int index) const;
     Q_INVOKABLE bool historyHasRealReadback(int index) const;
     /// Phase 125 (CALIB-03): status/manual-interpretation notes (no fabricated K).
     Q_INVOKABLE QString historyNotes(int index) const;
     bool historyUsesProjectFilament(int index) const;
-    Q_INVOKABLE void addHistoryEntry(const QString &name, const QString &filamentId,
+    Q_INVOKABLE bool addHistoryEntry(const QString &name, const QString &filamentId,
                                       float kValue, float nozzleDiameter, const QString &timestamp,
                                       bool hasRealReadback = false, const QString &notes = QString(),
-                                      float flowRate = 0.0f, bool projectFilament = false);
-    Q_INVOKABLE void clearHistory();
+                                      float flowRate = 0.0f, bool projectFilament = false,
+                                      const QString &typeId = QString());
+    static bool validManualHistoryK(float kValue);
+    bool deleteHistoryEntry(int index);
+    bool updateHistoryEntry(int index, const QString &name, float kValue);
+    Q_INVOKABLE bool clearHistory();
 
 signals:
     void progressChanged();
@@ -292,8 +310,11 @@ private:
     /// because the device channel is out of scope). Loaded once in the
     /// constructor, written on every mutation.
     QString historyFilePath() const;
+    QString legacyHistoryTypeId(const CalibrationHistoryEntry &entry) const;
+    bool validHistoryReading(const CalibrationHistoryEntry &entry) const;
+    void recordRunGuidance();
     void loadHistoryFromDisk();
-    void persistHistoryToDisk();
+    bool persistHistoryToDisk() const;
     /// Build the manual-interpretation note for non-PA tower modes
     /// (FlowRate/TempTower/Vol_speed/VFA/Retraction). The result of those
     /// calibrations is read by inspecting the physical print (band/layer
@@ -324,6 +345,7 @@ private:
     bool m_isRunning = false;
     int m_currentItem = -1;
     OWzx::CalibrationMaterial m_material;
+    CalibrationHistoryContext m_runHistory;
     int m_currentStepIndex = -1;
     QTimer *m_timer = nullptr;
     /// SliceService reference injected by setSliceService for calibration slices.

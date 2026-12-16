@@ -672,3 +672,18 @@ macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过�
 `build/mac43release-1KGltl` 记录 macOS 27.0 全量构建、离屏 CTest（排除 VisualRegressionTests）29/29 通过，共 346.46 秒，Qt 用例 1,387 通过、0 失败、0 跳过。三轮同机 PerfBench 的 200 万面加载、40 万面切片和预览解析中位数为 49、499、33 ms。MAC-40 对照为 51、484、33 ms，切片三次分别为 499、521、480 ms，样本不足以判断稳定趋势。
 
 临时签名 DMG SHA-256 为 `198da95253e92ac975fd6d2e5a5912e1d827d5db2020b3de890fb9710fd691e4`。隔离安装检查 283 个 arm64 文件，工程往返和导出 248,476 字节 G-code 通过。只读挂载后使用包内 CLI 完成上述五组输入及两次另存重开，产物在 `sidecar-uuzdroer`。本批未复验 Metal 实屏或原生保存框。
+
+### MAC-44 校准历史与 MAC-45 喷嘴切换
+
+上游 `CaliHistoryDialog.cpp:472、492、1030` 按行处理校准记录。OWzx 离线历史保存在本机 JSON 中。原来的删改会清空列表再逐行写回，遗漏其他记录的 `projectFilament`。现在记录保存类型 ID、是否有实测读数及耗材来源。旧版历史已丢失的来源无法仅凭同名耗材还原。
+
+- `ViewModelSmokeTests::calibrationHistoryPersistsAcrossServiceInstances` 检查单次变更通知、拒绝编辑旧自动读数、删除其他记录、改名与重开。回放工程耗材的 0.041 时，同名个人耗材必须保持 0.013。将测试历史文件暂换成目录，检查写入失败后列表和通知。
+- `QmlInteractiveUiTests towerDialogValidatesAndStarts:paLine` 实切后在窗口编辑历史。仅改名时保留 0.0014，拒绝带尾字符的数值，接受逗号小数。
+- `ViewModelSmokeTests::presetDefaultsFollowSelectedPrinter` 用 K1C 共用工艺和双槽工程参数恢复编辑器状态。旧代码换到 0.6 mm 时，机器层为 0.6，引擎仍为 0.4，见 `build/mac45-run/home-MfmEF0/tests.log`。修复依据为 `Preset.cpp:1746–1755` 的机器、运动限制和喷嘴参数集合。检查切换前后编辑层和引擎实际配置，保持 0.22 mm 层高和两个耗材槽。该用例直接恢复工程参数，独立的 3MF 与 G-code 验证见 `createdPrinterReopensWithOffsetBedAndCompatibleTemplates`。
+- `AppToolTests::calibrationHistoryToolsRoundTrip` 用隔离配置调用本地工具。缺失、非整数、字符串和越界索引均不得读取或删除第一条，正常索引加载 0.037 并可删除。无有效结果时保存应返回失败。未连接外部 AI 服务。
+
+### MAC-46 打包与集成复验
+
+`build/mac45verified-kDOCF4` 对应 macOS 27.0 Release 构建。排除 Windows 基线 VisualRegressionTests 的离屏 CTest 全部 29 套通过（357.62 秒），Qt 用例 1,388 通过、零失败、零跳过。三轮 PerfBench 的 200 万面加载、40 万面切片、预览解析中位数为 50、482、34 ms。六个翻译目录可编译，五个非中文目录严格审计各覆盖 3,796 条。中文目录仍有 1,269 条未译源文由 Qt 回退。
+
+并行运行的首次打包在 ditto 复制安装包时遇到磁盘空间不足，整条组合命令退出 1，见 `package.log`。应用与测试未改动。打包脚本改为先释放刚生成且已封装进镜像的临时应用，再展开隔离副本。`bash -n` 及 `test_mac_bundle.py` 8 项通过，同一构建重新临时签名打包、验证 283 个 arm64 文件、隔离安装、CLI 工程往返和导出 248,476 字节 G-code 通过，见 `repack.log`。DMG SHA-256 为 `43fc302244a4018fa5a51ff7e029a14098cdf06ec6588968303d0ea945f88800`。未在此版复测 Metal 与原生保存框。

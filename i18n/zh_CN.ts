@@ -1728,6 +1728,10 @@
     <context>
         <name>CaliHistoryDialog</name>
         <message>
+            <source>无法保存校准历史，请检查磁盘空间和写入权限。</source>
+            <translation>无法保存校准历史，请检查磁盘空间和写入权限。</translation>
+        </message>
+        <message>
             <location filename="../src/qml_gui/dialogs/CaliHistoryDialog.qml" line="+23" />
             <source>流动动力学校准结果</source>
             <translation type="unfinished" />

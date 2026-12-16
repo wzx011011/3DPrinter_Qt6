@@ -79,6 +79,9 @@ ln -s /Applications "$STAGE/Applications"
 log "creating $DMG_PATH"
 hdiutil create -volname "OWzxSlicer" -srcfolder "$STAGE" -format UDZO "$WORK/package.dmg" >/dev/null
 hdiutil verify "$WORK/package.dmg" >/dev/null
+# Installation reads only the verified image. Release this run's staging
+# copy before ditto expands another full app, keeping the last good DMG.
+rm -rf "$STAGE"
 python3 "$ROOT/scripts/verify_mac_bundle.py" "$WORK/package.dmg" --install-to "$WORK/acceptance"
 mv "$WORK/package.dmg" "$DMG_PATH"
 log "verified $DMG_PATH"

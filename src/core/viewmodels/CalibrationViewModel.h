@@ -213,21 +213,17 @@ public:
 
     /// U03: delete one history entry (upstream row Delete button ->
     /// CalibUtils::delete_PA_calib_result, CaliHistoryDialog.cpp:418-442).
-    /// CalibrationService exposes no per-entry removal, so the deletion
-    /// rebuilds the list through the existing clearHistory + addHistoryEntry
-    /// channel (all eight fields round-trip), preserving newest-first order.
-    Q_INVOKABLE void deleteHistoryEntry(int index);
+    Q_INVOKABLE bool deleteHistoryEntry(int index);
     /// U03: rewrite the name + K value of one history entry (upstream
     /// EditCalibrationHistoryDialog on_save -> set_PA_calib_result,
-    /// CaliHistoryDialog.cpp:649-689). K range/empty-name validation stays in
-    /// the dialog (mirrors upstream CalibUtils::validate_input_*).
+    /// CaliHistoryDialog.cpp:649-689). The service also validates manual inputs.
     /// Returns false when the index is out of range or the write failed.
     Q_INVOKABLE bool updateHistoryEntry(int index, const QString &name, float kValue);
     /// U03: append a manual history record (upstream
     /// NewCalibrationHistoryDialog on_ok, CaliHistoryDialog.cpp:909-998).
     /// A manual record has no machine readback by definition, so
     /// hasRealReadback stays false (honest bookkeeping).
-    Q_INVOKABLE void addManualHistoryEntry(const QString &name, const QString &filamentName,
+    Q_INVOKABLE bool addManualHistoryEntry(const QString &name, const QString &filamentName,
                                            float nozzleDiameter, float kValue);
     /// U03: filament preset display name for a history entry (upstream
     /// get_preset_name_by_filament_id, CaliHistoryDialog.cpp:72-107). The
@@ -298,7 +294,7 @@ public:
     Q_INVOKABLE bool hasRunSnapshot() const;
 
     /// 保存校准结果到历史（对齐上游 CalibrationWizardSavePage save）
-    Q_INVOKABLE void saveCalibrationResult();
+    Q_INVOKABLE bool saveCalibrationResult();
     /// Offline preset write. Only explicit opt-in changes the PA switch.
     Q_INVOKABLE bool saveCalibrationResultToPreset(bool enablePressureAdvance = false);
     /// Phase 241 (PAGE-03): Flow Rate fine pass (upstream
@@ -306,7 +302,7 @@ public:
     /// Resets to the coarse pass on the next plain startCalibration.
     Q_INVOKABLE void startFineCalibration();
     /// 加载历史记录的 K/N 值（对齐上游 FlowCalibHeaderView load）
-    Q_INVOKABLE void loadHistoryEntry(int index);
+    Q_INVOKABLE bool loadHistoryEntry(int index);
 
     // History accessors (对齐上游 FlowCalibHeaderView 历史记录)
     int historyCount() const;
@@ -316,7 +312,9 @@ public:
     Q_INVOKABLE float historyFlowRate(int index) const;
     Q_INVOKABLE float historyNozzleDiameter(int index) const;
     Q_INVOKABLE QString historyTimestamp(int index) const;
-    Q_INVOKABLE void clearHistory();
+    Q_INVOKABLE bool clearHistory();
+    Q_INVOKABLE bool historyHasResult(int index) const;
+    Q_INVOKABLE bool historyCanEditK(int index) const;
 
     Q_INVOKABLE void respondToVfa(bool accepted);
 

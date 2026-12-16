@@ -2602,8 +2602,9 @@ void AppToolRegistry::buildTools() {
                   {QStringLiteral("index")}),
         false,
         [this](const QJsonObject &args) -> AppToolResult {
-          calibration_->loadHistoryEntry(
-              args.value(QStringLiteral("index")).toInt(0));
+          const int index = args.value(QStringLiteral("index")).toInt(-1);
+          if (index < 0 || !calibration_->loadHistoryEntry(index))
+            return AppToolResult::failure(QStringLiteral("loadHistoryEntry failed"));
           return AppToolResult::success({{QStringLiteral("loaded"), true}});
         }});
 
@@ -2614,8 +2615,9 @@ void AppToolRegistry::buildTools() {
                   {QStringLiteral("index")}),
         true,
         [this](const QJsonObject &args) -> AppToolResult {
-          calibration_->deleteHistoryEntry(
-              args.value(QStringLiteral("index")).toInt(0));
+          const int index = args.value(QStringLiteral("index")).toInt(-1);
+          if (index < 0 || !calibration_->deleteHistoryEntry(index))
+            return AppToolResult::failure(QStringLiteral("deleteHistoryEntry failed"));
           return AppToolResult::success({{QStringLiteral("deleted"), true}});
         }});
 
@@ -2625,7 +2627,8 @@ void AppToolRegistry::buildTools() {
                        "rate) to history."),
         objSchema({}), false,
         [this](const QJsonObject &) -> AppToolResult {
-          calibration_->saveCalibrationResult();
+          if (!calibration_->saveCalibrationResult())
+            return AppToolResult::failure(QStringLiteral("saveCalibrationResult failed"));
           return AppToolResult::success({{QStringLiteral("saved"), true}});
         }});
 

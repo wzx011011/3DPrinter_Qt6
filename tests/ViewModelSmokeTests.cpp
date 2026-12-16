@@ -4116,6 +4116,13 @@ void ViewModelSmokeTests::presetDefaultsFollowSelectedPrinter()
   QVERIFY(config.requestCurrentPrinterPreset(k1c));
   const QString pla = QStringLiteral("Generic PLA @K1C-all");
   QVERIFY(config.requestCurrentFilamentPreset(pla));
+  const QString wide = QStringLiteral("Creality K1C 0.6 nozzle");
+  const QString shared = QStringLiteral("K1C shared process");
+  QVERIFY(presets.adoptProjectEmbeddedPreset(PresetService::PrintCat, shared,
+      {{"compatible_printers", QStringList{k1c, wide}}, {"layer_height", 0.22}}, config.currentPrintPreset()));
+  for (const auto &machine : {k1c, wide})
+    QVERIFY(presets.isPresetCompatibleWithPrinter(PresetService::PrintCat, shared, machine));
+  QVERIFY(config.requestCurrentPrintPreset(shared));
   auto overlay = config.projectPresetConfigOverlay();
   overlay.insert("nozzle_temperature", QStringList{"213", "247"});
   const auto checkColumns = [&](ConfigViewModel &vm, const QString &material, int temperature) {
@@ -4156,6 +4163,27 @@ void ViewModelSmokeTests::presetDefaultsFollowSelectedPrinter()
       const QString tpu = QStringLiteral("CR-TPU @K1C-all");
       QVERIFY(restored.requestFilamentPresetForSlot(1, tpu));
       checkColumns(restored, tpu, 220);
+
+      // A compatible process stays active and must not mask the new nozzle
+      // with the printer values serialized in the reopened project.
+      for (const auto &machine : {k1c, wide}) {
+        if (machine != restored.currentPrinterPreset()) {
+          restored.requestCurrentPrinterPreset(machine);
+          for (int i = 0; i < 2 && restored.hasPendingUnsavedChanges(); ++i) {
+            QVERIFY(restored.pendingUnsavedTier() != "print");
+            QVERIFY(restored.requestDiscardPendingChanges());
+          }
+        }
+        QCOMPARE(restored.currentPrinterPreset(), machine);
+        QCOMPARE(restored.currentPrintPreset(), shared);
+        QCOMPARE(restored.filamentSlotCount(), 2);
+        const double diameter = machine == k1c ? 0.4 : 0.6;
+        const auto nozzle = restored.effectiveTierValue("printer", "nozzle_diameter");
+        QCOMPARE(nozzle.toList().value(0, nozzle).toDouble(), diameter);
+        const auto engine = sliceConfig(restored);
+        QCOMPARE(engine.opt_float("nozzle_diameter", 0), diameter);
+        QCOMPARE(engine.opt_float("layer_height"), 0.22);
+      }
     }
   }
 }
@@ -7509,17 +7537,72 @@ void ViewModelSmokeTests::calibrationHistoryPersistsAcrossServiceInstances()
                             true,
                             QStringLiteral("PA K-value read back from sliced G-code."));
     QCOMPARE(service.historyCount(), 2);
+
+    CalibrationViewModel vm(&service);
+    service.addHistoryEntry("Temporary", "PLA", 0.01f, 0.4f, "2026-08-16T15:00:00", false, "manual entry");
+    const auto mode = service.calibTypeName(service.calibTypeIndexById("flow_dynamics"));
+    service.addHistoryEntry(mode, "Shared PLA", 0.042f, 0.6f, "2026-08-17T12:00:00",
+                            false, "measured", 0.0f, true);
+    QSignalSpy changed(&vm, &CalibrationViewModel::historyChanged);
+    QVERIFY(vm.updateHistoryEntry(1, "Edited", 0.022f));
+    QVERIFY(service.historyUsesProjectFilament(0));
+    QCOMPARE(changed.count(), 1);
+    QVERIFY(vm.deleteHistoryEntry(1));
+    QCOMPARE(changed.count(), 2);
+    QVERIFY(!vm.updateHistoryEntry(1, "Legacy sweep", 0.2f));
+    QVERIFY(!vm.updateHistoryEntry(0, "Invalid", 2.0f));
+    QVERIFY(vm.updateHistoryEntry(0, "Custom PA", 0.041f));
+    QCOMPARE(changed.count(), 3);
+    QVERIFY(service.historyUsesProjectFilament(0));
+    QCOMPARE(service.historyName(2), QStringLiteral("Older"));
   }
 
   CalibrationService restored;
-  QCOMPARE(restored.historyCount(), 2);
-  QCOMPARE(restored.historyName(0), QStringLiteral("Flow Dynamics"));
-  QCOMPARE(restored.historyName(1), QStringLiteral("Older"));
-  QCOMPARE(restored.historyFilamentId(0), QStringLiteral("Unit Test Filament"));
-  QCOMPARE(restored.historyKValue(0), 0.031f);
-  QVERIFY(restored.historyHasRealReadback(0));
+  QCOMPARE(restored.historyCount(), 3);
+  QCOMPARE(restored.historyName(1), QStringLiteral("Flow Dynamics"));
+  QCOMPARE(restored.historyFilamentId(1), QStringLiteral("Unit Test Filament"));
+  QCOMPARE(restored.historyKValue(1), 0.031f);
+  QVERIFY(restored.historyUsesProjectFilament(0));
+  PresetService presets;
+  QVERIFY(presets.createCustomPreset(PresetService::FilamentCat, "Shared PLA", {{"pressure_advance", 0.013}}));
+  CalibrationViewModel vm(&restored);
+  vm.setPresetService(&presets);
+  vm.loadHistoryEntry(0);
+  QVERIFY(vm.hasCalibrationResult());
+  QVERIFY(!vm.saveCalibrationResultToPreset(true));
+  QCOMPARE(presets.presetValue("Shared PLA", "pressure_advance").toFloat(), 0.013f);
+  QCOMPARE(restored.historyName(2), QStringLiteral("Older"));
+  QCOMPARE(restored.historyFilamentId(0), QStringLiteral("Shared PLA"));
+  QCOMPARE(restored.historyName(0), QStringLiteral("Custom PA"));
+  QCOMPARE(restored.historyKValue(0), 0.041f);
+  QCOMPARE(vm.currentKValue(), 0.041f);
+  QCOMPARE(restored.historyNozzleDiameter(0), 0.6f);
+  QVERIFY(!restored.historyHasRealReadback(0));
+  QVERIFY(restored.historyHasRealReadback(1));
 
-  restored.clearHistory();
+  // Make the history destination a directory. Even with full permissions
+  // QSaveFile cannot replace it. The failed edit must leave the row intact.
+  const auto path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+      + QStringLiteral("/calibration_history.json");
+  QTemporaryDir saved;
+  QVERIFY(saved.isValid());
+  const auto backup = saved.filePath("original.json");
+  QVERIFY(QFile::rename(path, backup));
+  QVERIFY(QDir().mkdir(path));
+  QSignalSpy unchanged(&vm, &CalibrationViewModel::historyChanged);
+  const bool added = vm.saveCalibrationResult();
+  const bool edited = vm.updateHistoryEntry(0, "Failed", 0.1f);
+  const bool removed = vm.deleteHistoryEntry(0);
+  const bool cleared = vm.clearHistory();
+  QVERIFY(QDir().rmdir(path));
+  QVERIFY(QFile::rename(backup, path));
+  QVERIFY(!added && !edited && !removed && !cleared);
+  QVERIFY(unchanged.isEmpty());
+  QCOMPARE(restored.historyCount(), 3);
+  QCOMPARE(restored.historyName(0), QStringLiteral("Custom PA"));
+  QCOMPARE(restored.historyKValue(0), 0.041f);
+  QVERIFY(restored.historyUsesProjectFilament(0));
+  QVERIFY(vm.clearHistory());
   QCOMPARE(restored.historyCount(), 0);
 }
 

@@ -1906,6 +1906,10 @@ Paramètres → Réseau → LAN Accès Code</translation>
     <context>
         <name>CaliHistoryDialog</name>
         <message>
+            <source>无法保存校准历史，请检查磁盘空间和写入权限。</source>
+            <translation>Impossible d’enregistrer l’historique d’étalonnage. Vérifiez l’espace disque et les droits d’écriture.</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/CaliHistoryDialog.qml" line="23" />
             <source>流动动力学校准结果</source>
             <translation>Flux Dynamics Calibration Résultat</translation>

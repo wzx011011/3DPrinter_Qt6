@@ -22,15 +22,18 @@
 #include <QTimer>
 #include <functional>
 
+#include "IsolatedTestProfile.h"
 #include "core/ai/AppToolRegistry.h"
 #include "core/ai/McpHttpServer.h"
 #include "core/ai/NativeAiAgentRuntime.h"
 #include "core/debug/CrashHandlerWin.h"
+#include "core/services/CalibrationService.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
 #include "core/services/UndoRedoManager.h"
 #include "core/viewmodels/AiViewModel.h"
+#include "core/viewmodels/CalibrationViewModel.h"
 #include "core/viewmodels/ConfigViewModel.h"
 #include "core/viewmodels/EditorViewModel.h"
 
@@ -125,6 +128,7 @@ class AppToolTests final : public QObject {
   void editingToolsRoundTrip();
   void scopedAndPresetToolsRoundTrip();
   void wysiwygGracefulDegradation();
+  void calibrationHistoryToolsRoundTrip();
   void modelExportReportsDispatchAndActualResult();
   // Phase F: Native C++ AI runtime (SSE streaming, in-process tool loop,
   // destructive permission gating, cancellation, AiViewModel delta merging).
@@ -146,6 +150,8 @@ class AppToolTests final : public QObject {
 };
 
 void AppToolTests::initTestCase() {
+  static QTemporaryDir settingsDir;
+  QVERIFY(installIsolatedTestProfile(settingsDir));
   // Q13: this suite used to die with a silent import-period heap corruption
   // (non-blocking yellow in verify since 2026-08-31) because nothing could
   // attribute a crash. Install the same fail-fast/unhandled handlers the app
@@ -812,6 +818,36 @@ void AppToolTests::wysiwygGracefulDegradation() {
   QVERIFY2(!notif.ok,
            "get_notifications must fail without a UI provider");
   QVERIFY(!notif.error.isEmpty());
+}
+
+void AppToolTests::calibrationHistoryToolsRoundTrip() {
+  ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
+  CalibrationService service;
+  CalibrationViewModel vm(&service);
+  OWzx::AppToolRegistry tools(project_.get(), slice_.get(), config_.get(),
+                              editor_.get(), nullptr, nullptr, nullptr, nullptr,
+                              nullptr, &vm);
+  const auto load = QStringLiteral("load_calibration_entry");
+  const auto remove = QStringLiteral("delete_calibration_entry");
+  QVERIFY(!tools.execute(QStringLiteral("save_calibration_result"), {}).ok);
+  QVERIFY(service.addHistoryEntry(QStringLiteral("PA"), QStringLiteral("PLA"),
+                                  0.037f, 0.4f, QString(), false, QString(),
+                                  0.0f, false, QStringLiteral("flow_dynamics")));
+  const auto index = QStringLiteral("index");
+  for (const auto &args : {QJsonObject{}, QJsonObject{{index, 0.5}},
+                           QJsonObject{{index, QStringLiteral("0")}},
+                           QJsonObject{{index, 1}}}) {
+    QVERIFY(!tools.execute(load, args).ok);
+    QVERIFY(!vm.hasCalibrationResult());
+    QVERIFY(!tools.execute(remove, args).ok);
+    QCOMPARE(vm.historyCount(), 1);
+  }
+  const QJsonObject first{{index, 0}};
+  QVERIFY(tools.execute(load, first).ok);
+  QCOMPARE(vm.currentKValue(), 0.037f);
+  QVERIFY(tools.execute(remove, first).ok);
+  QCOMPARE(vm.historyCount(), 0);
 }
 
 void AppToolTests::anthropicSseParserReassemblesChunkedTextAndToolCalls() {

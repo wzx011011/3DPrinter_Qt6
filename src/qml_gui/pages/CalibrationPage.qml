@@ -985,7 +985,10 @@ Item {
                                                         text: qsTr("保存到历史")
                                                         cxStyle: CxButton.Style.Secondary
                                                         enabled: root.resultReady
-                                                        onClicked: root.calibrationVm.saveCalibrationResult()
+                                                        onClicked: {
+                                                            if (!root.calibrationVm.saveCalibrationResult())
+                                                                Backend.postError(historyDlg.writeError, 1)
+                                                        }
                                                     }
                                                 }
                                             }

@@ -37,7 +37,12 @@ CalibrationViewModel::CalibrationViewModel(CalibrationService *service, QObject 
                 m_resultFromHistory = false;
                 m_hasResult = success && m_service->runItem() >= 0;
                 m_resultMode = m_hasResult ? m_service->calibTypeMode(m_service->runItem()) : -1;
-                m_resultFilament = m_hasResult ? m_service->runMaterial().name : QString{};
+                const auto &history = m_service->runHistoryContext();
+                m_resultFilament = m_hasResult ? history.filamentId : QString{};
+                if (m_hasResult) {
+                    m_currentNValue = history.nozzleDiameter;
+                    m_projectFilament = history.projectFilament;
+                }
                 m_kConfirmed = false;
                 if (pressureAdvanceMode(m_resultMode))
                     m_currentKValue = float(m_lastRunParams.start);
@@ -393,7 +398,14 @@ void CalibrationViewModel::startImpl(const QVariantList &confirmation)
     // validate against the range this run actually used (plan 5.2 section
     // 2.4E), never against the possibly re-edited current values.
     m_hasResult = false;
-    m_projectFilament = m_presetService && m_presetService->isProjectPreset(material.name);
+    // Some towers use the ordinary plate configuration. Freeze their history
+    // metadata separately so we do not change the slice's material selection.
+    CalibrationHistoryContext history;
+    history.filamentId = material.name.isEmpty() && m_configVm ? m_configVm->currentFilamentPreset() : material.name;
+    history.projectFilament = m_presetService && m_presetService->isProjectPreset(history.filamentId);
+    if (m_configVm && !material.merged.contains(QStringLiteral("nozzle_diameter")))
+        history.setNozzleDiameter(m_configVm->mergedConfigValues().value(QStringLiteral("nozzle_diameter")));
+    m_projectFilament = history.projectFilament;
     m_projectGeneration = m_projectFilament ? m_presetService->projectPresetGeneration() : 0;
     m_lastRunParams.valid = true;
     m_lastRunParams.modeId = m_service ? m_service->calibTypeId(m_selectedIndex) : QString();
@@ -419,7 +431,7 @@ void CalibrationViewModel::startImpl(const QVariantList &confirmation)
     if (m_service)
         m_service->setFlowRatePass(1);
     if (m_service && m_service->calibTypeStartable(m_selectedIndex))
-        m_service->startWithMaterial(m_selectedIndex, material, plan.layerHeight, plan.end);
+        m_service->startWithMaterial(m_selectedIndex, material, plan.layerHeight, plan.end, history);
     else
     {
         emit runningChanged();
@@ -446,7 +458,7 @@ void CalibrationViewModel::startFineCalibration()
         return;
     m_hasResult = false;
     m_service->setFlowRatePass(2);
-    m_service->startWithMaterial(m_selectedIndex, material);
+    m_service->startWithMaterial(m_selectedIndex, material, 0, 0, m_service->runHistoryContext());
 }
 
 void CalibrationViewModel::cancelCalibration()
@@ -506,8 +518,8 @@ float CalibrationViewModel::primaryValueMin() const
 
 float CalibrationViewModel::primaryValueMax() const
 {
-    if (hasCalibrationResult() && pressureAdvanceMode(m_resultMode) && !m_resultFromHistory)
-        return float(m_lastRunParams.end);
+    if (hasCalibrationResult() && pressureAdvanceMode(m_resultMode))
+        return m_resultFromHistory ? 2.0f : float(m_lastRunParams.end);
     return isFlowRateSelection() ? 1.5f : 1.0f;
 }
 
@@ -690,12 +702,12 @@ void CalibrationViewModel::setCalibStep(double v)
     emit selectionChanged();
 }
 
-void CalibrationViewModel::saveCalibrationResult()
+bool CalibrationViewModel::saveCalibrationResult()
 {
-    if (!calibrationResultSavable()) return;
+    if (!calibrationResultSavable()) return false;
     const int resultMode = m_service->calibTypeMode(m_selectedIndex);
     const bool isFlowRate = resultMode == CalibrationService::calibModeFlowRate();
-    m_service->addHistoryEntry(
+    return m_service->addHistoryEntry(
         m_service->calibTypeName(m_selectedIndex),
         m_resultFilament,
         isFlowRate ? 0.0f : m_currentKValue,
@@ -703,8 +715,7 @@ void CalibrationViewModel::saveCalibrationResult()
         QDateTime::currentDateTime().toString(Qt::ISODate),
         false,
         QString(),
-        isFlowRate ? m_currentFlowRate : 0.0f, m_projectFilament);
-    emit calibrationParamsChanged();
+        isFlowRate ? m_currentFlowRate : 0.0f, m_projectFilament, m_service->calibTypeId(m_selectedIndex));
 }
 
 bool CalibrationViewModel::saveCalibrationResultToPreset(bool enablePressureAdvance)
@@ -773,44 +784,34 @@ bool CalibrationViewModel::saveCalibrationResultToPreset(bool enablePressureAdva
         false,
         QStringLiteral("%1 = %2 written to preset '%3'")
             .arg(key, QString::number(resultValue), presetName),
-        isFlowRate ? m_currentFlowRate : 0.0f, m_projectFilament);
+        isFlowRate ? m_currentFlowRate : 0.0f, m_projectFilament, m_service->calibTypeId(m_selectedIndex));
     emit calibrationParamsChanged();
     return true;
 }
 
-void CalibrationViewModel::loadHistoryEntry(int index)
+bool CalibrationViewModel::loadHistoryEntry(int index)
 {
-    if (!m_service || index < 0 || index >= m_service->historyCount()) return;
-    if (isRunning()) return;
-    emit historySelectionChanged();
-    const QString historyName = m_service->historyName(index);
-    bool found = false;
-    for (int i = 0; i < m_service->calibTypeCount(); ++i) {
-        if (m_service->calibTypeName(i) == historyName) {
-            selectItem(i);
-            found = true;
-            break;
-        }
-    }
+    if (!m_service || index < 0 || index >= m_service->historyCount()) return false;
+    if (isRunning()) return false;
+    const int type = m_service->calibTypeIndexById(m_service->historyTypeId(index));
     m_hasResult = false;
     m_kConfirmed = false;
-    if (!found || (pressureAdvanceMode(m_service->calibTypeMode(m_selectedIndex))
-                   && !m_service->historyHasUserReading(index))
-        || (m_service->calibTypeMode(m_selectedIndex) == CalibrationService::calibModeFlowRate()
-                   && !(m_service->historyFlowRate(index) > 0 && std::isfinite(m_service->historyFlowRate(index))))) {
-        emit calibrationParamsChanged();
-        return;
-    }
     m_resultFromHistory = true;
-    m_projectFilament = m_service->historyUsesProjectFilament(index);
-    m_resultFilament = m_service->historyFilamentId(index);
-    m_kConfirmed = true;
-    m_currentKValue = m_service->historyKValue(index);
-    m_currentFlowRate = m_service->historyFlowRate(index);
-    m_currentNValue = m_service->historyNozzleDiameter(index);
-    m_hasResult = true;
-    m_resultMode = m_service->calibTypeMode(m_selectedIndex);
+    if (type >= 0 && m_service->historyHasUserReading(index)) {
+        m_projectFilament = m_service->historyUsesProjectFilament(index);
+        m_resultFilament = m_service->historyFilamentId(index);
+        m_currentKValue = m_service->historyKValue(index);
+        m_currentFlowRate = m_service->historyFlowRate(index);
+        m_currentNValue = m_service->historyNozzleDiameter(index);
+        m_resultMode = m_service->calibTypeMode(type);
+        m_kConfirmed = m_service->historyCanEditK(index);
+        m_hasResult = true;
+    }
+    emit historySelectionChanged();
+    if (type >= 0)
+        selectItem(type);
     emit calibrationParamsChanged();
+    return hasCalibrationResult();
 }
 
 // --- History accessors (对齐上游 FlowCalibHeaderView 历史记录) ---
@@ -850,10 +851,19 @@ QString CalibrationViewModel::historyTimestamp(int index) const
     return m_service ? m_service->historyTimestamp(index) : QString{};
 }
 
-void CalibrationViewModel::clearHistory()
+bool CalibrationViewModel::clearHistory()
 {
-    if (m_service)
-        m_service->clearHistory();
+    return m_service && m_service->clearHistory();
+}
+
+bool CalibrationViewModel::historyHasResult(int index) const
+{
+    return m_service && m_service->historyHasUserReading(index);
+}
+
+bool CalibrationViewModel::historyCanEditK(int index) const
+{
+    return m_service && m_service->historyCanEditK(index);
 }
 
 // --- U03: history CRUD + filter (对齐上游 CaliHistoryDialog) ---
@@ -865,101 +875,30 @@ void CalibrationViewModel::setHistoryNozzleFilter(float v)
     emit historyFilterChanged();
 }
 
-void CalibrationViewModel::deleteHistoryEntry(int index)
+bool CalibrationViewModel::deleteHistoryEntry(int index)
 {
-    // Upstream row Delete -> CalibUtils::delete_PA_calib_result
-    // (CaliHistoryDialog.cpp:418-442). CalibrationService exposes no
-    // per-entry removal, so the deletion rebuilds the list through the
-    // existing clearHistory + addHistoryEntry channel: all eight entry
-    // fields round-trip through the service getters, and iterating from the
-    // oldest entry to the newest keeps the newest-first order (addHistoryEntry
-    // prepends).
-    if (!m_service || index < 0 || index >= m_service->historyCount()) return;
-
-    struct EntrySnapshot
-    {
-        QString name, filamentId, timestamp, notes;
-        float kValue, flowRate, nozzleDiameter;
-        bool hasRealReadback;
-    };
-    const int count = m_service->historyCount();
-    EntrySnapshot *snap = new EntrySnapshot[static_cast<size_t>(count - 1)];
-    int out = 0;
-    for (int i = 0; i < count; ++i) {
-        if (i == index) continue;
-        snap[out++] = { m_service->historyName(i), m_service->historyFilamentId(i),
-                        m_service->historyTimestamp(i), m_service->historyNotes(i),
-                        m_service->historyKValue(i), m_service->historyFlowRate(i),
-                        m_service->historyNozzleDiameter(i),
-                        m_service->historyHasRealReadback(i) };
-    }
-    m_service->clearHistory();
-    for (int i = count - 2; i >= 0; --i) {
-        m_service->addHistoryEntry(snap[i].name, snap[i].filamentId, snap[i].kValue,
-                                   snap[i].nozzleDiameter, snap[i].timestamp,
-                                   snap[i].hasRealReadback, snap[i].notes,
-                                   snap[i].flowRate);
-    }
-    delete[] snap;
-    emit historyChanged();
+    return m_service && m_service->deleteHistoryEntry(index);
 }
 
 bool CalibrationViewModel::updateHistoryEntry(int index, const QString &name, float kValue)
 {
-    // Upstream EditCalibrationHistoryDialog::on_save ->
-    // set_PA_calib_result (CaliHistoryDialog.cpp:649-689): rewrite the
-    // name + K value of one record in place.
-    if (!m_service || index < 0 || index >= m_service->historyCount())
-        return false;
-    if (name.trimmed().isEmpty())
-        return false;
-
-    struct EntrySnapshot
-    {
-        QString name, filamentId, timestamp, notes;
-        float kValue, flowRate, nozzleDiameter;
-        bool hasRealReadback;
-    };
-    const int count = m_service->historyCount();
-    EntrySnapshot *snap = new EntrySnapshot[static_cast<size_t>(count)];
-    for (int i = 0; i < count; ++i) {
-        snap[i] = { m_service->historyName(i), m_service->historyFilamentId(i),
-                    m_service->historyTimestamp(i), m_service->historyNotes(i),
-                    m_service->historyKValue(i), m_service->historyFlowRate(i),
-                    m_service->historyNozzleDiameter(i),
-                    m_service->historyHasRealReadback(i) };
-    }
-    snap[index].name = name;
-    snap[index].kValue = kValue;
-
-    m_service->clearHistory();
-    for (int i = count - 1; i >= 0; --i) {
-        m_service->addHistoryEntry(snap[i].name, snap[i].filamentId, snap[i].kValue,
-                                   snap[i].nozzleDiameter, snap[i].timestamp,
-                                   snap[i].hasRealReadback, snap[i].notes,
-                                   snap[i].flowRate);
-    }
-    delete[] snap;
-    emit historyChanged();
-    return true;
+    return m_service && m_service->updateHistoryEntry(index, name, kValue);
 }
 
-void CalibrationViewModel::addManualHistoryEntry(const QString &name, const QString &filamentName,
+bool CalibrationViewModel::addManualHistoryEntry(const QString &name, const QString &filamentName,
                                                  float nozzleDiameter, float kValue)
 {
     // Upstream NewCalibrationHistoryDialog::on_ok (CaliHistoryDialog.cpp:909-998)
     // writes the manually entered record via set_PA_calib_result. A manual
     // record has no machine readback, so hasRealReadback stays false.
-    if (name.trimmed().isEmpty()) return;
-    if (!m_service) return;
-    m_service->addHistoryEntry(name,
-                               filamentName.isEmpty() ? QStringLiteral("default") : filamentName,
-                               kValue,
-                               nozzleDiameter > 0.0f ? nozzleDiameter : 0.4f,
-                               QDateTime::currentDateTime().toString(Qt::ISODate),
-                               false,
-                               QStringLiteral("manual entry"),
-                               0.0f);
+    if (!m_service || name.trimmed().isEmpty() || !CalibrationService::validManualHistoryK(kValue)
+        || !std::isfinite(nozzleDiameter) || nozzleDiameter <= 0 || filamentName.trimmed().isEmpty())
+        return false;
+    return m_service->addHistoryEntry(name, filamentName, kValue, nozzleDiameter,
+                                      QDateTime::currentDateTime().toString(Qt::ISODate),
+                                      false, QStringLiteral("manual entry"), 0.0f,
+                                      m_presetService && m_presetService->isProjectPreset(filamentName),
+                                      QStringLiteral("flow_dynamics"));
 }
 
 QString CalibrationViewModel::historyFilamentName(int index) const
@@ -1452,7 +1391,7 @@ QVariantMap CalibrationViewModel::applyPrinterResultToPreset()
         QDateTime::currentDateTime().toString(Qt::ISODate),
         false,
         QStringLiteral("printer preset updated (%1)").arg(batch.keys().join(QStringLiteral(", "))),
-        0.0f);
+        0.0f, false, m_service->calibTypeId(m_selectedIndex));
 
     out.insert(QStringLiteral("ok"), true);
     out.insert(QStringLiteral("writtenKeys"), applied.value(QStringLiteral("writtenKeys")));

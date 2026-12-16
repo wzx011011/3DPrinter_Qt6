@@ -1906,6 +1906,10 @@
     <context>
         <name>CaliHistoryDialog</name>
         <message>
+            <source>无法保存校准历史，请检查磁盘空间和写入权限。</source>
+            <translation>보정 기록을 저장할 수 없습니다. 디스크 여유 공간과 쓰기 권한을 확인하세요.</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/CaliHistoryDialog.qml" line="23" />
             <source>流动动力学校准结果</source>
             <translation>플로우 Dynamics 캘리브레이션 결과</translation>

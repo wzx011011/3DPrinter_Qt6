@@ -10,6 +10,7 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QFile>
+#include <QSaveFile>
 #include <QDir>
 #include <QTemporaryFile>
 #include <QFileInfo>
@@ -185,6 +186,15 @@ QVariantList expandedColumns(const QVariant &raw, qsizetype count)
     return columns;
 }
 
+}
+
+void CalibrationHistoryContext::setNozzleDiameter(const QVariant &raw)
+{
+    // The single-material calibration uses the first tool.
+    const auto diameters = filamentColumns(raw);
+    const float nozzle = (diameters.isEmpty() ? raw : diameters.front()).toFloat();
+    if (std::isfinite(nozzle) && nozzle > 0)
+        nozzleDiameter = nozzle;
 }
 
 float OWzx::CalibrationMaterial::flowRatio() const
@@ -1250,7 +1260,7 @@ void CalibrationService::startCalibration(int itemIndex)
 }
 
 void CalibrationService::startWithMaterial(int itemIndex, const OWzx::CalibrationMaterial &material,
-                                           double vfaLayerHeight, double vfaEnd)
+                                           double vfaLayerHeight, double vfaEnd, CalibrationHistoryContext history)
 {
     if (m_isRunning) return;
     if (itemIndex < 0 || itemIndex >= m_calibTypes.size()) return;
@@ -1339,6 +1349,9 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
     const quint64 serial = ++m_runSerial;
     m_sliceGeneration = 0;
     m_material = material;
+    if (!material.name.isEmpty()) history.filamentId = material.name;
+    history.setNozzleDiameter(material.merged.value(QStringLiteral("nozzle_diameter")));
+    m_runHistory = history;
     m_currentItem = itemIndex;
     m_progress = 0;
     m_currentStepIndex = flow ? flowPassStep(m_calibTypes[itemIndex], m_flowRatePass, false) : 0;
@@ -1566,13 +1579,59 @@ QString CalibrationService::historyTimestamp(int index) const
     return (index >= 0 && index < m_history.size()) ? m_history[index].timestamp : QString{};
 }
 
+QString CalibrationService::legacyHistoryTypeId(const CalibrationHistoryEntry &entry) const
+{
+    // Manual records have always been PA, even with a user-chosen name.
+    if (entry.notes == QStringLiteral("manual entry"))
+        return QStringLiteral("flow_dynamics");
+    for (const auto &type : m_calibTypes)
+        if (entry.name == type.name)
+            return type.id;
+    // Before typeId was persisted, switching UI language also changed the
+    // identity. Recognize the shipped names of the four writable modes.
+    static const QHash<QString, QString> legacyNames{
+        {"Flow Dynamics", "flow_dynamics"}, {"流量动学", "flow_dynamics"},
+        {"Fluss Dynamics", "flow_dynamics"}, {"Flux Dynamics", "flow_dynamics"},
+        {"플로우 Dynamics", "flow_dynamics"}, {"フロー Dynamics", "flow_dynamics"},
+        {"PA Pattern", "pa_pattern"}, {"V形模式", "pa_pattern"},
+        {"PA Tower", "pa_tower"}, {"PA塔", "pa_tower"},
+        {"Flow Rate", "flow_rate"}, {"流量比", "flow_rate"},
+        {"Fluss Rate", "flow_rate"}, {"Flux Rate", "flow_rate"},
+        {"플로우 Rate", "flow_rate"}, {"フロー Rate", "flow_rate"}
+    };
+    return legacyNames.value(entry.name);
+}
+
+bool CalibrationService::validHistoryReading(const CalibrationHistoryEntry &entry) const
+{
+    // Old clients could rename a guidance row. Match the invariant note
+    // suffix, independent of both the old and the new display names.
+    if (entry.hasRealReadback || entry.notes.endsWith(manualInterpretationNote(QString{}))
+        || entry.notes.startsWith(QStringLiteral("printer preset updated (")))
+        return false;
+    const int mode = calibTypeMode(calibTypeIndexById(entry.typeId));
+    if (mode == kCalibModeFlowRate)
+        return std::isfinite(entry.flowRate) && entry.flowRate > 0;
+    return isPaMode(mode) && entry.flowRate == 0
+        && !entry.notes.startsWith(QStringLiteral("filament_flow_ratio ="))
+        && (entry.notes != QStringLiteral("manual entry") || validManualHistoryK(entry.kValue))
+        && std::isfinite(entry.kValue) && entry.kValue >= 0 && entry.kValue <= 2;
+}
+
+QString CalibrationService::historyTypeId(int index) const
+{
+    return index >= 0 && index < m_history.size() ? m_history[index].typeId : QString{};
+}
+
 bool CalibrationService::historyHasUserReading(int index) const
 {
-    if (index < 0 || index >= m_history.size()) return false;
-    const auto &entry = m_history[index];
-    // Legacy sweeps saved either their endpoint or a placeholder guidance row.
-    // An explicit user reading of zero is valid.
-    return !entry.hasRealReadback && entry.notes != manualInterpretationNote(entry.name);
+    return index >= 0 && index < m_history.size() && m_history[index].userReading;
+}
+
+bool CalibrationService::historyCanEditK(int index) const
+{
+    return historyHasUserReading(index)
+        && isPaMode(calibTypeMode(calibTypeIndexById(m_history[index].typeId)));
 }
 
 bool CalibrationService::historyHasRealReadback(int index) const
@@ -1590,9 +1649,10 @@ bool CalibrationService::historyUsesProjectFilament(int index) const
     return index >= 0 && index < m_history.size() && m_history[index].projectFilament;
 }
 
-void CalibrationService::addHistoryEntry(const QString &name, const QString &filamentId,
+bool CalibrationService::addHistoryEntry(const QString &name, const QString &filamentId,
                                               float kValue, float nozzleDiameter, const QString &timestamp,
-                                              bool hasRealReadback, const QString &notes, float flowRate, bool projectFilament)
+                                              bool hasRealReadback, const QString &notes, float flowRate, bool projectFilament,
+                                              const QString &typeId)
 {
     CalibrationHistoryEntry entry;
     entry.name = name;
@@ -1604,18 +1664,64 @@ void CalibrationService::addHistoryEntry(const QString &name, const QString &fil
     entry.timestamp = timestamp;
     entry.hasRealReadback = hasRealReadback;
     entry.notes = notes;
+    entry.typeId = typeId.isNull() ? legacyHistoryTypeId(entry) : typeId;
+    entry.userReading = validHistoryReading(entry);
     m_history.prepend(entry); // Most recent first
-    // Phase 241 (PAGE-03): history survives restarts (JSON in AppData).
-    persistHistoryToDisk();
+    if (!persistHistoryToDisk()) {
+        m_history.removeFirst();
+        return false;
+    }
     emit historyChanged();
+    return true;
 }
 
-void CalibrationService::clearHistory()
+bool CalibrationService::validManualHistoryK(float kValue)
 {
-    if (m_history.isEmpty()) return;
-    m_history.clear();
-    persistHistoryToDisk();
+    // CalibUtils::validate_input_k_value applies to manual history only.
+    return std::isfinite(kValue) && kValue > 0.0f && kValue < 2.0f;
+}
+
+bool CalibrationService::deleteHistoryEntry(int index)
+{
+    if (index < 0 || index >= m_history.size()) return false;
+    const auto removed = m_history.takeAt(index);
+    if (!persistHistoryToDisk()) {
+        m_history.insert(index, removed);
+        return false;
+    }
     emit historyChanged();
+    return true;
+}
+
+bool CalibrationService::updateHistoryEntry(int index, const QString &name, float kValue)
+{
+    if (!historyCanEditK(index) || name.trimmed().isEmpty()
+        || (kValue != m_history[index].kValue && !validManualHistoryK(kValue)))
+        return false;
+    auto &entry = m_history[index];
+    if (entry.name == name && entry.kValue == kValue) return true;
+    const auto previous = entry;
+    entry.name = name;
+    entry.kValue = kValue;
+    if (!persistHistoryToDisk()) {
+        entry = previous;
+        return false;
+    }
+    emit historyChanged();
+    return true;
+}
+
+bool CalibrationService::clearHistory()
+{
+    if (m_history.isEmpty()) return true;
+    QList<CalibrationHistoryEntry> previous;
+    previous.swap(m_history);
+    if (!persistHistoryToDisk()) {
+        m_history.swap(previous);
+        return false;
+    }
+    emit historyChanged();
+    return true;
 }
 
 // Phase 241 (PAGE-03): calibration history persistence. Upstream keeps the
@@ -1653,6 +1759,10 @@ void CalibrationService::loadHistoryFromDisk()
         entry.timestamp = obj.value(QStringLiteral("timestamp")).toString();
         entry.hasRealReadback = obj.value(QStringLiteral("hasRealReadback")).toBool(false);
         entry.notes = obj.value(QStringLiteral("notes")).toString();
+        const bool legacy = !obj.contains(QStringLiteral("typeId"));
+        entry.typeId = legacy ? legacyHistoryTypeId(entry) : obj.value(QStringLiteral("typeId")).toString();
+        entry.userReading = (legacy || obj.value(QStringLiteral("userReading")).toBool())
+            && obj.value(QStringLiteral("kValue")).isDouble() && validHistoryReading(entry);
         if (!entry.name.isEmpty())
             m_history.append(entry);
     }
@@ -1665,14 +1775,21 @@ void CalibrationService::loadHistoryFromDisk()
         emit historyChanged();
 }
 
-void CalibrationService::persistHistoryToDisk()
+bool CalibrationService::persistHistoryToDisk() const
 {
-    QDir().mkpath(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+    QSaveFile file(historyFilePath());
+    file.setDirectWriteFallback(false);
+    if (!QDir().mkpath(QFileInfo(file.fileName()).absolutePath()) || !file.open(QIODevice::WriteOnly)) {
+        qWarning() << "[Calib] Cannot open history file" << file.fileName() << file.errorString();
+        return false;
+    }
     QJsonArray array;
     // Persist the public newest-first order directly.
     for (const auto &e : m_history) {
         QJsonObject obj;
         obj.insert(QStringLiteral("name"), e.name);
+        obj.insert(QStringLiteral("typeId"), e.typeId);
+        obj.insert(QStringLiteral("userReading"), e.userReading);
         obj.insert(QStringLiteral("filamentId"), e.filamentId);
         obj.insert(QStringLiteral("projectFilament"), e.projectFilament);
         obj.insert(QStringLiteral("kValue"), double(e.kValue));
@@ -1683,14 +1800,12 @@ void CalibrationService::persistHistoryToDisk()
         obj.insert(QStringLiteral("notes"), e.notes);
         array.append(obj);
     }
-    QFile file(historyFilePath());
-    if (!file.open(QIODevice::WriteOnly)) {
-        qWarning("[Calib] cannot write history file: %s",
-                 historyFilePath().toUtf8().constData());
-        return;
+    const auto bytes = QJsonDocument(array).toJson(QJsonDocument::Compact);
+    if (file.write(bytes) != bytes.size() || !file.commit()) {
+        qWarning() << "[Calib] Cannot save history file" << file.fileName() << file.errorString();
+        return false;
     }
-    file.write(QJsonDocument(array).toJson(QJsonDocument::Compact));
-    file.close();
+    return true;
 }
 
 // Phase 125 (CALIB-03): honest manual-interpretation guidance for the tower
@@ -1705,6 +1820,16 @@ QString CalibrationService::manualInterpretationNote(const QString &modeName)
         "%1 result is read by inspecting the printed tower: choose the cleanest "
         "band/layer and apply that value to the filament preset. No K-value is "
         "auto-read back for this mode.").arg(modeName);
+}
+
+void CalibrationService::recordRunGuidance()
+{
+    // A PA sweep encodes test values. Only the user's choice is a result.
+    const auto &type = m_calibTypes[m_currentItem];
+    if (!isPaMode(type.calibMode))
+        addHistoryEntry(type.name, m_runHistory.filamentId, 0.0f, m_runHistory.nozzleDiameter,
+                        QDateTime::currentDateTime().toString(Qt::ISODate), false,
+                        manualInterpretationNote(type.name), 0.0f, m_runHistory.projectFilament, type.id);
 }
 
 void CalibrationService::advanceStep()
@@ -1747,23 +1872,7 @@ void CalibrationService::onTick()
             setStatus(m_currentItem, CalibrationStatus::Completed);
             emit stepChanged();
 
-            // Phase 125 (CALIB-03): the mock-timer path has no real G-code to
-            // parse (no SliceService dispatched), so we never fabricate a K.
-            // Store the honest manual-interpretation note instead -- the user
-            // reads the calibration print by eye (mirrors upstream CalibUtils,
-            // which has no auto-readback for the timer-only fallback either).
-            const int mode = m_calibTypes[m_currentItem].calibMode;
-            if (!isPaMode(mode)) {
-                addHistoryEntry(
-                    m_calibTypes[m_currentItem].name,
-                    m_material.name,
-                    0.0f,
-                    0.4f,
-                    QDateTime::currentDateTime().toString(Qt::ISODate),
-                    false,
-                    manualInterpretationNote(m_calibTypes[m_currentItem].name)
-                );
-            }
+            recordRunGuidance();
         }
 
         emit isRunningChanged();
@@ -1808,19 +1917,7 @@ void CalibrationService::onSliceFinished(const QString &estimatedTime)
         setStatus(m_currentItem, CalibrationStatus::Completed);
         emit stepChanged();
 
-        // A PA sweep encodes test values. Only the user's choice is a result.
-        if (!isPaMode(type.calibMode)) {
-            const QString modeName = type.name;
-            addHistoryEntry(
-                modeName,
-                m_material.name,
-                0.0f,
-                0.4f,
-                QDateTime::currentDateTime().toString(Qt::ISODate),
-                false,                                      // no machine-readable readback
-                manualInterpretationNote(modeName)
-            );
-        }
+        recordRunGuidance();
     }
 
     emit isRunningChanged();

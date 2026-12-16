@@ -5190,7 +5190,19 @@ void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
     additionalFilamentEdits_ = std::move(edits.bySlot);
   }
 
-  // Apply remaining config keys into the editable print-tier state.
+  // Preset::printer_options includes machine limits and nozzle columns.
+  // Keep their project values on the machine that owns them, so a process
+  // compatible with both printers cannot carry equipment across a switch.
+  static const auto machineKeys = [] {
+    QSet<QString> keys;
+    for (const auto &key : Slic3r::Preset::printer_options())
+      keys.insert(QString::fromStdString(key));
+    for (const auto &key : Slic3r::Preset::print_options())
+      keys.remove(QString::fromStdString(key));
+    for (const auto &key : Slic3r::Preset::filament_options())
+      keys.remove(QString::fromStdString(key));
+    return keys;
+  }();
   for (auto it = config.constBegin(); it != config.constEnd(); ++it)
   {
     const QString &key = it.key();
@@ -5219,10 +5231,7 @@ void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
         key == QStringLiteral("filament_mixed_gradient_curve") ||
         key == QStringLiteral("filament_mixed_gradient_per_part"))
       continue;
-    // Keep the imported build volume with its printer. A print-tier
-    // override would shadow every later printer selection.
-    if (key == QStringLiteral("printable_area") || key == QStringLiteral("printable_height") ||
-        key == QStringLiteral("min_layer_height") || key == QStringLiteral("max_layer_height")) {
+    if (machineKeys.contains(key)) {
       printerPresetValues_[key] = it.value();
       markTierHandEdited(QStringLiteral("printer"));
       continue;

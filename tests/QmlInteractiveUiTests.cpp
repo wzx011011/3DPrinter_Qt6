@@ -6935,6 +6935,35 @@ void QmlInteractiveUiTests::towerDialogValidatesAndStarts()
     QVERIFY(vm.calibrationResultSavable());
     QVERIFY(enable->isVisible());
     QVERIFY(!enable->property("checked").toBool());
+    if (paLine) {
+      QVERIFY(vm.addManualHistoryEntry("Precise", "Other filament", 0.4f, 0.0014f));
+      auto *history = page->findChild<QObject *>("calibrationHistoryDialog");
+      QVERIFY(history && QMetaObject::invokeMethod(history, "open"));
+      QTRY_VERIFY(history->property("opened").toBool());
+      QVERIFY(QMetaObject::invokeMethod(history, "openEditDialog", Q_ARG(QVariant, QVariant(0))));
+      auto *field = history->findChild<QQuickItem *>("historyEditK");
+      auto *saveEdit = history->findChild<QQuickItem *>("historyEditSave");
+      QVERIFY(field && saveEdit);
+      QTRY_VERIFY(field->isVisible() && saveEdit->isVisible());
+      auto *name = history->findChild<QQuickItem *>("historyEditName");
+      QVERIFY(name && name->setProperty("text", "Renamed"));
+      QCOMPARE(field->property("text").toString(), QStringLiteral("0.0014"));
+      QVERIFY(clickItemCenter(&win, saveEdit));
+      QTRY_VERIFY(!field->isVisible());
+      QCOMPARE(vm.historyName(0), QStringLiteral("Renamed"));
+      QCOMPARE(vm.historyKValue(0), 0.0014f);
+      QVERIFY(QMetaObject::invokeMethod(history, "openEditDialog", Q_ARG(QVariant, QVariant(0))));
+      QTRY_VERIFY(field->isVisible() && saveEdit->isVisible());
+      const auto before = vm.historyKValue(0);
+      field->setProperty("text", "0.123oops");
+      QVERIFY(clickItemCenter(&win, saveEdit));
+      QCOMPARE(vm.historyKValue(0), before);
+      QVERIFY(field->isVisible());
+      field->setProperty("text", "0,123");
+      QVERIFY(clickItemCenter(&win, saveEdit));
+      QTRY_COMPARE(vm.historyKValue(0), 0.123f);
+      QTRY_VERIFY(!field->isVisible());
+    }
   }
   else
     QVERIFY2(!summary.contains("K =") && summary.contains(QString::number(valid))
