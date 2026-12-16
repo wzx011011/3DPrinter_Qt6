@@ -2316,6 +2316,10 @@ Es keeps der Gerät performing bei sein best.</translation>
     <context>
         <name>CalibrationPage</name>
         <message>
+            <source>添加到当前盘</source>
+            <translation>Zur aktuellen Platte hinzufügen</translation>
+        </message>
+        <message>
             <source>保存时启用耗材 PA（会覆盖打印机自动校准）</source>
             <translation>Filament-PA beim Speichern aktivieren (überschreibt die Autokalibrierung)</translation>
         </message>

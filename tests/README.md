@@ -630,3 +630,18 @@ macOS 27.0 本机 `build/mac32final-TYLa6h` 全量构建通过，离屏 CTest �
 对照上游 `Plater.cpp:19648–19670`。输入 `job` 或 `job.gcode` 都补成 `job.gcode.3mf`，原生保存框没有确认过补全后的路径，若文件存在要再次确认。`ViewModelSmokeTests::gcode3mfAllPlatesArchiveAndFailureSemantics` 检查两个可能路径上的原件和确认后归档。单盘窗口用中文、空格、# 和 % 检查最终名称和取消后的原件。
 
 MAC-36 和 MAC-37 共用 `build/mac36final-Nkmx1T`。macOS 27.0 全量编译及离屏 CTest 排除 VisualRegressionTests 后 29/29 通过，349.31 秒，QtTest 1,373 通过、零失败和跳过。五个外语目录各覆盖 3,791 条源文。临时签名 DMG SHA-256 为 `ae3580080e8bf414ff41dbe722aa7fd9ed696330c8c273905c3d8d2ec88deee7`，隔离安装复核 283 个 arm64 Mach-O、工程往返和 248,476 字节 G-code。未进行双 GUI 进程实机崩溃、原生保存框或 Metal 复验。
+
+### MAC-38 输入整形和转角塔
+
+上游 `calib_dlg.cpp:1270,1338,1536` 将阻尼 0.15 作为频率塔默认输入，RepRapFirmware 使用单一频率。`GCode.cpp:6913–6943` 与 `GCodeWriter.cpp:656–688` 决定实际输出。此前 UI 字段默认 0.15 但分发起点为 0，Klipper 省略阻尼指令，见 `build/mac38-run/before.log`。修正后 `motionCalibrationTowerSweeps` 从空工程加载真实 DRC 并按物理层检查指令，末层螺旋收尾重复高度合并统计。
+
+- Klipper 振纹塔发双轴 0.150 阻尼并扫描 15–110 Hz。快速塔发 X 37、Y 53 Hz 并扫描阻尼至 0.400。RepRapFirmware 以同样的分轴输入检查全局 M593，拒绝隐藏的 53 Hz 覆盖 37 Hz。
+- Marlin 2 选择 SCV-V2，原机器转角偏差 0.05，检查 M205 J 扫描至 0.250。三种 DRC 已同固定上游逐个核对 SHA-256。此处验证平床 G-code，未验证皮带机和实物。
+
+### MAC-39 公差样件
+
+按固定上游 `GUI_Factories.cpp:648–682` 使用 `handy_models/OrcaToleranceTest.drc`。校准页快捷入口和右键入口共用模型导入，保留已有项目路径，无自动切片。`calibrationToleranceAppendsToActivePlate` 验证第二盘追加、首盘保留、撤销重做和旧 PA 结果清理。`toleranceShortcutImportsSliceableModel` 验证空工程从校准页点击、返回准备页，在没有外部来源路径时手动切片成功。可在源码树外运行该离屏用例，防止从当前目录误读样件。
+
+MAC-38 和 MAC-39 共用 `build/mac38final-VsuQio`。macOS 27.0 全量编译，离屏 CTest 排除 VisualRegressionTests 后 29/29 通过，337.93 秒，QtTest 1,379 通过、零失败和跳过。五个外语目录各覆盖 3,792 条源文。三轮同机中位数对照 MAC-35，200 万面加载 50 → 53 ms、排版 213 → 214 ms，40 万面切片 479 → 480 ms、预览解析 35 → 33 ms。
+
+临时签名 DMG SHA-256 为 `5bf254e1a896550b9411d87f14365da2c1d581216c374b99b4d31ff332d97c71`。隔离安装核对 283 个 arm64 Mach-O、11 个上游样件、工程往返和 248,476 字节 G-code。另将离屏测试程序置于独立 MacOS 目录，同级 Resources 指向只读挂载的 DMG 资源，空白工作目录下跑通公差样件入口与实切。未操作安装版原生窗口或实物打印。

@@ -5,6 +5,7 @@
 #include <QStringList>
 #include <QMap>
 #include <QList>
+#include <functional>
 
 class QTimer;
 class SliceService;
@@ -48,7 +49,7 @@ struct CalibrationType
     int         calibMode = 0;
     // F4a: load-only entries (Tolerance Test) bring in the bundled model
     // without dispatching a calib slice.
-    bool        loadOnly = false;
+    QString     handyModelId;
     double      calibStart = 0.0;
     double      calibEnd = 0.0;
     double      calibStep = 0.0;
@@ -122,6 +123,8 @@ public:
     /// resources/calib/<mode>/<tower>.stl. Optional: when null, the tower modes
     /// fall back to the legacy cloneCurrentPlateModel() geometry path.
     void setProjectService(ProjectService *project);
+    using ModelImporter = std::function<bool(const QString &)>;
+    void setModelImporter(ModelImporter importer) { m_modelImporter = std::move(importer); }
 
     // Calibration type list
     Q_INVOKABLE int calibTypeCount() const;
@@ -330,6 +333,7 @@ private:
     /// slice starts (mirrors upstream Plater::add_model). Null when not injected
     /// (tower modes then fall back to the legacy current-plate geometry path).
     ProjectService *m_projectService = nullptr;
+    ModelImporter m_modelImporter;
     /// Phase 197: true while a dedicated tower-model loadFile() is in flight.
     /// Gates the one-shot loadFinished connection in startCalibration so a
     /// later user-initiated loadFile is not mistaken for the calibration load.

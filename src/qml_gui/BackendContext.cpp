@@ -512,6 +512,14 @@ BackendContext::BackendContext(QObject *parent)
   // WP2: the calibration write-back reads the printer dialect and writes
   // the edited printer preset through the config view model.
   calibrationViewModel_->setConfigViewModel(configViewModel_);
+  calibrationService_->setModelImporter([this](const QString &modelId) {
+    if (!editorViewModel_->addHandyModelToCurrentPlate(modelId)) {
+      postError(tr("导入失败"), NotiWarning);
+      return false;
+    }
+    requestSelectTab(tp3DEditor());
+    return true;
+  });
   multiMachineViewModel_ = new MultiMachineViewModel(this);
   // Phase 201 (v5.6 AMS Architecture Cleanup): mock data + persistence for
   // AMSSettingsDialog. Data source stays mock; persistence is local QSettings.

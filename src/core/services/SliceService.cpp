@@ -15,6 +15,7 @@
 #include "core/services/SliceConfigBuilder.h"
 #include "core/services/CalibrationSliceOverlay.h"
 #include "core/util/LocalPath.h"
+#include "core/util/RuntimeResources.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -138,16 +139,9 @@ double filamentLengthMm(const QString &label)
 void initSlic3rPathsOnGuiThread()
 {
   const QString tempDir = QDir::tempPath();
-  const QString appDir = QCoreApplication::applicationDirPath();
   Slic3r::set_temporary_dir(tempDir.toStdString());
   Slic3r::set_data_dir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation).toStdString());
-  QString resources = appDir + QStringLiteral("/resources");
-#ifdef Q_OS_MACOS
-  const QString bundleResources = QDir::cleanPath(appDir + QStringLiteral("/../Resources"));
-  if (QFileInfo::exists(bundleResources + QStringLiteral("/info/nozzle_info.json")))
-    resources = bundleResources;
-#endif
-  Slic3r::set_resources_dir(resources.toStdString());
+  Slic3r::set_resources_dir(OWzx::runtimeResources().absolutePath().toStdString());
 }
 
 // Upstream libslic3r holds process-global mutable static state (e.g.
@@ -298,6 +292,14 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
       cp.freqEndX = job.calibFreqEndX;
       cp.freqStartY = job.calibFreqStartY;
       cp.freqEndY = job.calibFreqEndY;
+      // RepRapFirmware's M593 is global. A hidden Y value retained from
+      // a previous two-axis printer must not override X (calib_dlg.cpp:1536).
+      if ((cp.mode == Slic3r::CalibMode::Calib_Input_shaping_freq
+           || cp.mode == Slic3r::CalibMode::Calib_Input_shaping_damp)
+          && config.opt_enum<Slic3r::GCodeFlavor>("gcode_flavor") == Slic3r::gcfRepRapFirmware) {
+        cp.freqStartY = cp.freqStartX;
+        cp.freqEndY = cp.freqEndX;
+      }
       cp.shaper_type = job.calibShaperType;
       cp.nozzle_based_resize = job.calibNozzleBasedResize;
       cp.vfa_layer_height = job.calibVfaLayerHeight;

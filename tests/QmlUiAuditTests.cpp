@@ -2504,7 +2504,8 @@ void QmlUiAuditTests::prepareViewportContextMenuWorkflowIsCppOwned()
            "Context add-model must import selected files into the explicit plate");
   QVERIFY2(menuComponent.contains(QStringLiteral("addHandyModelToContextPlate"))
                && projectService.contains(QStringLiteral("addHandyModelToPlate"))
-               && projectService.contains(QStringLiteral("resources/handy_models")),
+               && projectService.contains(QStringLiteral("OWzx::runtimeResources()"))
+               && projectService.contains(QStringLiteral("handy_models")),
            "Handy-model actions must use deployed upstream resources through C++");
   QVERIFY2(menuComponent.contains(QStringLiteral("dropSelectedObjectsToBed"))
                // 0632bae8: toggleSelectedObjectsAutoDrop removed (v5.11, no

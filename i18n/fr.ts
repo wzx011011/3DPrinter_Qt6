@@ -2316,6 +2316,10 @@ Il keeps le appareil performing à son best.</translation>
     <context>
         <name>CalibrationPage</name>
         <message>
+            <source>添加到当前盘</source>
+            <translation>Ajouter au plateau actuel</translation>
+        </message>
+        <message>
             <source>保存时启用耗材 PA（会覆盖打印机自动校准）</source>
             <translation>Activer la PA du filament à l’enregistrement (remplace l’étalonnage automatique)</translation>
         </message>

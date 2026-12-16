@@ -316,6 +316,7 @@ private slots:
   // SavePresetDialog for a read-only target, and the topbar menu reaches
   // the cornering / input-shaping modes.
   void flowRateResultControlsDriveFinePassAndSave();
+  void toleranceShortcutImportsSliceableModel();
   void vfaTowerRequiresFlowConfirmation();
   void towerDialogValidatesAndStarts_data();
   void towerDialogValidatesAndStarts();
@@ -6681,6 +6682,42 @@ static std::unique_ptr<QObject> showCalibrationPage(QQmlEngine *engine,
   win.show();
   if (!QTest::qWaitForWindowExposed(&win)) return {};
   return page;
+}
+
+void QmlInteractiveUiTests::toleranceShortcutImportsSliceableModel()
+{
+  const auto previous = backend_->currentPage();
+  const auto cleanup = qScopeGuard([&] {
+    backend_->topbarNewProject();
+    backend_->requestSelectTab(previous);
+  });
+  backend_->topbarNewProject();
+  backend_->requestSelectTab(backend_->tpCalibration());
+  auto *vm = qobject_cast<CalibrationViewModel *>(backend_->calibrationViewModel());
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->editorViewModel());
+  auto *slice = qobject_cast<SliceService *>(backend_->sliceService());
+  auto *project = backend_->findChild<ProjectService *>();
+  QVERIFY(vm && editor && slice && project);
+  QVERIFY(vm->selectItemById(QStringLiteral("tolerance_test")));
+  QmlScriptErrorCapture errors;
+  QQuickWindow win;
+  auto page = showCalibrationPage(engine_, *vm, win);
+  QVERIFY(page);
+  pumpWindow(&win);
+  const auto generation = slice->sliceGeneration();
+  QVERIFY(clickItemCenter(&win, namedVisualChild(win.contentItem(), "calibration_run")));
+  QTRY_COMPARE(backend_->currentPage(), backend_->tp3DEditor());
+  QCOMPARE(project->modelCount(), 1);
+  QVERIFY(project->sourceFilePath().isEmpty());
+  QCOMPARE(slice->sliceGeneration(), generation);
+  QVERIFY2(editor->canRequestSlice(), qPrintable(editor->sliceReadinessReason()));
+  QSignalSpy done(slice, &SliceService::sliceFinished);
+  QSignalSpy failed(slice, &SliceService::sliceFailed);
+  editor->requestSlice();
+  QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty() || !failed.isEmpty(), 30000);
+  QVERIFY2(failed.isEmpty(), qPrintable(slice->statusLabel()));
+  QVERIFY(QFileInfo(slice->outputPath()).size() > 0);
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join("; ")));
 }
 
 void QmlInteractiveUiTests::vfaTowerRequiresFlowConfirmation()

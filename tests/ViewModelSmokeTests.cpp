@@ -279,6 +279,7 @@ private slots:
   // v2.9 Phase 12: deterministic calibration closure tests
   void calibrationImplementedModesExposeStableRouting();
   void calibrationImplementedModesEmitSliceRequests();
+  void calibrationToleranceAppendsToActivePlate();
   void calibrationInputShapingAndCorneringSweepGcode();
   void calibrationUnsupportedModesAreExplicitlyUnavailable();
   void calibrationFallbackAndSliceCallbacksDriveProgress();
@@ -6291,7 +6292,7 @@ void ViewModelSmokeTests::calibrationImplementedModesExposeStableRouting()
       {"max_volumetric_speed", static_cast<int>(Slic3r::CalibMode::Calib_Vol_speed_Tower), 5.0, 20.0, 0.5, true},
       {"vfa_tower", static_cast<int>(Slic3r::CalibMode::Calib_VFA_Tower), 40.0, 200.0, 10.0, true},
       {"retraction_tune", static_cast<int>(Slic3r::CalibMode::Calib_Retraction_tower), 0.0, 2.0, 0.1, true},
-      {"input_shaping_freq", static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_freq), 0.0, 0.0, 0.0, false},
+      {"input_shaping_freq", static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_freq), 0.15, 0.0, 0.0, false},
       {"input_shaping_damp", static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_damp), 0.0, 0.40, 0.0, false},
       {"cornering", static_cast<int>(Slic3r::CalibMode::Calib_Cornering), 0.0, 0.25, 0.0, false},
   };
@@ -6315,7 +6316,80 @@ void ViewModelSmokeTests::calibrationImplementedModesExposeStableRouting()
     QVERIFY(vm.calibItemImplemented(index));
     QVERIFY(vm.calibItemStartable(index));
     QVERIFY(vm.calibItemUnavailableReason(index).isEmpty());
+    if (id == QStringLiteral("input_shaping_freq")) {
+      // The dialog reads the live damping value. Explicit zero is valid.
+      const auto start = QStringLiteral("start");
+      QCOMPARE(vm.calibParam(start).toDouble(), item.start);
+      QVERIFY(vm.setCalibParam(start, 0.0));
+      QCOMPARE(vm.calibParam(start).toDouble(), 0.0);
+      QCOMPARE(vm.calibStart(), 0.0);
+    }
   }
+}
+
+void ViewModelSmokeTests::calibrationToleranceAppendsToActivePlate()
+{
+#ifdef HAS_LIBSLIC3R
+  ScopedApplicationIdentity identity(QStringLiteral("OWzxTests"), QStringLiteral("CalibrationTolerance"));
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  BackendContext ctx;
+  auto *editor = qobject_cast<EditorViewModel *>(ctx.editorViewModel());
+  auto *vm = qobject_cast<CalibrationViewModel *>(ctx.calibrationViewModel());
+  auto *project = ctx.findChild<ProjectService *>();
+  auto *service = ctx.findChild<CalibrationService *>();
+  auto *slice = qobject_cast<SliceService *>(ctx.sliceService());
+  QVERIFY(editor && vm && project && service && slice);
+  ctx.topbarNewProject();
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QVERIFY(editor->addPlate());
+  QVERIFY(editor->setCurrentPlateIndex(1));
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  const QString path = dir.filePath(QStringLiteral("original.3mf"));
+  QVERIFY(project->saveProjectAs(path));
+  const auto original = project->objectNames();
+  const auto firstPlate = project->plateObjectIndices(0);
+  QCOMPARE(firstPlate.size(), 1);
+  QCOMPARE(project->plateObjectCount(1), 1);
+
+  const int pa = service->calibTypeIndexById(QStringLiteral("flow_dynamics"));
+  QVERIFY(pa >= 0);
+  service->addHistoryEntry(service->calibTypeName(pa), QStringLiteral("PLA"), 0.035f, 0.4f, QString());
+  vm->loadHistoryEntry(0);
+  QVERIFY(vm->hasCalibrationResult());
+  const int history = service->historyCount();
+  const auto generation = slice->sliceGeneration();
+  QSignalSpy requests(service, &CalibrationService::calibrationSliceRequested);
+  QVERIFY(vm->selectItemById(QStringLiteral("tolerance_test")));
+  vm->startCalibration();
+  const auto checkProject = [&](int count) {
+    QCOMPARE(project->currentProjectPath(), path);
+    QCOMPARE(project->sourceFilePath(), path);
+    QCOMPARE(project->currentPlateIndex(), 1);
+    QCOMPARE(project->plateObjectIndices(0), firstPlate);
+    QCOMPARE(project->plateObjectCount(1), count);
+    QCOMPARE(project->objectNames().mid(0, original.size()), original);
+  };
+  checkProject(2);
+  const auto appended = project->objectNames();
+  QCOMPARE(appended.size(), original.size() + 1);
+  QVERIFY(appended.last().contains(QStringLiteral("OrcaToleranceTest")));
+  QVERIFY(!service->isRunning());
+  QVERIFY(!vm->hasCalibrationResult());
+  vm->selectItem(pa);
+  QVERIFY(!vm->hasCalibrationResult());
+  QCOMPARE(service->historyCount(), history);
+  QCOMPARE(requests.count(), 0);
+  QCOMPARE(slice->sliceGeneration(), generation);
+  editor->undo();
+  checkProject(1);
+  QCOMPARE(project->objectNames(), original);
+  editor->redo();
+  checkProject(2);
+  QCOMPARE(project->objectNames(), appended);
+#else
+  QSKIP("Tolerance model import requires HAS_LIBSLIC3R");
+#endif
 }
 
 void ViewModelSmokeTests::calibrationImplementedModesEmitSliceRequests()
@@ -6337,7 +6411,7 @@ void ViewModelSmokeTests::calibrationImplementedModesEmitSliceRequests()
       {"pa_tower", static_cast<int>(Slic3r::CalibMode::Calib_PA_Tower), 0.0, 0.1, 0.002, false},
       {"flow_rate", static_cast<int>(Slic3r::CalibMode::Calib_Flow_Rate), 0.90, 1.10, 0.01, true},
       {"temp_tower", static_cast<int>(Slic3r::CalibMode::Calib_Temp_Tower), 230.0, 190.0, 5.0, true},
-      {"input_shaping_freq", static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_freq), 0.0, 0.0, 0.0, false},
+      {"input_shaping_freq", static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_freq), 0.15, 0.0, 0.0, false},
       {"input_shaping_damp", static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_damp), 0.0, 0.40, 0.0, false},
       {"cornering", static_cast<int>(Slic3r::CalibMode::Calib_Cornering), 0.0, 0.25, 0.0, false},
   };

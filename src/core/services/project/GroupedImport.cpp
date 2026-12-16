@@ -257,8 +257,7 @@ bool ProjectService::appendImportedModels(int plateIndex, QList<Slic3r::Model> &
     }
   }
   modelCount_ = objectNames_.size();
-  // Keep the source path in sync with addFilesToPlate(). SliceService uses
-  // this field as the real-model gate before cloning the current plate.
+  // Only a user file changes the source. Bundled samples are scene edits.
   if (!firstLoadedPath.isEmpty())
     sourceFilePath_ = QFileInfo(firstLoadedPath).absoluteFilePath();
   syncTransformsFromModel();

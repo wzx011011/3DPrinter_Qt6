@@ -2316,6 +2316,10 @@
     <context>
         <name>CalibrationPage</name>
         <message>
+            <source>添加到当前盘</source>
+            <translation>現在のプレートに追加</translation>
+        </message>
+        <message>
             <source>保存时启用耗材 PA（会覆盖打印机自动校准）</source>
             <translation>保存時にフィラメント PA を有効化（プリンターの自動校正を上書き）</translation>
         </message>

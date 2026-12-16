@@ -1487,6 +1487,7 @@ public:
   Q_INVOKABLE bool addFilesToCurrentPlateGrouped(const QStringList &filePaths, bool singleObject,
                                                  bool autoDrop);
   Q_INVOKABLE bool addHandyModelToContextPlate(const QString &modelId);
+  Q_INVOKABLE bool addHandyModelToCurrentPlate(const QString &modelId);
   Q_INVOKABLE bool replaceAllOnContextPlate(const QStringList &filePaths);
   Q_INVOKABLE bool dropSelectedObjectsToBed();
   Q_INVOKABLE bool subdivideSelectedMesh();
@@ -3128,6 +3129,7 @@ signals:
   void importGroupingRequested(const QStringList &filePaths);
 
 private:
+  bool addHandyModelToPlate(int plateIndex, const QString &modelId);
   void refreshMeshCacheAndFitHint();
   void syncSceneRenderStoreTransforms();
   /// Re-resolve the published paint clipping anchor from the current active

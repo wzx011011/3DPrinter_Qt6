@@ -1477,6 +1477,7 @@ public:
                                        const QMap<int, QString> &gcodeByPlate,
                                        const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate = {});
 private:
+  bool importFilesToPlate(int plateIndex, const QStringList &filePaths, bool updateSource);
   bool loadImportModels(const QStringList &filePaths, bool failFast,
                         QList<Slic3r::Model> &outModels, QStringList &outLoadedPaths,
                         QStringList &outErrors, int &cancelledCount);

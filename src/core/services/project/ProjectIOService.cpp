@@ -34,6 +34,7 @@
 #include <QTextStream>
 #include <QTemporaryDir>
 #include "core/util/LocalPath.h"
+#include "core/util/RuntimeResources.h"
 #include <QTemporaryFile>
 #include <QDataStream>
 #include <QImage>
@@ -1528,13 +1529,17 @@ bool ProjectService::dropObjectToBed(int objectIndex)
 // counted separately and never count as errors (upstream skips silently).
 bool ProjectService::addFilesToPlate(int plateIndex, const QStringList &filePaths)
 {
+  return importFilesToPlate(plateIndex, filePaths, true);
+}
+
+bool ProjectService::importFilesToPlate(int plateIndex, const QStringList &filePaths, bool updateSource)
+{
   if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount()
       || filePaths.isEmpty()) {
     lastError_ = tr("Invalid plate import request");
     return false;
   }
-  // U8 复核（阻塞 1）: 该导入写 sourceFilePath_（SliceService 真模型门），
-  // 与在飞保存的交付存在同向竞态——与 loadFile/loadProject 同款忙拒绝。
+  // An import changes the scene and may update the document source.
   if (saving_) {
     lastError_ = saveBusyReason();
     return false;
@@ -1551,7 +1556,8 @@ bool ProjectService::addFilesToPlate(int plateIndex, const QStringList &filePath
     return false;
   }
 
-  return appendImportedModels(plateIndex, importedModels, loadedPaths.isEmpty() ? QString() : loadedPaths.first(),
+  return appendImportedModels(plateIndex, importedModels,
+                              updateSource && !loadedPaths.isEmpty() ? loadedPaths.first() : QString(),
                               false, false);
 }
 
@@ -1630,6 +1636,10 @@ bool ProjectService::mergeImportedModelIntoCurrentPlate(Slic3r::Model *loadedMod
 
 bool ProjectService::addHandyModelToPlate(int plateIndex, const QString &modelId)
 {
+  if (loading_) {
+    lastError_ = tr("已有任务正在加载");
+    return false;
+  }
   struct HandyModelDefinition {
     const char *id;
     const char *files[3];
@@ -1659,20 +1669,7 @@ bool ProjectService::addHandyModelToPlate(int plateIndex, const QString &modelId
     return false;
   }
 
-  const QString deployedDirectory = QDir(QCoreApplication::applicationDirPath())
-      .filePath(QStringLiteral("resources/handy_models"));
-  const QString currentDirectory = QDir::current().filePath(
-      QStringLiteral("third_party/OrcaSlicer/resources/handy_models"));
-  const QString parentDirectory = QDir::current().filePath(
-      QStringLiteral("../third_party/OrcaSlicer/resources/handy_models"));
-  QString resourcePath;
-  for (const QString &candidate : {deployedDirectory, currentDirectory, parentDirectory}) {
-    if (QDir(candidate).exists()) {
-      resourcePath = candidate;
-      break;
-    }
-  }
-  const QDir resourceDirectory(resourcePath);
+  const QDir resourceDirectory(OWzx::runtimeResources().filePath(QStringLiteral("handy_models")));
   QStringList filePaths;
   for (const char *fileName : definition->files) {
     if (!fileName)
@@ -1684,7 +1681,8 @@ bool ProjectService::addHandyModelToPlate(int plateIndex, const QString &modelId
     }
     filePaths.append(path);
   }
-  return addFilesToPlate(plateIndex, filePaths);
+  // A bundled model is an edit, never the source of the open project.
+  return importFilesToPlate(plateIndex, filePaths, false);
 }
 
 bool ProjectService::replaceAllOnPlateWithFiles(int plateIndex, const QStringList &filePaths)

@@ -1472,7 +1472,7 @@ bool EditorViewModel::canRequestSlice() const
     return false;
   if (projectService_->loading() || sliceService_->slicing())
     return false;
-  if (projectService_->sourceFilePath().isEmpty())
+  if (projectService_->modelCount() == 0)
     return false;
   if (hasSliceResult())
     return false;
@@ -1519,7 +1519,7 @@ QString EditorViewModel::sliceReadinessReason() const
     return QStringLiteral("当前切片任务进行中");
   if (projectService_->loading())
     return QStringLiteral("模型导入完成后可开始切片");
-  if (projectService_->sourceFilePath().isEmpty())
+  if (projectService_->modelCount() == 0)
     return QStringLiteral("请先导入模型文件");
   if (hasSliceResult())
     return QStringLiteral("当前平板已有有效切片结果；修改对象或参数后将重新启用切片");
@@ -1544,7 +1544,7 @@ QString EditorViewModel::previewActionHint() const
     return QStringLiteral("当前切片任务进行中");
   if (projectService_->loading())
     return QStringLiteral("模型导入完成后可预览");
-  if (projectService_->sourceFilePath().isEmpty())
+  if (projectService_->modelCount() == 0)
     return QStringLiteral("请先导入模型文件");
   if (!currentPlateHasPrintableObjects())
     return QStringLiteral("当前平板没有可预览的可打印对象");
@@ -1563,7 +1563,7 @@ QString EditorViewModel::exportActionHint() const
     return QStringLiteral("当前切片任务进行中");
   if (projectService_->loading())
     return QStringLiteral("模型导入完成后可导出");
-  if (projectService_->sourceFilePath().isEmpty())
+  if (projectService_->modelCount() == 0)
     return QStringLiteral("请先导入模型文件");
   if (!currentPlateHasPrintableObjects())
     return QStringLiteral("当前平板没有可导出的可打印对象");

@@ -310,7 +310,6 @@
         <file>assets/fonts/HarmonyOS_Sans_SC_Regular.ttf</file>
         <file>assets/fonts/HarmonyOS_Sans_SC_Bold.ttf</file>
         <file alias="assets/calib/temperature_tower.drc">../../third_party/OrcaSlicer/resources/calib/temperature_tower/temperature_tower.drc</file>
-        <file>assets/calib/tolerance_test.stl</file>
         <file alias="assets/calib/vfa.drc">../../third_party/OrcaSlicer/resources/calib/vfa/vfa.drc</file>
         <file alias="assets/calib/retraction_tower.drc">../../third_party/OrcaSlicer/resources/calib/retraction/retraction_tower.drc</file>
         <file alias="assets/calib/SpeedTestStructure.drc">../../third_party/OrcaSlicer/resources/calib/volumetric_speed/SpeedTestStructure.drc</file>

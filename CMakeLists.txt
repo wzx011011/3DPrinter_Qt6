@@ -903,6 +903,8 @@ endif()
     add_custom_target(owzx_engine_metadata
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${OWZX_UPSTREAM_ROOT}/resources/info" "${_runtime_dir}/resources/info"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${OWZX_UPSTREAM_ROOT}/resources/handy_models" "${_runtime_dir}/resources/handy_models"
         VERBATIM)
     add_dependencies(owzx_app_core owzx_engine_metadata)
     if(APPLE)
@@ -910,13 +912,11 @@ endif()
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${OWZX_UPSTREAM_ROOT}/resources/info"
                 "$<TARGET_FILE_DIR:OWzxSlicer>/resources/info"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${OWZX_UPSTREAM_ROOT}/resources/handy_models"
+                "$<TARGET_FILE_DIR:OWzxSlicer>/resources/handy_models"
             VERBATIM)
     endif()
-    add_custom_command(TARGET OWzxSlicer POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:OWzxSlicer>/resources/handy_models"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${OWZX_UPSTREAM_ROOT}/resources/handy_models"
-            "$<TARGET_FILE_DIR:OWzxSlicer>/resources/handy_models")
 
 if(WIN32)
     set_target_properties(OWzxSlicer PROPERTIES WIN32_EXECUTABLE TRUE)

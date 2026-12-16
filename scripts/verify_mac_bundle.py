@@ -243,6 +243,13 @@ def verify_installation(image, root):
     verify_bundle(contents)
     if {p.name for p in (contents / "MacOS").iterdir()} != {"OWzxSlicer", "owzx-cli"}:
         raise ValueError("Unexpected payload in Contents/MacOS")
+    samples = contents / "Resources/handy_models"
+    pinned = Path(__file__).resolve().parents[1] / "third_party/OrcaSlicer/resources/handy_models"
+    for sample in pinned.iterdir():
+        if sample.is_file() and not sample.name.startswith("."):
+            packaged = samples / sample.name
+            if not packaged.is_file() or packaged.read_bytes() != sample.read_bytes():
+                raise ValueError(f"Missing or changed handy model: {sample.name}")
     fixture = Path(__file__).resolve().parents[1] / "tests/test_models/Block20XY.stl"
     model = jobs / "input.stl"
     shutil.copyfile(fixture, model)

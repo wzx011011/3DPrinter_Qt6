@@ -116,6 +116,8 @@ Item {
     }
 
     property var _stepsArr: []
+    readonly property bool isToleranceTest: calibrationVm.selectedIndex >= 0
+                                            && calibrationVm.calibItemId(calibrationVm.selectedIndex) === "tolerance_test"
     property bool isFlowRateCalibration: calibrationVm.selectedIndex >= 0
                                          && calibrationVm.calibItemId(calibrationVm.selectedIndex) === "flow_rate"
 
@@ -1307,6 +1309,7 @@ Item {
                             }
 
                             Text {
+                                visible: !root.isToleranceTest
                                 text: qsTr("Preview area - connect printer to see real data")
                                 color: Theme.bgHover
                                 font.pixelSize: Theme.fontSizeXS
@@ -1334,6 +1337,8 @@ Item {
                                 if (root.calibrationVm.selectedIndex >= 0
                                         && !root.calibrationVm.calibItemStartable(root.calibrationVm.selectedIndex))
                                     return qsTr("Unavailable")
+                                if (root.isToleranceTest)
+                                    return qsTr("添加到当前盘")
                                 // Phase 241 (PAGE-03): Flow Rate two-stage flow --
                                 // after the coarse pass completes, the button starts
                                 // the fine pass (upstream CalibState::FineCalibration
@@ -1355,7 +1360,7 @@ Item {
                                 else if (root.calibrationVm.calibItemStartable(root.calibrationVm.selectedIndex)) {
                                     if (root.calibrationVm.fineCalibrationAvailable)
                                         root.calibrationVm.startFineCalibration()
-                                    else if (root.isFlowRateCalibration)
+                                    else if (root.isFlowRateCalibration || root.isToleranceTest)
                                         root.calibrationVm.startCalibration()
                                     else
                                         calibDlg.open()

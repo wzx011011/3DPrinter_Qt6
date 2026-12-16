@@ -1072,19 +1072,43 @@ bool EditorViewModel::addFilesToCurrentPlateGrouped(const QStringList &filePaths
 
 bool EditorViewModel::addHandyModelToContextPlate(const QString &modelId)
 {
-  if (!projectService_ || m_contextPlateIndex < 0 || m_contextPlateIndex >= plateCount()
-      || !projectService_->setCurrentPlateIndex(m_contextPlateIndex))
+  return addHandyModelToPlate(m_contextPlateIndex, modelId);
+}
+
+bool EditorViewModel::addHandyModelToCurrentPlate(const QString &modelId)
+{
+  return addHandyModelToPlate(currentPlateIndex(), modelId);
+}
+
+bool EditorViewModel::addHandyModelToPlate(int plateIndex, const QString &modelId)
+{
+  if (!projectService_ || plateIndex < 0 || plateIndex >= plateCount()
+      || loading() || projectService_->isSaving() || m_importing || m_archiveImportActive
+      || m_pendingArrange || m_exporting || m_project3mfExporting || m_gcode3mfExporting
+      || (sliceService_ && (sliceService_->slicing() || sliceService_->exportBusy())))
     return false;
-  if (!projectService_->addHandyModelToPlate(m_contextPlateIndex, modelId)) {
+
+  const SyncBusyScope busy(this, &EditorViewModel::m_importing);
+  const bool arrange = modelId == QStringLiteral("orca-cube")
+                    || modelId == QStringLiteral("orca-sliced-combo");
+  // Standalone imports finish here. The two multi-model bundles still run
+  // their existing asynchronous arrange after import.
+  auto cmd = m_undoManager && !arrange
+      ? std::make_unique<SceneSnapshotCommand>(tr("Import"), projectService_) : nullptr;
+  if (!projectService_->addHandyModelToPlate(plateIndex, modelId)) {
     statusText_ = projectService_->lastError();
     emit stateChanged();
     return false;
   }
+  projectService_->setCurrentPlateIndex(plateIndex);
+  if (cmd) {
+    cmd->setAfterState();
+    m_undoManager->push(cmd.release());
+  }
   rebuildObjectEntriesFromService();
   refreshMeshCacheAndFitHint();
-  invalidateSliceResultsForPlate(m_contextPlateIndex);
-  if (modelId == QStringLiteral("orca-cube")
-      || modelId == QStringLiteral("orca-sliced-combo")) {
+  invalidateSliceResultsForPlate(plateIndex);
+  if (arrange) {
     // U9 + AU-1 review: raw arrange (no undo push) dispatched through the
     // same background split — the arrange is part of the import, not a
     // user-initiated arrange step, and must not block the GUI thread either.
@@ -1097,12 +1121,12 @@ bool EditorViewModel::addHandyModelToContextPlate(const QString &modelId)
     if (auto job = projectService_->prepareArrangeJob(spacing, m_arrangeRotation,
                                                       m_arrangeAlignY, printableArea,
                                                       arrangeWipeTowerContext(),
-                                                      m_contextPlateIndex);
+                                                      plateIndex);
         job && job->valid && !m_pendingArrange)
     {
       auto pending = std::make_unique<PendingArrange>();
       pending->job = std::move(job);
-      pending->plateIndex = m_contextPlateIndex;
+      pending->plateIndex = plateIndex;
       dispatchArrangeJob(std::move(pending));
     }
     refreshMeshCacheAndFitHint();

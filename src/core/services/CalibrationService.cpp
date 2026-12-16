@@ -466,12 +466,8 @@ void CalibrationService::initCalibrationCatalog()
 
     CalibrationType bedLeveling;
     bedLeveling.id = "bed_leveling";
-    // F4a (R1C-01 partial): Tolerance Test — upstream MainFrame.cpp:3798-3805
-    // simply loads resources/calib/tolerance_test/CrealityToleranceTest.stl
-    // into a fresh calibration project (no sweep, manual interpretation).
-    // Ported as a load-only entry; the other six CP5 fork towers
-    // (Limit_Speed/Acceleration/Jitter/Dec_Acc/Fan/XY_Offset) need the
-    // CalibUtils fork generators and stay deferred (ledger §10.2).
+    // GUI_Factories.cpp handy_models(): the tolerance test is an
+    // editable example on the current plate, not a generated sweep.
     CalibrationType toleranceTest;
     toleranceTest.id = "tolerance_test";
     toleranceTest.name = tr("Tolerance Test");
@@ -485,7 +481,7 @@ void CalibrationService::initCalibrationCatalog()
     toleranceTest.previewLabel = tr("Tolerance test model");
     toleranceTest.implemented = true;
     toleranceTest.startable = true;
-    toleranceTest.loadOnly = true;
+    toleranceTest.handyModelId = QStringLiteral("orca-tolerance-test");
     toleranceTest.steps = {
         {"start",  tr("Introduction"), tr("Load the tolerance test model and print it as-is.")},
         {"cali",   tr("Calibrate"),    tr("Print the loaded model, then check the clearances by hand.")},
@@ -636,7 +632,7 @@ void CalibrationService::initCalibrationCatalog()
     inputShapingFreq.implemented = true;
     inputShapingFreq.startable = true;
     inputShapingFreq.calibMode = kCalibModeISFreq;
-    inputShapingFreq.calibStart = 0.0;
+    inputShapingFreq.calibStart = 0.15; // calib_dlg.cpp:1270, damping factor
     inputShapingFreq.calibEnd = 0.0;
     inputShapingFreq.calibStep = 0.0;
     inputShapingFreq.freqStartX = 15.0;
@@ -657,7 +653,7 @@ void CalibrationService::initCalibrationCatalog()
         {QStringLiteral("freq_end_x"), tr("X end"), tr("Hz"), 110.0, 0},
         {QStringLiteral("freq_start_y"), tr("Y start"), tr("Hz"), 15.0, 0},
         {QStringLiteral("freq_end_y"), tr("Y end"), tr("Hz"), 110.0, 0},
-        {QStringLiteral("start"), tr("Damp"), QString(), 0.15, 3},
+        {QStringLiteral("start"), tr("Damp"), QString(), inputShapingFreq.calibStart, 3},
     };
     inputShapingFreq.resultFields = {
         {QStringLiteral("result_freq_x"), tr("X frequency"), tr("Hz"), 0.0, 2},
@@ -1302,18 +1298,14 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
         return;
     }
 
-    // F4a: load-only entries (Tolerance Test) just bring in the bundled
-    // model — no calib params, no slice (upstream add_model semantics).
-    if (m_calibTypes[itemIndex].loadOnly) {
-        const QString qrc = QStringLiteral(":/qml/assets/calib/tolerance_test.stl");
-        const QString tempPath = extractQrcToTempFile(qrc);
-        if (tempPath.isEmpty() || !m_projectService || !m_projectService->loadFile(tempPath)) {
-            qWarning("[Calib] tolerance test model load failed");
-            emit calibrationFinished(false);
-            return;
-        }
-        setStatus(itemIndex, CalibrationStatus::Completed);
-        emit calibrationFinished(true);
+    if (!range.handyModelId.isEmpty()) {
+        // The editor imports synchronously and owns the undo snapshot.
+        // No measurement or calibration result belongs to this operation.
+        m_currentItem = -1;
+        m_material = {};
+        const bool imported = m_modelImporter && m_modelImporter(range.handyModelId);
+        setStatus(itemIndex, imported ? CalibrationStatus::Completed : CalibrationStatus::NotStarted);
+        emit calibrationFinished(imported);
         return;
     }
 
@@ -1425,12 +1417,8 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
                             run.freqEndX, run.freqStartY, run.freqEndY, run.shaperType, run.nozzleBasedResize, vfaLayerHeight);
                         startCalibrationSlice();
                     }, Qt::SingleShotConnection);
-                const bool isolated = flow || mode == kCalibModeTempTower || mode == kCalibModeVFA
-                    || mode == kCalibModeVolSpeed || mode == kCalibModeRetract
-                    || mode == kCalibModePA_Tower || mode == kCalibModePA_Line;
-                const bool started = isolated
-                    ? m_projectService->loadCalibrationModel(path, ownsFlowModel ? m_flowSource : QString{})
-                    : m_projectService->loadFile(path);
+                const bool started = m_projectService->loadCalibrationModel(
+                    path, ownsFlowModel ? m_flowSource : QString{});
                 if (!started) {
                     disconnect(loaded);
                     m_pendingCalibTowerLoad = false;

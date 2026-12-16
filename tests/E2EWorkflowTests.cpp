@@ -201,6 +201,8 @@ private slots:
   void pressureAdvancePatternSlicesKlipperWalls();
   void pressureAdvanceTowerSlicesKlipperBands();
   void vfaTowerSlicesSpeedBands();
+  void motionCalibrationTowerSweeps_data();
+  void motionCalibrationTowerSweeps();
   void temperatureTowerUsesDescendingBands_data();
   void temperatureTowerUsesDescendingBands();
   void retractionTowerSlicesWithIsolatedOverrides();
@@ -1526,6 +1528,91 @@ void E2EWorkflowTests::vfaTowerSlicesSpeedBands()
   const auto manual = OWzx::planVfa(material, 40, 400, 10, false, true, candidates);
   QCOMPARE(manual.action, OWzx::VfaPlan::WarnLimit);
   QCOMPARE(manual.layerHeight, 0.16);
+}
+
+void E2EWorkflowTests::motionCalibrationTowerSweeps_data()
+{
+  QTest::addColumn<QString>("mode");
+  QTest::addColumn<int>("tower");
+  QTest::addColumn<QString>("flavor");
+  QTest::newRow("klipper-ringing") << QStringLiteral("input_shaping_freq") << 0 << QStringLiteral("klipper");
+  QTest::newRow("klipper-fast") << QStringLiteral("input_shaping_damp") << 1 << QStringLiteral("klipper");
+  QTest::newRow("rrf-fast") << QStringLiteral("input_shaping_damp") << 1 << QStringLiteral("reprapfirmware");
+  QTest::newRow("marlin2-scv-v2") << QStringLiteral("cornering") << 2 << QStringLiteral("marlin2");
+}
+
+void E2EWorkflowTests::motionCalibrationTowerSweeps()
+{
+  QFETCH(QString, mode);
+  QFETCH(int, tower);
+  QFETCH(QString, flavor);
+  const bool rrf = flavor == "reprapfirmware";
+  const bool jd = mode == "cornering";
+  const bool freq = mode == "input_shaping_freq";
+  ProjectService project;
+  SliceService slice(&project);
+  CalibrationService service;
+  service.setProjectService(&project);
+  service.setSliceService(&slice);
+  slice.setBedShape({{0, 0}, {220, 0}, {220, 220}, {0, 220}});
+  slice.setMergedPresetConfig({{"printable_height", 250.0}, {"nozzle_diameter", QVariantList{0.4}},
+      {"layer_height", 0.2}, {"initial_layer_print_height", 0.2}, {"use_relative_e_distances", true},
+      {"gcode_flavor", flavor}, {"machine_max_junction_deviation", QVariantList{0.05}}});
+  const int type = service.calibTypeIndexById(mode);
+  QVERIFY(type >= 0);
+  QVERIFY(service.setCalibParam(type, "test_model", tower));
+  if (mode == "input_shaping_damp") {
+    QVERIFY(service.setCalibParam(type, "freq_start_x", 37.0));
+    QVERIFY(service.setCalibParam(type, "freq_start_y", 53.0));
+  }
+  QSignalSpy done(&service, &CalibrationService::calibrationFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  QCOMPARE(project.modelCount(), 0);
+  service.startCalibration(type);
+  QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty(), 60000);
+  QVERIFY2(done.first().first().toBool(), qPrintable(failed.value(0).value(0).toString()));
+  QCOMPARE(project.modelCount(), 1);
+  QFile file(slice.outputPath());
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  const auto code = file.readAll();
+  QVERIFY(code.contains("; spiral_mode = 1"));
+
+  // GCode.cpp:6913-6943 initializes the shaper on layer index 1. The
+  // spiral taper repeats the last Z, so count each physical height once.
+  QList<QByteArray> commands;
+  QByteArray lastZ;
+  for (const auto &line : code.split('\n')) {
+    if (line.startsWith(";Z:") && line != lastZ) {
+      lastZ = line;
+      commands.append(QByteArray{});
+    } else if (!commands.isEmpty() && (line.startsWith("SET_INPUT_SHAPER ") || line.startsWith("M205 J") || line.startsWith("M593 "))) {
+      commands.last() += line + '\n';
+    }
+  }
+  QVERIFY(commands.size() > 2);
+  if (freq)
+    QVERIFY(commands.at(1).contains("DAMPING_RATIO_X=0.150 DAMPING_RATIO_Y=0.150"));
+  else if (rrf) {
+    QVERIFY(commands.at(1).contains("M593 F37.00"));
+    QVERIFY(!code.contains("M593 F53.00"));
+  } else if (!jd) {
+    QVERIFY(commands.at(1).contains("SHAPER_FREQ_X=37.00"));
+    QVERIFY(commands.at(1).contains("SHAPER_FREQ_Y=53.00"));
+  }
+  const QRegularExpression sweep(rrf ? QStringLiteral(R"(M593 S([\d.]+))")
+      : jd ? QStringLiteral(R"(M205 J([\d.]+))")
+      : freq ? QStringLiteral(R"(SHAPER_FREQ_X=([\d.]+) SHAPER_FREQ_Y=([\d.]+))")
+             : QStringLiteral(R"(DAMPING_RATIO_X=([\d.]+) DAMPING_RATIO_Y=([\d.]+))"));
+  for (int i = 2; i < commands.size(); ++i) {
+    const auto match = sweep.match(QString::fromLatin1(commands.at(i)));
+    QVERIFY2(match.hasMatch(), commands.at(i).constData());
+    const double fraction = double(i) / (commands.size() - 1);
+    const double expected = freq ? 15 + 95 * fraction : (jd ? 0.25 : 0.40) * fraction;
+    QVERIFY2(qAbs(match.captured(1).toDouble() - expected) <= (freq ? 0.00501 : 0.000501),
+             qPrintable(QString("layer %1 expected %2, got %3").arg(i).arg(expected).arg(match.captured(0))));
+    if (!jd && !rrf)
+      QCOMPARE(match.captured(1), match.captured(2));
+  }
 }
 
 void E2EWorkflowTests::temperatureTowerUsesDescendingBands_data()
