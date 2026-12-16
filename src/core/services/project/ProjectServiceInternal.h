@@ -17,6 +17,7 @@
 #include <QVariantMap>
 #include <QVector3D>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,8 @@ struct OwzxPlateFilamentState
   // back to the engine channel.
   QList<int> nozzleMap;
   QList<int> volumeMap;
+  std::optional<bool> printable;
+  std::shared_ptr<const Slic3r::DynamicPrintConfig> processOverrides;
 };
 using OwzxPlateFilamentStates = QHash<int, OwzxPlateFilamentState>;
 
@@ -144,6 +147,7 @@ QImage extractPlateThumbnailFrom3mf(const QString &archivePath, int plateIndex);
 bool extractBedGeometryFrom3mf(const QString &archivePath,
                                int &widthMm, int &depthMm);
 QVariantMap readProjectPresetSelection(const QString &archivePath);
+void applyOwzxPlateSettings(OWzx::PartPlate &plate, const OwzxPlateFilamentState &state);
 OwzxPlateFilamentStates readOwzxPlateFilamentStates(const QString &archivePath);
 QVariantList readProjectEmbeddedPresets(const QString &archivePath);
 Slic3r::PlateDataPtrs buildPlateDataList(const OWzx::PartPlateList *plateList);

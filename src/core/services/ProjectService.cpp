@@ -1919,6 +1919,7 @@ void ProjectService::clearProject()
   applyCachedBedExcludeAreas();
   m_plateList->setCurrentPlateIndex(-1);
   sourceFilePath_.clear();
+  calibrationSource_.clear();
   currentProjectPath_.clear();
   // S5: one clear helper for the seven per-object metadata mirrors.
   clearObjectMetadataMirrors();

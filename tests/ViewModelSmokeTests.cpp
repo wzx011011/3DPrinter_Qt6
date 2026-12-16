@@ -9945,6 +9945,85 @@ void ViewModelSmokeTests::plainImportIntoMultiPlateProjectKeepsOtherPlates()
       .filePath(QStringLiteral("tests/test_models/Block20XY.stl"));
   QVERIFY2(QFileInfo::exists(fixturePath), "Block20XY fixture must exist");
 
+  // The first model must respect a plate layout configured while still empty.
+  {
+    ProjectService empty;
+    ProjectViewModel document;
+    document.setProjectService(&empty);
+    document.newProjectKeepingPresets();
+    connect(&empty, &ProjectService::projectChanged, &document, &ProjectViewModel::markDirty);
+    const auto pristine = empty.projectStateFingerprint();
+    QVERIFY(empty.setPlateScopedOptionValue(0, "layer_height", 0.16));
+    QVERIFY(empty.projectStateFingerprint() != pristine);
+    QTRY_VERIFY(document.isDirty());
+    QVERIFY(empty.resetPlateScopedOptionValue(0, "layer_height"));
+    QCOMPARE(empty.projectStateFingerprint(), pristine);
+    QTRY_VERIFY(!document.isDirty());
+    QVERIFY(empty.addPlate());
+    const auto twoPlates = empty.projectStateFingerprint();
+    QVERIFY(twoPlates != pristine);
+    QVERIFY(empty.setCurrentPlateIndex(1));
+    QCOMPARE(empty.projectStateFingerprint(), twoPlates);
+    QVERIFY(empty.renamePlate(1, QStringLiteral("Second")));
+    QVERIFY(empty.setPlateFilamentMap(1, 2, {2, 1}));
+    const auto layout = empty.capturePlateListSnapshot();
+    QVERIFY(empty.setPlateFilamentMap(1, 2, {1, 2}));
+    QVERIFY(empty.restorePlateListSnapshot(layout));
+    QCOMPARE(empty.plateFilamentMaps(1), QList<int>({2, 1}));
+    QVERIFY(empty.setPlateBedType(1, 3));
+    QVERIFY(empty.setPlateScopedOptionValue(1, "layer_height", 0.16));
+    QCOMPARE(empty.modelCount(), 0);
+    QSignalSpy loaded(&empty, &ProjectService::loadFinished);
+    QVERIFY(empty.loadFile(fixturePath));
+    QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 20000);
+    QVERIFY2(loaded.first().first().toBool(), qPrintable(empty.lastError()));
+    QCOMPARE(empty.plateCount(), 2);
+    QCOMPARE(empty.currentPlateIndex(), 1);
+    QCOMPARE(empty.plateNames().at(1), QStringLiteral("Second"));
+    QCOMPARE(empty.plateBedType(1), 3);
+    QCOMPARE(empty.modelCount(), 1);
+    QVERIFY(empty.plateObjectIndices(0).isEmpty());
+    QCOMPARE(empty.plateObjectIndices(1), QList<int>{0});
+    empty.rebuildPlateMembership(false);
+    QVERIFY(empty.plateObjectIndices(0).isEmpty());
+    QCOMPARE(empty.plateObjectIndices(1), QList<int>{0});
+    QCOMPARE(empty.sourceFilePath(), QFileInfo(fixturePath).absoluteFilePath());
+    QVERIFY(empty.currentProjectPath().isEmpty());
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath("preserved.3mf");
+    QVERIFY2(empty.saveProjectAs(path), qPrintable(empty.lastError()));
+    ProjectService reopened;
+    QSignalSpy restored(&reopened, &ProjectService::loadFinished);
+    QVERIFY(reopened.loadProject(path));
+    QTRY_COMPARE_WITH_TIMEOUT(restored.size(), 1, 20000);
+    QVERIFY2(restored.first().first().toBool(), qPrintable(reopened.lastError()));
+    QCOMPARE(reopened.plateCount(), 2);
+    QCOMPARE(reopened.plateNames().at(1), QStringLiteral("Second"));
+    QCOMPARE(reopened.plateBedType(1), 3);
+    QCOMPARE(reopened.plateScopedOptionValue(1, "layer_height").toDouble(), 0.16);
+    QVERIFY(reopened.plateObjectIndices(0).isEmpty());
+    QCOMPARE(reopened.plateObjectIndices(1), QList<int>{0});
+    SliceService slice(&reopened);
+    slice.setBedShape({{0,0}, {220,0}, {220,220}, {0,220}});
+    slice.setMergedPresetConfig({{"nozzle_diameter", QVariantList{0.4}}, {"printable_height", 250.},
+                                 {"layer_height", 0.2}, {"initial_layer_print_height", 0.16}});
+    QSignalSpy finished(&slice, &SliceService::sliceFinished);
+    QSignalSpy failed(&slice, &SliceService::sliceFailed);
+    slice.startSlicePlate(1);
+    QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty() || !failed.isEmpty(), 30000);
+    QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
+    QFile code(slice.plateOutputPath(1));
+    QVERIFY(code.open(QIODevice::ReadOnly));
+    QCOMPARE(code.readAll().count(";LAYER_CHANGE"), 125);
+    ProjectService imported;
+    QSignalSpy read(&imported, &ProjectService::loadFinished);
+    QVERIFY(imported.loadFile(path));
+    QTRY_COMPARE_WITH_TIMEOUT(read.size(), 1, 20000);
+    QVERIFY(read.first().first().toBool());
+    QCOMPARE(imported.plateScopedOptionValue(1, "layer_height").toDouble(), 0.16);
+  }
+
   ProjectService project;
   project.setPlateSize(220, 220, 250);
   QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
@@ -11711,10 +11790,8 @@ void ViewModelSmokeTests::multiPlateFullStateRoundTrip()
 
   // Dim 2: per-plate config override -- the override on plate 1 must surface
   // through the scoped-value accessor after reload.
-  const QVariant reloadedLayerHeight = loader.plateScopedOptionValue(
-      1, QStringLiteral("layer_height"), QVariant(0.0));
-  QVERIFY2(reloadedLayerHeight.isValid(),
-           "CLOS-04: per-plate config override must surface after reload");
+  QCOMPARE(loader.plateScopedOptionValue(1, "layer_height").toDouble(), 0.25);
+  QVERIFY(!loader.isPlatePrintable(2));
 
   // Dim 6: per-plate thumbnail -- plate 0 must have a non-empty thumbnail
   // after reload (extracted from Metadata/plate_0.png in the archive).

@@ -342,6 +342,84 @@ QVariantMap readProjectPresetSelection(const QString &archivePath)
 }
 
 static constexpr const char *kOwzxPlateStateEntry = "Metadata/owzx_plate_state.json";
+static constexpr int kMaxPlateStateBytes = 1024 * 1024;
+
+// Only process options that cannot carry scripts, paths or preset identities.
+// Keep the native model_settings.config plate metadata authoritative.
+static const Slic3r::ConfigOptionDef *plateProcessDefinition(const std::string &key)
+{
+  using namespace Slic3r;
+  static const auto keys = [] {
+    const auto &process = Preset::print_options();
+    std::unordered_set<std::string> result(process.begin(), process.end());
+    for (const auto &k : Preset::printer_options()) result.erase(k);
+    for (const auto &k : Preset::filament_options()) result.erase(k);
+    for (const auto *k : {"curr_bed_type", "print_sequence", "spiral_mode", "skirt_start_angle",
+                          "first_layer_print_sequence", "other_layers_print_sequence",
+                          "other_layers_print_sequence_nums", "print_extruder_id",
+                          "wiping_volumes_extruders", "single_extruder_multi_material_priming"})
+      result.erase(k);
+    return result;
+  }();
+  if (!keys.count(key) || key.find("filament") != std::string::npos)
+    return nullptr;
+  const auto *def = print_config_def.get(key);
+  if (!def) return nullptr;
+  switch (def->type) {
+  case coBool: case coBools: case coEnum: case coInt:
+  case coFloat: case coFloats: case coPercent:
+  case coFloatOrPercent: case coFloatsOrPercents:
+    return def;
+  default:
+    return nullptr;
+  }
+}
+
+static std::shared_ptr<const Slic3r::DynamicPrintConfig> readPlateProcessOverrides(const QJsonObject &values)
+{
+  using namespace Slic3r;
+  if (values.isEmpty()) return {};
+  auto config = std::make_shared<DynamicPrintConfig>();
+  for (auto it = values.begin(); it != values.end(); ++it) {
+    const auto key = it.key().toStdString();
+    const auto *def = plateProcessDefinition(key);
+    const QString text = it.value().toString();
+    if (!def || text.isEmpty() || text.size() > 4096) continue;
+    if (def->type != coEnum) {
+      const auto parts = text.split(QLatin1Char(','));
+      if (parts.size() > ((def->type & coVectorType) ? MAXIMUM_EXTRUDER_NUMBER : 1)) continue;
+      bool valid = true;
+      for (QString part : parts) {
+        if (part.endsWith(QLatin1Char('%'))) part.chop(1);
+        bool ok = false;
+        const double n = def->type == coInt ? part.toInt(&ok) : part.toDouble(&ok);
+        if (!ok || !std::isfinite(n) || n < def->min || n > def->max ||
+            ((key == "layer_height" || key == "initial_layer_print_height") && n <= 0)) {
+          valid = false;
+          break;
+        }
+      }
+      if (!valid) continue;
+    }
+    try {
+      // Some upstream deserializers accept a numeric prefix. Require the
+      // exact canonical form written by the same typed option.
+      const auto encoded = text.toStdString();
+      std::unique_ptr<ConfigOption> option(def->create_default_option());
+      if (option && option->deserialize(encoded) && option->serialize() == encoded)
+        config->set_key_value(key, option.release());
+    } catch (const std::exception &) {
+      // One malformed field must not discard the other plate settings.
+    }
+  }
+  return config;
+}
+
+void applyOwzxPlateSettings(OWzx::PartPlate &plate, const OwzxPlateFilamentState &state)
+{
+  if (state.printable.has_value()) plate.setPrintable(*state.printable);
+  if (state.processOverrides) plate.config().apply(*state.processOverrides);
+}
 
 OwzxPlateFilamentStates readOwzxPlateFilamentStates(const QString &archivePath)
 {
@@ -359,7 +437,7 @@ OwzxPlateFilamentStates readOwzxPlateFilamentStates(const QString &archivePath)
   {
     mz_zip_archive_file_stat stat;
     if (mz_zip_reader_file_stat(&archive, static_cast<mz_uint>(entryIndex), &stat) &&
-        stat.m_uncomp_size <= 1024 * 1024)
+        stat.m_uncomp_size <= kMaxPlateStateBytes)
     {
       QByteArray payload(static_cast<int>(stat.m_uncomp_size), Qt::Uninitialized);
       if (mz_zip_reader_extract_to_mem(&archive, static_cast<mz_uint>(entryIndex),
@@ -378,6 +456,10 @@ OwzxPlateFilamentStates readOwzxPlateFilamentStates(const QString &archivePath)
 
           OwzxPlateFilamentState state;
           state.mode = mode;
+          const auto printable = plate.value(QStringLiteral("printable"));
+          if (printable.isBool()) state.printable = printable.toBool();
+          state.processOverrides = readPlateProcessOverrides(
+              plate.value(QStringLiteral("processOverrides")).toObject());
           for (const QJsonValue &mapValue : plate.value(QStringLiteral("filamentMaps")).toArray())
           {
             if (mapValue.isDouble())
@@ -501,6 +583,8 @@ QVariantList readProjectEmbeddedPresets(const QString &archivePath)
 static bool publishProjectArchive(const QString &staged, const QString &destination,
                                   const QByteArray &payload, const std::atomic_bool *cancel)
 {
+  // Never publish a sidecar larger than our reader can restore.
+  if (payload.size() > kMaxPlateStateBytes) return false;
   mz_zip_archive source{};
   if (!Slic3r::open_zip_reader(&source, QDir::toNativeSeparators(staged).toStdString()))
     return false;
@@ -746,6 +830,15 @@ QByteArray buildOwzxPlateFilamentStateBytes(const OWzx::PartPlateList *plateList
       for (int map : plate->filamentVolumeMap())
         volumeMaps.append(map);
       plateState.insert(QStringLiteral("filamentVolumeMap"), volumeMaps);
+      plateState.insert(QStringLiteral("printable"), plate->isPrintable());
+      QJsonObject overrides;
+      for (const auto &key : plate->config().keys()) {
+        if (plateProcessDefinition(key))
+          overrides.insert(QString::fromStdString(key),
+                           QString::fromStdString(plate->config().opt_serialize(key)));
+      }
+      if (!overrides.isEmpty())
+        plateState.insert(QStringLiteral("processOverrides"), overrides);
       plateStates.append(plateState);
     }
   }

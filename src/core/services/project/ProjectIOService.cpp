@@ -404,18 +404,35 @@ bool ProjectService::loadFileForEditor(const QString &filePath)
   return loadFileImpl(filePath, true);
 }
 
+QString ProjectService::calibrationSource() const
+{
+  if (calibrationSource_.isEmpty() || !sourceFilePath_.isEmpty() || !currentProjectPath_.isEmpty()
+      || !modelCount() || calibrationFingerprint_ != projectStateFingerprint())
+    return {};
+  return calibrationSource_;
+}
+
 bool ProjectService::loadCalibrationModel(const QString &filePath, const QString &expectedSource)
 {
   if (!currentProjectPath_.isEmpty() || plateCount() > 1
-      || (modelCount() > 0 && (expectedSource.isEmpty() || expectedSource != sourceFilePath_)))
+      || (modelCount() == 0 && (hasPlateEdits() || !sourceFilePath_.isEmpty()))
+      || (modelCount() > 0 && (expectedSource.isEmpty() || expectedSource != calibrationSource())))
     return false;
-  return loadFileImpl(filePath, true, CalibrationImport{sourceFilePath_, projectStateFingerprint()});
+  return loadFileImpl(filePath, true, CalibrationImport{expectedSource, projectStateFingerprint()});
+}
+
+void ProjectService::cancelCalibrationLoad()
+{
+  // Completion slots can start another import before the calibration
+  // controller sees loadFinished. Never cancel that replacement.
+  if (const auto candidate = calibrationCancelFlag_.lock(); candidate && candidate == activeCancelFlag_)
+    candidate->store(true);
 }
 
 bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
                                   std::optional<CalibrationImport> calibration)
 {
-  if (loading_)
+  if (loading_ || activeCancelFlag_)
   {
     lastError_ = tr("已有任务正在加载");
     emit projectChanged();
@@ -453,9 +470,11 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
   // Plate metadata is outside the model fingerprint. Watch document edits
   // through the last synchronous progress notification, before adoption.
   QMetaObject::Connection editGuard;
-  if (calibration)
+  if (calibration) {
+    calibrationCancelFlag_ = cancelFlag;
     editGuard = connect(this, &ProjectService::projectChanged, this,
                         [cancelFlag] { cancelFlag->store(true); }, Qt::SingleShotConnection);
+  }
   emit loadingChanged();
   emit loadProgressChanged();
 
@@ -501,6 +520,7 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
     // receiver's pendingPlate* members are plain QList/QImage (non-atomic);
     // writing them directly from this thread raced any concurrent GUI read
     // (e.g. cancelLoad path).
+    OwzxPlateFilamentStates persistedFilamentStates;
     QList<bool> pendingLocked;
     QList<int> pendingBedType;
     QList<int> pendingPrintSeq;
@@ -689,8 +709,7 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
           pendingFilamentMaps.clear();   // v3.2 Phase 31 (FMAP-02)
           pendingFilamentMapMode.clear(); // v3.2 Phase 31 (FMAP-02)
 
-          const OwzxPlateFilamentStates persistedFilamentStates =
-              readOwzxPlateFilamentStates(localPath);
+          persistedFilamentStates = readOwzxPlateFilamentStates(localPath);
           // G-13: read the in-project embedded presets (writer side:
           // storeProject3mf -> params.project_presets).
           embeddedPayload = readProjectEmbeddedPresets(localPath);
@@ -960,7 +979,7 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
 
     QMetaObject::invokeMethod(receiver, [receiver, loadedModel = std::move(loadedModel),
         prepared = std::move(prepared), ok, cancelFlag, errorText, calibration, editGuard,
-        loadedProjectName, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedPlateInstancePairs, loadedRealPlateData, loadedBedWidthMm, loadedBedDepthMm, embeddedPayload, selectionPayload, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, pendingImexModes, pendingImexHeadMaps]() mutable {
+        loadedProjectName, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedPlateInstancePairs, loadedRealPlateData, loadedBedWidthMm, loadedBedDepthMm, embeddedPayload, selectionPayload, persistedFilamentStates, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, pendingImexModes, pendingImexHeadMaps]() mutable {
       if (!receiver || receiver->activeCancelFlag_ != cancelFlag) {
         QObject::disconnect(editGuard);
         return;
@@ -970,7 +989,10 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
         errorText = QObject::tr("已取消加载");
       receiver->loading_ = false;
       receiver->lastLoadCanceled_ = canceled;
-      receiver->activeCancelFlag_.reset();
+      // The candidate is still cancellable from the final synchronous
+      // notifications. Do not detach its token until they have all returned.
+      if (!calibration)
+        receiver->activeCancelFlag_.reset();
       emit receiver->loadingChanged();
 
       receiver->loadProgress_ = (ok && !canceled) ? 100 : 0;
@@ -983,9 +1005,14 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
       // The reader runs off-thread. A document edit or switch during the read
       // invalidates permission to replace the previous calibration geometry.
       QObject::disconnect(editGuard);
+      if (calibration) {
+        if (!receiver || receiver->activeCancelFlag_ != cancelFlag)
+          return;
+        receiver->activeCancelFlag_.reset();
+      }
       const bool changed = calibration && (cancelFlag->load() || receiver->loading_ || receiver->saving_
           || !receiver->currentProjectPath_.isEmpty() || receiver->plateCount() > 1
-          || receiver->sourceFilePath_ != calibration->source
+          || receiver->calibrationSource() != calibration->source
           || receiver->projectStateFingerprint() != calibration->fingerprint);
       if (changed) {
         receiver->lastLoadCanceled_ = true;
@@ -1018,17 +1045,15 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
         receiver->m_projectEmbeddedPresetsFromLoad.clear();
         receiver->m_projectPresetSelectionFromLoad.clear();
 
-        // FB-R7-01 (P0): a plain-model import (no plate data) into a project
-        // that already holds objects must ADD to the current scene (upstream
-        // Plater::load_files); the unconditional full-replace below used to
-        // wipe every other plate with its objects and slice results. The
-        // replace path stays for the empty/first-load case (startup
-        // positional import, fresh project) and for archives with real
-        // plate data. NOTE: the merge call mutates receiver->model_ (it
-        // appends the parsed objects) and is deliberately the last operand.
+        // Plater::load_files keeps a configured plate grid even when the
+        // first object is imported. Only a pristine document needs initial
+        // auto-arrangement. A project archive owns its embedded plate data.
+        const bool firstObject = receiver->model_ && receiver->model_->objects.empty();
+        const bool namedDocument = !receiver->currentProjectPath_.isEmpty() || !receiver->sourceFilePath_.isEmpty();
+        const bool keepLayout = firstObject && embeddedPayload.isEmpty() && selectionPayload.isEmpty()
+            && (namedDocument || receiver->hasPlateEdits());
         const bool mergeIntoProject =
-            !calibration && !loadedRealPlateData
-            && receiver->model_ && !receiver->model_->objects.empty()
+            !calibration && !loadedRealPlateData && receiver->model_ && (!firstObject || keepLayout)
             && receiver->m_plateList && receiver->m_plateList->plateCount() > 0
             && receiver->mergeImportedModelIntoCurrentPlate(loadedModel.get());
         if (mergeIntoProject)
@@ -1037,8 +1062,10 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
           loadedModel.reset();
           receiver->lastError_.clear();
           receiver->m_lastImportMergedIntoScene = true;
-          // projectName_ / sourceFilePath_ stay on the open project: a model
-          // import neither renames it nor re-points its project source.
+          if (firstObject && !namedDocument) {
+            receiver->projectName_ = loadedProjectName;
+            receiver->sourceFilePath_ = localPath;
+          }
           qInfo("[ProjectService] import merged path=%s objects=%d plates=%d",
                 localPath.toUtf8().constData(),
                 receiver->modelCount_,
@@ -1050,8 +1077,8 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
         if (receiver->model_)
           delete receiver->model_;
         receiver->model_ = loadedModel.release();
-        receiver->projectName_ = loadedProjectName;
-        receiver->sourceFilePath_ = localPath;
+        receiver->projectName_ = calibration ? QString{} : loadedProjectName;
+        receiver->sourceFilePath_ = calibration ? QString{} : localPath;
         receiver->currentProjectPath_.clear();
         // S5: the converged single mirror rebuild replaces both the
         // worker-built name/module/printable/visible lists and the inline
@@ -1096,6 +1123,8 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
             if (!p) continue;
             if (pi < plateNames.size())
               p->setName(plateNames[pi].toStdString());
+            if (auto it = persistedFilamentStates.constFind(pi); it != persistedFilamentStates.cend())
+              applyOwzxPlateSettings(*p, it.value());
             p->clearInstances();
             if (havePairs) {
               for (const auto &pair : loadedPlateInstancePairs[pi])
@@ -1191,6 +1220,17 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
           if (receiver->m_plateList && receiver->m_plateList->plateWidth() > 0)
             receiver->rebuildPlateMembership(/*exceptLocked=*/true);
         }
+        else if (calibration && receiver->model_->objects.size() == 1
+                 && receiver->model_->objects.front()->instances.size() == 1)
+        {
+          // Single towers are resized to the target bed by the calibration
+          // overlay. Packing the raw asset can create a spurious overflow
+          // plate before that resize. Keep the imported plate membership.
+          receiver->m_plateList->setPlateSize(receiver->m_bedWidthMm, receiver->m_bedDepthMm, 0);
+          auto *object = receiver->model_->objects.front();
+          receiver->centerInstanceOnCurrentPlate(object, object->instances.front());
+          object->invalidate_bounding_box();
+        }
         else
           // FB-R2-06: arrange on the preset bed (was a hard-coded 220 rect,
           // which parked the object at (110,110) on a 450 bed and re-sized
@@ -1215,6 +1255,9 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
           }
         }
 
+        receiver->calibrationSource_ = calibration ? localPath : QString{};
+        if (calibration)
+          receiver->calibrationFingerprint_ = receiver->projectStateFingerprint();
         emit receiver->projectChanged();
         emit receiver->plateDataLoaded(receiver->m_plateList ? receiver->m_plateList->plateCount() : 0);
         emit receiver->plateSelectionChanged();
@@ -1244,79 +1287,6 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
 
 }
 
-// v2.4 IO-01: 项目保存（调用 libslic3r store_3mf 真实导出 .3mf）
-// 对齐上游 Plater::save_project → export_3mf (Plater.cpp:12165)
-void ProjectService::setProjectConfigOverlay(const QVariantMap &overlay)
-{
-  // v5.16 (PSET2-06): stored verbatim; saveProjectAs applies it into the
-  // DynamicPrintConfig handed to store_3mf so a reload restores the preset
-  // selection state (ConfigViewModel::applyProjectConfig consumes the keys).
-  m_projectConfigOverlay = overlay;
-}
-
-bool ProjectService::saveProjectAs(const QString &filePath)
-{
-    if (!OWzx::isProjectArchivePath(filePath)) {
-        lastError_ = tr("请将项目保存为 .3mf 或 .cxprj 文件");
-        return false;
-    }
-    // R-P0.4: "Save As" must produce the SAME archive as "Save" -- the full
-    // storeProject3mf writer (plate_data_list + per-plate thumbnails, upstream
-    // Plater::save_project -> export_3mf, Plater.cpp:12165) plus the OWzx
-    // plate filament-state sidecar. The previous inline Prusa-style
-    // store_3mf silently dropped ALL multi-plate state, so reloading a
-    // multi-plate project collapsed every object onto plate 1 with names /
-    // locks / thumbnails / filament maps lost (silent data loss).
-    if (loading_) {
-        lastError_ = tr("加载中，无法保存");
-        emit projectChanged();
-        return false;
-    }
-    // U8: see saveProject — serialize against an in-flight async save job.
-    if (saving_) {
-        lastError_ = saveBusyReason();
-        emit projectChanged();
-        return false;
-    }
-    if (!model_) {
-        qWarning("[Project] saveProjectAs: no model loaded");
-        return false;
-    }
-    if (!storeProject3mf(filePath))
-        return false;
-    applyProjectSaveBookkeeping(AsyncSaveKind::ProjectAs, filePath);
-    return true;
-}
-
-bool ProjectService::writeProjectSnapshot(const QString &filePath)
-{
-    // Phase 241 (PAGE-04): backup primitive. Same FULL writer as saveProject
-    // (R-P0.4: the previous Prusa-style store_3mf dropped plate_data_list /
-    // thumbnails, so restoring a backup collapsed the project onto plate 1),
-    // but currentProjectPath_ / sourceFilePath_ stay untouched so a backup
-    // never hijacks the user's current project (upstream backup_switch also
-    // writes to a separate cache copy, not the project file).
-    if (loading_) {
-        lastError_ = tr("加载中，无法保存");
-        return false;
-    }
-    // U8: see saveProject — serialize against an in-flight async save job
-    // (snapshot parity: this primitive does not emit projectChanged).
-    if (saving_) {
-        lastError_ = saveBusyReason();
-        return false;
-    }
-    if (!model_) {
-        qWarning("[Project] writeProjectSnapshot: no model loaded");
-        return false;
-    }
-    const bool ok = storeProject3mf(filePath);
-    if (!ok)
-        qWarning("[Project] snapshot store failed for: %s", filePath.toUtf8().constData());
-    else
-        qDebug("[Project] project snapshot written: %s", filePath.toUtf8().constData());
-    return ok;
-}
 bool ProjectService::reloadFromDisk(int objectIndex)
 {
   if (objectIndex < 0 || objectIndex >= objectNames_.size())
@@ -1561,6 +1531,23 @@ bool ProjectService::importFilesToPlate(int plateIndex, const QStringList &fileP
                               false, false);
 }
 
+// Mirror bedPrintableAreaString: an explicit resize supersedes stale
+// preset coordinates. Grid offsets are relative to the physical bed origin.
+static Slic3r::Vec2d platePlacementCenter(const OWzx::PartPlateList *plates,
+                                         int index, double width, double depth)
+{
+  double x = 0, y = 0;
+  OWzx::PartPlateGridLayout::gridOffset(index, plates ? std::max(1, plates->plateCount()) : 1,
+                                        width, depth, &x, &y);
+  if (plates && owzx::isValidPrintableArea(plates->printableAreaPoints())) {
+    const auto bounds = Slic3r::get_extents(plates->printableAreaPoints());
+    if (std::lround(bounds.size().x()) == std::lround(width)
+        && std::lround(bounds.size().y()) == std::lround(depth))
+      return bounds.center() + Slic3r::Vec2d(x, y);
+  }
+  return {x + width * 0.5, y + depth * 0.5};
+}
+
 // FB-R7-01 (P0, 2026-10-22): a plain-model import into a NON-EMPTY project
 // used to go through loadFile's full-replace path, which swapped in a fresh
 // Model + PartPlateList and wiped every other plate with its objects and
@@ -1580,6 +1567,10 @@ bool ProjectService::mergeImportedModelIntoCurrentPlate(Slic3r::Model *loadedMod
   OWzx::PartPlate *targetPlate = m_plateList->plate(targetPlateIndex);
   if (!targetPlate)
     return false;
+
+  if (m_plateList->plateWidth() <= 0 || m_plateList->plateDepth() <= 0)
+    m_plateList->setPlateSize(m_bedWidthMm, m_bedDepthMm, m_plateList->plateHeight());
+  m_plateList->setModel(model_);
 
   // Every instance this call adds, so the batch can be centred on the
   // target plate once the loop is done (same shape as addFilesToPlate).
@@ -1616,12 +1607,9 @@ bool ProjectService::mergeImportedModelIntoCurrentPlate(Slic3r::Model *loadedMod
     for (const auto &entry : addedInstances)
       batchBox.merge(entry.first->instance_bounding_box(entry.second, false));
     if (batchBox.defined) {
-      double plateOffsetX = 0.0, plateOffsetY = 0.0;
-      OWzx::PartPlateGridLayout::gridOffset(targetPlateIndex, m_plateList->plateCount(),
-                                            plateW, plateD, &plateOffsetX, &plateOffsetY);
+      const auto target = platePlacementCenter(m_plateList.get(), targetPlateIndex, plateW, plateD);
       const Slic3r::Vec3d batchCenter = batchBox.center();
-      const Slic3r::Vec3d delta(plateOffsetX + plateW * 0.5 - batchCenter.x(),
-                                plateOffsetY + plateD * 0.5 - batchCenter.y(), 0.0);
+      const Slic3r::Vec3d delta(target.x() - batchCenter.x(), target.y() - batchCenter.y(), 0.0);
       for (const auto &entry : addedInstances) {
         Slic3r::ModelInstance *instance = entry.first->instances[entry.second];
         instance->set_offset(instance->get_offset() + delta);
@@ -1845,13 +1833,9 @@ void ProjectService::centerInstanceOnCurrentPlate(void *object, void *instance)
                             ? double(m_plateList->plateWidth()) : double(m_bedWidthMm);
   const double plateD = (m_plateList && m_plateList->plateDepth() > 0)
                             ? double(m_plateList->plateDepth()) : double(m_bedDepthMm);
-  double plateOffX = 0.0, plateOffY = 0.0;
-  OWzx::PartPlateGridLayout::gridOffset(plateIdx, plateTotal, plateW, plateD,
-                                        &plateOffX, &plateOffY);
+  const auto target = platePlacementCenter(m_plateList.get(), plateIdx, plateW, plateD);
   const Slic3r::Vec3d c = obj->instance_bounding_box(0, false).center();
-  inst->set_offset(inst->get_offset()
-      + Slic3r::Vec3d(plateOffX + plateW * 0.5 - c.x(),
-                      plateOffY + plateD * 0.5 - c.y(), 0.0));
+  inst->set_offset(inst->get_offset() + Slic3r::Vec3d(target.x() - c.x(), target.y() - c.y(), 0.0));
 }
 
 int ProjectService::addTextObjectToPlate(const QString &text)

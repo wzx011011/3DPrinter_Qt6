@@ -179,7 +179,7 @@ QVariantList ProjectService::takeProjectEmbeddedPresets()
 
 void ProjectService::cancelLoad()
 {
-  if (!loading_ || !activeCancelFlag_)
+  if (!activeCancelFlag_)
     return;
   activeCancelFlag_->store(true);
 }
@@ -550,6 +550,80 @@ bool ProjectService::startAsyncSave(const QString &filePath, AsyncSaveKind kind)
   return true;
 }
 
+// v2.4 IO-01: 项目保存（调用 libslic3r store_3mf 真实导出 .3mf）
+// 对齐上游 Plater::save_project → export_3mf (Plater.cpp:12165)
+void ProjectService::setProjectConfigOverlay(const QVariantMap &overlay)
+{
+  // v5.16 (PSET2-06): stored verbatim; saveProjectAs applies it into the
+  // DynamicPrintConfig handed to store_3mf so a reload restores the preset
+  // selection state (ConfigViewModel::applyProjectConfig consumes the keys).
+  m_projectConfigOverlay = overlay;
+}
+
+bool ProjectService::saveProjectAs(const QString &filePath)
+{
+    if (!OWzx::isProjectArchivePath(filePath)) {
+        lastError_ = tr("请将项目保存为 .3mf 或 .cxprj 文件");
+        return false;
+    }
+    // R-P0.4: "Save As" must produce the SAME archive as "Save" -- the full
+    // storeProject3mf writer (plate_data_list + per-plate thumbnails, upstream
+    // Plater::save_project -> export_3mf, Plater.cpp:12165) plus the OWzx
+    // plate filament-state sidecar. The previous inline Prusa-style
+    // store_3mf silently dropped ALL multi-plate state, so reloading a
+    // multi-plate project collapsed every object onto plate 1 with names /
+    // locks / thumbnails / filament maps lost (silent data loss).
+    if (loading_) {
+        lastError_ = tr("加载中，无法保存");
+        emit projectChanged();
+        return false;
+    }
+    // U8: see saveProject — serialize against an in-flight async save job.
+    if (saving_) {
+        lastError_ = saveBusyReason();
+        emit projectChanged();
+        return false;
+    }
+    if (!model_) {
+        qWarning("[Project] saveProjectAs: no model loaded");
+        return false;
+    }
+    if (!storeProject3mf(filePath))
+        return false;
+    applyProjectSaveBookkeeping(AsyncSaveKind::ProjectAs, filePath);
+    return true;
+}
+
+bool ProjectService::writeProjectSnapshot(const QString &filePath)
+{
+    // Phase 241 (PAGE-04): backup primitive. Same FULL writer as saveProject
+    // (R-P0.4: the previous Prusa-style store_3mf dropped plate_data_list /
+    // thumbnails, so restoring a backup collapsed the project onto plate 1),
+    // but currentProjectPath_ / sourceFilePath_ stay untouched so a backup
+    // never hijacks the user's current project (upstream backup_switch also
+    // writes to a separate cache copy, not the project file).
+    if (loading_) {
+        lastError_ = tr("加载中，无法保存");
+        return false;
+    }
+    // U8: see saveProject — serialize against an in-flight async save job
+    // (snapshot parity: this primitive does not emit projectChanged).
+    if (saving_) {
+        lastError_ = saveBusyReason();
+        return false;
+    }
+    if (!model_) {
+        qWarning("[Project] writeProjectSnapshot: no model loaded");
+        return false;
+    }
+    const bool ok = storeProject3mf(filePath);
+    if (!ok)
+        qWarning("[Project] snapshot store failed for: %s", filePath.toUtf8().constData());
+    else
+        qDebug("[Project] project snapshot written: %s", filePath.toUtf8().constData());
+    return ok;
+}
+
 bool ProjectService::saveProject(const QString &filePath)
 {
   if (loading_)
@@ -739,6 +813,10 @@ bool ProjectService::loadProject(const QString &filePath)
   // 飞保存的交付会把派发时工程的记账（ProjectAs 含 currentProjectPath_）盖
   // 到新工程上，之后对新工程 Ctrl+S 会把新内容写进旧工程文件。U8 前该交织
   // 被同步保存的 GUI 阻塞排除。置于入口处，3MF 与 JSON 分支共用。
+  if (loading_ || activeCancelFlag_) {
+    lastError_ = tr("已有任务正在加载");
+    return false;
+  }
   if (saving_)
   {
     lastError_ = saveBusyReason();
@@ -760,13 +838,6 @@ bool ProjectService::loadProject(const QString &filePath)
   // 3MF project load (对齐上游 Plater::load_project → Model::read_from_archive)
   if (OWzx::isProjectArchivePath(filePath))
   {
-    if (loading_)
-    {
-      lastError_ = tr("已有任务正在加载");
-      emit projectChanged();
-      return false;
-    }
-
     loading_ = true;
     loadProgress_ = 0;
     activeCancelFlag_ = std::make_shared<std::atomic_bool>(false);
@@ -1186,7 +1257,7 @@ bool ProjectService::loadProject(const QString &filePath)
         }
       }
 
-      QMetaObject::invokeMethod(receiver, [receiver, loadedModel, ok, canceled, errorText, loadedProjectName, loadedProjectVersion, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedConfigMap, embeddedPayload, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, pendingImexModes, pendingImexHeadMaps, loadedBedWidthMm, loadedBedDepthMm, loadedBedHeightMm, loadedBedExcludeArea]() {
+      QMetaObject::invokeMethod(receiver, [receiver, loadedModel, ok, canceled, errorText, loadedProjectName, loadedProjectVersion, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedConfigMap, embeddedPayload, persistedFilamentStates, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, pendingImexModes, pendingImexHeadMaps, loadedBedWidthMm, loadedBedDepthMm, loadedBedHeightMm, loadedBedExcludeArea]() {
         if (!receiver) { delete loadedModel; return; }
 
         // Publish worker-local plate state only on the GUI thread. This also
@@ -1259,6 +1330,8 @@ bool ProjectService::loadProject(const QString &filePath)
               if (!p) continue;
               if (pi < plateNames.size())
                 p->setName(plateNames[pi].toStdString());
+              if (auto it = persistedFilamentStates.constFind(pi); it != persistedFilamentStates.cend())
+                applyOwzxPlateSettings(*p, it.value());
               p->clearInstances();
               for (int objIdx : plateObjs[pi])
                 p->addInstance(objIdx, 0);

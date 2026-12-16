@@ -282,8 +282,8 @@ private:
     void initCalibrationCatalog();
     void startCalibrationSlice();
     bool ownsSlice() const;
-    bool ownsPaModel(int mode) const;
-    void rememberPaModel(int mode);
+    bool ownsCalibrationModel(int mode) const;
+    void rememberCalibrationModel(int mode, const QString &asset, const QString &source);
     void setStatus(int typeIndex, CalibrationStatus status);
     void advanceStep();
     /// Phase 241 (PAGE-03): calibration history persistence — JSON file in
@@ -314,8 +314,7 @@ private:
     /// libslic3r's Model::read_from_file (which uses plain filesystem I/O, not
     /// Qt's qrc virtual FS) can load it. Returns the temp file path on success
     /// or an empty string on failure (qrc missing / write failed). The caller
-    /// owns the temp file (QFile::rename on destruction is not needed; the OS
-    /// temp dir is cleaned by the system).
+    /// removes the temporary file when the asynchronous reader finishes.
     static QString extractQrcToTempFile(const QString &qrcPath);
 
     QList<CalibrationType> m_calibTypes;
@@ -341,14 +340,16 @@ private:
     bool m_pendingCalibTowerLoad = false;
     quint64 m_runSerial = 0;
     quint64 m_sliceGeneration = 0;
-    // Retry only the exact PA geometry we created. Never clear the live plate.
-    int m_paMode = 0;
-    quint64 m_paObjectId = 0;
-    quint64 m_paFingerprint = 0;
-    QMetaObject::Connection m_paEdited;
-    QString m_flowSource;
-    quint64 m_flowFingerprint = 0;
-    QMetaObject::Connection m_flowEdited;
+    // One live calibration scene. The resource selects the geometry; the
+    // project token identifies this import even after its temporary file is gone.
+    struct CalibrationModel {
+        int mode = 0;
+        QString asset;
+        QString source;
+        quint64 objectId = 0;
+        quint64 fingerprint = 0;
+    } m_model;
+    QMetaObject::Connection m_modelEdited;
     /// Phase 241 (PAGE-03): selected Flow Rate pass (1=coarse pass1, 2=fine
     /// pass2). Selects the bundled flowrate-test-passN.3mf model.
     int m_flowRatePass = 1;

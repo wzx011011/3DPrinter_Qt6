@@ -1204,23 +1204,30 @@ void CalibrationService::setStatus(int typeIndex, CalibrationStatus status)
 
 // --- Actions ---
 
-bool CalibrationService::ownsPaModel(int mode) const
+bool CalibrationService::ownsCalibrationModel(int mode) const
 {
-    return isPaMode(mode) && mode == m_paMode && m_paObjectId && m_projectService
-        && m_projectService->modelCount() == 1 && m_projectService->plateCount() == 1
-        && m_projectService->currentProjectPath().isEmpty()
-        && m_projectService->objectStableId(0) == m_paObjectId
-        && m_projectService->projectStateFingerprint() == m_paFingerprint;
+    return m_projectService && m_model.mode == mode && m_model.objectId
+        && m_projectService->plateCount() == 1 && m_projectService->currentProjectPath().isEmpty()
+        && (mode == kCalibModeFlowRate ? m_projectService->modelCount() > 0 : m_projectService->modelCount() == 1)
+        && (mode == kCalibModePA_Pattern || (!m_model.source.isEmpty()
+            && m_projectService->calibrationSource() == m_model.source))
+        && m_projectService->objectStableId(0) == m_model.objectId
+        && m_projectService->projectStateFingerprint() == m_model.fingerprint;
 }
 
-void CalibrationService::rememberPaModel(int mode)
+void CalibrationService::rememberCalibrationModel(int mode, const QString &asset, const QString &source)
 {
-    disconnect(m_paEdited);
-    m_paMode = mode;
-    m_paObjectId = m_projectService->objectStableId(0);
-    m_paFingerprint = m_projectService->projectStateFingerprint();
-    m_paEdited = connect(m_projectService, &ProjectService::projectChanged,
-        this, [this] { m_paObjectId = 0; }, Qt::SingleShotConnection);
+    disconnect(m_modelEdited);
+    m_model = {mode, asset, source, m_projectService->objectStableId(0),
+               m_projectService->projectStateFingerprint()};
+    // Rejected loads also publish projectChanged to refresh lastError.
+    // Keep the last good model available until the document actually changes.
+    m_modelEdited = connect(m_projectService, &ProjectService::projectChanged, this, [this] {
+        if (!ownsCalibrationModel(m_model.mode)) {
+            disconnect(m_modelEdited);
+            m_model = {};
+        }
+    });
 }
 
 bool CalibrationService::ownsSlice() const
@@ -1300,15 +1307,15 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
         emit calibrationFinished(false);
         return;
     }
-    const bool needsIsolatedGeometry = mode == kCalibModePA_Pattern
-        || !towerModelQrcPathForMode(mode, m_flowRatePass).isEmpty();
+    const QString towerQrc = overhangAsset.isEmpty()
+        ? towerModelQrcPathForMode(mode, m_flowRatePass, range.testModel) : overhangAsset;
+    const bool needsIsolatedGeometry = mode == kCalibModePA_Pattern || !towerQrc.isEmpty();
     const bool flow = mode == kCalibModeFlowRate;
-    const bool ownsFlowModel = flow && m_projectService && !m_flowSource.isEmpty()
-        && m_projectService->sourceFilePath() == m_flowSource
-        && m_projectService->projectStateFingerprint() == m_flowFingerprint;
-    const bool reusePa = ownsPaModel(mode);
-    if (needsIsolatedGeometry && m_projectService && m_projectService->modelCount() > 0
-        && !ownsFlowModel && !reusePa) {
+    const bool owned = needsIsolatedGeometry && ownsCalibrationModel(mode);
+    // Flow passes deliberately reload their coupon set. Other modes can
+    // retry on the unmodified source because slicing transforms only a clone.
+    const bool reuse = owned && !flow && m_model.asset == towerQrc;
+    if (needsIsolatedGeometry && m_projectService && m_projectService->modelCount() > 0 && !owned) {
         // Upstream starts these jobs in a new calibration project. Until OWzx
         // owns an isolated model context, fail closed instead of replacing or
         // mutating the user's live workspace.
@@ -1328,6 +1335,7 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
         return;
     }
 
+    auto calibType = range;
     const quint64 serial = ++m_runSerial;
     m_sliceGeneration = 0;
     m_material = material;
@@ -1349,12 +1357,6 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
     // Calib_PA_Line / Calib_Flow_Rate / Calib_Temp_Tower branch and auto-generates calib G-code.
     // We never construct CalibPressureAdvanceLine directly (its only construction site is inside
     // do_export, needing a live GCode engine).
-    auto calibType = m_calibTypes[itemIndex];
-    if (mode == kCalibModeVolSpeed
-        && !OWzx::validVolumetricRange(range.calibStart, range.calibEnd, range.calibStep)) {
-        emit calibrationFinished(false);
-        return;
-    }
     if (mode == kCalibModeVFA && vfaEnd != 0)
         calibType.calibEnd = vfaEnd;
     // WP3: the selected test model travels to the slice (upstream
@@ -1370,15 +1372,15 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
 
             if (!m_isRunning || serial != m_runSerial)
                 return;
-            if (reusePa && (!ownsPaModel(mode) || m_projectService->loading()
-                            || m_projectService->isSaving())) {
-                onSliceFailed(QStringLiteral("PA calibration project changed"));
+            if (owned && (!ownsCalibrationModel(mode) || m_projectService->loading()
+                          || m_projectService->isSaving())) {
+                onSliceFailed(QStringLiteral("Calibration project changed"));
                 return;
             }
 
             // The pattern needs a printable handle. The slice overlay sizes
             // and positions it using the resolved nozzle, process and bed.
-            if (mode == kCalibModePA_Pattern && !reusePa) {
+            if (mode == kCalibModePA_Pattern && !reuse) {
                 if (!m_projectService || m_projectService->loading() || m_projectService->isSaving()
                     || m_projectService->modelCount() || !m_projectService->currentProjectPath().isEmpty()
                     || m_projectService->plateCount() > 1 || m_sliceService->slicing()
@@ -1388,17 +1390,14 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
                 }
                 if (serial != m_runSerial)
                     return;
-                rememberPaModel(mode);
+                rememberCalibrationModel(mode, {}, {});
                 if (!m_isRunning)
                     return;
             }
 
             // Never run a tower sweep on ordinary plate geometry if loading
             // the required calibration asset failed or the project is busy.
-            const QString towerQrc = overhangAsset.isEmpty()
-                ? towerModelQrcPathForMode(calibType.calibMode, m_flowRatePass, testModel)
-                : overhangAsset;
-            if (!towerQrc.isEmpty() && !reusePa) {
+            if (!towerQrc.isEmpty() && !reuse) {
                 if (!m_projectService || m_projectService->loading() || m_projectService->isSaving()
                     || m_sliceService->slicing()) {
                     onSliceFailed(QStringLiteral("Calibration project unavailable"));
@@ -1411,27 +1410,20 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
                 }
                 m_pendingCalibTowerLoad = true;
                 const auto loaded = connect(m_projectService, &ProjectService::loadFinished, this,
-                    [this, run = calibType, flow, path, vfaLayerHeight, serial, project = m_projectService]
+                    [this, run = calibType, towerQrc, path, vfaLayerHeight, serial, project = m_projectService]
                     (bool ok, const QString &message) {
                         if (serial != m_runSerial || m_projectService != project) return;
-                        // Cancellation can arrive after model adoption, before this
-                        // signal. Keep the owned PA model retryable in that case.
-                        const bool loadedPa = ok && isPaMode(run.calibMode) && project->sourceFilePath() == path;
-                        if (loadedPa)
-                            rememberPaModel(run.calibMode);
+                        // Adoption can precede cancellation. Keep only the exact
+                        // model from this request retryable, never another load.
+                        const bool adopted = ok && project->calibrationSource() == path;
+                        if (adopted)
+                            rememberCalibrationModel(run.calibMode, towerQrc, path);
                         if (!m_pendingCalibTowerLoad || !m_isRunning) return;
                         m_pendingCalibTowerLoad = false;
-                        if (!ok || !m_sliceService || m_sliceService->slicing() || m_sliceService->exportBusy()
-                            || (isPaMode(run.calibMode) && (!loadedPa || !ownsPaModel(run.calibMode)))) {
+                        if (!adopted || !ownsCalibrationModel(run.calibMode) || !m_sliceService
+                            || m_sliceService->slicing() || m_sliceService->exportBusy()) {
                             onSliceFailed(message);
                             return;
-                        }
-                        if (flow) {
-                            disconnect(m_flowEdited);
-                            m_flowSource = path;
-                            m_flowFingerprint = m_projectService->projectStateFingerprint();
-                            m_flowEdited = connect(m_projectService, &ProjectService::projectChanged,
-                                this, [this] { m_flowSource.clear(); }, Qt::SingleShotConnection);
                         }
                         m_sliceService->setCalibParams(run.calibMode, run.calibStart, run.calibEnd,
                             run.calibStep, run.printNumbers, run.testModel, run.freqStartX,
@@ -1439,7 +1431,7 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
                         startCalibrationSlice();
                     }, Qt::SingleShotConnection);
                 const bool started = m_projectService->loadCalibrationModel(
-                    path, ownsFlowModel ? m_flowSource : QString{});
+                    path, owned ? m_model.source : QString{});
                 if (!started) {
                     disconnect(loaded);
                     m_pendingCalibTowerLoad = false;
@@ -1496,11 +1488,11 @@ void CalibrationService::cancelCalibration()
         m_sliceService->cancelSlice();
 
     // Disarm dispatch first. The one-shot completion still records an
-    // already committed PA model, but cannot start the cancelled run.
+    // already committed calibration model, but cannot start the cancelled run.
     const bool cancelLoad = m_pendingCalibTowerLoad && m_projectService;
     m_pendingCalibTowerLoad = false;
     if (cancelLoad)
-        m_projectService->cancelLoad();
+        m_projectService->cancelCalibrationLoad();
 
     // Revert to NotStarted on cancel
     if (m_currentItem >= 0)
@@ -1888,8 +1880,8 @@ void CalibrationService::setProjectService(ProjectService *project)
     if (m_projectService == project) return;
     if (m_isRunning)
         cancelCalibration();
-    disconnect(m_paEdited);
-    m_paObjectId = 0;
+    disconnect(m_modelEdited);
+    m_model = {};
     m_projectService = project;
 }
 
@@ -1961,7 +1953,7 @@ int CalibrationService::calibModeFlowRate() { return kCalibModeFlowRate; }
 // correct extension (load_step keys off the .step suffix, Model.cpp:213-215)
 // and hand back the filesystem path. QTemporaryFile::close() + autoRemove
 // semantics would delete the file before read_from_file runs, so we set
-// autoRemove=false and leave cleanup to the OS temp dir.
+// autoRemove=false and remove it after loadFinished.
 QString CalibrationService::extractQrcToTempFile(const QString &qrcPath)
 {
     if (qrcPath.isEmpty()) return QString{};

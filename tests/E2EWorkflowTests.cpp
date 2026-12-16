@@ -949,6 +949,96 @@ void E2EWorkflowTests::calibrationTowerRefusesBusyProjectAndCancelsPendingLoad()
   QVERIFY(!slice.slicing());
   QVERIFY(sliced.isEmpty());
   QVERIFY(done.isEmpty());
+
+  // Both synchronous notifications precede adoption of the worker's model.
+  applyMinimalPrinterConfig(slice, project);
+  calibration.setCalibRange(type, 0.0, 1.0, 0.2);
+  const auto generation = slice.sliceGeneration();
+  for (bool progress : {false, true}) {
+    bool cancelled = false;
+    const auto signal = progress ? &ProjectService::loadProgressChanged : &ProjectService::loadingChanged;
+    const auto connection = connect(&project, signal, &calibration, [&] {
+      if (!project.loading() && (!progress || project.loadProgress() == 100)) {
+        cancelled = true;
+        calibration.cancelCalibration();
+      }
+    });
+    calibration.startCalibration(type);
+    QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 30000);
+    disconnect(connection);
+    QVERIFY(cancelled);
+    QVERIFY(!loaded.takeFirst().first().toBool());
+    QCOMPARE(project.modelCount(), 0);
+    QVERIFY(project.sourceFilePath().isEmpty());
+    QCOMPARE(slice.sliceGeneration(), generation);
+    QVERIFY(!calibration.isRunning() && !slice.slicing());
+    QVERIFY(done.isEmpty() && sliced.isEmpty());
+  }
+
+  // A listener may start an unrelated import before calibration receives
+  // its own loadFinished. Cancelling the old request must leave that job alone.
+  connect(&project, &ProjectService::loadFinished, &calibration,
+          [&](bool ok, const QString &) {
+            QVERIFY(ok);
+            QVERIFY(project.loadFile(kObjPath));
+            calibration.cancelCalibration();
+          }, Qt::SingleShotConnection);
+  calibration.startCalibration(type);
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 30000);
+  QVERIFY(loaded.takeFirst().first().toBool());
+  QVERIFY(loaded.takeFirst().first().toBool());
+  QVERIFY(project.modelCount() > 1);
+  QCOMPARE(slice.sliceGeneration(), generation);
+  project.clearProject();
+  applyMinimalPrinterConfig(slice, project);
+
+  // Cancellation after adoption keeps the unmodified tower retryable.
+  connect(&project, &ProjectService::loadFinished, &calibration,
+          [&calibration](bool ok, const QString &) { if (ok) calibration.cancelCalibration(); },
+          Qt::SingleShotConnection);
+  calibration.startCalibration(type);
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+  QVERIFY(loaded.takeFirst().first().toBool());
+  QVERIFY(!calibration.isRunning() && !slice.slicing());
+  QVERIFY(done.isEmpty() && sliced.isEmpty());
+  QVERIFY(project.sourceFilePath().isEmpty());
+  QCOMPARE(project.modelCount(), 1);
+  const auto id = project.objectStableId(0);
+
+  // A failed slice must preserve the same retryable source.
+  slice.setMergedPresetConfig({{"printable_height", 250.}, {"nozzle_diameter", QVariantList{0.}}});
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  calibration.startCalibration(type);
+  QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 30000);
+  QVERIFY(!done.takeFirst().first().toBool());
+  QCOMPARE(failed.count(), 1);
+  applyMinimalPrinterConfig(slice, project);
+  calibration.startCalibration(type);
+  QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 30000);
+  QVERIFY(done.takeFirst().first().toBool());
+  QCOMPARE(sliced.count(), 1);
+  QCOMPARE(project.objectStableId(0), id);
+  QVERIFY(loaded.isEmpty());
+  QVERIFY(project.renamePlate(0, "Edited tower plate"));
+  calibration.startCalibration(type);
+  QCOMPARE(done.count(), 1);
+  QVERIFY(!done.takeFirst().first().toBool());
+  QCOMPARE(project.objectStableId(0), id);
+  QCOMPARE(project.plateNames().first(), QStringLiteral("Edited tower plate"));
+
+  // An empty plate can still contain user work. Refusal or a successful
+  // calibration must leave its name and scoped settings intact.
+  project.clearProject();
+  QVERIFY(project.setCurrentPlateIndex(0));
+  const QString name = QStringLiteral("Custom plate");
+  QVERIFY(project.renamePlate(0, name));
+  QVERIFY(project.setPlateScopedOptionValue(0, "layer_height", 0.16));
+  calibration.startCalibration(type);
+  QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 30000);
+  if (!done.first().first().toBool())
+    QCOMPARE(project.modelCount(), 0);
+  QCOMPARE(project.plateNames(), QStringList{name});
+  QCOMPARE(project.plateScopedOptionValue(0, "layer_height").toDouble(), 0.16);
 }
 
 void E2EWorkflowTests::flowRateFineKeepsCoarseFilament()
@@ -1066,6 +1156,20 @@ void E2EWorkflowTests::flowRateCoarseThenFineWithoutClearingPlate()
     if (pass == 2) {
       QVERIFY(project.modelCount() > 0);
       calibration.setFlowRatePass(2);
+      if (!belt) {
+        // Cancelling the replacement must not revoke the first pass.
+        const auto coarse = project.projectStateFingerprint();
+        QSignalSpy cancelled(&project, &ProjectService::loadFinished);
+        const auto callback = connect(&project, &ProjectService::loadingChanged, &calibration, [&] {
+          if (!project.loading())
+            calibration.cancelCalibration();
+        });
+        calibration.startCalibration(type);
+        QTRY_COMPARE_WITH_TIMEOUT(cancelled.size(), 1, 30000);
+        disconnect(callback);
+        QVERIFY(!cancelled.first().first().toBool());
+        QCOMPARE(project.projectStateFingerprint(), coarse);
+      }
     }
     QCOMPARE(calibration.flowRatePass(), pass);
     QSignalSpy loaded(&project, &ProjectService::loadFinished);
@@ -1198,6 +1302,8 @@ void E2EWorkflowTests::volumetricTowerUsesPhysicalFlow()
   QFETCH(QRectF, bed);
   ProjectService project;
   project.setBedSize(qRound(bed.width()), qRound(bed.height()));
+  project.setExtruderPrintVolumes({}, {}, {{bed.left(), bed.top()}, {bed.right(), bed.top()},
+                                          {bed.right(), bed.bottom()}, {bed.left(), bed.bottom()}}, 250.0);
   SliceService slice(&project);
   CalibrationService service;
   service.setProjectService(&project);
@@ -1219,6 +1325,13 @@ void E2EWorkflowTests::volumetricTowerUsesPhysicalFlow()
   service.startCalibration(type);
   QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty(), 30000);
   QVERIFY2(done.first().first().toBool(), qPrintable(failed.value(0).value(0).toString()));
+  QCOMPARE(project.plateCount(), 1);
+  // The slice overlay recentres its copy, so check the editable tower too.
+  QCOMPARE(project.modelCount(), 1);
+  const auto bounds = project.rawModel()->objects.front()->instance_bounding_box(0);
+  QVERIFY(bounds.defined);
+  QCOMPARE(qRound(bounds.center().x() * 1000), qRound(bed.center().x() * 1000));
+  QCOMPARE(qRound(bounds.center().y() * 1000), qRound(bed.center().y() * 1000));
   QFile file(slice.outputPath());
   QVERIFY(file.open(QIODevice::ReadOnly));
   const auto code = file.readAll();
@@ -1817,6 +1930,7 @@ void E2EWorkflowTests::beltTemperatureOverhangUsesEmbossedZones()
   calibration.startCalibration(type);
   QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 120000);
   QVERIFY2(done.first().first().toBool(), qPrintable(failed.value(0).value(0).toString()));
+  QCOMPARE(project.plateCount(), 1);
   QCOMPARE(project.modelCount(), 1);
   QFile file(slice.outputPath());
   QVERIFY(file.open(QIODevice::ReadOnly));

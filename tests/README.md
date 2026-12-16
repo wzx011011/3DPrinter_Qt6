@@ -661,3 +661,14 @@ macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过�
 `flowRateCoarseThenFineWithoutClearingPlate` 以有限矩形床实切 9 件粗调和 10 件精调。原排布固定沿 Y 拉开，Y 轴正 45° 的两件样件挤出范围重叠 17.4146 mm。新排布按实际轴向计算楔形支撑超出旋转底面的距离，原底面宽度为 D 时该距离为 D × sin²θ / cosθ。X 轴 60° 用 220 × 300 mm，Y 轴 ±45° 用 220 × 220 mm。测试从 G-code 正挤出段反算床面范围，检查支撑和样件均在床内、件间至少 5 mm。用切片平面上的路径长度核对每件顶面 E/mm 与零修正样件之比，误差小于 0.002。回抽塔增加 Y 轴 ±45°，用绝对 Z 相减后再取整，核实带面上下两种基准。
 
 `build/mac40grid-u3m4Bs` 的 macOS 27.0 全量构建与离屏 CTest（排除 VisualRegressionTests）29/29 通过，341.85 秒，Qt 用例 1387 通过、0 失败、0 跳过。三轮同机 PerfBench 加载、切片与预览解析中位数为 51、484、33 ms。临时签名 DMG 隔离安装、283 个 arm64 文件、CLI 工程往返及导出通过。未覆盖非矩形床、非零盘原点、负 X 倾角和实体打印。安装版 GUI 仍待实机验收。
+
+### MAC-41 至 MAC-43 工程与校准保护
+
+- `ViewModelSmokeTests plainImportIntoMultiPlateProjectKeepsOtherPlates multiPlateFullStateRoundTrip` 覆盖首个 STL 导入已有两盘的空工程。检查选中第二盘、第一盘为空、盘名、床类型、耗材映射快照和对象归属。经 `loadFile` 和 `loadProject` 分别读取 3MF，确认盘级 0.16 mm 覆盖全局 0.2 mm，20 mm 样件实切 125 层。另查 0.25 mm 和不可打印盘，缺字段会失败。
+- `E2EWorkflowTests calibrationTowerRefusesBusyProjectAndCancelsPendingLoad flowRateCoarseThenFineWithoutClearingPlate` 覆盖导入通知中取消、采纳后取消、切片失败重试、盘级编辑保护和流量精调取消后重试。先注册的完成回调启动普通导入，再取消校准，两个加载都应成功且不派发校准切片。
+- `volumetricTowerUsesPhysicalFlow` 检查标准床、窄床、偏移床的单塔中心、盘数与实切流量。`beltTemperatureOverhangUsesEmbossedZones` 另查皮带机单塔盘数和降温动作。单塔切片前会按校准类型调整几何，导入阶段不按原始尺寸另开空盘。
+- 手工构造兼容性输入时，先以 CLI 导出 Block20XY，再用 zipfile 替换 `Metadata/owzx_plate_state.json`。省略该条目期望 100 层。设置第 0 盘 `processOverrides` 中层高和首层高为字符串 `0.16`、墙数为 `4`，期望 125 层。改成 `0.16oops` 和 `0` 时应回到 100 层且保留四道墙。仅覆盖盘层高及墙数时，再分别通过命令行和设置文件指定 0.25 mm，直接切片及另存重开都应为 80 层、四道墙。
+
+`build/mac43release-1KGltl` 记录 macOS 27.0 全量构建、离屏 CTest（排除 VisualRegressionTests）29/29 通过，共 346.46 秒，Qt 用例 1,387 通过、0 失败、0 跳过。三轮同机 PerfBench 的 200 万面加载、40 万面切片和预览解析中位数为 49、499、33 ms。MAC-40 对照为 51、484、33 ms，切片三次分别为 499、521、480 ms，样本不足以判断稳定趋势。
+
+临时签名 DMG SHA-256 为 `198da95253e92ac975fd6d2e5a5912e1d827d5db2020b3de890fb9710fd691e4`。隔离安装检查 283 个 arm64 文件，工程往返和导出 248,476 字节 G-code 通过。只读挂载后使用包内 CLI 完成上述五组输入及两次另存重开，产物在 `sidecar-uuzdroer`。本批未复验 Metal 实屏或原生保存框。

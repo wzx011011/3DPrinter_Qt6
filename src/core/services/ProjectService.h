@@ -185,7 +185,7 @@ public:
   int modelCount() const;
   int plateCount() const;
   // FB-R7-01: true when the most recent loadFile merged the imported model
-  // into an already-populated scene (instead of replacing it). Callers that
+  // into an existing document (instead of replacing it). Callers that
   // need "the objects that belong to the file just loaded" start at the
   // pre-load model count in that case.
   bool lastImportMergedIntoScene() const { return m_lastImportMergedIntoScene; }
@@ -286,6 +286,9 @@ public:
   int loadProgress() const;
   bool loading() const;
   QString sourceFilePath() const;
+  // Opaque identity of the last calibration import. It is never a user file.
+  QString calibrationSource() const;
+  bool hasPlateEdits() const;
 
   std::unique_ptr<Slic3r::Model> cloneCurrentPlateModel() const;
   std::unique_ptr<Slic3r::Model> clonePlateModel(int plateIndex) const;
@@ -321,6 +324,7 @@ public:
   bool loadFileForEditor(const QString &filePath);
   // Only replace the unedited, temporary model produced by this calibration.
   bool loadCalibrationModel(const QString &filePath, const QString &expectedSource);
+  void cancelCalibrationLoad();
   /// Phase 237 (VIEW-04): unit-inference hint for one object, porting the
   /// upstream saved-unit heuristics (Model.cpp:763-815): the object's raw STL
   /// volume is compared against volume_threshold_meters (0.008 = 0.2m cube)
@@ -1769,6 +1773,8 @@ private:
   int modelCount_ = 0;
   QString lastError_;
   QString sourceFilePath_;
+  QString calibrationSource_;
+  quint64 calibrationFingerprint_ = 0;
   /// has_valid_groove raycast cache (upstream GLGizmoCut.cpp:3487-3503
   /// probes the selection volumes through per-volume MeshRaycasters that
   /// the gizmo builds once per activation). Keyed by volume; an entry is
@@ -1817,6 +1823,7 @@ private:
   bool lastLoadCanceled_ = false;
 
   std::shared_ptr<std::atomic_bool> activeCancelFlag_;
+  std::weak_ptr<std::atomic_bool> calibrationCancelFlag_;
   // Upstream StepMeshDialog bridge; shared so a worker-thread import that is
   // waiting on it keeps it alive past service teardown.
   std::shared_ptr<StepMeshPrompt> stepMeshPrompt_;

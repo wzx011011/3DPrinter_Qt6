@@ -439,6 +439,16 @@ int CliRunner::run()
             projectPresetSelection_, projectEmbeddedPresets_, settings, configOverrides_);
         if (!config)
             return CLI_CONFIG_FILE_ERROR;
+        // OrcaSlicer applies explicit options last, after each plate config.
+        // Remove only shadowed entries in this private CLI project so slicing
+        // and exporting a new 3MF preserve the same effective precedence.
+        const auto removeShadowed = [this](const auto &options) {
+            for (int plate = 0; plate < projectService_->plateCount(); ++plate)
+                for (auto it = options.cbegin(); it != options.cend(); ++it)
+                    projectService_->resetPlateScopedOptionValue(plate, it.key());
+        };
+        removeShadowed(settings);
+        removeShadowed(configOverrides_);
         mergedConfig_ = std::move(*config);
     }
 

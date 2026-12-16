@@ -783,7 +783,7 @@ QByteArray ProjectService::capturePlateListSnapshot(bool deepObjects) const
       ds << qint32(order.size());
       for (qint32 v : order) ds << v;
     }
-    const QList<qint32> maps(p->filamentMaps().begin(), p->filamentMaps().end());
+    const auto maps = p->filamentMaps();
     ds << qint32(maps.size());
     for (qint32 v : maps) ds << v;
     ds << qint32(int(p->filamentMapMode()));

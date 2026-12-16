@@ -3,6 +3,7 @@
 #include <libslic3r/Model.hpp>
 
 #include <cstring>
+#include <optional>
 
 // AU-dirty: light whole-project state fingerprint backing ProjectViewModel's
 // derived dirty state. Extracted from ProjectModelStore.cpp (file-size
@@ -27,7 +28,83 @@ inline void fnvMixDouble(quint64 &h, double value)
   fnvMix(h, bits);
 }
 
+void mixString(quint64 &h, const std::string &str)
+{
+  fnvMix(h, str.size());
+  for (unsigned char c : str)
+    fnvMix(h, c);
+}
+
+template<class Config>
+void mixConfig(quint64 &h, const Config &cfg)
+{
+  const auto keys = cfg.keys();
+  fnvMix(h, keys.size());
+  for (const std::string &key : keys)
+  {
+    mixString(h, key);
+    if (const auto *opt = cfg.option(key))
+      mixString(h, opt->serialize());
+  }
+}
+
+// Only document settings belong here. Selection, bed geometry, derived
+// membership, thumbnails and slice status must not make a project dirty.
+quint64 plateSettings(const OWzx::PartPlate &plate)
+{
+  quint64 h = kFnvOffsetBasis;
+  const auto mixOrder = [&h](const std::vector<int> &order) {
+    fnvMix(h, order.size());
+    for (int value : order)
+      fnvMix(h, value);
+  };
+  mixString(h, plate.name());
+  fnvMix(h, plate.isLocked());
+  fnvMix(h, plate.isPrintable());
+  fnvMix(h, plate.bedType());
+  fnvMix(h, plate.printSequence());
+  fnvMix(h, plate.spiralMode());
+  fnvMix(h, plate.firstLayerSeqChoice());
+  mixOrder(plate.firstLayerSeqOrder());
+  fnvMix(h, plate.otherLayersSeqChoice());
+  fnvMix(h, plate.otherLayersSeqEntries().size());
+  for (const auto &entry : plate.otherLayersSeqEntries())
+  {
+    fnvMix(h, entry.beginLayer);
+    fnvMix(h, entry.endLayer);
+    mixOrder(entry.extruderOrder);
+  }
+  fnvMix(h, quint64(plate.filamentMapMode()));
+  mixOrder(plate.filamentMaps());
+  // Includes nozzle/volume maps and IDEX settings stored only in config.
+  mixConfig(h, plate.config());
+  return h;
+}
+
+std::optional<quint64> plateMetadataFingerprint(const OWzx::PartPlateList *plates)
+{
+  if (!plates || plates->plateCount() == 0)
+    return std::nullopt;
+  static const quint64 pristine = plateSettings(OWzx::PartPlate{0});
+  quint64 h = kFnvOffsetBasis;
+  fnvMix(h, plates->plateCount());
+  for (int i = 0; i < plates->plateCount(); ++i)
+  {
+    const auto settings = plateSettings(*plates->plate(i));
+    if (plates->plateCount() == 1 && settings == pristine)
+      return std::nullopt;
+    fnvMix(h, settings);
+  }
+  return h;
+}
+
 }  // namespace
+
+bool ProjectService::hasPlateEdits() const
+{
+  return (m_plateList && m_plateList->plateCount() > 1)
+      || plateMetadataFingerprint(m_plateList.get()).has_value();
+}
 
 quint64 ProjectService::projectStateFingerprint() const
 {
@@ -40,25 +117,11 @@ quint64 ProjectService::projectStateFingerprint() const
   // to plateGeometrySignature). A same-count mesh swap changes sampled
   // bytes and/or volume identity with overwhelming probability; all
   // in-app mesh replacements additionally mint new volume ids.
-  if (!model_ || model_->objects.empty())
-    return kFnvOffsetBasis;
   quint64 h = kFnvOffsetBasis;
-  const auto mixString = [&h](const std::string &str) {
-    fnvMix(h, quint64(str.size()));
-    for (unsigned char c : str)
-      fnvMix(h, quint64(c));
-  };
-  const auto mixConfig = [&h, &mixString](const auto &cfg) {
-    fnvMix(h, quint64(cfg.keys().size()));
-    for (const std::string &key : cfg.keys())
-    {
-      mixString(key);
-      const Slic3r::ConfigOption *opt = cfg.option(key);
-      if (!opt)
-        continue;
-      mixString(opt->serialize());
-    }
-  };
+  if (const auto plates = plateMetadataFingerprint(m_plateList.get()))
+    fnvMix(h, *plates);
+  if (!model_ || model_->objects.empty())
+    return h;
   const auto mixFacets = [&h](const Slic3r::FacetsAnnotation &ann) {
     fnvMix(h, quint64(ann.empty() ? 0 : 1));
     if (ann.empty())
@@ -144,17 +207,17 @@ quint64 ProjectService::projectStateFingerprint() const
     if (!obj || obj->volumes.empty())
       continue;  // scaffold default object: carries no sliceable state
     fnvMix(h, quint64(obj->id().id));
-    mixString(obj->name);
+    mixString(h, obj->name);
     fnvMix(h, quint64(obj->volumes.size()));
     fnvMix(h, quint64(obj->instances.size()));
     fnvMix(h, quint64(obj->printable ? 1 : 0));
-    mixConfig(obj->config);
+    mixConfig(h, obj->config);
     fnvMix(h, quint64(obj->layer_config_ranges.size()));
     for (const auto &range : obj->layer_config_ranges)
     {
       fnvMixDouble(h, double(range.first.first));
       fnvMixDouble(h, double(range.first.second));
-      mixConfig(range.second);
+      mixConfig(h, range.second);
     }
     fnvMix(h, quint64(obj->brim_points.size()));
     for (const Slic3r::BrimPoint &bp : obj->brim_points)
@@ -181,10 +244,10 @@ quint64 ProjectService::projectStateFingerprint() const
       if (!vol)
         continue;
       fnvMix(h, quint64(vol->id().id));
-      mixString(vol->name);
+      mixString(h, vol->name);
       fnvMix(h, quint64(int(vol->type())));
       fnvMix(h, quint64(vol->extruder_id()));
-      mixConfig(vol->config);
+      mixConfig(h, vol->config);
       mixFacets(vol->supported_facets);
       mixFacets(vol->seam_facets);
       mixFacets(vol->mmu_segmentation_facets);
