@@ -1764,7 +1764,7 @@ private:
   /// Per-object layer ranges (objectIndex -> list of layer ranges).
   QHash<int, QList<MockLayerRange>> m_mockLayerRanges;
 
-  QString projectName_ = tr("未命名项目");
+  QString projectName_; // Empty until named. Translate the placeholder at read time.
   int modelCount_ = 0;
   QString lastError_;
   QString sourceFilePath_;

@@ -220,6 +220,12 @@ class BackendContext : public QObject, public OWzx::AppToolUiProvider
   // mirrors it for QML: index 0 is the MOST important entry (top of the
   // stack), matching upstream ErrorNotificationLevel at the "Top most
   // position" (NotificationManager.hpp:158-180).
+  Q_PROPERTY(QString dailyTipText READ currentHintText NOTIFY dailyTipChanged)
+  Q_PROPERTY(QString dailyTipFollowText READ currentHintFollowText NOTIFY dailyTipChanged)
+  Q_PROPERTY(QString dailyTipHypertext READ currentHintHypertext NOTIFY dailyTipChanged)
+  Q_PROPERTY(bool dailyTipHasDocumentation READ currentHintHasDocumentationLink NOTIFY dailyTipChanged)
+  Q_PROPERTY(int dailyTipIndex READ currentHintIndex NOTIFY dailyTipChanged)
+  Q_PROPERTY(int dailyTipCount READ hintCount CONSTANT)
   Q_PROPERTY(QVariantList notificationStack READ notificationStack NOTIFY errorChanged)
   /// Progress value for the currently displayed notification.
   Q_PROPERTY(int currentNotificationProgress READ currentNotificationProgress NOTIFY errorChanged)
@@ -1124,6 +1130,7 @@ private:
     /// Upstream-aligned QML API.
     bool hintHasNext = false;
     bool hintHasPrev = false;
+    int hintIndex = -1;
   };
   // Phase 240 (NOTI-01): the visible stack. Upstream keeps every live
   // notification in m_pop_notifications (NotificationManager.hpp:303) and
@@ -1201,6 +1208,8 @@ private:
   /// dirty project when autoSave is enabled.
   QTimer *m_backupTimer = nullptr;
   void initHintDatabase();
+  QString translatedHint(int index) const;
+  void refreshHintNotifications(bool navigating);
   void initFallbackHintDatabase();
   int selectNextHint(bool random = true);
 

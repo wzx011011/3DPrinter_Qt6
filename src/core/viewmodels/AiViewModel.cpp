@@ -139,10 +139,10 @@ QVariantList AiViewModel::messages() const { return messages_; }
 
 QVariantList AiViewModel::suggestionPrompts() const {
   return QVariantList{
-      QStringLiteral("查看当前打印板上的模型和关键切片参数"),
-      QStringLiteral("把层高改为 0.16 mm、填充密度 20% 并开启树状支撑"),
-      QStringLiteral("自动排版当前打印板并执行切片"),
-      QStringLiteral("检查当前模型的悬垂与强度风险并给出参数建议"),
+      tr("查看当前打印板上的模型和关键切片参数"),
+      tr("把层高改为 0.16 mm、填充密度 20% 并开启树状支撑"),
+      tr("自动排版当前打印板并执行切片"),
+      tr("检查当前模型的悬垂与强度风险并给出参数建议"),
   };
 }
 

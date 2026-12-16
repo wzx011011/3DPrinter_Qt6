@@ -218,6 +218,7 @@ Rectangle {
                         model: root.aiVm ? root.aiVm.suggestionPrompts : []
                         delegate: Rectangle {
                             id: suggestionCard
+                            required property int index
                             required property var modelData
                             Layout.fillWidth: true
                             implicitHeight: suggestionText.implicitHeight + Theme.spacingMD * 2
@@ -228,6 +229,7 @@ Rectangle {
 
                             Text {
                                 id: suggestionText
+                                objectName: "aiSuggestion" + suggestionCard.index
                                 anchors.fill: parent
                                 anchors.margins: Theme.spacingMD
                                 text: String(suggestionCard.modelData)

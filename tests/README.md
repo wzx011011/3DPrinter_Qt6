@@ -582,3 +582,11 @@ MAC-29 至 MAC-31 合并态性能见 `build/mac31final-uhGb5L`。与 MAC-28 同�
 在 `mac31final-uhGb5L` 的全量测试中，自定义偏移床面用例曾在纠正无效高度后等不到完成状态。原用例独立运行五次通过，无法确认单次失败的原因。测试现在等弹窗打开、错误行插入后的新帧，并核对完成按钮两次实际点击及保存错误。厂商、自定义两行共五轮通过，未调整超时。最终全量重编检查与离屏 CTest 见 `build/mac31gate-cPeULM`，29/29，Qt 统计 1,367 通过、零失败、零跳过，275.84 秒，未含 Windows 视觉基线。
 
 临时签名 DMG SHA-256 为 `54cf4c9a55de46d38e91cab9dc78dd105afd62338456c96c506574daae349ed2`，向导测试调整后复核摘要不变。隔离安装通过 283 个 arm64 文件审计、工程往返及 248,476 字节 G-code 校验。另从挂载卷运行包内 CLI，单槽生成 M109 S215，双槽直接与重开切片各 8,970 条指令，与 MAC-28 的指令摘要相同。本次未操作桌面，当前安装版的 Metal 与原生保存框仍待验证。
+
+### MAC-32 动态文案
+
+对照上游 `HintNotification.cpp` 的整段提示翻译。用 `scripts/i18n_audit.py --locale en --strict` 及 ja、ko、de、fr 核对 3,784 条源文案，含 JSON 的 38 条提示。六份目录用 lrelease 编译，提示的数字、标签和换行与源文案一致。中文目录有 1,269 条使用源文案回退。
+
+`QmlInteractiveUiTests` 的 `translatedWorkflowAndAiGuide` 在同一窗口切换六种语言、1100×700 和 1440×900 两种尺寸，验证首页首条标题、AI 首条建议及帮助弹窗翻页。`translatedHintKeepsNotificationIdentity` 验证错误消息、历史条目和未读数。离屏截图在本机 `build/mac32-local/shots`，英文图另核对未命名标题。用户工程名沿用非空名称的分支经源码检查，未另做六语种改名实测。
+
+macOS 27.0 本机 `build/mac32final-TYLa6h` 全量构建通过，离屏 CTest 排除 VisualRegressionTests 后 29/29 通过，QtTest 汇总 1,368 通过、无失败或跳过。三轮中位数对照 MAC-31，200 万面加载 51 → 49 ms，40 万面切片 477 → 478 ms，预览解析 33 → 34 ms。临时签名 DMG 的 SHA-256 为 `3f66eda7d9c489f4594db5afc03e99c0ae595abd8367b6f6777ae0a346a4de43`。隔离安装检查 283 个 arm64 Mach-O，CLI 输出 248,476 字节。挂载包内 CLI 重开单槽工程保留 213/215°C，双槽 8,970 条指令逐条相同。未在该包复验原生 GUI 保存或 Metal 画面。

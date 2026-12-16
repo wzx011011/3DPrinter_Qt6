@@ -261,6 +261,9 @@ void BackendContext::pushNotificationEntry(NotificationEntry entry, bool dedupBy
     // the xN badge instead of spamming the stack.
     if (sameText || dedupByTypeOnly)
       live.repeatCount += 1;
+    live.hintIndex = entry.hintIndex;
+    live.hintHasPrev = entry.hintHasPrev;
+    live.hintHasNext = entry.hintHasNext;
     live.message = entry.message;
     live.title = entry.title;
     live.severity = entry.severity;
@@ -866,7 +869,8 @@ void BackendContext::postHint()
   entry.type = NotiTypeDidYouKnowHint;
   entry.severity = NotiHint;
   entry.title = tr("你知道吗");
-  entry.message = m_hints[idx].text;
+  entry.hintIndex = idx;
+  entry.message = translatedHint(idx);
   entry.persistent = true;
   entry.timestamp = QDateTime::currentDateTime();
   entry.hintHasPrev = (m_currentHintIndex > 0 || m_displayedHintIds.size() > 1);
@@ -881,18 +885,8 @@ void BackendContext::postHint()
 
 void BackendContext::showDailyTip()
 {
-  // Phase 241 (PAGE-01): advance the hint cursor for the HomePage Daily Tips
-  // card WITHOUT posting a notification (postHint is the notification-path
-  // twin). Mirrors upstream DailyTips rotation over the hints database
-  // (hints.ini upstream, hints.json here); weighted random selection.
-  if (m_hints.isEmpty())
-    return;
-  const int idx = selectNextHint(true);
-  if (idx < 0 || idx >= m_hints.size())
-    return;
-  m_currentHintIndex = idx;
-  m_displayedHintIds.insert(m_hints[idx].id);
-  emit dailyTipChanged();
+  // Navigate the shared cursor without posting a new notification.
+  nextHint();
 }
 
 void BackendContext::nextHint()
@@ -903,20 +897,7 @@ void BackendContext::nextHint()
 
   m_currentHintIndex = idx;
   m_displayedHintIds.insert(m_hints[idx].id);
-  // Phase 240 (NOTI-01): keep the stacked hint entry + the legacy getter in
-  // lockstep when navigating hints.
-  const QString text = m_hints[idx].text;
-  m_currentNotification.message = text;
-  lastErrorMessage_ = text;
-  for (NotificationEntry &e : m_activeNotifications)
-  {
-    if (e.id == m_currentNotification.id && e.type == NotiTypeDidYouKnowHint)
-    {
-      e.message = text;
-      break;
-    }
-  }
-  emit errorChanged();
+  refreshHintNotifications(true);
   emit dailyTipChanged();
 }
 
@@ -925,18 +906,7 @@ void BackendContext::prevHint()
   if (m_hints.isEmpty() || m_currentHintIndex < 0)
     return;
   m_currentHintIndex = (m_currentHintIndex - 1 + m_hints.size()) % m_hints.size();
-  const QString text = m_hints[m_currentHintIndex].text;
-  m_currentNotification.message = text;
-  lastErrorMessage_ = text;
-  for (NotificationEntry &e : m_activeNotifications)
-  {
-    if (e.id == m_currentNotification.id && e.type == NotiTypeDidYouKnowHint)
-    {
-      e.message = text;
-      break;
-    }
-  }
-  emit errorChanged();
+  refreshHintNotifications(true);
   emit dailyTipChanged();
 }
 
@@ -950,11 +920,44 @@ int BackendContext::currentHintIndex() const
   return m_currentHintIndex;
 }
 
+QString BackendContext::translatedHint(int index) const
+{
+  if (index < 0 || index >= m_hints.size())
+    return {};
+  return QCoreApplication::translate("DailyTips", m_hints.at(index).text.toUtf8().constData());
+}
+
 QString BackendContext::currentHintText() const
 {
-  if (m_currentHintIndex >= 0 && m_currentHintIndex < m_hints.size())
-    return m_hints[m_currentHintIndex].text;
-  return {};
+  return translatedHint(m_currentHintIndex);
+}
+
+void BackendContext::refreshHintNotifications(bool navigating)
+{
+  // Home, Help and live toasts share a cursor. Archived hints keep their
+  // own identities and are retranslated without changing the unread count.
+  const auto refresh = [this, navigating](auto &entries) {
+    bool changed = false;
+    for (auto &entry : entries) {
+      if (entry.type != NotiTypeDidYouKnowHint || entry.hintIndex < 0)
+        continue;
+      if (navigating)
+        entry.hintIndex = m_currentHintIndex;
+      entry.message = translatedHint(entry.hintIndex);
+      entry.title = tr("你知道吗");
+      changed = true;
+    }
+    return changed;
+  };
+  if (refresh(m_activeNotifications)) {
+    syncCurrentNotificationFromStack();
+    emit errorChanged();
+  }
+  refresh(m_notificationQueue);
+  if (!navigating) {
+    if (refresh(m_notificationHistory))
+      emit historyChanged();
+  }
 }
 
 QString BackendContext::currentHintHypertext() const

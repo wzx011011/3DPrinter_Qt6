@@ -6993,6 +6993,10 @@ To add presets for more printers, go to Printer Selection</translation>
     </context>
     <context>
         <name>HomePage</name>
+    <message>
+        <source>文档</source>
+        <translation>Documentation</translation>
+    </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/HomePage.qml" line="53" />
             <source>解绑云设备</source>
@@ -24493,6 +24497,256 @@ Please import a model from the top menu</translation>
         <message>
             <source>调整</source>
             <translation>Adjust</translation>
+        </message>
+    </context>
+    <context>
+        <name>DailyTips</name>
+        <message>
+            <source>层高
+层高越小打印越精细，但耗时越长。常用范围: 0.1mm - 0.3mm。</source>
+            <translation>Layer height
+Thinner layers capture more detail but take longer to print. A common range is 0.1 to 0.3 mm.</translation>
+        </message>
+        <message>
+            <source>填充密度
+填充密度影响模型强度和重量。20% 适合大多数场景，100% 为实心。</source>
+            <translation>Infill density
+Infill affects strength and weight. Try 20% for everyday prints or 100% for solid infill.</translation>
+        </message>
+        <message>
+            <source>支撑设置
+悬空角度超过 45° 的部分需要支撑。合理使用支撑可以提升打印质量。</source>
+            <translation>Supports
+Overhangs steeper than 45° may need support. Well-placed supports can improve surface quality.</translation>
+        </message>
+        <message>
+            <source>打印速度
+打印速度越快效率越高，但可能影响表面质量。建议先慢后快测试。</source>
+            <translation>Print speed
+Higher speeds can reduce print time at the expense of surface quality. Start slow and increase the speed gradually.</translation>
+        </message>
+        <message>
+            <source>Brim 裙边
+Brim（裙边）可以增加模型与热床的附着力，防止翘边。</source>
+            <translation>Brim
+A brim helps the model stick to the build plate and reduces warping.</translation>
+        </message>
+        <message>
+            <source>喷嘴温度
+喷嘴温度和热床温度需要根据耗材类型调整。PLA 通常 200°C/60°C。</source>
+            <translation>Nozzle temperature
+Set nozzle and bed temperatures to suit the filament. For PLA, typical values are 200°C and 60°C respectively.</translation>
+        </message>
+        <message>
+            <source>回退设置
+回退设置可以减少空驶时的拉丝现象。调整回退距离和速度可改善表面质量。</source>
+            <translation>Retraction
+Retraction can reduce stringing during travel moves. Adjust the distance and speed to improve the surface finish.</translation>
+        </message>
+        <message>
+            <source>壁层数
+外壁层数越多模型表面越光滑。通常 2-3 层即可获得良好效果。</source>
+            <translation>Wall loops
+Additional wall loops can improve the finish. Most models print well with 2 or 3 loops.</translation>
+        </message>
+        <message>
+            <source>自适应层高
+自适应层高根据模型表面角度自动调整层高，在平坦区域使用大层高提高速度，在细节区域使用小层高提升质量。</source>
+            <translation>Adaptive layer height
+Vary layer height with the slope of the model. Use thicker layers for speed and thinner ones where detail matters.</translation>
+        </message>
+        <message>
+            <source>多平板打印
+使用多平板功能可以将不同模型安排到不同平板上，方便批量打印。</source>
+            <translation>Multiple build plates
+Organize models across multiple plates for batch printing.</translation>
+        </message>
+        <message>
+            <source>G-code 预览
+预览模式下可以逐层查看 G-code 路径，帮助您在打印前发现潜在问题。</source>
+            <translation>G-code preview
+Check toolpaths one layer at a time to spot problems before printing.</translation>
+        </message>
+        <message>
+            <source>可变层高
+可变层高功能可以在重要表面区域使用更小的层高，其余区域保持较大层高以节省时间。</source>
+            <translation>Variable layer height
+Use thinner layers on surfaces that need detail and thicker layers elsewhere to save time.</translation>
+        </message>
+        <message>
+            <source>精确外壁
+开启精确外壁可以提升打印精度和层间一致性。</source>
+            <translation>Precise walls
+Enable precise walls to improve dimensional accuracy and consistency between layers.</translation>
+        </message>
+        <message>
+            <source>三明治模式
+使用三明治模式（内-外-内）可以提升精度和层间一致性（适用于无明显悬垂的模型）。</source>
+            <translation>Inner/outer/inner walls
+Printing the outer wall between inner walls can improve accuracy and layer consistency on models without steep overhangs.</translation>
+        </message>
+        <message>
+            <source>腔体温度
+OWzx 支持腔体温度设置，适用于 ABS/ASA 等需要封闭环境的耗材。</source>
+            <translation>Chamber temperature
+OWzx supports chamber temperature settings for materials such as ABS and ASA that print best in an enclosure.</translation>
+        </message>
+        <message>
+            <source>打印机校准
+校准打印机可以显著提升打印质量。可以使用内置校准解决方案。</source>
+            <translation>Printer calibration
+Use the built-in calibration tools to tune your printer and improve print quality.</translation>
+        </message>
+        <message>
+            <source>辅助风扇
+OWzx 支持辅助部件冷却风扇设置。</source>
+            <translation>Auxiliary fan
+You can adjust the auxiliary part cooling fan in OWzx.</translation>
+        </message>
+        <message>
+            <source>空气净化/排气风扇
+OWzx 支持空气净化和排气风扇控制。</source>
+            <translation>Air filtration and exhaust
+You can control air filtration and the exhaust fan in OWzx.</translation>
+        </message>
+        <message>
+            <source>键盘快捷键
+按 &lt;b&gt;Tab&lt;/b&gt; 键可以在准备和预览工作区之间快速切换。按 &lt;b&gt;C&lt;/b&gt; 键可以开关 G-code 窗口。</source>
+            <translation>Keyboard shortcuts
+Press &lt;b&gt;Tab&lt;/b&gt; to switch between Prepare and Preview. Press &lt;b&gt;C&lt;/b&gt; to show or hide the G-code window.</translation>
+        </message>
+        <message>
+            <source>奇数层反转
+&lt;b&gt;奇数层反转&lt;/b&gt;功能可以显著改善悬垂部分的表面质量。</source>
+            <translation>Reverse on odd layers
+Enable &lt;b&gt;Reverse on odd layers&lt;/b&gt; to improve the surface finish of overhangs.</translation>
+        </message>
+        <message>
+            <source>切割工具
+您可以使用切割工具在任意角度和位置切割模型。</source>
+            <translation>Cut tool
+Cut a model at any angle and position.</translation>
+        </message>
+        <message>
+            <source>自动排列
+您可以使用自动排列功能一键排列项目中的所有模型。</source>
+            <translation>Auto arrange
+Arrange all models in the project with one click.</translation>
+        </message>
+        <message>
+            <source>自动朝向
+点击即可将模型旋转到最佳打印朝向。</source>
+            <translation>Auto orient
+Rotate the model to a suitable print orientation with one click.</translation>
+        </message>
+        <message>
+            <source>面朝下放置
+按 &lt;b&gt;F&lt;/b&gt; 键可以快速将模型的某个面放置到热床上。</source>
+            <translation>Place on face
+Press &lt;b&gt;F&lt;/b&gt; to place a face of the model flat on the build plate.</translation>
+        </message>
+        <message>
+            <source>对象列表
+您可以在列表中查看所有对象/部件，并分别设置参数。</source>
+            <translation>Object list
+View all objects and parts and adjust their settings individually.</translation>
+        </message>
+        <message>
+            <source>搜索功能
+使用搜索工具可以快速找到特定参数设置。</source>
+            <translation>Search
+Use search to find a specific setting quickly.</translation>
+        </message>
+        <message>
+            <source>拆分对象
+您可以将一个大模型拆分为多个小对象，方便着色或打印。</source>
+            <translation>Split into objects
+Split a large model into smaller objects to simplify painting or printing.</translation>
+        </message>
+        <message>
+            <source>STEP 文件
+直接切片 STEP 文件可以获得比 STL 更光滑的结果，推荐尝试！</source>
+            <translation>STEP files
+Slicing a STEP file directly can produce smoother surfaces than using an STL file.</translation>
+        </message>
+        <message>
+            <source>Z 缝合位置
+您可以自定义 Z 缝合位置，甚至可以在模型上绘制缝合线，使其出现在不显眼的位置。</source>
+            <translation>Seam position
+Choose where the Z seam goes or paint it onto the model to keep it out of sight.</translation>
+        </message>
+        <message>
+            <source>流量微调
+根据耗材类型微调流量可以进一步提升打印质量。</source>
+            <translation>Flow ratio
+Fine-tune the flow ratio for each filament to improve print quality.</translation>
+        </message>
+        <message>
+            <source>支撑绘制
+您可以手动绘制支撑位置，仅在需要支撑的区域放置支撑材料。</source>
+            <translation>Paint-on supports
+Paint the areas of the model that need support.</translation>
+        </message>
+        <message>
+            <source>支撑类型
+您可以选择多种支撑类型。树形支撑非常适合有机模型，可节省耗材并提高打印速度。</source>
+            <translation>Support types
+Tree supports work well for organic shapes and can reduce filament use and print time.</translation>
+        </message>
+        <message>
+            <source>丝绸耗材打印
+丝绸耗材需要特殊设置才能成功打印。建议使用更高的温度和更慢的速度。</source>
+            <translation>Silk filament
+For silk filament, try a higher nozzle temperature and a slower print speed.</translation>
+        </message>
+        <message>
+            <source>防止翘边
+打印 ABS 等易翘边材料时，适当提高热床温度可以降低翘边概率。</source>
+            <translation>Prevent warping
+For warp-prone materials such as ABS, raising the bed temperature slightly may help.</translation>
+        </message>
+        <message>
+            <source>提升强度
+增加壁层数和提高填充密度可以有效提升模型强度。</source>
+            <translation>Strength
+Increase wall loops and infill density to make a model stronger.</translation>
+        </message>
+        <message>
+            <source>多对象参数设置
+您可以同时为所有选中对象设置切片参数。</source>
+            <translation>Edit multiple objects
+Apply slice settings to all selected objects at once.</translation>
+        </message>
+        <message>
+            <source>简化模型
+右键点击模型并选择简化，可以减少网格中的三角面数。</source>
+            <translation>Simplify model
+Right-click a model and choose Simplify to reduce the number of triangles in the mesh.</translation>
+        </message>
+        <message>
+            <source>刷料回收
+耗材切换时可以将废料刷入支撑/对象/填充中，节省耗材。</source>
+            <translation>Reuse purge material
+When changing filament, flush into supports, objects or infill to reduce waste.</translation>
+        </message>
+    </context>
+    <context>
+        <name>AiViewModel</name>
+        <message>
+            <source>查看当前打印板上的模型和关键切片参数</source>
+            <translation>Show the models and key slice settings on this plate</translation>
+        </message>
+        <message>
+            <source>把层高改为 0.16 mm、填充密度 20% 并开启树状支撑</source>
+            <translation>Set the layer height to 0.16 mm and infill to 20%, and enable tree supports</translation>
+        </message>
+        <message>
+            <source>自动排版当前打印板并执行切片</source>
+            <translation>Arrange the models on this plate and slice them</translation>
+        </message>
+        <message>
+            <source>检查当前模型的悬垂与强度风险并给出参数建议</source>
+            <translation>Check overhangs and strength and suggest settings</translation>
         </message>
     </context>
 </TS>

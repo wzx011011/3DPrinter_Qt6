@@ -29,7 +29,7 @@
 class AiViewModel final : public QObject {
   Q_OBJECT
   Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)
-  Q_PROPERTY(QVariantList suggestionPrompts READ suggestionPrompts CONSTANT)
+  Q_PROPERTY(QVariantList suggestionPrompts READ suggestionPrompts NOTIFY suggestionPromptsChanged)
   Q_PROPERTY(bool busy READ busy NOTIFY messagesChanged)
   Q_PROPERTY(bool available READ available NOTIFY messagesChanged)
   Q_PROPERTY(bool enabled READ enabled NOTIFY messagesChanged)
@@ -53,6 +53,7 @@ class AiViewModel final : public QObject {
 
  signals:
   void messagesChanged();
+  void suggestionPromptsChanged();
 
  private:
   void appendEntry(const QVariantMap &entry);

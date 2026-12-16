@@ -567,6 +567,7 @@ BackendContext::BackendContext(QObject *parent)
   aiMcp_ = new OWzx::McpHttpServer(aiRegistry_, this);
   aiRuntime_ = new OWzx::NativeAiAgentRuntime(aiRegistry_, this);
   aiViewModel_ = new AiViewModel(aiRuntime_, this);
+  connect(this, &BackendContext::languageChanged, aiViewModel_, &AiViewModel::suggestionPromptsChanged);
   // Preferences drive start/stop; re-apply on every settings change so the
   // sidebar reacts immediately to enable/key/model/port edits.
   connect(settingsViewModel_, &SettingsViewModel::settingsChanged, this,
@@ -575,6 +576,10 @@ BackendContext::BackendContext(QObject *parent)
 
   // 初始化提示数据库（对齐上游 HintDatabase::init）
   initHintDatabase();
+  connect(this, &BackendContext::languageChanged, this, [this] {
+    refreshHintNotifications(false);
+    emit dailyTipChanged();
+  });
   m_hintTimer = new QTimer(this);
   m_hintTimer->setInterval(60000); // 每 60 秒尝试显示提示（对齐上游 30s 间隔，Mock 模式降低频率）
   connect(m_hintTimer, &QTimer::timeout, this, [this]()

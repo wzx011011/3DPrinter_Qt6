@@ -20,6 +20,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -32,6 +33,7 @@ from pathlib import Path
 SRC_DIR = Path("src")
 DEFAULT_TS = Path("i18n/en.ts")
 DEFAULT_LUPDATE = "/opt/homebrew/opt/qt/bin/lupdate"
+HINTS_PATH = Path("qml_gui/data/hints.json")
 
 # CJK ideographs / kana / hangul that indicate a source or translation is
 # still in an East-Asian language rather than the target locale.
@@ -72,13 +74,47 @@ def find_lupdate(explicit: str | None) -> str | None:
     return None
 
 
+def read_daily_tips(path: Path) -> list[str]:
+    entries = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("expected a non-empty array of hints")
+    texts = []
+    for i, entry in enumerate(entries):
+        text = entry.get("text") if isinstance(entry, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"hint {i + 1} needs a non-empty text string")
+        texts.append(text)
+    return texts
+
+
 def generate_source_ts(lupdate: str, src_dir: Path, out_path: Path) -> bool:
-    cmd = [lupdate, str(src_dir), "-ts", str(out_path), "-no-obsolete"]
+    cmd = [lupdate, str(src_dir)]
+    hints = src_dir / HINTS_PATH
+    texts = []
+    if hints.exists():
+        try:
+            texts = read_daily_tips(hints)
+        except (OSError, ValueError) as exc:
+            print(f"error: {hints}: {exc}", file=sys.stderr)
+            return False
+        # lupdate does not scan JSON. Keep each complete runtime lookup key
+        # in one C++ literal, including the title, newline and rich text.
+        cpp = out_path.with_name("daily_tips.cpp")
+        cpp.write_text("".join(
+            f'QT_TRANSLATE_NOOP("DailyTips", {json.dumps(text, ensure_ascii=False)})\n'
+            for text in texts), encoding="utf-8")
+        cmd.append(str(cpp))
+    cmd.extend(["-ts", str(out_path), "-no-obsolete"])
     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True)
     if proc.returncode != 0:
         print(proc.stdout, file=sys.stderr)
         return False
+    if texts:
+        extracted = load_ts_messages(out_path)
+        if any(("DailyTips", text) not in extracted for text in texts):
+            print(f"error: lupdate did not preserve all text from {hints}", file=sys.stderr)
+            return False
     return True
 
 
@@ -147,17 +183,24 @@ def run_audit(locale: str, ts_path: Path, source_ts: Path, strict: bool) -> int:
     return 0
 
 
-def sync_ts(locale: str, ts_path: Path, source_ts: Path) -> int:
+def sync_ts(locale: str, ts_path: Path, source_ts: Path, src_dir: Path = SRC_DIR) -> int:
     """Merge existing translations into a fresh lupdate .ts, writing ts_path."""
     tree = ET.parse(source_ts)
     root = tree.getroot()
     existing = load_ts_messages(ts_path)
+    root.set("language", ET.parse(ts_path).getroot().get("language") or locale)
 
     written = reused = missing = 0
     for ctx in root.findall("context"):
         name_el = ctx.find("name")
         cname = name_el.text if name_el is not None else ""
         for msg in list(ctx.findall("message")):
+            if cname == "DailyTips":
+                for location in msg.findall("location"):
+                    if Path(location.get("filename", "")).name == "daily_tips.cpp":
+                        location.set("filename", Path(os.path.relpath(
+                            src_dir / HINTS_PATH, ts_path.parent)).as_posix())
+                        location.attrib.pop("line", None)
             source_el = msg.find("source")
             if source_el is None:
                 continue
@@ -216,7 +259,7 @@ def main() -> int:
             print("error: lupdate failed", file=sys.stderr)
             return 2
         if args.sync:
-            return sync_ts(args.locale, ts_path, source_ts)
+            return sync_ts(args.locale, ts_path, source_ts, src_dir)
         if not ts_path.exists():
             print(f"error: .ts file not found: {ts_path}", file=sys.stderr)
             return 2

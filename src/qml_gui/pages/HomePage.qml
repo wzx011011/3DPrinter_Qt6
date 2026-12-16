@@ -729,19 +729,11 @@ Item {
             id: dailyTipsCard
             Layout.fillWidth: true
             property bool expanded: true
-            // Bumped by dailyTipChanged so the Q_INVOKABLE-derived bindings
-            // below re-evaluate (BackendContext.h:567-568).
-            property int tipRevision: 0
             // Upstream hint img_url (DailyTipsDataRenderer::has_image); the
             // Qt hint database (hints.json) carries no image URLs and
             // BackendContext exposes none yet, so the 16:9 slot stays hidden.
             readonly property string tipImageUrl: ""
-            readonly property string tipFullText: {
-                var _rev = tipRevision
-                if (typeof Backend === "undefined")
-                    return ""
-                return Backend.currentHintText()
-            }
+            readonly property string tipFullText: Backend.dailyTipText
             // First line (before \n) is the headline
             // (DailyTips.cpp:169-173 / HintNotification.cpp:893-896).
             readonly property string tipTitle: {
@@ -751,24 +743,16 @@ Item {
             readonly property string tipBody: {
                 var i = tipFullText.indexOf("\n")
                 var base = i >= 0 ? tipFullText.substring(i + 1) : ""
-                var follow = (typeof Backend !== "undefined" && tipRevision >= 0)
-                             ? Backend.currentHintFollowText() : ""
+                var follow = Backend.dailyTipFollowText
                 var parts = []
                 if (base !== "") parts.push(base)
                 if (follow !== "") parts.push(follow)
                 return parts.join(" ")
             }
-            readonly property bool tipHasWiki: tipRevision >= 0
-                && typeof Backend !== "undefined"
-                && Backend.currentHintHasDocumentationLink()
-                && Backend.currentHintHypertext() !== ""
-            readonly property string tipWikiUrl: tipRevision >= 0
-                && typeof Backend !== "undefined"
-                ? Backend.currentHintHypertext() : ""
-            // Page counter "n/m" (upstream DailyTips.cpp:478-488).
-            readonly property string tipPage: tipRevision >= 0
-                && typeof Backend !== "undefined"
-                ? (Backend.currentHintIndex() + 1) + "/" + Backend.hintCount() : ""
+            readonly property bool tipHasWiki: Backend.dailyTipHasDocumentation
+            readonly property string tipWikiUrl: Backend.dailyTipHypertext || qsTr("文档")
+            readonly property string tipPage: Backend.dailyTipIndex >= 0
+                ? (Backend.dailyTipIndex + 1) + "/" + Backend.dailyTipCount : ""
             // Expanded = content + 30px footer; collapsed = footer only
             // (upstream DailyTips.cpp:293-299). The footer is bottom-anchored,
             // so the height must cover top margin + column + footer — the old
@@ -780,11 +764,6 @@ Item {
             border.width: 1
             border.color: Theme.borderSubtle
             clip: true
-
-            Connections {
-                target: typeof Backend !== "undefined" ? Backend : null
-                function onDailyTipChanged() { dailyTipsCard.tipRevision++ }
-            }
 
             Column {
                 id: tipsColumn
@@ -816,6 +795,7 @@ Item {
                 // #EB8043, Color.hpp:136 via ImGuiWrapper.cpp:165).
                 Text {
                     id: dailyTipTitle
+                    objectName: "homeTipTitle"
                     width: parent.width
                     text: dailyTipsCard.tipTitle !== "" ? dailyTipsCard.tipTitle : qsTr("每日提示")
                     color: Theme.statusWarning
@@ -826,6 +806,7 @@ Item {
 
                 Text {
                     id: dailyTipBody
+                    objectName: "homeTipBody"
                     width: parent.width
                     text: dailyTipsCard.tipBody !== "" ? dailyTipsCard.tipBody : qsTr("暂无提示")
                     color: Theme.textSecondary

@@ -6971,6 +6971,10 @@ Note: 노즐 온도, 베드 온도 및 최대 volumetric 속도 significantly af
     </context>
     <context>
         <name>HomePage</name>
+    <message>
+        <source>文档</source>
+        <translation>문서</translation>
+    </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/HomePage.qml" line="53" />
             <source>解绑云设备</source>
@@ -18360,7 +18364,7 @@ Note that saving 합니다 overwrite  현재 preset.</translation>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/ProjectService.cpp" line="1921" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/ProjectService.h" line="1723" />
             <source>未命名项目</source>
-            <translation>Untitled 프로젝트</translation>
+            <translation>제목 없는 프로젝트</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/ProjectService.h" line="1700" />
@@ -24572,6 +24576,256 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <source>调整</source>
             <translation>조정</translation>
+        </message>
+    </context>
+    <context>
+        <name>DailyTips</name>
+        <message>
+            <source>层高
+层高越小打印越精细，但耗时越长。常用范围: 0.1mm - 0.3mm。</source>
+            <translation>레이어 높이
+레이어 높이를 낮추면 더 정밀하게 출력할 수 있지만 시간이 더 오래 걸립니다. 일반적으로 0.1mm - 0.3mm 범위에서 설정합니다.</translation>
+        </message>
+        <message>
+            <source>填充密度
+填充密度影响模型强度和重量。20% 适合大多数场景，100% 为实心。</source>
+            <translation>인필 밀도
+인필 밀도는 모델의 강도와 무게에 영향을 줍니다. 대부분의 용도에는 20%가 적합하며, 100%로 설정하면 내부가 완전히 채워집니다.</translation>
+        </message>
+        <message>
+            <source>支撑设置
+悬空角度超过 45° 的部分需要支撑。合理使用支撑可以提升打印质量。</source>
+            <translation>서포트 설정
+오버행 각도가 45°를 넘는 부분에는 서포트가 필요합니다. 서포트를 적절히 사용하면 출력 품질이 향상됩니다.</translation>
+        </message>
+        <message>
+            <source>打印速度
+打印速度越快效率越高，但可能影响表面质量。建议先慢后快测试。</source>
+            <translation>출력 속도
+출력 속도를 높이면 작업 효율은 올라가지만 표면 품질에 영향을 줄 수 있습니다. 낮은 속도부터 시작해 점차 속도를 높여 가며 테스트하세요.</translation>
+        </message>
+        <message>
+            <source>Brim 裙边
+Brim（裙边）可以增加模型与热床的附着力，防止翘边。</source>
+            <translation>브림(Brim)
+브림을 추가하면 모델이 히팅 베드에 더 잘 붙어 가장자리가 들뜨는 것을 방지할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>喷嘴温度
+喷嘴温度和热床温度需要根据耗材类型调整。PLA 通常 200°C/60°C。</source>
+            <translation>노즐 온도
+필라멘트 종류에 맞게 노즐과 히팅 베드의 온도를 조절하세요. PLA의 경우 일반적으로 200°C/60°C로 설정합니다.</translation>
+        </message>
+        <message>
+            <source>回退设置
+回退设置可以减少空驶时的拉丝现象。调整回退距离和速度可改善表面质量。</source>
+            <translation>리트랙션 설정
+리트랙션으로 노즐 이동 중에 실이 생기는 현상을 줄일 수 있습니다. 필라멘트를 당기는 거리와 속도를 조절하면 표면 품질이 향상됩니다.</translation>
+        </message>
+        <message>
+            <source>壁层数
+外壁层数越多模型表面越光滑。通常 2-3 层即可获得良好效果。</source>
+            <translation>벽 라인 수
+외벽 라인 수를 늘리면 모델 표면이 더 매끄러워집니다. 일반적으로 2-3줄이면 좋은 결과를 얻을 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>自适应层高
+自适应层高根据模型表面角度自动调整层高，在平坦区域使用大层高提高速度，在细节区域使用小层高提升质量。</source>
+            <translation>적응형 레이어 높이
+모델 표면의 기울기에 따라 레이어 높이를 자동으로 조절합니다. 평평한 부분에서는 레이어를 두껍게 쌓아 속도를 높이고, 세밀한 부분에서는 얇게 쌓아 품질을 높입니다.</translation>
+        </message>
+        <message>
+            <source>多平板打印
+使用多平板功能可以将不同模型安排到不同平板上，方便批量打印。</source>
+            <translation>여러 플레이트에 출력
+여러 플레이트에 모델을 나누어 배치하면 여러 모델을 한꺼번에 출력하기 편리합니다.</translation>
+        </message>
+        <message>
+            <source>G-code 预览
+预览模式下可以逐层查看 G-code 路径，帮助您在打印前发现潜在问题。</source>
+            <translation>G-code 미리보기
+미리보기에서 레이어별로 G-code 경로를 확인하면 출력 전에 잠재적인 문제를 발견할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>可变层高
+可变层高功能可以在重要表面区域使用更小的层高，其余区域保持较大层高以节省时间。</source>
+            <translation>가변 레이어 높이
+표면 품질이 중요한 부분에서는 레이어 높이를 낮추고 나머지 부분에서는 높게 유지해 출력 시간을 단축할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>精确外壁
+开启精确外壁可以提升打印精度和层间一致性。</source>
+            <translation>정밀 외벽
+정밀 외벽을 활성화하면 출력 정확도가 높아지고 레이어 간 편차가 줄어듭니다.</translation>
+        </message>
+        <message>
+            <source>三明治模式
+使用三明治模式（内-外-内）可以提升精度和层间一致性（适用于无明显悬垂的模型）。</source>
+            <translation>샌드위치 모드
+샌드위치 모드(내벽→외벽→내벽)를 사용하면 정확도가 높아지고 레이어 간 편차가 줄어듭니다. 오버행이 두드러지지 않는 모델에 적합합니다.</translation>
+        </message>
+        <message>
+            <source>腔体温度
+OWzx 支持腔体温度设置，适用于 ABS/ASA 等需要封闭环境的耗材。</source>
+            <translation>챔버 온도
+OWzx에서는 챔버 온도를 설정할 수 있습니다. ABS/ASA처럼 밀폐된 환경에서 출력해야 하는 필라멘트에 적합합니다.</translation>
+        </message>
+        <message>
+            <source>打印机校准
+校准打印机可以显著提升打印质量。可以使用内置校准解决方案。</source>
+            <translation>프린터 보정
+프린터를 보정하면 출력 품질이 크게 향상됩니다. 내장된 보정 기능을 사용해 보세요.</translation>
+        </message>
+        <message>
+            <source>辅助风扇
+OWzx 支持辅助部件冷却风扇设置。</source>
+            <translation>보조 냉각 팬
+OWzx에서는 출력물 냉각용 보조 팬을 설정할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>空气净化/排气风扇
+OWzx 支持空气净化和排气风扇控制。</source>
+            <translation>공기 정화 및 배기 팬
+OWzx에서는 공기 정화 기능과 배기 팬을 제어할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>键盘快捷键
+按 &lt;b&gt;Tab&lt;/b&gt; 键可以在准备和预览工作区之间快速切换。按 &lt;b&gt;C&lt;/b&gt; 键可以开关 G-code 窗口。</source>
+            <translation>키보드 단축키
+&lt;b&gt;Tab&lt;/b&gt; 키로 준비 작업 공간과 미리보기 작업 공간을 빠르게 전환할 수 있습니다. &lt;b&gt;C&lt;/b&gt; 키로 G-code 창을 열거나 닫을 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>奇数层反转
+&lt;b&gt;奇数层反转&lt;/b&gt;功能可以显著改善悬垂部分的表面质量。</source>
+            <translation>홀수 레이어 방향 반전
+&lt;b&gt;홀수 레이어 방향 반전&lt;/b&gt; 기능을 사용하면 오버행 부분의 표면 품질이 크게 향상됩니다.</translation>
+        </message>
+        <message>
+            <source>切割工具
+您可以使用切割工具在任意角度和位置切割模型。</source>
+            <translation>자르기 도구
+자르기 도구를 사용하면 원하는 각도와 위치에서 모델을 자를 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>自动排列
+您可以使用自动排列功能一键排列项目中的所有模型。</source>
+            <translation>자동 배치
+자동 배치 기능을 사용하면 클릭 한 번으로 프로젝트의 모든 모델을 배치할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>自动朝向
+点击即可将模型旋转到最佳打印朝向。</source>
+            <translation>자동 방향 설정
+클릭 한 번으로 모델을 출력에 가장 적합한 방향으로 회전할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>面朝下放置
+按 &lt;b&gt;F&lt;/b&gt; 键可以快速将模型的某个面放置到热床上。</source>
+            <translation>면을 아래로 배치
+&lt;b&gt;F&lt;/b&gt; 키를 누르면 선택한 면이 히팅 베드에 닿도록 모델을 빠르게 배치할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>对象列表
+您可以在列表中查看所有对象/部件，并分别设置参数。</source>
+            <translation>객체 목록
+목록에서 모든 객체와 부품을 확인하고 각각의 매개변수를 설정할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>搜索功能
+使用搜索工具可以快速找到特定参数设置。</source>
+            <translation>검색 기능
+검색 도구를 사용하면 원하는 설정 항목을 빠르게 찾을 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>拆分对象
+您可以将一个大模型拆分为多个小对象，方便着色或打印。</source>
+            <translation>객체로 분할
+큰 모델을 여러 개의 작은 객체로 나누면 색칠하거나 출력하기 편리합니다.</translation>
+        </message>
+        <message>
+            <source>STEP 文件
+直接切片 STEP 文件可以获得比 STL 更光滑的结果，推荐尝试！</source>
+            <translation>STEP 파일
+STEP 파일을 직접 슬라이싱하면 STL보다 더 매끄러운 표면을 얻을 수 있습니다. 직접 시도해 보세요!</translation>
+        </message>
+        <message>
+            <source>Z 缝合位置
+您可以自定义 Z 缝合位置，甚至可以在模型上绘制缝合线，使其出现在不显眼的位置。</source>
+            <translation>Z 심 위치
+Z 심의 위치를 원하는 대로 지정할 수 있습니다. 심이 눈에 띄지 않도록 모델에 직접 심을 그릴 수도 있습니다.</translation>
+        </message>
+        <message>
+            <source>流量微调
+根据耗材类型微调流量可以进一步提升打印质量。</source>
+            <translation>유량 미세 조정
+필라멘트 종류에 맞게 유량을 미세 조정하면 출력 품질을 더욱 높일 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>支撑绘制
+您可以手动绘制支撑位置，仅在需要支撑的区域放置支撑材料。</source>
+            <translation>서포트 페인팅
+서포트 위치를 직접 칠해 필요한 영역에만 서포트 재료를 배치할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>支撑类型
+您可以选择多种支撑类型。树形支撑非常适合有机模型，可节省耗材并提高打印速度。</source>
+            <translation>서포트 유형
+여러 서포트 유형 중에서 선택할 수 있습니다. 트리 서포트는 유기적인 형태의 모델에 적합하며 필라멘트를 절약하고 출력 속도를 높일 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>丝绸耗材打印
+丝绸耗材需要特殊设置才能成功打印。建议使用更高的温度和更慢的速度。</source>
+            <translation>실크 필라멘트 출력
+실크 필라멘트를 제대로 출력하려면 특별한 설정이 필요합니다. 온도를 높이고 출력 속도를 낮추는 것이 좋습니다.</translation>
+        </message>
+        <message>
+            <source>防止翘边
+打印 ABS 等易翘边材料时，适当提高热床温度可以降低翘边概率。</source>
+            <translation>들뜸 방지
+ABS처럼 가장자리가 들뜨기 쉬운 재료를 출력할 때는 히팅 베드 온도를 조금 높이면 들뜸을 줄일 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>提升强度
+增加壁层数和提高填充密度可以有效提升模型强度。</source>
+            <translation>강도 높이기
+벽 라인 수를 늘리고 인필 밀도를 높이면 모델의 강도를 효과적으로 높일 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>多对象参数设置
+您可以同时为所有选中对象设置切片参数。</source>
+            <translation>여러 객체의 매개변수 설정
+선택한 모든 객체의 슬라이싱 매개변수를 한 번에 설정할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>简化模型
+右键点击模型并选择简化，可以减少网格中的三角面数。</source>
+            <translation>모델 단순화
+모델을 마우스 오른쪽 버튼으로 클릭한 후 단순화를 선택하면 메시의 삼각형 수를 줄일 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>刷料回收
+耗材切换时可以将废料刷入支撑/对象/填充中，节省耗材。</source>
+            <translation>퍼지 재료 재사용
+필라멘트를 교체할 때 배출되는 재료를 서포트, 객체 또는 인필에 사용하면 필라멘트를 절약할 수 있습니다.</translation>
+        </message>
+    </context>
+    <context>
+        <name>AiViewModel</name>
+        <message>
+            <source>查看当前打印板上的模型和关键切片参数</source>
+            <translation>현재 플레이트의 모델과 주요 슬라이싱 설정을 보여 주세요</translation>
+        </message>
+        <message>
+            <source>把层高改为 0.16 mm、填充密度 20% 并开启树状支撑</source>
+            <translation>레이어 높이를 0.16 mm로, 인필 밀도를 20%로 설정하고 트리 서포트를 활성화해 주세요</translation>
+        </message>
+        <message>
+            <source>自动排版当前打印板并执行切片</source>
+            <translation>현재 플레이트의 모델을 자동으로 배치하고 슬라이싱해 주세요</translation>
+        </message>
+        <message>
+            <source>检查当前模型的悬垂与强度风险并给出参数建议</source>
+            <translation>현재 모델의 오버행과 강도에 문제가 없는지 확인하고 적절한 설정을 추천해 주세요</translation>
         </message>
     </context>
 </TS>

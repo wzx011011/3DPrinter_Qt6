@@ -11,26 +11,29 @@ OWzx Slicer uses Qt Linguist for i18n. User-visible strings are wrapped in `qsTr
 ### 1. Mark strings for translation
 - QML: `qsTr("Add Pause")`.
 - C++: `tr("...")` for QObject-derived classes.
+- Daily tips use the complete `text` value from `src/qml_gui/data/hints.json`
+  in the `DailyTips` context. Keep the title and body together, including
+  the newline and rich-text tags. Edit the JSON as the sole source.
 
 ### 2. Extract strings (lupdate)
-After adding/changing `qsTr` strings, refresh the `.ts` files:
+Run the audit tool from the repository root after changing QML, C++ or
+daily tips. Choose the locale you intend to update. For example, to refresh
+the existing English catalog, run
+
 ```bash
-lupdate src -ts i18n/zh_CN.ts -no-obsolete
+python3 scripts/i18n_audit.py --locale en --sync
 ```
 
-Scan the whole `src/` tree, not only `src/qml_gui`: C++ `tr()` strings in
-`src/core/**` (EditorViewModel, ProjectService, CalibrationService, ...)
-live in the same `.ts` files, and a `src/qml_gui`-only scan with
-`-no-obsolete` silently deletes their translations (observed 2026-12-08:
-the qml_gui-only pass dropped finished core strings such as
-CalibrationService "Input Shaping Frequency"; recovery required
-re-running the full-`src` scan from the previous file version). Run the
-command per locale file you actually intend to refresh; do not rewrite
-other locales' dictionaries as a side effect of a one-locale change.
-- New strings appear as `type="unfinished"`.
-- `-no-obsolete` removes strings that no longer exist in the source.
+Both sync and strict audit pass the full `src/` tree and temporary
+`QT_TRANSLATE_NOOP` entries generated from the JSON to Qt's `lupdate`.
+Running `lupdate src` alone misses daily tips. Scanning only QML also
+misses C++ translations. Either partial scan with `-no-obsolete` can
+delete valid translations.
 
-**Rule: each phase that touches `qsTr` strings MUST run lupdate to refresh the `.ts` files.** This prevents the coverage from silently rotting back to 0% finished.
+Sync rewrites the selected catalog, removes obsolete entries and marks
+new messages as `type="unfinished"`. Exit code 1 means translations still
+need work. Review the diff before committing. For a read-only check, run
+`python3 scripts/i18n_audit.py --locale en --strict`.
 
 ### 3. Translate
 Open the `.ts` file in Qt Linguist GUI (or edit the XML directly) and fill in translations. Mark as finished (remove `type="unfinished"`).
@@ -55,4 +58,4 @@ Report missing and unfinished entries, duplicate warnings and untranslated text 
 
 1. Create `i18n/<locale>.ts` (copy structure from an existing one).
 2. Add to `TS_FILES` in `CMakeLists.txt` `qt_add_translations`.
-3. Run lupdate + translate.
+3. Run the sync command for the new locale, translate and run strict audit.

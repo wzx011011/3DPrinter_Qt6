@@ -491,19 +491,8 @@ Item {
                     Text {
                         id: hintCounter
                         anchors.verticalCenter: parent.verticalCenter
-                        // G-07: re-read the counter on hint-cursor moves -
-                        // currentHintIndex()/hintCount() are Q_INVOKABLEs whose
-                        // one-shot binding kept the creation-time counter.
-                        property int refreshTick: 0
-                        Connections {
-                            target: Backend
-                            function onDailyTipChanged() { ++hintCounter.refreshTick }
-                        }
-                        text: {
-                            const tick = hintCounter.refreshTick  // re-evaluate per move
-                            return Backend.currentHintIndex() >= 0
-                                  ? (Backend.currentHintIndex() + 1) + "/" + Backend.hintCount() : ""
-                        }
+                        text: Backend.dailyTipIndex >= 0
+                              ? (Backend.dailyTipIndex + 1) + "/" + Backend.dailyTipCount : ""
                         color: entry.isBlock ? entry.textColor : Theme.textTertiary
                         font.pixelSize: Theme.fontSizeXS
                     }
@@ -518,7 +507,7 @@ Item {
 
                     // Documentation link button (aligns with upstream HintNotification documentation button)
                     CxButton {
-                        visible: Backend.currentHintHasDocumentationLink()
+                        visible: Backend.dailyTipHasDocumentation
                         text: qsTr("文档")
                         compact: true
                         cxStyle: CxButton.Style.Chip

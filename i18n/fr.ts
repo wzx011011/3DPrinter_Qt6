@@ -6971,6 +6971,10 @@ Note: buse température, plateau température et max volumetric vitesse signific
     </context>
     <context>
         <name>HomePage</name>
+    <message>
+        <source>文档</source>
+        <translation>Documentation</translation>
+    </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/HomePage.qml" line="53" />
             <source>解绑云设备</source>
@@ -18360,7 +18364,7 @@ Note that saving va overwrite le actuel preset.</translation>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/ProjectService.cpp" line="1921" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/ProjectService.h" line="1723" />
             <source>未命名项目</source>
-            <translation>Untitled Projet</translation>
+            <translation>Projet sans titre</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/ProjectService.h" line="1700" />
@@ -24572,6 +24576,256 @@ Veuillez importer un modèle depuis le menu supérieur</translation>
         <message>
             <source>调整</source>
             <translation>Ajuster</translation>
+        </message>
+    </context>
+    <context>
+        <name>DailyTips</name>
+        <message>
+            <source>层高
+层高越小打印越精细，但耗时越长。常用范围: 0.1mm - 0.3mm。</source>
+            <translation>Hauteur de couche
+Plus les couches sont fines, plus l’impression est précise, mais plus elle prend de temps. Les hauteurs courantes vont de 0,1 mm à 0,3 mm.</translation>
+        </message>
+        <message>
+            <source>填充密度
+填充密度影响模型强度和重量。20% 适合大多数场景，100% 为实心。</source>
+            <translation>Densité de remplissage
+La densité de remplissage influe sur la résistance et le poids du modèle. Une densité de 20 % convient à la plupart des usages. À 100 %, le modèle est plein.</translation>
+        </message>
+        <message>
+            <source>支撑设置
+悬空角度超过 45° 的部分需要支撑。合理使用支撑可以提升打印质量。</source>
+            <translation>Réglage des supports
+Les surplombs de plus de 45° nécessitent des supports. Des supports bien placés améliorent la qualité d’impression.</translation>
+        </message>
+        <message>
+            <source>打印速度
+打印速度越快效率越高，但可能影响表面质量。建议先慢后快测试。</source>
+            <translation>Vitesse d’impression
+Une vitesse plus élevée réduit le temps d’impression, mais peut nuire à la qualité de surface. Commencez vos essais à faible vitesse, puis augmentez-la progressivement.</translation>
+        </message>
+        <message>
+            <source>Brim 裙边
+Brim（裙边）可以增加模型与热床的附着力，防止翘边。</source>
+            <translation>Bordure (brim)
+La bordure améliore l’adhérence du modèle au plateau chauffant et empêche les bords de se soulever.</translation>
+        </message>
+        <message>
+            <source>喷嘴温度
+喷嘴温度和热床温度需要根据耗材类型调整。PLA 通常 200°C/60°C。</source>
+            <translation>Température de la buse
+Adaptez la température de la buse et du plateau chauffant au type de filament. Pour le PLA, les valeurs courantes sont de 200 °C pour la buse et de 60 °C pour le plateau.</translation>
+        </message>
+        <message>
+            <source>回退设置
+回退设置可以减少空驶时的拉丝现象。调整回退距离和速度可改善表面质量。</source>
+            <translation>Rétraction
+La rétraction limite la formation de fils lors des déplacements sans extrusion. Ajustez sa longueur et sa vitesse pour améliorer la qualité de surface.</translation>
+        </message>
+        <message>
+            <source>壁层数
+外壁层数越多模型表面越光滑。通常 2-3 层即可获得良好效果。</source>
+            <translation>Nombre de parois
+Augmenter le nombre de parois rend la surface du modèle plus lisse. En général, 2 à 3 parois suffisent pour obtenir de bons résultats.</translation>
+        </message>
+        <message>
+            <source>自适应层高
+自适应层高根据模型表面角度自动调整层高，在平坦区域使用大层高提高速度，在细节区域使用小层高提升质量。</source>
+            <translation>Hauteur de couche adaptative
+La hauteur de couche s’adapte automatiquement à l’inclinaison de la surface du modèle. Des couches épaisses accélèrent l’impression des zones planes et des couches fines améliorent le rendu des détails.</translation>
+        </message>
+        <message>
+            <source>多平板打印
+使用多平板功能可以将不同模型安排到不同平板上，方便批量打印。</source>
+            <translation>Impression sur plusieurs plateaux
+Répartissez les modèles sur différents plateaux pour faciliter l’impression en série.</translation>
+        </message>
+        <message>
+            <source>G-code 预览
+预览模式下可以逐层查看 G-code 路径，帮助您在打印前发现潜在问题。</source>
+            <translation>Aperçu du G-code
+Dans l’aperçu, examinez les trajectoires du G-code couche par couche pour repérer d’éventuels problèmes avant l’impression.</translation>
+        </message>
+        <message>
+            <source>可变层高
+可变层高功能可以在重要表面区域使用更小的层高，其余区域保持较大层高以节省时间。</source>
+            <translation>Hauteur de couche variable
+Utilisez des couches plus fines sur les surfaces importantes et conservez des couches plus épaisses ailleurs pour gagner du temps.</translation>
+        </message>
+        <message>
+            <source>精确外壁
+开启精确外壁可以提升打印精度和层间一致性。</source>
+            <translation>Paroi externe précise
+Activez cette option pour améliorer la précision d’impression et la régularité des couches.</translation>
+        </message>
+        <message>
+            <source>三明治模式
+使用三明治模式（内-外-内）可以提升精度和层间一致性（适用于无明显悬垂的模型）。</source>
+            <translation>Mode sandwich
+Pour les modèles sans surplombs marqués, le mode sandwich (interne–externe–interne) améliore la précision et la régularité des couches.</translation>
+        </message>
+        <message>
+            <source>腔体温度
+OWzx 支持腔体温度设置，适用于 ABS/ASA 等需要封闭环境的耗材。</source>
+            <translation>Température de l’enceinte
+OWzx permet de régler la température de l’enceinte pour les filaments comme l’ABS et l’ASA qui nécessitent un espace d’impression fermé.</translation>
+        </message>
+        <message>
+            <source>打印机校准
+校准打印机可以显著提升打印质量。可以使用内置校准解决方案。</source>
+            <translation>Étalonnage de l’imprimante
+L’étalonnage de l’imprimante peut nettement améliorer la qualité d’impression. Utilisez les outils d’étalonnage intégrés.</translation>
+        </message>
+        <message>
+            <source>辅助风扇
+OWzx 支持辅助部件冷却风扇设置。</source>
+            <translation>Ventilateur auxiliaire
+OWzx permet de régler le ventilateur auxiliaire de refroidissement de la pièce.</translation>
+        </message>
+        <message>
+            <source>空气净化/排气风扇
+OWzx 支持空气净化和排气风扇控制。</source>
+            <translation>Purification et extraction de l’air
+OWzx permet de commander la purification de l’air et le ventilateur d’extraction.</translation>
+        </message>
+        <message>
+            <source>键盘快捷键
+按 &lt;b&gt;Tab&lt;/b&gt; 键可以在准备和预览工作区之间快速切换。按 &lt;b&gt;C&lt;/b&gt; 键可以开关 G-code 窗口。</source>
+            <translation>Raccourcis clavier
+Appuyez sur &lt;b&gt;Tab&lt;/b&gt; pour passer rapidement de la préparation à l’aperçu et inversement. Appuyez sur &lt;b&gt;C&lt;/b&gt; pour afficher ou masquer la fenêtre du G-code.</translation>
+        </message>
+        <message>
+            <source>奇数层反转
+&lt;b&gt;奇数层反转&lt;/b&gt;功能可以显著改善悬垂部分的表面质量。</source>
+            <translation>Inversion des couches impaires
+L’option &lt;b&gt;Inversion des couches impaires&lt;/b&gt; peut nettement améliorer la qualité de surface des surplombs.</translation>
+        </message>
+        <message>
+            <source>切割工具
+您可以使用切割工具在任意角度和位置切割模型。</source>
+            <translation>Outil de coupe
+Avec l’outil de coupe, vous pouvez couper le modèle à l’endroit et selon l’angle de votre choix.</translation>
+        </message>
+        <message>
+            <source>自动排列
+您可以使用自动排列功能一键排列项目中的所有模型。</source>
+            <translation>Disposition automatique
+Disposez automatiquement tous les modèles du projet en un clic.</translation>
+        </message>
+        <message>
+            <source>自动朝向
+点击即可将模型旋转到最佳打印朝向。</source>
+            <translation>Orientation automatique
+Un clic suffit pour faire pivoter le modèle dans la meilleure orientation pour l’impression.</translation>
+        </message>
+        <message>
+            <source>面朝下放置
+按 &lt;b&gt;F&lt;/b&gt; 键可以快速将模型的某个面放置到热床上。</source>
+            <translation>Poser sur une face
+Appuyez sur &lt;b&gt;F&lt;/b&gt; pour poser rapidement le modèle sur le plateau chauffant en choisissant la face de contact.</translation>
+        </message>
+        <message>
+            <source>对象列表
+您可以在列表中查看所有对象/部件，并分别设置参数。</source>
+            <translation>Liste des objets
+La liste présente tous les objets et toutes les pièces. Vous pouvez régler leurs paramètres individuellement.</translation>
+        </message>
+        <message>
+            <source>搜索功能
+使用搜索工具可以快速找到特定参数设置。</source>
+            <translation>Recherche
+Utilisez l’outil de recherche pour retrouver rapidement un paramètre précis.</translation>
+        </message>
+        <message>
+            <source>拆分对象
+您可以将一个大模型拆分为多个小对象，方便着色或打印。</source>
+            <translation>Scinder un objet
+Scindez un grand modèle en plusieurs objets plus petits pour faciliter leur mise en couleur ou leur impression.</translation>
+        </message>
+        <message>
+            <source>STEP 文件
+直接切片 STEP 文件可以获得比 STL 更光滑的结果，推荐尝试！</source>
+            <translation>Fichiers STEP
+Le tranchage direct d’un fichier STEP peut donner des surfaces plus lisses qu’avec un fichier STL. Essayez-le !</translation>
+        </message>
+        <message>
+            <source>Z 缝合位置
+您可以自定义 Z 缝合位置，甚至可以在模型上绘制缝合线，使其出现在不显眼的位置。</source>
+            <translation>Position de la couture en Z
+Vous pouvez choisir la position de la couture en Z et même la dessiner sur le modèle à un endroit peu visible.</translation>
+        </message>
+        <message>
+            <source>流量微调
+根据耗材类型微调流量可以进一步提升打印质量。</source>
+            <translation>Réglage fin du débit
+Ajustez précisément le débit en fonction du type de filament pour améliorer encore la qualité d’impression.</translation>
+        </message>
+        <message>
+            <source>支撑绘制
+您可以手动绘制支撑位置，仅在需要支撑的区域放置支撑材料。</source>
+            <translation>Peinture des supports
+Peignez à la main les zones à soutenir pour déposer du matériau de support uniquement là où il est nécessaire.</translation>
+        </message>
+        <message>
+            <source>支撑类型
+您可以选择多种支撑类型。树形支撑非常适合有机模型，可节省耗材并提高打印速度。</source>
+            <translation>Types de supports
+Plusieurs types de supports sont disponibles. Les supports arborescents conviennent particulièrement aux formes organiques, économisent du filament et accélèrent l’impression.</translation>
+        </message>
+        <message>
+            <source>丝绸耗材打印
+丝绸耗材需要特殊设置才能成功打印。建议使用更高的温度和更慢的速度。</source>
+            <translation>Impression avec du filament soyeux
+Le filament soyeux nécessite des réglages spécifiques. Privilégiez une température plus élevée et une vitesse d’impression plus faible.</translation>
+        </message>
+        <message>
+            <source>防止翘边
+打印 ABS 等易翘边材料时，适当提高热床温度可以降低翘边概率。</source>
+            <translation>Éviter le gauchissement
+Pour les matériaux sujets au gauchissement, comme l’ABS, une légère hausse de la température du plateau chauffant peut limiter le soulèvement des bords.</translation>
+        </message>
+        <message>
+            <source>提升强度
+增加壁层数和提高填充密度可以有效提升模型强度。</source>
+            <translation>Améliorer la résistance
+Augmentez le nombre de parois et la densité de remplissage pour renforcer le modèle.</translation>
+        </message>
+        <message>
+            <source>多对象参数设置
+您可以同时为所有选中对象设置切片参数。</source>
+            <translation>Réglages de plusieurs objets
+Vous pouvez définir les paramètres de tranchage de tous les objets sélectionnés en même temps.</translation>
+        </message>
+        <message>
+            <source>简化模型
+右键点击模型并选择简化，可以减少网格中的三角面数。</source>
+            <translation>Simplifier le modèle
+Faites un clic droit sur le modèle et choisissez « Simplifier » pour réduire le nombre de triangles du maillage.</translation>
+        </message>
+        <message>
+            <source>刷料回收
+耗材切换时可以将废料刷入支撑/对象/填充中，节省耗材。</source>
+            <translation>Réutiliser le matériau de purge
+Lors d’un changement de filament, économisez du matériau en purgeant dans les supports, les objets ou le remplissage.</translation>
+        </message>
+    </context>
+    <context>
+        <name>AiViewModel</name>
+        <message>
+            <source>查看当前打印板上的模型和关键切片参数</source>
+            <translation>Affiche les modèles du plateau actuel et les principaux paramètres de tranchage.</translation>
+        </message>
+        <message>
+            <source>把层高改为 0.16 mm、填充密度 20% 并开启树状支撑</source>
+            <translation>Règle la hauteur de couche sur 0,16 mm et la densité de remplissage sur 20 %, puis active les supports arborescents.</translation>
+        </message>
+        <message>
+            <source>自动排版当前打印板并执行切片</source>
+            <translation>Dispose automatiquement les modèles sur le plateau actuel et lance le tranchage.</translation>
+        </message>
+        <message>
+            <source>检查当前模型的悬垂与强度风险并给出参数建议</source>
+            <translation>Repère les surplombs problématiques et les points faibles du modèle actuel, puis recommande des réglages adaptés.</translation>
         </message>
     </context>
 </TS>

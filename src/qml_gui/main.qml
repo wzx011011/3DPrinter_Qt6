@@ -1345,7 +1345,11 @@ ApplicationWindow {
                 onShortcutOverviewRequested: shortcutDialog.open()
                 // Dead-control elimination: upstream Help menu entries
                 // (MainFrame.cpp:2136-2173) — daily tip popup + network test.
-                onDailyTipRequested: dailyTipDialog.open()
+                onDailyTipRequested: {
+                    if (Backend.dailyTipIndex < 0)
+                        Backend.showDailyTip()
+                    dailyTipDialog.open()
+                }
                 onNetworkTestRequested: topbarNetworkTestDialog.open()
                 onSliceRequested: sliceTopMenuExternal.popup()
                 onSliceSinglePlateRequested: if (Backend.editorViewModel) Backend.editorViewModel.requestSlice()
@@ -1891,7 +1895,9 @@ ApplicationWindow {
 
             Text {
                 Layout.fillWidth: true
-                text: Backend.currentHintText()
+                objectName: "helpTipText"
+                text: Backend.dailyTipText.replace("\n", "<br>")
+                textFormat: Text.StyledText
                 color: Theme.textPrimary
                 font.pixelSize: Theme.fontSizeMD
                 wrapMode: Text.WordWrap
@@ -1899,8 +1905,8 @@ ApplicationWindow {
 
             Text {
                 Layout.fillWidth: true
-                visible: Backend.currentHintFollowText() !== ""
-                text: Backend.currentHintFollowText()
+                visible: Backend.dailyTipFollowText !== ""
+                text: Backend.dailyTipFollowText
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontSizeSM
                 wrapMode: Text.WordWrap

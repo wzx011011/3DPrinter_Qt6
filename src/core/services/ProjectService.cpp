@@ -108,7 +108,7 @@ ProjectService::~ProjectService()
 
 QString ProjectService::projectName() const
 {
-  return projectName_;
+  return projectName_.isEmpty() ? tr("未命名项目") : projectName_;
 }
 
 int ProjectService::modelCount() const
@@ -1909,7 +1909,7 @@ void ProjectService::clearProject()
   if (loading_)
     cancelLoad();
 
-  projectName_ = tr("未命名项目");
+  projectName_.clear();
   modelCount_ = 0;
   // Reset plate storage to a fresh single-plate list (current unset), matching the
   // previous "no project loaded" state (plateCount=0, currentPlateIndex=-1).

@@ -351,6 +351,7 @@ private slots:
   void workflowAndTreeKeyboardAccess();
   void navigationPreferencesDriveSharedViewport();
   void translatedWorkflowAndAiGuide();
+  void translatedHintKeepsNotificationIdentity();
   void aiEntrySettingsAndKeyboardReturn();
   void previewPlateSwitchRendersActiveResult();
   // Launch Wave 2: the first-run ConfigWizard is a real modal in the shell;
@@ -9482,6 +9483,7 @@ void QmlInteractiveUiTests::translatedWorkflowAndAiGuide()
   QVERIFY(settings);
   const auto original = settings->property("languageIndex");
   const auto ai = settings->property("aiEnabled");
+  backend_->requestSelectTab(backend_->property("tpHome").toInt());
   auto *window = loadMainWindow();
   QVERIFY(window);
   const auto connection = connect(backend_, &BackendContext::languageChanged,
@@ -9505,8 +9507,18 @@ void QmlInteractiveUiTests::translatedWorkflowAndAiGuide()
     return window->contentItem()->boundingRect().contains(
         item->mapRectToScene(item->boundingRect()));
   };
+  QTRY_VERIFY(find(QStringLiteral("homeTipTitle")));
+  QCOMPARE(backend_->hintCount(), 38);
+  if (backend_->currentHintIndex() < 0)
+    backend_->showDailyTip();
+  for (int i = backend_->currentHintIndex(); i > 0; --i)
+    backend_->prevHint();
+  const QStringList titles{"层高", "Layer height", "層の高さ", "레이어 높이", "Schichthöhe", "Hauteur de couche"};
+  QSet<QString> suggestions;
   for (int index : {1, 2, 3, 4, 5, 0}) {
     QVERIFY(settings->setProperty("languageIndex", index));
+    QCOMPARE(backend_->currentHintIndex(), 0);
+    QTRY_COMPARE(find(QStringLiteral("homeTipTitle"))->property("text").toString(), titles[index]);
     for (const QSize size : {QSize(1100, 700), QSize(1440, 900)}) {
       window->resize(size);
       QTRY_COMPARE(window->size(), size);
@@ -9529,6 +9541,12 @@ void QmlInteractiveUiTests::translatedWorkflowAndAiGuide()
       QVERIFY(inBounds(toggle));
       QVERIFY(clickItemCenter(window, toggle));
       QTRY_VERIFY(inBounds(find(QStringLiteral("aiOpenPreferencesButton"))));
+      QTRY_VERIFY(find(QStringLiteral("aiSuggestion0")));
+      const auto prompt = find(QStringLiteral("aiSuggestion0"))->property("text").toString();
+      QVERIFY(!prompt.isEmpty());
+      suggestions.insert(prompt);
+      if (!shotsDir_.isEmpty() && size.width() == 1440)
+        grabRenderedFrame(window, QStringLiteral("localized-%1.png").arg(index));
       auto *button = find(QStringLiteral("aiOpenPreferencesButton"));
       const auto text = button->property("text").toString();
       QVERIFY(!text.trimmed().isEmpty());
@@ -9544,7 +9562,53 @@ void QmlInteractiveUiTests::translatedWorkflowAndAiGuide()
       QTRY_VERIFY(!inBounds(find(QStringLiteral("aiOpenPreferencesButton"))));
     }
   }
+  QCOMPARE(suggestions.size(), 6);
+  auto *bar = find(QStringLiteral("topbarAiToggle"));
+  while (bar && bar->metaObject()->indexOfSignal("dailyTipRequested()") < 0)
+    bar = bar->parentItem();
+  QVERIFY(bar && QMetaObject::invokeMethod(bar, "dailyTipRequested"));
+  QTRY_VERIFY(inBounds(find(QStringLiteral("helpTipText"))));
+  backend_->prevHint();
+  QTRY_COMPARE(find(QStringLiteral("helpTipText"))->property("text").toString(),
+               backend_->currentHintText().replace("\n", "<br>"));
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
+}
+
+void QmlInteractiveUiTests::translatedHintKeepsNotificationIdentity()
+{
+  auto *settings = backend_->settingsViewModel();
+  const auto language = settings->property("languageIndex");
+  const bool enabled = backend_->hintsEnabled();
+  const auto cleanup = qScopeGuard([&] {
+    backend_->setHintsEnabled(enabled);
+    settings->setProperty("languageIndex", language);
+  });
+  settings->setProperty("languageIndex", 0);
+  backend_->setHintsEnabled(true);
+  backend_->postHint();
+  const auto findBy = [](const QVariantList &entries, const QString &key, int value) {
+    for (const auto &entry : entries)
+      if (entry.toMap().value(key).toInt() == value)
+        return entry.toMap();
+    return QVariantMap{};
+  };
+  const int hint = findBy(backend_->notificationStack(), "type", NotiTypeDidYouKnowHint).value("id", -1).toInt();
+  QVERIFY(hint >= 0);
+  backend_->postError("test error", NotiError);
+  backend_->showDailyTip();
+  QCOMPARE(backend_->lastErrorMessage(), QStringLiteral("test error"));
+  QCOMPARE(findBy(backend_->notificationStack(), "id", hint).value("message").toString(), backend_->currentHintText());
+  const auto archived = backend_->currentHintText();
+  backend_->dismissNotificationById(hint);
+  backend_->dismissNotification();
+  const int unread = backend_->unreadHistoryCount();
+  backend_->prevHint();
+  settings->setProperty("languageIndex", 1);
+  const auto translated = findBy(backend_->notificationHistory(), "id", hint).value("message").toString();
+  QCOMPARE(translated, QCoreApplication::translate("DailyTips", archived.toUtf8().constData()));
+  QVERIFY(translated != archived && translated != backend_->currentHintText());
+  QCOMPARE(backend_->unreadHistoryCount(), unread);
+  backend_->removeHistoryById(hint);
 }
 
 void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
