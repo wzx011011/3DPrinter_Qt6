@@ -16,32 +16,52 @@ namespace
 {
 using namespace Slic3r;
 
-// Plater.cpp:16817-16853. Keep neighbouring Y offsets within 1 mm in
-// the same row. The first row stays anchored, even on a non-origin plate.
-void spaceBeltRows(std::vector<ModelObject *> &objects, double angle)
+struct BeltFootprint
 {
-  if (objects.size() < 2)
+  ModelObject *object;
+  BoundingBoxf3 bounds;
+  Vec2d offset;
+};
+
+// Preserve Plater's coupon grid and 5 mm clearance. The wedge extends
+// along Y for an X tilt and along X for a Y tilt. Pack both dimensions
+// so adjacent coupons stay separate even when the original edges touch.
+void spaceBeltRows(std::vector<BeltFootprint> &items, const DynamicPrintConfig &config, const Vec2d &origin)
+{
+  if (items.size() < 2)
     return;
-  const auto y = [](const ModelObject *object) { return object->instances.front()->get_offset(Y); };
-  std::sort(objects.begin(), objects.end(), [&](const auto *a, const auto *b) { return y(a) < y(b); });
-  const double wedgeFactor = std::abs(std::tan(angle));
-  double cursor = 0.;
-  for (auto first = objects.begin(); first != objects.end();) {
-    auto end = first + 1;
-    BoundingBoxf3 bounds = (*first)->instance_bounding_box(0);
-    while (end != objects.end() && y(*end) - y(*(end - 1)) <= 1.) {
-      bounds.merge((*end)->instance_bounding_box(0));
-      ++end;
+  const auto *shape = config.option<ConfigOptionPoints>("printable_area");
+  if (!shape || shape->values.empty())
+    throw std::invalid_argument("Missing belt calibration bed");
+  const auto bed = get_extents(shape->values);
+  for (Axis dim : {X, Y}) {
+    std::sort(items.begin(), items.end(), [dim](const auto &a, const auto &b) {
+      return a.offset[dim] < b.offset[dim];
+    });
+    double cursor = 0.;
+    for (auto first = items.begin(); first != items.end();) {
+      auto end = first + 1;
+      auto bounds = first->bounds;
+      while (end != items.end() && end->offset[dim] - (end - 1)->offset[dim] <= 1.) {
+        bounds.merge(end->bounds);
+        ++end;
+      }
+      for (auto it = first; it != end; ++it)
+        it->offset[dim] += cursor - bounds.min[dim];
+      cursor += bounds.size()[dim] + 5.;
+      first = end;
     }
-    if (first == objects.begin())
-      cursor = bounds.min.y();
-    const double shift = cursor - bounds.min.y();
-    for (auto it = first; it != end; ++it) {
-      (*it)->instances.front()->set_offset(Y, y(*it) + shift);
-      (*it)->invalidate_bounding_box();
-    }
-    cursor += (bounds.max.y() - bounds.min.y()) * (1. + wedgeFactor) + 5.;
-    first = end;
+    const double spare = bed.size()[dim] - (cursor - 5.);
+    if (spare < -EPSILON && !(dim == Y && config.opt_bool("belt_printer_infinite_y")))
+      throw std::invalid_argument("Calibration coupons and supports exceed the printable area");
+    for (auto &item : items)
+      item.offset[dim] += origin[dim] + bed.min[dim] + std::max(0., spare / 2.);
+  }
+  for (auto &item : items) {
+    auto *instance = item.object->instances.front();
+    instance->set_offset(X, item.offset.x());
+    instance->set_offset(Y, item.offset.y());
+    item.object->invalidate_bounding_box();
   }
 }
 } // namespace
@@ -81,7 +101,7 @@ void applyBeltTemperatureOverhang(Slic3r::DynamicPrintConfig &config, Slic3r::Mo
 }
 
 void applyBeltCalibration(Slic3r::DynamicPrintConfig &config, Slic3r::Model &model,
-                          const Slic3r::Calib_Params &params)
+                          const Slic3r::Calib_Params &params, const Slic3r::Vec2d &plateOrigin)
 {
   using namespace Slic3r;
   const auto *belt = config.option<ConfigOptionBool>("belt_printer");
@@ -131,14 +151,15 @@ void applyBeltCalibration(Slic3r::DynamicPrintConfig &config, Slic3r::Model &mod
   config.set_key_value("skirt_loops", new ConfigOptionInt(0));
   const Vec3d direction = axis->value == BeltRotationAxis::X ? Vec3d::UnitX() : Vec3d::UnitY();
   const Matrix3d rotation = Eigen::AngleAxisd(angle, direction).toRotationMatrix();
-  std::vector<ModelObject *> objects;
+  const Axis travel = axis->value == BeltRotationAxis::X ? Y : X;
+  std::vector<BeltFootprint> objects;
   objects.reserve(model.objects.size());
   for (ModelObject *object : model.objects) {
     if (!object || object->instances.size() != 1 || !object->instances.front())
       continue;
     // Bound support allocation before a near-vertical tilt multiplies the
     // original footprint by its tangent. The first layer sets the wedge pitch.
-    const double depth = object->instance_bounding_box(0).size()[axis->value == BeltRotationAxis::X ? Y : X];
+    const double depth = object->instance_bounding_box(0).size()[travel];
     const double pitch = config.opt_float("initial_layer_print_height");
     const double layers = depth * std::abs(std::tan(angle)) / pitch;
     if (!(pitch > 0.) || !std::isfinite(layers) || layers > 100000.)
@@ -151,8 +172,18 @@ void applyBeltCalibration(Slic3r::DynamicPrintConfig &config, Slic3r::Model &mod
     object->instances.front()->rotate(rotation);
     object->invalidate_bounding_box();
     object->ensure_on_bed();
-    objects.push_back(object);
+    if (model.objects.size() > 1) {
+      // A horizontal slice of depth D casts a footprint D/cos(a) on the
+      // conveyor. The rotated base already covers D*cos(a) of that span.
+      auto bounds = object->instance_bounding_box(0);
+      const double extension = depth * std::sin(angle) * std::tan(angle);
+      if ((travel == Y) == (angle < 0.))
+        bounds.min[travel] -= extension;
+      else
+        bounds.max[travel] += extension;
+      objects.push_back({object, bounds, object->instances.front()->get_offset().head<2>()});
+    }
   }
-  spaceBeltRows(objects, angle);
+  spaceBeltRows(objects, config, plateOrigin);
 }
 } // namespace OWzx

@@ -655,3 +655,9 @@ MAC-38 和 MAC-39 共用 `build/mac38final-VsuQio`。macOS 27.0 全量编译，�
 - `ViewModelSmokeTests calibrationDialogParamsMatchUpstreamDialogs` 验证缺资源时拒绝启动，以及从皮带机切回平床后清除悬垂选择。PA 线和图案保留机型限制。
 
 macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过，离屏 CTest 排除 VisualRegressionTests 后 29/29 通过（341.63 秒），含 PatchStateCheck，Qt 用例 1382 通过、0 失败、0 跳过。三轮 PerfBench 的 200 万面加载、40 万面切片和预览解析中位数依次为 48、480、35 ms，上一轮为 53、480、33 ms。临时签名 DMG 的 283 个 arm64 文件、隔离安装、CLI 工程往返和 248476 字节 G-code 通过。尚未验证 Y 轴皮带、多件校准排布和实体打印效果，原生 GUI 保存仍待实机验收。
+
+#### 多件流量样件与 Y 轴回抽
+
+`flowRateCoarseThenFineWithoutClearingPlate` 以有限矩形床实切 9 件粗调和 10 件精调。原排布固定沿 Y 拉开，Y 轴正 45° 的两件样件挤出范围重叠 17.4146 mm。新排布按实际轴向计算楔形支撑超出旋转底面的距离，原底面宽度为 D 时该距离为 D × sin²θ / cosθ。X 轴 60° 用 220 × 300 mm，Y 轴 ±45° 用 220 × 220 mm。测试从 G-code 正挤出段反算床面范围，检查支撑和样件均在床内、件间至少 5 mm。用切片平面上的路径长度核对每件顶面 E/mm 与零修正样件之比，误差小于 0.002。回抽塔增加 Y 轴 ±45°，用绝对 Z 相减后再取整，核实带面上下两种基准。
+
+`build/mac40grid-u3m4Bs` 的 macOS 27.0 全量构建与离屏 CTest（排除 VisualRegressionTests）29/29 通过，341.85 秒，Qt 用例 1387 通过、0 失败、0 跳过。三轮同机 PerfBench 加载、切片与预览解析中位数为 51、484、33 ms。临时签名 DMG 隔离安装、283 个 arm64 文件、CLI 工程往返及导出通过。未覆盖非矩形床、非零盘原点、负 X 倾角和实体打印。安装版 GUI 仍待实机验收。

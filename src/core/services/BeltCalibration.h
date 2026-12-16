@@ -1,5 +1,7 @@
 #pragma once
 
+#include <libslic3r/Point.hpp>
+
 namespace Slic3r
 {
 class DynamicPrintConfig;
@@ -14,5 +16,5 @@ void applyBeltTemperatureOverhang(Slic3r::DynamicPrintConfig &config, Slic3r::Mo
 
 // Apply once after the mode-specific overlay, on the slice job's model and config.
 void applyBeltCalibration(Slic3r::DynamicPrintConfig &config, Slic3r::Model &model,
-                          const Slic3r::Calib_Params &params);
+                          const Slic3r::Calib_Params &params, const Slic3r::Vec2d &plateOrigin);
 }

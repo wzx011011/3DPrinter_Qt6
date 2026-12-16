@@ -310,7 +310,7 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
       }
       OWzx::CalibrationSliceOverlay::apply(config, *modelForSlicePtr, cp, job.plateOrigin.head<2>(),
                                            job.configInputs.isBblPrinter);
-      OWzx::applyBeltCalibration(config, *modelForSlicePtr, cp);
+      OWzx::applyBeltCalibration(config, *modelForSlicePtr, cp, job.plateOrigin.head<2>());
     }
     // Print::apply already builds layer ranges. A non-positive layer height
     // can stall it before the subsequent geometry validation is reached.

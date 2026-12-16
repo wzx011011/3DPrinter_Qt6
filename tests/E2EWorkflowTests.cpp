@@ -191,6 +191,7 @@ private slots:
   void initTestCase();
   void cleanupTestCase();
   void calibrationTowerRefusesBusyProjectAndCancelsPendingLoad();
+  void flowRateCoarseThenFineWithoutClearingPlate_data();
   void flowRateCoarseThenFineWithoutClearingPlate();
   void flowRateFineKeepsCoarseFilament();
   void volumetricTowerUsesPhysicalFlow_data();
@@ -1012,21 +1013,36 @@ void E2EWorkflowTests::flowRateFineKeepsCoarseFilament()
   QCOMPARE(presets.presetValue(material, "filament_flow_ratio").toFloat(), 0.96f);
 }
 
+void E2EWorkflowTests::flowRateCoarseThenFineWithoutClearingPlate_data()
+{
+  QTest::addColumn<QString>("axis");
+  QTest::addColumn<double>("tilt");
+  QTest::newRow("flat") << QString{} << 0.;
+  QTest::newRow("belt-x") << QStringLiteral("x") << 60.;
+  QTest::newRow("belt-y") << QStringLiteral("y") << 45.;
+  QTest::newRow("belt-y-negative") << QStringLiteral("y") << -45.;
+}
+
 void E2EWorkflowTests::flowRateCoarseThenFineWithoutClearingPlate()
 {
 #ifndef HAS_LIBSLIC3R
   QSKIP("Flow calibration requires libslic3r");
 #else
+  QFETCH(QString, axis);
+  QFETCH(double, tilt);
+  const bool belt = !axis.isEmpty();
   ProjectService project;
   SliceService slice(&project);
   CalibrationService calibration;
   calibration.setProjectService(&project);
   calibration.setSliceService(&slice);
-  slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+  const double bedDepth = axis == "x" ? 300. : 220.;
+  slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, bedDepth), QPointF(0, bedDepth)});
   slice.setMergedPresetConfig({
       {"printable_height", 250.0}, {"nozzle_diameter", QVariantList{0.4}},
       {"layer_height", 0.16}, {"initial_layer_print_height", 0.2},
-      {"use_relative_e_distances", true}});
+      {"belt_printer_infinite_y", false}, {"belt_printer", belt}, {"belt_slice_rotation", belt ? axis : QStringLiteral("x")},
+      {"belt_slice_rotation_angle", tilt}, {"use_relative_e_distances", true}});
   const int type = calibration.calibTypeIndexById(QStringLiteral("flow_rate"));
   QVERIFY(type >= 0);
   QCOMPARE(project.modelCount(), 0);
@@ -1070,7 +1086,11 @@ void E2EWorkflowTests::flowRateCoarseThenFineWithoutClearingPlate()
     QFile file(slice.outputPath());
     QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(file.errorString()));
     const QByteArray code = file.readAll();
-    QCOMPARE(code.count(";LAYER_CHANGE"), 10);
+    if (belt) {
+      QVERIFY(code.contains(";TYPE:Support"));
+    } else {
+      QCOMPARE(code.count(";LAYER_CHANGE"), 10);
+    }
     QCOMPARE(project.modelCount(), pass == 1 ? 9 : 10);
 
     // Archimedean chords use short segments. Compare each coupon's median
@@ -1080,6 +1100,10 @@ void E2EWorkflowTests::flowRateCoarseThenFineWithoutClearingPlate()
     Slic3r::GCodeReader reader;
     reader.apply_config(config);
     QMap<QString, QList<double>> rates;
+    QMap<QString, Slic3r::BoundingBoxf> footprints;
+    // Identity G-code axis remap. Undo the gantry scale to measure all
+    // deposited paths, including the support wedge, in bed coordinates.
+    const double scale = std::abs(std::sin(tilt * M_PI / 180.));
     QString coupon;
     bool top = false;
     reader.parse_buffer(code.toStdString(), [&](Slic3r::GCodeReader &state,
@@ -1091,11 +1115,38 @@ void E2EWorkflowTests::flowRateCoarseThenFineWithoutClearingPlate()
         coupon.clear();
       if (raw.rfind(";TYPE:", 0) == 0)
         top = raw.rfind(";TYPE:Top surface", 0) == 0;
-      if (!coupon.isEmpty() && top && line.cmd_is("G1") && line.extruding(state)
-          && line.dist_XY(state) >= 0.5f)
-        rates[coupon].append(line.dist_E(state) / line.dist_XY(state));
+      if (belt && !coupon.isEmpty() && line.cmd_is("G1") && line.extruding(state) && line.dist_XY(state) > 0) {
+        auto &bounds = footprints[coupon];
+        const auto deposit = [&](double x, double y) {
+          bounds.merge(Slic3r::Vec2d(axis == "y" ? scale * x : x, axis == "x" ? scale * y : y));
+        };
+        deposit(state.x(), state.y());
+        deposit(line.new_X(state), line.new_Y(state));
+      }
+      if (!coupon.isEmpty() && top && line.cmd_is("G1") && line.extruding(state)) {
+        // Restore the length on the tilted slice plane. Machine XY alone
+        // preserves that length only at 45 degrees with identity remapping.
+        double distance = line.dist_XY(state);
+        if (belt) {
+          const double stretch = scale / std::cos(tilt * M_PI / 180.);
+          distance = std::hypot((line.new_X(state) - state.x()) * (axis == "y" ? stretch : 1.),
+                                (line.new_Y(state) - state.y()) * (axis == "x" ? stretch : 1.));
+        }
+        if (distance >= 0.5)
+          rates[coupon].append(line.dist_E(state) / distance);
+      }
     });
     QCOMPARE(rates.size(), project.modelCount());
+    if (belt) {
+      QCOMPARE(footprints.size(), project.modelCount());
+      for (auto a = footprints.cbegin(); a != footprints.cend(); ++a) {
+        QVERIFY(a->min.x() >= 0 && a->max.x() <= 220 && a->min.y() >= 0 && a->max.y() <= bedDepth);
+        for (auto b = footprints.cbegin(); b != a; ++b) {
+          const auto gap = (a->min.cwiseMax(b->min) - a->max.cwiseMin(b->max)).maxCoeff();
+          QVERIFY2(gap >= 5., qPrintable(QStringLiteral("%1 to %2 gap %3").arg(a.key(), b.key()).arg(gap)));
+        }
+      }
+    }
     QMap<QString, double> medians;
     for (auto it = rates.begin(); it != rates.end(); ++it) {
       auto &samples = it.value();
@@ -1800,13 +1851,19 @@ void E2EWorkflowTests::beltTemperatureOverhangUsesEmbossedZones()
 void E2EWorkflowTests::retractionTowerSlicesWithIsolatedOverrides_data()
 {
   QTest::addColumn<bool>("belt");
-  QTest::newRow("flat") << false;
-  QTest::newRow("belt-x-45") << true;
+  QTest::addColumn<QString>("axis");
+  QTest::addColumn<double>("angle");
+  QTest::newRow("flat") << false << QStringLiteral("x") << 45.0;
+  QTest::newRow("belt-x-45") << true << QStringLiteral("x") << 45.0;
+  QTest::newRow("belt-y-45") << true << QStringLiteral("y") << 45.0;
+  QTest::newRow("belt-y-minus-45") << true << QStringLiteral("y") << -45.0;
 }
 
 void E2EWorkflowTests::retractionTowerSlicesWithIsolatedOverrides()
 {
   QFETCH(bool, belt);
+  QFETCH(QString, axis);
+  QFETCH(double, angle);
   ProjectService project;
   SliceService slice(&project);
   CalibrationService calibration;
@@ -1816,7 +1873,7 @@ void E2EWorkflowTests::retractionTowerSlicesWithIsolatedOverrides()
   slice.setMergedPresetConfig({
       {"printable_height", 250.0}, {"nozzle_diameter", QVariantList{0.4}},
       {"support_top_z_distance", 0.2}, {"layer_height", 0.16}, {"initial_layer_print_height", 0.24},
-      {"belt_printer", belt}, {"belt_slice_rotation", "x"}, {"belt_slice_rotation_angle", 45.0},
+      {"belt_printer", belt}, {"belt_slice_rotation", axis}, {"belt_slice_rotation_angle", angle},
       {"use_relative_e_distances", true}, {"wipe", QVariantList{false}},
       {"retraction_length", QVariantList{0.75}}, {"use_firmware_retraction", true}});
 
@@ -1848,7 +1905,7 @@ void E2EWorkflowTests::retractionTowerSlicesWithIsolatedOverrides()
   file.close();
   // Plater::calib_retraction cuts at 1.4 + (1 - 0) / 0.2 - EPSILON.
   const QRegularExpression layer(
-      QStringLiteral(R"(^;LAYER_CHANGE\r?\n;Z:([\d.]+)\r?\n;HEIGHT:([\d.]+)\r?$)"),
+      QStringLiteral(R"(^;LAYER_CHANGE\r?\n;Z:(-?[\d.]+)\r?\n;HEIGHT:([\d.]+)\r?$)"),
       QRegularExpression::MultilineOption);
   // The belt wedge is below the tower. GCode.cpp:6849 references calibration
   // heights to the first nonempty object layer, not the first support layer.
@@ -1871,17 +1928,18 @@ void E2EWorkflowTests::retractionTowerSlicesWithIsolatedOverrides()
       QStringLiteral(R"(^G1\s+E-([\d.]+)(?:\s|;|$))"), QRegularExpression::MultilineOption);
   QSet<int> actions;
   int previous = 0;
-  int baseZ = 0;
+  double baseZ = 0;
   for (int n = 1; n <= 32; ++n) {
     QVERIFY(layers.hasNext());
     const auto header = layers.next();
     const int z = n * 200;
-    const int printZ = qRound(header.captured(1).toDouble() * 1000);
+    const double printZ = header.captured(1).toDouble() * 1000;
     if (belt && n == 1) {
       baseZ = printZ - z;
-      QVERIFY(baseZ > 0);
+      // A Y-axis tilt can place the belt plane below the slicing origin.
+      QVERIFY(axis == "y" ? baseZ != 0 : baseZ > 0);
     }
-    QCOMPARE(printZ - baseZ, z);
+    QCOMPARE(qRound(printZ - baseZ), z);
     // GCode.cpp:6774 reports the distance from the previous printed plane.
     // The first object move crosses the 0.2 mm support gap as well.
     QCOMPARE(qRound(header.captured(2).toDouble() * 1000), belt && n == 1 ? 400 : 200);
