@@ -6,6 +6,8 @@
 #include "core/viewmodels/EditorViewModel.h"
 
 #include <QColor>
+#include <QDataStream>
+#include <QIODevice>
 #include <QDebug>
 
 #include <algorithm>
@@ -159,9 +161,13 @@ ConfigViewModel::ConfigViewModel(PresetService *presetService, ProjectService *p
   // batch lands as one refresh on the next event-loop pass and this
   // viewmodel's own bookkeeping (which runs after the service call inside
   // its own mutation functions) is never read mid-flight.
-  if (presetService_)
+  if (presetService_) {
+    // A save can be requested before the queued hierarchy refresh.
+    connect(presetService_, &PresetService::presetsChanged, this,
+            [this]() { fingerprintSelection_.clear(); });
     connect(presetService_, &PresetService::presetsChanged, this,
             &ConfigViewModel::onPresetsChanged, Qt::QueuedConnection);
+  }
   loadDefault();
   refreshFilamentSlotCompatibility();
   refreshDynamicEnumOptions();
@@ -383,6 +389,7 @@ void ConfigViewModel::processPendingPresetChanges()
   }
 
   refreshPresetDerivedState();
+  emit embeddedPresetsChanged();
 }
 
 void ConfigViewModel::refreshPresetDerivedState()
@@ -3381,7 +3388,7 @@ void ConfigViewModel::refreshDynamicEnumOptions()
   }
 }
 
-QVariantMap ConfigViewModel::projectPresetConfigOverlay() const
+QVariantMap ConfigViewModel::projectPresetMetadata() const
 {
   // v5.16 (PSET2-06): preset selection state persisted with the project —
   // the tier preset ids plus the filament_presets slot vector (";"
@@ -3423,6 +3430,86 @@ QVariantMap ConfigViewModel::projectPresetConfigOverlay() const
   overlay.insert(QStringLiteral("filament_mixed_gradient_range"), filamentMixedGradientRange_);
   overlay.insert(QStringLiteral("filament_mixed_gradient_curve"), filamentMixedGradientCurve_);
   overlay.insert(QStringLiteral("filament_mixed_gradient_per_part"), normalizedFlags(filamentMixedGradientPerPart_));
+  return overlay;
+}
+
+QStringList ConfigViewModel::selectedProjectPresetNames() const
+{
+  QStringList names{currentPrinterPreset_, currentPrintPreset_};
+  names.append(slotFilamentPresetNames());
+  return names;
+}
+
+QVariantList ConfigViewModel::projectEmbeddedPresets() const
+{
+  // Preserve the entire project library, including inactive presets and
+  // filament slots. Keep shipping the selected profiles with the archive.
+  QVariantList embed;
+  if (!presetService_)
+    return embed;
+  QStringList names = selectedProjectPresetNames();
+  auto library = presetService_->projectPresetNames();
+  library.sort();
+  names.append(library);
+  names.removeDuplicates();
+  for (const QString &name : std::as_const(names)) {
+    if (name.isEmpty() || !presetService_->hasPreset(name))
+      continue;
+    QVariantMap entry;
+    entry.insert(QStringLiteral("category"), presetService_->presetCategory(name));
+    entry.insert(QStringLiteral("name"), name);
+    QVariantMap values;
+    const QHash<QString, QVariant> presetValues = presetService_->presetValues(name);
+    for (auto it = presetValues.constBegin(); it != presetValues.constEnd(); ++it)
+      values.insert(it.key(), it.value());
+    entry.insert(QStringLiteral("values"), values);
+    entry.insert(QStringLiteral("inherits"), presetService_->presetInherits(name));
+    embed.append(entry);
+  }
+  return embed;
+}
+
+// Use the same slot identities, effective colours and normalized mixing
+// settings as the writer. Only hash edits for additional slots, without
+// constructing a full slicing configuration on every state change.
+quint64 ConfigViewModel::projectPresetFingerprint() const
+{
+  // The service emits presetsChanged even for in-place edits (for
+  // example a calibrated K in an embedded secondary filament). Cache
+  // the digest only, never a parallel copy of the preset library.
+  const auto selection = selectedProjectPresetNames();
+  if (fingerprintSelection_ != selection) {
+    QByteArray library;
+    QDataStream out(&library, QIODevice::WriteOnly);
+    out << projectEmbeddedPresets();
+    embeddedFingerprint_ = qHash(library, 0);
+    fingerprintSelection_ = selection;
+  }
+  QByteArray bytes;
+  QDataStream stream(&bytes, QIODevice::WriteOnly);
+  const auto writeValues = [&stream](const auto &values) {
+    auto keys = values.keys();
+    keys.sort();
+    stream << quint64(keys.size());
+    for (const auto &key : keys)
+      stream << key << values.constFind(key).value();
+  };
+  writeValues(globalOptionValues_);
+  stream << embeddedFingerprint_ << projectPresetMetadata();
+  for (int i = 0; i < additionalFilamentEdits_.size() && i + 1 < filamentSlotCount(); ++i) {
+    const auto &edits = additionalFilamentEdits_.at(i);
+    if (!edits.isEmpty()) {
+      stream << i;
+      writeValues(edits);
+    }
+  }
+  return qHash(bytes, 0);
+}
+
+QVariantMap ConfigViewModel::projectPresetConfigOverlay() const
+{
+  QVariantMap overlay = projectPresetMetadata();
+  const auto slotList = overlay.value(QStringLiteral("filament_settings_id")).toStringList();
   // Carry the full effective parameter set (printer, filament, print tiers,
   // and project-imported values) through the shared overlay serializer while
   // keeping active GUI slot selections, colours, and mixed metadata on top.

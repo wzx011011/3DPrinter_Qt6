@@ -1206,6 +1206,10 @@
     <context>
         <name>BackendContext</name>
         <message>
+            <source>此文件用于自动恢复，请另选保存位置。</source>
+            <translation>此文件用于自动恢复，请另选保存位置。</translation>
+        </message>
+        <message>
             <location filename="../src/qml_gui/BackendContext.cpp" line="+588" />
             <source>导入失败</source>
             <translation>导入失败</translation>

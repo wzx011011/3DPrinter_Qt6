@@ -7922,7 +7922,7 @@ void ViewModelSmokeTests::projectEmbedsAndReloadsSelectedPresets()
   presets.setSelectedPresetForCategory(PresetService::PrinterCat, QStringLiteral("EmbPrinter"));
   presets.setSelectedPresetForCategory(PresetService::FilamentCat, QStringLiteral("EmbFilament"));
 
-  // Mirror BackendContext::collectProjectEmbeddedPresets (it cannot run here:
+  // Mirror ConfigViewModel::projectEmbeddedPresets (it cannot run here:
   // no full BackendContext needed for the service round-trip).
   ProjectService project;
   QVERIFY(project.addPrimitiveToPlate(0) >= 0);
@@ -8011,7 +8011,7 @@ void ViewModelSmokeTests::firstModelImportEnablesAutoSave()
 {
   QFETCH(bool, firstRun);
   ScopedApplicationIdentity identity("OWzxTests", "G13FirstModel");
-  ScopedSettingsSnapshot settings({"presets/selectedPrint", "presets/selectedFilament",
+  ScopedSettingsSnapshot settings({"recentProjects", "presets/selectedPrint", "presets/selectedFilament",
                                    "presets/selectedPrinter", "wizard/selection", "wizard/completed",
                                    "wizard/selectedVendor", "wizard/selectedPrinterModel"});
   settings.clear();
@@ -8050,13 +8050,28 @@ void ViewModelSmokeTests::firstModelImportEnablesAutoSave()
   recovery->requestCapture();
   QTRY_VERIFY_WITH_TIMEOUT(!captured.isEmpty(), 30000);
   QVERIFY(captured.first().first().toBool());
-  QVERIFY(QFile::exists(recovery->sessionFilePath()));
-  QVERIFY(QFileInfo(recovery->recoveryFilePath()).size() > 0);
+  const auto session = recovery->sessionFilePath();
+  const auto snapshot = recovery->recoveryFilePath();
+  QVERIFY(QFile::exists(session));
+  QVERIFY(QFileInfo(snapshot).size() > 0);
   QVERIFY(document->currentProjectPath().isEmpty());
   QVERIFY(document->isDirty());
-  recovery->removeSession();
+  QTemporaryDir dir;
+  if (!firstRun) {
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath("first.3mf");
+    QSignalSpy saved(&ctx, &BackendContext::projectSaveFinished);
+    QVERIFY(ctx.topbarSaveProjectAs(path));
+    QTRY_COMPARE_WITH_TIMEOUT(saved.count(), 1, 30000);
+    QVERIFY2(saved.first().first().toBool(), qPrintable(project->lastError()));
+    QVERIFY(QFileInfo(path).size() > 0);
+    QVERIFY(!QFile::exists(session));
+    QVERIFY(!QFile::exists(snapshot));
+  }
   ctx.topbarNewProject();
   QCoreApplication::processEvents();
+  QVERIFY(!QFile::exists(session));
+  QVERIFY(!QFile::exists(snapshot));
   QCOMPARE(project->modelCount(), 0);
   QVERIFY(!document->isDirty());
   recovery->requestCapture();
@@ -8316,11 +8331,26 @@ void ViewModelSmokeTests::projectOnlyPresetsFollowProjectLifetime()
 
   // Save both, including the inactive first preset, through the real router.
   const auto path = dir.filePath("project.3mf");
+  auto *document = qobject_cast<ProjectViewModel *>(ctx.projectViewModel());
+  QVERIFY(document);
+  const QString editedColour = QStringLiteral("#D15742");
   QSignalSpy saved(&ctx, &BackendContext::projectSaveFinished);
   QVERIFY(ctx.topbarSaveProjectAs(path));
+  QVERIFY(project->isSaving());
+  QVERIFY(config->setFilamentColourForSlot(1, editedColour));
   QTRY_VERIFY_WITH_TIMEOUT(!saved.isEmpty(), 30000);
   QVERIFY2(saved.first().first().toBool(), qPrintable(saved.first().last().toString()));
   QCOMPARE(project->currentProjectPath(), path);
+  // The saved baseline belongs to the dispatch colour, even if the user
+  // changed only the second slot while the archive was being written.
+  QCOMPARE(config->filamentColourForSlot(1), editedColour);
+  QTRY_VERIFY(document->isDirty());
+  QVERIFY(config->setFilamentColourForSlot(1, colour));
+  QTRY_VERIFY(!document->isDirty());
+  QVERIFY(config->setFilamentColourForSlot(1, editedColour));
+  QTRY_VERIFY(document->isDirty());
+  QVERIFY(config->setFilamentColourForSlot(1, colour));
+  QTRY_VERIFY(!document->isDirty());
   ctx.topbarNewProject();
   QVERIFY(project->currentProjectPath().isEmpty());
   QVERIFY(!presets->hasPreset(first));
@@ -8329,8 +8359,6 @@ void ViewModelSmokeTests::projectOnlyPresetsFollowProjectLifetime()
   config->setExtruderCount(1);
   QCOMPARE(config->filamentSlotCount(), 1);
   QCOMPARE(config->currentPrintPreset(), original);
-  auto *document = qobject_cast<ProjectViewModel *>(ctx.projectViewModel());
-  QVERIFY(document);
   QSignalSpy loaded(project, &ProjectService::loadFinished);
   QVERIFY(ctx.topbarOpenProject(path));
   QVERIFY(document->currentProjectPath().isEmpty());
@@ -8455,7 +8483,40 @@ void ViewModelSmokeTests::projectOnlyPresetsFollowProjectLifetime()
   QCOMPARE(config->currentPrintPreset(), second);
   QCOMPARE(presets->presetValue(first, layer).toDouble(), .17);
   QCOMPARE(presets->presetValue(second, layer).toDouble(), .27);
-  recovery->removeSession();
+  // A recovered draft must not become its own Save As destination.
+  QVERIFY(!ctx.topbarSaveProjectAs(recovery->recoveryFilePath()));
+  QVERIFY(document->isDirty());
+  QVERIFY(QFile::exists(marker.fileName()));
+  const auto recoveredPath = dir.filePath("recovered.3mf");
+  saved.clear();
+  QVERIFY(ctx.topbarSaveProjectAs(recoveredPath));
+  QTRY_COMPARE_WITH_TIMEOUT(saved.count(), 1, 30000);
+  QVERIFY(saved.first().first().toBool());
+  QVERIFY(!document->isDirty());
+  QCOMPARE(document->currentProjectPath(), recoveredPath);
+  QVERIFY(!QFile::exists(marker.fileName()));
+  QVERIFY(!QFile::exists(recovery->recoveryFilePath()));
+  QVERIFY(config->setFilamentColourForSlot(1, editedColour));
+  QVERIFY(document->isDirty());
+  QVERIFY(ctx.topbarOpenProject(recoveredPath));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 30000);
+  QVERIFY(loaded.takeFirst().first().toBool());
+  QCOMPARE(config->filamentColourForSlot(1), colour);
+  QVERIFY(!document->isDirty());
+  // Saving calibration changes the embedded material without renaming its slot.
+  QVERIFY(presets->isProjectPreset(material));
+  const QString pa = QStringLiteral("pressure_advance");
+  const auto stored = presets->presetValues(material);
+  auto calibrated = stored;
+  QVERIFY(config->calibrationMaterial(material).applyPressureAdvance(calibrated, .037f, false));
+  QVERIFY(calibrated.value(pa) != stored.value(pa));
+  for (bool changed : {true, false}) {
+    const auto &values = changed ? calibrated : stored;
+    QVERIFY(presets->savePresetValues(material, values));
+    config->applySavedCalibrationFields(material, {{pa, values.value(pa)}});
+    QCOMPARE(config->filamentPresetForSlot(1), material);
+    QTRY_COMPARE(document->isDirty(), changed);
+  }
   PresetService disk;
   disk.setUserPresetDir(root);
   QVERIFY(!disk.hasPreset(first));

@@ -151,6 +151,7 @@ void AutoSaveService::onCaptureFinished(bool success, const QString &filePath)
     QFile::remove(filePath);
     return;
   }
+  m_ownsSnapshot = true;
   QJsonObject marker;
   marker.insert(QStringLiteral("timestamp"), QDateTime::currentDateTime().toString(Qt::ISODate));
   marker.insert(QStringLiteral("originalProjectPath"), m_originalProject ? m_originalProject() : QString());
@@ -220,6 +221,7 @@ void AutoSaveService::restorePendingRecovery()
     }
     // The restored document is still dirty. Transfer ownership without
     // changing the capture time, original path or the snapshot itself.
+    self->m_ownsSnapshot = true;
     self->writeSessionMarker(self->m_pendingMarker);
     self->m_hasPendingRecovery = false;
     self->m_pendingMarker = {};
@@ -231,16 +233,17 @@ void AutoSaveService::discardPendingRecovery()
   if (!m_hasPendingRecovery || m_restoreInFlight)
     return;
   m_hasPendingRecovery = false;
+  m_ownsSnapshot = true; // explicit discard authorizes removal
   removeSession();
   m_pendingMarker = {};
 }
 
 void AutoSaveService::removeSession()
 {
-  if (m_hasPendingRecovery)
-    return; // closing during or after a failed restore must preserve the draft
+  if (m_hasPendingRecovery || !m_ownsSnapshot)
+    return;
+  m_ownsSnapshot = false;
   QFile::remove(sessionFilePath());
-  // Clean exit also drops the stale recovery files.
   QFile::remove(recoveryFilePath());
   QFile::remove(recoveryFilePath() + QStringLiteral(".tmp"));
 }

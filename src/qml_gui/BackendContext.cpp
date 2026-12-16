@@ -40,40 +40,10 @@
 #include "core/services/UndoRedoManager.h"
 #include "core/viewmodels/ConfigViewModel.h"
 
-// AU-dirty review: fingerprint of the merged preset values (all tiers).
-// Any preset edit — including a second edit of an already-dirty preset —
-// changes this value, unlike the old boolean isPresetDirty feed whose
-// post-save suppression could miss follow-up edits.
 quint64 BackendContext::presetsFingerprintOf() const
 {
-  const ConfigViewModel *configVm = configViewModel_;
-  quint64 h = 0xcbf29ce484222325ULL;
-  const auto mix = [&h](quint64 v) {
-    h ^= v;
-    h *= 0x00000100000001b3ULL;
-  };
-  if (!configVm)
-    return h;
-  const QHash<QString, QVariant> merged = configVm->mergedConfigValues();
-  QStringList keys = merged.keys();
-  keys.sort();
-  for (const QString &key : keys)
-  {
-    for (const QChar &c : key)
-      mix(quint64(c.unicode()));
-    QByteArray bytes;
-    {
-      QDataStream stream(&bytes, QIODevice::WriteOnly);
-      stream << merged.value(key);
-    }
-    mix(quint64(bytes.size()));
-    for (unsigned char c : bytes)
-      mix(quint64(c));
-  }
-  return h;
+  return configViewModel_ ? configViewModel_->projectPresetFingerprint() : 0;
 }
-
-
 
 #include "core/services/AppSettingsService.h"
 #include "core/viewmodels/ConfigViewModel.h"
@@ -522,10 +492,11 @@ BackendContext::BackendContext(QObject *parent)
   projectViewModel_->setProjectService(projectService_);
   // AU-dirty: presets dimension feed (model dirty derives from the
   // service fingerprint inside ProjectViewModel).
-  connect(configViewModel_, &ConfigViewModel::stateChanged, this, [this]() {
+  const auto refreshPresetFingerprint = [this]() {
     projectViewModel_->setPresetsFingerprint(presetsFingerprintOf());
-
-  });
+  };
+  connect(configViewModel_, &ConfigViewModel::stateChanged, this, refreshPresetFingerprint);
+  connect(configViewModel_, &ConfigViewModel::embeddedPresetsChanged, this, refreshPresetFingerprint);
   // Undo/redo moves do not always re-emit projectChanged (command undo paths
   // mutate through the stack), so drive the fingerprint recompute from the
   // stack position as well (AU-dirty derivation).
@@ -699,6 +670,8 @@ BackendContext::BackendContext(QObject *parent)
               else
                 projectViewModel_->saveProject();
               m_hasPendingSaveBaseline = false;
+              if (autoSaveService_ && !projectViewModel_->isDirty())
+                autoSaveService_->removeSession();
               postError(tr("项目已保存到: %1").arg(QFileInfo(filePath).fileName()),
                         NotiSuccess);
             }

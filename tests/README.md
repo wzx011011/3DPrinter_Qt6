@@ -590,3 +590,12 @@ MAC-29 至 MAC-31 合并态性能见 `build/mac31final-uhGb5L`。与 MAC-28 同�
 `QmlInteractiveUiTests` 的 `translatedWorkflowAndAiGuide` 在同一窗口切换六种语言、1100×700 和 1440×900 两种尺寸，验证首页首条标题、AI 首条建议及帮助弹窗翻页。`translatedHintKeepsNotificationIdentity` 验证错误消息、历史条目和未读数。离屏截图在本机 `build/mac32-local/shots`，英文图另核对未命名标题。用户工程名沿用非空名称的分支经源码检查，未另做六语种改名实测。
 
 macOS 27.0 本机 `build/mac32final-TYLa6h` 全量构建通过，离屏 CTest 排除 VisualRegressionTests 后 29/29 通过，QtTest 汇总 1,368 通过、无失败或跳过。三轮中位数对照 MAC-31，200 万面加载 51 → 49 ms，40 万面切片 477 → 478 ms，预览解析 33 → 34 ms。临时签名 DMG 的 SHA-256 为 `3f66eda7d9c489f4594db5afc03e99c0ae595abd8367b6f6777ae0a346a4de43`。隔离安装检查 283 个 arm64 Mach-O，CLI 输出 248,476 字节。挂载包内 CLI 重开单槽工程保留 213/215°C，双槽 8,970 条指令逐条相同。未在该包复验原生 GUI 保存或 Metal 画面。
+
+### MAC-33 工程保存状态与草稿归属
+
+上游 `Plater.cpp` 保存成功后调用 `remove_backup`。Qt 异步保存期间仍允许编辑，保存基线必须对应派发时的内容。退出守卫读取 `ProjectViewModel::isDirty`。
+
+- 修复前 `build/mac33/red.log` 复现三处失败。已有配置下保存后、新向导下新建后仍残留恢复标记，另存期间仅改第二槽颜色后工程状态也错误地显示已保存。
+- `ViewModelSmokeTests::firstModelImportEnablesAutoSave` 直接检查标记与快照。`projectOnlyPresetsFollowProjectLifetime` 覆盖改色和复原、失败后恢复、拒绝覆盖恢复文件、另存与重开、同名内嵌耗材 PA 改为 0.037 和复原。PA 用例从存储服务写入并通知配置层，未操作校准窗口。`ServiceSeamTests` 验证其他活动会话、待决恢复和再次崩溃的归属保护。
+- 以最终 `build/mac33pa-ehf7Pe` 为准。macOS 27.0 全量编译，离屏 CTest 排除 VisualRegressionTests 后 29/29，342.69 秒，QtTest 1,368 通过，0 失败、0 跳过。五种外语严格审计各覆盖 3,785 条。与 MAC-32 同机三轮中位数相比，200 万面加载 49 → 52 ms，40 万面切片 478 → 484 ms，预览解析 34 → 33 ms。
+- 临时签名 DMG 的 SHA-256 为 `f3fee635be0b1158539c12c5270d56892def0b8f2e2e2d54995d21a1ce458731`。隔离安装验证 283 个 arm64 Mach-O，生成 248,476 字节 G-code。包内 CLI 单槽工程重开保留 213/215°C，双槽 8,970 条指令一致。未操作实屏退出弹窗、系统保存框或 Metal 窗口。

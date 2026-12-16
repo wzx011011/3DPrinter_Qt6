@@ -1342,6 +1342,10 @@
     <context>
         <name>BackendContext</name>
         <message>
+            <source>此文件用于自动恢复，请另选保存位置。</source>
+            <translation>자동 복구에 사용되는 파일입니다. 다른 저장 위치를 선택하세요.</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendContext.cpp" line="386" />
             <source>发送到打印机失败: %1</source>
             <translation>실패 으로 보내기 으로 프린터: %1</translation>

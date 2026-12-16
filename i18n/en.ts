@@ -1338,6 +1338,10 @@ to assemble them together.</translation>
     <context>
         <name>BackendContext</name>
         <message>
+            <source>此文件用于自动恢复，请另选保存位置。</source>
+            <translation>This file is reserved for automatic recovery. Choose another save location.</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendContext.cpp" line="386" />
             <source>发送到打印机失败: %1</source>
             <translation>Failed to send to printer: %1</translation>

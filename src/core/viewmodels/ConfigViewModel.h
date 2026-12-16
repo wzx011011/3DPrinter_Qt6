@@ -679,6 +679,8 @@ public:
   /// project config (printer/filament/print preset ids + the
   /// ";"-separated filament_presets slot vector, slot 0 = global selection).
   QVariantMap projectPresetConfigOverlay() const;
+  quint64 projectPresetFingerprint() const;
+  QVariantList projectEmbeddedPresets() const;
 
   Q_INVOKABLE QList<int> filterOptionIndices(const QString &category, const QString &searchText, bool advancedMode = false) const;
   Q_INVOKABLE QList<int> moveListItem(int fromRow, int toRow) const;
@@ -816,8 +818,13 @@ signals:
   /// filamentSlotCompatibility content changed (only when the diff guard sees
   /// a real change).
   void filamentSlotCompatibilityChanged();
+  void embeddedPresetsChanged();
 
 private:
+  QVariantMap projectPresetMetadata() const;
+  QStringList selectedProjectPresetNames() const;
+  mutable QStringList fingerprintSelection_;
+  mutable quint64 embeddedFingerprint_ = 0;
   int userMode_ = 0;
   bool developerMode_ = false;
   PresetService *presetService_ = nullptr;

@@ -378,6 +378,8 @@ void BackendContext::topbarNewProject()
     else
       projectViewModel_->newProject();
   }
+  if (autoSaveService_)
+    autoSaveService_->removeSession();
   requestSelectTab(tp3DEditor());
   pushLatencySample(QStringLiteral("topbar-new-project"), int(m_latencyClock.elapsed() - start), QString());
 }
@@ -466,6 +468,20 @@ bool BackendContext::requestDesktopFile(const QString &filePath)
   return true;
 }
 
+// The recovery writer owns this name even between snapshots. Compare
+// directories too, since the destination file may not exist yet.
+static bool isRecoverySnapshot(const AutoSaveService *service, const QString &path)
+{
+  if (!service)
+    return false;
+  const QFileInfo target(path);
+  const QFileInfo reserved(service->recoveryFilePath());
+  if (target.exists() && reserved.exists() && target == reserved)
+    return true;
+  return target.fileName().compare(reserved.fileName(), Qt::CaseInsensitive) == 0
+      && target.absoluteDir() == reserved.absoluteDir();
+}
+
 bool BackendContext::topbarOpenProject(const QString &filePath)
 {
   return openProjectDocument(filePath, {});
@@ -497,12 +513,15 @@ bool BackendContext::openProjectDocument(const QString &filePath,
   {
     // A dispatch is not a document change. Commit the identity and dirty
     // baseline only after model, embedded presets and edits have all landed.
-    const auto finish = [this, localPath, recoveryDone](bool success) {
+    const bool recovered = recoveryDone || isRecoverySnapshot(autoSaveService_, localPath);
+    const auto finish = [this, localPath, recoveryDone, recovered](bool success) {
       if (success) {
+        if (!recovered && autoSaveService_)
+          autoSaveService_->removeSession();
         if (editorViewModel_)
           editorViewModel_->clearUndoStack();
         if (projectViewModel_) {
-          if (recoveryDone)
+          if (recovered)
             projectViewModel_->adoptRecoveredProject(localPath);
           else
             projectViewModel_->openProject(localPath);
@@ -574,35 +593,7 @@ void BackendContext::prepareProjectPresetSnapshot()
   if (!projectService_ || !configViewModel_)
     return;
   projectService_->setProjectConfigOverlay(configViewModel_->projectPresetConfigOverlay());
-  projectService_->setProjectEmbeddedPresets(collectProjectEmbeddedPresets());
-}
-
-QVariantList BackendContext::collectProjectEmbeddedPresets() const
-{
-  // Preserve the entire project library, including inactive presets and
-  // filament slots. Keep shipping the selected profiles with the archive.
-  QVariantList embed;
-  if (!presetService_ || !configViewModel_)
-    return embed;
-  QStringList names{configViewModel_->currentPrinterPreset(), configViewModel_->currentPrintPreset()};
-  names.append(configViewModel_->slotFilamentPresetNames());
-  names.append(presetService_->projectPresetNames());
-  names.removeDuplicates();
-  for (const QString &name : std::as_const(names)) {
-    if (name.isEmpty() || !presetService_->hasPreset(name))
-      continue;
-    QVariantMap entry;
-    entry.insert(QStringLiteral("category"), presetService_->presetCategory(name));
-    entry.insert(QStringLiteral("name"), name);
-    QVariantMap values;
-    const QHash<QString, QVariant> presetValues = presetService_->presetValues(name);
-    for (auto it = presetValues.constBegin(); it != presetValues.constEnd(); ++it)
-      values.insert(it.key(), it.value());
-    entry.insert(QStringLiteral("values"), values);
-    entry.insert(QStringLiteral("inherits"), presetService_->presetInherits(name));
-    embed.append(entry);
-  }
-  return embed;
+  projectService_->setProjectEmbeddedPresets(configViewModel_->projectEmbeddedPresets());
 }
 
 bool BackendContext::topbarSaveProject()
@@ -685,6 +676,11 @@ bool BackendContext::topbarSaveProjectAs(const QString &filePath)
   const QString localPath = OWzx::dialogOutputPath(filePath);
   if (localPath.isEmpty())
     return false;
+
+  if (isRecoverySnapshot(autoSaveService_, localPath)) {
+    postError(tr("此文件用于自动恢复，请另选保存位置。"), NotiWarning);
+    return false;
+  }
 
   // U8: same save-worker dispatch as topbarSaveProject; the SaveAs
   // bookkeeping (current project identity + dirty clear + recent projects)

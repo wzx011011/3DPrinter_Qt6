@@ -67,7 +67,8 @@ public:
   void restorePendingRecovery();
   /// Discard the pending recovery and clean the recovery files.
   void discardPendingRecovery();
-  /// Clean exit: remove session.json and stale recovery files.
+  /// Retire only a draft owned by this document on successful save,
+  /// document replacement or clean exit. Pending restores stay protected.
   void removeSession();
 
   /// Recovery directory in effect (tests assert on the real layout).
@@ -86,6 +87,7 @@ private:
   CaptureFn m_capture;
   RestoreFn m_restore;
   OriginalProjectFn m_originalProject;
+  bool m_ownsSnapshot = false;
   bool m_hasPendingRecovery = false;
   bool m_restoreInFlight = false;
   quint64 m_restoreGeneration = 0;

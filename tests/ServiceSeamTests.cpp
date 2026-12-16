@@ -716,6 +716,9 @@ void ServiceSeamTests::pendingRecoveryOnlyAfterUncleanExitWithSnapshot()
     QVERIFY2(!svc.hasPendingRecovery(),
              "a live owner must never be treated as a crash recovery");
 
+    svc.removeSession();
+    QVERIFY(QFile::exists(svc.sessionFilePath()));
+
     // (c) Dead owner but no usable snapshot -> nothing to restore.
     const qint64 deadPid = deadPidFixture();
     QVERIFY2(deadPid > 0, "must obtain a dead pid fixture");
