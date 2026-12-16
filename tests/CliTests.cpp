@@ -963,6 +963,122 @@ private slots:
         verifyConfigValue(lines, "wall_loops", "3");
     }
 
+    void oversizedFilamentConfig_data()
+    {
+        QTest::addColumn<QString>("key");
+        QTest::addColumn<QString>("value");
+        QTest::newRow("materials") << QString("filament_settings_id") << QString("Generic PLA @K1C-all");
+        QTest::newRow("colours") << QString("filament_colour") << QString("#123456");
+        QTest::newRow("nozzles") << QString("nozzle_diameter") << QString("0.4");
+    }
+
+    void oversizedFilamentConfig()
+    {
+        QFETCH(QString, key);
+        QFETCH(QString, value);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // The pinned engine supports 64 extruders (including SEMM slots).
+        QJsonArray entries;
+        for (int i = 0; i < 65; ++i)
+            entries.append(value);
+        QFile file(dir.filePath("oversized.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const auto json = QJsonDocument(QJsonObject{{key, entries}}).toJson();
+        QCOMPARE(file.write(json), json.size());
+        file.close();
+        const auto result = runCli({"--load", testModelPath("Block20XY.stl"),
+                                    "--load-settings", file.fileName(), "--slice",
+                                    "--output-dir", dir.path()});
+        QVERIFY(result.finished);
+        QCOMPARE(result.exitStatus, QProcess::NormalExit);
+        QVERIFY(result.exitCode != 0);
+        QVERIFY2(result.stderr_.contains(key + " has 65 entries, maximum is 64"),
+                 qPrintable(result.stderr_));
+        QVERIFY(findGcodeInDir(dir.path()).isEmpty());
+    }
+
+    void dualFilamentSliceAndProjectReload_data()
+    {
+        QTest::addColumn<bool>("overrideArrays");
+        QTest::addColumn<bool>("incompatible");
+        QTest::newRow("preset-values") << false << false;
+        QTest::newRow("explicit-arrays") << true << false;
+        QTest::newRow("incompatible-pla-petg") << false << true;
+    }
+
+    void dualFilamentSliceAndProjectReload()
+    {
+        QFETCH(bool, overrideArrays);
+        QFETCH(bool, incompatible);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // Route all six extrusion roles of the block to slot 2 so the K1C
+        // start sequence must use its temperature. Both PLA presets allow
+        // 190–240 °C, but their defaults differ by 10 °C.
+        const QString second = incompatible ? QStringLiteral("CR-PETG @K1C-all")
+                                            : QStringLiteral("HP Ultra PLA @K1C-all");
+        QJsonObject settings{
+            {"printer_settings_id", "Creality K1C 0.4 nozzle"},
+            {"filament_settings_id", QJsonArray{"Generic PLA @K1C-all", second}},
+            {"outer_wall_filament_id", 2}, {"inner_wall_filament_id", 2},
+            {"sparse_infill_filament_id", 2}, {"internal_solid_filament_id", 2},
+            {"bottom_surface_filament_id", 2}, {"top_surface_filament_id", 2}
+        };
+        if (overrideArrays) {
+            settings.insert("filament_colour", QJsonArray{"#123456"});
+            settings.insert("nozzle_temperature", QJsonArray{213, 227});
+            settings.insert("nozzle_temperature_initial_layer", QJsonArray{215, 233});
+            settings.insert("filament_flow_ratio", QJsonArray{0.97, 0.94});
+        }
+        QFile file(dir.filePath("dual.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const auto json = QJsonDocument(settings).toJson(QJsonDocument::Compact);
+        QCOMPARE(file.write(json), json.size());
+        file.close();
+
+        QStringList args{"--load", testModelPath("Block20XY.stl"), "--arrange",
+                         "--load-settings", file.fileName()};
+        if (incompatible) {
+            args << "--slice" << "--output-dir" << dir.path();
+            const auto result = runCli(args, 120000);
+            QVERIFY(result.finished);
+            QCOMPARE(result.exitStatus, QProcess::NormalExit);
+            QVERIFY(result.exitCode != 0);
+            QVERIFY2(result.stderr_.contains("Selected nozzle temperatures are incompatible"),
+                     qPrintable(result.stderr_));
+            QVERIFY(findGcodeInDir(dir.path()).isEmpty());
+            return;
+        }
+        const QString project = dir.filePath("dual.3mf");
+        const auto checkSlice = [&](const QList<QByteArray> &lines) {
+            verifyConfigValue(lines, "filament_settings_id",
+                              "\"Generic PLA @K1C-all\";\"HP Ultra PLA @K1C-all\"");
+            verifyConfigValue(lines, "filament_type", "PLA;PLA");
+            if (overrideArrays)
+                verifyConfigValue(lines, "filament_colour", "#123456;#F2754E");
+            verifyConfigValue(lines, "nozzle_temperature", overrideArrays ? "213,227" : "220,230");
+            verifyConfigValue(lines, "nozzle_temperature_initial_layer", overrideArrays ? "215,233" : "220,230");
+            verifyConfigValue(lines, "filament_flow_ratio", overrideArrays ? "0.97,0.94" : "0.98,0.95");
+            QVERIFY(lines.contains("T1"));
+            QVERIFY(lines.contains(overrideArrays ? "M109 S233" : "M109 S230"));
+        };
+        QList<QByteArray> direct;
+        args << "--export-3mf" << project;
+        sliceToGcodeLines(args, dir.path(), &direct);
+        if (QTest::currentTestFailed())
+            return;
+        checkSlice(direct);
+        QVERIFY(QFileInfo::exists(project));
+
+        const QString reloadDir = dir.filePath("reloaded");
+        QVERIFY(QDir().mkpath(reloadDir));
+        QList<QByteArray> reloaded;
+        sliceToGcodeLines({"--load", project}, reloadDir, &reloaded);
+        if (!QTest::currentTestFailed())
+            checkSlice(reloaded);
+    }
+
     void projectPresetIdsFollowActiveSelectionAndPreserveSlots()
     {
         // PRESET-08: when a 3MF carries both local preset IDs and stale

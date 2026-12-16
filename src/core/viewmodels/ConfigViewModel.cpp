@@ -21,6 +21,7 @@
 #include "core/services/PresetValueTransaction.h"
 #include "core/services/LayerHeightEditPolicy.h"
 #include "core/services/SliceConfigBuilder.h"
+#include "core/services/project/ProjectFilamentColumns.h"
 #include "core/services/DynamicEnumCandidates.h"
 #include "core/services/MixedFilamentService.h" // v2.5.3 B4 mixed-filament helpers
 #include "core/services/PrintHost/PrintHostCapabilities.h" // 5.2 Print Host batch A
@@ -423,6 +424,8 @@ void ConfigViewModel::setCurrentPresetTierValue(const QString &tier, const QStri
           clearTierHandEdited(QStringLiteral("filament"));
         } else {
           filamentSlotPresets_[slot - 1] = replacement;
+          if (slot <= additionalFilamentEdits_.size())
+            additionalFilamentEdits_[slot - 1].clear();
         }
       }
 
@@ -586,8 +589,7 @@ bool ConfigViewModel::queuePendingAction(const QString &action, const QString &t
   QString tier = normalizedTier(activePresetTier_);
   if (action == QLatin1String("switch-printer-preset"))
     tier = nextPrinterSwitchTier(target, {});
-  else if (action == QLatin1String("switch-filament-preset")
-           || action.startsWith(QLatin1String("switch-filament-preset-")))
+  else if (action == QLatin1String("switch-filament-preset"))
     tier = QStringLiteral("filament");
   else if (action == QLatin1String("switch-print-preset")
            || action.startsWith(QLatin1String("scope-")))
@@ -655,18 +657,6 @@ bool ConfigViewModel::applyPendingAction()
   }
   if (action == QStringLiteral("switch-filament-preset")) {
     setCurrentFilamentPreset(target);
-    return true;
-  }
-  // v5.16 (PSET2-03/PSET2-06): per-slot filament switch actions queued by
-  // requestFilamentPresetForSlot ("switch-filament-preset-<n>"). These
-  // previously fell through the exact-match branches above and the switch
-  // was silently dropped after the dirty guard resolved.
-  if (action.startsWith(QStringLiteral("switch-filament-preset-"))) {
-    const int slot = action.mid(QStringLiteral("switch-filament-preset-").size()).toInt();
-    if (slot > 0)
-      requestFilamentPresetForSlot(slot, target);
-    else
-      setCurrentFilamentPreset(target);
     return true;
   }
   if (action == QStringLiteral("switch-printer-preset")) {
@@ -1102,6 +1092,8 @@ QList<QHash<QString, QVariant>> ConfigViewModel::slotFilamentPresetValues() cons
       values.append(presetService_ ? presetService_->presetValues(preset)
                                    : QHash<QString, QVariant>{});
   }
+  for (int slot = 1; slot < count && slot <= additionalFilamentEdits_.size(); ++slot)
+    values[slot].insert(additionalFilamentEdits_.at(slot - 1));
   return values;
 }
 
@@ -1937,6 +1929,7 @@ bool ConfigViewModel::presetIsProjectEmbedded(const QString &name) const
 
 void ConfigViewModel::clearProjectEmbeddedPresets()
 {
+  additionalFilamentEdits_.clear();
   if (!presetService_)
     return;
   const auto names = presetService_->projectPresetNames();
@@ -2808,24 +2801,23 @@ bool ConfigViewModel::requestFilamentPresetForSlot(int slot, const QString &name
       filamentSlotColours_[0].clear();
     return switched;
   }
-  if (queuePendingAction(QStringLiteral("switch-filament-preset-%1").arg(slot), plain))
-  {
-    if (slot >= physicalFilamentSlotCount())
-      setExtruderCount(filamentSlotCount() + slot + 1 - physicalFilamentSlotCount());
-    if (slot >= physicalFilamentSlotCount())
-      return false;
-    if (filamentSlotPresets_.at(slot - 1) == plain)
-      return true;
-    filamentSlotPresets_[slot - 1] = plain;
-    if (slot < filamentSlotColours_.size())
-      filamentSlotColours_[slot].clear();
-    refreshDynamicEnumOptions();
-    emit stateChanged();
-    // A per-slot preset change alters the effective multi-material config.
-    emit sliceAffectingConfigChanged();
+  // Switching an additional slot leaves the edited primary preset intact.
+  if (slot >= physicalFilamentSlotCount())
+    setExtruderCount(filamentSlotCount() + slot + 1 - physicalFilamentSlotCount());
+  if (slot >= physicalFilamentSlotCount())
+    return false;
+  if (filamentSlotPresets_.at(slot - 1) == plain)
     return true;
-  }
-  return false;
+  filamentSlotPresets_[slot - 1] = plain;
+  if (slot <= additionalFilamentEdits_.size())
+    additionalFilamentEdits_[slot - 1].clear();
+  if (slot < filamentSlotColours_.size())
+    filamentSlotColours_[slot].clear();
+  refreshDynamicEnumOptions();
+  emit stateChanged();
+  // A per-slot preset change alters the effective multi-material config.
+  emit sliceAffectingConfigChanged();
+  return true;
 }
 
 ConfigViewModel::FilamentSlots ConfigViewModel::filamentSlots() const
@@ -2834,7 +2826,9 @@ ConfigViewModel::FilamentSlots ConfigViewModel::filamentSlots() const
                       filamentMixedFlags_, filamentMixedComponents_,
                       filamentMixedSublayerRatios_, filamentMixedGradientFlags_,
                       filamentMixedGradientRange_, filamentMixedGradientCurve_,
-                      filamentMixedGradientPerPart_, std::nullopt};
+                      filamentMixedGradientPerPart_, std::nullopt, additionalFilamentEdits_,
+                      printPresetValues_.value("flush_volumes_matrix"),
+                      printPresetValues_.value("flush_volumes_vector")};
   if (tierHasHandEdits(QStringLiteral("filament")))
     state.primaryEdits = filamentPresetValues_;
   return state;
@@ -2845,6 +2839,15 @@ void ConfigViewModel::restoreFilamentSlots(const FilamentSlots &state)
   const bool primaryChanged = currentFilamentPreset_ != state.primaryPreset;
   currentFilamentPreset_ = state.primaryPreset;
   filamentSlotPresets_ = state.additionalPresets;
+  additionalFilamentEdits_ = state.additionalEdits;
+  const auto restoreColumn = [&](const QString &key, const QVariant &value) {
+    if (value.isValid())
+      printPresetValues_.insert(key, value);
+    else
+      printPresetValues_.remove(key);
+  };
+  restoreColumn("flush_volumes_matrix", state.flushMatrix);
+  restoreColumn("flush_volumes_vector", state.flushVolumes);
   filamentSlotColours_ = state.colours;
   filamentMixedFlags_ = state.mixedFlags;
   filamentMixedComponents_ = state.mixedComponents;
@@ -2856,7 +2859,8 @@ void ConfigViewModel::restoreFilamentSlots(const FilamentSlots &state)
   // Mid-migration snapshots can carry short metadata; resize keeps the
   // per-slot arrays aligned with the restored slot vector.
   resizeMixedMetadata(filamentSlotCount());
-  if (primaryChanged)
+  if (primaryChanged || state.primaryEdits.has_value() != tierHasHandEdits(QStringLiteral("filament"))
+      || (state.primaryEdits && *state.primaryEdits != filamentPresetValues_))
   {
     // Sidebar::delete_filament (Plater.cpp:5860) selects the new primary
     // preset after deletion. Undo must also restore its unsaved edit layer.
@@ -2873,8 +2877,8 @@ void ConfigViewModel::restoreFilamentSlots(const FilamentSlots &state)
       filamentPresetValues_ = selectedPresetValuesForTier(tier);
       clearTierHandEdited(tier);
     }
-    mergePresetHierarchy();
   }
+  mergePresetHierarchy();
   // A shrinking restore can strand selectors past the last slot; bring the
   // edited global values back in range before the candidates re-render.
   repairOutOfRangeFilamentSlotKeys(filamentSlotCount());
@@ -2899,14 +2903,38 @@ bool ConfigViewModel::removeFilamentSlotAt(int slot)
   eraseMixedSlot(slot);
 
   auto state = filamentSlots();
+  OWzx::removeProjectFlushSlot(state.flushMatrix, state.flushVolumes, filamentSlotCount(), slot);
   if (slot == 0)
   {
+    // Rebase the surviving slots on their new primary. Slots sharing a
+    // preset normally follow its live edits, but promoting a different
+    // slot must preserve each survivor's effective values.
+    const auto before = slotFilamentPresetValues();
     state.primaryPreset = state.additionalPresets.takeFirst();
     if (state.primaryPreset != currentFilamentPreset_)
       state.primaryEdits.reset();
+    if (!state.additionalEdits.isEmpty() && !state.additionalEdits.first().isEmpty())
+      state.primaryEdits = before.at(1);
+    state.additionalEdits.resize(before.size() - 1);
+    for (int i = 2; i < before.size(); ++i) {
+      const auto &name = state.additionalPresets.at(i - 2);
+      if (name != state.primaryPreset && name != currentFilamentPreset_)
+        continue;
+      const auto base = name == state.primaryPreset ? before.at(1)
+                      : presetService_ ? presetService_->presetValues(name) : QHash<QString, QVariant>{};
+      auto &edits = state.additionalEdits[i - 1];
+      edits.clear();
+      const auto &values = before.at(i);
+      for (auto it = values.cbegin(); it != values.cend(); ++it)
+        if (it.value() != base.value(it.key()))
+          edits.insert(it.key(), it.value());
+    }
   }
   else
     state.additionalPresets.removeAt(slot - 1);
+  const int editIndex = std::max(0, slot - 1);
+  if (editIndex < state.additionalEdits.size())
+    state.additionalEdits.removeAt(editIndex);
   if (slot < state.colours.size())
     state.colours.removeAt(slot);
   restoreFilamentSlots(state);
@@ -2926,6 +2954,8 @@ bool ConfigViewModel::insertPhysicalFilamentSlots(int count)
     return false;
   // Presets omit the primary slot. All other columns include it. The
   // insert position is the same physical/mixed boundary as Plater.cpp:5949.
+  additionalFilamentEdits_.resize(total - 1);
+  additionalFilamentEdits_.insert(insertAt - 1, count, {});
   filamentSlotPresets_.insert(insertAt - 1, count, currentFilamentPreset_);
   for (QStringList *column : {&filamentSlotColours_, &filamentMixedFlags_,
                               &filamentMixedComponents_, &filamentMixedSublayerRatios_,
@@ -3361,12 +3391,8 @@ QVariantMap ConfigViewModel::projectPresetConfigOverlay() const
   overlay.insert(QStringLiteral("printer_preset_id"), currentPrinterPreset_);
   overlay.insert(QStringLiteral("filament_preset_id"), currentFilamentPreset_);
   overlay.insert(QStringLiteral("print_preset_id"), currentPrintPreset_);
-  // NOTE: named slotList — "slots" is a Qt keyword macro (same as above).
-  QStringList slotList;
-  slotList.reserve(filamentSlotPresets_.size() + 1);
-  slotList.append(currentFilamentPreset_);
-  slotList.append(filamentSlotPresets_);
-  overlay.insert(QStringLiteral("filament_presets"), slotList.join(QLatin1Char(';')));
+  const auto slotList = slotFilamentPresetNames();
+  overlay.insert(QStringLiteral("filament_presets"), PresetService::encodeFilamentSlots(slotList));
   // C6: the upstream project-config keys, so Orca/CP read the selection and
   // the per-slot colours back (PresetBundle s_project_options +
   // full_fff_config's *_settings_id). QStringList values are written as
@@ -3400,6 +3426,13 @@ QVariantMap ConfigViewModel::projectPresetConfigOverlay() const
   // Carry the full effective parameter set (printer, filament, print tiers,
   // and project-imported values) through the shared overlay serializer while
   // keeping active GUI slot selections, colours, and mixed metadata on top.
+  if (slotList.size() > 1) {
+    OWzx::SliceConfigInputs inputs;
+    inputs.mergedPresetConfig = globalOptionValues_;
+    inputs.filamentSlotNames = slotList;
+    inputs.filamentSlotValues = slotFilamentPresetValues();
+    owzx::appendProjectConfigOverlay(overlay, OWzx::SliceConfigBuilder::projectFilamentValues(inputs));
+  }
   owzx::appendProjectConfigOverlay(overlay, globalOptionValues_);
   return overlay;
 }
@@ -4923,48 +4956,35 @@ void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
   if (!printer.isEmpty())
     setCurrentPrinterPreset(printer);
 
-  const auto filamentIt = config.find(QStringLiteral("filament_preset_id"));
-  if (filamentIt != config.end() && !filamentIt.value().toString().isEmpty())
-  {
-    const QString name = filamentIt.value().toString();
-    if (presetService_ && presetService_->hasPreset(name))
-      setCurrentFilamentPreset(name);
-  }
-
   const auto process = selectedName(PresetService::PrintCat, QStringLiteral("print_preset_id"),
                                     QStringLiteral("print_settings_id"));
   if (!process.isEmpty())
     setCurrentPrintPreset(process);
 
-  // v5.16 (PSET2-06): restore the per-slot filament preset vector. The key
-  // carries every slot including 0 (the global selection — upstream
-  // filament_presets semantics); the first entry wins over
-  // filament_preset_id when both are present. Upstream 3MFs carry the same
-  // vector as filament_settings_id.
+  // Decode each slot before resolving aliases. A missing first entry
+  // never promotes a later material to the global selection.
+  const auto local = config.value(QStringLiteral("filament_presets"));
+  const auto upstream = PresetService::decodeFilamentSlots(config.value(QStringLiteral("filament_settings_id")));
   QStringList slotNames;
-  const auto slotsIt = config.find(QStringLiteral("filament_presets"));
-  if (slotsIt != config.end())
-    slotNames = slotsIt.value().toString().split(QLatin1Char(';'), Qt::SkipEmptyParts);
-  else if (config.contains(QStringLiteral("filament_settings_id")))
-    slotNames = config.value(QStringLiteral("filament_settings_id")).toStringList();
-  {
-    if (!slotNames.isEmpty())
-    {
-      const QString globalName = plainPresetName(slotNames.first());
-      if (!globalName.isEmpty() && presetService_ && presetService_->hasPreset(globalName))
-        setCurrentFilamentPreset(globalName);
-      QStringList rest;
-      rest.reserve(slotNames.size() - 1);
-      for (int i = 1; i < slotNames.size(); ++i)
-        rest.append(plainPresetName(slotNames.at(i)));
-      filamentSlotPresets_ = rest;
-    }
+  if (presetService_) {
+    const auto filaments = presetService_->resolveProjectFilaments(
+        local, upstream, config.value(QStringLiteral("filament_preset_id")));
+    if (!filaments.selected.isEmpty())
+      setCurrentFilamentPreset(filaments.selected);
+    if (local.isValid() || !upstream.isEmpty())
+      slotNames = filaments.names;
+  } else {
+    slotNames = PresetService::decodeFilamentSlots(local);
+    if (slotNames.isEmpty())
+      slotNames = upstream;
   }
+  if (!slotNames.isEmpty())
+    filamentSlotPresets_ = slotNames.mid(1);
 
   // C6: per-slot colours (upstream project_config.filament_colour). Entries
   // equal to the slot preset's own colour stay implicit.
   filamentSlotColours_.clear();
-  const QStringList colours = config.value(QStringLiteral("filament_colour")).toStringList();
+  const QStringList colours = PresetService::decodeFilamentSlots(config.value(QStringLiteral("filament_colour")));
   for (int slot = 0; slot < colours.size() && slot < filamentSlotCount(); ++slot)
   {
     const QString c = colours.at(slot).trimmed();
@@ -5027,10 +5047,32 @@ void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
     }
   }
 
+  // Project vectors are flattened by slot (and sometimes by nozzle
+  // variant). Split them once, before applying the remaining print keys.
+  QSet<QString> consumed;
+  if (!slotNames.isEmpty())
+    additionalFilamentEdits_.clear();
+  if (slotNames.size() > 1) {
+    OWzx::SliceConfigInputs inputs;
+    inputs.filamentSlotNames = slotNames;
+    inputs.filamentSlotValues = slotFilamentPresetValues();
+    const auto defaults = OWzx::SliceConfigBuilder::projectFilamentValues(inputs);
+    auto edits = OWzx::splitProjectFilamentColumns(config, defaults, slotNames);
+    consumed = std::move(edits.consumed);
+    if (!edits.bySlot.first().isEmpty()) {
+      filamentPresetValues_.insert(edits.bySlot.first());
+      markTierHandEdited(QStringLiteral("filament"));
+    }
+    edits.bySlot.removeFirst();
+    additionalFilamentEdits_ = std::move(edits.bySlot);
+  }
+
   // Apply remaining config keys into the editable print-tier state.
   for (auto it = config.constBegin(); it != config.constEnd(); ++it)
   {
     const QString &key = it.key();
+    if (consumed.contains(key))
+      continue;
     // Skip meta keys that aren't real config options
     if (key == QStringLiteral("printer_preset_id") ||
         key == QStringLiteral("filament_preset_id") ||

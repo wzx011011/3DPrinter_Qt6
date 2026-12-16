@@ -72,6 +72,9 @@ public:
       const QHash<QString, QVariant> &mergedPreset,
       const Slic3r::DynamicPrintConfig *plateCfg);
 
+  // Project-level vectors for multi-filament export and CLI preset layering.
+  static QHash<QString, QVariant> projectFilamentValues(const SliceConfigInputs &inputs);
+
   // Assembles the full normalized DynamicPrintConfig for a slice worker run
   // from a value snapshot captured on the GUI thread.
   static Slic3r::DynamicPrintConfig buildSlicePrintConfig(

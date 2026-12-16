@@ -62,8 +62,16 @@ QStringList coStringSlots(const QVariant &value)
 {
   if (!value.isValid() || value.isNull())
     return {};
-  if (value.typeId() == QMetaType::QStringList || value.typeId() == QMetaType::QVariantList)
+  if (value.typeId() == QMetaType::QStringList)
     return value.toStringList();
+  if (value.typeId() == QMetaType::QVariantList) {
+    const auto entries = value.toList();
+    QStringList names;
+    names.reserve(entries.size());
+    for (const auto &entry : entries)
+      names.append(entry.toString());
+    return names;
+  }
 
   std::vector<std::string> decoded;
   if (!Slic3r::unescape_strings_cstyle(value.toString().toStdString(), decoded))
@@ -3250,6 +3258,72 @@ bool PresetService::adoptProjectEmbeddedPreset(int category, const QString &name
   return true;
 }
 
+QString PresetService::encodeFilamentSlots(const QStringList &names)
+{
+  if (names.isEmpty())
+    return {};
+  std::vector<std::string> entries;
+  entries.reserve(size_t(names.size()));
+  for (const auto &name : names)
+    entries.push_back(name.toStdString());
+  return QString::fromStdString(Slic3r::escape_strings_cstyle(entries));
+}
+
+QStringList PresetService::decodeFilamentSlots(const QVariant &value)
+{
+  return coStringSlots(value);
+}
+
+QString PresetService::resolveProjectPresetName(int category, const QString &raw) const
+{
+  QString plain = raw.trimmed();
+  const QString incompatibleSuffix = QStringLiteral(" (不兼容)");
+  if (plain.endsWith(incompatibleSuffix))
+    plain.chop(incompatibleSuffix.size());
+  plain = plain.trimmed();
+  if (plain.isEmpty())
+    return {};
+  const QString resolved = resolvePresetName(plain);
+  return presetCategory(resolved) == category ? resolved : QString{};
+}
+
+PresetService::ProjectFilamentSelection PresetService::resolveProjectFilaments(
+    const QVariant &local, const QStringList &upstream, const QVariant &primary) const
+{
+  // Older OWzx projects joined unescaped names. The paired native array
+  // identifies literal delimiters and quotes without guessing slot boundaries.
+  const bool legacy = local.typeId() == QMetaType::QString && !upstream.isEmpty()
+                      && local.toString() == upstream.join(QLatin1Char(';'));
+  auto names = legacy ? upstream : decodeFilamentSlots(local);
+  // A legacy unescaped name starting with a quote can fail the C-style
+  // parser. Only fall back to raw separators when no native vector survives.
+  if (names.isEmpty() && upstream.isEmpty() && local.typeId() == QMetaType::QString
+      && !local.toString().trimmed().isEmpty())
+    names = local.toString().split(QLatin1Char(';'), Qt::KeepEmptyParts);
+  if (names.isEmpty())
+    names = upstream;
+  QString selected = resolveProjectPresetName(FilamentCat, names.value(0));
+  if (selected.isEmpty()) {
+    selected = resolveProjectPresetName(FilamentCat, upstream.value(0));
+    if (!selected.isEmpty() && !names.value(0).isEmpty())
+      names = upstream;
+  }
+  if (selected.isEmpty())
+    selected = resolveProjectPresetName(FilamentCat, firstScalarSlot(primary));
+  if (!selected.isEmpty()) {
+    if (names.isEmpty())
+      names.append(selected);
+    else
+      names[0] = selected;
+  }
+  for (qsizetype i = 1; i < names.size(); ++i) {
+    const auto canonical = resolveProjectPresetName(FilamentCat, names.at(i));
+    if (!canonical.isEmpty())
+      names[i] = canonical;
+  }
+  return {std::move(names), selected};
+}
+
 QVariantMap PresetService::applyProjectPresetSelection(const QVariantMap &project, const QVariantList &embedded)
 {
   QVariantMap resolvedIds;
@@ -3276,22 +3350,11 @@ QVariantMap PresetService::applyProjectPresetSelection(const QVariantMap &projec
   if (project.isEmpty())
     return resolvedIds;
 
-  const auto resolveValid = [this](int category, const QString &raw) -> QString {
-    QString plain = raw.trimmed();
-    const QString incompatibleSuffix = QStringLiteral(" (不兼容)");
-    if (plain.endsWith(incompatibleSuffix))
-      plain.chop(incompatibleSuffix.size());
-    plain = plain.trimmed();
-    if (plain.isEmpty())
-      return {};
-    const QString resolved = resolvePresetName(plain);
-    return (!resolved.isEmpty() && presetCategory(resolved) == category) ? resolved : QString{};
-  };
   const auto selectedScalar = [&](int category, const QString &localKey,
                                   const QString &upstreamKey) -> QString {
     for (const QString &key : {localKey, upstreamKey})
     {
-      const QString resolved = resolveValid(category, firstScalarSlot(project.value(key)));
+      const QString resolved = resolveProjectPresetName(category, firstScalarSlot(project.value(key)));
       if (!resolved.isEmpty())
         return resolved;
     }
@@ -3326,39 +3389,13 @@ QVariantMap PresetService::applyProjectPresetSelection(const QVariantMap &projec
     resolvedIds.insert(QStringLiteral("print_settings_id"), process);
   }
 
-  // Follow ConfigViewModel::applyProjectConfig: filament_presets[0] wins when
-  // present; otherwise filament_settings_id[0] overrides filament_preset_id.
-  // Keep full slot vectors (empty slots, literal semicolons, unknown entries)
-  // while canonicalizing resolved preset names and aliases.
-  const QStringList local = coStringSlots(project.value(QStringLiteral("filament_presets")));
-  const QStringList upstream = coStringSlots(project.value(QStringLiteral("filament_settings_id")));
-  QStringList names = local.isEmpty() ? upstream : local;
-  QString selected = resolveValid(FilamentCat, local.value(0));
-  if (selected.isEmpty())
-  {
-    selected = resolveValid(FilamentCat, upstream.value(0));
-    if (!selected.isEmpty())
-      names = upstream;
-  }
-  if (selected.isEmpty())
-    selected = resolveValid(FilamentCat, firstScalarSlot(project.value(QStringLiteral("filament_preset_id"))));
-
-  if (!selected.isEmpty())
-  {
-    m_selectedPresets[FilamentCat] = selected;
-    if (names.isEmpty())
-      names.append(selected);
-    else
-      names[0] = selected;
-  }
-  for (qsizetype i = 1; i < names.size(); ++i)
-  {
-    const auto canonical = resolveValid(FilamentCat, names.at(i));
-    if (!canonical.isEmpty())
-      names[i] = canonical;
-  }
-  if (!names.isEmpty() && (!selected.isEmpty() || names != upstream))
-    resolvedIds.insert(QStringLiteral("filament_settings_id"), names);
+  const auto upstream = decodeFilamentSlots(project.value(QStringLiteral("filament_settings_id")));
+  const auto filaments = resolveProjectFilaments(project.value(QStringLiteral("filament_presets")),
+                                                 upstream, project.value(QStringLiteral("filament_preset_id")));
+  if (!filaments.selected.isEmpty())
+    m_selectedPresets[FilamentCat] = filaments.selected;
+  if (!filaments.names.isEmpty() && (!filaments.selected.isEmpty() || filaments.names != upstream))
+    resolvedIds.insert(QStringLiteral("filament_settings_id"), filaments.names);
   return resolvedIds;
 }
 

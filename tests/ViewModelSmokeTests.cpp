@@ -4050,6 +4050,15 @@ void ViewModelSmokeTests::presetDefaultsFollowSelectedPrinter()
   const QString colour = QStringLiteral("#42A7D1");
   QVERIFY(config.requestFilamentPresetForSlot(1, petg));
   QVERIFY(config.setFilamentColourForSlot(1, colour));
+  const auto sliceConfig = [](ConfigViewModel &vm) {
+    OWzx::SliceConfigInputs inputs;
+    inputs.mergedPresetConfig = vm.mergedConfigValues();
+    inputs.filamentSlotNames = vm.slotFilamentPresetNames();
+    inputs.filamentSlotValues = vm.slotFilamentPresetValues();
+    inputs.filamentSlotColours = vm.slotFilamentColours();
+    inputs.mixedFilamentConfig = vm.mixedFilamentConfigOverlay();
+    return OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+  };
   for (const auto &machine : {k1c, cr10, k1c}) {
     if (machine != config.currentPrinterPreset())
       QVERIFY2(config.requestCurrentPrinterPreset(machine), qPrintable(config.lastPresetError()));
@@ -4072,13 +4081,7 @@ void ViewModelSmokeTests::presetDefaultsFollowSelectedPrinter()
     QCOMPARE(config.filamentPresetForSlot(1), expected);
     QCOMPARE(config.filamentSlotCompatibility(), (QList<int>{1, 1}));
     QCOMPARE(config.filamentColourForSlot(1), colour);
-    OWzx::SliceConfigInputs inputs;
-    inputs.mergedPresetConfig = merged;
-    inputs.filamentSlotNames = config.slotFilamentPresetNames();
-    inputs.filamentSlotValues = config.slotFilamentPresetValues();
-    inputs.filamentSlotColours = config.slotFilamentColours();
-    inputs.mixedFilamentConfig = config.mixedFilamentConfigOverlay();
-    const auto engine = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+    const auto engine = sliceConfig(config);
     QCOMPARE(QString::fromStdString(engine.opt_string("filament_settings_id", 1)), expected);
     QCOMPARE(QString::fromStdString(engine.opt_string("filament_colour", 1)), colour);
     QCOMPARE(engine.opt_int("nozzle_temperature", 1), machine == k1c ? 250 : 220);
@@ -4097,6 +4100,42 @@ void ViewModelSmokeTests::presetDefaultsFollowSelectedPrinter()
   QVERIFY(config.requestCurrentPrinterPreset(cr10));
   QCOMPARE(config.currentPrintPreset(), QStringLiteral("0.20mm Standard @Creality CR-10 0.4 nozzle"));
   QCOMPARE(config.mergedConfigValues().value("layer_height").toDouble(), 0.20);
+
+  // Reopening a composed project must not multiply its per-slot columns.
+  QVERIFY(config.requestCurrentPrinterPreset(k1c));
+  const QString pla = QStringLiteral("Generic PLA @K1C-all");
+  QVERIFY(config.requestCurrentFilamentPreset(pla));
+  auto overlay = config.projectPresetConfigOverlay();
+  overlay.insert("nozzle_temperature", QStringList{"213", "247"});
+  const auto checkColumns = [&](ConfigViewModel &vm, const QString &material, int temperature) {
+    const auto engine = sliceConfig(vm);
+    const auto saved = vm.projectPresetConfigOverlay();
+    QCOMPARE(saved.value("filament_settings_id").toStringList(), (QStringList{pla, material}));
+    QCOMPARE(saved.value("nozzle_temperature").toStringList(),
+             (QStringList{"213", QString::number(temperature)}));
+    QCOMPARE(saved.value("filament_self_index").toStringList(), (QStringList{"1", "2"}));
+    QCOMPARE(saved.value("filament_extruder_variant").toStringList().size(), 2);
+    const auto *indices = engine.option<Slic3r::ConfigOptionInts>("filament_self_index");
+    const auto *variants = engine.option<Slic3r::ConfigOptionStrings>("filament_extruder_variant");
+    const auto *temps = engine.option<Slic3r::ConfigOptionInts>("nozzle_temperature");
+    QVERIFY(indices && variants && temps);
+    QCOMPARE(indices->values, (std::vector<int>{1, 2}));
+    QCOMPARE(variants->values.size(), size_t(2));
+    QCOMPARE(temps->values, (std::vector<int>{213, temperature}));
+  };
+  for (int pass = 0; pass < 2; ++pass) {
+    ProjectService reopened;
+    ConfigViewModel restored(&presets, &reopened);
+    restored.applyProjectConfig(QHash<QString, QVariant>(overlay.begin(), overlay.end()));
+    checkColumns(restored, petg, 247);
+    if (QTest::currentTestFailed()) return;
+    overlay = restored.projectPresetConfigOverlay();
+    if (pass == 1) {
+      const QString tpu = QStringLiteral("CR-TPU @K1C-all");
+      QVERIFY(restored.requestFilamentPresetForSlot(1, tpu));
+      checkColumns(restored, tpu, 220);
+    }
+  }
 }
 
 void ViewModelSmokeTests::presetServiceSelectionPersistsAcrossInstances()
@@ -5228,11 +5267,14 @@ void ViewModelSmokeTests::filamentSlotVectorResizesAndPersistsWithProject()
   // Project overlay carries the whole slot vector.
   const QVariantMap overlay = config.projectPresetConfigOverlay();
   QVERIFY(overlay.contains(QStringLiteral("filament_presets")));
-  const QStringList overlaySlots = overlay.value(QStringLiteral("filament_presets")).toString()
-                                       .split(QLatin1Char(';'));
-  QCOMPARE(overlaySlots.size(), 3);
-  QCOMPARE(overlaySlots.first(), config.currentFilamentPreset());
-  QCOMPARE(overlaySlots.last(), other);
+  const QStringList expected{config.currentFilamentPreset(), config.currentFilamentPreset(), other};
+  QCOMPARE(overlay.value(QStringLiteral("filament_settings_id")).toStringList(), expected);
+  std::vector<std::string> decoded;
+  QVERIFY(Slic3r::unescape_strings_cstyle(
+      overlay.value(QStringLiteral("filament_presets")).toString().toStdString(), decoded));
+  QCOMPARE(qsizetype(decoded.size()), expected.size());
+  for (qsizetype i = 0; i < expected.size(); ++i)
+    QCOMPARE(QString::fromStdString(decoded.at(i)), expected.at(i));
 
   // Collapse the slots, then restore via the project config path.
   config.setExtruderCount(1);
@@ -5240,8 +5282,50 @@ void ViewModelSmokeTests::filamentSlotVectorResizesAndPersistsWithProject()
   QHash<QString, QVariant> projectConfig;
   projectConfig.insert(QStringLiteral("filament_presets"),
                        overlay.value(QStringLiteral("filament_presets")));
+  const QStringList matrix{"0", "100", "300", "110", "0", "200", "310", "210", "0"};
+  const QStringList volumes{"10", "20", "30", "40", "50", "60"};
+  projectConfig.insert("flush_volumes_matrix", matrix);
+  projectConfig.insert("flush_volumes_vector", volumes);
   config.applyProjectConfig(projectConfig);
   QCOMPARE(config.filamentPresetForSlot(2), other);
+
+  // Dropping B must retain both directions of A ↔ C and C's load/unload pair.
+  const auto original = config.filamentSlots();
+  QVERIFY(config.removeFilamentSlotAt(1));
+  QCOMPARE(config.filamentPresetForSlot(1), other);
+  const auto saved = config.projectPresetConfigOverlay();
+  QCOMPARE(saved.value("flush_volumes_matrix").toStringList(), (QStringList{"0", "300", "310", "0"}));
+  QCOMPARE(saved.value("flush_volumes_vector").toStringList(), (QStringList{"10", "20", "50", "60"}));
+  OWzx::SliceConfigInputs inputs;
+  inputs.mergedPresetConfig = config.mergedConfigValues();
+  inputs.filamentSlotNames = config.slotFilamentPresetNames();
+  inputs.filamentSlotValues = config.slotFilamentPresetValues();
+  inputs.filamentSlotColours = config.slotFilamentColours();
+  inputs.mixedFilamentConfig = config.mixedFilamentConfigOverlay();
+  const auto engine = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+  const auto *flush = engine.option<Slic3r::ConfigOptionFloats>("flush_volumes_matrix");
+  const auto *pairs = engine.option<Slic3r::ConfigOptionFloats>("flush_volumes_vector");
+  QVERIFY(flush && pairs);
+  QCOMPARE(flush->values, (std::vector<double>{0, 300, 310, 0}));
+  QCOMPARE(pairs->values, (std::vector<double>{10, 20, 50, 60}));
+  config.restoreFilamentSlots(original);
+  const auto restored = config.projectPresetConfigOverlay();
+  QCOMPARE(restored.value("filament_settings_id").toStringList(), expected);
+  QCOMPARE(restored.value("flush_volumes_matrix").toStringList(), matrix);
+  QCOMPARE(restored.value("flush_volumes_vector").toStringList(), volumes);
+
+  // Promoting a slot with project-specific overrides must not change
+  // another slot using the same factory filament.
+  const QString pla = QStringLiteral("Generic PLA @K1C-all");
+  config.applyProjectConfig({{"filament_settings_id", QStringList{pla, pla, pla}},
+                             {"nozzle_temperature", QStringList{"220", "230", "220"}}});
+  const auto sameMaterial = config.filamentSlots();
+  QVERIFY(config.removeFilamentSlotAt(0));
+  QCOMPARE(config.projectPresetConfigOverlay().value("nozzle_temperature").toStringList(),
+           (QStringList{"230", "220"}));
+  config.restoreFilamentSlots(sameMaterial);
+  QCOMPARE(config.projectPresetConfigOverlay().value("nozzle_temperature").toStringList(),
+           (QStringList{"220", "230", "220"}));
 }
 
 // C6 (review 2026-11-03): the plater colour chip edits the PROJECT's
@@ -8138,6 +8222,18 @@ void ViewModelSmokeTests::projectOnlyPresetsFollowProjectLifetime()
   QCOMPARE(presets->presetValue(first, layer).toDouble(), .17);
   QCOMPARE(presets->presetValue(second, layer).toDouble(), .27);
 
+  // A semicolon inside a project preset name must not create a third slot.
+  const QString primary = config->currentFilamentPreset();
+  const QString material = QStringLiteral("Embedded;PLA");
+  const QString colour = QStringLiteral("#42A7D1");
+  QVERIFY2(config->saveEditedPresetAs(PresetService::FilamentCat, material, false, true),
+           qPrintable(config->lastPresetError()));
+  QVERIFY(config->requestCurrentFilamentPreset(primary));
+  config->setExtruderCount(2);
+  QVERIFY(config->requestFilamentPresetForSlot(1, material));
+  QVERIFY(config->setFilamentColourForSlot(1, colour));
+  QVERIFY(project->setScopedOptionValue(0, -1, QStringLiteral("extruder"), 2));
+
   // Capture before a manual save to catch stale project-preset snapshots.
   const QList<int> nozzleMap{1, 0};
   const QList<int> volumeMap{0, 1};
@@ -8165,6 +8261,9 @@ void ViewModelSmokeTests::projectOnlyPresetsFollowProjectLifetime()
   QVERIFY(project->currentProjectPath().isEmpty());
   QVERIFY(!presets->hasPreset(first));
   QVERIFY(!presets->hasPreset(second));
+  QVERIFY(!presets->hasPreset(material));
+  config->setExtruderCount(1);
+  QCOMPARE(config->filamentSlotCount(), 1);
   QCOMPARE(config->currentPrintPreset(), original);
   auto *document = qobject_cast<ProjectViewModel *>(ctx.projectViewModel());
   QVERIFY(document);
@@ -8176,6 +8275,10 @@ void ViewModelSmokeTests::projectOnlyPresetsFollowProjectLifetime()
   QCOMPARE(document->currentProjectPath(), path);
   QVERIFY(!document->isDirty());
   QCOMPARE(config->currentPrintPreset(), second);
+  QVERIFY(config->presetIsProjectEmbedded(material));
+  QCOMPARE(config->slotFilamentPresetNames(), (QStringList{primary, material}));
+  QCOMPARE(config->filamentColourForSlot(1), colour);
+  QCOMPARE(project->scopedOptionValue(0, -1, QStringLiteral("extruder")).toInt(), 2);
   QVERIFY(config->editedPresetIsProjectEmbedded(cat));
   QVERIFY(config->presetIsProjectEmbedded(first));
   QCOMPARE(presets->presetInherits(first), firstParent);

@@ -551,3 +551,14 @@ macOS 27.0 arm64、Qt 6.12.0、Release，关闭 QML 热加载。合并工作树�
 - 定向离屏日志位于 `build/mac27preset/{vm,ui,audit}.log`，原生侧栏和向导验收见 `build/mac27metal-5LLv1f/run.log`。使用独立测试进程和配置目录。未在上批仍打开的系统导出框发送输入。
 
 MAC-26 与 MAC-27 在 macOS 27.0 合并验收，全量构建和离屏 CTest 29/29，Qt 统计 1,360 通过、零失败、零跳过，用时 310.00 秒。单独验收的 VisualRegressionTests 未纳入。见 `build/mac27batch-B2zUtu`。对照 MAC-25，本机三轮 PerfBench 中位数，200 万面加载 53 → 53 ms，40 万面切片 485 → 483 ms，预览解析 34 → 33 ms。临时签名 DMG 的 SHA-256 为 `95ae92bf305807ade6f438b9e79e8dc39b9af72c67f020e4185f3982b3b7da89`，隔离副本通过 283 个 arm64 文件校验、CLI 工程保存与重开、248,476 字节 G-code 校验。新版 DMG 原生窗口导出、重开尚待验证。
+
+### MAC-28 多槽工程与命令行切片
+
+- `CliTests::dualFilamentSliceAndProjectReload` 把 Block20XY 的六类挤出角色分配给第二槽。K1C 0.4 使用 Generic PLA 与 HP Ultra PLA，直接切片和从 3MF 重开均检查 `T1`、`M109 S230`、两列温度与流量。显式覆盖时检查 `M109 S233`、保留首槽自定义颜色、补齐第二槽颜色。替换为 CR-PETG 时应报告温度不兼容且无 G-code。另测 65 项耗材、颜色或喷头输入均拒绝。
+- `ViewModelSmokeTests::presetDefaultsFollowSelectedPrinter` 连续还原两次工程参数，检查喷头变体与自索引列数、213/247°C 的保存值及引擎配置。只换第二槽为 TPU 后应为 213/220°C。`filamentSlotVectorResizesAndPersistsWithProject` 从三槽删除中间槽，核对两方向冲刷量 300/310 及装卸量，再恢复三槽快照。`projectOnlyPresetsFollowProjectLifetime` 用含分号的内嵌耗材名保存并读取真实 3MF。
+- 上游依据为 `PresetBundle::full_fff_config` 的逐耗材变体排列，以及 `PresetBundle.cpp:8644–8690` 的冲刷矩阵尺寸与删除映射。以上检查覆盖生成的打印指令，不含实机打印。
+- 三槽同用 Generic PLA 且工程温度为 220/230/220°C 时，删除首槽应保留 230/220°C，撤销应恢复原三列。
+
+2026-12-17，macOS 27.0 Release，证据目录 `build/mac28final-7Dg2TN`。与 MAC-27 同机三轮 PerfBench 中位数对照，200 万面加载 53 → 51 ms，40 万面切片 483 → 481 ms，预览解析 33 → 34 ms。临时签名 DMG 的 SHA-256 为 `4645507b4f9e70c8e576f2cda4896f4d30551ca0dfe6beee08e5aa178bdb2654`，隔离安装通过 283 个 arm64 文件审计和 248,476 字节单槽 G-code 校验。另从只读挂载卷运行包内 CLI，双槽直接切片与重开 3MF 后各 8,970 条可执行指令，去注释及行首尾空白后逐条相同，按 LF 连接的 SHA-256 均为 `abf619cbdfa5d9e4d53bc4fb3606d89e4404d988848875722304f56948ad71fd`。本版原生 GUI 保存及重开待验。
+
+最终构建后，离屏 CTest 29/29 通过，Qt 统计 1,366 通过、零失败、零跳过，耗时 341.89 秒。按 macOS 构建规则排除 Windows 视觉基线套件 VisualRegressionTests。

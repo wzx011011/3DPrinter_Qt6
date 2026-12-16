@@ -1,6 +1,7 @@
 ﻿#include "CliRunner.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
+#include "core/services/SliceConfigBuilder.h"
 #include "core/services/SliceArtifactExtractor.h"  // Batch 4A slice_info hand-off
 #include "core/services/PresetService.h"
 #include "core/util/PrintableArea.h" // owzx::flatPointCoordsString (XxY preset points)
@@ -14,6 +15,8 @@
 #include <algorithm>
 #include <cmath>
 #include <initializer_list>
+#include <optional>
+#include <utility>
 
 #include <libslic3r/Model.hpp>
 #include <libslic3r/Print.hpp>
@@ -31,7 +34,7 @@
 namespace {
 // Resolve a bed within each layer so a legacy bed_shape override can replace
 // a lower-priority printable_area without ever reaching the engine as a key.
-QHash<QString, QVariant> buildMergedPresetConfig(
+std::optional<QHash<QString, QVariant>> buildMergedPresetConfig(
     const QVariantMap &project, const QVariantList &embedded,
     const QHash<QString, QVariant> &settings, const QHash<QString, QString> &overrides)
 {
@@ -82,6 +85,50 @@ QHash<QString, QVariant> buildMergedPresetConfig(
     merged.insert(QStringLiteral("filament_settings_id"), QStringList{filament});
     merged.insert(QStringLiteral("filament_colour"), QStringList{presets.filamentColourForPreset(filament)});
     merged.insert(QStringLiteral("print_settings_id"), process);
+    // A project's process settings and explicit CLI arrays override
+    // filament defaults. Resolve every slot before applying those layers.
+    const auto names = resolvedIds.value(QStringLiteral("filament_settings_id")).toStringList();
+    // GCode sizes the flush matrix from colours² × nozzles. Reject oversized
+    // input before constructing either the per-slot config or that matrix.
+    const auto exceedsLimit = [](const char *key, qsizetype count) {
+        constexpr auto limit = qsizetype(MAXIMUM_EXTRUDER_NUMBER);
+        if (count <= limit)
+            return false;
+        QTextStream(stderr) << "Error: " << key << " has " << count
+                            << " entries, maximum is " << limit << "\n";
+        return true;
+    };
+    const auto colourKey = QStringLiteral("filament_colour");
+    auto colours = PresetService::decodeFilamentSlots(authored.value(colourKey));
+    const auto nozzleKey = QStringLiteral("nozzle_diameter");
+    const auto diameters = authored.value(nozzleKey, merged.value(nozzleKey));
+    QStringList parts;
+    const auto nozzleText = owzx::formatProjectConfigArray(diameters, parts)
+        ? parts.join(QLatin1Char(',')) : diameters.toString();
+    // Uninstalled names can survive only in the authored settings.
+    const auto materialCount = names.isEmpty()
+        ? PresetService::decodeFilamentSlots(authored.value(QStringLiteral("filament_settings_id"))).size()
+        : names.size();
+    if (exceedsLimit("filament_settings_id", materialCount)
+        || exceedsLimit("filament_colour", colours.size())
+        || exceedsLimit("nozzle_diameter", nozzleText.count(QLatin1Char(',')) + 1))
+        return std::nullopt;
+
+    if (names.size() > 1) {
+        OWzx::SliceConfigInputs inputs;
+        inputs.mergedPresetConfig = merged;
+        inputs.filamentSlotNames = names;
+        for (const auto &name : names) {
+            const bool known = presets.presetCategory(name) == PresetService::FilamentCat;
+            inputs.filamentSlotValues.append(known ? presets.presetValues(name) : QHash<QString, QVariant>{});
+            inputs.filamentSlotColours.append(known ? presets.filamentColourForPreset(name) : QString{});
+        }
+        apply(merged, OWzx::SliceConfigBuilder::projectFilamentValues(inputs));
+        if (authored.contains(colourKey) && colours.size() < names.size()) {
+            colours.append(inputs.filamentSlotColours.mid(colours.size()));
+            authored.insert(colourKey, colours);
+        }
+    }
     apply(merged, authored);
     apply(merged, resolvedIds);
     if (!merged.contains(area))
@@ -388,8 +435,11 @@ int CliRunner::run()
         QHash<QString, QVariant> settings;
         if (!loadSettingsPath_.isEmpty() && !loadSettingsJson(loadSettingsPath_, settings))
             return CLI_CONFIG_FILE_ERROR;
-        mergedConfig_ = buildMergedPresetConfig(
+        auto config = buildMergedPresetConfig(
             projectPresetSelection_, projectEmbeddedPresets_, settings, configOverrides_);
+        if (!config)
+            return CLI_CONFIG_FILE_ERROR;
+        mergedConfig_ = std::move(*config);
     }
 
     // Phase 241 (CLI-01): pre-slice transforms run after loading, before

@@ -329,7 +329,7 @@ QVariantMap readProjectPresetSelection(const QString &archivePath)
       if (isBoolean(optDef))
         for (QString &entry : list)
           entry = owzx::projectBoolToken(entry);
-      if (optDef && optDef->type == Slic3r::coStrings)
+      if ((optDef && optDef->type == Slic3r::coStrings) || key == "filament_presets")
         selection.insert(key, list);
       else if (list.size() == 1)
         selection.insert(key, list.front());

@@ -308,6 +308,8 @@ public:
     // Only unsaved primary edits belong to the undo snapshot. Clean slots
     // resolve their preset from the store when they become primary.
     std::optional<QHash<QString, QVariant>> primaryEdits;
+    QList<QHash<QString, QVariant>> additionalEdits;
+    QVariant flushMatrix, flushVolumes;
   };
   FilamentSlots filamentSlots() const;
   void restoreFilamentSlots(const FilamentSlots &state);
@@ -993,6 +995,7 @@ private:
   QString currentPrintPreset_;
   /// v5.16 (CIRC-04): slots 1..N; slot 0 is currentFilamentPreset_ itself.
   QStringList filamentSlotPresets_;
+  QList<QHash<QString, QVariant>> additionalFilamentEdits_;
   /// C6: project-level per-slot colour overrides (index = slot, slot 0 =
   /// filament 1). Empty entry = use the slot preset's colour.
   QStringList filamentSlotColours_;

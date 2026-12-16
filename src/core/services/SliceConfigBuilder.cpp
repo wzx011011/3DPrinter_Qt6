@@ -4,6 +4,7 @@
 #include <libslic3r/PrintConfig.hpp>
 
 #include "SliceConfigBuilder.h"
+#include "FilamentFlushConfig.h"
 #include "core/util/PrintableArea.h"
 #include "core/util/ProjectConfigOverlay.h"
 
@@ -397,17 +398,17 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::makeResolvedPlateConfig(
   return config;
 }
 
-Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
+static Slic3r::DynamicPrintConfig buildFilamentBase(
     const SliceConfigInputs &inputs)
 {
   Slic3r::DynamicPrintConfig config = Slic3r::DynamicPrintConfig::full_print_config();
-  restoreGenericEnumMaps(config);
+  SliceConfigBuilder::restoreGenericEnumMaps(config);
 
   if (owzx::isValidPrintableArea(inputs.bedPoints))
     setPrintableArea(config, inputs.bedPoints);
 
   if (!inputs.mergedPresetConfig.isEmpty())
-    injectPresetConfig(config, inputs.mergedPresetConfig);
+    SliceConfigBuilder::injectPresetConfig(config, inputs.mergedPresetConfig);
 
   // Multi-filament composition mirrors upstream PresetBundle::full_fff_config
   // with apply_extruder=false (PresetBundle.cpp full_fff_config else-branch):
@@ -438,7 +439,7 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
           if (std::none_of(inputs.filamentSlotValues.cbegin(), inputs.filamentSlotValues.cend(),
                            [&](const auto &values) { return values.contains(name); }))
             continue;
-          auto empty = parseFilamentOverride(*def, QStringLiteral("nil"));
+          auto empty = SliceConfigBuilder::parseFilamentOverride(*def, QStringLiteral("nil"));
           if (!empty)
             throw std::runtime_error("Cannot initialize filament override: " + key);
           config.set_key_value(key, empty.release());
@@ -450,7 +451,7 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
           slot.set_key_value(key, source->clone());
     }
     for (int i = 0; i < slotCount; ++i)
-      injectPresetConfig(slotConfigs[size_t(i)], inputs.filamentSlotValues.at(i));
+      SliceConfigBuilder::injectPresetConfig(slotConfigs[size_t(i)], inputs.filamentSlotValues.at(i));
 
     // Per-slot variant counts drive filament_self_index (upstream:
     // filament_variant_count from each preset's filament_extruder_variant).
@@ -556,6 +557,39 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
       colours.push_back(colour.toStdString());
     config.set_key_value("filament_colour", new Slic3r::ConfigOptionStrings(colours));
   }
+
+  return config;
+}
+
+QHash<QString, QVariant> SliceConfigBuilder::projectFilamentValues(const SliceConfigInputs &inputs)
+{
+  // Use exactly the same per-variant layout for a portable project and a
+  // live GUI slice. vserialize preserves nil columns and literal scripts.
+  QHash<QString, QVariant> values;
+  if (inputs.filamentSlotValues.size() < 2)
+    return values;
+  const auto config = buildFilamentBase(inputs);
+  const auto capture = [&](const std::string &key) {
+    const auto *option = dynamic_cast<const Slic3r::ConfigOptionVectorBase *>(config.option(key));
+    if (!option || option->size() == 0)
+      return;
+    QStringList columns;
+    for (const auto &text : option->vserialize())
+      columns.append(QString::fromStdString(text));
+    values.insert(QString::fromStdString(key), columns);
+  };
+  for (const auto &key : Slic3r::Preset::filament_options())
+    if (key != "compatible_prints" && key != "compatible_printers")
+      capture(key);
+  for (const char *key : {"filament_self_index", "filament_map", "filament_volume_map", "filament_colour"})
+    capture(key);
+  return values;
+}
+
+Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
+    const SliceConfigInputs &inputs)
+{
+  auto config = buildFilamentBase(inputs);
 
   // v2.5.3 B4 (混色): the 7 project-level mixed-filament keys ride into the
   // engine config as typed per-slot vectors, sized to the slot count with
@@ -780,6 +814,19 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
     }
   }
 
+  if (const auto *colours = config.option<Slic3r::ConfigOptionStrings>("filament_colour");
+      colours && colours->size() > 1)
+  {
+    // full_print_config includes a synthetic four-slot matrix. Only a
+    // supplied matrix can take precedence over authored unloading/loading.
+    const auto supplied = [&](const char *key) {
+      return inputs.mergedPresetConfig.contains(QString::fromLatin1(key))
+          || (inputs.plateDynamicConfig && inputs.plateDynamicConfig->has(key));
+    };
+    if (supplied("flush_volumes_vector") && !supplied("flush_volumes_matrix"))
+      config.erase("flush_volumes_matrix");
+    ensureFilamentFlushConfig(config, int(colours->size()));
+  }
   return config;
 }
 

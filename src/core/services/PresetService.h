@@ -202,6 +202,16 @@ public:
   bool adoptProjectEmbeddedPreset(int category, const QString &name,
                                   const QHash<QString, QVariant> &values,
                                   const QString &inherits);
+  /// OWzx stores an escaped string alongside the native filament_settings_id array.
+  static QString encodeFilamentSlots(const QStringList &names);
+  static QStringList decodeFilamentSlots(const QVariant &value);
+  struct ProjectFilamentSelection {
+    QStringList names;
+    QString selected;
+  };
+  ProjectFilamentSelection resolveProjectFilaments(const QVariant &local,
+                                                   const QStringList &upstream,
+                                                   const QVariant &primary) const;
   /// Adopt in-project embedded presets and apply a project's preset selection
   /// in memory without reading or writing QSettings or the user library.
   /// Changing the printer recomputes dependent defaults using first-run
@@ -335,6 +345,7 @@ private:
   void loadSelectedPresets(Startup startup);
   void updateSelectedPresetFallback(int category);
   QString compatibleMachineDefault(int category, const QString &printer) const;
+  QString resolveProjectPresetName(int category, const QString &raw) const;
   QString rankCompatiblePreset(int category, const QString &printerName,
                                const QString &previous, int filamentSlot) const;
   static QString selectionSettingsKey(int category);
