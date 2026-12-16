@@ -507,3 +507,18 @@ macOS 27.0 arm64、Qt 6.12.0、Release，关闭 QML 热加载。合并工作树�
 - 本批全量构建和离屏 CTest（排除 VisualRegressionTests）29/29，Qt 1,358 项通过、零跳过，286.19 秒。日志 `build/mac22batch-olYREw/all.log`。与 MAC-20 同样有 59 条 QML TypeError 或 ReferenceError 警告，校准用例未见此类告警。Metal 窗口证据在 `build/mac22metal-B8a3GH`。
 - PerfBench 同机 400k 模型切片三次 509、494、508 ms，打包和 CTest 结束后独立复测 520、502、503 ms。独立复测中位数 503 ms，相对 MAC-20 的 483 ms 增加 4.1%。预览解析中位数同为 36 ms，2M 载入中位数从 52 ms 到 51 ms。不同时间测量无法直接归因，保留切片性能对照待办。
 - 临时签名 DMG SHA-256 为 `5dfff30948917b64c724c6da5bc6f85d52e901eb249b3a4bc1de3bcb30b12027`。283 个 arm64 Mach-O 通过审计，隔离安装 CLI 完成工程往返并生成 248,476 字节 G-code。安装副本 GUI 全流程留给最终候选版本复验。
+
+### MAC-23 预览快捷键和输入框
+
+`previewKeyboardRouting` 原先用不完整的替身加载预览页，11 个 QML 文件产生 57 条 TypeError 或 ReferenceError。现在用局部 PreviewViewModel 解析十层 G-code，在真实 PreviewPage 按键，观察移动、层范围、单层、窗口切换、重复按键和跳层对话框关闭后的焦点。离屏和 Cocoa/Metal 均通过。数字输入框原先把水平对齐绑定到不存在的 root，改用本控件 editor。验证默认右对齐、切换对齐、输入报错、重新编辑和提交。QmlSmokeTests 使用应用的纹理缩略图提供器，逐例检查引擎告警，删除不再命中的三项豁免。定向证据在 `build/mac23-GBjQ4B` 和 `build/mac23metal-4fVizr`。
+
+### MAC-24 同机切片交替对照
+
+2026-12-17，Apple M6，12 个逻辑核心，macOS 27.0 26A425，Qt 6.12.0，arm64 Release，Ninja，单进程依次运行。对照 4ce30203 和 4d9da8e6，使用同一工作树和 build/ 依次构建并保留两份 PerfBench。两版动态库清单和 OrcaSlicer 40c05129 本地补丁摘要一致，新二进制的 SHA-256 与 MAC-22 相同。输入为 bench_sphere_400k.stl，SHA-256 为 `9dc3156bbd19c0e74808a0115c6351e0171f7a31c48c9464ba5d100f15857f43`。
+
+- 原生 PerfBench 设置 `PERF_BENCH_TIERS=400k` 和 `QT_QPA_PLATFORM=offscreen`，单盘单模型，0.2 mm 层高、自动线宽。每版预热一次，随后交替按 ABBA 顺序跑五组，每个进程使用独立目录。计时从创建信号监听器到切片完成，预览解析另计。解析后再保留输出。
+- A 的十次切片耗时为 503、499、496、487、485、497、483、507、506、495 ms。B 为 510、499、521、491、489、488、487、489、499、499 ms。两版中位数 496.5 和 495 ms，最小值 483 和 487 ms，按相邻 AB 或 BA 计算的 B 减 A 差值中位数为 +4 ms。预览解析中位数为 36 和 34 ms。22 份 G-code 均 250 层，10,527,426 字节，经 tools/gcode_compare.py 归一化后 SHA-256 均为 `3210c69e33b3a7553f134159e10b7df59ac81434a64f13a89d96a8f60a499bad`。
+- 另从 MAC-20 和 MAC-22 的两份 DMG 隔离复制并验证签名，使用各自的 owzx-cli、默认工厂预设、同一 STL 和 0.2 mm 层高。各预热一次后按 AB、BA 交替十对。从 Slicing plate 到 Slice complete 输出的中位间隔为 421.865 和 423.535 ms，进程总耗时中位数为 629.475 和 627.55 ms。22 份 G-code 均为 250 层，组内归一化哈希一致。CLI 与 PerfBench 的预设和计时边界不同，分别比较。
+- 这两组交替测量未复现此前不同时间样本的 4.1% 中位数增幅。结论仅限本机和上述任务，不推断所有模型均无回退。详见 `build/mac24-aVjrI2/stage/all.json`、`paired.json` 和同目录各轮日志。未更改金样或阈值。
+
+本批 `4d9da8e6` 全量构建与离屏 CTest 29/29，通过 1,358 项 Qt 用例，零跳过，257.06 秒。日志 `build/mac23batch-gHI8DZ/all.log` 的 QWARN TypeError 和 ReferenceError 均为零，另有测量窗口 VisibilityFilter 的五条绑定告警待定位。
