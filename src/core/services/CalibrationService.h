@@ -137,6 +137,7 @@ public:
     void setModelImporter(ModelImporter importer) { m_modelImporter = std::move(importer); }
 
     // Calibration type list
+    void retranslateCatalog();
     Q_INVOKABLE int calibTypeCount() const;
     Q_INVOKABLE QString calibTypeId(int index) const;
     Q_INVOKABLE QString calibTypeName(int index) const;
@@ -165,7 +166,7 @@ public:
     Q_INVOKABLE int calibStatus(int typeIndex) const;
 
     // Phase 125 (CALIB-02): per-mode default range readback + user override.
-    // The defaults are the Phase 124 hardcoded seeds (initCalibrationCatalog); the user
+    // The defaults are the Phase 124 hardcoded seeds (retranslateCatalog); the user
     // can override them via setCalibRange before startCalibration. The edited
     // range then flows into SliceService::setCalibParams, replacing the
     // previously hardcoded sweep.
@@ -285,6 +286,7 @@ signals:
     void stepChanged();
     void statusChanged(int typeIndex, int status);
     void historyChanged();
+    void catalogChanged();
     void calibrationSliceRequested(int mode, double start, double end, double step,
                                    bool printNumbers, const QString &projectName);
 
@@ -297,7 +299,6 @@ private slots:
     void onSliceFailed(const QString &message);
 
 private:
-    void initCalibrationCatalog();
     void startCalibrationSlice();
     bool ownsSlice() const;
     bool ownsCalibrationModel(int mode) const;

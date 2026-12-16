@@ -2615,17 +2615,17 @@ Il keeps le appareil performing à son best.</translation>
         </message>
         <message>
             <source>速度和加速度请填写正整数，多个数值用英文逗号分隔。</source>
-            <translation>Saisissez des entiers positifs séparés par des virgules pour la vitesse et l’accélération.</translation>
+            <translation>Saisissez des entiers positifs pour la vitesse et l’accélération. Séparez les valeurs par des virgules.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="86" />
             <source>Flow Dynamics</source>
-            <translation>Flux Dynamics</translation>
+            <translation>Dynamique du débit</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="89" />
             <source>Pressure Advance line calibration</source>
-            <translation>Pressure Advance line calibration</translation>
+            <translation>Calibration de Pressure Advance par lignes</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="90" />
@@ -2637,19 +2637,19 @@ You need this calibration when:
 3. The max volumetric speed or print temperature is changed.
 
 The calibration results have about 10 percent jitter, which may cause the result not exactly the same in each calibration.</source>
-            <translation>Flux Dynamics Calibration measures le pressure advance paramètres pour your filament.
+            <translation>La calibration de la dynamique du débit détermine les paramètres de Pressure Advance de votre filament.
 
-Vous need ce calibration quand:
-1. Introducing un nouveau filament de different brands/modèles ou le filament est damp;
-2. Le buse est worn out ou replaced avec un nouveau un;
-3. Le max volumetric vitesse ou imprimer température est changed.
+Renouvelez la calibration dans les cas suivants :
+1. Vous changez de marque ou de type de filament, ou le filament est humide.
+2. La buse est usée ou vient d’être remplacée.
+3. Vous avez modifié le débit volumique maximal ou la température d’impression.
 
-Le calibration results have about 10 percent jitter, which peut cause le résultat pas exactly le même dans each calibration.</translation>
+Les résultats peuvent varier d’environ 10 % d’une mesure à l’autre.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="98" />
             <source>Pressure Advance test pattern</source>
-            <translation>Pressure Advance test pattern</translation>
+            <translation>Motif de test de Pressure Advance</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="107" />
@@ -2672,7 +2672,7 @@ Le calibration results have about 10 percent jitter, which peut cause le résult
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="107" />
             <source>Learn when and why to perform Flow Dynamics calibration.</source>
-            <translation>Learn quand et why à perform Flux Dynamics calibration.</translation>
+            <translation>Découvrez quand et pourquoi calibrer la dynamique du débit.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="108" />
@@ -2686,7 +2686,7 @@ Le calibration results have about 10 percent jitter, which peut cause le résult
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="108" />
             <source>Choose the filament preset and nozzle diameter for calibration.</source>
-            <translation>Choose le filament préréglage et buse diamètre pour calibration.</translation>
+            <translation>Choisissez le préréglage de filament et le diamètre de buse pour la calibration.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="109" />
@@ -2701,12 +2701,12 @@ Le calibration results have about 10 percent jitter, which peut cause le résult
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="491" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="536" />
             <source>Calibrate</source>
-            <translation>Calibrate</translation>
+            <translation>Calibrer</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="109" />
             <source>Send calibration job to printer. Wait for completion.</source>
-            <translation>Envoyer calibration job à printer. Wait pour completion.</translation>
+            <translation>Envoyez la tâche de calibration à l’imprimante et attendez la fin de l’impression.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="110" />
@@ -2721,102 +2721,102 @@ Le calibration results have about 10 percent jitter, which peut cause le résult
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="492" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="537" />
             <source>Save Result</source>
-            <translation>Enregistrer Résultat</translation>
+            <translation>Enregistrer le résultat</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="110" />
             <source>Review calibration result and save to preset.</source>
-            <translation>Review calibration résultat et enregistrer à preset.</translation>
+            <translation>Vérifiez le résultat de la calibration et enregistrez-le dans le préréglage.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="122" />
             <source>PA Pattern</source>
-            <translation>PA Pattern</translation>
+            <translation>Motif PA</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="125" />
             <source>Pressure Advance pattern calibration</source>
-            <translation>Pressure Advance pattern calibration</translation>
+            <translation>Calibration de Pressure Advance par motif</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="126" />
             <source>PA Pattern generates the upstream OrcaSlicer pressure-advance test pattern in-code: an anchoring frame plus pattern rows whose pressure advance sweeps from start to end. Read the cleanest row off the print and save it to the filament preset.</source>
-            <translation>PA Pattern generates le upstream OrcaSlicer pressure-advance test pattern in-code: un anchoring frame plus pattern rows whose pressure advance sweeps de démarrer à end. Lire le cleanest row off le imprimer et enregistrer il à le filament preset.</translation>
+            <translation>Le motif PA d’OrcaSlicer est généré directement dans le G-code. Il comporte un cadre d’ancrage et des rangées de test où la valeur de Pressure Advance passe progressivement de la valeur initiale à la valeur finale. Repérez la rangée la plus nette sur l’impression et enregistrez sa valeur PA dans le préréglage de filament.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="131" />
             <source>Pressure Advance pattern (in-code)</source>
-            <translation>Pressure Advance pattern (in-code)</translation>
+            <translation>Motif de Pressure Advance généré dans le G-code</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="140" />
             <source>Learn when to use the PA pattern calibration.</source>
-            <translation>Learn quand à utiliser le PA pattern calibration.</translation>
+            <translation>Découvrez quand calibrer à l’aide du motif PA.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="141" />
             <source>Choose filament and nozzle diameter.</source>
-            <translation>Choose filament et buse diameter.</translation>
+            <translation>Choisissez le filament et le diamètre de buse.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="142" />
             <source>Generate the PA pattern and slice it.</source>
-            <translation>Generate le PA pattern et trancher it.</translation>
+            <translation>Générez le motif PA et lancez le tranchage.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="143" />
             <source>Pick the cleanest row and save its PA value to the preset.</source>
-            <translation>Pick le cleanest row et enregistrer son PA valeur à le preset.</translation>
+            <translation>Choisissez la rangée la plus nette et enregistrez sa valeur PA dans le préréglage.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="152" />
             <source>PA Tower</source>
-            <translation>PA Tower</translation>
+            <translation>Tour PA</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="155" />
             <source>Pressure Advance tower calibration</source>
-            <translation>Pressure Advance tower calibration</translation>
+            <translation>Calibration de Pressure Advance par tour</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="156" />
             <source>PA Tower prints the upstream tower-with-seam model; every millimeter of height applies a new pressure advance value (start + z * step). Find the height band with the most consistent seam and save its PA value to the filament preset.</source>
-            <translation>PA Tower prints le upstream tower-with-seam modèle; every millimeter de hauteur applies un nouveau pressure advance valeur (démarrer + Z * étape). Find le hauteur band avec le most consistent couture et enregistrer son PA valeur à le filament preset.</translation>
+            <translation>La tour PA d’OrcaSlicer comporte une couture visible. La valeur de Pressure Advance change à chaque millimètre de hauteur selon la formule valeur initiale + z × pas. Repérez la section dont la couture est la plus régulière et enregistrez sa valeur PA dans le préréglage de filament.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="161" />
             <source>Pressure Advance tower</source>
-            <translation>Pressure Advance tower</translation>
+            <translation>Tour de Pressure Advance</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="170" />
             <source>Learn when to use the PA tower calibration.</source>
-            <translation>Learn quand à utiliser le PA tower calibration.</translation>
+            <translation>Découvrez quand calibrer à l’aide de la tour PA.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="171" />
             <source>Choose filament and the PA sweep range.</source>
-            <translation>Choose filament et le PA sweep range.</translation>
+            <translation>Choisissez le filament et la plage de valeurs PA.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="172" />
             <source>Load the tower model and slice it.</source>
-            <translation>Charger le tower modèle et trancher it.</translation>
+            <translation>Chargez le modèle de tour et lancez le tranchage.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="173" />
             <source>Read the best height band and save its PA value.</source>
-            <translation>Lire le best hauteur band et enregistrer son PA value.</translation>
+            <translation>Repérez la meilleure section et enregistrez sa valeur PA.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="178" />
             <source>Flow Rate</source>
-            <translation>Flux Rate</translation>
+            <translation>Débit</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="181" />
             <source>Extrusion flow rate calibration</source>
-            <translation>Extrusion flux rate calibration</translation>
+            <translation>Calibration du débit d’extrusion</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="182" />
@@ -2827,153 +2827,153 @@ Le calibration results have about 10 percent jitter, which peut cause le résult
 4. Weak Structural Integrity: Prints break easily.
 
 Flow Rate Calibration is crucial for foaming materials like LW-PLA.</source>
-            <translation>Après using Flux Dynamics Calibration, there might still être some extrusion issues:
-1. Over-Extrusion: Excess material, blobs ou zits, couches seem thicker than expected.
-2. Under-Extrusion: Very thin couches, weak remplissage strength, gaps dans haut layer.
-3. Poor Surface Quality: Surface seems rough ou uneven.
-4. Weak Structural Integrity: Prints break easily.
+            <translation>Après la calibration de la dynamique du débit, certains défauts d’extrusion peuvent persister :
+1. Surextrusion avec excès de matière, bavures ou couches trop épaisses.
+2. Sous-extrusion avec couches très fines, remplissage fragile ou trous dans la couche supérieure.
+3. Surface rugueuse ou irrégulière.
+4. Pièces fragiles qui se cassent facilement.
 
-Flux Rate Calibration est crucial pour foaming materials like LW-PLA.</translation>
+La calibration du débit est essentielle pour les matériaux expansibles comme le LW-PLA.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="189" />
             <source>Flow rate test pattern</source>
-            <translation>Flux rate test pattern</translation>
+            <translation>Motif de test du débit</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="198" />
             <source>Learn when to use Flow Rate calibration.</source>
-            <translation>Learn quand à utiliser Flux Rate calibration.</translation>
+            <translation>Découvrez quand calibrer le débit.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="199" />
             <source>Choose filament, bed type, and nozzle diameter.</source>
-            <translation>Choose filament, plateau type, et buse diameter.</translation>
+            <translation>Choisissez le filament, le type de plateau et le diamètre de buse.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="200" />
             <source>Coarse Calibration</source>
-            <translation>Coarse Calibration</translation>
+            <translation>Calibration initiale</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="200" />
             <source>Run coarse flow rate calibration pass.</source>
-            <translation>Run coarse flux rate calibration pass.</translation>
+            <translation>Lancez la première passe de calibration du débit.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="201" />
             <source>Coarse Result</source>
-            <translation>Coarse Résultat</translation>
+            <translation>Résultat initial</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="201" />
             <source>Review coarse calibration result.</source>
-            <translation>Review coarse calibration result.</translation>
+            <translation>Vérifiez le résultat de la première passe.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="202" />
             <source>Fine Calibration</source>
-            <translation>Fine Calibration</translation>
+            <translation>Calibration fine</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="202" />
             <source>Run fine flow rate calibration pass.</source>
-            <translation>Run fine flux rate calibration pass.</translation>
+            <translation>Lancez la passe de calibration fine du débit.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="203" />
             <source>Review and save fine calibration result.</source>
-            <translation>Review et enregistrer fine calibration result.</translation>
+            <translation>Vérifiez et enregistrez le résultat de la calibration fine.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="208" />
             <source>Temp Tower</source>
-            <translation>Temp Tower</translation>
+            <translation>Tour de température</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="211" />
             <source>Temperature tower calibration</source>
-            <translation>Température tower calibration</translation>
+            <translation>Calibration par tour de température</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="212" />
             <source>Temp Tower calibration prints a tower across a temperature range so you can choose a stable nozzle temperature for the selected filament.</source>
-            <translation>Temp Tower calibration prints un tower across un température plage so vous pouvez choose un stable buse température pour le sélectionné filament.</translation>
+            <translation>La tour est imprimée à différentes températures pour vous permettre de choisir la température de buse qui donne le résultat le plus stable avec le filament sélectionné.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="215" />
             <source>Temperature tower test pattern</source>
-            <translation>Température tower test pattern</translation>
+            <translation>Modèle de tour de température</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="224" />
             <source>Learn when to use Temp Tower calibration.</source>
-            <translation>Learn quand à utiliser Temp Tower calibration.</translation>
+            <translation>Découvrez quand utiliser une tour de température.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="225" />
             <source>Choose filament and temperature range.</source>
-            <translation>Choose filament et température range.</translation>
+            <translation>Choisissez le filament et la plage de températures.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="226" />
             <source>Send temperature tower calibration to slicer.</source>
-            <translation>Envoyer température tower calibration à slicer.</translation>
+            <translation>Envoyez la tour de température au trancheur.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="227" />
             <source>Review selected temperature and save result.</source>
-            <translation>Review sélectionné température et enregistrer result.</translation>
+            <translation>Vérifiez la température choisie et enregistrez le résultat.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="240" />
             <source>Tolerance Test</source>
-            <translation>Tolerance Test</translation>
+            <translation>Test de tolérance</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="243" />
             <source>Fit tolerance test model</source>
-            <translation>Fit tolerance test modèle</translation>
+            <translation>Modèle de test des tolérances d’ajustement</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="244" />
             <source>Loads the upstream tolerance-test model for manual interpretation: print it and check which clearance still moves freely to pick a fit tolerance for printed assemblies.</source>
-            <translation>Loads le upstream tolerance-test modèle pour manual interpretation: imprimer il et vérifier which clearance still moves freely à pick un fit tolerance pour printed assemblies.</translation>
+            <translation>Le modèle de test de tolérance d’OrcaSlicer permet une vérification manuelle. Imprimez-le et repérez le jeu qui permet encore aux pièces de bouger librement. Vous pourrez ainsi choisir la tolérance d’ajustement de vos assemblages imprimés.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="248" />
             <source>Tolerance test model</source>
-            <translation>Tolerance test modèle</translation>
+            <translation>Modèle de test de tolérance</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="253" />
             <source>Load the tolerance test model and print it as-is.</source>
-            <translation>Charger le tolerance test modèle et imprimer il as-is.</translation>
+            <translation>Chargez le modèle de test de tolérance et imprimez-le tel quel.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="254" />
             <source>Print the loaded model, then check the clearances by hand.</source>
-            <translation>Imprimer le chargé modèle, then vérifier le clearances par hand.</translation>
+            <translation>Imprimez le modèle chargé, puis vérifiez les jeux à la main.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="255" />
             <source>Finish</source>
-            <translation>Finish</translation>
+            <translation>Terminer</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="255" />
             <source>Pick the smallest clearance that still moves freely.</source>
-            <translation>Pick le smallest clearance that still moves freely.</translation>
+            <translation>Choisissez le plus petit jeu qui permet encore aux pièces de bouger librement.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="258" />
             <source>Bed Leveling</source>
-            <translation>Plateau Leveling</translation>
+            <translation>Nivellement du plateau</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="261" />
             <source>Auto bed leveling calibration</source>
-            <translation>Automatique plateau leveling calibration</translation>
+            <translation>Nivellement automatique du plateau</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="262" />
@@ -2982,36 +2982,36 @@ Flux Rate Calibration est crucial pour foaming materials like LW-PLA.</translati
 The calibration program moves the nozzle across multiple points on the bed, measuring the distance at each point to create a height map.
 
 Ensure the build plate is clean and free of debris before starting.</source>
-            <translation>Plateau Leveling automatiquement detects et compensates pour any unevenness dans le build plateau surface.
+            <translation>Le nivellement détecte les irrégularités de la surface du plateau et les compense automatiquement.
 
-Le calibration program moves le buse across multiple points sur le plateau, measuring le distance à each point à créer un hauteur map.
+La buse se déplace en plusieurs points du plateau. La distance mesurée en chaque point sert à établir une carte des hauteurs.
 
-Ensure le build plateau est clean et free de debris avant starting.</translation>
+Avant de commencer, vérifiez que le plateau est propre et exempt de débris.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="268" />
             <source>Bed height map</source>
-            <translation>Plateau hauteur map</translation>
+            <translation>Carte des hauteurs du plateau</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="269" />
             <source>Blocked: requires live printer hardware calibration support.</source>
-            <translation>Blocked: nécessite live imprimante hardware calibration support.</translation>
+            <translation>Indisponible. Cette calibration nécessite une imprimante connectée qui la prend en charge.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="271" />
             <source>Ensure build plate is clean and clear.</source>
-            <translation>Ensure build plateau est clean et clear.</translation>
+            <translation>Vérifiez que le plateau est propre et dégagé.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="272" />
             <source>Leveling</source>
-            <translation>Leveling</translation>
+            <translation>Nivellement</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="272" />
             <source>Printer probes multiple points on the build plate.</source>
-            <translation>Imprimante probes multiple points sur le build plate.</translation>
+            <translation>L’imprimante palpe plusieurs points du plateau.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="273" />
@@ -3021,41 +3021,41 @@ Ensure le build plateau est clean et free de debris avant starting.</translation
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="273" />
             <source>Review height map and confirm result.</source>
-            <translation>Review hauteur map et confirm result.</translation>
+            <translation>Vérifiez la carte des hauteurs et confirmez le résultat.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="278" />
             <source>Vibration Compensation</source>
-            <translation>Vibration Compensation</translation>
+            <translation>Compensation des vibrations</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="281" />
             <source>Input shaping / resonance test</source>
-            <translation>Input shaping / resonance test</translation>
+            <translation>Input Shaping et test de résonance</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="282" />
             <source>Vibration Compensation measures the resonant frequencies of your printer and generates input shaping parameters to reduce ringing and ghosting on printed surfaces.
 
 This calibration involves accelerating the print head at various frequencies to measure the structural response of the printer.</source>
-            <translation>Vibration Compensation measures le resonant frequencies de your imprimante et generates input shaping paramètres à reduce ringing et ghosting sur printed surfaces.
+            <translation>La compensation des vibrations mesure les fréquences de résonance de l’imprimante et calcule les paramètres d’Input Shaping pour réduire les ondulations et les contours fantômes sur les surfaces imprimées.
 
-Ce calibration involves accelerating le imprimer head à various frequencies à mesurer le structural response de le printer.</translation>
+Pendant la calibration, la tête d’impression accélère à différentes fréquences pour mesurer la réponse de la structure de l’imprimante.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="288" />
             <source>Frequency response chart</source>
-            <translation>Frequency response chart</translation>
+            <translation>Courbe de réponse en fréquence</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="289" />
             <source>Blocked: requires live printer resonance measurement support.</source>
-            <translation>Blocked: nécessite live imprimante resonance measurement support.</translation>
+            <translation>Indisponible. La mesure des résonances nécessite une imprimante connectée qui la prend en charge.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="291" />
             <source>Learn about vibration compensation calibration.</source>
-            <translation>Learn about vibration compensation calibration.</translation>
+            <translation>Découvrez comment calibrer la compensation des vibrations.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="292" />
@@ -3065,27 +3065,27 @@ Ce calibration involves accelerating le imprimer head à various frequencies à 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="292" />
             <source>Printer performs resonance measurement.</source>
-            <translation>Imprimante performs resonance measurement.</translation>
+            <translation>L’imprimante mesure les résonances.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="293" />
             <source>Apply Result</source>
-            <translation>Apply Résultat</translation>
+            <translation>Appliquer le résultat</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="293" />
             <source>Review resonance data and apply compensation.</source>
-            <translation>Review resonance données et apply compensation.</translation>
+            <translation>Vérifiez les données de résonance et appliquez la compensation.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="302" />
             <source>Max Volumetric Speed</source>
-            <translation>Max Volumetric Vitesse</translation>
+            <translation>Débit volumique maximal</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="305" />
             <source>Maximum volumetric speed test</source>
-            <translation>Maximum volumetric vitesse test</translation>
+            <translation>Test du débit volumique maximal</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="306" />
@@ -3094,21 +3094,21 @@ Ce calibration involves accelerating le imprimer head à various frequencies à 
 - Materials with inaccurate filament diameter.
 
 Over-extrusion or under-extrusion at high speeds indicates the need for this calibration.</source>
-            <translation>Max Volumetric Vitesse calibration est recommended quand impression avec:
-- Materials avec significant thermal shrinkage/expansion;
-- Materials avec inaccurate filament diameter.
+            <translation>La calibration du débit volumique maximal est recommandée pour les matériaux suivants :
+- Les matériaux qui se dilatent ou se rétractent fortement sous l’effet de la température.
+- Les filaments dont le diamètre est irrégulier.
 
-Over-extrusion ou under-extrusion à high speeds indicates le need pour ce calibration.</translation>
+Une surextrusion ou une sous-extrusion à grande vitesse indique également que cette calibration est nécessaire.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="312" />
             <source>Speed tower test pattern</source>
-            <translation>Vitesse tower test pattern</translation>
+            <translation>Modèle de tour de vitesse</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="323" />
             <source>Learn about max volumetric speed calibration.</source>
-            <translation>Learn about max volumetric vitesse calibration.</translation>
+            <translation>Découvrez comment calibrer le débit volumique maximal.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="324" />
@@ -3118,27 +3118,27 @@ Over-extrusion ou under-extrusion à high speeds indicates le need pour ce calib
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="490" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="535" />
             <source>Select Parameters</source>
-            <translation>Sélectionner Paramètres</translation>
+            <translation>Choisir les paramètres</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="324" />
             <source>Set calibration range parameters.</source>
-            <translation>Définir calibration plage parameters.</translation>
+            <translation>Définissez la plage de calibration.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="325" />
             <source>Send speed tower calibration to slicer.</source>
-            <translation>Envoyer vitesse tower calibration à slicer.</translation>
+            <translation>Envoyez la tour de vitesse au trancheur.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="326" />
             <source>Review result and save to filament preset.</source>
-            <translation>Review résultat et enregistrer à filament preset.</translation>
+            <translation>Vérifiez le résultat et enregistrez-le dans le préréglage de filament.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="334" />
             <source>VFA Tower</source>
-            <translation>VFA Tower</translation>
+            <translation>Tour VFA</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="337" />
@@ -3150,132 +3150,134 @@ Over-extrusion ou under-extrusion à high speeds indicates le need pour ce calib
             <source>VFA (Vertical Fine Artifacts) calibration prints a speed tower so you can identify the outer wall speeds at which surface artifacts (vertical fine lines / ringing) appear for the selected filament.
 
 Use the result to choose a maximum outer wall speed that minimizes VFAs while keeping print time reasonable.</source>
-            <translation>Imprimez une tour de vitesse pour comparer les stries verticales du filament choisi. Choisissez une vitesse de paroi externe qui concilie qualité de surface et durée d’impression.</translation>
+            <translation>La calibration VFA (Vertical Fine Artifacts) imprime une tour de vitesse. Elle révèle les vitesses de paroi externe auxquelles de fines stries verticales ou des ondulations apparaissent avec le filament choisi.
+
+Utilisez le résultat pour déterminer la vitesse maximale de paroi externe qui réduit les stries tout en maintenant une durée d’impression raisonnable.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="344" />
             <source>VFA speed tower test pattern</source>
-            <translation>VFA vitesse tower test pattern</translation>
+            <translation>Modèle de tour de vitesse VFA</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="355" />
             <source>Learn when to use VFA calibration.</source>
-            <translation>Learn quand à utiliser VFA calibration.</translation>
+            <translation>Découvrez quand effectuer une calibration VFA.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="356" />
             <source>Choose the speed sweep range.</source>
-            <translation>Choose le vitesse sweep range.</translation>
+            <translation>Choisissez la plage de vitesses à tester.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="357" />
             <source>Send VFA tower calibration to slicer.</source>
-            <translation>Envoyer VFA tower calibration à slicer.</translation>
+            <translation>Envoyez la tour VFA au trancheur.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="358" />
             <source>Review artifact-free speed and save result.</source>
-            <translation>Review artifact-free vitesse et enregistrer result.</translation>
+            <translation>Vérifiez la vitesse qui ne produit pas de défaut visible et enregistrez le résultat.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="366" />
             <source>Retraction Tune</source>
-            <translation>Retraction Tune</translation>
+            <translation>Réglage de la rétraction</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="369" />
             <source>Retraction length tower test</source>
-            <translation>Retraction length tower test</translation>
+            <translation>Tour de test de la longueur de rétraction</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="370" />
             <source>Retraction Tune calibration prints a tower where each band uses a different retraction length, so you can pick the value that best eliminates stringing and blobs for your filament and hotend.
 
 Inspect the tower after printing and choose the cleanest band.</source>
-            <translation>Retraction Tune calibration prints un tower where each band utilise un different retraction length, so vous pouvez pick le valeur that best eliminates stringing et blobs pour your filament et hotend.
+            <translation>Chaque section de la tour est imprimée avec une longueur de rétraction différente. Vous pouvez ainsi déterminer la valeur qui limite le mieux les fils et les amas de matière pour votre filament et votre tête chauffante.
 
-Inspect le tower après impression et choose le cleanest band.</translation>
+Examinez la tour imprimée et choisissez la section la plus nette.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="375" />
             <source>Retraction tower test pattern</source>
-            <translation>Retraction tower test pattern</translation>
+            <translation>Modèle de tour de rétraction</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="386" />
             <source>Learn when to use retraction calibration.</source>
-            <translation>Learn quand à utiliser retraction calibration.</translation>
+            <translation>Découvrez quand calibrer la rétraction.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="387" />
             <source>Choose the retraction length range.</source>
-            <translation>Choose le retraction length range.</translation>
+            <translation>Choisissez la plage de longueurs de rétraction.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="388" />
             <source>Send retraction tower calibration to slicer.</source>
-            <translation>Envoyer retraction tower calibration à slicer.</translation>
+            <translation>Envoyez la tour de rétraction au trancheur.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="389" />
             <source>Review cleanest retraction length and save result.</source>
-            <translation>Review cleanest retraction length et enregistrer result.</translation>
+            <translation>Vérifiez quelle longueur de rétraction donne le résultat le plus net et enregistrez-la.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="399" />
             <source>Input Shaping Frequency</source>
-            <translation>Input Shaping Frequency</translation>
+            <translation>Fréquence d’Input Shaping</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="402" />
             <source>Input shaping frequency sweep test</source>
-            <translation>Input shaping frequency sweep test</translation>
+            <translation>Balayage en fréquence pour l’Input Shaping</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="403" />
             <source>Input Shaping Frequency calibration prints the ringing tower while the input shaper frequency sweeps from start to end across layers.
 
 Inspect the printed tower: the layer band with the least ringing marks the resonance frequency to use for your printer.</source>
-            <translation>Input Shaping Frequency calibration prints le ringing tower pendant le input shaper frequency sweeps de démarrer à fin across layers.
+            <translation>Ce test imprime une tour de résonance en faisant varier la fréquence d’Input Shaping au fil des couches, de la valeur initiale à la valeur finale.
 
-Inspect le printed tower: le couche band avec le moins ringing marks le resonance frequency à utiliser pour your printer.</translation>
+Repérez sur la tour imprimée la section qui présente le moins d’ondulations. Elle indique la fréquence de résonance à utiliser pour votre imprimante.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="408" />
             <source>Ringing tower frequency test pattern</source>
-            <translation>Ringing tower frequency test pattern</translation>
+            <translation>Tour de résonance pour le test de fréquence</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="424" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="474" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="523" />
             <source>Ringing Tower</source>
-            <translation>Ringing Tower</translation>
+            <translation>Tour de résonance</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="424" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="474" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="523" />
             <source>Fast Tower</source>
-            <translation>Fast Tower</translation>
+            <translation>Tour rapide</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="427" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="477" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="526" />
             <source>Test model</source>
-            <translation>Test modèle</translation>
+            <translation>Modèle de test</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="428" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="478" />
             <source>Shaper type</source>
-            <translation>Shaper type</translation>
+            <translation>Type de filtre</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="429" />
             <source>X start</source>
-            <translation>X démarrer</translation>
+            <translation>Fréquence initiale X</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="429" />
@@ -3292,142 +3294,142 @@ Inspect le printed tower: le couche band avec le moins ringing marks le resonanc
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="430" />
             <source>X end</source>
-            <translation>X fin</translation>
+            <translation>Fréquence finale X</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="431" />
             <source>Y start</source>
-            <translation>Y démarrer</translation>
+            <translation>Fréquence initiale Y</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="432" />
             <source>Y end</source>
-            <translation>Y fin</translation>
+            <translation>Fréquence finale Y</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="433" />
             <source>Damp</source>
-            <translation>Damp</translation>
+            <translation>Amortissement</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="436" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="479" />
             <source>X frequency</source>
-            <translation>X frequency</translation>
+            <translation>Fréquence X</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="437" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="480" />
             <source>Y frequency</source>
-            <translation>Y frequency</translation>
+            <translation>Fréquence Y</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="440" />
             <source>Learn when to use the input shaping frequency test.</source>
-            <translation>Learn quand à utiliser le input shaping frequency test.</translation>
+            <translation>Découvrez quand tester la fréquence d’Input Shaping.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="441" />
             <source>Choose the frequency sweep range.</source>
-            <translation>Choose le frequency sweep range.</translation>
+            <translation>Choisissez la plage de fréquences à tester.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="442" />
             <source>Send the input shaping frequency tower to slicer.</source>
-            <translation>Envoyer le input shaping frequency tower à slicer.</translation>
+            <translation>Envoyez la tour de test de fréquence d’Input Shaping au trancheur.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="443" />
             <source>Review the least-ringing band and save the frequency.</source>
-            <translation>Review le least-ringing band et enregistrer le frequency.</translation>
+            <translation>Repérez la section qui présente le moins d’ondulations et enregistrez la fréquence.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="451" />
             <source>Input Shaping Damping</source>
-            <translation>Input Shaping Damping</translation>
+            <translation>Amortissement de l’Input Shaping</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="454" />
             <source>Input shaping damping sweep test</source>
-            <translation>Input shaping damping sweep test</translation>
+            <translation>Balayage de l’amortissement pour l’Input Shaping</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="455" />
             <source>Input Shaping Damping calibration prints the ringing tower at a fixed frequency while the damping ratio sweeps across layers.
 
 Inspect the printed tower: the layer band with the cleanest response marks the damping ratio to use for your printer.</source>
-            <translation>Input Shaping Damping calibration prints le ringing tower à un fixed frequency pendant le damping ratio sweeps across layers.
+            <translation>Ce test imprime une tour de résonance à fréquence fixe en faisant varier le taux d’amortissement au fil des couches.
 
-Inspect le printed tower: le couche band avec le cleanest response marks le damping ratio à utiliser pour your printer.</translation>
+Repérez la section la plus nette sur la tour imprimée. Elle indique le taux d’amortissement à utiliser pour votre imprimante.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="460" />
             <source>Ringing tower damping test pattern</source>
-            <translation>Ringing tower damping test pattern</translation>
+            <translation>Tour de résonance pour le test d’amortissement</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="481" />
             <source>Damping start</source>
-            <translation>Damping démarrer</translation>
+            <translation>Amortissement initial</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="482" />
             <source>Damping end</source>
-            <translation>Damping fin</translation>
+            <translation>Amortissement final</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="485" />
             <source>X damping</source>
-            <translation>X damping</translation>
+            <translation>Amortissement X</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="486" />
             <source>Y damping</source>
-            <translation>Y damping</translation>
+            <translation>Amortissement Y</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="489" />
             <source>Learn when to use the input shaping damping test.</source>
-            <translation>Learn quand à utiliser le input shaping damping test.</translation>
+            <translation>Découvrez quand tester l’amortissement de l’Input Shaping.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="490" />
             <source>Choose the frequency and damping range.</source>
-            <translation>Choose le frequency et damping range.</translation>
+            <translation>Choisissez la fréquence et la plage d’amortissement.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="491" />
             <source>Send the input shaping damping tower to slicer.</source>
-            <translation>Envoyer le input shaping damping tower à slicer.</translation>
+            <translation>Envoyez la tour de test d’amortissement de l’Input Shaping au trancheur.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="492" />
             <source>Review the cleanest band and save the damping ratio.</source>
-            <translation>Review le cleanest band et enregistrer le damping ratio.</translation>
+            <translation>Repérez la section la plus nette et enregistrez le taux d’amortissement.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="501" />
             <source>Cornering</source>
-            <translation>Cornering</translation>
+            <translation>Passage des angles</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="504" />
             <source>Cornering (junction deviation) sweep test</source>
-            <translation>Cornering (junction deviation) sweep test</translation>
+            <translation>Test de passage des angles (écart de jonction)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="505" />
             <source>Cornering calibration prints the SCV tower while the cornering limit sweeps from start to end across layers.
 
 Inspect the printed tower: each band shows the corner quality at its limit; pick the highest value that still keeps corners clean.</source>
-            <translation>Cornering calibration prints le SCV tower pendant le cornering limit sweeps de démarrer à fin across layers.
+            <translation>La calibration imprime une tour SCV en faisant varier la limite de passage des angles au fil des couches, de la valeur initiale à la valeur finale.
 
-Inspect le printed tower: each band shows le corner quality à son limit; pick le highest valeur that still keeps corners clean.</translation>
+Examinez les angles de chaque section de la tour imprimée. Choisissez la valeur la plus élevée qui permet encore d’obtenir des angles nets.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="510" />
             <source>SCV cornering test pattern</source>
-            <translation>SCV cornering test pattern</translation>
+            <translation>Motif de test SCV pour le passage des angles</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="523" />
@@ -3437,37 +3439,37 @@ Inspect le printed tower: each band shows le corner quality à son limit; pick l
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="527" />
             <source>Start</source>
-            <translation>Démarrer</translation>
+            <translation>Valeur initiale</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="528" />
             <source>End</source>
-            <translation>Fin</translation>
+            <translation>Valeur finale</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="531" />
             <source>Cornering limit</source>
-            <translation>Cornering limit</translation>
+            <translation>Limite de passage des angles</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="534" />
             <source>Learn when to use the cornering test.</source>
-            <translation>Learn quand à utiliser le cornering test.</translation>
+            <translation>Découvrez quand tester le passage des angles.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="535" />
             <source>Choose the cornering sweep range.</source>
-            <translation>Choose le cornering sweep range.</translation>
+            <translation>Choisissez la plage de valeurs à tester pour le passage des angles.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="536" />
             <source>Send the cornering tower to slicer.</source>
-            <translation>Envoyer le cornering tower à slicer.</translation>
+            <translation>Envoyez la tour de test de passage des angles au trancheur.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/CalibrationService.cpp" line="537" />
             <source>Review corner quality per band and save the limit.</source>
-            <translation>Review corner quality per band et enregistrer le limit.</translation>
+            <translation>Examinez les angles de chaque section et enregistrez la limite.</translation>
         </message>
     </context>
     <context>
@@ -3494,7 +3496,7 @@ Inspect le printed tower: each band shows le corner quality à son limit; pick l
         </message>
         <message>
             <source>起始速度须大于 10 mm/s，步长须大于零，范围至少包含一个步长。</source>
-            <translation>Commencez au-dessus de 10 mm/s avec un pas positif et une plage couvrant au moins un pas.</translation>
+            <translation>La vitesse initiale doit dépasser 10 mm/s. Le pas doit être positif et la plage doit couvrir au moins un pas.</translation>
         </message>
         <message>
             <source>VFA 速度塔 %1–%2 mm/s。比较各段的竖纹，选择外墙速度。</source>
@@ -3502,19 +3504,19 @@ Inspect le printed tower: each band shows le corner quality à son limit; pick l
         </message>
         <message>
             <source>参数已改变，请重新开始校准。</source>
-            <translation>Paramètres modifiés. Relancez la calibration.</translation>
+            <translation>Les paramètres ont changé. Relancez la calibration.</translation>
         </message>
         <message>
             <source>耗材流量限制了外墙速度，约为 %1 mm/s。高速度段可能相同，仍要继续吗？</source>
-            <translation>Le débit limite la paroi externe à environ %1 mm/s. Les sections rapides risquent d’être identiques. Continuer ?</translation>
+            <translation>Le débit du filament limite la vitesse de paroi externe à environ %1 mm/s. Les sections les plus rapides risquent d’être imprimées à la même vitesse. Continuer ?</translation>
         </message>
         <message>
             <source>流量限制下，%1 mm 层高约可达 %2 mm/s。改用该层高和 %3 mm/s 终速？</source>
-            <translation>À %1 mm, le débit permet environ %2 mm/s. Utiliser cette hauteur et une vitesse finale de %3 mm/s ?</translation>
+            <translation>Avec une hauteur de couche de %1 mm, le débit disponible permet d’atteindre environ %2 mm/s. Utiliser cette hauteur et une vitesse finale de %3 mm/s ?</translation>
         </message>
         <message>
             <source>为达到目标速度，已将本次层高调至 %1 mm。</source>
-            <translation>La hauteur de couche de cet essai passe à %1 mm pour atteindre la vitesse cible.</translation>
+            <translation>Pour atteindre la vitesse cible, la hauteur de couche de cet essai a été réglée sur %1 mm.</translation>
         </message>
         <message>
             <source>自定义</source>
@@ -3526,7 +3528,7 @@ Inspect le printed tower: each band shows le corner quality à son limit; pick l
         </message>
         <message>
             <source>起始温度不能超过 500°C，结束温度不能低于 155°C。请输入整数，每段降温 5°C，至少降温 5°C。</source>
-            <translation>Saisissez des degrés entiers. La température initiale doit être de 500 °C maximum et la température finale de 155 °C minimum. La température initiale doit dépasser la température finale d’au moins 5 °C.</translation>
+            <translation>Saisissez des degrés entiers. La température initiale ne doit pas dépasser 500 °C et la température finale doit être d’au moins 155 °C. Réduisez la température de 5 °C par section, avec une baisse totale d’au moins 5 °C.</translation>
         </message>
         <message>
             <source>请选择有效的耗材预设。</source>
@@ -3539,39 +3541,39 @@ Inspect le printed tower: each band shows le corner quality à son limit; pick l
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/CalibrationViewModel.cpp" line="416" />
             <source>Frequency sweep: X %1 - %2 Hz, Y %3 - %4 Hz. Read the least-ringing band from the print and enter it below.</source>
-            <translation>Frequency sweep: X %1 - %2 Hz, Y %3 - %4 Hz. Lire le least-ringing band de le imprimer et saisir il below.</translation>
+            <translation>Balayage en fréquence de %1 à %2 Hz sur X et de %3 à %4 Hz sur Y. Repérez la section imprimée qui présente le moins d’ondulations et saisissez la fréquence correspondante ci-dessous.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/CalibrationViewModel.cpp" line="425" />
             <source>Damping sweep: %1 - %2 at X/Y %3 Hz. Read the cleanest band from the print and enter it below.</source>
-            <translation>Damping sweep: %1 - %2 à X/Y %3 Hz. Lire le cleanest band de le imprimer et saisir il below.</translation>
+            <translation>Balayage de l’amortissement de %1 à %2 à une fréquence de %3 Hz sur X et Y. Repérez la section imprimée la plus nette et saisissez le taux correspondant ci-dessous.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/CalibrationViewModel.cpp" line="433" />
             <source>Cornering sweep: %1 - %2 %3. Read the highest clean-corner band from the print and enter it below.</source>
-            <translation>Cornering sweep: %1 - %2 %3. Lire le highest clean-corner band de le imprimer et saisir il below.</translation>
+            <translation>Test de passage des angles de %1 à %2 %3. Saisissez ci-dessous la valeur la plus élevée qui donne encore des angles nets sur la pièce imprimée.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/CalibrationViewModel.cpp" line="1032" />
             <source>The following settings are currently disabled in the printer preset: %1.
 Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
-            <translation>Le following paramètres sont actuellement disabled dans le imprimante préréglage: %1.
-Activer their prerequisites under Imprimante paramètres -&gt; Motion ability.</translation>
+            <translation>Les paramètres suivants sont désactivés dans le préréglage de l’imprimante : %1.
+Activez les options nécessaires dans Paramètres de l’imprimante → Capacités de mouvement.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/CalibrationViewModel.cpp" line="1126" />
             <source>The printer preset write-back is unavailable.</source>
-            <translation>Le imprimante préréglage write-back est unavailable.</translation>
+            <translation>Impossible d’enregistrer le résultat dans le préréglage de l’imprimante.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/CalibrationViewModel.cpp" line="1133" />
             <source>Run the calibration first; readings validate against the swept range.</source>
-            <translation>Run le calibration premier; readings validate against le swept range.</translation>
+            <translation>Lancez d’abord la calibration. Les mesures seront vérifiées par rapport à la plage testée.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/CalibrationViewModel.cpp" line="1158" />
             <source>No writable values for this mode.</source>
-            <translation>Aucun writable valeurs pour ce mode.</translation>
+            <translation>Aucune valeur à enregistrer pour ce mode.</translation>
         </message>
     </context>
     <context>
@@ -9776,6 +9778,13 @@ Instead de considering eux comme multiple objets, should le fichier être charg�
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/NotificationCenter.qml" line="414" />
             <source>暂无通知记录</source>
             <translation>Aucun notification records</translation>
+        </message>
+    </context>
+    <context>
+        <name>OWzx::NativeAiAgentRuntime</name>
+        <message>
+            <source>AI 服务返回了空白或无效的响应</source>
+            <translation>Le service d’IA a renvoyé une réponse vide ou non valide.</translation>
         </message>
     </context>
     <context>

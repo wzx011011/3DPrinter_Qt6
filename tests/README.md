@@ -687,3 +687,13 @@ macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过�
 `build/mac45verified-kDOCF4` 对应 macOS 27.0 Release 构建。排除 Windows 基线 VisualRegressionTests 的离屏 CTest 全部 29 套通过（357.62 秒），Qt 用例 1,388 通过、零失败、零跳过。三轮 PerfBench 的 200 万面加载、40 万面切片、预览解析中位数为 50、482、34 ms。六个翻译目录可编译，五个非中文目录严格审计各覆盖 3,796 条。中文目录仍有 1,269 条未译源文由 Qt 回退。
 
 并行运行的首次打包在 ditto 复制安装包时遇到磁盘空间不足，整条组合命令退出 1，见 `package.log`。应用与测试未改动。打包脚本改为先释放刚生成且已封装进镜像的临时应用，再展开隔离副本。`bash -n` 及 `test_mac_bundle.py` 8 项通过，同一构建重新临时签名打包、验证 283 个 arm64 文件、隔离安装、CLI 工程往返和导出 248,476 字节 G-code 通过，见 `repack.log`。DMG SHA-256 为 `43fc302244a4018fa5a51ff7e029a14098cdf06ec6588968303d0ea945f88800`。未在此版复测 Metal 与原生保存框。
+
+### MAC-47 多语言与 MAC-48 本地 AI
+
+- `QmlInteractiveUiTests::translatedWorkflowAndAiGuide` 原先从中文切至英文后，输入整形标题仍是中文。按稳定 ID 更新校准目录后，离屏窗口依次切换英、日、韩、德、法和中文，校验选中标题、参数标签和模型名称，X 起始频率保持 23。中文界面同时检查“测试模型”。
+- 对六个目录分别运行 `python3 -B scripts/i18n_audit.py --locale <locale> --strict` 与 `lrelease`。同一批 3,797 个源键，原中文目录报 123 个缺口，补译 118 项，另 5 项保留品牌、缩写或单位。中文按源文回退 1,442 项。六种语言均无审计错误或重复告警。占位符负例检查重复次数和本地化标记，允许重排。自动审计无法判断所有译文的自然程度。
+- `AppToolTests::nativeAiRuntimeAcceptsChunkedJson` 将两种协议的 UTF-8 回复逐字节送入运行时，验证聊天模型最终显示“打印板”、服务错误与空回答，以及工具调用取消后工程不变。通过进程内请求接口注入响应，未访问网络或读取个人密钥。
+
+首次合跑 `build/mac48final-Rc1UHY` 为 28/29。图元尺寸复选框和打印主机模拟响应的测试仍查找英文，图元流程提前退出后多条窗口用例报告空引用。改用各自 Qt 上下文的翻译文本后，三项组合复测及 `build/mac48verified-09SfYa` 全量离屏复验通过。29/29 套，Qt Test 汇总 1,390 项通过，零失败、零跳过。按本机规则排除 VisualRegressionTests。
+
+同机 PerfBench 各三轮，以上一批 `build/mac45verified-kDOCF4` 对照 `build/mac48final-Rc1UHY`，200 万面加载、40 万面切片与预览解析中位数由 50、482、34 ms 变为 48、485、35 ms。该批临时签名 DMG 的 SHA-256 为 `5944b7f8353737a676341902e08abdcb4259395bb5eafc217d2a7c6a806ce0c9`。隔离副本检查 283 个 arm64 文件，工程往返及 CLI 导出 248,476 字节通过。复验仅更改测试，镜像摘要复核一致。本候选的真实 Metal、安装版 GUI 及系统保存框流程仍待复验。

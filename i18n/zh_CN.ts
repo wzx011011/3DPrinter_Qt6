@@ -1202,6 +1202,10 @@
             <source>Zip (*.zip)</source>
             <translation>Zip (*.zip)</translation>
         </message>
+        <message>
+            <source>AI</source>
+            <translation>AI</translation>
+        </message>
     </context>
     <context>
         <name>BackendContext</name>
@@ -1574,6 +1578,30 @@
             <location filename="../src/qml_gui/BackendContext.cpp" line="763" />
             <source>修复模型失败</source>
             <translation>修复模型失败</translation>
+        </message>
+        <message>
+            <source>Unknown print host type: %1</source>
+            <translation>未知的打印主机类型：%1</translation>
+        </message>
+        <message>
+            <source>Upload to %1 is not implemented yet.</source>
+            <translation>暂不支持上传到 %1。</translation>
+        </message>
+        <message>
+            <source>A printer roster requires an implemented host client (%1 is not implemented yet).</source>
+            <translation>只有支持连接的主机才能提供打印机列表，目前尚不支持 %1。</translation>
+        </message>
+        <message>
+            <source>No sliced G-code is available to upload. Please slice the plate first.</source>
+            <translation>没有可上传的 G-code。请先对打印板进行切片。</translation>
+        </message>
+        <message>
+            <source>Upload source file is missing: %1</source>
+            <translation>找不到要上传的源文件：%1</translation>
+        </message>
+        <message>
+            <source>Model groups require an implemented host client.</source>
+            <translation>只有支持连接的主机才能提供模型分组。</translation>
         </message>
     </context>
     <context>
@@ -3072,6 +3100,86 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 
 检查打印出的塔：每个层带对应限值下的拐角质量；选择拐角仍干净的最高值。</translation>
         </message>
+        <message>
+            <source>Test model</source>
+            <translation>测试模型</translation>
+        </message>
+        <message>
+            <source>Ringing Tower</source>
+            <translation>振铃塔</translation>
+        </message>
+        <message>
+            <source>Fast Tower</source>
+            <translation>快速测试塔</translation>
+        </message>
+        <message>
+            <source>Shaper type</source>
+            <translation>整形器类型</translation>
+        </message>
+        <message>
+            <source>X start</source>
+            <translation>X 轴起始频率</translation>
+        </message>
+        <message>
+            <source>Hz</source>
+            <translation>Hz</translation>
+        </message>
+        <message>
+            <source>X end</source>
+            <translation>X 轴结束频率</translation>
+        </message>
+        <message>
+            <source>Y start</source>
+            <translation>Y 轴起始频率</translation>
+        </message>
+        <message>
+            <source>Y end</source>
+            <translation>Y 轴结束频率</translation>
+        </message>
+        <message>
+            <source>Damp</source>
+            <translation>阻尼比</translation>
+        </message>
+        <message>
+            <source>X frequency</source>
+            <translation>X 轴频率</translation>
+        </message>
+        <message>
+            <source>Y frequency</source>
+            <translation>Y 轴频率</translation>
+        </message>
+        <message>
+            <source>Damping start</source>
+            <translation>起始阻尼比</translation>
+        </message>
+        <message>
+            <source>Damping end</source>
+            <translation>结束阻尼比</translation>
+        </message>
+        <message>
+            <source>X damping</source>
+            <translation>X 轴阻尼比</translation>
+        </message>
+        <message>
+            <source>Y damping</source>
+            <translation>Y 轴阻尼比</translation>
+        </message>
+        <message>
+            <source>SCV-V2</source>
+            <translation>SCV-V2</translation>
+        </message>
+        <message>
+            <source>Start</source>
+            <translation>起始值</translation>
+        </message>
+        <message>
+            <source>End</source>
+            <translation>结束值</translation>
+        </message>
+        <message>
+            <source>Cornering limit</source>
+            <translation>拐角限值</translation>
+        </message>
     </context>
     <context>
         <name>ChatSidebar</name>
@@ -3276,11 +3384,11 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <name>ConfigViewModel</name>
         <message>
             <source>Select at least 2 component filaments with ratios.</source>
-            <translation>Select at least 2 component filaments with ratios.</translation>
+            <translation>请至少选择 2 种参与混合的耗材，并设置各自的比例。</translation>
         </message>
         <message>
             <source>Mixing needs at least 2 physical filaments.</source>
-            <translation>Mixing needs at least 2 physical filaments.</translation>
+            <translation>混料至少需要 2 种实体耗材。</translation>
         </message>
         <message>
             <location filename="../src/core/viewmodels/ConfigViewModel.cpp" line="+832" />
@@ -3472,6 +3580,22 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <message>
             <source>覆盖当前耗材预设前，请先保存或放弃未保存的修改。</source>
             <translation>覆盖当前耗材预设前，请先保存或放弃未保存的修改。</translation>
+        </message>
+        <message>
+            <source>Unknown print host type '%1'.</source>
+            <translation>未知的打印主机类型“%1”。</translation>
+        </message>
+        <message>
+            <source>'%1' is not a preset tier.</source>
+            <translation>“%1”不是有效的预设层级。</translation>
+        </message>
+        <message>
+            <source>Option model is unavailable.</source>
+            <translation>选项模型不可用。</translation>
+        </message>
+        <message>
+            <source>Applying the preset values failed; the previous values were restored.</source>
+            <translation>应用预设值失败，已恢复原值。</translation>
         </message>
     </context>
     <context>
@@ -5227,6 +5351,46 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
             <source>This change would move painted faces beyond filament %1.</source>
             <translation>此更改会使已涂色面的耗材编号超过 %1。</translation>
         </message>
+        <message>
+            <source>Selection-clone</source>
+            <translation>克隆选中项</translation>
+        </message>
+        <message>
+            <source>Add Primitive</source>
+            <translation>添加标准模型</translation>
+        </message>
+        <message>
+            <source>Delete connector</source>
+            <translation>删除连接器</translation>
+        </message>
+        <message>
+            <source>Edit connector</source>
+            <translation>编辑连接器</translation>
+        </message>
+        <message>
+            <source>Repair non-manifold cut edges</source>
+            <translation>修复切割产生的非流形边</translation>
+        </message>
+        <message>
+            <source>Non-manifold edges repaired</source>
+            <translation>已修复非流形边</translation>
+        </message>
+        <message>
+            <source>Change part type</source>
+            <translation>更改部件类型</translation>
+        </message>
+        <message>
+            <source>Fill bed with copies</source>
+            <translation>用副本填满打印板</translation>
+        </message>
+        <message>
+            <source>The position or size of the model %1 exceeds the assigned extruder's printable range. Please check and adjust the part's position or size to fit the printable range.</source>
+            <translation>模型“%1”的位置或尺寸超出了所分配挤出机的可打印范围。请调整部件的位置或尺寸，使其位于可打印范围内。</translation>
+        </message>
+        <message>
+            <source>Add primitive</source>
+            <translation>添加标准模型</translation>
+        </message>
     </context>
     <context>
         <name>EnableLiteModeDialog</name>
@@ -5721,6 +5885,10 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
             <location line="+1" />
             <source>Emboss</source>
             <translation>浮雕</translation>
+        </message>
+        <message>
+            <source>Texture displacement</source>
+            <translation>纹理置换</translation>
         </message>
     </context>
     <context>
@@ -6443,6 +6611,26 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
             <location line="+1" />
             <source>Horizontal slider - Move to last position</source>
             <translation>横向滑杆 - 移到末尾位置</translation>
+        </message>
+        <message>
+            <source>Switch to the next tab</source>
+            <translation>切换到下一个选项卡</translation>
+        </message>
+        <message>
+            <source>Switch to the previous tab</source>
+            <translation>切换到上一个选项卡</translation>
+        </message>
+        <message>
+            <source>Print host upload queue</source>
+            <translation>打印主机上传队列</translation>
+        </message>
+        <message>
+            <source>Camera view - Current plate</source>
+            <translation>将视图对准当前打印板</translation>
+        </message>
+        <message>
+            <source>Clone Selected</source>
+            <translation>克隆选中项</translation>
         </message>
     </context>
     <context>
@@ -9831,6 +10019,10 @@ This permanently removes the plugin folder.</source>
             <source>右键拖动</source>
             <translation>右键拖动</translation>
         </message>
+        <message>
+            <source>Keep painted feature after mesh change</source>
+            <translation>网格更改后保留涂绘特征</translation>
+        </message>
     </context>
     <context>
         <name>PrepareContextMenus</name>
@@ -12435,6 +12627,18 @@ This permanently removes the plugin folder.</source>
             <source>Delete Filament Change</source>
             <translation>删除换料</translation>
         </message>
+        <message>
+            <source>Edit Color Change...</source>
+            <translation>编辑换色…</translation>
+        </message>
+        <message>
+            <source>Delete Color Change</source>
+            <translation>删除换色</translation>
+        </message>
+        <message>
+            <source>Edit Color Change</source>
+            <translation>编辑换色</translation>
+        </message>
     </context>
     <context>
         <name>PreviewPage</name>
@@ -14394,6 +14598,26 @@ This permanently removes the plugin folder.</source>
             <source>Invalid brim ears target</source>
             <translation>无效的裙边耳目标</translation>
         </message>
+        <message>
+            <source>Invalid groove: the groove profile misses the model</source>
+            <translation>凹槽无效：凹槽轮廓与模型不相交</translation>
+        </message>
+        <message>
+            <source>No matching connector to remove</source>
+            <translation>没有可移除的匹配连接器</translation>
+        </message>
+        <message>
+            <source>No project model</source>
+            <translation>工程中没有模型</translation>
+        </message>
+        <message>
+            <source>Repair failed</source>
+            <translation>修复失败</translation>
+        </message>
+        <message>
+            <source>Invalid contour selection</source>
+            <translation>选中的轮廓无效</translation>
+        </message>
     </context>
     <context>
         <name>QObject</name>
@@ -15088,6 +15312,242 @@ This permanently removes the plugin folder.</source>
             <location line="-9" />
             <source>Sending task to %1...</source>
             <translation>正在发送任务到 %1...</translation>
+        </message>
+        <message>
+            <source>Unknown option.</source>
+            <translation>未知选项。</translation>
+        </message>
+        <message>
+            <source>This option is read-only.</source>
+            <translation>此选项为只读。</translation>
+        </message>
+        <message>
+            <source>Point options are edited in their dedicated X/Y control.</source>
+            <translation>请使用专用的 X/Y 坐标控件编辑点坐标。</translation>
+        </message>
+        <message>
+            <source>Dependency lists are edited through the Dependencies page.</source>
+            <translation>请在“依赖关系”页面编辑依赖项列表。</translation>
+        </message>
+        <message>
+            <source>Plugin capability overrides are edited in the plugin dialog.</source>
+            <translation>请在插件对话框中编辑插件功能的覆盖设置。</translation>
+        </message>
+        <message>
+            <source>Colour options are edited through the colour picker.</source>
+            <translation>请使用颜色选择器编辑颜色。</translation>
+        </message>
+        <message>
+            <source>Invalid value.</source>
+            <translation>值无效。</translation>
+        </message>
+        <message>
+            <source>Value is not one of the available options.</source>
+            <translation>该值不在可选项中。</translation>
+        </message>
+        <message>
+            <source>Value cannot be parsed as %1.</source>
+            <translation>无法将该值解析为 %1。</translation>
+        </message>
+        <message>
+            <source>Value must be a finite number.</source>
+            <translation>值必须是有限数。</translation>
+        </message>
+        <message>
+            <source>Value must be a whole number.</source>
+            <translation>值必须是整数。</translation>
+        </message>
+        <message>
+            <source>Value must be between %1 and %2.</source>
+            <translation>值必须介于 %1 和 %2 之间。</translation>
+        </message>
+        <message>
+            <source>This option does not support programmatic writes.</source>
+            <translation>此选项不支持通过程序写入。</translation>
+        </message>
+        <message>
+            <source>Please input a finite number.</source>
+            <translation>请输入有限数。</translation>
+        </message>
+        <message>
+            <source>The frequency must be greater than 0.</source>
+            <translation>频率必须大于 0。</translation>
+        </message>
+        <message>
+            <source>The reading must fall inside the swept range %1 - %2 Hz.</source>
+            <translation>读数必须在 %1 至 %2 Hz 的扫频范围内。</translation>
+        </message>
+        <message>
+            <source>The frequency must not exceed 500 Hz.</source>
+            <translation>频率不得超过 500 Hz。</translation>
+        </message>
+        <message>
+            <source>The reading must fall inside the swept range %1 - %2.</source>
+            <translation>读数必须在 %1 至 %2 的测试范围内。</translation>
+        </message>
+        <message>
+            <source>The damping factor must stay between 0 and 1.</source>
+            <translation>阻尼比必须介于 0 和 1 之间。</translation>
+        </message>
+        <message>
+            <source>The junction deviation must not exceed 0.3 mm.</source>
+            <translation>拐角偏差不得超过 0.3 mm。</translation>
+        </message>
+        <message>
+            <source>The cornering speed must not be negative.</source>
+            <translation>拐角速度不能为负数。</translation>
+        </message>
+        <message>
+            <source>This calibration mode does not write a printer preset.</source>
+            <translation>此校准模式不会写入打印机预设。</translation>
+        </message>
+        <message>
+            <source>Please input valid values:
+(0 &lt; FreqStart &lt; FreqEnd &lt; 500)</source>
+            <translation>请输入有效值：
+（0 &lt; 起始频率 &lt; 结束频率 &lt; 500）</translation>
+        </message>
+        <message>
+            <source>Please input a valid damping factor (0 &lt; Damping/zeta factor &lt;= 1)</source>
+            <translation>请输入有效的阻尼比（0 &lt; 阻尼比 ζ ≤ 1）</translation>
+        </message>
+        <message>
+            <source>Please input valid values:
+(0 &lt; Freq &lt; 500)</source>
+            <translation>请输入有效值：
+（0 &lt; 频率 &lt; 500）</translation>
+        </message>
+        <message>
+            <source>Please input a valid damping factor (0 &lt;= DampingStart &lt; DampingEnd &lt;= 1)</source>
+            <translation>请输入有效的阻尼比（0 ≤ 起始阻尼比 &lt; 结束阻尼比 ≤ 1）</translation>
+        </message>
+        <message>
+            <source>Please input valid values:
+(0 &lt;= Cornering &lt;= %1)</source>
+            <translation>请输入有效值：
+（0 ≤ 拐角限值 ≤ %1）</translation>
+        </message>
+        <message>
+            <source>NOTE: High values may cause Layer shift (&gt;%1)</source>
+            <translation>注意：数值过高（&gt;%1）可能导致错层。</translation>
+        </message>
+        <message>
+            <source>Post-processing script failed</source>
+            <translation>后处理脚本执行失败</translation>
+        </message>
+        <message>
+            <source>'%1' appears more than once in the batch.</source>
+            <translation>本批次中“%1”重复出现。</translation>
+        </message>
+        <message>
+            <source>'%1' is not an option of this preset type.</source>
+            <translation>“%1”不属于此预设类型的选项。</translation>
+        </message>
+        <message>
+            <source>'%1' has no editable field in this preset type.</source>
+            <translation>此预设类型中没有可编辑的“%1”字段。</translation>
+        </message>
+        <message>
+            <source>Connected to Obico successfully!</source>
+            <translation>已成功连接到 Obico！</translation>
+        </message>
+        <message>
+            <source>Could not connect to Obico: %1</source>
+            <translation>无法连接到 Obico：%1</translation>
+        </message>
+        <message>
+            <source>HTTP status: %1
+Message body: "%2"</source>
+            <translation>HTTP 状态：%1
+响应正文：“%2”</translation>
+        </message>
+        <message>
+            <source>Parsing of host response failed.
+Message body: "%1"</source>
+            <translation>无法解析主机响应。
+响应正文：“%1”</translation>
+        </message>
+        <message>
+            <source>Enumeration of host printers failed.
+Message body: "%1"</source>
+            <translation>无法获取主机上的打印机列表。
+响应正文：“%1”</translation>
+        </message>
+        <message>
+            <source>Upload source file is missing.</source>
+            <translation>找不到要上传的源文件。</translation>
+        </message>
+        <message>
+            <source>Cannot open source file: %1</source>
+            <translation>无法打开源文件：%1</translation>
+        </message>
+        <message>
+            <source>Connection to OctoPrint is working correctly.</source>
+            <translation>与 OctoPrint 的连接正常。</translation>
+        </message>
+        <message>
+            <source>Could not connect to OctoPrint: %1
+
+Note: OctoPrint version 1.1.0 or higher is required.</source>
+            <translation>无法连接到 OctoPrint：%1
+
+注意：需要 OctoPrint 1.1.0 或更高版本。</translation>
+        </message>
+        <message>
+            <source>Could not parse server response.</source>
+            <translation>无法解析服务器响应。</translation>
+        </message>
+        <message>
+            <source>Mismatched type of print host: %1</source>
+            <translation>打印主机类型不匹配：%1</translation>
+        </message>
+        <message>
+            <source>Connection timed out. Please check if the printer and computer network are functioning properly, and confirm that they are on the same network.</source>
+            <translation>连接超时。请检查打印机和计算机的网络连接是否正常，并确认两者位于同一网络。</translation>
+        </message>
+        <message>
+            <source>The Hostname/IP/URL could not be parsed, please check it and try again.</source>
+            <translation>无法解析主机名、IP 地址或 URL，请检查后重试。</translation>
+        </message>
+        <message>
+            <source>File/data transfer interrupted. Please check the printer and network, then try it again.</source>
+            <translation>文件或数据传输中断。请检查打印机和网络后重试。</translation>
+        </message>
+        <message>
+            <source>Unable to load CA certificate file: %1</source>
+            <translation>无法加载 CA 证书文件：%1</translation>
+        </message>
+        <message>
+            <source>This print host does not provide a printer roster.</source>
+            <translation>此打印主机不提供打印机列表。</translation>
+        </message>
+        <message>
+            <source>Print host '%1' has no upload client implemented yet.</source>
+            <translation>暂不支持向打印主机“%1”上传文件。</translation>
+        </message>
+        <message>
+            <source>Connection to Repetier is working correctly.</source>
+            <translation>与 Repetier 的连接正常。</translation>
+        </message>
+        <message>
+            <source>Could not connect to Repetier: %1
+
+Note: Repetier version 0.90.0 or higher is required.</source>
+            <translation>无法连接到 Repetier：%1
+
+注意：需要 Repetier 0.90.0 或更高版本。</translation>
+        </message>
+        <message>
+            <source>Default</source>
+            <translation>默认</translation>
+        </message>
+        <message>
+            <source>Running post-processing scripts</source>
+            <translation>正在运行后处理脚本</translation>
+        </message>
+        <message>
+            <source>Arrange</source>
+            <translation>自动排版</translation>
         </message>
     </context>
     <context>
@@ -17592,6 +18052,10 @@ Please note that saving will overwrite the current preset.</source>
             <source>界面缩放已保存，重启应用后生效</source>
             <translation type="unfinished" />
         </message>
+        <message>
+            <source>OWzx Slicer</source>
+            <translation>OWzx Slicer</translation>
+        </message>
     </context>
     <context>
         <name>PreparePlateDialogs</name>
@@ -18493,6 +18957,36 @@ Please note that saving will overwrite the current preset.</source>
             <source>回抽起点不能为负，步长必须大于零，范围至少要包含一个步长。</source>
             <translation>回抽起点不能为负，步长必须大于零，范围至少要包含一个步长。</translation>
         </message>
+        <message>
+            <source>Frequency sweep: X %1 - %2 Hz, Y %3 - %4 Hz. Read the least-ringing band from the print and enter it below.</source>
+            <translation>扫频范围：X 轴 %1 至 %2 Hz，Y 轴 %3 至 %4 Hz。请在打印件上找出振纹最轻的层段，并在下方输入对应的频率。</translation>
+        </message>
+        <message>
+            <source>Damping sweep: %1 - %2 at X/Y %3 Hz. Read the cleanest band from the print and enter it below.</source>
+            <translation>阻尼比范围：%1 至 %2，X、Y 轴频率均为 %3 Hz。请在打印件上找出表面最平整的层段，并在下方输入对应的阻尼比。</translation>
+        </message>
+        <message>
+            <source>Cornering sweep: %1 - %2 %3. Read the highest clean-corner band from the print and enter it below.</source>
+            <translation>拐角限值范围：%1 至 %2 %3。请在打印件上找出拐角仍然清晰的最高层段，并在下方输入对应的限值。</translation>
+        </message>
+        <message>
+            <source>The following settings are currently disabled in the printer preset: %1.
+Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
+            <translation>打印机预设中的以下设置尚未启用：%1。
+请前往“打印机设置 → 运动能力”，启用这些设置所需的前置选项。</translation>
+        </message>
+        <message>
+            <source>The printer preset write-back is unavailable.</source>
+            <translation>当前无法将校准结果写回打印机预设。</translation>
+        </message>
+        <message>
+            <source>Run the calibration first; readings validate against the swept range.</source>
+            <translation>请先运行校准，系统将根据本次测试范围校验读数。</translation>
+        </message>
+        <message>
+            <source>No writable values for this mode.</source>
+            <translation>此模式没有可写入的参数值。</translation>
+        </message>
     </context>
     <context>
         <name>DailyTips</name>
@@ -18742,6 +19236,32 @@ OWzx 支持空气净化和排气风扇控制。</translation>
         <message>
             <source>检查当前模型的悬垂与强度风险并给出参数建议</source>
             <translation>检查当前模型的悬垂与强度风险并给出参数建议</translation>
+        </message>
+    </context>
+    <context>
+        <name>PrimitiveSizeDialog</name>
+        <message>
+            <source>mm</source>
+            <translation>mm</translation>
+        </message>
+        <message>
+            <source>Uniform scale</source>
+            <translation>等比缩放</translation>
+        </message>
+        <message>
+            <source>Save these settings as default</source>
+            <translation>将这些设置保存为默认值</translation>
+        </message>
+        <message>
+            <source>Don't show again</source>
+            <translation>不再显示</translation>
+        </message>
+    </context>
+    <context>
+        <name>SendToHostDialog</name>
+        <message>
+            <source>Default</source>
+            <translation>默认</translation>
         </message>
     </context>
 </TS>

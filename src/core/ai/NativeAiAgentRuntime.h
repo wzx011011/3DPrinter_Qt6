@@ -232,7 +232,9 @@ private:
 
   QPointer<QNetworkReply> m_activeReply;
   AbortCallback m_activeTestAbort;
-  QByteArray m_rawResponseBody;
+  enum class ResponseFormat { Unknown, Sse, Json };
+  ResponseFormat m_responseFormat = ResponseFormat::Unknown;
+  QByteArray m_jsonResponse;
   AnthropicSseParser m_anthropicParser;
   OpenAiSseParser m_openAiParser;
   AiApiProtocol m_activeProtocol = AiApiProtocol::Anthropic;

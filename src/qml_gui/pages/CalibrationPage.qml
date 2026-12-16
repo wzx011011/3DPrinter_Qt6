@@ -129,6 +129,7 @@ Item {
 
     Connections {
         target: root.calibrationVm
+        function onCatalogChanged() { root.reloadCalibItems() }
         function onSelectionChanged() { reloadSteps() }
         function onStatusChanged() { reloadCalibItems(); reloadSteps() }
         function onStepChanged() { reloadSteps() }

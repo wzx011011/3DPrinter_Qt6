@@ -52,7 +52,7 @@ Choose the actual locale, interpreter and Qt tool path on the host. Use `--lupda
 
 ## Acceptance
 
-Report missing and unfinished entries, duplicate warnings and untranslated text per locale on the current revision. Check placeholders, plural forms, accelerators, truncation and language switching in the affected UI. Source-language fallback in zh_CN needs a separate check for untranslated non-Chinese text. Automated counts alone cannot establish natural wording.
+Report missing and unfinished entries, duplicate warnings and untranslated text per locale on the current revision. Check placeholders, plural forms, accelerators, truncation and language switching in the affected UI. Run `--locale zh_CN --strict` alongside the other five catalogs. For Chinese source text, symbols and single letters, missing entries and empty unfinished Qt entries use the source text. The audit reports this fallback count separately. Labels with two consecutive Latin letters and no Chinese characters need explicit translations, even when a brand or unit stays unchanged. Review mixed-language labels manually. Strict mode checks repeated Qt placeholders and permits reordering. Explicitly blank finished entries and nonempty unfinished entries fail in all catalogs. Automated counts alone cannot establish natural wording.
 
 ## Adding a New Language
 

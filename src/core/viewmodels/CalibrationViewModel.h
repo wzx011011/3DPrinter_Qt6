@@ -322,6 +322,7 @@ signals:
     void historySelectionChanged();
     void vfaConfirmationRequested(const QString &message);
     void selectionChanged();
+    void catalogChanged();
     void runningChanged();
     void progressChanged();
     void stepChanged();

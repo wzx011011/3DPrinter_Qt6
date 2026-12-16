@@ -200,6 +200,7 @@ BackendContext::BackendContext(QObject *parent)
   applyLanguage(QSettings().value(QStringLiteral("languageIndex"), 0).toInt());
 
   calibrationService_ = new CalibrationService(this);
+  connect(this, &BackendContext::languageChanged, calibrationService_, &CalibrationService::retranslateCatalog);
   presetService_ = new PresetService(this);
   // feature/lan-printers L2：Device/Backend 装配开关（Cloud/Backend 先例）。
   {

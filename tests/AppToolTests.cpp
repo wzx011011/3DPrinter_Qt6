@@ -135,6 +135,8 @@ class AppToolTests final : public QObject {
   void anthropicSseParserReassemblesChunkedTextAndToolCalls();
   void openAiSseParserReassemblesChunkedTextAndToolCalls();
   void nativeAiRuntimeAllowsKeylessLoopbackOnly();
+  void nativeAiRuntimeAcceptsChunkedJson_data();
+  void nativeAiRuntimeAcceptsChunkedJson();
   void nativeAiRuntimeExecutesMultiTurnToolLoopInProcess();
   void nativeAiRuntimeGatesDestructiveToolsOnPermission();
   void nativeAiRuntimeCancelTurnAbortsCleanly();
@@ -1003,6 +1005,88 @@ void AppToolTests::nativeAiRuntimeAllowsKeylessLoopbackOnly() {
   QVERIFY(runtime.busy());
   QCOMPARE(runtime.historySize(), 1);
   runtime.stop();
+}
+
+void AppToolTests::nativeAiRuntimeAcceptsChunkedJson_data() {
+  QTest::addColumn<bool>("anthropic");
+  QTest::newRow("openai-compatible") << false;
+  QTest::newRow("anthropic") << true;
+}
+
+void AppToolTests::nativeAiRuntimeAcceptsChunkedJson() {
+  QFETCH(bool, anthropic);
+  using Runtime = OWzx::NativeAiAgentRuntime;
+  Runtime runtime(registry_.get());
+  Runtime::Config cfg;
+  cfg.baseUrl = anthropic ? QStringLiteral("http://localhost:8080/v1/messages")
+                          : QStringLiteral("http://localhost:8080/v1");
+  runtime.configure(cfg);
+  QVERIFY(runtime.start());
+  QByteArray response;
+  bool streaming = true;
+  runtime.setRequestSenderForTest(
+      [&](const QUrl &, const auto &, const QByteArray &body, Runtime::ChunkCallback chunk,
+          Runtime::FinishedCallback finish) -> Runtime::AbortCallback {
+        streaming &= QJsonDocument::fromJson(body).object().value("stream").toBool();
+        // No SSE framing or trailing newline. Split even UTF-8 code points.
+        for (char byte : response)
+          chunk(QByteArray(1, byte));
+        finish(200, {});
+        return {};
+      });
+  QSignalSpy text(&runtime, &Runtime::assistantTextChanged);
+  QSignalSpy errors(&runtime, &Runtime::chatError);
+  QSignalSpy done(&runtime, &Runtime::turnFinished);
+  QSignalSpy permission(&runtime, &Runtime::permissionRequested);
+
+  AiViewModel vm(&runtime);
+  vm.setEnabled(true);
+  response = anthropic
+      ? R"({"type":"message","content":[{"type":"text","text":"打印板"}],"stop_reason":"end_turn"})"
+      : R"({"choices":[{"message":{"role":"assistant","content":"打印板"},"finish_reason":"stop"}]})";
+  QVERIFY(vm.sendMessage(QStringLiteral("status")));
+  QVERIFY(!vm.messages().isEmpty());
+  const auto bubble = vm.messages().last().toMap();
+  QCOMPARE(bubble.value("kind").toString(), QStringLiteral("assistant"));
+  QCOMPARE(bubble.value("text").toString(), QStringLiteral("打印板"));
+  QVERIFY(!bubble.value("streaming").toBool());
+  QCOMPARE(text.size(), 1);
+  QCOMPARE(text.first().first().toString(), QStringLiteral("打印板"));
+  QCOMPARE(done.size(), 1);
+  QVERIFY(!done.takeFirst().first().toBool());
+  QVERIFY(errors.isEmpty());
+
+  for (bool providerError : {true, false}) {
+    response = providerError ? R"({"type":"error","error":{"message":"offline rejection"}})"
+                             : anthropic ? R"({"type":"message","content":[]})"
+                                         : R"({"choices":[{"message":{"content":""}}]})";
+    QVERIFY(runtime.sendMessage(QStringLiteral("retry")));
+    QCOMPARE(done.size(), 1);
+    QVERIFY(done.takeFirst().first().toBool());
+    QCOMPARE(errors.size(), 1);
+    const auto message = errors.takeFirst().first().toString();
+    QVERIFY(!message.isEmpty());
+    if (providerError)
+      QVERIFY(message.contains(QStringLiteral("offline rejection")));
+    QCOMPARE(text.size(), 1);
+    QVERIFY(!runtime.busy());
+  }
+
+  response = anthropic
+      ? R"({"type":"message","content":[{"type":"tool_use","id":"del","name":"delete_object","input":{"index":0}}],"stop_reason":"tool_use"})"
+      : R"({"choices":[{"message":{"content":null,"tool_calls":[{"id":"del","type":"function","function":{"name":"delete_object","arguments":"{\"index\":0}"}}]},"finish_reason":"tool_calls"}]})";
+  QSignalSpy executed(&runtime, &Runtime::toolUseFinished);
+  const int before = editor_->objectCount();
+  QVERIFY(runtime.sendMessage(QStringLiteral("delete")));
+  QVERIFY(streaming);
+  QCOMPARE(permission.size(), 1);
+  QCOMPARE(permission.first().at(1).toString(), QStringLiteral("delete_object"));
+  QCOMPARE(permission.first().at(2).toJsonObject().value("index").toInt(-1), 0);
+  QVERIFY(executed.isEmpty());
+  QVERIFY(runtime.busy());
+  QVERIFY(done.isEmpty());
+  runtime.cancelTurn();
+  QCOMPARE(editor_->objectCount(), before);
 }
 
 void AppToolTests::nativeAiRuntimeExecutesMultiTurnToolLoopInProcess() {

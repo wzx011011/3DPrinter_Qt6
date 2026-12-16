@@ -299,7 +299,7 @@ CalibrationService::CalibrationService(QObject *parent)
 {
     m_timer->setInterval(200);
     connect(m_timer, &QTimer::timeout, this, &CalibrationService::onTick);
-    initCalibrationCatalog();
+    retranslateCatalog();
     // Phase 241 (PAGE-03): restore persisted calibration history so the
     // history dialog survives restarts.
     loadHistoryFromDisk();
@@ -307,36 +307,10 @@ CalibrationService::CalibrationService(QObject *parent)
 
 CalibrationService::~CalibrationService() = default;
 
-void CalibrationService::initCalibrationCatalog()
+void CalibrationService::retranslateCatalog()
 {
-    // Upstream CalibrationPanel uses CALI_MODE_COUNT = 2 tabs:
-    //   PressureAdvanceWizard (Flow Dynamics / Calib_PA_Line)
-    //   FlowRateWizard (Flow Rate / Calib_Flow_Rate)
-    // Upstream CalibrationDialog provides hardware calibration:
-    //   xcam_cali, bed_leveling, vibration, motor_noise
-    // Upstream calib.hpp values are pinned symbolically at the top of this
-    // file (kCalibMode*). v5.16 (CIRC-02): upstream deleted Calib_Auto_PA_Line
-    // so the enum shifted; never restore the old ints (FlowRate was wrongly 5,
-    // Retraction wrongly 9, etc.).
-    //
-    // We expose 7 calibration types covering both slice and hardware domains:
-    //   6 software-sliceable modes (PA_Line, Flow_Rate, Temp_Tower,
-    //     Vol_speed_Tower, VFA_Tower, Retraction_tower) dispatched via the
-    //     generic calibMode!=0 path to SliceService -> libslic3r GCode branches.
-    //   2 hardware modes (bed_leveling, vibration) kept unavailable.
-    // Each type has 2-4 wizard steps aligned to upstream CalibrationWizard page chain:
-    //   Start -> Preset -> Calibration -> [CoarseSave -> FineCalibration -> FineSave ->] Save
-    //
-    // Tech-debt: upstream CalibUtils loads dedicated test-tower models
-    // (resources/calib/*.stl/.3mf/.step) and applies per-mode config overrides
-    // (spiral_mode, wall_loops). Qt6 slices the current-plate geometry via
-    // cloneCurrentPlateModel(). The GCode parameter sweep
-    // (speed/temperature/retraction) works regardless of the tower shape; only
-    // the precision geometry differs. Documented as deferred in 124-CONTEXT.md,
-    // NOT a Phase 124 blocker. Phase 197 closes this gap for the four tower
-    // modes (TempTower/Vol_speed/VFA/Retraction) by loading the bundled tower
-    // model from qrc:/qml/assets/calib/ as an extra object on the current plate.
-
+    // Catalog metadata is translated when the application language changes.
+    // Sweep values, user choices and job progress belong to the live types.
     CalibrationType flowDynamics;
     flowDynamics.id = "flow_dynamics";
     flowDynamics.name = tr("Flow Dynamics");
@@ -774,7 +748,7 @@ void CalibrationService::initCalibrationCatalog()
         {"save",   tr("Save Result"), tr("Review corner quality per band and save the limit.")}
     };
 
-    m_calibTypes = {
+    const QList<CalibrationType> translated = {
         flowDynamics, paPattern, paTower, flowRate, tempTower,
         toleranceTest, // F4a: load-only upstream Tolerance Test
         bedLeveling, vibration,
@@ -782,9 +756,27 @@ void CalibrationService::initCalibrationCatalog()
         inputShapingFreq, inputShapingDamp, cornering
     };
 
-    // Initialize all statuses as NotStarted
-    for (int i = 0; i < m_calibTypes.size(); ++i)
-        m_statusMap[i] = CalibrationStatus::NotStarted;
+    if (m_calibTypes.isEmpty()) {
+        m_calibTypes = translated;
+        for (int i = 0; i < m_calibTypes.size(); ++i)
+            m_statusMap[i] = CalibrationStatus::NotStarted;
+        return;
+    }
+    for (const auto &text : translated) {
+        const int index = calibTypeIndexById(text.id);
+        Q_ASSERT(index >= 0);
+        auto &live = m_calibTypes[index];
+        live.name = text.name;
+        live.description = text.description;
+        live.longDesc = text.longDesc;
+        live.previewLabel = text.previewLabel;
+        live.unavailableReason = text.unavailableReason;
+        live.steps = text.steps;
+        live.testModelLabels = text.testModelLabels;
+        live.paramFields = text.paramFields;
+        live.resultFields = text.resultFields;
+    }
+    emit catalogChanged();
 }
 
 // --- Type accessors ---
@@ -858,7 +850,7 @@ QString CalibrationService::calibTypeUnavailableReason(int index) const
 }
 
 // Phase 125 (CALIB-02): per-mode default range readback + user override.
-// Defaults are the Phase 124 hardcoded seeds (initCalibrationCatalog); the user can
+// Defaults are the Phase 124 hardcoded seeds (retranslateCatalog); the user can
 // override them via setCalibRange before startCalibration. The edited sweep
 // then flows into SliceService::setCalibParams, replacing the hardcoded values.
 

@@ -4654,7 +4654,7 @@ void QmlInteractiveUiTests::primitiveSizeDialogRealFlow()
       QCoreApplication::processEvents();
       QTest::qWait(30);
     }
-    QQuickItem *saveDefault = findCheckBoxByText(QStringLiteral("Save these settings as default"));
+    QQuickItem *saveDefault = findCheckBoxByText(QCoreApplication::translate("PrimitiveSizeDialog", "Save these settings as default"));
     QVERIFY2(saveDefault != nullptr, "the save-as-default checkbox must exist");
     QVERIFY2(clickCenter(saveDefault), "the save-as-default checkbox must be clickable");
   }
@@ -4717,7 +4717,7 @@ void QmlInteractiveUiTests::primitiveSizeDialogRealFlow()
     for (QQuickItem *item : dialogItems) {
       if (std::strstr(item->metaObject()->className(), "CheckBox") != nullptr
           && item->isVisible()
-          && item->property("text").toString() == QStringLiteral("Uniform scale"))
+          && item->property("text").toString() == QCoreApplication::translate("PrimitiveSizeDialog", "Uniform scale"))
         uniformBox = item;
       if (std::strstr(item->metaObject()->className(), "TextField") != nullptr
           && item->isVisible())
@@ -4801,13 +4801,13 @@ void QmlInteractiveUiTests::primitiveSizeDialogRealFlow()
   QVERIFY2(invokeAddFlow(0, -1), "the re-open flow must run");
   QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
   {
-    QQuickItem *uniformBox = findCheckBoxByText(QStringLiteral("Uniform scale"));
+    QQuickItem *uniformBox = findCheckBoxByText(QCoreApplication::translate("PrimitiveSizeDialog", "Uniform scale"));
     QVERIFY2(uniformBox != nullptr, "the uniform checkbox must exist");
     QCOMPARE(uniformBox->property("checked").toBool(), false);
-    QQuickItem *saveBox = findCheckBoxByText(QStringLiteral("Save these settings as default"));
+    QQuickItem *saveBox = findCheckBoxByText(QCoreApplication::translate("PrimitiveSizeDialog", "Save these settings as default"));
     QVERIFY2(saveBox != nullptr && !saveBox->property("checked").toBool(),
              "the save-as-default checkbox must reset");
-    QQuickItem *dontBox = findCheckBoxByText(QStringLiteral("Don't show again"));
+    QQuickItem *dontBox = findCheckBoxByText(QCoreApplication::translate("PrimitiveSizeDialog", "Don't show again"));
     QVERIFY2(dontBox != nullptr && !dontBox->property("checked").toBool(),
              "the don't-show-again checkbox must reset");
     const QVariantList rows = dialog->property("_rows").toList();
@@ -4830,7 +4830,7 @@ void QmlInteractiveUiTests::primitiveSizeDialogRealFlow()
   QCoreApplication::processEvents();
   QVERIFY2(invokeAddFlow(int(OWzx::Primitives::Type::Torus), 0), "the add-part flow must run");
   QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
-  QQuickItem *dontShow = findCheckBoxByText(QStringLiteral("Don't show again"));
+  QQuickItem *dontShow = findCheckBoxByText(QCoreApplication::translate("PrimitiveSizeDialog", "Don't show again"));
   QVERIFY2(dontShow != nullptr, "the don't-show-again checkbox must exist");
   QVERIFY2(clickCenter(dontShow), "the don't-show-again checkbox must be clickable");
   QQuickItem *ok2 = findButtonByText(QStringLiteral("确定"));
@@ -7597,7 +7597,7 @@ void QmlInteractiveUiTests::testPrintHostRoutesByHostType()
   QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
   QCOMPARE(spy.first().at(0).toBool(), true);
   QVERIFY2(spy.first().at(1).toString()
-               .contains(QStringLiteral("Connection to OctoPrint is working correctly")),
+               .contains(QObject::tr("Connection to OctoPrint is working correctly.")),
            qPrintable(spy.first().at(1).toString()));
 
   // A mismatched version text fails with the upstream message.
@@ -7609,7 +7609,7 @@ void QmlInteractiveUiTests::testPrintHostRoutesByHostType()
   QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
   QCOMPARE(spy.first().at(0).toBool(), false);
   QVERIFY2(spy.first().at(1).toString()
-               .contains(QStringLiteral("Mismatched type of print host: Klipper")),
+               .contains(QObject::tr("Mismatched type of print host: %1").arg(QStringLiteral("Klipper"))),
            qPrintable(spy.first().at(1).toString()));
 
   // An unimplemented host stays honest.
@@ -7618,7 +7618,8 @@ void QmlInteractiveUiTests::testPrintHostRoutesByHostType()
                          QString(), QString(), QString(), QString());
   QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
   QCOMPARE(spy.first().at(0).toBool(), false);
-  QVERIFY2(spy.first().at(1).toString().contains(QStringLiteral("not implemented")),
+  QVERIFY2(spy.first().at(1).toString().contains(
+               BackendContext::tr("Upload to %1 is not implemented yet.").arg(QStringLiteral("SimplyPrint"))),
            qPrintable(spy.first().at(1).toString()));
 }
 
@@ -9599,9 +9600,17 @@ void QmlInteractiveUiTests::translatedWorkflowAndAiGuide()
   QVERIFY(window);
   const auto connection = connect(backend_, &BackendContext::languageChanged,
                                   engine_, &QQmlApplicationEngine::retranslate);
+  auto *calibration = qobject_cast<CalibrationViewModel *>(backend_->calibrationViewModel());
+  QVERIFY(calibration);
+  const int previousMode = calibration->selectedIndex();
+  QVERIFY(calibration->selectItemById("input_shaping_freq"));
+  const auto previousStart = calibration->calibParam("freq_start_x");
+  QVERIFY(calibration->setCalibParam("freq_start_x", 23.0));
   const auto cleanup = qScopeGuard([&] {
     settings->setProperty("aiEnabled", ai);
     settings->setProperty("languageIndex", original);
+    calibration->setCalibParam("freq_start_x", previousStart);
+    calibration->selectItem(previousMode);
     disconnect(connection);
     releaseMainWindow(window);
   });
@@ -9628,6 +9637,12 @@ void QmlInteractiveUiTests::translatedWorkflowAndAiGuide()
   QSet<QString> suggestions;
   for (int index : {1, 2, 3, 4, 5, 0}) {
     QVERIFY(settings->setProperty("languageIndex", index));
+    QCOMPARE(calibration->selectedTitle(), QCoreApplication::translate("CalibrationService", "Input Shaping Frequency"));
+    QCOMPARE(calibration->paramFieldLabel(0), QCoreApplication::translate("CalibrationService", "Test model"));
+    QCOMPARE(calibration->testModelLabels().value(0), QCoreApplication::translate("CalibrationService", "Ringing Tower"));
+    QCOMPARE(calibration->calibParam("freq_start_x").toDouble(), 23.0);
+    if (index == 0)
+      QCOMPARE(calibration->paramFieldLabel(0), QStringLiteral("测试模型"));
     QCOMPARE(backend_->currentHintIndex(), 0);
     QTRY_COMPARE(find(QStringLiteral("homeTipTitle"))->property("text").toString(), titles[index]);
     for (const QSize size : {QSize(1100, 700), QSize(1440, 900)}) {

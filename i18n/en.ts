@@ -24797,4 +24797,11 @@ When changing filament, flush into supports, objects or infill to reduce waste.<
             <translation>Check overhangs and strength and suggest settings</translation>
         </message>
     </context>
+    <context>
+        <name>OWzx::NativeAiAgentRuntime</name>
+        <message>
+            <source>AI 服务返回了空白或无效的响应</source>
+            <translation>The AI service returned an empty or invalid response.</translation>
+        </message>
+    </context>
 </TS>

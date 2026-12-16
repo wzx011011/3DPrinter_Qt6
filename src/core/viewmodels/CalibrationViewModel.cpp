@@ -32,6 +32,12 @@ CalibrationViewModel::CalibrationViewModel(CalibrationService *service, QObject 
         connect(m_service, &CalibrationService::stepChanged, this, &CalibrationViewModel::calibrationParamsChanged);
         connect(m_service, &CalibrationService::statusChanged, this, &CalibrationViewModel::statusChanged);
         connect(m_service, &CalibrationService::historyChanged, this, &CalibrationViewModel::historyChanged);
+        connect(m_service, &CalibrationService::catalogChanged, this, [this] {
+            emit selectionChanged();
+            emit stepChanged();
+            emit calibrationParamsChanged();
+            emit catalogChanged();
+        });
         connect(m_service, &CalibrationService::calibrationFinished, this, [this](bool success)
             {
                 m_resultFromHistory = false;

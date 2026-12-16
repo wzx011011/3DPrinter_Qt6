@@ -13,7 +13,7 @@ Usage:
 
 Exit codes:
   0  no problems (or --sync applied with no missing translations)
-  1  missing / unfinished / CJK-untranslated strings found (strict mode)
+  1  missing, unfinished, untranslated or mismatched placeholders (strict mode)
   2  tooling / usage error
 """
 
@@ -141,18 +141,35 @@ def run_audit(locale: str, ts_path: Path, source_ts: Path, strict: bool) -> int:
     source_messages = load_ts_messages(source_ts)
     ts_messages = load_ts_messages(ts_path)
 
-    missing, unfinished, cjk_untranslated = [], [], []
+    missing, unfinished, cjk_untranslated, mismatched = [], [], [], []
+    placeholders = re.compile(r"%(?:L?[1-9][0-9]?|L?n)")
+    fallbacks = 0
     for key in sorted(source_messages):
+        source = key[1]
+        if not source.strip():
+            continue
+        trans, is_unf = ts_messages.get(key, (None, False))
+        if locale == "zh_CN" and (key not in ts_messages or (is_unf and not trans)):
+            # Chinese is the source language. Require a decision for English
+            # labels (including acronyms), but allow symbols and Chinese text.
+            if re.search(r"[\u3400-\u9fff]", source) or not re.search(r"[A-Za-z]{2}", source):
+                fallbacks += 1
+                continue
         if key not in ts_messages:
             missing.append(key)
             continue
-        trans, is_unf = ts_messages[key]
-        if is_unf:
+        if is_unf or not trans or not trans.strip():
             unfinished.append(key)
-        elif has_cjk(key[1]) and is_untranslated(locale, key[1], trans):
+        elif sorted(placeholders.findall(source)) != sorted(placeholders.findall(trans)):
+            mismatched.append(key)
+        elif locale != "zh_CN" and has_cjk(source) and is_untranslated(locale, source, trans):
             cjk_untranslated.append(key)
 
-    problems = 0
+    if fallbacks:
+        print(f"[{locale}] {fallbacks} source-language fallback(s)")
+    problems = len(mismatched)
+    for cname, src in mismatched:
+        print(f"  PLACEHOLDER-MISMATCH [{cname}] {src!r}")
     if missing:
         problems += len(missing)
         print(f"[{locale}] {len(missing)} source string(s) missing from {ts_path}:")

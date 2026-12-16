@@ -11,7 +11,7 @@ ChatSidebar.qml（纯原生 QtQuick 右侧聊天侧栏，零 WebEngine / WebChan
     ↓ 直接绑定
 AiViewModel（src/core/viewmodels/）— 流式消息列表 / 折叠工具卡片 / 破坏性操作确认卡 / 快捷指令建议
     ↓ Qt signals（assistantDelta 逐 token 流式更新）
-NativeAiAgentRuntime（src/core/ai/）— 纯 C++ QNetworkAccessManager HTTP/2 + SSE 流式解析
+NativeAiAgentRuntime（src/core/ai/）— 纯 C++ QNetworkAccessManager HTTP/2、SSE 流式解析与普通 JSON 响应
     ├─ Anthropic Messages API（/v1/messages，含智谱 GLM 兼容端点）
     └─ OpenAI Chat Completions API（/v1/chat/completions）
     ↓ 进程内直接调用（零进程间跳转、零 Python/Node 孤儿进程风险）
@@ -103,6 +103,7 @@ Drop 等）不桥接。设备类工具在无设备环境返回结构化 error。
   `aiControl/token` 随机 UUID，独立分组，重置偏好不清除），Host/Origin
   校验防 DNS rebinding，4MiB 请求上限。
 - 助手默认关闭。启用后顶栏和右侧立即显示入口。远程端点缺少密钥时，侧栏提供设置入口，运行时与 MCP 服务保持停止。
+- 客户端请求流式输出。兼容服务也可以返回完整的 OpenAI `choices[0].message` 或 Anthropic `content` JSON。完整回复在接收结束后显示，工具调用沿用原有授权流程。无文本且无工具调用时，聊天框会提示响应无效。
 - 本地 HTTP(S) 端点的主机为 `localhost` 或回环 IP 时，可以留空密钥。此时客户端省略认证头。
 - 先设置 HTTP(S) 服务地址，再填写 API Key。地址为空、缺少主机、含登录信息或 URL 片段时停用请求。地址中的查询参数会保留。
 - 本地 QSettings 保存一个密钥及其所属的协议、主机和有效端口。旧版密钥首次读取时关联当时保存的服务地址。切换到其他来源后密钥框留空，回到原来源可继续使用。填写新密钥并应用会替换原密钥。

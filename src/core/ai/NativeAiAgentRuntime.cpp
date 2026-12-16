@@ -9,6 +9,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QUuid>
+#include <utility>
 
 namespace OWzx
 {
@@ -37,6 +38,64 @@ QJsonObject parseObjectOrWrapRaw(const QString &raw)
   if (err.error == QJsonParseError::NoError && doc.isObject())
     return doc.object();
   return {};
+}
+
+// Some local servers ignore stream=true and send one complete message.
+SseTurnParseResult parseJsonResponse(const QByteArray &body, AiApiProtocol protocol)
+{
+  SseTurnParseResult result;
+  const QJsonObject root = QJsonDocument::fromJson(body).object();
+  const auto error = root.value(QStringLiteral("error"));
+  if ((!error.isUndefined() && !error.isNull()) || root.value(QStringLiteral("type")) == QLatin1String("error")) {
+    result.hasError = true;
+    result.errorMessage = error.isString() ? error.toString()
+        : error.toObject().value(QStringLiteral("message")).toString();
+    return result;
+  }
+
+  const bool anthropic = protocol == AiApiProtocol::Anthropic;
+  QJsonArray blocks;
+  if (anthropic) {
+    blocks = root.value(QStringLiteral("content")).toArray();
+    result.stopReason = root.value(QStringLiteral("stop_reason")).toString();
+  } else {
+    const auto choice = root.value(QStringLiteral("choices")).toArray().at(0).toObject();
+    const auto message = choice.value(QStringLiteral("message")).toObject();
+    result.stopReason = choice.value(QStringLiteral("finish_reason")).toString();
+    result.assistantText = message.value(QStringLiteral("content")).toString();
+    blocks = message.value(QStringLiteral("tool_calls")).toArray();
+  }
+  for (const auto &value : std::as_const(blocks)) {
+    const auto block = value.toObject();
+    if (anthropic) {
+      const auto type = block.value(QStringLiteral("type")).toString();
+      if (type == QLatin1String("text"))
+        result.assistantText += block.value(QStringLiteral("text")).toString();
+      if (type != QLatin1String("tool_use"))
+        continue;
+    }
+    const auto function = anthropic ? block : block.value(QStringLiteral("function")).toObject();
+    ParsedToolCall call;
+    call.id = block.value(QStringLiteral("id")).toString();
+    if (call.id.isEmpty())
+      call.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    call.name = function.value(QStringLiteral("name")).toString();
+    auto input = function.value(anthropic ? QStringLiteral("input") : QStringLiteral("arguments"));
+    if (!anthropic && input.isString()) {
+      call.rawArguments = input.toString();
+      const auto args = QJsonDocument::fromJson(call.rawArguments.toUtf8());
+      if (args.isObject())
+        input = args.object();
+    }
+    // Never execute a malformed call with silently substituted default arguments.
+    if (call.name.trimmed().isEmpty() || !input.isObject()) {
+      result.hasError = true;
+      return result;
+    }
+    call.input = input.toObject();
+    result.toolCalls.append(std::move(call));
+  }
+  return result;
 }
 
 QString extractHttpErrorMessage(const QByteArray &rawBody, int httpStatus, const QString &fallback)
@@ -721,7 +780,8 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
   }
 
   m_activeProtocol = resolvedProtocol();
-  m_rawResponseBody.clear();
+  m_responseFormat = ResponseFormat::Unknown;
+  m_jsonResponse.clear();
   m_anthropicParser.reset();
   m_openAiParser.reset();
 
@@ -744,7 +804,21 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
   auto onChunk = [this, token](const QByteArray &chunk) {
     if (token != m_requestToken || !m_busy)
       return;
-    m_rawResponseBody.append(chunk);
+    if (m_responseFormat == ResponseFormat::Unknown) {
+      // Decide once, even when the first chunk contains only whitespace.
+      for (char c : chunk) {
+        if (c == ' ' || c == '\r' || c == '\n' || c == '\t')
+          continue;
+        m_responseFormat = c == '{' ? ResponseFormat::Json : ResponseFormat::Sse;
+        break;
+      }
+      if (m_responseFormat == ResponseFormat::Unknown)
+        return;
+    }
+    if (m_responseFormat == ResponseFormat::Json) {
+      m_jsonResponse.append(chunk);
+      return;
+    }
     auto deltaCb = [this, token](const QString &delta) {
       if (token == m_requestToken && m_busy)
         emit assistantDelta(delta);
@@ -796,17 +870,20 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
 void NativeAiAgentRuntime::onStreamCompleted(int httpStatus, const QString &networkError)
 {
   if (!networkError.isEmpty() || (httpStatus > 0 && httpStatus >= 400)) {
-    emit chatError(extractHttpErrorMessage(m_rawResponseBody, httpStatus, networkError));
+    emit chatError(extractHttpErrorMessage(m_jsonResponse, httpStatus, networkError));
     finishTurn(true);
     return;
   }
 
-  const SseTurnParseResult parsed = (m_activeProtocol == AiApiProtocol::Anthropic)
-      ? m_anthropicParser.finalize()
-      : m_openAiParser.finalize();
+  const SseTurnParseResult parsed = m_responseFormat == ResponseFormat::Json
+      ? parseJsonResponse(m_jsonResponse, m_activeProtocol)
+      : (m_activeProtocol == AiApiProtocol::Anthropic
+          ? m_anthropicParser.finalize() : m_openAiParser.finalize());
+  m_jsonResponse.clear();
 
-  if (parsed.hasError) {
-    emit chatError(parsed.errorMessage);
+  if (parsed.hasError || (parsed.assistantText.trimmed().isEmpty() && parsed.toolCalls.isEmpty())) {
+    emit chatError(parsed.errorMessage.trimmed().isEmpty()
+                       ? tr("AI 服务返回了空白或无效的响应") : parsed.errorMessage);
     finishTurn(true);
     return;
   }
