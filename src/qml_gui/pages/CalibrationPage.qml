@@ -949,20 +949,20 @@ Item {
                                                     font.pixelSize: Theme.fontSizeSM
                                                 }
 
+                                                CxCheckBox {
+                                                    id: enableSavedPa
+                                                    objectName: "calibration_enableSavedPa"
+                                                    visible: root.paResult && root.resultReady
+                                                    text: qsTr("保存时启用耗材 PA（会覆盖打印机自动校准）")
+                                                    onVisibleChanged: checked = false
+                                                    Connections {
+                                                        target: root.calibrationVm
+                                                        function onHistorySelectionChanged() { enableSavedPa.checked = false }
+                                                    }
+                                                }
                                                 RowLayout {
                                                     Layout.topMargin: Theme.spacingSM
                                                     spacing: Theme.spacingMD
-
-                                                    // Phase 241 (PAGE-03): real
-                                                    // preset write — PA modes store
-                                                    // pressure_advance, FlowRate
-                                                    // stores filament_flow_ratio
-                                                    // (upstream CalibrationWizard-
-                                                    // SavePage on_save). WP2 gates
-                                                    // the button on the modes the
-                                                    // filament direct-write path
-                                                    // actually supports instead of
-                                                    // offering a guaranteed failure.
                                                     CxButton {
                                                         objectName: "calibration_savePreset"
                                                         text: qsTr("保存到预设")
@@ -970,7 +970,9 @@ Item {
                                                         enabled: root.resultReady
                                                                  && root.calibrationVm.filamentPresetSaveSupported
                                                         onClicked: {
-                                                            var ok = root.calibrationVm.saveCalibrationResultToPreset()
+                                                            var ok = root.calibrationVm.saveCalibrationResultToPreset(root.paResult && enableSavedPa.checked)
+                                                            if (ok)
+                                                                enableSavedPa.checked = false
                                                             if (!ok)
                                                                 Backend.postError(qsTr("写入预设失败：预设可能为只读或不支持该模式的保存"), 1)
                                                         }

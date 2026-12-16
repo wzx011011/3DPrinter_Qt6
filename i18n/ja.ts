@@ -2312,6 +2312,10 @@
     <context>
         <name>CalibrationPage</name>
         <message>
+            <source>保存时启用耗材 PA（会覆盖打印机自动校准）</source>
+            <translation>保存時にフィラメント PA を有効化（プリンターの自動校正を上書き）</translation>
+        </message>
+        <message>
             <source>请根据打印样件输入或确认本轮校准范围内的 K 值。</source>
             <translation>印刷したサンプルを確認し、今回の校正範囲内で K 値を入力または確定してください。</translation>
         </message>

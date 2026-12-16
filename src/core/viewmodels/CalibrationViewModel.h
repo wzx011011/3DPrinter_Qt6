@@ -295,13 +295,8 @@ public:
 
     /// 保存校准结果到历史（对齐上游 CalibrationWizardSavePage save）
     Q_INVOKABLE void saveCalibrationResult();
-    /// Phase 241 (PAGE-03): write the measured value into the selected
-    /// filament preset (upstream CalibrationWizardSavePage on_save →
-    /// preset value write). PA modes write pressure_advance; FlowRate
-    /// writes filament_flow_ratio. Also records a history entry. Returns
-    /// false when there is no preset service / the preset is read-only /
-    /// the write failed.
-    Q_INVOKABLE bool saveCalibrationResultToPreset();
+    /// Offline preset write. Only explicit opt-in changes the PA switch.
+    Q_INVOKABLE bool saveCalibrationResultToPreset(bool enablePressureAdvance = false);
     /// Phase 241 (PAGE-03): Flow Rate fine pass (upstream
     /// CalibState::FineCalibration loads flowrate-test-pass2.3mf).
     /// Resets to the coarse pass on the next plain startCalibration.
@@ -322,6 +317,7 @@ public:
     Q_INVOKABLE void respondToVfa(bool accepted);
 
 signals:
+    void historySelectionChanged();
     void vfaConfirmationRequested(const QString &message);
     void selectionChanged();
     void runningChanged();
@@ -372,6 +368,8 @@ private:
     ConfigViewModel *m_configVm = nullptr;
     QString m_selectedFilamentPreset;
     QString m_resultFilament;
+    bool m_projectFilament = false;
+    quint64 m_projectGeneration = 0;
     bool m_kConfirmed = false;
     float m_currentKValue = 0.0f;
     float m_currentFlowRate = 1.0f;

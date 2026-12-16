@@ -188,6 +188,9 @@ public:
                                         bool overwrite);
   bool isProjectPreset(const QString &name) const;
   QStringList projectPresetNames() const;
+  /// A captured embedded preset name is valid only within this generation.
+  /// Editing its values in place preserves identity.
+  quint64 projectPresetGeneration() const { return m_projectPresetGeneration; }
   void clearProjectPresets();
   /// G-13: register an in-project embedded preset loaded from a saved 3MF
   /// (Metadata/*_settings_1.config). Memory-only: never written to the user
@@ -302,6 +305,7 @@ private:
   /// first-wins at load like upstream update_map_system_profile_renamed.
   QMap<QString, QString> m_presetRenamedFrom;
   QMap<QString, PresetMetadata> m_presetMetadata;
+  quint64 m_projectPresetGeneration = 0;
   QMap<int, QString> m_selectedPresets;
   /// 已加载的厂商文件名集合（loadSingleVendor 去重，避免重复解析）
   QStringList m_loadedVendors;

@@ -4,7 +4,7 @@
 #include "core/services/CalibrationRange.h"
 #include "SliceService.h"
 #include "SliceConfigBuilder.h"
-#include <libslic3r/ParameterUtils.hpp>
+#include "core/util/ProjectConfigOverlay.h"
 #include "ProjectService.h"
 #include <QTimer>
 #include <QDateTime>
@@ -82,45 +82,90 @@ OWzx::VfaPlan OWzx::planVfa(const CalibrationMaterial &material, double start, d
 namespace {
 const QString flowKey = QStringLiteral("filament_flow_ratio");
 
-QVariantList flowColumns(const QVariant &value)
+QVariantList filamentColumns(const QVariant &value)
 {
     if (value.metaType().id() == QMetaType::QString && value.toString().contains(','))
         return QVariant(value.toString().split(',')).toList();
     return value.toList();
 }
 
-// Calibration runs on the primary tool. Resolve its column from the frozen
-// machine and filament, even if the user has changed the active slot since.
-int flowColumn(const OWzx::CalibrationMaterial &material, qsizetype count)
+// A missing match is safe to default at slice time, but it must never
+// authorize writing the first column (ParameterUtils.cpp:87-92).
+int filamentColumn(const OWzx::CalibrationMaterial &material, qsizetype count)
 {
     if (count <= 1)
         return 0;
     if (material.merged.isEmpty())
         return -1;
     using namespace Slic3r;
-    const auto config = OWzx::SliceConfigBuilder::makeResolvedPlateConfig(material.merged, nullptr);
+    // Invalid serialized enum tokens may otherwise leave engine defaults in
+    // place. Resolve only explicitly valid metadata or omitted defaults.
+    for (const auto *key : {"extruder_type", "nozzle_volume_type", "default_nozzle_volume_type"}) {
+        const auto it = material.merged.constFind(QString::fromLatin1(key));
+        if (it == material.merged.cend())
+            continue;
+        const auto columns = filamentColumns(it.value());
+        const auto token = (columns.isEmpty() ? it.value() : columns.front()).toString().trimmed();
+        const auto &names = *print_config_def.get(key)->enum_keys_map;
+        bool number = false;
+        const int id = token.toInt(&number);
+        if (!names.count(token.toStdString()) && (!number ||
+            std::none_of(names.begin(), names.end(), [id](const auto &entry) { return entry.second == id; })))
+            return -1;
+    }
+    OWzx::SliceConfigInputs inputs;
+    inputs.mergedPresetConfig = material.merged;
+    inputs.filamentSlotValues = {material.filament};
+    const auto config = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
     const auto *tools = config.option<ConfigOptionEnumsGeneric>("extruder_type");
     const auto *volumes = config.option<ConfigOptionEnumsGeneric>("nozzle_volume_type");
-    if (!tools || tools->values.empty() || !volumes || volumes->values.empty())
+    const auto *variants = config.option<ConfigOptionStrings>("filament_extruder_variant");
+    if (!tools || tools->values.empty() || !volumes || volumes->values.empty()
+        || !variants || variants->size() != size_t(count))
         return -1;
-    return get_index_for_extruder_parameter(config, "filament_flow_ratio", 0,
-        ExtruderType(tools->get_at(0)), NozzleVolumeType(volumes->get_at(0)));
+
+    const auto tool = tools->values.front();
+    auto volume = NozzleVolumeType(volumes->values.front());
+    const auto *nozzles = config.option<ConfigOptionFloats>("nozzle_diameter");
+    const int countTools = nozzles ? int(nozzles->size()) : 0;
+    std::vector<std::vector<NozzleVolumeType>> groups;
+    if (countTools < 1)
+        return -1;
+    // PrintConfig.cpp:11919-11931: a multi-volume tool uses the slot map.
+    if (volume == nvtHybrid || config.get_extruder_nozzle_volume_count(countTools, groups) > countTools) {
+        const auto *map = config.option<ConfigOptionInts>("filament_volume_map");
+        if (!map || map->size() != 1)
+            return -1;
+        volume = NozzleVolumeType(map->values.front());
+    }
+    if (tool < etDirectDrive || tool > etMaxExtruderType
+        || !get_valid_nozzle_volume_type().count(volume))
+        return -1;
+    // PrintConfig.cpp:10857-10914 matches the exact name. Reject duplicate
+    // or malformed labels instead of choosing the first.
+    const int index = config.get_index_for_extruder(1, {}, ExtruderType(tool), volume,
+                                                    "filament_extruder_variant");
+    const auto &names = variants->values;
+    for (auto it = names.cbegin(); it != names.cend(); ++it)
+        if (convert_to_nvt_type(*it) == nvtHybrid || std::find(names.cbegin(), it, *it) != it)
+            return -1;
+    return index;
 }
 }
 
 float OWzx::CalibrationMaterial::flowRatio() const
 {
     const auto raw = filament.value(flowKey, merged.value(flowKey, 1.0));
-    const auto columns = flowColumns(raw);
-    return columns.isEmpty() ? raw.toFloat() : columns.value(flowColumn(*this, columns.size())).toFloat();
+    const auto columns = filamentColumns(raw);
+    return columns.isEmpty() ? raw.toFloat() : columns.value(filamentColumn(*this, columns.size())).toFloat();
 }
 
 QVariant OWzx::CalibrationMaterial::withFlowRatio(const QVariant &ratios, float value) const
 {
-    auto columns = flowColumns(ratios);
+    auto columns = filamentColumns(ratios);
     if (columns.isEmpty())
         return value;
-    const int index = flowColumn(*this, columns.size());
+    const int index = filamentColumn(*this, columns.size());
     if (index < 0 || index >= columns.size())
         return {};
     columns[index] = value;
@@ -132,6 +177,62 @@ void OWzx::CalibrationMaterial::setFlowRatio(float value)
     const auto updated = withFlowRatio(filament.value(flowKey, merged.value(flowKey)), value);
     filament.insert(flowKey, updated);
     merged.insert(flowKey, updated);
+}
+
+bool OWzx::CalibrationMaterial::applyPressureAdvance(QHash<QString, QVariant> &values,
+                                                       float k, bool enable) const
+{
+    const QString pa = QStringLiteral("pressure_advance");
+    const QString active = QStringLiteral("enable_pressure_advance");
+    const QString variants = QStringLiteral("filament_extruder_variant");
+    const auto *def = Slic3r::print_config_def.get("pressure_advance");
+    if (!std::isfinite(k) || k < 0 || k > def->max)
+        return false;
+
+    const auto target = filamentColumns(values.value(variants));
+    const auto frozen = filamentColumns(filament.value(variants, merged.value(variants)));
+    // History has no frozen tool. A changed column layout can also make an
+    // old numeric index point to a different nozzle.
+    if ((target.size() > 1 || frozen.size() > 1) && target != frozen)
+        return false;
+    const qsizetype count = std::max<qsizetype>(1, target.size());
+    const int index = filamentColumn(*this, count);
+    if (index < 0 || index >= count)
+        return false;
+
+    // PrintConfig.cpp:11445-11454 broadcasts a single value to all nozzle
+    // variants. Materialize it before replacing just the chosen column.
+    const auto expand = [count](const QVariant &raw) {
+        auto columns = filamentColumns(raw);
+        if (columns.isEmpty() && raw.isValid() && raw.typeId() != QMetaType::QStringList
+            && raw.typeId() != QMetaType::QVariantList)
+            columns.append(raw);
+        if (columns.size() == 1 && count > 1)
+            columns = QVariantList(count, columns.front());
+        return columns;
+    };
+    const auto *defaults = def->get_default_value<Slic3r::ConfigOptionFloats>();
+    const QVariant rawPa = values.value(pa, defaults->get_at(0));
+    const QVariant rawActive = values.value(active, false);
+    auto coefficients = expand(rawPa);
+    auto switches = expand(rawActive);
+    if (coefficients.size() != count || switches.size() != count)
+        return false;
+    for (qsizetype i = 0; i < count; ++i) {
+        bool ok = false;
+        const double value = coefficients.at(i).toDouble(&ok);
+        const QString flag = owzx::projectBoolToken(switches.at(i).toString().trimmed());
+        if (!ok || !std::isfinite(value) || value < 0 || value > def->max
+            || (flag != QLatin1String("0") && flag != QLatin1String("1")))
+            return false;
+    }
+
+    coefficients[index] = k;
+    switches[index] = true;
+    values.insert(pa, count == 1 && !rawPa.canConvert<QVariantList>() ? QVariant(k) : QVariant(coefficients));
+    if (enable)
+        values.insert(active, count == 1 && !rawActive.canConvert<QVariantList>() ? QVariant(true) : QVariant(switches));
+    return true;
 }
 
 // v5.16 (CIRC-02): upstream deleted Calib_Auto_PA_Line (cb35e89f) and the
@@ -1457,13 +1558,19 @@ QString CalibrationService::historyNotes(int index) const
     return (index >= 0 && index < m_history.size()) ? m_history[index].notes : QString{};
 }
 
+bool CalibrationService::historyUsesProjectFilament(int index) const
+{
+    return index >= 0 && index < m_history.size() && m_history[index].projectFilament;
+}
+
 void CalibrationService::addHistoryEntry(const QString &name, const QString &filamentId,
                                               float kValue, float nozzleDiameter, const QString &timestamp,
-                                              bool hasRealReadback, const QString &notes, float flowRate)
+                                              bool hasRealReadback, const QString &notes, float flowRate, bool projectFilament)
 {
     CalibrationHistoryEntry entry;
     entry.name = name;
     entry.filamentId = filamentId;
+    entry.projectFilament = projectFilament;
     entry.kValue = kValue;
     entry.flowRate = flowRate;
     entry.nozzleDiameter = nozzleDiameter;
@@ -1511,6 +1618,7 @@ void CalibrationService::loadHistoryFromDisk()
         const QJsonObject obj = value.toObject();
         CalibrationHistoryEntry entry;
         entry.name = obj.value(QStringLiteral("name")).toString();
+        entry.projectFilament = obj.value(QStringLiteral("projectFilament")).toBool();
         entry.filamentId = obj.value(QStringLiteral("filamentId")).toString();
         entry.kValue = float(obj.value(QStringLiteral("kValue")).toDouble());
         entry.flowRate = float(obj.value(QStringLiteral("flowRate")).toDouble());
@@ -1539,6 +1647,7 @@ void CalibrationService::persistHistoryToDisk()
         QJsonObject obj;
         obj.insert(QStringLiteral("name"), e.name);
         obj.insert(QStringLiteral("filamentId"), e.filamentId);
+        obj.insert(QStringLiteral("projectFilament"), e.projectFilament);
         obj.insert(QStringLiteral("kValue"), double(e.kValue));
         obj.insert(QStringLiteral("flowRate"), double(e.flowRate));
         obj.insert(QStringLiteral("nozzleDiameter"), double(e.nozzleDiameter));

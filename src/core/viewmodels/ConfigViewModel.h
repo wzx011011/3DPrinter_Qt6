@@ -713,6 +713,9 @@ public:
 
   Q_INVOKABLE QHash<QString, QVariant> mergedConfigValues() const;
   OWzx::CalibrationMaterial calibrationMaterial(const QString &name) const;
+  /// After a successful calibration save, update only the affected live fields.
+  /// For variant vectors the caller patches the run's column in the edited value.
+  void applySavedCalibrationFields(const QString &presetName, const QHash<QString, QVariant> &fields);
   Q_INVOKABLE void applyProjectConfig(const QHash<QString, QVariant> &config);
 
   // -- WP1: upstream Tab::apply_preset_config_values port ------------------
@@ -844,9 +847,10 @@ private:
   /// is a lazily filled memo (mutable).
   QString filamentTypeForPreset(const QString &presetName) const;
   ConfigOptionModel *optionModelForTier(const QString &tier) const;
+  void refreshFilamentEditor();
   /// Runs the upstream toggle_field / toggle_line rules (OptionToggleRules)
   /// over the current values and pushes the result into the three models.
-  void applyToggleRules(const QHash<QString, QVariant> &scopeValues);
+  void applyToggleRules(const QHash<QString, QVariant> &scopeValues, bool applyRepairs = true);
   QString normalizedTier(const QString &tier) const;
   void refreshOptionModelReferences();
   void updateMergedPresetValues();

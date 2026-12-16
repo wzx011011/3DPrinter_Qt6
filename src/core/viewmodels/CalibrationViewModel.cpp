@@ -389,6 +389,8 @@ void CalibrationViewModel::startImpl(const QVariantList &confirmation)
     // validate against the range this run actually used (plan 5.2 section
     // 2.4E), never against the possibly re-edited current values.
     m_hasResult = false;
+    m_projectFilament = m_presetService && m_presetService->isProjectPreset(material.name);
+    m_projectGeneration = m_projectFilament ? m_presetService->projectPresetGeneration() : 0;
     m_lastRunParams.valid = true;
     m_lastRunParams.modeId = m_service ? m_service->calibTypeId(m_selectedIndex) : QString();
     m_lastRunParams.freqStartX = m_service ? m_service->calibParam(m_selectedIndex, QStringLiteral("freq_start_x")).toDouble() : 0.0;
@@ -698,17 +700,12 @@ void CalibrationViewModel::saveCalibrationResult()
         QDateTime::currentDateTime().toString(Qt::ISODate),
         false,
         QString(),
-        isFlowRate ? m_currentFlowRate : 0.0f);
+        isFlowRate ? m_currentFlowRate : 0.0f, m_projectFilament);
     emit calibrationParamsChanged();
 }
 
-bool CalibrationViewModel::saveCalibrationResultToPreset()
+bool CalibrationViewModel::saveCalibrationResultToPreset(bool enablePressureAdvance)
 {
-    // Phase 241 (PAGE-03): write the measured value into the selected
-    // filament preset. Upstream CalibrationWizardSavePage::on_save_btn writes
-    // the PA K-value into the filament preset's pressure_advance and the flow
-    // ratio into filament_flow_ratio. Read-modify-write keeps every other
-    // preset value intact; savePresetValues rejects read-only presets.
     if (!calibrationResultSavable() || !m_presetService)
         return false;
 
@@ -723,7 +720,13 @@ bool CalibrationViewModel::saveCalibrationResultToPreset()
     else
         return false; // tower modes are manual-interpretation, nothing to write
 
+    // Embedded preset names are local to a document. History has no
+    // persistent document identity and cannot authorize a project write.
     const QString presetName = m_resultFilament;
+    if (m_projectFilament != m_presetService->isProjectPreset(presetName)
+        || (m_projectFilament && (m_resultFromHistory
+            || m_projectGeneration != m_presetService->projectPresetGeneration())))
+        return false;
     if (presetName.isEmpty() || !m_presetService->hasPreset(presetName)
         || m_presetService->presetCategory(presetName) != PresetService::FilamentCat
         || m_presetService->isReadOnlyPreset(presetName))
@@ -737,16 +740,35 @@ bool CalibrationViewModel::saveCalibrationResultToPreset()
     // Older history entries lack tool identity. Never borrow the most
     // recent run's nozzle column for an unrelated multi-variant preset.
     const auto &material = m_resultFromHistory ? OWzx::CalibrationMaterial{} : m_service->runMaterial();
-    const auto updated = isFlowRate
-        ? material.withFlowRatio(values.value(key), resultValue)
-        : QVariant(resultValue);
-    if (!updated.isValid())
+    // Resolve the same tool against both snapshots before writing either.
+    // The live tier may contain independent edits in another nozzle column.
+    const auto update = [&](QHash<QString, QVariant> &target) {
+        if (!isFlowRate)
+            return material.applyPressureAdvance(target, resultValue, enablePressureAdvance);
+        const auto ratio = material.withFlowRatio(target.value(key), resultValue);
+        if (!ratio.isValid())
+            return false;
+        target.insert(key, ratio);
+        return true;
+    };
+    if (!update(values))
         return false;
-    values.insert(key, updated);
+    QHash<QString, QVariant> fields;
+    if (m_configVm) {
+        auto live = m_configVm->calibrationMaterial(presetName).filament;
+        if (!update(live))
+            return false;
+        fields.insert(key, live.value(key));
+        if (!isFlowRate && enablePressureAdvance) {
+            const QString active = QStringLiteral("enable_pressure_advance");
+            fields.insert(active, live.value(active));
+        }
+    }
     if (!m_presetService->savePresetValues(presetName, values))
         return false;
+    if (m_configVm)
+        m_configVm->applySavedCalibrationFields(presetName, fields);
 
-    // Upstream save also appends a history entry.
     m_hasResult = true;
     m_resultMode = mode;
     m_service->addHistoryEntry(
@@ -758,7 +780,7 @@ bool CalibrationViewModel::saveCalibrationResultToPreset()
         false,
         QStringLiteral("%1 = %2 written to preset '%3'")
             .arg(key, QString::number(resultValue), presetName),
-        isFlowRate ? m_currentFlowRate : 0.0f);
+        isFlowRate ? m_currentFlowRate : 0.0f, m_projectFilament);
     emit calibrationParamsChanged();
     return true;
 }
@@ -767,6 +789,7 @@ void CalibrationViewModel::loadHistoryEntry(int index)
 {
     if (!m_service || index < 0 || index >= m_service->historyCount()) return;
     if (isRunning()) return;
+    emit historySelectionChanged();
     const QString historyName = m_service->historyName(index);
     bool found = false;
     for (int i = 0; i < m_service->calibTypeCount(); ++i) {
@@ -786,6 +809,7 @@ void CalibrationViewModel::loadHistoryEntry(int index)
         return;
     }
     m_resultFromHistory = true;
+    m_projectFilament = m_service->historyUsesProjectFilament(index);
     m_resultFilament = m_service->historyFilamentId(index);
     m_kConfirmed = true;
     m_currentKValue = m_service->historyKValue(index);

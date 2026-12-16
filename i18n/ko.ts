@@ -2312,6 +2312,10 @@
     <context>
         <name>CalibrationPage</name>
         <message>
+            <source>保存时启用耗材 PA（会覆盖打印机自动校准）</source>
+            <translation>저장 시 필라멘트 PA 사용(프린터 자동 보정 덮어쓰기)</translation>
+        </message>
+        <message>
             <source>请根据打印样件输入或确认本轮校准范围内的 K 值。</source>
             <translation>출력물을 확인한 후 이번 보정 범위 내에서 K 값을 입력하거나 확인하세요.</translation>
         </message>

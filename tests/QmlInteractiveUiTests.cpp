@@ -275,6 +275,7 @@ private slots:
   void settingsDialogThemeEmptyStateAndModeSwitch();
   void layerHeightWarningAdjustsOrKeepsInput();
   void prepareKeyboardRouting();
+  void previewVisibilityFilterLateBinding();
   void previewKeyboardRouting();
   void speedDialSpaceRouting();
   void objectLayerRangeEditing();
@@ -1146,6 +1147,66 @@ QtObject {
   QVERIFY(!accepted);
 }
 
+
+void QmlInteractiveUiTests::previewVisibilityFilterLateBinding()
+{
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  const QString path = tempDir_->filePath(QStringLiteral("preview-visibility.gcode"));
+  QVERIFY(writeTextFile(path, QStringLiteral(
+      "T0\nG28\n;LAYER:0\n;TYPE:Outer wall\nG1 X10 Y10 F3000\nG1 X20 Y10 E1 F1800\n"
+      "G1 E0.6 F2400\nG1 E1 F2400\n; WIPE_START\nG1 X22 Y10 F3000\n; WIPE_END\n"
+      "G1 X30 Y10 E1.5 F1800\n")));
+  QVERIFY(preview.loadGCodeForPreview(path));
+  QCOMPARE(preview.moveCountOfKind(PreviewViewModel::KindWipe), 1);
+  QCOMPARE(preview.moveCountOfKind(PreviewViewModel::KindSeam), 0);
+  preview.setViewModeIndex(PreviewViewModel::VT_LineType);
+  QCOMPARE(preview.viewModeIndex(), int(PreviewViewModel::VT_LineType));
+  QVERIFY(preview.moveVisibilityAvailable());
+
+  // Reproduce the deferred Plater binding without relying on Loader timing.
+  // QQuickItem::isVisible reports effective visibility in the visual tree.
+  QQuickWindow window;
+  window.resize(400, 600);
+  QSignalSpy warnings(engine_, &QQmlEngine::warnings);
+  QQmlComponent comp(engine_);
+  comp.setData("import QtQuick\nimport OWzx\n"
+               "VisibilityFilter { width: 400; property var sourceVm; previewVm: sourceVm }",
+               QUrl(QStringLiteral("qrc:/qml/OWzx/components/VisibilityHarness.qml")));
+  std::unique_ptr<QObject> owner(comp.create());
+  auto *filter = qobject_cast<QQuickItem *>(owner.get());
+  QVERIFY2(filter, qPrintable(comp.errorString()));
+  filter->setParentItem(window.contentItem());
+  window.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&window));
+  QVERIFY(window.contentItem()->isVisible());
+  QVERIFY(!filter->property("sectionAvailable").toBool());
+  QVERIFY(!filter->isVisible());
+  QVERIFY(warnings.isEmpty());
+  QVERIFY(filter->setProperty("sourceVm", QVariant::fromValue<QObject *>(&preview)));
+  QCOMPARE(filter->property("previewVm").value<QObject *>(), static_cast<QObject *>(&preview));
+  QVERIFY(filter->property("sectionAvailable").toBool());
+  QTRY_VERIFY(filter->isVisible());
+  const QPair<QString, bool> rows[] = {
+      {"previewWipeRow", true}, {"previewRetractRow", true}, {"previewUnretractRow", true},
+      {"previewSeamRow", false}, {"previewToolChangeRow", preview.toolChangeCount() > 0}};
+  for (const auto &[name, expected] : rows) {
+    auto *row = filter->findChild<QQuickItem *>(name);
+    QVERIFY2(row, qPrintable(name));
+    QCOMPARE(row->isVisible(), expected);
+  }
+  preview.setViewModeIndex(PreviewViewModel::VT_Speed);
+  QVERIFY(!filter->isVisible());
+  preview.setViewModeIndex(PreviewViewModel::VT_LineType);
+  QVERIFY(filter->isVisible());
+  QVERIFY(filter->setProperty("sourceVm", QVariant::fromValue<QObject *>(nullptr)));
+  QVERIFY(!filter->property("sectionAvailable").toBool());
+  QVERIFY(!filter->isVisible());
+  QVERIFY(warnings.isEmpty());
+}
 
 void QmlInteractiveUiTests::previewKeyboardRouting()
 {
@@ -6707,7 +6768,20 @@ void QmlInteractiveUiTests::towerDialogValidatesAndStarts()
     QVERIFY(!save->isEnabled());
     QVERIFY(clickItemCenter(&win, confirm));
     QTRY_VERIFY(vm.calibrationResultSavable() && save->isEnabled());
+    auto *enable = page->findChild<QQuickItem *>("calibration_enableSavedPa");
+    QVERIFY(enable && enable->isVisible());
+    QVERIFY(!enable->property("checked").toBool());
+    QVERIFY(clickItemCenter(&win, enable));
+    QVERIFY(enable->property("checked").toBool());
+    if (!shotsDir_.isEmpty())
+      QVERIFY(!grabRenderedFrame(&win, tower + QStringLiteral("-confirmed.png")).isNull());
     QVERIFY(vm.calibrationResultSummary().contains("K ="));
+    service.addHistoryEntry(service.calibTypeName(vm.selectedIndex()), "Other filament",
+                            vm.currentKValue(), 0.4f, QDateTime::currentDateTime().toString(Qt::ISODate));
+    vm.loadHistoryEntry(0);
+    QVERIFY(vm.calibrationResultSavable());
+    QVERIFY(enable->isVisible());
+    QVERIFY(!enable->property("checked").toBool());
   }
   else
     QVERIFY2(!summary.contains("K =") && summary.contains(QString::number(valid))

@@ -2074,6 +2074,10 @@
     <context>
         <name>CalibrationPage</name>
         <message>
+            <source>保存时启用耗材 PA（会覆盖打印机自动校准）</source>
+            <translation>保存时启用耗材 PA（会覆盖打印机自动校准）</translation>
+        </message>
+        <message>
             <source>请根据打印样件输入或确认本轮校准范围内的 K 值。</source>
             <translation>请根据打印样件输入或确认本轮校准范围内的 K 值。</translation>
         </message>

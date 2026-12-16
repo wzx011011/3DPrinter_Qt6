@@ -2312,6 +2312,10 @@ Il keeps le appareil performing à son best.</translation>
     <context>
         <name>CalibrationPage</name>
         <message>
+            <source>保存时启用耗材 PA（会覆盖打印机自动校准）</source>
+            <translation>Activer la PA du filament à l’enregistrement (remplace l’étalonnage automatique)</translation>
+        </message>
+        <message>
             <source>请根据打印样件输入或确认本轮校准范围内的 K 值。</source>
             <translation>Examinez l’impression puis saisissez ou confirmez une valeur K dans la plage de cet étalonnage.</translation>
         </message>

@@ -46,6 +46,10 @@ Column {
     // distance, so per the upstream empty-distance rule (GCodeViewer.cpp
     // :3874-3875) the move count lands in the first Usage column and the
     // remaining stat cells stay empty.
+    function visibleMoveCount(kind) {
+        return previewVm && previewVm.moveVisibilityAvailable ? previewVm.moveCountOfKind(kind) : 0
+    }
+
     component MoveKindRow: RowLayout {
         id: moveKindRow
         property string label: ""
@@ -53,7 +57,8 @@ Column {
         property bool checked: true
         property string timeText: ""
         property string percentText: ""
-        property string usageText: ""
+        required property int moveCount
+        visible: moveCount > 0
         signal toggled(bool checked)
 
         width: parent.width
@@ -107,7 +112,7 @@ Column {
         }
         Label {
             Layout.preferredWidth: root.colUsageLength
-            text: moveKindRow.usageText
+            text: String(moveKindRow.moveCount)
             color: Theme.textSecondary
             font.pixelSize: Theme.fontSizeSM
             elide: Text.ElideRight
@@ -292,36 +297,32 @@ Column {
         label: qsTr("擦料 (Wipe)")
         swatch: Theme.visibilityTypeColors[0]  // upstream Wipes (255,255,0)
         checked: root.previewVm ? root.previewVm.showWipeMoves : false
-        visible: root.previewVm && root.previewVm.moveVisibilityAvailable
-                 && root.previewVm.moveCountOfKind(4) > 0
-        usageText: root.previewVm ? String(root.previewVm.moveCountOfKind(4)) : ""
+        objectName: "previewWipeRow"
+        moveCount: root.visibleMoveCount(4)
         onToggled: function(checked) { if (root.previewVm) root.previewVm.setShowWipeMoves(checked) }
     }
     MoveKindRow {
         label: qsTr("回抽 (Retract)")
         swatch: Theme.visibilityTypeColors[1]  // upstream Retractions (205,34,214)
         checked: root.previewVm ? root.previewVm.showRetractMoves : true
-        visible: root.previewVm && root.previewVm.moveVisibilityAvailable
-                 && root.previewVm.moveCountOfKind(2) > 0
-        usageText: root.previewVm ? String(root.previewVm.moveCountOfKind(2)) : ""
+        objectName: "previewRetractRow"
+        moveCount: root.visibleMoveCount(2)
         onToggled: function(checked) { if (root.previewVm) root.previewVm.setShowRetractMoves(checked) }
     }
     MoveKindRow {
         label: qsTr("取消回抽 (Unretract)")
         swatch: Theme.visibilityTypeColors[2]  // upstream Unretractions (73,173,207)
         checked: root.previewVm ? root.previewVm.showUnretractMoves : true
-        visible: root.previewVm && root.previewVm.moveVisibilityAvailable
-                 && root.previewVm.moveCountOfKind(3) > 0
-        usageText: root.previewVm ? String(root.previewVm.moveCountOfKind(3)) : ""
+        objectName: "previewUnretractRow"
+        moveCount: root.visibleMoveCount(3)
         onToggled: function(checked) { if (root.previewVm) root.previewVm.setShowUnretractMoves(checked) }
     }
     MoveKindRow {
         label: qsTr("接缝 (Seam)")
         swatch: Theme.visibilityTypeColors[3]  // upstream Seams (230,230,230)
         checked: root.previewVm ? root.previewVm.showSeamMarks : true
-        visible: root.previewVm && root.previewVm.moveVisibilityAvailable
-                 && root.previewVm.moveCountOfKind(5) > 0
-        usageText: root.previewVm ? String(root.previewVm.moveCountOfKind(5)) : ""
+        objectName: "previewSeamRow"
+        moveCount: root.visibleMoveCount(5)
         onToggled: function(checked) { if (root.previewVm) root.previewVm.setShowSeamMarks(checked) }
     }
     // Filament changes row (upstream ToolChanges branch, GCodeViewer.cpp
@@ -331,9 +332,8 @@ Column {
         label: qsTr("换料 (Filament changes)")
         swatch: Theme.visibilityTypeColors[4]  // upstream ToolChanges (193,190,99)
         checked: root.previewVm ? root.previewVm.showToolChanges : true
-        visible: root.previewVm && root.previewVm.moveVisibilityAvailable
-                 && root.previewVm.toolChangeCount > 0
-        usageText: root.previewVm ? String(root.previewVm.toolChangeCount) : ""
+        objectName: "previewToolChangeRow"
+        moveCount: root.previewVm && root.previewVm.moveVisibilityAvailable ? root.previewVm.toolChangeCount : 0
         onToggled: function(checked) { if (root.previewVm) root.previewVm.setShowToolChanges(checked) }
     }
 }

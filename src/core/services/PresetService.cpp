@@ -675,6 +675,8 @@ bool PresetService::savePresetBatch(const QList<PresetSaveRequest> &requests, bo
   }
   if (lock.isLocked())
     lock.unlock();
+  if (projectOnly)
+    ++m_projectPresetGeneration;
   for (const auto &entry : std::as_const(entries))
     emit presetsChanged(entry.category);
   return true;
@@ -3067,6 +3069,8 @@ QStringList PresetService::projectPresetNames() const
 
 void PresetService::clearProjectPresets()
 {
+  // A project boundary invalidates captured names even for an empty store.
+  ++m_projectPresetGeneration;
   QSet<int> affected;
   for (const QString &name : projectPresetNames())
   {
@@ -3152,6 +3156,7 @@ bool PresetService::adoptProjectEmbeddedPreset(int category, const QString &name
   m_presetMetadata[trimmedName].projectEmbedded = true;
   if (!resolvedParent.isEmpty())
     m_presetInherits[trimmedName] = resolvedParent;
+  ++m_projectPresetGeneration;
   // G-13: the former projectEmbeddedPresetsAdopted signal (which had no
   // listener) is now a plain presetsChanged case.
   emit presetsChanged(category);
@@ -3297,8 +3302,11 @@ bool PresetService::deletePreset(const QString &presetName)
   const int category = presetCategory(resolvedPresetName);
   if (hasPresetChildren(resolvedPresetName))
     return false;
-  if (!isProjectPreset(resolvedPresetName) && !removeUserPresetFile(category, resolvedPresetName))
+  const bool embedded = isProjectPreset(resolvedPresetName);
+  if (!embedded && !removeUserPresetFile(category, resolvedPresetName))
     return false;
+  if (embedded)
+    ++m_projectPresetGeneration;
   m_presetStore.remove(resolvedPresetName);
   m_presetMetadata.remove(resolvedPresetName);
   m_builtinPresetNames.remove(resolvedPresetName);
@@ -3355,6 +3363,8 @@ bool PresetService::renamePreset(const QString &oldName, const QString &newName)
   }
 
   // 移动预设值
+  if (embedded)
+    ++m_projectPresetGeneration;
   m_presetStore.insert(trimmedNewName, m_presetStore.take(resolvedOldName));
   if (m_presetMetadata.contains(resolvedOldName))
     m_presetMetadata.insert(trimmedNewName, m_presetMetadata.take(resolvedOldName));

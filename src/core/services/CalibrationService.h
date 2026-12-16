@@ -87,6 +87,7 @@ struct CalibrationHistoryEntry
 {
     QString name;           // Calibration type name
     QString filamentId;     // Filament preset identifier
+    bool projectFilament = false;
     float kValue;           // K-value (Pressure Advance); 0 for non-PA results
     float flowRate;         // Flow ratio result; 0 when not a Flow Rate result
     float nozzleDiameter;   // Nozzle diameter used
@@ -248,10 +249,11 @@ public:
     Q_INVOKABLE bool historyHasRealReadback(int index) const;
     /// Phase 125 (CALIB-03): status/manual-interpretation notes (no fabricated K).
     Q_INVOKABLE QString historyNotes(int index) const;
+    bool historyUsesProjectFilament(int index) const;
     Q_INVOKABLE void addHistoryEntry(const QString &name, const QString &filamentId,
                                       float kValue, float nozzleDiameter, const QString &timestamp,
                                       bool hasRealReadback = false, const QString &notes = QString(),
-                                      float flowRate = 0.0f);
+                                      float flowRate = 0.0f, bool projectFilament = false);
     Q_INVOKABLE void clearHistory();
 
 signals:

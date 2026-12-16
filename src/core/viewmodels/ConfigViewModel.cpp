@@ -13,6 +13,7 @@
 #include <QJsonObject>
 #include <QMap>
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 #include <QSettings>
 
 #include "core/services/OptionToggleRules.h"
@@ -355,8 +356,8 @@ void ConfigViewModel::processPendingPresetChanges()
   const QSet<int> pending = pendingPresetCategories_;
   pendingPresetCategories_.clear();
 
-  // External direct writes (e.g. CalibrationViewModel::saveCalibrationResultToPreset,
-  // the SEMM merge, the diff transfer) change the stored preset under the
+  // External direct writes (e.g. the SEMM merge or diff transfer)
+  // change the stored preset under the
   // current selection. When that tier carries no dirty hand edits, re-read
   // the stored mapping so the UI and the slice pipeline see the new values
   // on the next event loop (upstream wizard save_preset ends with
@@ -370,6 +371,10 @@ void ConfigViewModel::processPendingPresetChanges()
                                                                   : QStringLiteral("print");
     if (!tierHasHandEdits(tier))
     {
+      // Calibration updates the active editor synchronously. A save to a
+      // different filament may likewise leave this tier completely unchanged.
+      if (category == PresetService::FilamentCat && filamentPresetValues_ == selectedPresetValuesForTier(tier))
+        continue;
       reloadTierValues(tier);
       clearTierHandEdited(tier);
       mergePresetHierarchy();
@@ -985,6 +990,46 @@ OWzx::CalibrationMaterial ConfigViewModel::calibrationMaterial(const QString &na
   result.merged.insert(QStringLiteral("print_settings_id"), currentPrintPreset_);
   result.merged.insert(QStringLiteral("filament_settings_id"), QStringList{name});
   return result;
+}
+
+void ConfigViewModel::applySavedCalibrationFields(const QString &presetName,
+                                                   const QHash<QString, QVariant> &fields)
+{
+  if (!presetService_ || presetName.isEmpty() || fields.isEmpty() || applyingPresetBatch_)
+    return;
+  const bool primary = presetName == currentFilamentPreset_;
+  if (!primary && !filamentSlotPresets_.contains(presetName))
+    return;
+
+  // Secondary slots read their own stored presets directly. Slots sharing
+  // the primary preset all use its one edited mapping, including unsaved columns.
+  QScopedValueRollback<bool> batch(applyingPresetBatch_, true);
+  bool sliceChanged = !primary;
+  if (primary)
+  {
+    const QString tier = QStringLiteral("filament");
+    const auto stored = selectedPresetValuesForTier(tier);
+    bool hasEditedColumns = false;
+    for (auto it = fields.cbegin(); it != fields.cend(); ++it)
+    {
+      sliceChanged |= filamentPresetValues_.value(it.key()) != it.value();
+      hasEditedColumns |= stored.value(it.key()) != it.value();
+      filamentPresetValues_.insert(it.key(), it.value());
+    }
+    if (hasEditedColumns)
+      markTierHandEdited(tier);
+    else if (filamentPresetValues_ == stored)
+      clearTierHandEdited(tier);
+
+    // Recompute references even if the live value already matched the save.
+    // Keep project/plate overrides, unrelated edits and pending dialogs intact.
+    updateMergedPresetValues();
+    refreshFilamentEditor();
+    applyToggleRules(buildScopeValues(), /*applyRepairs=*/false);
+  }
+  emit stateChanged();
+  if (sliceChanged)
+    emit sliceAffectingConfigChanged();
 }
 
 QList<QHash<QString, QVariant>> ConfigViewModel::slotFilamentPresetValues() const
@@ -3525,10 +3570,7 @@ void ConfigViewModel::applyScopeValues()
   // scopes) so its switcher and indexed rows resolve identical columns.
   if (machineOptions_)
     printOptions_->setNozzleVolumeTypes(machineOptions_->configuredNozzleVolumeTypes());
-  if (filamentOptions_) {
-    filamentOptions_->setReferenceValues(referenceValuesForTier(QStringLiteral("filament")));
-    filamentOptions_->applyValues(effectivePresetValuesForTier(QStringLiteral("filament")));
-  }
+  refreshFilamentEditor();
   printOptions_->setReadonlyKeys(readonlyKeysForCurrentScope());
   if (filamentOptions_) {
     // Dependencies "Set ..." lists the printer / process presets.
@@ -3549,7 +3591,15 @@ void ConfigViewModel::applyScopeValues()
   }
 }
 
-void ConfigViewModel::applyToggleRules(const QHash<QString, QVariant> &scopeValues)
+void ConfigViewModel::refreshFilamentEditor()
+{
+  if (filamentOptions_) {
+    filamentOptions_->setReferenceValues(referenceValuesForTier(QStringLiteral("filament")));
+    filamentOptions_->applyValues(effectivePresetValuesForTier(QStringLiteral("filament")));
+  }
+}
+
+void ConfigViewModel::applyToggleRules(const QHash<QString, QVariant> &scopeValues, bool applyRepairs)
 {
   // Upstream re-runs the toggle functions after every value change
   // (Tab::update -> toggle_options, ConfigManipulation::toggle_print_fff_options).
@@ -3596,6 +3646,8 @@ void ConfigViewModel::applyToggleRules(const QHash<QString, QVariant> &scopeValu
       filamentOptions_->setOverrideStates(overrides);
     }
     firmwareRetractionConflict_ = printer.firmwareRetractionConflict;
+    if (!applyRepairs)
+      return;
 
     // Upstream apply(config, &new_conf) / load_config: the same functions
     // rewrite dependent values. Only the global preset values are edited

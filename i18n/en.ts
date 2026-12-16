@@ -2308,6 +2308,10 @@ It keeps the device performing at its best.</translation>
     <context>
         <name>CalibrationPage</name>
         <message>
+            <source>保存时启用耗材 PA（会覆盖打印机自动校准）</source>
+            <translation>Enable filament PA on save (overrides printer auto-calibration)</translation>
+        </message>
+        <message>
             <source>请根据打印样件输入或确认本轮校准范围内的 K 值。</source>
             <translation>Inspect the print, then enter or confirm a K value within this calibration range.</translation>
         </message>
