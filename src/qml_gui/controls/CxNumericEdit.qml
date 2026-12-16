@@ -96,6 +96,7 @@ Rectangle {
 
     TextInput {
         id: edit
+        objectName: "numericEditInput"
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
@@ -107,7 +108,7 @@ Rectangle {
         // dropped this line, silently re-aligning every option-row value
         // left (upstream Field renders the value right-aligned against the
         // sidetext, Field.cpp combine_side_text).
-        horizontalAlignment: root.valueAlignment
+        horizontalAlignment: editor.valueAlignment
         // X2: invalid text turns red in-place as well, so the feedback
         // survives even when the border is covered by a neighbor.
         color: editor.error ? Theme.statusError : Theme.textPrimary

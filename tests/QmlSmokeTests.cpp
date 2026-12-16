@@ -35,6 +35,7 @@
 
 #include <QtTest>
 #include <QCoreApplication>
+#include <QEvent>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QFontDatabase>
@@ -55,6 +56,7 @@
 #include "core/viewmodels/EditorViewModel.h"
 #include "qml_gui/BackendContext.h"
 #include "qml_gui/CameraImageProvider.h"
+#include "qml_gui/TextureThumbnailProvider.h"
 #include "qml_gui/QmlModule.h"
 #include "qml_gui/Renderer/RhiViewport.h"
 #include "core/model/ConfigOptionFilterProxy.h"
@@ -64,44 +66,6 @@
 #include <QSignalSpy>
 
 namespace {
-
-// Known pre-existing QML defects the FIRST run of this suite (2026-10-12,
-// Q14) surfaced in MultiMachinePage — surfaced here, not introduced here.
-// Each entry is a narrow (file + message text) signature; ANY QML message
-// not matching an entry fails the suite. Fix the QML, then DELETE the entry
-// (cleanupTestCase prints entries that no longer match anything, so stale
-// documentation stays visible).
-struct AllowedQmlMessage
-{
-  const char *fileFragment;
-  const char *textFragment;
-};
-
-const AllowedQmlMessage kAllowedQmlMessages[] = {
-    // Dead delegate bindings: rows bind `width: deviceList.width` /
-    // `width: localTaskList.width`, but those ids (MultiMachinePage.qml:308 /
-    // :757) are not in the delegate Component's scope — every delegate tick
-    // emits ReferenceError and the row width is broken in the app too.
-    // Fix: bind via the ListView.view attached property. Then delete these.
-    {"pages/MultiMachinePage.qml", "ReferenceError: deviceList is not defined"},
-    {"pages/MultiMachinePage.qml", "ReferenceError: localTaskList is not defined"},
-    // Anchors on layout-managed items (MultiMachinePage.qml ~:524/:594/:931)
-    // — undefined layout behavior per Qt. Fix: Layout.alignment. Then delete.
-    {"pages/MultiMachinePage.qml",
-     "Detected anchors on an item that is managed by a layout"},
-};
-
-// Returns the index into kAllowedQmlMessages matching `message`, or -1.
-int allowlistIndexForQmlMessage(const QString &message)
-{
-  for (int i = 0; i < int(std::size(kAllowedQmlMessages)); ++i)
-  {
-    if (message.contains(kAllowedQmlMessages[i].fileFragment) &&
-        message.contains(kAllowedQmlMessages[i].textFragment))
-      return i;
-  }
-  return -1;
-}
 
 // S7: depth-first collection of every `text` string property on the QML
 // object tree. Disclosure copy lives on Text/Label items (and any custom
@@ -174,11 +138,12 @@ private slots:
   // Phase F: pure native QtQuick ChatSidebar instantiates cleanly with zero
   // QtWebEngine/QtWebChannel dependencies and zero QML warnings.
   void chatSidebarInstantiatesWithoutWebEngine();
+  void cleanup();
   void cleanupTestCase();
 
 private:
   QObject *backendProperty(const char *name) const;
-  void failOnUnexpectedQmlMessages(qsizetype before, const char *context);
+  void verifyNoQmlWarnings();
 
   // BackendContext + engine are intentionally leaked (see file header);
   // backend_ is the engine-created OWzx module singleton (S8). tempDir_ keeps
@@ -186,10 +151,7 @@ private:
   BackendContext *backend_ = nullptr;
   std::unique_ptr<QTemporaryDir> tempDir_;
   QQmlApplicationEngine *engine_ = nullptr;
-  QList<QQmlError> m_qmlMessages;
-  // Allowlist bookkeeping: how many captured messages each entry matched
-  // (cleanupTestCase reports entries that matched nothing = stale docs).
-  QList<int> m_allowlistMatchCounts;
+  QStringList m_qmlMessages;
 };
 
 void QmlSmokeTests::initTestCase()
@@ -232,6 +194,13 @@ void QmlSmokeTests::initTestCase()
   QVERIFY(installIsolatedTestProfile(*tempDir_));
 
   engine_ = new QQmlApplicationEngine;
+  connect(engine_, &QQmlEngine::warnings, this,
+          [this](const QList<QQmlError> &warnings)
+          {
+            for (const QQmlError &error : warnings)
+              m_qmlMessages.append(error.toString());
+          });
+
   // A Windows install has no build/OWzx module directory. Keep the Qt
   // imports but require OWzx itself to load from the linked resources.
   auto roots = engine_->importPathList();
@@ -242,19 +211,6 @@ void QmlSmokeTests::initTestCase()
   QVERIFY(QFileInfo::exists(":/qml/OWzx/qmldir"));
 
   OWzx::registerQmlModule(*engine_);
-
-  m_allowlistMatchCounts.fill(0, int(std::size(kAllowedQmlMessages)));
-  connect(engine_, &QQmlEngine::warnings, this,
-          [this](const QList<QQmlError> &warnings)
-          {
-            for (const QQmlError &error : warnings)
-            {
-              const int allowed = allowlistIndexForQmlMessage(error.toString());
-              if (allowed >= 0)
-                m_allowlistMatchCounts[allowed] += 1;
-              m_qmlMessages.append(error);
-            }
-          });
 
   // S8: `Backend` is the OWzx module's QML_SINGLETON — the engine creates the
   // one shared instance on first access; fetch it BEFORE engine->load like
@@ -275,6 +231,10 @@ void QmlSmokeTests::initTestCase()
   // but the provider is registered defensively all the same.
   engine_->addImageProvider(QStringLiteral("camera"),
                             new CameraImageProvider(backend_->cameraService()));
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->editorViewModel());
+  QVERIFY(editor);
+  engine_->addImageProvider(QStringLiteral("texturethumb"), new TextureThumbnailProvider(editor));
+  verifyNoQmlWarnings();
 }
 
 QObject *QmlSmokeTests::backendProperty(const char *name) const
@@ -314,55 +274,33 @@ void QmlSmokeTests::contextPropertiesReadable()
   const int currentPage = backend_->property("currentPage").toInt();
   QVERIFY2(currentPage >= 0 && currentPage <= 8,
            qPrintable(QStringLiteral("currentPage %1 outside 0..8").arg(currentPage)));
-
-  QCOMPARE(m_qmlMessages.size(), 0);
 }
 
-void QmlSmokeTests::failOnUnexpectedQmlMessages(qsizetype before, const char *context)
+void QmlSmokeTests::verifyNoQmlWarnings()
 {
-  QStringList unexpected;
-  for (const QQmlError &error : m_qmlMessages.mid(before))
-  {
-    if (allowlistIndexForQmlMessage(error.toString()) < 0)
-      unexpected.append(error.toString());
-  }
-  if (!unexpected.isEmpty())
-  {
-    QString dump;
-    const int kMaxDump = 10;
-    for (int i = 0; i < unexpected.size() && i < kMaxDump; ++i)
-      dump += QStringLiteral("\n  %1").arg(unexpected.at(i));
-    if (unexpected.size() > kMaxDump)
-      dump += QStringLiteral("\n  ... and %1 more").arg(unexpected.size() - kMaxDump);
-    QFAIL(qPrintable(
-        QStringLiteral("%1 emitted unexpected QML messages (%2 total; entries "
-                       "in kAllowedQmlMessages document known pre-existing "
-                       "defects):%3")
-            .arg(context)
-            .arg(unexpected.size())
-            .arg(dump)));
-  }
+  if (m_qmlMessages.isEmpty())
+    return;
+  QStringList messages;
+  messages.swap(m_qmlMessages);
+  QFAIL(qPrintable(messages.join(QLatin1Char('\n'))));
+}
+
+void QmlSmokeTests::cleanup()
+{
+  // Check every data row after its local QML objects have been destroyed.
+  // Keep messages until this check, including any emitted between tests.
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  verifyNoQmlWarnings();
 }
 
 void QmlSmokeTests::cleanupTestCase()
 {
-  // Visible debt accounting: an allowlist entry that matched nothing means
-  // its defect was fixed (or its signature drifted) — prune the entry.
-  for (int i = 0; i < int(std::size(kAllowedQmlMessages)); ++i)
-  {
-    if (m_allowlistMatchCounts.at(i) == 0)
-    {
-      qInfo("[QmlSmoke] stale allowlist entry (0 matches this run — fix landed "
-            "or signature drifted, prune it): [%s | %s]",
-            kAllowedQmlMessages[i].fileFragment, kAllowedQmlMessages[i].textFragment);
-    }
-  }
+  // Catch late warnings after the final row, including deferred destruction.
+  cleanup();
 }
 
 void QmlSmokeTests::mainQmlLoads()
 {
-  const qsizetype messagesBefore = m_qmlMessages.size();
-
   // Phase 5 (2026-10-23): load the root exactly like the app does
   // (loadFromModule) so the smoke gate covers the production module route.
   engine_->loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
@@ -380,8 +318,6 @@ void QmlSmokeTests::mainQmlLoads()
   // Let deferred/async work (Component.onCompleted chains, Loader callbacks,
   // image async requests) surface any late QML messages before asserting.
   QTest::qWait(250);
-
-  failOnUnexpectedQmlMessages(messagesBefore, "main.qml load");
 }
 
 void QmlSmokeTests::pagesInstantiate_data()
@@ -440,8 +376,6 @@ void QmlSmokeTests::pagesInstantiate()
   QFETCH(QString, qmlPath);
   QFETCH(QVariantMap, initialProps);
 
-  const qsizetype messagesBefore = m_qmlMessages.size();
-
   QQmlComponent component(engine_, QUrl(qmlPath));
   QVERIFY2(!component.isError(),
            qPrintable(QStringLiteral("%1 failed to compile: %2")
@@ -458,10 +392,6 @@ void QmlSmokeTests::pagesInstantiate()
 
   // Give onCompleted handlers / async bindings a beat to surface messages.
   QTest::qWait(50);
-
-  failOnUnexpectedQmlMessages(messagesBefore,
-                              QStringLiteral("%1 instantiation").arg(qmlPath)
-                                  .toUtf8().constData());
 }
 
 // ── S7 (audit ④): mock-disclosure behavior net ────────────────────────────
@@ -542,6 +472,13 @@ void QmlSmokeTests::x2NumericEditErrorStateContract()
   QVERIFY2(edit, qPrintable(QStringLiteral("CxNumericEdit failed to create: %1")
                                 .arg(component.errorString())));
 
+  auto *input = edit->findChild<QObject *>(QStringLiteral("numericEditInput"));
+  QVERIFY(input);
+  QCOMPARE(input->property("horizontalAlignment").toInt(), int(Qt::AlignRight));
+  QVERIFY(edit->setProperty("suffix", QStringLiteral("mm")));
+  QVERIFY(edit->setProperty("valueAlignment", int(Qt::AlignLeft)));
+  QCOMPARE(input->property("horizontalAlignment").toInt(), int(Qt::AlignLeft));
+
   QSignalSpy commitSpy(edit.get(), SIGNAL(commit(QString)));
   QVERIFY(commitSpy.isValid());
 
@@ -553,16 +490,22 @@ void QmlSmokeTests::x2NumericEditErrorStateContract()
   //    anti-"silent clamp" contract — the former path committed anything and
   //    let the caller clamp it back invisibly).
   edit->setProperty("text", QStringLiteral("15"));
-  QVERIFY(QMetaObject::invokeMethod(edit.get(), "tryCommit"));
+  QVERIFY(QMetaObject::invokeMethod(input, "editingFinished"));
   QCOMPARE(edit->property("error").toBool(), true);
   QVERIFY(!edit->property("errorText").toString().isEmpty());
+  QCOMPARE(input->property("text").toString(), QStringLiteral("15"));
+  QVERIFY(edit->setProperty("valueAlignment", int(Qt::AlignRight)));
+  QCOMPARE(input->property("horizontalAlignment").toInt(), int(Qt::AlignRight));
+  QVERIFY(edit->property("error").toBool());
   QCOMPARE(commitSpy.count(), 0);
 
-  // 2. Re-typed (here: re-set) text followed by an in-range entry commits
-  //    and clears the error state (user edits additionally clear the error
-  //    immediately via onTextEdited, which a programmatic set does not fire).
+  // Editing clears the error before focus loss commits the new value.
   edit->setProperty("text", QStringLiteral("5"));
-  QVERIFY(QMetaObject::invokeMethod(edit.get(), "tryCommit"));
+  QVERIFY(QMetaObject::invokeMethod(input, "textEdited"));
+  QVERIFY(!edit->property("error").toBool());
+  QVERIFY(edit->property("errorText").toString().isEmpty());
+  QCOMPARE(commitSpy.count(), 0);
+  QVERIFY(QMetaObject::invokeMethod(input, "editingFinished"));
   QCOMPARE(edit->property("error").toBool(), false);
   QCOMPARE(commitSpy.count(), 1);
   QCOMPARE(commitSpy.at(0).at(0).toString(), QStringLiteral("5"));
@@ -1377,13 +1320,11 @@ void QmlSmokeTests::preparePageExtruderWarningBannerLifecycle()
 
 void QmlSmokeTests::chatSidebarInstantiatesWithoutWebEngine()
 {
-  const qsizetype before = m_qmlMessages.size();
   QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/panels/ChatSidebar.qml")));
   QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
   std::unique_ptr<QObject> sidebar(comp.create());
   QVERIFY2(sidebar != nullptr, qPrintable(comp.errorString()));
   QVERIFY(sidebar->property("aiVm").value<QObject *>() != nullptr);
-  failOnUnexpectedQmlMessages(before, "ChatSidebar.qml");
 }
 
 int main(int argc, char *argv[])
