@@ -86,6 +86,7 @@
 #include "core/services/PresetService.h"
 #include "core/model/ConfigOptionModel.h"
 #include "core/services/ProjectService.h"
+#include "core/services/AutoSaveService.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include "core/services/SliceService.h"
@@ -345,6 +346,7 @@ private slots:
   void saveAsBatchRollbackOnSecondTierFailure();
   void newProjectPresetRememberReplay();
   void previewToolpathsObjFileDialogChain();
+  void recoveryPromptsForEachDiscardedDraft();
   void exportGCodeDialogsReopenInModelDirectory();
   void fileMenuExportsToolpathsObj();
   void topbarImportDialogChainDecodesUrls();
@@ -5848,6 +5850,49 @@ int main(int argc, char *argv[])
   return QTest::qExec(&tc, argc, argv);
 }
 
+void QmlInteractiveUiTests::recoveryPromptsForEachDiscardedDraft()
+{
+  auto *service = backend_->findChild<AutoSaveService *>();
+  QVERIFY(service && !service->hasPendingRecovery());
+  backend_->topbarNewProject();
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  const auto pattern = service->recoveryDir() + QStringLiteral("/session-XXXXXX");
+  QTemporaryDir first(pattern), second(pattern);
+  QVERIFY(first.isValid() && second.isValid());
+  QStringList drafts;
+  for (const auto *dir : {&first, &second}) {
+    QFile draft(dir->filePath(QStringLiteral("recovery_latest.3mf")));
+    QVERIFY(draft.open(QIODevice::WriteOnly));
+    QCOMPARE(draft.write("unclaimed"), qint64(9));
+    drafts.append(draft.fileName());
+  }
+  service->checkPendingRecovery();
+  for (int remaining = 2; remaining > 0; --remaining) {
+    QTRY_VERIFY(service->hasPendingRecovery());
+    const auto path = service->recoveryFilePath();
+    QVERIFY(drafts.removeOne(path));
+    auto *dialog = window->findChild<QObject *>(QStringLiteral("crashRecoveryPrompt"));
+    QVERIFY(dialog);
+    QTRY_VERIFY(dialog->property("opened").toBool());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QVERIFY(dialog->property("visible").toBool());
+    auto *button = dialog->findChild<QQuickItem *>(QStringLiteral("discardRecoveryDraft"));
+    QVERIFY(button);
+    QTRY_VERIFY(button->isVisible() && button->width() > 0 && button->height() > 0);
+    // The popup header and its content are laid out again on each open.
+    QSignalSpy frame(window, &QQuickWindow::frameSwapped);
+    window->update();
+    QTRY_VERIFY(!frame.isEmpty());
+    QVERIFY(clickItemCenter(window, button));
+    QTRY_VERIFY(!QFileInfo::exists(path));
+    for (const auto &other : drafts)
+      QVERIFY(QFileInfo::exists(other));
+  }
+  QVERIFY(!service->hasPendingRecovery());
+}
+
 void QmlInteractiveUiTests::exportGCodeDialogsReopenInModelDirectory()
 {
   if (QGuiApplication::platformName() != QStringLiteral("offscreen"))
@@ -9765,6 +9810,22 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
   QVERIFY(late.open(QIODevice::ReadOnly));
   QCOMPARE(late.readAll(), QByteArray("new"));
   QCOMPARE(QDir(batchDir.path()).entryList(QDir::Files).size(), 2);
+
+  const QString picked = batchDir.filePath(QStringLiteral("导出 #25%.gcode"));
+  QFile archive(picked + QStringLiteral(".3mf"));
+  QVERIFY(archive.open(QIODevice::WriteOnly));
+  QCOMPARE(archive.write("original"), qint64(8));
+  archive.close();
+  QVERIFY(!editor->requestExportGcode3mf(QUrl::fromLocalFile(picked).toString()));
+  auto *overwrite = window->findChild<QObject *>(QStringLiteral("gcode3mfOverwriteDialog"));
+  QVERIFY(overwrite);
+  QTRY_VERIFY(overwrite->property("visible").toBool());
+  QVERIFY(overwrite->property("message").toString().contains(QFileInfo(archive).fileName()));
+  QVERIFY(QMetaObject::invokeMethod(overwrite, "reject"));
+  QTRY_VERIFY(!overwrite->property("visible").toBool());
+  QVERIFY(archive.open(QIODevice::ReadOnly));
+  QCOMPARE(archive.readAll(), QByteArray("original"));
+  archive.close();
 
   const QString allExport = editor->gcodeExportIdentity(-2);
   QVERIFY(!allExport.isEmpty());

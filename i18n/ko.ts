@@ -21945,6 +21945,14 @@ Please note that saving will overwrite the current preset.</source>
     <context>
         <name>main</name>
         <message>
+            <source>覆盖已有切片文件？</source>
+            <translation>기존 슬라이스 파일을 덮어쓰시겠습니까?</translation>
+        </message>
+        <message>
+            <source>文件“%1”已存在。覆盖后无法恢复原文件。</source>
+            <translation>“%1” 파일이 이미 있습니다. 덮어쓰면 원래 파일을 복구할 수 없습니다.</translation>
+        </message>
+        <message>
             <source>覆盖已有 G-code 文件？</source>
             <translation>기존 G-code 파일을 덮어쓸까요?</translation>
         </message>

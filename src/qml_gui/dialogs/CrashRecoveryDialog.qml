@@ -1,5 +1,6 @@
 import QtQuick
 pragma ComponentBehavior: Bound
+import QtQuick.Controls
 import QtQuick.Layouts
 import OWzx
 
@@ -16,6 +17,7 @@ CxDialog {
     padding: 0
     dialogTitle: qsTr("恢复项目")
     showCloseButton: false
+    closePolicy: Popup.NoAutoClose
 
     // Populated from Backend.recoveryProjectSummary(): timestamp,
     // originalName, recoveryPath.
@@ -42,7 +44,7 @@ CxDialog {
 
         Text {
             Layout.fillWidth: true
-            visible: (root.recoverySummary.originalName || "") !== ""
+            textFormat: Text.PlainText
             text: {
                 var name = root.recoverySummary.originalName || qsTr("未命名项目")
                 var stamp = root.recoverySummary.timestamp || ""
@@ -61,6 +63,7 @@ CxDialog {
             spacing: Theme.spacingMD
 
             CxButton {
+                objectName: "discardRecoveryDraft"
                 text: qsTr("放弃")
                 cxStyle: CxButton.Style.Secondary
                 onClicked: {

@@ -3009,6 +3009,7 @@ signals:
   /// zoom onto that plate.
   void sliceAllAdvanced(int plateIndex);
   void plateGCodeExportRequested(int plateIndex);
+  void gcode3mfOverwriteRequested(int plateIndex, const QString &finalPath);
   void batchGcodeOverwriteRequested(const QString &directory, const QString &baseName, const QStringList &files);
   /// MP9-followup (dev plan 多盘 2026-10-20): per-slice progress ticks for
   /// the rail's live percentage label — a dedicated carrier so the hot

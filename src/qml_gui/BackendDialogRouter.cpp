@@ -478,8 +478,7 @@ static bool isRecoverySnapshot(const AutoSaveService *service, const QString &pa
   const QFileInfo reserved(service->recoveryFilePath());
   if (target.exists() && reserved.exists() && target == reserved)
     return true;
-  return target.fileName().compare(reserved.fileName(), Qt::CaseInsensitive) == 0
-      && target.absoluteDir() == reserved.absoluteDir();
+  return service->isRecoveryPath(path);
 }
 
 bool BackendContext::topbarOpenProject(const QString &filePath)

@@ -22805,13 +22805,40 @@ void ViewModelSmokeTests::gcode3mfAllPlatesArchiveAndFailureSemantics()
 
   QTemporaryDir tempDir;
   QVERIFY(tempDir.isValid());
-  const QString destPath = tempDir.filePath(QStringLiteral("all.gcode.3mf"));
+  const QString destPath = tempDir.filePath(QStringLiteral("job.gcode.3mf"));
+  const QString doubled = tempDir.filePath(QStringLiteral("job.gcode.gcode.3mf"));
+  for (const auto &path : {destPath, doubled}) {
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const auto sentinel = QFileInfo(path).fileName().toUtf8();
+    QCOMPARE(file.write(sentinel), sentinel.size());
+  }
+  const auto unchanged = [](const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) && file.readAll() == QFileInfo(path).fileName().toUtf8();
+  };
 
   QSignalSpy finishedSpy(&project, &ProjectService::gcode3mfExportFinished);
   QVERIFY(finishedSpy.isValid());
-  QVERIFY(editor.requestExportGcode3mfAll(destPath));
+  QSignalSpy overwrite(&editor, &EditorViewModel::gcode3mfOverwriteRequested);
+  QString confirmed;
+  for (const auto *name : {"job.gcode", "job"}) {
+    QVERIFY(!editor.requestExportGcode3mfAll(tempDir.filePath(name)));
+    QVERIFY(!editor.gcode3mfExporting());
+    QCOMPARE(overwrite.count(), 1);
+    const auto request = overwrite.takeFirst();
+    QCOMPARE(request.at(0).toInt(), -2);
+    confirmed = request.at(1).toString();
+    QCOMPARE(confirmed, destPath);
+    QVERIFY(finishedSpy.isEmpty());
+    QVERIFY(unchanged(destPath));
+    QVERIFY(unchanged(doubled));
+  }
+  QVERIFY(editor.requestExportGcode3mfAll(confirmed));
   QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0, 60000);
   QVERIFY2(finishedSpy.takeFirst().at(0).toBool(), "all-plates export must succeed");
+  QVERIFY(overwrite.isEmpty());
+  QVERIFY(unchanged(doubled));
   QVERIFY(QFileInfo::exists(destPath));
 
   // Archive audit: both plates' gcode + md5 entries, model geometry omitted.

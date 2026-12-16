@@ -495,7 +495,8 @@ ApplicationWindow {
     // missing (upstream appends .3mf the same way, Plater.cpp:11546-11547).
     function openGcode3mfExport(allPlates) {
         const editor = Backend.editorViewModel
-        if (!editor || (exportGcode3mfDialog.item && exportGcode3mfDialog.item.visible))
+        if (!editor || (exportGcode3mfDialog.item && exportGcode3mfDialog.item.visible)
+                || (gcode3mfOverwrite.item && gcode3mfOverwrite.item.visible))
             return
         exportGcode3mfDialog.setProp("exportAll", allPlates)
         exportGcode3mfDialog.setProp("exportIdentity", editor.gcodeExportIdentity(allPlates ? -2 : -1))
@@ -525,6 +526,59 @@ ApplicationWindow {
                 else
                     editor.requestExportGcode3mf(selectedFile.toString())
             }
+        }
+    }
+
+    // The native save dialog cannot check the name after the suffix is added.
+    CxDialogHost {
+        id: gcode3mfOverwrite
+        deferredGate: root.dialogsReady
+        sourceComponent: ConfirmDialog {
+            objectName: "gcode3mfOverwriteDialog"
+            property var pendingExport: null
+            dialogTitle: qsTr("覆盖已有切片文件？")
+            message: {
+                if (!pendingExport)
+                    return ""
+                const path = pendingExport.finalPath
+                const separator = Qt.platform.os === "windows"
+                    ? Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) : path.lastIndexOf("/")
+                const name = path.slice(separator + 1)
+                const text = qsTr("文件“%1”已存在。覆盖后无法恢复原文件。").arg(name)
+                // ConfirmDialog uses Text.AutoText. Display literal markup in filenames.
+                return text.indexOf("<") < 0 ? text : "<span>" + text.replace(/&/g, "&amp;")
+                    .replace(/</g, "&lt;").replace(/>/g, "&gt;") + "</span>"
+            }
+            confirmText: qsTr("覆盖")
+            onRejected: pendingExport = null
+            onAccepted: {
+                const request = pendingExport
+                pendingExport = null
+                if (!request)
+                    return
+                const allPlates = request.plateIndex === -2
+                if (!root.validateGcodeExport(request.identity, allPlates ? -2 : -1))
+                    return
+                // finalPath is already a local path. Preserve literal %, # and ?.
+                if (allPlates)
+                    Backend.editorViewModel.requestExportGcode3mfAll(request.finalPath)
+                else
+                    Backend.editorViewModel.requestExportGcode3mf(request.finalPath)
+            }
+        }
+    }
+
+    Connections {
+        target: Backend.editorViewModel
+        function onGcode3mfOverwriteRequested(plateIndex, finalPath) {
+            if (!finalPath || (gcode3mfOverwrite.item && gcode3mfOverwrite.item.visible))
+                return
+            gcode3mfOverwrite.setProp("pendingExport", {
+                plateIndex: plateIndex,
+                finalPath: finalPath,
+                identity: Backend.editorViewModel.gcodeExportIdentity(plateIndex)
+            })
+            gcode3mfOverwrite.open()
         }
     }
 
@@ -634,10 +688,8 @@ ApplicationWindow {
     Connections {
         target: Backend
         function onCrashRecoveryAvailable() {
-            // Prompt the user on startup when a prior unclean exit left
-            // a pending recovery (AutoSaveService session.json + snapshot).
-            if (root.crashRecoveryDialog)
-                root.crashRecoveryDialog.open()
+            // The next draft or a failed restore may arrive after startup.
+            crashRecoveryDialog.open()
         }
     }
     Connections {
@@ -901,6 +953,7 @@ ApplicationWindow {
         id: crashRecoveryDialog
         deferredGate: root.dialogsReady
         sourceComponent: CrashRecoveryDialog {
+            objectName: "crashRecoveryPrompt"
         }
     }
     CxDialogHost {

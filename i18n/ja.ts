@@ -21945,6 +21945,14 @@ Please note that saving will overwrite the current preset.</source>
     <context>
         <name>main</name>
         <message>
+            <source>覆盖已有切片文件？</source>
+            <translation>既存のスライス済みファイルを上書きしますか？</translation>
+        </message>
+        <message>
+            <source>文件“%1”已存在。覆盖后无法恢复原文件。</source>
+            <translation>ファイル「%1」は既に存在します。上書きすると元に戻せません。</translation>
+        </message>
+        <message>
             <source>覆盖已有 G-code 文件？</source>
             <translation>既存の G-code ファイルを上書きしますか？</translation>
         </message>

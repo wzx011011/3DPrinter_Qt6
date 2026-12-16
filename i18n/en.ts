@@ -21866,6 +21866,14 @@ and discard changes made in
     <context>
         <name>main</name>
         <message>
+            <source>覆盖已有切片文件？</source>
+            <translation>Overwrite existing sliced file?</translation>
+        </message>
+        <message>
+            <source>文件“%1”已存在。覆盖后无法恢复原文件。</source>
+            <translation>The file “%1” already exists. Overwriting it cannot be undone.</translation>
+        </message>
+        <message>
             <source>覆盖已有 G-code 文件？</source>
             <translation>Overwrite existing G-code files?</translation>
         </message>

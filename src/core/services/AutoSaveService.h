@@ -6,13 +6,16 @@
 #include <QVariant>
 #include <QVariantMap>
 #include <functional>
+#include <memory>
 
+class QLockFile;
 class QTimer;
 
 /// Periodic auto-save / crash recovery for the active project.
 ///
 /// Stores recovery snapshots under a configurable root directory
-/// (default QStandardPaths::AppDataLocation + "/recovery/"). A session
+/// (default QStandardPaths::AppDataLocation + "/recovery/"). Each writer
+/// owns a locked session subdirectory until cleanup or process exit. A session
 /// marker file (session.json: PID, timestamp, original project path,
 /// recovery .3mf path) is maintained; when a snapshot was written and the
 /// process later exits uncleanly, the next instance detects the pending
@@ -71,7 +74,8 @@ public:
   /// document replacement or clean exit. Pending restores stay protected.
   void removeSession();
 
-  /// Recovery directory in effect (tests assert on the real layout).
+  bool isRecoveryPath(const QString &path) const;
+  /// Selected session directory, or the legacy root before selection.
   QString recoveryDir() const { return m_recoveryDir; }
   QString sessionFilePath() const;
   QString recoveryFilePath() const;
@@ -81,7 +85,11 @@ signals:
 
 private:
   void writeSessionMarker(QJsonObject marker);
+  bool startSession();
+  void releaseSession();
+  QString m_root;
   QString m_recoveryDir;
+  std::unique_ptr<QLockFile> m_lock;
   int m_intervalSec = 120;
   ProjectActiveFn m_projectActive;
   CaptureFn m_capture;
@@ -93,6 +101,7 @@ private:
   quint64 m_restoreGeneration = 0;
   QJsonObject m_pendingMarker;
   bool m_captureInFlight = false;
+  bool m_retireAfterCapture = false;
   QString m_pendingCapturePath;
   QTimer *m_timer = nullptr;
 };

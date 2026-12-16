@@ -1,3 +1,4 @@
+#include <cstdlib>
 // X1（审计④章「按角色提取服务接口缝」）接口级单测：注入缝。
 //
 // 锁定的契约面：
@@ -242,6 +243,9 @@ private slots:
     // ── 崩溃恢复 AutoSaveService（异步快照 + 会话标记 + 恢复检测） ──
     void autoSaveDispatchesCaptureAndAtomicallyPromotesSnapshot();
     void autoSaveSkipsInactiveProjectAndCleansRefusedDispatch();
+    void autoSaveIsolatesAndClaimsDrafts_data();
+    void autoSaveIsolatesAndClaimsDrafts();
+    void recoveryReclaimsCrashedWriter();
     void pendingRecoveryOnlyAfterUncleanExitWithSnapshot();
     void pendingRecoveryRestoreAndDiscardLifecycle();
     void recoveryWaitsForTheMatchingLoadResult();
@@ -586,12 +590,6 @@ void ServiceSeamTests::autoSaveDispatchesCaptureAndAtomicallyPromotesSnapshot()
     QVERIFY(dir.isValid());
     const QString recoveryDir = dir.path() + QStringLiteral("/recovery");
 
-    // An earlier round's snapshot already exists: promotion must OVERWRITE
-    // it (QFile::rename refuses to clobber; rename(2)/MoveFileEx do not).
-    QDir().mkpath(recoveryDir);
-    QVERIFY(writeRawFile(recoveryDir + QStringLiteral("/recovery_latest.3mf"),
-                         QByteArrayLiteral("STALE")));
-
     int captures = 0;
     QString dispatchedTo;
     AutoSaveService svc(recoveryDir, 1,
@@ -608,23 +606,32 @@ void ServiceSeamTests::autoSaveDispatchesCaptureAndAtomicallyPromotesSnapshot()
 
     svc.requestCapture();
     QCOMPARE(captures, 1);
-    QCOMPARE(dispatchedTo, recoveryDir + QStringLiteral("/recovery_latest.3mf.tmp"));
+    const auto snapshot = svc.recoveryFilePath();
+    QCOMPARE(dispatchedTo, snapshot + QStringLiteral(".tmp"));
+    QVERIFY(!QFile::exists(snapshot));
+    svc.onCaptureFinished(true, dispatchedTo);
+    QCOMPARE(readRawFile(snapshot), QByteArrayLiteral("ROUND-1"));
+    QVERIFY(!QFile::exists(dispatchedTo));
+    const auto sessionPath = svc.sessionFilePath();
+    const auto previousMarker = readRawFile(sessionPath);
+    QVERIFY(!previousMarker.isEmpty());
+
+    svc.requestCapture();
+    QCOMPARE(captures, 2);
+    QCOMPARE(dispatchedTo, snapshot + QStringLiteral(".tmp"));
     // The writer's temp file must not replace the live snapshot before the
     // completion bridge runs (a torn write must never look recoverable).
-    QCOMPARE(readRawFile(recoveryDir + QStringLiteral("/recovery_latest.3mf")),
-             QByteArrayLiteral("STALE"));
+    QCOMPARE(readRawFile(snapshot), QByteArrayLiteral("ROUND-1"));
 
     // Foreign completions (manual save / auto-backup snapshots) are ignored.
     svc.onCaptureFinished(true, recoveryDir + QStringLiteral("/foreign.3mf"));
-    QCOMPARE(readRawFile(recoveryDir + QStringLiteral("/recovery_latest.3mf")),
-             QByteArrayLiteral("STALE"));
+    QCOMPARE(readRawFile(snapshot), QByteArrayLiteral("ROUND-1"));
+    QCOMPARE(readRawFile(sessionPath), previousMarker);
 
     svc.onCaptureFinished(true, dispatchedTo);
-    QCOMPARE(readRawFile(recoveryDir + QStringLiteral("/recovery_latest.3mf")),
-             QByteArrayLiteral("ROUND-1"));
+    QCOMPARE(readRawFile(snapshot), QByteArrayLiteral("ROUND-2"));
     QVERIFY2(!QFile::exists(dispatchedTo), "the .tmp must be promoted away");
 
-    const QString sessionPath = recoveryDir + QStringLiteral("/session.json");
     QVERIFY2(QFile::exists(sessionPath),
              "a finished capture must record the session marker");
     const QJsonObject marker =
@@ -633,16 +640,15 @@ void ServiceSeamTests::autoSaveDispatchesCaptureAndAtomicallyPromotesSnapshot()
              QCoreApplication::applicationPid());
     QCOMPARE(marker.value(QStringLiteral("originalProjectPath")).toString(),
              QStringLiteral("/projects/demo.3mf"));
-    QCOMPARE(marker.value(QStringLiteral("recoveryPath")).toString(),
-             recoveryDir + QStringLiteral("/recovery_latest.3mf"));
+    QCOMPARE(marker.value(QStringLiteral("recoveryPath")).toString(), snapshot);
     QVERIFY(!marker.value(QStringLiteral("timestamp")).toString().isEmpty());
 
-    // A second round must succeed over an existing snapshot + marker.
     svc.requestCapture();
-    QCOMPARE(captures, 2);
+    QCOMPARE(captures, 3);
+    svc.removeSession();
     svc.onCaptureFinished(true, dispatchedTo);
-    QCOMPARE(readRawFile(recoveryDir + QStringLiteral("/recovery_latest.3mf")),
-             QByteArrayLiteral("ROUND-2"));
+    QVERIFY(!QFile::exists(snapshot));
+    QVERIFY(!QFile::exists(sessionPath));
     QVERIFY(!QFile::exists(dispatchedTo));
 }
 
@@ -660,7 +666,7 @@ void ServiceSeamTests::autoSaveSkipsInactiveProjectAndCleansRefusedDispatch()
                          nullptr, nullptr);
     idle.requestCapture();
     QCOMPARE(captures, 0);
-    QVERIFY(!QFile::exists(recoveryDir + QStringLiteral("/session.json")));
+    QVERIFY(!QFile::exists(idle.sessionFilePath()));
 
     // Dispatch refusal (busy save / no model): the temp is removed, nothing
     // is promoted and no marker appears -- and the service is NOT stuck
@@ -684,14 +690,117 @@ void ServiceSeamTests::autoSaveSkipsInactiveProjectAndCleansRefusedDispatch()
     refused.requestCapture();
     QCOMPARE(dispatches, 1);
     QVERIFY(!QFile::exists(lastDest));
-    QVERIFY(!QFile::exists(recoveryDir + QStringLiteral("/session.json")));
+    QVERIFY(!QFile::exists(refused.sessionFilePath()));
 
     refused.requestCapture();
     QVERIFY2(dispatches == 2, "a refused dispatch must be retried, not latched");
     refused.onCaptureFinished(true, lastDest);
-    QCOMPARE(readRawFile(recoveryDir + QStringLiteral("/recovery_latest.3mf")),
-             QByteArrayLiteral("ROUND-1"));
-    QVERIFY(QFile::exists(recoveryDir + QStringLiteral("/session.json")));
+    QCOMPARE(readRawFile(refused.recoveryFilePath()), QByteArrayLiteral("ROUND-1"));
+    QVERIFY(QFile::exists(refused.sessionFilePath()));
+}
+
+void ServiceSeamTests::autoSaveIsolatesAndClaimsDrafts_data()
+{
+    QTest::addColumn<QString>("marker");
+    QTest::newRow("unclean-exit") << QStringLiteral("valid");
+    QTest::newRow("missing-marker") << QStringLiteral("missing");
+    QTest::newRow("torn-marker") << QStringLiteral("corrupt");
+}
+
+void ServiceSeamTests::autoSaveIsolatesAndClaimsDrafts()
+{
+    QFETCH(QString, marker);
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QString snapshot, session;
+    {
+        const auto active = [] { return true; };
+        QString tmpA, tmpB;
+        AutoSaveService a(root.path(), 1, active, [&](const QString &path) {
+            tmpA = path;
+            return writeRawFile(path, "draft A");
+        });
+        AutoSaveService b(root.path(), 1, active, [&](const QString &path) {
+            tmpB = path;
+            return writeRawFile(path, "draft B");
+        });
+        a.requestCapture();
+        b.requestCapture();
+        QVERIFY(a.recoveryDir() != b.recoveryDir());
+        for (const auto &dir : {a.recoveryDir(), b.recoveryDir()}) {
+            QCOMPARE(QFileInfo(dir).absolutePath(), root.path());
+            QVERIFY(QFileInfo(dir).fileName().startsWith("session-"));
+        }
+        QCOMPARE(readRawFile(tmpA), QByteArray("draft A"));
+        QCOMPARE(readRawFile(tmpB), QByteArray("draft B"));
+        b.onCaptureFinished(true, tmpB);
+        a.onCaptureFinished(true, tmpA);
+        snapshot = b.recoveryFilePath();
+        session = b.sessionFilePath();
+        QCOMPARE(readRawFile(a.recoveryFilePath()), QByteArray("draft A"));
+        const auto savedMarker = readRawFile(session);
+        QVERIFY(!savedMarker.isEmpty());
+        const auto retired = a.recoveryFilePath();
+        a.removeSession();
+        QVERIFY(!QFile::exists(retired));
+        QCOMPARE(readRawFile(snapshot), QByteArray("draft B"));
+        QCOMPARE(readRawFile(session), savedMarker);
+        AutoSaveService observer(root.path());
+        observer.checkPendingRecovery();
+        QVERIFY(!observer.hasPendingRecovery());
+    }
+
+    // The previous owner has released its lock without orderly cleanup.
+    if (marker == "missing") {
+        QVERIFY(QFile::remove(session));
+    } else if (marker == "corrupt") {
+        QVERIFY(writeRawFile(session, "{"));
+    } else {
+        const auto dead = deadPidFixture();
+        QVERIFY(dead > 0);
+        auto record = QJsonDocument::fromJson(readRawFile(session)).object();
+        record.insert("pid", dead);
+        QVERIFY(writeRawFile(session, QJsonDocument(record).toJson()));
+    }
+    QByteArray restored;
+    AutoSaveService claimant(root.path(), 1, nullptr, nullptr,
+                             [&](const QString &path, AutoSaveService::RestoreDone done) {
+                                 restored = readRawFile(path);
+                                 done(!restored.isEmpty());
+                             });
+    AutoSaveService other(root.path());
+    claimant.checkPendingRecovery();
+    QVERIFY(claimant.hasPendingRecovery());
+    QCOMPARE(claimant.recoveryFilePath(), snapshot);
+    other.checkPendingRecovery();
+    QVERIFY(!other.hasPendingRecovery());
+    other.removeSession();
+    QCOMPARE(readRawFile(snapshot), QByteArray("draft B"));
+    claimant.restorePendingRecovery();
+    QCOMPARE(restored, QByteArray("draft B"));
+    QVERIFY(!claimant.hasPendingRecovery());
+    other.checkPendingRecovery();
+    QVERIFY(!other.hasPendingRecovery());
+    QCOMPARE(readRawFile(snapshot), restored);
+    claimant.removeSession();
+    QVERIFY(!QFile::exists(snapshot));
+    QVERIFY(!QFile::exists(session));
+}
+
+void ServiceSeamTests::recoveryReclaimsCrashedWriter()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QProcess child;
+    child.start(QCoreApplication::applicationFilePath(), {"--capture-and-exit", root.path()});
+    QVERIFY(child.waitForFinished(10000));
+    QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(child.exitCode(), 0);
+    AutoSaveService next(root.path());
+    next.checkPendingRecovery();
+    QVERIFY(next.hasPendingRecovery());
+    QCOMPARE(readRawFile(next.recoveryFilePath()), QByteArray("draft"));
+    next.discardPendingRecovery();
 }
 
 void ServiceSeamTests::pendingRecoveryOnlyAfterUncleanExitWithSnapshot()
@@ -835,34 +944,36 @@ void ServiceSeamTests::pendingRecoveryRestoreAndDiscardLifecycle()
     QVERIFY(writeUncleanSession(recoveryDir, deadPid,
                                 QStringLiteral("/projects/demo.3mf")));
 
-    int restoreCalls = 0;
-    QString restoredFrom;
-    bool restoreSucceeds = false;
-    AutoSaveService svc(recoveryDir, 1, nullptr, nullptr,
-                        [&](const QString &path, AutoSaveService::RestoreDone done) {
-                            ++restoreCalls;
-                            restoredFrom = path;
-                            done(restoreSucceeds);
-                        },
-                        []() { return QString(); });
-    svc.checkPendingRecovery();
-    QVERIFY(svc.hasPendingRecovery());
+    {
+        int restoreCalls = 0;
+        QString restoredFrom;
+        bool restoreSucceeds = false;
+        AutoSaveService svc(recoveryDir, 1, nullptr, nullptr,
+                            [&](const QString &path, AutoSaveService::RestoreDone done) {
+                                ++restoreCalls;
+                                restoredFrom = path;
+                                done(restoreSucceeds);
+                            },
+                            []() { return QString(); });
+        svc.checkPendingRecovery();
+        QVERIFY(svc.hasPendingRecovery());
 
-    // A failed restore keeps marker + snapshot so the user can retry.
-    svc.restorePendingRecovery();
-    QCOMPARE(restoreCalls, 1);
-    QCOMPARE(restoredFrom, recoveryDir + QStringLiteral("/recovery_latest.3mf"));
-    QVERIFY(svc.hasPendingRecovery());
-    QVERIFY(QFile::exists(svc.sessionFilePath()));
-    QVERIFY(QFile::exists(svc.recoveryFilePath()));
+        // A failed restore keeps marker + snapshot so the user can retry.
+        svc.restorePendingRecovery();
+        QCOMPARE(restoreCalls, 1);
+        QCOMPARE(restoredFrom, recoveryDir + QStringLiteral("/recovery_latest.3mf"));
+        QVERIFY(svc.hasPendingRecovery());
+        QVERIFY(QFile::exists(svc.sessionFilePath()));
+        QVERIFY(QFile::exists(svc.recoveryFilePath()));
 
-    // A successful restore consumes the prompt but keeps the dirty draft protected.
-    restoreSucceeds = true;
-    svc.restorePendingRecovery();
-    QCOMPARE(restoreCalls, 2);
-    QVERIFY(!svc.hasPendingRecovery());
-    QVERIFY(QFile::exists(svc.sessionFilePath()));
-    QVERIFY(svc.recoveryProjectSummary().toMap().isEmpty());
+        // A successful restore consumes the prompt but keeps the dirty draft protected.
+        restoreSucceeds = true;
+        svc.restorePendingRecovery();
+        QCOMPARE(restoreCalls, 2);
+        QVERIFY(!svc.hasPendingRecovery());
+        QVERIFY(QFile::exists(svc.sessionFilePath()));
+        QVERIFY(svc.recoveryProjectSummary().toMap().isEmpty());
+    }
 
     // Discard path: a fresh pending state is dropped together with every
     // recovery artifact.
@@ -1316,6 +1427,16 @@ void ServiceSeamTests::multiSlotFilamentRetractOverridesPreserveNilSlotsAndOrder
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && QByteArray(argv[1]) == "--capture-and-exit") {
+        QCoreApplication app(argc, argv);
+        QString dest;
+        AutoSaveService writer(app.arguments().at(2), 1, [] { return true; },
+            [&](const QString &path) { dest = path; return writeRawFile(dest, "draft"); });
+        writer.requestCapture();
+        writer.onCaptureFinished(true, dest);
+        // Simulate process loss without destroying the session lock.
+        std::_Exit(QFile::exists(writer.sessionFilePath()) ? 0 : 1);
+    }
     if (argc == 3 && QByteArray(argv[1]) == "--restore-once")
     {
         QCoreApplication app(argc, argv);

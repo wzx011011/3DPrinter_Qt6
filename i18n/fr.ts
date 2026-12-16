@@ -21945,6 +21945,14 @@ et abandonner modifications made dans
     <context>
         <name>main</name>
         <message>
+            <source>覆盖已有切片文件？</source>
+            <translation>Écraser le fichier tranché existant ?</translation>
+        </message>
+        <message>
+            <source>文件“%1”已存在。覆盖后无法恢复原文件。</source>
+            <translation>Le fichier « %1 » existe déjà. Son remplacement est irréversible.</translation>
+        </message>
+        <message>
             <source>覆盖已有 G-code 文件？</source>
             <translation>Écraser les fichiers G-code existants ?</translation>
         </message>

@@ -9,6 +9,8 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QPointer>
+#include <QLockFile>
+#include <QTemporaryDir>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTimer>
@@ -86,7 +88,8 @@ AutoSaveService::AutoSaveService(const QString &recoveryDir,
   }
   while (recoveryDirValue.endsWith(QLatin1Char('/')))
     recoveryDirValue.chop(1);
-  m_recoveryDir = recoveryDirValue;
+  m_root = QDir(recoveryDirValue).absolutePath();
+  m_recoveryDir = m_root;
   m_intervalSec = qMax(1, intervalSec);
   m_projectActive = projectActive;
   m_capture = capture;
@@ -97,7 +100,55 @@ AutoSaveService::AutoSaveService(const QString &recoveryDir,
                    [this]() { requestCapture(); });
 }
 
-AutoSaveService::~AutoSaveService() = default;
+AutoSaveService::~AutoSaveService()
+{
+  releaseSession();
+}
+
+static std::unique_ptr<QLockFile> claimSession(const QString &dir)
+{
+  auto lock = std::make_unique<QLockFile>(QDir(dir).filePath(QStringLiteral("owner.lock")));
+  lock->setStaleLockTime(0); // Long-running instances never expire by age.
+  if (!lock->tryLock(0))
+    return {};
+  return lock;
+}
+
+bool AutoSaveService::startSession()
+{
+  if (m_lock)
+    return true;
+  if (!QDir().mkpath(m_root))
+    return false;
+  QTemporaryDir session(QDir(m_root).filePath(QStringLiteral("session-XXXXXX")));
+  if (!session.isValid())
+    return false;
+  m_lock = claimSession(session.path());
+  if (!m_lock)
+    return false;
+  session.setAutoRemove(false);
+  m_recoveryDir = session.path();
+  return true;
+}
+
+void AutoSaveService::releaseSession()
+{
+  m_lock.reset();
+  // Never recursively remove a recovery directory. It may contain a draft.
+  if (m_recoveryDir != m_root)
+    QDir(m_root).rmdir(QFileInfo(m_recoveryDir).fileName());
+  m_recoveryDir = m_root;
+}
+
+bool AutoSaveService::isRecoveryPath(const QString &path) const
+{
+  const QFileInfo target(path);
+  if (target.fileName().compare(QStringLiteral("recovery_latest.3mf"), Qt::CaseInsensitive) != 0)
+    return false;
+  const QDir dir = target.absoluteDir();
+  return dir == QDir(m_root) || (dir.dirName().startsWith(QStringLiteral("session-"))
+                                  && QFileInfo(dir.absolutePath()).absoluteDir() == QDir(m_root));
+}
 
 void AutoSaveService::start()
 {
@@ -118,7 +169,8 @@ void AutoSaveService::requestCapture()
   // and current project path are never modified by this service.
   if (!m_projectActive || !m_projectActive())
     return;
-  QDir().mkpath(m_recoveryDir);
+  if (!startSession())
+    return;
   // The capture writes to the .tmp sibling; this class atomically promotes
   // it once the writer reports success, so a torn write can never be
   // mistaken for a recoverable project.
@@ -132,6 +184,10 @@ void AutoSaveService::requestCapture()
     m_captureInFlight = false;
     m_pendingCapturePath.clear();
     QFile::remove(tmpPath);
+    if (m_retireAfterCapture) {
+      m_retireAfterCapture = false;
+      releaseSession();
+    }
   }
 }
 
@@ -141,6 +197,12 @@ void AutoSaveService::onCaptureFinished(bool success, const QString &filePath)
     return; // foreign snapshot (manual save / auto-backup) — not ours
   m_captureInFlight = false;
   m_pendingCapturePath.clear();
+  if (m_retireAfterCapture) {
+    m_retireAfterCapture = false;
+    QFile::remove(filePath);
+    releaseSession();
+    return;
+  }
   if (!success)
   {
     QFile::remove(filePath);
@@ -160,29 +222,47 @@ void AutoSaveService::onCaptureFinished(bool success, const QString &filePath)
 
 void AutoSaveService::checkPendingRecovery()
 {
-  if (m_hasPendingRecovery)
+  if (m_hasPendingRecovery || m_lock || m_captureInFlight)
     return;
-  const QString sessionPath = sessionFilePath();
-  if (!QFileInfo::exists(sessionPath))
+  const QDir root(m_root);
+  const auto sessions = root.entryInfoList({QStringLiteral("session-*")},
+      QDir::Dirs | QDir::NoSymLinks | QDir::NoDotAndDotDot, QDir::Time);
+  QStringList candidates;
+  for (const auto &session : sessions)
+    candidates.append(session.absoluteFilePath());
+  candidates.append(m_root); // Flat layout written by earlier releases.
+
+  for (const auto &dir : candidates) {
+    const QFileInfo snapshot(QDir(dir).filePath(QStringLiteral("recovery_latest.3mf")));
+    if (!snapshot.isFile() || snapshot.isSymLink())
+      continue;
+    auto lock = claimSession(dir);
+    if (!lock)
+      continue;
+    // Probe again under ownership. A concurrent discard may have won.
+    const QFileInfo claimed(snapshot.filePath());
+    if (!claimed.isFile() || claimed.isSymLink() || claimed.size() <= 0)
+      continue;
+    QFile file(QDir(dir).filePath(QStringLiteral("session.json")));
+    QJsonObject marker;
+    if (file.exists()) {
+      if (!QFileInfo(file).isFile() || QFileInfo(file).isSymLink() || !file.open(QIODevice::ReadOnly))
+        continue;
+      marker = QJsonDocument::fromJson(file.readAll()).object();
+    }
+    if (dir == m_root && pidRunning(marker.value(QStringLiteral("pid")).toInteger()))
+      continue;
+    // A crash can occur after the atomic promotion and before the marker
+    // commit. Never hide a completed snapshot just because metadata is lost.
+    if (marker.value(QStringLiteral("timestamp")).toString().isEmpty())
+      marker.insert(QStringLiteral("timestamp"), claimed.lastModified().toString(Qt::ISODate));
+    m_recoveryDir = dir;
+    m_lock = std::move(lock);
+    m_pendingMarker = marker;
+    m_hasPendingRecovery = true;
+    emit crashRecoveryAvailable();
     return;
-  QFile file(sessionPath);
-  if (!file.open(QIODevice::ReadOnly))
-    return;
-  const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-  file.close();
-  if (!doc.isObject())
-    return;
-  const QJsonObject obj = doc.object();
-  const qint64 pid = static_cast<qint64>(obj.value(QStringLiteral("pid")).toDouble());
-  if (pidRunning(pid))
-    return; // prior instance still alive: not a pending crash recovery
-  const QString recoveryPath = recoveryFilePath();
-  const QFileInfo recoveryInfo(recoveryPath);
-  if (!recoveryInfo.exists() || recoveryInfo.size() <= 0)
-    return; // marker without a snapshot: nothing to restore
-  m_pendingMarker = obj;
-  m_hasPendingRecovery = true;
-  emit crashRecoveryAvailable();
+  }
 }
 
 bool AutoSaveService::hasPendingRecovery() const
@@ -236,16 +316,26 @@ void AutoSaveService::discardPendingRecovery()
   m_ownsSnapshot = true; // explicit discard authorizes removal
   removeSession();
   m_pendingMarker = {};
+  QTimer::singleShot(0, this, &AutoSaveService::checkPendingRecovery);
 }
 
 void AutoSaveService::removeSession()
 {
-  if (m_hasPendingRecovery || !m_ownsSnapshot)
+  if (m_hasPendingRecovery || !m_lock)
     return;
-  m_ownsSnapshot = false;
-  QFile::remove(sessionFilePath());
-  QFile::remove(recoveryFilePath());
+  if (m_ownsSnapshot) {
+    m_ownsSnapshot = false;
+    QFile::remove(recoveryFilePath());
+    QFile::remove(sessionFilePath());
+  }
+  if (m_captureInFlight) {
+    // Keep the directory claimed until the writer is done. A late completion
+    // must never publish a retired project's snapshot into a new session.
+    m_retireAfterCapture = true;
+    return;
+  }
   QFile::remove(recoveryFilePath() + QStringLiteral(".tmp"));
+  releaseSession();
 }
 
 void AutoSaveService::writeSessionMarker(QJsonObject marker)

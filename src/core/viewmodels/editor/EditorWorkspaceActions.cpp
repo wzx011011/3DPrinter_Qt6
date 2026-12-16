@@ -191,13 +191,17 @@ bool EditorViewModel::dispatchGcode3mfExport(int plateIndex, const QString &targ
   QString localPath = OWzx::urlToLocalPath(targetPath);
   if (localPath.isEmpty())
     return false;
-  // Upstream appends the .3mf suffix when the picked path lacks it
-  // (Plater.cpp:19658-19660); the sliced-file convention is *.gcode.3mf.
-  if (!localPath.endsWith(QStringLiteral(".gcode.3mf"), Qt::CaseInsensitive)
-      && !localPath.endsWith(QStringLiteral(".3mf"), Qt::CaseInsensitive))
-    localPath += QStringLiteral(".gcode.3mf");
-  else if (localPath.endsWith(QStringLiteral(".gcode"), Qt::CaseInsensitive))
-    localPath += QStringLiteral(".3mf");
+  // A native Save dialog confirms only the exact path it returned.
+  // Reconfirm if adding the sliced archive suffix exposes another file.
+  if (!localPath.endsWith(QStringLiteral(".3mf"), Qt::CaseInsensitive)) {
+    localPath += localPath.endsWith(QStringLiteral(".gcode"), Qt::CaseInsensitive)
+                   ? QStringLiteral(".3mf") : QStringLiteral(".gcode.3mf");
+    const QFileInfo finalTarget(localPath);
+    if (finalTarget.exists() || finalTarget.isSymLink()) {
+      emit gcode3mfOverwriteRequested(plateIndex, localPath);
+      return false;
+    }
+  }
 
   QMap<int, QString> gcodeByPlate;
   if (plateIndex >= 0)

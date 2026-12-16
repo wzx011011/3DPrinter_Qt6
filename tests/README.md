@@ -617,3 +617,16 @@ macOS 27.0 本机 `build/mac32final-TYLa6h` 全量构建通过，离屏 CTest �
 - `QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult` 用两份切片验证切盘、重切时的结果身份。首次确认期间同名文件从一个变为两个，第二次提示取消后两份原件均保留。
 - `build/mac35final-oG7cHd` 在 macOS 27.0 全量构建，离屏 CTest 排除 VisualRegressionTests 后 29/29 通过，356.78 秒，QtTest 1,368 通过、零失败和跳过。同机三轮中位数对照 MAC-34，200 万面加载 49 → 50 ms，40 万面切片 481 → 479 ms，预览解析 34 → 35 ms。
 - 首次隔离安装空间不足，清理已卸载的测试镜像后重新打包通过。临时签名 DMG 的 SHA-256 为 `c4c41b044fbeb8a74138d6c8bebe0b676b320de28d46ce5e3c4a93e34f2d4f4c`，隔离安装核对 283 个 arm64 Mach-O 和 248,476 字节 G-code。另从只读挂载的包运行 CLI，双槽重开前后 8,971 条指令一致，单槽保持 213/215°C，故意报错的脚本保留目标原件。未复测原生 Save 按钮、Metal 画面或实物打印。
+
+### MAC-36 多实例草稿隔离
+
+固定上游 `Model.cpp:1120–1131` 按进程和模型隔离目录，`bbs_3mf.cpp:9820–9837` 在恢复前检查所有权。Qt 版显式允许多实例时，原先所有进程共享一份恢复文件和会话标记。现在每个自动保存会话创建独立目录并持有独占锁，仍读取旧版平铺目录。仅检查已发布的快照，标记缺失或损坏时按文件时间提示。放弃后检查下一份，成功恢复后其他草稿保留供下次启动。
+
+- `ServiceSeamTests::autoSaveIsolatesAndClaimsDrafts` 交错写两份草稿，检查退出清理、存活时排他、遗失及损坏标记。`recoveryReclaimsCrashedWriter` 用独立进程在写入后直接退出，保留锁文件供下一实例接管。再用上一轮快照验证异步写入期间退役后不会重新发布。
+- `ViewModelSmokeTests::projectOnlyPresetsFollowProjectLifetime` 通过实际 3MF 保存和恢复验证含工程预设的草稿。`QmlInteractiveUiTests::recoveryPromptsForEachDiscardedDraft` 在隔离目录放入两份无标记测试文件，核对启动后的通知、Esc 不会静默关闭提示、两次点击分别只清理选中的文件。
+
+### MAC-37 切片包覆盖确认
+
+对照上游 `Plater.cpp:19648–19670`。输入 `job` 或 `job.gcode` 都补成 `job.gcode.3mf`，原生保存框没有确认过补全后的路径，若文件存在要再次确认。`ViewModelSmokeTests::gcode3mfAllPlatesArchiveAndFailureSemantics` 检查两个可能路径上的原件和确认后归档。单盘窗口用中文、空格、# 和 % 检查最终名称和取消后的原件。
+
+MAC-36 和 MAC-37 共用 `build/mac36final-Nkmx1T`。macOS 27.0 全量编译及离屏 CTest 排除 VisualRegressionTests 后 29/29 通过，349.31 秒，QtTest 1,373 通过、零失败和跳过。五个外语目录各覆盖 3,791 条源文。临时签名 DMG SHA-256 为 `ae3580080e8bf414ff41dbe722aa7fd9ed696330c8c273905c3d8d2ec88deee7`，隔离安装复核 283 个 arm64 Mach-O、工程往返和 248,476 字节 G-code。未进行双 GUI 进程实机崩溃、原生保存框或 Metal 复验。

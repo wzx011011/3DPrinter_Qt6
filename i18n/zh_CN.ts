@@ -17137,6 +17137,14 @@ Please note that saving will overwrite the current preset.</source>
     <context>
         <name>main</name>
         <message>
+            <source>覆盖已有切片文件？</source>
+            <translation>覆盖已有切片文件？</translation>
+        </message>
+        <message>
+            <source>文件“%1”已存在。覆盖后无法恢复原文件。</source>
+            <translation>文件“%1”已存在。覆盖后无法恢复原文件。</translation>
+        </message>
+        <message>
             <source>覆盖已有 G-code 文件？</source>
             <translation>覆盖已有 G-code 文件？</translation>
         </message>

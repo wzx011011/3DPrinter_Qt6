@@ -21945,6 +21945,14 @@ und verwerfen Änderungen made in
     <context>
         <name>main</name>
         <message>
+            <source>覆盖已有切片文件？</source>
+            <translation>Vorhandene Slice-Datei überschreiben?</translation>
+        </message>
+        <message>
+            <source>文件“%1”已存在。覆盖后无法恢复原文件。</source>
+            <translation>Die Datei „%1“ ist bereits vorhanden. Das Überschreiben lässt sich nicht rückgängig machen.</translation>
+        </message>
+        <message>
             <source>覆盖已有 G-code 文件？</source>
             <translation>Vorhandene G-Code-Dateien überschreiben?</translation>
         </message>
