@@ -404,16 +404,25 @@ void ConfigViewModel::setCurrentPresetTierValue(const QString &tier, const QStri
       return;
     currentPrinterPreset_ = presetName;
     if (presetService_) {
-      if (!presetService_->isPresetCompatibleWithPrinter(PresetService::FilamentCat,
-                                                         currentFilamentPreset_,
-                                                         currentPrinterPreset_)) {
-        const QString compatibleFilament =
-            presetService_->findCompatiblePresetForCategory(PresetService::FilamentCat,
-                                                            currentPrinterPreset_);
-        if (!compatibleFilament.isEmpty()) {
-          currentFilamentPreset_ = compatibleFilament;
-          presetService_->setSelectedPresetForCategory(PresetService::FilamentCat, compatibleFilament);
-          filamentPresetValues_ = presetService_->presetValues(currentFilamentPreset_);
+      // PresetBundle::update_compatible matches each physical filament by
+      // its own material. Mixed slots reference these slots by index.
+      const int physicalSlots = physicalFilamentSlotCount();
+      for (int slot = 0; slot < physicalSlots; ++slot) {
+        const QString previous = filamentPresetForSlot(slot);
+        if (presetService_->isPresetCompatibleWithPrinter(PresetService::FilamentCat,
+                                                          previous, currentPrinterPreset_))
+          continue;
+        const QString replacement = presetService_->compatibleFilamentForSlot(
+            currentPrinterPreset_, previous, slot);
+        if (replacement.isEmpty())
+          continue;
+        if (slot == 0) {
+          currentFilamentPreset_ = replacement;
+          presetService_->setSelectedPresetForCategory(PresetService::FilamentCat, replacement);
+          reloadTierValues(QStringLiteral("filament"));
+          clearTierHandEdited(QStringLiteral("filament"));
+        } else {
+          filamentSlotPresets_[slot - 1] = replacement;
         }
       }
 
@@ -430,12 +439,14 @@ void ConfigViewModel::setCurrentPresetTierValue(const QString &tier, const QStri
           currentPrintPreset_ = nextPrint;
           currentPreset_ = nextPrint;
           presetService_->setSelectedPresetForCategory(PresetService::PrintCat, nextPrint);
-          printPresetValues_ = presetService_->presetValues(currentPrintPreset_);
+          reloadTierValues(QStringLiteral("print"));
+          clearTierHandEdited(QStringLiteral("print"));
         }
       }
     }
     reloadTierValues(QStringLiteral("printer"));
     clearTierHandEdited(QStringLiteral("printer"));
+    refreshDynamicEnumOptions();
     return;
   }
 
@@ -516,12 +527,20 @@ void ConfigViewModel::refreshFilamentSlotCompatibility()
   // of filamentPresetForSlot (slot 0 and out-of-range slots resolve to
   // currentFilamentPreset_).
   QList<int> next;
-  next.reserve(filamentSlotPresets_.size() + 1);
-  for (int slot = 0; slot <= filamentSlotPresets_.size(); ++slot)
-    next.append(isFilamentCompatible(filamentPresetForSlot(slot)) ? 1 : 0);
+  QStringList messages;
+  const int count = filamentSlotCount();
+  next.reserve(count);
+  messages.reserve(count);
+  for (int slot = 0; slot < count; ++slot) {
+    const auto message = presetService_ ? presetService_->presetCompatibilityMessage(
+        PresetService::FilamentCat, filamentPresetForSlot(slot), currentPrinterPreset_) : QString{};
+    messages.append(message);
+    next.append(message.isEmpty() ? 1 : 0);
+  }
 
-  if (next == filamentSlotCompatibility_)
+  if (messages == filamentSlotCompatibilityMessages_)
     return;
+  filamentSlotCompatibilityMessages_ = messages;
   filamentSlotCompatibility_ = next;
   emit filamentSlotCompatibilityChanged();
 }
@@ -542,11 +561,31 @@ void ConfigViewModel::refreshOptionModelReferences()
   }
 }
 
+// Only prompt for tiers that the machine change will replace. Discard is
+// provisional until all prompts have been accepted. Cancelling a later
+// prompt therefore leaves earlier edits available without a second copy.
+QString ConfigViewModel::nextPrinterSwitchTier(const QString &target, const QString &after) const
+{
+  if (after.isEmpty() && isPrinterPresetDirty())
+    return QStringLiteral("printer");
+  if (!presetService_ || after == QLatin1String("print"))
+    return {};
+  if (after != QLatin1String("filament") && isFilamentPresetDirty()
+      && !presetService_->isPresetCompatibleWithPrinter(PresetService::FilamentCat,
+                                                         currentFilamentPreset_, target))
+    return QStringLiteral("filament");
+  if (isPrintPresetDirty()
+      && !presetService_->isPresetCompatibleWithPrinter(PresetService::PrintCat,
+                                                         currentPrintPreset_, target))
+    return QStringLiteral("print");
+  return {};
+}
+
 bool ConfigViewModel::queuePendingAction(const QString &action, const QString &target)
 {
   QString tier = normalizedTier(activePresetTier_);
   if (action == QLatin1String("switch-printer-preset"))
-    tier = QStringLiteral("printer");
+    tier = nextPrinterSwitchTier(target, {});
   else if (action == QLatin1String("switch-filament-preset")
            || action.startsWith(QLatin1String("switch-filament-preset-")))
     tier = QStringLiteral("filament");
@@ -554,7 +593,7 @@ bool ConfigViewModel::queuePendingAction(const QString &action, const QString &t
            || action.startsWith(QLatin1String("scope-")))
     tier = QStringLiteral("print");
 
-  if (!isPresetDirtyForTier(tier)) {
+  if (tier.isEmpty() || !isPresetDirtyForTier(tier)) {
     pendingUnsavedAction_.clear();
     pendingUnsavedTarget_.clear();
     pendingUnsavedTier_.clear();
@@ -589,6 +628,21 @@ bool ConfigViewModel::applyPendingAction()
 
   const QString action = pendingUnsavedAction_;
   const QString target = pendingUnsavedTarget_;
+  if (action == QLatin1String("switch-printer-preset")) {
+    const auto next = nextPrinterSwitchTier(target, pendingUnsavedTier_);
+    if (!next.isEmpty()) {
+      pendingUnsavedTier_ = next;
+      activePresetTier_ = next;
+      emit stateChanged();
+      // The previous modal still owns beginUnsavedDialog during onAccepted.
+      QMetaObject::invokeMethod(this, [this, target, next] {
+        if (pendingUnsavedAction_ == QLatin1String("switch-printer-preset")
+            && pendingUnsavedTarget_ == target && pendingUnsavedTier_ == next)
+          emit pendingUnsavedChangesRequested();
+      }, Qt::QueuedConnection);
+      return true;
+    }
+  }
   pendingUnsavedAction_.clear();
   pendingUnsavedTarget_.clear();
   pendingUnsavedTier_.clear();
@@ -1210,15 +1264,25 @@ QStringList ConfigViewModel::decoratedPresetNamesForCategory(int category) const
 
 bool ConfigViewModel::currentPresetCombinationValid() const
 {
-  return !presetService_ ||
-      presetService_->isCurrentSelectionCompatible(currentPrinterPreset_, currentFilamentPreset_, currentPrintPreset_);
+  return currentPresetCompatibilityMessage().isEmpty();
 }
 
 QString ConfigViewModel::currentPresetCompatibilityMessage() const
 {
-  return presetService_ ?
-      presetService_->currentSelectionCompatibilityMessage(currentPrinterPreset_, currentFilamentPreset_, currentPrintPreset_) :
-      QString();
+  if (!presetService_)
+    return {};
+  const auto first = presetService_->currentSelectionCompatibilityMessage(
+      currentPrinterPreset_, currentFilamentPreset_, currentPrintPreset_);
+  if (!first.isEmpty())
+    return first;
+  const int count = physicalFilamentSlotCount();
+  for (int slot = 1; slot < count; ++slot) {
+    const auto message = presetService_->presetCompatibilityMessage(
+        PresetService::FilamentCat, filamentPresetForSlot(slot), currentPrinterPreset_);
+    if (!message.isEmpty())
+      return message;
+  }
+  return {};
 }
 
 void ConfigViewModel::setCurrentPrinterPreset(const QString &name)
@@ -2694,6 +2758,8 @@ bool ConfigViewModel::requestCurrentPrinterPreset(const QString &name)
     emit stateChanged();
     return false;
   }
+  if (plain == currentPrinterPreset_)
+    return true;
   if (queuePendingAction(QStringLiteral("switch-printer-preset"), plain))
   {
     setCurrentPrinterPreset(plain);
@@ -3459,6 +3525,8 @@ bool ConfigViewModel::requestSavePendingChanges()
 
 bool ConfigViewModel::requestDiscardPendingChanges()
 {
+  if (pendingUnsavedAction_ == QLatin1String("switch-printer-preset"))
+    return applyPendingAction();
   const QString tier = normalizedTier(
       pendingUnsavedTier_.isEmpty() ? activePresetTier_ : pendingUnsavedTier_);
   const bool wasDirty = isPresetDirtyForTier(tier);
@@ -3520,6 +3588,8 @@ bool ConfigViewModel::transferPendingChanges(const QStringList &keys)
 
   const QString tier = normalizedTier(
       pendingUnsavedTier_.isEmpty() ? activePresetTier_ : pendingUnsavedTier_);
+  if (pendingUnsavedAction_ == QLatin1String("switch-printer-preset") && tier != QLatin1String("printer"))
+    return false;
   const QHash<QString, QVariant> effective = effectivePresetValuesForTier(tier);
   QHash<QString, QVariant> selected;
   for (const QString &key : keys)

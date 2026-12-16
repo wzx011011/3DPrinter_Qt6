@@ -3572,6 +3572,8 @@ void ViewModelSmokeTests::configUnsavedTransitionsQueueAndCancelPendingChanges()
   snapshot.clear();
 
   PresetService preset;
+  ScopedUserPresetDir dir(preset);
+  QVERIFY(dir.temp->isValid());
   ProjectService project;
 
   QVERIFY(preset.createCustomPreset(PresetService::PrintCat,
@@ -3610,6 +3612,82 @@ void ViewModelSmokeTests::configUnsavedTransitionsQueueAndCancelPendingChanges()
   QCOMPARE(config.currentPrintPreset(), QStringLiteral("UT Guard Print A"));
   QVERIFY(config.isPresetDirty());
   QVERIFY(config.property("pendingUnsavedAction").toString().isEmpty());
+
+  // Both dependent presets must change on this machine switch. Discard
+  // decisions stay provisional until the last affected tier is confirmed.
+  const QString k1c = QStringLiteral("Creality K1C 0.4 nozzle");
+  const QString cr10 = QStringLiteral("Creality CR-10 0.4 nozzle");
+  const QString filament = QStringLiteral("Generic PLA @K1C-all");
+  const QString process = QStringLiteral("0.20mm Standard @Creality K1C");
+  config.setCurrentPrinterPreset(k1c);
+  config.setCurrentFilamentPreset(filament);
+  config.setCurrentPrintPreset(process);
+  QVERIFY(config.setValue("nozzle_temperature", 237));
+  QVERIFY(config.setValue("layer_height", 0.22));
+  QVERIFY(!config.isPrinterPresetDirty());
+  const auto checkEdits = [&] {
+    QCOMPARE(config.currentPrinterPreset(), k1c);
+    QCOMPARE(config.currentFilamentPreset(), filament);
+    QCOMPARE(config.currentPrintPreset(), process);
+    QVERIFY(config.isFilamentPresetDirty());
+    QVERIFY(config.isPrintPresetDirty());
+    const auto merged = config.mergedConfigValues();
+    const auto temperature = merged.value("nozzle_temperature");
+    QCOMPARE(temperature.toList().value(0, temperature).toInt(), 237);
+    QCOMPARE(merged.value("layer_height").toDouble(), 0.22);
+  };
+  checkEdits();
+  for (int confirmed = 0; confirmed <= 2; ++confirmed) {
+    QVERIFY(!config.requestCurrentPrinterPreset(cr10));
+    QCOMPARE(config.pendingUnsavedTarget(), cr10);
+    QCOMPARE(config.pendingUnsavedTier(), QStringLiteral("filament"));
+    if (confirmed >= 1) {
+      QVERIFY(config.requestDiscardPendingChanges());
+      QCOMPARE(config.pendingUnsavedTier(), QStringLiteral("print"));
+      QCOMPARE(config.pendingUnsavedTarget(), cr10);
+      checkEdits();
+    }
+    if (confirmed < 2) {
+      QVERIFY(config.requestCancelPendingChanges());
+      checkEdits();
+    } else {
+      QVERIFY(config.requestDiscardPendingChanges());
+      QCOMPARE(config.currentPrinterPreset(), cr10);
+      QVERIFY(config.currentFilamentPreset() != filament);
+      QCOMPARE(config.currentPrintPreset(), QStringLiteral("0.20mm Standard @Creality CR-10 0.4 nozzle"));
+      QVERIFY(!config.isFilamentPresetDirty());
+      QVERIFY(!config.isPrintPresetDirty());
+    }
+    QVERIFY(!config.hasPendingUnsavedChanges());
+    QVERIFY(config.pendingUnsavedTier().isEmpty());
+  }
+
+  // Saving a copy commits that tier independently, then prompts for the
+  // other one. A failed save cannot advance or clear the pending switch.
+  config.setCurrentPrinterPreset(k1c);
+  config.setCurrentFilamentPreset(filament);
+  config.setCurrentPrintPreset(process);
+  QVERIFY(config.setValue("nozzle_temperature", 237));
+  QVERIFY(config.setValue("layer_height", 0.22));
+  QVERIFY(!config.requestCurrentPrinterPreset(cr10));
+  QVERIFY(!config.saveEditedPresetAs(PresetService::FilamentCat, filament, false));
+  QCOMPARE(config.pendingUnsavedTier(), QStringLiteral("filament"));
+  const QString materialCopy = QStringLiteral("Guard saved filament");
+  const QString processCopy = QStringLiteral("Guard saved process");
+  QVERIFY2(config.saveEditedPresetAs(PresetService::FilamentCat, materialCopy, false),
+           qPrintable(config.lastPresetError()));
+  QCOMPARE(config.currentPrinterPreset(), k1c);
+  QCOMPARE(config.pendingUnsavedTier(), QStringLiteral("print"));
+  QVERIFY(config.isPrintPresetDirty());
+  QVERIFY2(config.saveEditedPresetAs(PresetService::PrintCat, processCopy, false),
+           qPrintable(config.lastPresetError()));
+  QCOMPARE(config.currentPrinterPreset(), cr10);
+  QVERIFY(!config.hasPendingUnsavedChanges());
+  PresetService disk;
+  disk.setUserPresetDir(dir.temp->path());
+  const auto savedTemp = disk.presetValue(materialCopy, "nozzle_temperature");
+  QCOMPARE(savedTemp.toList().value(0, savedTemp).toInt(), 237);
+  QCOMPARE(disk.presetValue(processCopy, "layer_height").toDouble(), 0.22);
 }
 
 void ViewModelSmokeTests::configDiscardAppliesPendingTransitionAndRestoresValues()
@@ -3966,6 +4044,12 @@ void ViewModelSmokeTests::presetDefaultsFollowSelectedPrinter()
   const QString k1c = QStringLiteral("Creality K1C 0.4 nozzle");
   const QString cr10 = QStringLiteral("Creality CR-10 0.4 nozzle");
   QCOMPARE(config.currentPrinterPreset(), k1c);
+  // Slots belong to the project. Match each material independently on a
+  // printer change, retaining the user's colour even when the profile changes.
+  const QString petg = QStringLiteral("CR-PETG @K1C-all");
+  const QString colour = QStringLiteral("#42A7D1");
+  QVERIFY(config.requestFilamentPresetForSlot(1, petg));
+  QVERIFY(config.setFilamentColourForSlot(1, colour));
   for (const auto &machine : {k1c, cr10, k1c}) {
     if (machine != config.currentPrinterPreset())
       QVERIFY2(config.requestCurrentPrinterPreset(machine), qPrintable(config.lastPresetError()));
@@ -3982,6 +4066,24 @@ void ViewModelSmokeTests::presetDefaultsFollowSelectedPrinter()
         ? QStringLiteral("0.20mm Standard @Creality K1C")
         : QStringLiteral("0.20mm Standard @Creality CR-10 0.4 nozzle"));
     QCOMPARE(merged.value("layer_height").toDouble(), 0.2);
+
+    const auto expected = machine == k1c ? petg : QStringLiteral("CR-PETG @CR-10-all");
+    QCOMPARE(config.filamentSlotCount(), 2);
+    QCOMPARE(config.filamentPresetForSlot(1), expected);
+    QCOMPARE(config.filamentSlotCompatibility(), (QList<int>{1, 1}));
+    QCOMPARE(config.filamentColourForSlot(1), colour);
+    OWzx::SliceConfigInputs inputs;
+    inputs.mergedPresetConfig = merged;
+    inputs.filamentSlotNames = config.slotFilamentPresetNames();
+    inputs.filamentSlotValues = config.slotFilamentPresetValues();
+    inputs.filamentSlotColours = config.slotFilamentColours();
+    inputs.mixedFilamentConfig = config.mixedFilamentConfigOverlay();
+    const auto engine = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+    QCOMPARE(QString::fromStdString(engine.opt_string("filament_settings_id", 1)), expected);
+    QCOMPARE(QString::fromStdString(engine.opt_string("filament_colour", 1)), colour);
+    QCOMPARE(engine.opt_int("nozzle_temperature", 1), machine == k1c ? 250 : 220);
+    QCOMPARE(engine.opt_float("filament_flow_ratio", 1), machine == k1c ? 0.95 : 0.98);
+    QCOMPARE(engine.opt_float("filament_max_volumetric_speed", 1), machine == k1c ? 18.0 : 12.0);
   }
 
   // A compatible non-default quality must beat the machine default. A
@@ -4260,6 +4362,17 @@ void ViewModelSmokeTests::configPrinterChangeRepairsIncompatibleSelections()
            QStringLiteral("Unit Test Repair Filament B"));
   QCOMPARE(preset.selectedPresetForCategory(PresetService::PrintCat),
            QStringLiteral("Unit Test Repair Process B"));
+
+  // Keep a manually chosen incompatible slot visible and explain which
+  // material is invalid even if the primary slot is compatible.
+  const QString wrong = QStringLiteral("Unit Test Repair Filament A");
+  QVERIFY(config.requestFilamentPresetForSlot(1, wrong));
+  QVERIFY(!config.currentPresetCombinationValid());
+  QVERIFY(config.currentPresetCompatibilityMessage().contains(wrong));
+  QVERIFY(config.filamentSlotCompatibilityMessages().value(0).isEmpty());
+  QCOMPARE(config.filamentSlotCompatibilityMessages().value(1), config.currentPresetCompatibilityMessage());
+  QVERIFY(config.requestFilamentPresetForSlot(1, config.currentFilamentPreset()));
+  QVERIFY(config.currentPresetCombinationValid());
 }
 
 void ViewModelSmokeTests::configKeepsInvalidSelectionWhenNoCompatibleFallback()

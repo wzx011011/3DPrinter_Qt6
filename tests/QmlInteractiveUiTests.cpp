@@ -294,6 +294,7 @@ private slots:
   // SEMM gate opens Edit / Merge with / Delete, non-SEMM goes straight to
   // settings, merges remap slot data through the undoable path.
   void filamentSlotRowMenuGateAndUnifiedDelete();
+  void sidebarPrinterSwitchGuardsDependentEdits();
   // v2.5.3 B4 (混色): MixedFilamentDialog interactive flow -- opens from the
   // sidebar entry point, component selection + ratio edit + gradient toggle
   // drive the engine-backed preview, and OK commits a real mixed slot
@@ -2308,6 +2309,75 @@ void pumpWindow(QQuickWindow *win)
 }
 } // namespace
 
+
+void QmlInteractiveUiTests::sidebarPrinterSwitchGuardsDependentEdits()
+{
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
+  QmlScriptErrorCapture errors;
+  PresetService presets;
+  ProjectService project;
+  SliceService slice(&project);
+  ConfigViewModel config(&presets, &project);
+  EditorViewModel editor(&project, &slice);
+  editor.setConfigViewModel(&config);
+  const QString k1c = QStringLiteral("Creality K1C 0.4 nozzle");
+  const QString cr10 = QStringLiteral("Creality CR-10 0.4 nozzle");
+  QCOMPARE(config.currentPrinterPreset(), k1c);
+  QVERIFY(config.setValue("nozzle_temperature", 237));
+  QVERIFY(config.setValue("layer_height", 0.22));
+  QVERIFY(config.isFilamentPresetDirty() && config.isPrintPresetDirty());
+
+  QQuickWindow window;
+  window.resize(800, 800);
+  QQmlComponent component(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/panels/LeftSidebar.qml")));
+  std::unique_ptr<QObject> owner(component.createWithInitialProperties({
+      {"editorVm", QVariant::fromValue<QObject *>(&editor)},
+      {"configVm", QVariant::fromValue<QObject *>(&config)}}));
+  auto *sidebar = qobject_cast<QQuickItem *>(owner.get());
+  QVERIFY2(sidebar, qPrintable(component.errorString()));
+  sidebar->setParentItem(window.contentItem());
+  sidebar->setSize(QSizeF(460, window.height()));
+  window.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&window));
+  auto *combo = sidebar->findChild<QQuickItem *>("sidebarPrinterPresets");
+  auto *dialog = sidebar->findChild<QObject *>("sidebarUnsavedChanges");
+  QVERIFY(combo && combo->isVisible() && dialog);
+  const int target = config.decoratedPrinterPresetNames().indexOf(cr10);
+  QVERIFY(target >= 0);
+  const auto openFor = [&](const QString &tier) {
+    return dialog->property("opened").toBool() && dialog->property("effectiveTier").toString() == tier
+        && dialog->property("action").toString() == "cancel";
+  };
+  const auto discard = [&] {
+    return clickItemCenter(&window, namedVisualChild(window.contentItem(), "unsavedDiscard"));
+  };
+  // Dismissing the second dialog must roll back the first discard decision.
+  for (bool cancel : {true, false}) {
+    QVERIFY(QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, target)));
+    QTRY_VERIFY(openFor("filament"));
+    QVERIFY(discard());
+    QTRY_VERIFY(openFor("print"));
+    QCOMPARE(config.currentPrinterPreset(), k1c);
+    if (cancel) {
+      QTest::keyClick(&window, Qt::Key_Escape);
+      QTRY_VERIFY(!dialog->property("visible").toBool() && !config.hasPendingUnsavedChanges());
+      QCOMPARE(config.currentPrinterPreset(), k1c);
+      QVERIFY(config.isFilamentPresetDirty() && config.isPrintPresetDirty());
+      const auto merged = config.mergedConfigValues();
+      const auto temperature = merged.value("nozzle_temperature");
+      QCOMPARE(temperature.toList().value(0, temperature).toInt(), 237);
+      QCOMPARE(merged.value("layer_height").toDouble(), 0.22);
+    } else {
+      QVERIFY(discard());
+      QTRY_COMPARE(config.currentPrinterPreset(), cr10);
+      QTRY_VERIFY(!dialog->property("visible").toBool() && !config.hasPendingUnsavedChanges());
+      QVERIFY(!config.isFilamentPresetDirty() && !config.isPrintPresetDirty());
+      QVERIFY(config.currentPresetCombinationValid());
+    }
+  }
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral("; "))));
+}
 
 void QmlInteractiveUiTests::layerHeightWarningAdjustsOrKeepsInput()
 {

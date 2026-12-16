@@ -541,4 +541,13 @@ macOS 27.0 arm64、Qt 6.12.0、Release，关闭 QML 热加载。合并工作树�
 - `70190299` 的临时签名 DMG 另做隔离安装，目录 `build/mac25gui-v2U43H/install`。GUI 可执行文件 SHA-256 为 `b3488dd847d9241f108794b6e615a604cb9adec85d540a34ff9b7407f30cd13b`。首启向导选择 K1C 0.4，正常关闭后用相同隔离 HOME 加载 input.stl，确认 Generic PLA @K1C-all、0.20mm Standard @Creality K1C。预览显示 100 层、5,412 条移动和 20 分 9 秒。原生保存框已预选 jobs 和 input_PLA_20m9s，未能取得焦点，尚无 GUI 输出。sample_PLA_20m9s.gcode 是安装验证 CLI 的产物。保留此窗口，后续候选包仍须重验 GUI 导出及重开。
 - `presetDefaultsFollowSelectedPrinter` 经过侧栏同一 requestCurrentPrinterPreset 入口。修改前实际返回 0.08mm Extra Fine。对照 PresetBundle.cpp 的 PreferedPrintProfileMatch，修复后 K1C 0.4 → CR-10 0.4 → K1C 0.4 保留 Standard 0.20，验证机器、喷嘴、耗材槽及合并层高。切换到有对应 Optimal 的机器保留 0.16，没有对应 Fine 0.12 时选 CR-10 默认 Standard 0.20。
 - 首启旧安装版只绘制通用图标。依据 WebGuideDialog.cpp 1397–1411，使用厂商目录、printer_model 和 _cover.png 查找封面，缺图时显示原图标。`firstRunOnboardingConfigWizardToSliceFlow:vendor` 检验本地 URL 和真实图片替换占位图，再继续向导、导入与切片。实看 `build/mac26metal-pa8dpx/wizard-covers.png` 首行四款 CR-10 使用各自机型图片。
-- 修改后证据在 `build/mac25gui-v2U43H/extended26.log` 和 `build/mac26metal-pa8dpx/run.log`，离屏六个视图模型用例和两条向导流程、原生 Metal 厂商流程通过。此次为开发定向检查，待批次集成后重建安装包。
+- 修改后证据在 `build/mac25gui-v2U43H/extended26.log` 和 `build/mac26metal-pa8dpx/run.log`，离屏六个视图模型用例和两条向导流程、原生 Metal 厂商流程通过。本项的合并态门禁与新版 DMG 见 MAC-27。
+
+### MAC-27 换机时的编辑保护和多槽兼容
+
+- `build/mac27preset/before.log` 记录两处原始失败。K1C 0.4 切换到 CR-10 0.4 时，耗材和工艺均有编辑却直接换机，且第二槽仍是 CR-PETG @K1C-all。
+- `configUnsavedTransitionsQueueAndCancelPendingChanges` 检查耗材 237°C、工艺 0.22 mm 在首个弹窗取消、丢弃耗材后于第二个弹窗取消两种情况下均保留。逐层确认后才切换。另存失败留在本层，成功的两份副本用新服务从磁盘回读。`sidebarPrinterSwitchGuardsDependentEdits` 在真实侧栏触发 activated 信号，实际点击丢弃，按 Escape 取消，再依次确认。禁止把耗材或工艺的设置转移到打印机预设。
+- 按 PresetBundle.cpp 8796–8817、8885–8897 对工程中的每个物理槽独立匹配，保留兼容项、颜色、槽位顺序和混色引用。`presetDefaultsFollowSelectedPrinter` 核对 K1C → CR-10 → K1C，第二槽 CR-PETG 的引擎配置分别为 250 → 220 → 250°C、流量比 0.95 → 0.98 → 0.95、最大体积速度 18 → 12 → 18 mm³/s。此项读取 SliceConfigBuilder 构造的真实配置，尚未用双材料实物打印。手选不兼容的第二槽时，按槽提示与整体校验均显示对应耗材。
+- 定向离屏日志位于 `build/mac27preset/{vm,ui,audit}.log`，原生侧栏和向导验收见 `build/mac27metal-5LLv1f/run.log`。使用独立测试进程和配置目录。未在上批仍打开的系统导出框发送输入。
+
+MAC-26 与 MAC-27 在 macOS 27.0 合并验收，全量构建和离屏 CTest 29/29，Qt 统计 1,360 通过、零失败、零跳过，用时 310.00 秒。单独验收的 VisualRegressionTests 未纳入。见 `build/mac27batch-B2zUtu`。对照 MAC-25，本机三轮 PerfBench 中位数，200 万面加载 53 → 53 ms，40 万面切片 485 → 483 ms，预览解析 34 → 33 ms。临时签名 DMG 的 SHA-256 为 `95ae92bf305807ade6f438b9e79e8dc39b9af72c67f020e4185f3982b3b7da89`，隔离副本通过 283 个 arm64 文件校验、CLI 工程保存与重开、248,476 字节 G-code 校验。新版 DMG 原生窗口导出、重开尚待验证。

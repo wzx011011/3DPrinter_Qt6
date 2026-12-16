@@ -675,7 +675,7 @@ Rectangle {
                             Layout.rightMargin: 4
                             radius: Theme.radiusSM
                             color: Theme.statusError
-                            ToolTip.text: root.configVm ? root.configVm.currentPresetCompatibilityMessage : ""
+                            ToolTip.text: root.configVm?.filamentSlotCompatibilityMessages?.[filamentPixelRow.index] ?? ""
                             ToolTip.visible: filamentCompatMA.containsMouse
                             MouseArea { id: filamentCompatMA; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
                         }
@@ -1539,6 +1539,7 @@ Rectangle {
         active: !!root.configVm
         sourceComponent: UnsavedChangesDialog {
             id: sidebarUnsavedDialog
+            objectName: "sidebarUnsavedChanges"
             configVm: root.configVm
             presetTier: root.configVm ? (root.configVm.pendingUnsavedTier || root.configVm.activePresetTier) : "print"
 

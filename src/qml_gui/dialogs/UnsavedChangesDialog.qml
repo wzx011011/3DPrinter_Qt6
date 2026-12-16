@@ -62,6 +62,7 @@ CxDialog {
   readonly property bool transferAvailable: root.configVm
     && root.configVm.pendingUnsavedAction
     && root.configVm.pendingUnsavedAction.indexOf("switch-") === 0
+    && (root.configVm.pendingUnsavedAction !== "switch-printer-preset" || root.effectiveTier === "printer")
 
   // Upstream geometry constants (UnsavedChangesDialog.cpp:765-771).
   readonly property int colNameWidth: 190   // UNSAVE_CHANGE_DIALOG_FIRST_VALUE_WIDTH
@@ -448,6 +449,7 @@ CxDialog {
         }
         // Action::Discard (:1018-1022).
         CxButton {
+          objectName: "unsavedDiscard"
           text: qsTr("丢弃修改")
           toolTipText: qsTr("切换到\n\"%1\"\n并丢弃在\n\"%2\"\n中所做的修改。")
             .arg(root.newPresetName).arg(root.previousPresetName)

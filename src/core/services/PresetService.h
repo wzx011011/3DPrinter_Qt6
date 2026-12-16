@@ -266,6 +266,9 @@ public:
   Q_INVOKABLE QString currentSelectionCompatibilityMessage(const QString &printerName, const QString &filamentName, const QString &printName) const;
   Q_INVOKABLE QString presetActionBlocker(int category, const QString &presetName, const QString &action) const;
   QString findCompatiblePresetForCategory(int category, const QString &printerName) const;
+  /// Replacement for an incompatible slot, using its own previous material
+  /// and the printer's zero-based default_filament_profile column.
+  QString compatibleFilamentForSlot(const QString &printerName, const QString &previous, int slot) const;
   /// 查找第一个兼容的耗材预设（对齐上游 PresetBundle::update_compatible 自动匹配）
   QString findCompatibleFilament(const QString &printerName) const;
 
@@ -332,6 +335,8 @@ private:
   void loadSelectedPresets(Startup startup);
   void updateSelectedPresetFallback(int category);
   QString compatibleMachineDefault(int category, const QString &printer) const;
+  QString rankCompatiblePreset(int category, const QString &printerName,
+                               const QString &previous, int filamentSlot) const;
   static QString selectionSettingsKey(int category);
   static QString bundleCategoryName(int category);
 

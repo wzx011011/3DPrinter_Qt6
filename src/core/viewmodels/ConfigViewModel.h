@@ -95,6 +95,7 @@ class ConfigViewModel final : public QObject
   // property replacement for the former QML-side compatRefreshTick counter —
   // consumers read list[i] with a binding-tracked dependency instead of
   // re-evaluating Q_INVOKABLEs on every tick.
+  Q_PROPERTY(QStringList filamentSlotCompatibilityMessages READ filamentSlotCompatibilityMessages NOTIFY filamentSlotCompatibilityChanged)
   Q_PROPERTY(QList<int> filamentSlotCompatibility READ filamentSlotCompatibility NOTIFY filamentSlotCompatibilityChanged)
   // v2.5.3 B4: NOTIFY-ful mixed-slot info list for the sidebar rows
   // (mixedFilamentSlots() as a binding-tracked property; see the
@@ -186,6 +187,7 @@ public:
   QStringList decoratedFilamentPresetNames() const;
   QStringList decoratedPrintPresetNames() const;
   /// Per-extruder compatibility bitmap (see the Q_PROPERTY above).
+  QStringList filamentSlotCompatibilityMessages() const { return filamentSlotCompatibilityMessages_; }
   QList<int> filamentSlotCompatibility() const { return filamentSlotCompatibility_; }
 
   // ── SavePresetDialog support (upstream SavePresetDialog.cpp) ────────────
@@ -913,6 +915,7 @@ private:
   /// editor dialog + guards.
   QStringList physicalSlotColours() const;
   QStringList physicalSlotTypes() const;
+  QString nextPrinterSwitchTier(const QString &target, const QString &after) const;
   bool queuePendingAction(const QString &action, const QString &target);
   void clearPendingAction();
   bool applyPendingAction();
@@ -1008,6 +1011,7 @@ private:
   /// Compatibility bitmap mirror of filamentSlotPresets_ (+ slot 0), see
   /// refreshFilamentSlotCompatibility().
   QList<int> filamentSlotCompatibility_;
+  QStringList filamentSlotCompatibilityMessages_;
   QHash<QString, QVariant> printerPresetValues_;
   QHash<QString, QVariant> filamentPresetValues_;
   QHash<QString, QVariant> printPresetValues_;

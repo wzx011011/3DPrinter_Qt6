@@ -2612,6 +2612,22 @@ QString PresetService::presetActionBlocker(int category, const QString &presetNa
 
 QString PresetService::findCompatiblePresetForCategory(int category, const QString &printerName) const
 {
+  return rankCompatiblePreset(category, printerName, m_selectedPresets.value(category), -1);
+}
+
+QString PresetService::compatibleFilamentForSlot(const QString &printerName,
+                                                 const QString &previous, int slot) const
+{
+  if (slot < 0)
+    return {};
+  const QString prior = resolvePresetName(previous);
+  return rankCompatiblePreset(FilamentCat, resolvePresetName(printerName),
+                              m_presetMetadata.value(prior).category == FilamentCat ? prior : QString{}, slot);
+}
+
+QString PresetService::rankCompatiblePreset(int category, const QString &printerName,
+                                            const QString &previous, int filamentSlot) const
+{
   if (!isValidCategory(category))
     return {};
 
@@ -2626,25 +2642,31 @@ QString PresetService::findCompatiblePresetForCategory(int category, const QStri
   const auto type = [this](const QString &name) {
     return variantStringList(m_presetStore.value(name).value("filament_type")).value(0);
   };
-  QString preferredAlias, preferredType;
+  const bool perSlot = filamentSlot >= 0;
+  QString preferredAlias, preferredType, machineDefault;
   if (category == FilamentCat)
   {
-    QString preferred = m_selectedPresets.value(FilamentCat);
+    const QVariant profiles = m_presetStore.value(printerName).value("default_filament_profile");
+    if (perSlot) {
+      // Preserve empty columns. Only slots beyond the list reuse column zero.
+      const auto defaults = coStringSlots(profiles);
+      machineDefault = resolvePresetName(defaults.value(filamentSlot, defaults.value(0)).trimmed());
+    }
+    QString preferred = previous;
     if (!hasPreset(preferred))
-      preferred = resolvePresetName(variantStringList(
-          m_presetStore.value(printerName).value("default_filament_profile")).value(0));
+      preferred = perSlot ? machineDefault : resolvePresetName(variantStringList(profiles).value(0));
     preferredAlias = alias(preferred);
     preferredType = type(preferred);
-    if (preferredType.isEmpty())
+    if (preferredType.isEmpty() && (!perSlot || previous.isEmpty()))
       preferredType = QStringLiteral("PLA");
   }
   QString best;
   // PresetBundle::PreferedPrintProfileMatch scores the old alias first,
   // then layer height, machine default and visibility. Preserve the local
   // machine-specific tie break for equally ranked processes.
-  const auto previous = m_selectedPresets.value(category);
-  const auto machineDefault = category == PrintCat ? compatibleMachineDefault(category, printerName) : QString{};
   double previousHeight = 0;
+  if (category == PrintCat)
+    machineDefault = compatibleMachineDefault(category, printerName);
   if (category == PrintCat && hasPreset(previous)) {
     preferredAlias = alias(previous);
     previousHeight = presetValue(previous, "layer_height").toDouble();
@@ -2653,8 +2675,13 @@ QString PresetService::findCompatiblePresetForCategory(int category, const QStri
   const QStringList names = m_categoryPresets.value(category);
   for (const QString &name : names)
   {
+    // PresetCollection::first_compatible_idx considers only visible presets.
+    if (perSlot && !systemPresetVisible(category, name))
+      continue;
     if (!isPresetCompatibleWithPrinter(category, name, printerName))
       continue;
+    if (perSlot && previous.isEmpty() && name == machineDefault)
+      return name;
 
     const QHash<QString, QVariant> values = m_presetStore.value(name);
     const bool specific = hasCompatiblePrinterConstraint(values) &&
@@ -2662,7 +2689,11 @@ QString PresetService::findCompatiblePresetForCategory(int category, const QStri
     const bool sameAlias = !preferredAlias.isEmpty() && alias(name) == preferredAlias;
     const bool sameType = !preferredType.isEmpty() && type(name) == preferredType;
     int score = int(sameType);
-    if (category == PrintCat) {
+    if (perSlot) {
+      // PreferedFilamentProfileMatch: alias wins outright. The visible
+      // candidate gets a base of two, plus one for the slot default.
+      score = sameAlias ? 0 : (2 + int(name == machineDefault)) * (sameType ? 10 : 1);
+    } else if (category == PrintCat) {
       score = 1 + int(name == machineDefault) + int(systemPresetVisible(category, name));
       if (previousHeight > 0 && std::abs(values.value("layer_height").toDouble() - previousHeight) < 0.0005)
         score *= 10;
@@ -2672,7 +2703,7 @@ QString PresetService::findCompatiblePresetForCategory(int category, const QStri
     {
       best = name;
       bestRank = rank;
-      if (specific && sameAlias && (category == PrintCat || sameType))
+      if (specific && sameAlias && (perSlot ? !previous.isEmpty() : category == PrintCat || sameType))
         break;
     }
   }
