@@ -538,7 +538,7 @@ macOS 27.0 arm64、Qt 6.12.0、Release，关闭 QML 热加载。合并工作树�
 
 ### MAC-26 换机工艺与首启封面
 
-- `70190299` 的临时签名 DMG 另做隔离安装，目录 `build/mac25gui-v2U43H/install`。GUI 可执行文件 SHA-256 为 `cb3488dd847d9241f108794b6e615a604cb9adec85d540a34ff9b7407f30cd13b`。首启向导选择 K1C 0.4，正常关闭后用相同隔离 HOME 加载 input.stl，确认 Generic PLA @K1C-all、0.20mm Standard @Creality K1C。预览显示 100 层、5,412 条移动和 20 分 9 秒。原生保存框已预选 jobs 和 input_PLA_20m9s，未能取得焦点，尚无 GUI 输出。sample_PLA_20m9s.gcode 是安装验证 CLI 的产物。保留此窗口，后续候选包仍须重验 GUI 导出及重开。
+- `70190299` 的临时签名 DMG 另做隔离安装，目录 `build/mac25gui-v2U43H/install`。GUI 可执行文件 SHA-256 为 `b3488dd847d9241f108794b6e615a604cb9adec85d540a34ff9b7407f30cd13b`。首启向导选择 K1C 0.4，正常关闭后用相同隔离 HOME 加载 input.stl，确认 Generic PLA @K1C-all、0.20mm Standard @Creality K1C。预览显示 100 层、5,412 条移动和 20 分 9 秒。原生保存框已预选 jobs 和 input_PLA_20m9s，未能取得焦点，尚无 GUI 输出。sample_PLA_20m9s.gcode 是安装验证 CLI 的产物。保留此窗口，后续候选包仍须重验 GUI 导出及重开。
 - `presetDefaultsFollowSelectedPrinter` 经过侧栏同一 requestCurrentPrinterPreset 入口。修改前实际返回 0.08mm Extra Fine。对照 PresetBundle.cpp 的 PreferedPrintProfileMatch，修复后 K1C 0.4 → CR-10 0.4 → K1C 0.4 保留 Standard 0.20，验证机器、喷嘴、耗材槽及合并层高。切换到有对应 Optimal 的机器保留 0.16，没有对应 Fine 0.12 时选 CR-10 默认 Standard 0.20。
 - 首启旧安装版只绘制通用图标。依据 WebGuideDialog.cpp 1397–1411，使用厂商目录、printer_model 和 _cover.png 查找封面，缺图时显示原图标。`firstRunOnboardingConfigWizardToSliceFlow:vendor` 检验本地 URL 和真实图片替换占位图，再继续向导、导入与切片。实看 `build/mac26metal-pa8dpx/wizard-covers.png` 首行四款 CR-10 使用各自机型图片。
 - 修改后证据在 `build/mac25gui-v2U43H/extended26.log` 和 `build/mac26metal-pa8dpx/run.log`，离屏六个视图模型用例和两条向导流程、原生 Metal 厂商流程通过。此次为开发定向检查，待批次集成后重建安装包。
