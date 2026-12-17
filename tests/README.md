@@ -710,3 +710,11 @@ macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过�
 - 上游 `Shortcuts.cpp:38、84` 在 Mac 使用退格，`GLGizmoBrimEars.cpp:513` 优先处理耳点。修复前在 `shellShortcutContextRouting` 导入 Prusa.stl、放置并选中耳点，发送 Delete 后模型数从 1 降为 0，见 `build/mac52-LYveLX/ui.log`。窗口快捷键现与准备页键盘共用工具分派。保留正向 Delete，Mac 同时支持 ⌫。复测耳点清零、模型 ID 和数量不变，普通对象两种按键弹出确认并可取消，弹窗期间快捷键停用，编辑框退格清除所选文字。连接件优先路径与对象树尚未在安装版单独实发按键。
 - 按 `Shortcuts.cpp:37、43、164` 区分 Mac ⌘, 与其他平台 Ctrl+P。在首页和校准页发送 Qt Control + Comma，检查偏好设置实际弹窗，排除只检查加载器可见性的假阳性。Mac 上 ⌘P 不再打开偏好设置。
 - `build/mac52-M1ZanO` 定向按键和审计通过。`build/mac52verified-jm0OxM` 全量构建及离屏 CTest 29/29，通过 1,390 项、零失败、零跳过，排除 VisualRegressionTests。未重打 DMG，仍需原生键盘和安装版验收。
+
+### MAC-53 测试缓存和安装包
+
+`installIsolatedTestProfile` 在创建 QML 引擎前将 `QML_DISK_CACHE_PATH` 指向套件静态临时目录的子目录。保留编译缓存，测试内临时切换应用名不会改写该路径。仅影响使用这一隔离配置的测试进程。固定独立 HOME、CFFIXED_USER_HOME、TMPDIR 和 offscreen，运行 `QmlInteractiveUiTests shellShortcutContextRouting`。修复前 `build/mac53-7ezoK3` 退出后残留 115 个 qmlc，约 5.3 MiB。修复后 `build/mac53probe-OnapcQ` 每 250 ms 采样，运行中最多 115 个，正常退出后 0 个。未验证强制终止。
+
+本机三轮 PerfBench 中位数对照 `build/mac48final-Rc1UHY`，200 万面加载 48 → 49 ms，40 万面切片 485 → 503 ms，预览解析 35 → 35 ms。新临时签名 DMG 的 SHA-256 为 `391efe8de2057c90f9693389aa0ed3e2d1c86d83218fca5473c1d03c61ef23ef`。含 MAC-49 至 MAC-52。隔离副本核验 283 个 arm64 文件、3MF 工程往返和 248,476 字节 G-code。安装版首启、原生保存框与 Metal 仍需在同版复验。
+
+本轮构建、签名、安装、基准及测试日志位于 `build/mac53final-ibP948`。全量离屏 CTest 29/29，Qt Test 合计通过 1,390 项，零失败、零跳过，按本机规则排除 VisualRegressionTests。

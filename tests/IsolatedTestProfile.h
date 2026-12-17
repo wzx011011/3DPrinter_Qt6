@@ -60,5 +60,12 @@ inline bool installIsolatedTestProfile(const QTemporaryDir &dir)
   if (!QDir().mkpath(parent))
     return false;
   static const ScopedTestProfile suite;
-  return suite.isValid();
+  if (!suite.isValid())
+    return false;
+  // Qt normally puts compiled QML beside the profile in a separate cache
+  // tree keyed by the random suite name. Keep it under the suite lifetime
+  // even when an individual test switches to a nested application identity.
+  const QDir data(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+  const QString cache = data.filePath(QStringLiteral("qmlcache"));
+  return data.mkpath(cache) && qputenv("QML_DISK_CACHE_PATH", cache.toUtf8());
 }
