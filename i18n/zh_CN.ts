@@ -10115,6 +10115,34 @@ This permanently removes the plugin folder.</source>
         <source>检测环境</source>
         <translation>检测环境</translation>
     </message>
+        <message>
+            <source>服务商快捷预设</source>
+            <translation>服务商快捷预设</translation>
+        </message>
+        <message>
+            <source>自定义</source>
+            <translation>自定义</translation>
+        </message>
+        <message>
+            <source>智谱 GLM (Anthropic 兼容)</source>
+            <translation>智谱 GLM (Anthropic 兼容)</translation>
+        </message>
+        <message>
+            <source>DeepSeek (OpenAI 兼容)</source>
+            <translation>DeepSeek (OpenAI 兼容)</translation>
+        </message>
+        <message>
+            <source>通义千问 (OpenAI 兼容)</source>
+            <translation>通义千问 (OpenAI 兼容)</translation>
+        </message>
+        <message>
+            <source>Gemini (OpenAI 兼容)</source>
+            <translation>Gemini (OpenAI 兼容)</translation>
+        </message>
+        <message>
+            <source>本地 Ollama (免密钥)</source>
+            <translation>本地 Ollama (免密钥)</translation>
+        </message>
 </context>
     <context>
         <name>PrepareContextMenus</name>
@@ -19656,5 +19684,32 @@ Orca将自动限制加速度，以确保不超过打印机的速度限制。
         <source>需检查流形</source>
         <translation>需检查流形</translation>
     </message>
+        <message>
+            <source>▶ 重播过程</source>
+            <translation>▶ 重播过程</translation>
+        </message>
 </context>
+    <context>
+        <name>CadBuildTimelineBar</name>
+        <message>
+            <source>AI 建模过程</source>
+            <translation>AI 建模过程</translation>
+        </message>
+        <message>
+            <source>⏸ 暂停</source>
+            <translation>⏸ 暂停</translation>
+        </message>
+        <message>
+            <source>▶ 重播</source>
+            <translation>▶ 重播</translation>
+        </message>
+        <message>
+            <source>关闭建模过程</source>
+            <translation>关闭建模过程</translation>
+        </message>
+        <message>
+            <source>第 %1/%2 步</source>
+            <translation>第 %1/%2 步</translation>
+        </message>
+    </context>
 </TS>

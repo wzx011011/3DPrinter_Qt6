@@ -146,6 +146,7 @@ class AppToolTests final : public QObject {
   void cadToolsGracefulDegradationWhenUnconfigured();
   void cadToolsRejectUnsafeScriptsAndReportErrors();
   void cadToolsBuildUpdateUndoRoundTrip();
+  void cadBuildTimelineReplayAndSafetyGuards();
   void cadQuadViewMultimodalContract();
   void nativeAiRuntimeFallsBackFromVisionToTextOnHttp400();
 
@@ -187,6 +188,7 @@ void AppToolTests::initTestCase() {
   undo_ = std::make_unique<UndoRedoManager>();
   editor_->setUndoRedoManager(undo_.get());
   cad_ = std::make_unique<OWzx::CadParametricService>(project_.get());
+  editor_->bindCadParametricService(cad_.get());
   registry_ = std::make_unique<OWzx::AppToolRegistry>(
       project_.get(), slice_.get(), config_.get(), editor_.get(),
       nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
@@ -1487,6 +1489,8 @@ void AppToolTests::cadToolsBuildUpdateUndoRoundTrip() {
   QCOMPARE(info.data.value(QStringLiteral("presentInScene")).toBool(), true);
   QCOMPARE(info.data.value(QStringLiteral("objectIndex")).toInt(), objIdx);
 
+  // Close auto-opened timeline so volBefore captures the final mesh before update.
+  cad_->closeTimeline(true);
   const quint64 stableIdBefore = project_->objectStableId(objIdx);
   const float volBefore = project_->objectVolume(objIdx);
 
@@ -1546,6 +1550,107 @@ void AppToolTests::cadToolsBuildUpdateUndoRoundTrip() {
   QVERIFY(oversized.ok);
   QVERIFY(!oversized.geometry.fitsBed);
   QVERIFY(oversized.geometry.exceedsBedAxes.contains(QStringLiteral("x")));
+}
+
+void AppToolTests::cadBuildTimelineReplayAndSafetyGuards() {
+  if (!cad_->isEnvironmentAvailable(nullptr, true))
+    QSKIP("build123d venv not available on this host");
+
+  const int countBefore = project_->modelCount();
+  const QString multiStepScript = QStringLiteral(
+      "from build123d import *\n"
+      "PARAMS = {\n"
+      "    'base_r': 22.0,  # min=10, max=40, step=1, unit=mm\n"
+      "    'base_h': 8.0,   # min=4, max=20, step=1, unit=mm\n"
+      "    'bore_r': 5.0,   # min=2, max=12, step=0.5, unit=mm\n"
+      "}\n"
+      "with BuildPart() as p:\n"
+      "    Cylinder(radius=PARAMS['base_r'], height=PARAMS['base_h'], align=(Align.CENTER, Align.CENTER, Align.MIN))\n"
+      "    STEP('拉伸底盘')\n"
+      "    with Locations((0, 0, PARAMS['base_h'])):\n"
+      "        Cylinder(radius=PARAMS['base_r'] * 0.55, height=6.0, align=(Align.CENTER, Align.CENTER, Align.MIN))\n"
+      "    STEP('长出凸台')\n"
+      "    Cylinder(radius=PARAMS['bore_r'], height=PARAMS['base_h'] + 8.0, align=(Align.CENTER, Align.CENTER, Align.MIN), mode=Mode.SUBTRACT)\n"
+      "    STEP('切除中心孔')\n"
+      "RESULT = p.part\n");
+
+  const OWzx::AppToolResult built = registry_->execute(
+      QStringLiteral("cad_build_parametric"),
+      QJsonObject{{QStringLiteral("script"), multiStepScript},
+                  {QStringLiteral("name"), QStringLiteral("TimelineBoss")}});
+  QVERIFY2(built.ok, qPrintable(built.error));
+
+  const QString cadId = built.data.value(QStringLiteral("cadId")).toString();
+  const int objIdx = built.data.value(QStringLiteral("objectIndex")).toInt(-1);
+  QVERIFY(!cadId.isEmpty());
+  QVERIFY(objIdx >= countBefore);
+
+  const QJsonArray steps = built.data.value(QStringLiteral("buildSteps")).toArray();
+  QCOMPARE(steps.size(), 3);
+  QCOMPARE(steps.at(0).toObject().value(QStringLiteral("title")).toString(), QStringLiteral("拉伸底盘"));
+  QCOMPARE(steps.at(1).toObject().value(QStringLiteral("title")).toString(), QStringLiteral("长出凸台"));
+  QCOMPARE(steps.at(2).toObject().value(QStringLiteral("title")).toString(), QStringLiteral("切除中心孔"));
+
+  // registerRecord auto-starts timeline at step 0.
+  QCOMPARE(cad_->timelineVisible(), true);
+  QCOMPARE(cad_->activeTimelineCadId(), cadId);
+  QCOMPARE(cad_->activeTimelineStep(), 0);
+  QCOMPARE(cad_->activeTimelineStepCount(), 3);
+  QCOMPARE(cad_->activeTimelineTitle(), QStringLiteral("拉伸底盘"));
+
+  const double finalVolMm3 =
+      built.data.value(QStringLiteral("geometry")).toObject().value(QStringLiteral("volumeMm3")).toDouble();
+  const double step0VolMm3 =
+      steps.at(0).toObject().value(QStringLiteral("volumeCm3")).toDouble() * 1000.0;
+  const double step1VolMm3 =
+      steps.at(1).toObject().value(QStringLiteral("volumeCm3")).toDouble() * 1000.0;
+  QVERIFY(step0VolMm3 > 1000.0);
+  QVERIFY(step1VolMm3 > step0VolMm3 + 500.0);
+  QVERIFY(finalVolMm3 < step1VolMm3 - 100.0);
+
+  QVERIFY(qAbs(double(project_->objectVolume(objIdx)) - step0VolMm3) < 120.0);
+
+  const int undoCountBefore = undo_->stack()->count();
+  // Select step 1 -> updates mesh preview without pushing an Undo entry.
+  cad_->selectTimelineStep(1);
+  QCOMPARE(cad_->timelinePlaying(), false);
+  QCOMPARE(cad_->activeTimelineStep(), 1);
+  QCOMPARE(cad_->activeTimelineTitle(), QStringLiteral("长出凸台"));
+  QVERIFY(qAbs(double(project_->objectVolume(objIdx)) - step1VolMm3) < 120.0);
+  QCOMPARE(undo_->stack()->count(), undoCountBefore);
+
+  // Select step 0 again, then verify ensureFinalGeometryActive() restores the exact final mesh.
+  cad_->selectTimelineStep(0);
+  QVERIFY(qAbs(double(project_->objectVolume(objIdx)) - step0VolMm3) < 120.0);
+  QCOMPARE(undo_->stack()->count(), undoCountBefore);
+
+  cad_->ensureFinalGeometryActive();
+  QCOMPARE(cad_->timelineVisible(), false);
+  QCOMPARE(cad_->activeTimelineStep(), -1);
+  QVERIFY(qAbs(double(project_->objectVolume(objIdx)) - finalVolMm3) < 120.0);
+  QCOMPARE(undo_->stack()->count(), undoCountBefore);
+
+  // Safety guard: scrubbing to step 0 then calling cad_update_params must restore
+  // the final mesh BEFORE capturing Undo's beforeMesh snapshot.
+  cad_->startTimelineReplay(cadId, false);
+  QCOMPARE(cad_->activeTimelineStep(), 0);
+  QVERIFY(qAbs(double(project_->objectVolume(objIdx)) - step0VolMm3) < 120.0);
+
+  const OWzx::AppToolResult updated = registry_->execute(
+      QStringLiteral("cad_update_params"),
+      QJsonObject{{QStringLiteral("cadId"), cadId},
+                  {QStringLiteral("params"), QJsonObject{{QStringLiteral("base_r"), 26.0}}}});
+  QVERIFY2(updated.ok, qPrintable(updated.error));
+  QCOMPARE(cad_->timelineVisible(), false);
+  QVERIFY(project_->objectVolume(objIdx) > float(finalVolMm3) + 1000.0f);
+
+  // Undo must restore finalVolMm3 (not step0VolMm3!).
+  QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
+  QVERIFY(qAbs(double(project_->objectVolume(objIdx)) - finalVolMm3) < 120.0);
+
+  // Clean up test object via undo twice (update undone, remove import).
+  QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
+  QCOMPARE(project_->modelCount(), countBefore);
 }
 
 void AppToolTests::cadQuadViewMultimodalContract() {

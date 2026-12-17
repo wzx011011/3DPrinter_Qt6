@@ -102,6 +102,56 @@ void EditorViewModel::setSelectedAssembleVisible(bool visible)
     emit assembleVisibilityChanged();
 }
 
+void EditorViewModel::bindCadParametricService(OWzx::CadParametricService *cad)
+{
+  for (const QMetaObject::Connection &conn : std::as_const(m_cadConnections))
+    disconnect(conn);
+  m_cadConnections.clear();
+  m_cadParametricService = cad;
+
+  if (sliceService_)
+  {
+    QPointer<OWzx::CadParametricService> cadGuard(cad);
+    sliceService_->setPreSliceHook([cadGuard]() {
+      if (cadGuard)
+        cadGuard->ensureFinalGeometryActive();
+    });
+  }
+
+  if (!cad)
+    return;
+
+  m_cadConnections.append(connect(
+      cad, &OWzx::CadParametricService::asyncBuildCompleted, this,
+      [this, cad](const QString &cadId, const OWzx::CadBuildResult &res) {
+        if (const auto rec = cad->recordByCadId(cadId))
+          if (const int idx = cad->resolveObjectIndex(*rec); idx >= 0)
+            applyCadParametricMeshUpdate(idx, res.stlPath, cadId, cad, res);
+      }));
+
+  m_cadConnections.append(connect(
+      cad, &OWzx::CadParametricService::timelineStepMeshRequested, this,
+      [this](int objectIndex, const QString &stlPath) {
+        applyCadTimelinePreviewMesh(objectIndex, stlPath);
+      }));
+}
+
+bool EditorViewModel::applyCadTimelinePreviewMesh(int objectIndex,
+                                                  const QString &stlPath)
+{
+  if (!projectService_ || objectIndex < 0
+      || objectIndex >= projectService_->modelCount() || stlPath.isEmpty())
+    return false;
+
+  if (!projectService_->replaceVolume(objectIndex, 0, stlPath))
+    return false;
+  projectService_->dropObjectToBed(objectIndex);
+
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  return true;
+}
+
 int EditorViewModel::importCadParametricModel(const QString &stlPath,
                                               const QString &displayName,
                                               int plateIndex)
@@ -158,6 +208,8 @@ bool EditorViewModel::applyCadParametricMeshUpdate(
   if (!projectService_ || !cadService || objectIndex < 0
       || objectIndex >= projectService_->modelCount())
     return false;
+
+  cadService->ensureFinalGeometryActive();
 
   const auto beforeRecordOpt = cadService->recordByCadId(cadId);
   if (!beforeRecordOpt.has_value())

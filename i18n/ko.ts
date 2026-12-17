@@ -11854,6 +11854,34 @@ This permanently removes the plugin folder.</source>
         <source>检测环境</source>
         <translation>환경 확인</translation>
     </message>
+        <message>
+            <source>服务商快捷预设</source>
+            <translation>제공자 빠른 프리셋</translation>
+        </message>
+        <message>
+            <source>自定义</source>
+            <translation>사용자 지정</translation>
+        </message>
+        <message>
+            <source>智谱 GLM (Anthropic 兼容)</source>
+            <translation>Zhipu GLM (Anthropic 호환)</translation>
+        </message>
+        <message>
+            <source>DeepSeek (OpenAI 兼容)</source>
+            <translation>DeepSeek (OpenAI 호환)</translation>
+        </message>
+        <message>
+            <source>通义千问 (OpenAI 兼容)</source>
+            <translation>Qwen (OpenAI 호환)</translation>
+        </message>
+        <message>
+            <source>Gemini (OpenAI 兼容)</source>
+            <translation>Gemini (OpenAI 호환)</translation>
+        </message>
+        <message>
+            <source>本地 Ollama (免密钥)</source>
+            <translation>로컬 Ollama (키 불필요)</translation>
+        </message>
 </context>
     <context>
         <name>PrepareContextMenus</name>
@@ -25277,5 +25305,32 @@ Orca는 이동 가속 속도를 자동으로 제한하여 프린터의 성능을
         <source>需检查流形</source>
         <translation>매니폴드 확인 필요</translation>
     </message>
+        <message>
+            <source>▶ 重播过程</source>
+            <translation>▶ 과정 재생</translation>
+        </message>
 </context>
+    <context>
+        <name>CadBuildTimelineBar</name>
+        <message>
+            <source>AI 建模过程</source>
+            <translation>AI 모델링 과정</translation>
+        </message>
+        <message>
+            <source>⏸ 暂停</source>
+            <translation>⏸ 일시정지</translation>
+        </message>
+        <message>
+            <source>▶ 重播</source>
+            <translation>▶ 재생</translation>
+        </message>
+        <message>
+            <source>关闭建模过程</source>
+            <translation>모델링 타임라인 닫기</translation>
+        </message>
+        <message>
+            <source>第 %1/%2 步</source>
+            <translation>단계 %1/%2</translation>
+        </message>
+    </context>
 </TS>

@@ -610,6 +610,8 @@ void AppToolRegistry::buildTools() {
           {QStringLiteral("plateIndex")}),
       false,
       [this](const QJsonObject &args) -> AppToolResult {
+        if (cad_)
+          cad_->ensureFinalGeometryActive();
         const int plate = args.value(QStringLiteral("plateIndex")).toInt(-1);
         if (plate < 0 || plate >= project_->plateCount())
           return AppToolResult::failure(QStringLiteral("plateIndex out of range"));
@@ -648,6 +650,8 @@ void AppToolRegistry::buildTools() {
           {QStringLiteral("plateIndex")}),
       true,
       [this](const QJsonObject &args) -> AppToolResult {
+        if (cad_)
+          cad_->ensureFinalGeometryActive();
         const int plate = args.value(QStringLiteral("plateIndex")).toInt(-1);
         if (!editor_->canDeletePlate(plate))
           return AppToolResult::failure(
@@ -806,6 +810,8 @@ void AppToolRegistry::buildTools() {
       }),
       false,
       [this](const QJsonObject &args) -> AppToolResult {
+        if (cad_)
+          cad_->ensureFinalGeometryActive();
         const int plate = args.value(QStringLiteral("plateIndex")).toInt(
             project_->currentPlateIndex());
         if (plate < 0 || plate >= project_->plateCount())
@@ -1832,6 +1838,8 @@ void AppToolRegistry::buildTools() {
                 {}),
       false,
       [this](const QJsonObject &args) -> AppToolResult {
+        if (cad_)
+          cad_->ensureFinalGeometryActive();
         const int plate = args.value(QStringLiteral("plateIndex")).toInt(
             project_->currentPlateIndex());
         if (plate < 0 || plate >= project_->plateCount())
@@ -3044,6 +3052,7 @@ void AppToolRegistry::buildTools() {
           return AppToolResult::failure(QStringLiteral(
               "CadParametricService unavailable (headless degraded)"));
         }
+        cad_->ensureFinalGeometryActive();
         const QJsonObject paramsObj = args.value(QStringLiteral("params")).toObject();
         if (paramsObj.isEmpty()) {
           return AppToolResult::failure(

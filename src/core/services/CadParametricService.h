@@ -25,6 +25,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QVariant>
 #include <QVariantList>
 #include <QVariantMap>
@@ -125,6 +126,18 @@ struct CadGeometryCheck {
   QVariantMap toVariantMap() const;
 };
 
+struct CadBuildStep {
+  int index = 0;
+  QString title;
+  QString stlPath;
+  int triangleCount = 0;
+  double volumeCm3 = 0.0;
+  int elapsedMs = 0;
+
+  QJsonObject toJson() const;
+  QVariantMap toVariantMap() const;
+};
+
 struct CadBuildResult {
   bool ok = false;
   QString cadId;
@@ -140,6 +153,7 @@ struct CadBuildResult {
   QString build123dVersion;
   QVariantMap params;
   QList<CadParamDescriptor> paramSchema;
+  QList<CadBuildStep> buildSteps;
   CadGeometryCheck geometry;
   int elapsedMs = 0;
 
@@ -155,6 +169,7 @@ struct CadParametricRecord {
   QVariantMap initialParams;
   QVariantMap params;
   QList<CadParamDescriptor> paramSchema;
+  QList<CadBuildStep> buildSteps;
   QString stepPath;
   QString stlPath;
   CadGeometryCheck geometry;
@@ -171,6 +186,13 @@ class CadParametricService final : public QObject {
   Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
   Q_PROPERTY(int recordCount READ recordCount NOTIFY recordsChanged)
   Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
+  Q_PROPERTY(QString activeTimelineCadId READ activeTimelineCadId NOTIFY timelineChanged)
+  Q_PROPERTY(int activeTimelineStep READ activeTimelineStep NOTIFY timelineChanged)
+  Q_PROPERTY(int activeTimelineStepCount READ activeTimelineStepCount NOTIFY timelineChanged)
+  Q_PROPERTY(bool timelinePlaying READ timelinePlaying NOTIFY timelineChanged)
+  Q_PROPERTY(bool timelineVisible READ timelineVisible NOTIFY timelineChanged)
+  Q_PROPERTY(QVariantList activeTimelineSteps READ activeTimelineSteps NOTIFY timelineChanged)
+  Q_PROPERTY(QString activeTimelineTitle READ activeTimelineTitle NOTIFY timelineChanged)
 
  public:
   explicit CadParametricService(ProjectService *project = nullptr,
@@ -199,6 +221,14 @@ class CadParametricService final : public QObject {
   bool busy() const { return busy_; }
   int recordCount() const { return records_.size(); }
   QString lastError() const { return lastError_; }
+
+  QString activeTimelineCadId() const { return activeTimelineCadId_; }
+  int activeTimelineStep() const { return activeTimelineStep_; }
+  int activeTimelineStepCount() const;
+  bool timelinePlaying() const { return timelinePlaying_; }
+  bool timelineVisible() const { return timelineVisible_; }
+  QVariantList activeTimelineSteps() const;
+  QString activeTimelineTitle() const;
 
   /// Checks whether the sandbox runner script and a Python executable exist.
   /// If probeImport is true, also checks that `import build123d` succeeds.
@@ -266,6 +296,13 @@ class CadParametricService final : public QObject {
                                            const QVariantMap &newParams);
   Q_INVOKABLE void cancelAsyncUpdate();
 
+  /// Step-by-step modeling timeline replay controls & safety guards.
+  Q_INVOKABLE void startTimelineReplay(const QString &cadId, bool autoPlay = true);
+  Q_INVOKABLE void selectTimelineStep(int stepIndex);
+  Q_INVOKABLE void toggleTimelinePlay();
+  Q_INVOKABLE void closeTimeline(bool restoreFinal = true);
+  Q_INVOKABLE void ensureFinalGeometryActive();
+
  signals:
   void busyChanged();
   void recordsChanged();
@@ -274,8 +311,12 @@ class CadParametricService final : public QObject {
   void asyncBuildCompleted(const QString &cadId,
                            const OWzx::CadBuildResult &result);
   void asyncBuildFailed(const QString &cadId, const QString &error);
+  void timelineChanged();
+  void timelineStepMeshRequested(int objectIndex, const QString &stlPath);
+  void timelineFocusRequested(int objectIndex);
 
  private:
+  void advanceTimelineStep();
   QString allocateRunDirectory() const;
   static QVariantMap effectiveMergedParams(const QVariantMap &baseParams,
                                            const QVariantMap &overrides,
@@ -300,6 +341,12 @@ class CadParametricService final : public QObject {
   bool busy_ = false;
   QString lastError_;
   std::atomic<quint64> asyncGeneration_{0};
+
+  QTimer *timelineTimer_ = nullptr;
+  QString activeTimelineCadId_;
+  int activeTimelineStep_ = -1;
+  bool timelinePlaying_ = false;
+  bool timelineVisible_ = false;
 };
 
 }  // namespace OWzx

@@ -1496,6 +1496,8 @@ public:
   /// Parametric CAD import & in-place rebuild (build123d MVP). Keeps
   /// SceneSnapshotCommand / CadParametricUpdateCommand undo parity, mesh cache
   /// refresh, and slice invalidation inside the ViewModel.
+  void bindCadParametricService(OWzx::CadParametricService *cad);
+  bool applyCadTimelinePreviewMesh(int objectIndex, const QString &stlPath);
   int importCadParametricModel(const QString &stlPath, const QString &displayName,
                                int plateIndex = -1);
   bool applyCadParametricMeshUpdate(int objectIndex, const QString &stlPath,
@@ -3327,6 +3329,8 @@ private:
 
   ProjectService *projectService_ = nullptr;
   SliceService *sliceService_ = nullptr;
+  OWzx::CadParametricService *m_cadParametricService = nullptr;
+  QList<QMetaObject::Connection> m_cadConnections;
   ConfigViewModel *configViewModel_ = nullptr;
   UndoRedoManager *m_undoManager = nullptr;
   // Multi-nozzle batch A: the resolved printer profile snapshot behind

@@ -4,6 +4,7 @@
 #include <utility>
 #include "core/util/LocalPath.h"
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
+#include "core/services/CadParametricService.h"
 
 using namespace OWzx::EditorInternal;
 
@@ -704,6 +705,9 @@ void EditorViewModel::refreshAfterExternalSceneChange()
 
 void EditorViewModel::requestSliceAll()
 {
+  if (m_cadParametricService)
+    m_cadParametricService->ensureFinalGeometryActive();
+
   if (!projectService_ || projectService_->plateCount() <= 0 || !sliceService_
       || sliceService_->slicing() || sliceService_->exportBusy())
     return;

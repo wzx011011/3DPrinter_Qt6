@@ -1,4 +1,5 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
+#include "core/services/CadParametricService.h"
 #include "core/services/project/MeshExport.h"
 
 using namespace OWzx::EditorInternal;
@@ -1747,6 +1748,9 @@ void EditorViewModel::pushSliceConfigToService()
 
 void EditorViewModel::requestSlice()
 {
+  if (m_cadParametricService)
+    m_cadParametricService->ensureFinalGeometryActive();
+
   if (!canRequestSlice())
   {
     statusText_ = sliceActionHint();

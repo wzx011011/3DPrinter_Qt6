@@ -376,7 +376,7 @@ Rectangle {
         }
 
         // ── Footer actions ───────────────────────────────────────────────────
-        RowLayout {
+        Flow {
             visible: root.expanded
             Layout.fillWidth: true
             spacing: Theme.spacingXS
@@ -390,7 +390,15 @@ Rectangle {
                 onClicked: root.showQuadViews = !root.showQuadViews
             }
 
-            Item { Layout.fillWidth: true }
+            CxButton {
+                objectName: "cadReplayTimelineButton"
+                visible: Boolean(root.recordInfo.buildSteps && root.recordInfo.buildSteps.length > 1)
+                text: qsTr("▶ 重播过程")
+                cxStyle: CxButton.Style.Chip
+                compact: true
+                enabled: !root.isBusy
+                onClicked: if (root.cadService) root.cadService.startTimelineReplay(root.cadId, true)
+            }
 
             CxButton {
                 objectName: "cadResetParamsButton"

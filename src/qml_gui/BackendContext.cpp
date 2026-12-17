@@ -540,12 +540,7 @@ BackendContext::BackendContext(QObject *parent)
   // tool-calling loop in-process over HTTP/2 SSE; McpHttpServer remains
   // available on 127.0.0.1 for external MCP clients (Claude Code / Cursor).
   cadParametricService_ = new OWzx::CadParametricService(projectService_, this);
-  connect(cadParametricService_, &OWzx::CadParametricService::asyncBuildCompleted, this,
-          [this](const QString &cadId, const OWzx::CadBuildResult &res) {
-            if (const auto rec = cadParametricService_->recordByCadId(cadId))
-              if (const int idx = cadParametricService_->resolveObjectIndex(*rec); idx >= 0)
-                editorViewModel_->applyCadParametricMeshUpdate(idx, res.stlPath, cadId, cadParametricService_, res);
-          });
+  editorViewModel_->bindCadParametricService(cadParametricService_);
   aiRegistry_ = new OWzx::AppToolRegistry(
       projectService_, sliceService_, configViewModel_, editorViewModel_, this,
       monitorViewModel_, previewViewModel_, settingsViewModel_, projectViewModel_,

@@ -11861,6 +11861,34 @@ Ce discards ce préréglage's overrides et utilise le global configuration.</tra
         <source>检测环境</source>
         <translation>Vérifier</translation>
     </message>
+        <message>
+            <source>服务商快捷预设</source>
+            <translation>Préréglages fournisseur</translation>
+        </message>
+        <message>
+            <source>自定义</source>
+            <translation>Personnalisé</translation>
+        </message>
+        <message>
+            <source>智谱 GLM (Anthropic 兼容)</source>
+            <translation>Zhipu GLM (Compatible Anthropic)</translation>
+        </message>
+        <message>
+            <source>DeepSeek (OpenAI 兼容)</source>
+            <translation>DeepSeek (Compatible OpenAI)</translation>
+        </message>
+        <message>
+            <source>通义千问 (OpenAI 兼容)</source>
+            <translation>Qwen (Compatible OpenAI)</translation>
+        </message>
+        <message>
+            <source>Gemini (OpenAI 兼容)</source>
+            <translation>Gemini (Compatible OpenAI)</translation>
+        </message>
+        <message>
+            <source>本地 Ollama (免密钥)</source>
+            <translation>Ollama local (Sans clé)</translation>
+        </message>
 </context>
     <context>
         <name>PrepareContextMenus</name>
@@ -25277,5 +25305,32 @@ Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configurat
         <source>需检查流形</source>
         <translation>Vérifier la géométrie</translation>
     </message>
+        <message>
+            <source>▶ 重播过程</source>
+            <translation>▶ Rejouer les étapes</translation>
+        </message>
 </context>
+    <context>
+        <name>CadBuildTimelineBar</name>
+        <message>
+            <source>AI 建模过程</source>
+            <translation>Chronologie IA CAO</translation>
+        </message>
+        <message>
+            <source>⏸ 暂停</source>
+            <translation>⏸ Pause</translation>
+        </message>
+        <message>
+            <source>▶ 重播</source>
+            <translation>▶ Rejouer</translation>
+        </message>
+        <message>
+            <source>关闭建模过程</source>
+            <translation>Fermer la chronologie</translation>
+        </message>
+        <message>
+            <source>第 %1/%2 步</source>
+            <translation>Étape %1/%2</translation>
+        </message>
+    </context>
 </TS>

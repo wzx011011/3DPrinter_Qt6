@@ -1698,6 +1698,7 @@ ApplicationWindow {
                         sidebarDockArea: Backend.sidebarDockArea
                         sidebarToggleRequested: function() { Backend.requestToggleSidebar() }
                         sidebarWidthChanged: function(w) { Backend.requestSetSidebarWidth(w) }
+                        rightOverlayWidth: (root.aiEntryEnabled && root.aiChatOpen) ? aiChatPanelLoader.width : 0
                         // Phase 4 (Sidebar Dockable) 会在此接 BBLTopbar 折叠按钮；当前默认展开
                         leftPanelVisible: true
                     }

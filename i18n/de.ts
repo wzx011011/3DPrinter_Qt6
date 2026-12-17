@@ -11861,6 +11861,34 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
         <source>检测环境</source>
         <translation>Prüfen</translation>
     </message>
+        <message>
+            <source>服务商快捷预设</source>
+            <translation>Anbieter-Schnellvorlagen</translation>
+        </message>
+        <message>
+            <source>自定义</source>
+            <translation>Benutzerdefiniert</translation>
+        </message>
+        <message>
+            <source>智谱 GLM (Anthropic 兼容)</source>
+            <translation>Zhipu GLM (Anthropic-kompatibel)</translation>
+        </message>
+        <message>
+            <source>DeepSeek (OpenAI 兼容)</source>
+            <translation>DeepSeek (OpenAI-kompatibel)</translation>
+        </message>
+        <message>
+            <source>通义千问 (OpenAI 兼容)</source>
+            <translation>Qwen (OpenAI-kompatibel)</translation>
+        </message>
+        <message>
+            <source>Gemini (OpenAI 兼容)</source>
+            <translation>Gemini (OpenAI-kompatibel)</translation>
+        </message>
+        <message>
+            <source>本地 Ollama (免密钥)</source>
+            <translation>Lokales Ollama (Ohne Schlüssel)</translation>
+        </message>
 </context>
     <context>
         <name>PrepareContextMenus</name>
@@ -25277,5 +25305,32 @@ Sie können den Wert von machine_max_acceleration_travel in der Konfiguration Ih
         <source>需检查流形</source>
         <translation>Mannigfaltigkeit prüfen</translation>
     </message>
+        <message>
+            <source>▶ 重播过程</source>
+            <translation>▶ Schritte abspielen</translation>
+        </message>
 </context>
+    <context>
+        <name>CadBuildTimelineBar</name>
+        <message>
+            <source>AI 建模过程</source>
+            <translation>KI-Modellierungsverlauf</translation>
+        </message>
+        <message>
+            <source>⏸ 暂停</source>
+            <translation>⏸ Pause</translation>
+        </message>
+        <message>
+            <source>▶ 重播</source>
+            <translation>▶ Wiedergabe</translation>
+        </message>
+        <message>
+            <source>关闭建模过程</source>
+            <translation>Modellierungsverlauf schließen</translation>
+        </message>
+        <message>
+            <source>第 %1/%2 步</source>
+            <translation>Schritt %1/%2</translation>
+        </message>
+    </context>
 </TS>

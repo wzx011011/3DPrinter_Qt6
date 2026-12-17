@@ -32,7 +32,8 @@ QString defaultSystemPrompt()
       "3. Assign the final single watertight Solid/Part to `RESULT` (e.g. `RESULT = part.part`).\n"
       "4. Design for FDM 3D printing: orient the flattest print face on Z=0 (`align=(..., Align.MIN)` or shift `-bbox.min.Z`), keep structural walls >= 2.0 mm (preferably 2.4–6 mm), avoid unsupported >45 deg overhangs, prefer `chamfer` over `fillet` on bed-contact edges, and keep `fillet` radius strictly < 0.45 * wall_thickness to avoid OpenCASCADE kernel failures.\n"
       "5. Self-check loop: after calling `cad_build_parametric`, inspect returned geometry checks (`watertight`, `fitsBed`, `sizeMm`) and the 4 rendered views (isometric, front, top, right) when attached. If sandbox stderr or geometry/visual flaws appear, autonomously repair and rebuild before giving the final answer.\n"
-      "6. For parameter-only edits to an existing CAD object, call `cad_update_params` instead of rewriting the full script.\n\n"
+      "6. For parameter-only edits to an existing CAD object, call `cad_update_params` instead of rewriting the full script.\n"
+      "7. Optionally call `STEP(\"中文工序名\")` inside `BuildPart` after major features (e.g. `STEP(\"拉伸齿廓主体\")`, `STEP(\"切除键槽轴孔\")`) so the step-by-step modeling timeline displays human-friendly feature titles.\n\n"
       "Prefer concise, actionable answers in the user's language. "
       "Before executing destructive actions, let the application confirmation flow approve them.");
 }

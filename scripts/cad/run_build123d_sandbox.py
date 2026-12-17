@@ -22,6 +22,7 @@ import argparse
 import ast
 import contextlib
 import copy
+import functools
 import io
 import json
 import math
@@ -29,7 +30,9 @@ import os
 import re
 import struct
 import sys
+import time
 import traceback
+import types
 from typing import Any
 
 ALLOWED_IMPORTS = frozenset({"build123d", "math", "dataclasses", "typing"})
@@ -420,6 +423,7 @@ def _safe_import(
     locals_dict: dict[str, Any] | None = None,
     fromlist: tuple[str, ...] = (),
     level: int = 0,
+    module_overrides: dict[str, Any] | None = None,
 ) -> Any:
     if level != 0:
         raise ImportError("Relative imports are forbidden in CAD sandbox")
@@ -428,10 +432,21 @@ def _safe_import(
         raise ImportError(
             f"Module '{name}' is forbidden in CAD sandbox (allowed: {', '.join(sorted(ALLOWED_IMPORTS))})"
         )
+    if module_overrides and name in module_overrides:
+        return module_overrides[name]
     return __import__(name, globals_dict, locals_dict, fromlist, level)
 
 
-def _build_safe_builtins() -> dict[str, Any]:
+def _build_safe_builtins(module_overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _import_hook(
+        name: str,
+        globals_dict: dict[str, Any] | None = None,
+        locals_dict: dict[str, Any] | None = None,
+        fromlist: tuple[str, ...] = (),
+        level: int = 0,
+    ) -> Any:
+        return _safe_import(name, globals_dict, locals_dict, fromlist, level, module_overrides)
+
     return {
         "abs": abs,
         "all": all,
@@ -479,8 +494,27 @@ def _build_safe_builtins() -> dict[str, Any]:
         "True": True,
         "False": False,
         "None": None,
-        "__import__": _safe_import,
+        "__import__": _import_hook,
     }
+
+
+def _count_explicit_step_calls(tree: ast.AST) -> int:
+    count = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "STEP":
+            count += 1
+    return count
+
+
+def _read_stl_triangle_count(stl_path: str) -> int:
+    try:
+        with open(stl_path, "rb") as f:
+            hdr = f.read(84)
+        if len(hdr) < 84:
+            return 0
+        return int(struct.unpack_from("<I", hdr, 80)[0])
+    except Exception:
+        return 0
 
 
 def _format_user_traceback(exc: BaseException, script_label: str) -> tuple[str, int]:
@@ -670,6 +704,7 @@ def run_sandbox(args: argparse.Namespace) -> int:
         )
         return 1
 
+    has_explicit_steps = _count_explicit_step_calls(tree) >= 2
     tree = _inject_param_overrides(tree, params_stmt_idx, uses_dict_entries)
     try:
         compiled = compile(tree, script_label, "exec")
@@ -685,11 +720,180 @@ def run_sandbox(args: argparse.Namespace) -> int:
         )
         return 1
 
+    steps_dir = os.path.join(out_dir, "steps")
+    build_steps: list[dict[str, Any]] = []
+    last_sig: list[tuple[Any, ...] | None] = [None]
+    op_depth = [0]
+    exec_start_ns = time.monotonic_ns()
+
+    def _solid_signature(part_obj: Any) -> tuple[Any, ...] | None:
+        if part_obj is None:
+            return None
+        try:
+            solids_list = part_obj.solids()
+            if not solids_list:
+                return None
+            vol = float(part_obj.volume)
+            if not math.isfinite(vol) or vol <= 1e-6:
+                return None
+            face_cnt = len(part_obj.faces())
+            bb_obj = part_obj.bounding_box()
+            return (
+                round(vol, 4),
+                face_cnt,
+                round(float(bb_obj.min.X), 3),
+                round(float(bb_obj.min.Y), 3),
+                round(float(bb_obj.min.Z), 3),
+                round(float(bb_obj.max.X), 3),
+                round(float(bb_obj.max.Y), 3),
+                round(float(bb_obj.max.Z), 3),
+            )
+        except Exception:
+            return None
+
+    def _capture_step(title: str, explicit_shape: Any = None, replace_same_auto: bool = False) -> None:
+        if len(build_steps) >= 12 and not replace_same_auto:
+            return
+        part_obj = explicit_shape
+        if part_obj is None:
+            try:
+                ctx = BuildPart._get_context()
+            except Exception:
+                ctx = None
+            if not isinstance(ctx, BuildPart):
+                return
+            part_obj = ctx.part
+
+        sig = _solid_signature(part_obj)
+        if sig is None:
+            return
+        if sig == last_sig[0]:
+            if replace_same_auto and build_steps and build_steps[-1].get("_auto"):
+                clean_title = str(title or "").strip()
+                if clean_title:
+                    build_steps[-1]["title"] = clean_title
+                build_steps[-1]["_auto"] = False
+            return
+        if len(build_steps) >= 12:
+            return
+        try:
+            if not bool(part_obj.is_valid):
+                return
+        except Exception:
+            return
+
+        idx = len(build_steps)
+        os.makedirs(steps_dir, exist_ok=True)
+        step_stl = os.path.join(steps_dir, f"step_{idx + 1:02d}.stl")
+        try:
+            ok = bool(
+                export_stl(
+                    part_obj,
+                    step_stl,
+                    tolerance=0.05,
+                    angular_tolerance=0.25,
+                    ascii_format=False,
+                )
+            )
+        except Exception:
+            return
+        if not ok or not os.path.isfile(step_stl):
+            return
+        tri_cnt = _read_stl_triangle_count(step_stl)
+        if tri_cnt <= 0:
+            return
+        elapsed_ms = int((time.monotonic_ns() - exec_start_ns) // 1_000_000)
+        clean_title = str(title or "").strip() or f"步骤 {idx + 1}"
+        build_steps.append(
+            {
+                "index": idx,
+                "title": clean_title,
+                "stlPath": step_stl,
+                "triangleCount": tri_cnt,
+                "volumeCm3": round(float(part_obj.volume) / 1000.0, 4),
+                "elapsedMs": elapsed_ms,
+                "_auto": not replace_same_auto,
+            }
+        )
+        last_sig[0] = sig
+
+    def _step_helper(title: str, shape_arg: Any = None) -> None:
+        _capture_step(title, explicit_shape=shape_arg, replace_same_auto=True)
+
+    def _auto_step_title(op_name: str, mode_val: Any, existing_count: int) -> str:
+        if mode_val == bd.Mode.SUBTRACT:
+            return "布尔切除"
+        if mode_val == bd.Mode.INTERSECT:
+            return "布尔相交"
+        if op_name == "extrude":
+            return "拉伸主体" if existing_count == 0 else "拉伸特征"
+        if op_name == "revolve":
+            return "旋转特征"
+        if op_name == "loft":
+            return "放样成形"
+        if op_name == "sweep":
+            return "扫掠成形"
+        if op_name == "fillet":
+            return "倒圆角"
+        if op_name == "chamfer":
+            return "倒角"
+        if op_name == "Hole":
+            return "钻孔"
+        return "添加几何体" if existing_count == 0 else "布尔合并"
+
+    def _wrap_build123d_op(op_name: str, fn: Any) -> Any:
+        @functools.wraps(fn)
+        def _wrapped(*op_args: Any, **op_kwargs: Any) -> Any:
+            op_depth[0] += 1
+            try:
+                res = fn(*op_args, **op_kwargs)
+            finally:
+                op_depth[0] -= 1
+            if op_depth[0] == 0 and not has_explicit_steps:
+                mode_val = op_kwargs.get("mode")
+                if mode_val is None:
+                    for arg in op_args:
+                        if isinstance(arg, bd.Mode):
+                            mode_val = arg
+                            break
+                _capture_step(
+                    _auto_step_title(op_name, mode_val, len(build_steps)),
+                    replace_same_auto=False,
+                )
+            return res
+
+        return _wrapped
+
+    tracked_ops = (
+        "extrude",
+        "revolve",
+        "loft",
+        "sweep",
+        "fillet",
+        "chamfer",
+        "Hole",
+        "Box",
+        "Cylinder",
+        "Sphere",
+        "Cone",
+        "Torus",
+        "Wedge",
+    )
+    bd_proxy = types.ModuleType("build123d")
+    bd_proxy.__dict__.update(bd.__dict__)
+    for op_name in tracked_ops:
+        if hasattr(bd, op_name):
+            setattr(bd_proxy, op_name, _wrap_build123d_op(op_name, getattr(bd, op_name)))
+
     exec_globals: dict[str, Any] = {
-        "__builtins__": _build_safe_builtins(),
+        "__builtins__": _build_safe_builtins({"build123d": bd_proxy}),
         "__name__": "__owzx_cad__",
         "__OWZX_PARAM_OVERRIDES__": effective_params,
+        "STEP": _step_helper,
     }
+    for op_name in tracked_ops:
+        if hasattr(bd_proxy, op_name):
+            exec_globals[op_name] = getattr(bd_proxy, op_name)
     if params_stmt_idx is None and effective_params:
         exec_globals["PARAMS"] = effective_params
 
@@ -853,6 +1057,54 @@ def run_sandbox(args: argparse.Namespace) -> int:
     mesh_watertight = tri_count > 0 and open_edges == 0 and non_manifold_edges == 0
     watertight = brep_valid and brep_manifold and solid_count > 0 and mesh_watertight
 
+    total_elapsed_ms = int((time.monotonic_ns() - exec_start_ns) // 1_000_000)
+    final_sig = _solid_signature(shape)
+    if build_steps:
+        if final_sig is not None and last_sig[0] == final_sig:
+            build_steps[-1]["stlPath"] = stl_path
+            build_steps[-1]["triangleCount"] = tri_count
+            build_steps[-1]["volumeCm3"] = round(volume_mm3 / 1000.0, 4)
+            build_steps[-1]["elapsedMs"] = total_elapsed_ms
+        elif len(build_steps) < 12:
+            build_steps.append(
+                {
+                    "index": len(build_steps),
+                    "title": "最终模型",
+                    "stlPath": stl_path,
+                    "triangleCount": tri_count,
+                    "volumeCm3": round(volume_mm3 / 1000.0, 4),
+                    "elapsedMs": total_elapsed_ms,
+                }
+            )
+        else:
+            build_steps[-1]["stlPath"] = stl_path
+            build_steps[-1]["triangleCount"] = tri_count
+            build_steps[-1]["volumeCm3"] = round(volume_mm3 / 1000.0, 4)
+            build_steps[-1]["elapsedMs"] = total_elapsed_ms
+    else:
+        build_steps.append(
+            {
+                "index": 0,
+                "title": "完整模型",
+                "stlPath": stl_path,
+                "triangleCount": tri_count,
+                "volumeCm3": round(volume_mm3 / 1000.0, 4),
+                "elapsedMs": total_elapsed_ms,
+            }
+        )
+
+    cleaned_steps = [
+        {
+            "index": i,
+            "title": s["title"],
+            "stlPath": s["stlPath"],
+            "triangleCount": s["triangleCount"],
+            "volumeCm3": s["volumeCm3"],
+            "elapsedMs": s["elapsedMs"],
+        }
+        for i, s in enumerate(build_steps)
+    ]
+
     runtime_params = exec_globals.get("PARAMS")
     if isinstance(runtime_params, dict):
         for k in list(effective_params.keys()):
@@ -872,6 +1124,7 @@ def run_sandbox(args: argparse.Namespace) -> int:
             "stlPath": stl_path,
             "params": effective_params,
             "paramSchema": param_schema,
+            "buildSteps": cleaned_steps,
             "geometry": {
                 "bboxMinMm": bbox_min,
                 "bboxMaxMm": bbox_max,

@@ -93,6 +93,8 @@
 #include "core/services/AutoSaveService.h"
 #include <QJsonDocument>
 #include <QJsonObject>
+#include "core/ai/NativeAiAgentRuntime.h"
+#include "core/services/CadParametricService.h"
 #include "core/services/SliceService.h"
 #include "core/services/UndoRedoManager.h"
 #include "qml_gui/CameraImageProvider.h"
@@ -436,6 +438,7 @@ private slots:
   void measureViewportSignalChainRealWindow();
   // OWZX_UI_NATIVE_METAL=1 adds Cocoa/Metal pixel assertions to this flow.
   void paintClippingViewport();
+  void cadModelingTimelineAndProviderPresets();
 
 private:
   QQuickWindow *loadMainWindow();
@@ -11555,6 +11558,344 @@ void QmlInteractiveUiTests::importModelDialogMultiFileSelectionRoutesThroughUrlD
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
   releaseMainWindow(window);
+}
+
+void QmlInteractiveUiTests::cadModelingTimelineAndProviderPresets()
+{
+  dismissInheritedNotifications();
+  QmlScriptErrorCapture scriptErrors;
+
+  auto *settings = backend_->settingsViewModel();
+  auto *aiVm = backend_->aiViewModel();
+  auto *cad = qobject_cast<OWzx::CadParametricService *>(backend_->cadParametricService());
+  auto *aiRuntime = backend_->findChild<OWzx::NativeAiAgentRuntime *>();
+  auto *editor = qobject_cast<EditorViewModel *>(
+      backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(settings && aiVm && cad && aiRuntime && editor);
+
+  const auto prevEnabled = settings->property("aiEnabled");
+  const auto prevUrl = settings->property("aiBaseUrl");
+  const auto prevModel = settings->property("aiModel");
+  const auto prevKey = settings->property("aiApiKey");
+  const auto prevPrefCat = settings->property("prefCategory");
+  const auto prevDirtyChoice = backend_->dirtyProjectChoice();
+
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  const auto cleanup = qScopeGuard([&] {
+    aiRuntime->setRequestSenderForTest({});
+    cad->closeTimeline(false);
+    cad->clearRecords();
+    backend_->setDirtyProjectChoice(2);
+    backend_->topbarNewProject();
+    backend_->setDirtyProjectChoice(prevDirtyChoice);
+    window->setProperty("aiChatOpen", false);
+    settings->setProperty("aiEnabled", prevEnabled);
+    settings->setProperty("aiBaseUrl", prevUrl);
+    settings->setProperty("aiModel", prevModel);
+    settings->setProperty("aiApiKey", prevKey);
+    settings->setProperty("prefCategory", prevPrefCat);
+    releaseMainWindow(window);
+  });
+
+  const auto find = [&](const char *name) {
+    return namedVisualChild(window->contentItem(), QString::fromLatin1(name));
+  };
+
+  // 1) Verify PreferencesDialog Category 9 AI provider preset combo.
+  settings->setProperty("prefCategory", 9);
+  backend_->showPreferencesDialog();
+  QTRY_VERIFY_WITH_TIMEOUT(
+      find("aiProviderPresetCombo") && find("aiProviderPresetCombo")->isVisible(), 5000);
+  auto *presetCombo = find("aiProviderPresetCombo");
+  QCOMPARE(presetCombo->property("count").toInt(), 8);
+  QVERIFY(QMetaObject::invokeMethod(presetCombo, "activated", Q_ARG(int, 2)));
+  QCOMPARE(settings->property("aiBaseUrl").toString(),
+           QStringLiteral("https://api.deepseek.com/v1"));
+  QCOMPARE(settings->property("aiModel").toString(),
+           QStringLiteral("deepseek-chat"));
+  QVERIFY(QMetaObject::invokeMethod(presetCombo, "activated", Q_ARG(int, 7)));
+  QCOMPARE(settings->property("aiBaseUrl").toString(),
+           QStringLiteral("http://127.0.0.1:11434/v1"));
+  QCOMPARE(settings->property("aiModel").toString(),
+           QStringLiteral("qwen2.5-coder:14b"));
+  if (auto *prefDlg = window->findChild<QObject *>(QStringLiteral("preferencesDialog")))
+    QMetaObject::invokeMethod(prefDlg, "close");
+  else
+    QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY_WITH_TIMEOUT(
+      !find("aiProviderPresetCombo") || !find("aiProviderPresetCombo")->isVisible(), 5000);
+
+  // 2) Prepare clean workspace + open AI ChatSidebar on Prepare page.
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+  settings->setProperty("aiEnabled", true);
+  settings->setProperty("aiBaseUrl", QStringLiteral("http://127.0.0.1:11434/v1"));
+  settings->setProperty("aiModel", QStringLiteral("qwen2.5-coder:14b"));
+  QVERIFY(QMetaObject::invokeMethod(aiVm, "clearHistory"));
+
+  window->setProperty("aiChatOpen", true);
+  QTRY_VERIFY_WITH_TIMEOUT(window->property("aiChatOpen").toBool(), 5000);
+  QTRY_VERIFY_WITH_TIMEOUT(find("aiChatCloseButton") && find("aiChatCloseButton")->isVisible(), 5000);
+
+  auto *viewport = window->findChild<RhiViewport *>();
+  QVERIFY(viewport != nullptr);
+  const bool nativeMetal = (qEnvironmentVariableIntValue("OWZX_UI_NATIVE_METAL") == 1);
+  if (nativeMetal) {
+    QCOMPARE(QGuiApplication::platformName(), QStringLiteral("cocoa"));
+    QVERIFY(window->isExposed());
+    QCOMPARE(window->rendererInterface()->graphicsApi(), QSGRendererInterface::Metal);
+  }
+
+  const QString showcaseFramesDir = qEnvironmentVariable("OWZX_CAD_SHOWCASE_FRAMES_DIR");
+  const QString showcaseKeyframesDir = qEnvironmentVariable("OWZX_CAD_SHOWCASE_KEYFRAMES_DIR");
+  const bool recordFrames = nativeMetal && !showcaseFramesDir.isEmpty();
+  if (recordFrames) {
+    QVERIFY2(QDir().mkpath(showcaseFramesDir), qPrintable(showcaseFramesDir));
+    if (!showcaseKeyframesDir.isEmpty())
+      QVERIFY2(QDir().mkpath(showcaseKeyframesDir), qPrintable(showcaseKeyframesDir));
+  }
+
+  int frameSeq = 0;
+  auto grabFrame = [&](const QString &keyframeName = {}) {
+    if (!recordFrames)
+      return;
+    QCoreApplication::processEvents();
+    window->requestUpdate();
+    QTest::qWait(50);
+    QCoreApplication::processEvents();
+    const QImage img = window->grabWindow();
+    if (!img.isNull()) {
+      ++frameSeq;
+      const QString fpath = QDir(showcaseFramesDir)
+                                .filePath(QStringLiteral("frame_%1.png")
+                                              .arg(frameSeq, 5, 10, QLatin1Char('0')));
+      img.save(fpath, "PNG");
+      if (!keyframeName.isEmpty() && !showcaseKeyframesDir.isEmpty()) {
+        img.save(QDir(showcaseKeyframesDir).filePath(keyframeName), "PNG");
+      }
+    }
+  };
+  auto captureBurst = [&](int count, const QString &midKeyframe = {}) {
+    for (int i = 0; i < count; ++i)
+      grabFrame((!midKeyframe.isEmpty() && i == count / 2) ? midKeyframe : QString());
+  };
+
+  if (!cad->isEnvironmentAvailable(nullptr, true))
+    QSKIP("build123d venv not available on this host");
+
+  const QString gearScript = QStringLiteral(
+      "from build123d import *\n"
+      "import math\n"
+      "PARAMS = {\n"
+      "    'teeth': 24,       # min=12, max=40, step=1, unit=齿, label=齿数\n"
+      "    'module': 2.2,     # min=1.5, max=4.0, step=0.1, unit=mm, label=模数\n"
+      "    'thickness': 10.0, # min=5.0, max=25.0, step=0.5, unit=mm, label=齿厚\n"
+      "    'hub_dia': 24.0,   # min=14.0, max=36.0, step=1.0, unit=mm, label=轮毂外径\n"
+      "    'bore_dia': 10.0,  # min=5.0, max=18.0, step=0.5, unit=mm, label=轴孔直径\n"
+      "}\n"
+      "z = int(PARAMS['teeth'])\n"
+      "m = float(PARAMS['module'])\n"
+      "rp = m * z / 2.0\n"
+      "ra = rp + m * 0.9\n"
+      "rd = max(8.0, rp - m * 1.15)\n"
+      "h = float(PARAMS['thickness'])\n"
+      "pts = []\n"
+      "sa = 2.0 * math.pi / z\n"
+      "for i in range(z):\n"
+      "    a0 = i * sa\n"
+      "    pts.append((rd * math.cos(a0 - 0.34 * sa), rd * math.sin(a0 - 0.34 * sa)))\n"
+      "    pts.append((rp * math.cos(a0 - 0.20 * sa), rp * math.sin(a0 - 0.20 * sa)))\n"
+      "    pts.append((ra * math.cos(a0 - 0.11 * sa), ra * math.sin(a0 - 0.11 * sa)))\n"
+      "    pts.append((ra * math.cos(a0 + 0.11 * sa), ra * math.sin(a0 + 0.11 * sa)))\n"
+      "    pts.append((rp * math.cos(a0 + 0.20 * sa), rp * math.sin(a0 + 0.20 * sa)))\n"
+      "    pts.append((rd * math.cos(a0 + 0.34 * sa), rd * math.sin(a0 + 0.34 * sa)))\n"
+      "with BuildPart() as part:\n"
+      "    with BuildSketch():\n"
+      "        Polygon(*pts)\n"
+      "    extrude(amount=h)\n"
+      "    STEP('拉伸 24 齿主体')\n"
+      "    with Locations((0, 0, h)):\n"
+      "        Cylinder(radius=PARAMS['hub_dia'] / 2.0, height=7.0, align=(Align.CENTER, Align.CENTER, Align.MIN))\n"
+      "    STEP('长出中心凸台轮毂')\n"
+      "    Cylinder(radius=PARAMS['bore_dia'] / 2.0, height=h + 12.0, align=(Align.CENTER, Align.CENTER, Align.MIN), mode=Mode.SUBTRACT)\n"
+      "    with Locations((PARAMS['bore_dia'] / 2.0, 0, 0)):\n"
+      "        Box(3.2, 3.6, h + 12.0, align=(Align.CENTER, Align.CENTER, Align.MIN), mode=Mode.SUBTRACT)\n"
+      "    STEP('切除键槽轴孔')\n"
+      "    hole_ring = (PARAMS['hub_dia'] / 2.0 + rd) * 0.52\n"
+      "    hole_r = max(2.8, (rd - PARAMS['hub_dia'] / 2.0) * 0.28)\n"
+      "    with PolarLocations(hole_ring, 5):\n"
+      "        Cylinder(radius=hole_r, height=h + 2.0, align=(Align.CENTER, Align.CENTER, Align.MIN), mode=Mode.SUBTRACT)\n"
+      "    STEP('阵列镂空 5 个减重孔')\n"
+      "RESULT = part.part\n");
+
+  const QString hookScript = QStringLiteral(
+      "from build123d import *\n"
+      "PARAMS = {\n"
+      "    'desk_thickness': 28.0,  # min=15.0, max=55.0, step=1.0, unit=mm, label=桌面厚度\n"
+      "    'hook_width': 35.0,      # min=20.0, max=60.0, step=1.0, unit=mm, label=挂钩宽度\n"
+      "    'wall': 6.0,             # min=4.0, max=12.0, step=0.5, unit=mm, label=结构壁厚\n"
+      "    'arm_length': 44.0,      # min=25.0, max=70.0, step=1.0, unit=mm, label=托臂长度\n"
+      "}\n"
+      "dt = float(PARAMS['desk_thickness'])\n"
+      "w = float(PARAMS['hook_width'])\n"
+      "t = float(PARAMS['wall'])\n"
+      "arm = float(PARAMS['arm_length'])\n"
+      "jaw = 36.0\n"
+      "with BuildPart() as part:\n"
+      "    with BuildSketch(Plane.XZ):\n"
+      "        with BuildLine():\n"
+      "            Polyline((0, 0), (jaw + t, 0), (jaw + t, t), (t, t), (t, t + dt), (jaw + t, t + dt), (jaw + t, 2 * t + dt), (0, 2 * t + dt), close=True)\n"
+      "        make_face()\n"
+      "    extrude(amount=w / 2.0, both=True)\n"
+      "    STEP('生成 C 型桌面夹爪')\n"
+      "    with Locations((-arm / 2.0, 0, t / 2.0)):\n"
+      "        Box(arm + t, w, t, align=(Align.CENTER, Align.CENTER, Align.CENTER))\n"
+      "    with Locations((-arm - t / 2.0, 0, 0)):\n"
+      "        Box(t, w, 16.0, align=(Align.CENTER, Align.CENTER, Align.MIN))\n"
+      "    STEP('拉伸耳机托臂')\n"
+      "    fillet(part.edges().filter_by(Axis.Y), radius=min(2.2, t * 0.36))\n"
+      "    STEP('倒圆角与防滑挡边')\n"
+      "RESULT = part.part\n");
+
+  int senderStage = 0;
+  aiRuntime->setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &, const QByteArray &,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+          -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        const int st = ++senderStage;
+        if (st == 1 || st == 3) {
+          QJsonObject args;
+          args.insert(QStringLiteral("name"),
+                      st == 1 ? QStringLiteral("24齿正齿轮") : QStringLiteral("桌面耳机挂钩"));
+          args.insert(QStringLiteral("script"), st == 1 ? gearScript : hookScript);
+          QJsonObject fn;
+          fn.insert(QStringLiteral("name"), QStringLiteral("cad_build_parametric"));
+          fn.insert(QStringLiteral("arguments"),
+                    QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)));
+          QJsonObject tc;
+          tc.insert(QStringLiteral("index"), 0);
+          tc.insert(QStringLiteral("id"), QStringLiteral("call_%1").arg(st));
+          tc.insert(QStringLiteral("type"), QStringLiteral("function"));
+          tc.insert(QStringLiteral("function"), fn);
+          QJsonObject delta;
+          delta.insert(QStringLiteral("tool_calls"), QJsonArray{tc});
+          QJsonObject choice;
+          choice.insert(QStringLiteral("delta"), delta);
+          choice.insert(QStringLiteral("finish_reason"), QStringLiteral("tool_calls"));
+          QJsonObject chunkObj;
+          chunkObj.insert(QStringLiteral("choices"), QJsonArray{choice});
+          onChunk("data: " + QJsonDocument(chunkObj).toJson(QJsonDocument::Compact) + "\n\n"
+                  "data: [DONE]\n\n");
+          onFinished(200, {});
+        } else {
+          const QString summary = (st == 2)
+              ? QStringLiteral("已生成 **24齿正齿轮** 参数化 B-Rep 模型，并导出水密 STL 与精确 STEP。可通过底部进度条逐步回放 4 道建模工序，或在右侧卡片实时调节齿数、模数与轴孔尺寸。")
+              : QStringLiteral("已生成 **桌面耳机挂钩**（适配 28 mm 桌面厚度），并完成 3 步工序建模。拖动右侧参数滑块可实时加宽挂钩或适配更厚桌面。");
+          QJsonObject delta;
+          delta.insert(QStringLiteral("content"), summary);
+          QJsonObject choice;
+          choice.insert(QStringLiteral("delta"), delta);
+          choice.insert(QStringLiteral("finish_reason"), QStringLiteral("stop"));
+          QJsonObject chunkObj;
+          chunkObj.insert(QStringLiteral("choices"), QJsonArray{choice});
+          onChunk("data: " + QJsonDocument(chunkObj).toJson(QJsonDocument::Compact) + "\n\n"
+                  "data: [DONE]\n\n");
+          onFinished(200, {});
+        }
+        return {};
+      });
+
+  // Act 1: Prepare page + ChatSidebar open showing quick prompts.
+  captureBurst(25, QStringLiteral("video_keyframe_01.png"));
+
+  // Act 2: Build 24-tooth Spur Gear & watch 4-step timeline advance live on Metal plate.
+  QVERIFY(QMetaObject::invokeMethod(
+      aiVm, "sendMessage",
+      Q_ARG(QString, QStringLiteral("请参数化建模一个 24 齿正齿轮（带凸台轮毂、键槽轴孔和 5 个减重孔）"))));
+  QTRY_VERIFY_WITH_TIMEOUT(cad->timelineVisible(), 15000);
+  QTRY_VERIFY_WITH_TIMEOUT(
+      find("cadBuildTimelineBar") && find("cadBuildTimelineBar")->isVisible(), 5000);
+  QTRY_VERIFY_WITH_TIMEOUT(
+      find("cadParametricCard") && find("cadParametricCard")->isVisible(), 5000);
+  viewport->requestZoom(3.6f);
+
+  if (recordFrames) {
+    // Capture step-by-step progression (steps 1..4 at 550ms each -> ~2.6s).
+    captureBurst(12, QStringLiteral("video_keyframe_02.png"));  // Step 1-2
+    captureBurst(16, QStringLiteral("video_keyframe_03.png"));  // Step 2-3
+    captureBurst(28);                                           // Step 3-4 finish
+  } else {
+    QTRY_COMPARE_WITH_TIMEOUT(cad->activeTimelineStep(), 3, 5000);
+  }
+  QCOMPARE(cad->activeTimelineStepCount(), 4);
+  QCOMPARE(cad->activeTimelineStep(), 3);
+
+  // Verify interactive step scrubbing + replay + close buttons on TimelineBar.
+  QVERIFY(clickItemCenter(window, find("cadTimelineStepNode_0")));
+  QCOMPARE(cad->activeTimelineStep(), 0);
+  QCOMPARE(cad->timelinePlaying(), false);
+  QVERIFY(clickItemCenter(window, find("cadTimelineStepNode_3")));
+  QCOMPARE(cad->activeTimelineStep(), 3);
+
+  // Act 3: Smoothly orbit around finished 24-tooth gear + toggle 4-view preview.
+  if (recordFrames) {
+    const QPointF vpCenter = viewport->mapToScene(
+        QPointF(viewport->width() * 0.22, viewport->height() * 0.22));
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, vpCenter.toPoint());
+    for (int i = 0; i < 45; ++i) {
+      const QPoint pt(int(vpCenter.x()) + i * 4, int(vpCenter.y()) + (i < 22 ? i : 44 - i));
+      QTest::mouseMove(window, pt);
+      grabFrame(i == 22 ? QStringLiteral("video_keyframe_04.png") : QString());
+    }
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier,
+                        QPoint(int(vpCenter.x()) + 180, int(vpCenter.y())));
+
+    if (auto *quadBtn = find("cadQuadViewToggleButton")) {
+      QVERIFY(clickItemCenter(window, quadBtn));
+      captureBurst(36, QStringLiteral("video_keyframe_05.png"));
+      QVERIFY(clickItemCenter(window, quadBtn));
+      captureBurst(8);
+    }
+  }
+
+  // Act 4: Build Desk Headphone Hook (28mm) -> watch build steps -> live param widen (28->38mm, 35->45mm).
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QVERIFY(QMetaObject::invokeMethod(
+      aiVm, "sendMessage",
+      Q_ARG(QString, QStringLiteral("再生成一个 28 mm 桌面厚度的耳机挂钩，带圆角和防滑挡边"))));
+  QTRY_VERIFY_WITH_TIMEOUT(cad->timelineVisible() && cad->activeTimelineStepCount() == 3, 15000);
+  viewport->requestZoom(1.8f);
+  if (recordFrames) {
+    captureBurst(44);
+  } else {
+    QTRY_COMPARE_WITH_TIMEOUT(cad->activeTimelineStep(), 2, 5000);
+  }
+  const QString hookCadId = cad->activeTimelineCadId();
+  QVERIFY(!hookCadId.isEmpty());
+
+  QVERIFY(clickItemCenter(window, find("cadTimelineCloseButton")));
+  QTRY_VERIFY_WITH_TIMEOUT(!cad->timelineVisible(), 5000);
+
+  QSignalSpy asyncDone(cad, &OWzx::CadParametricService::asyncBuildCompleted);
+  cad->requestAsyncParamUpdate(
+      hookCadId,
+      QVariantMap{{QStringLiteral("desk_thickness"), 38.0},
+                  {QStringLiteral("hook_width"), 45.0}});
+  QTRY_VERIFY_WITH_TIMEOUT(asyncDone.count() >= 1, 15000);
+  captureBurst(36, QStringLiteral("video_keyframe_06.png"));
+
+  const auto updatedHook = cad->recordByCadId(hookCadId);
+  QVERIFY(updatedHook.has_value());
+  QCOMPARE(updatedHook->revision, 2);
+  QVERIFY(qAbs(updatedHook->geometry.sizeMm.y() - 45.0f) < 0.2f);
+  QVERIFY(qAbs(updatedHook->geometry.sizeMm.z() - 50.0f) < 0.2f);
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
 }
 
 

@@ -43,6 +43,7 @@ Item {
     property int sidebarDockArea: 0
     property var sidebarToggleRequested: null
     property var sidebarWidthChanged: null
+    property real rightOverlayWidth: 0
 
     focus: true
 
@@ -231,6 +232,7 @@ Item {
         sidebarDockArea: root.sidebarDockArea
         sidebarToggleRequested: root.sidebarToggleRequested
         sidebarWidthChanged: root.sidebarWidthChanged
+        rightOverlayWidth: root.rightOverlayWidth
     }
 
     // ═══ Preview slot (G-code preview) ═══════════════════════════════════════

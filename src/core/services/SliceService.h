@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <atomic>
+#include <functional>
 #include <vector>
 
 // Phase 108 (FMAP-01): PartPlate.h declares the OWzx::FilamentMapMode enum
@@ -415,6 +416,7 @@ public:
   QString plateExtruderLengthLabel(int plateIndex, int extruderId) const;
   QString plateExtruderWeightLabel(int plateIndex, int extruderId) const;
 
+  void setPreSliceHook(std::function<void()> hook) { preSliceHook_ = std::move(hook); }
   Q_INVOKABLE void startSlice(const QString &projectName);
   void startCurrentPlate(const OWzx::CalibrationMaterial &material);
   Q_INVOKABLE void startSlicePlate(int plateIndex);
@@ -675,6 +677,7 @@ private:
 
   /// App settings service for persisted bed size.
   AppSettingsService *appSettings_ = nullptr;
+  std::function<void()> preSliceHook_;
 
   void startSliceJobs(const QList<int> &plateIndices, bool batch,
                       const OWzx::CalibrationMaterial &material = {});

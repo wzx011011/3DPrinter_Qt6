@@ -160,6 +160,65 @@ class Build123dSandboxTests(unittest.TestCase):
             self.assertGreater(res["errorLine"], 0)
             self.assertIn("fillet", res["stderr"])
 
+    @unittest.skipUnless(HAS_BUILD123D, "build123d is not installed in this Python interpreter")
+    def test_build_steps_capture_auto_and_explicit_step_snapshots(self) -> None:
+        # 1) Multi-feature script without explicit STEP() calls -> automatic step capture.
+        with tempfile.TemporaryDirectory() as tmp:
+            res_auto = run_runner(
+                L_BRACKET_SCRIPT,
+                os.path.join(tmp, "auto"),
+                ["--name", "L_Bracket_Auto"],
+            )
+            self.assertTrue(res_auto["ok"], res_auto)
+            steps = res_auto.get("buildSteps", [])
+            self.assertGreaterEqual(len(steps), 3, f"Expected >=3 auto buildSteps, got {steps}")
+            self.assertEqual(steps[-1]["stlPath"], res_auto["stlPath"])
+            for idx, st in enumerate(steps):
+                self.assertEqual(st["index"], idx)
+                self.assertTrue(st["title"])
+                self.assertTrue(os.path.isfile(st["stlPath"]), f"Missing step STL: {st}")
+                self.assertGreater(st["triangleCount"], 0)
+                self.assertGreater(st["volumeCm3"], 0.0)
+            # First Box has less volume than the union of both Boxes (step 1).
+            self.assertLess(steps[0]["volumeCm3"], steps[1]["volumeCm3"])
+
+        # 2) Multi-feature script with explicit STEP("...") calls -> preserves human titles.
+        explicit_script = """from build123d import *
+
+PARAMS = {
+    "radius": 20.0,
+    "height": 8.0,
+    "bore": 8.0,
+}
+
+with BuildPart() as part:
+    Cylinder(radius=PARAMS["radius"], height=PARAMS["height"], align=(Align.CENTER, Align.CENTER, Align.MIN))
+    STEP("拉伸圆柱主体")
+    with Locations((0, 0, PARAMS["height"])):
+        Cylinder(radius=PARAMS["radius"] * 0.5, height=5.0, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    STEP("长出中心凸台")
+    Cylinder(radius=PARAMS["bore"] / 2.0, height=PARAMS["height"] + 10.0, align=(Align.CENTER, Align.CENTER, Align.MIN), mode=Mode.SUBTRACT)
+    STEP("切除中心轴孔")
+
+RESULT = part.part
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            res_exp = run_runner(
+                explicit_script,
+                os.path.join(tmp, "explicit"),
+                ["--name", "Explicit_Part"],
+            )
+            self.assertTrue(res_exp["ok"], res_exp)
+            steps = res_exp.get("buildSteps", [])
+            self.assertEqual(
+                [s["title"] for s in steps],
+                ["拉伸圆柱主体", "长出中心凸台", "切除中心轴孔"],
+            )
+            self.assertEqual(steps[-1]["stlPath"], res_exp["stlPath"])
+            for st in steps:
+                self.assertTrue(os.path.isfile(st["stlPath"]))
+                self.assertGreater(st["triangleCount"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

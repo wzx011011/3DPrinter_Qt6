@@ -274,6 +274,22 @@ CadBuildResult runSandboxProcess(const QString &pythonExe,
       res.paramSchema.append(parseParamDescriptor(v.toObject()));
   }
 
+  const QJsonArray stepsArr = payload.value(QStringLiteral("buildSteps")).toArray();
+  for (const QJsonValue &v : stepsArr) {
+    if (!v.isObject())
+      continue;
+    const QJsonObject so = v.toObject();
+    CadBuildStep step;
+    step.index = so.value(QStringLiteral("index")).toInt(res.buildSteps.size());
+    step.title = so.value(QStringLiteral("title")).toString();
+    step.stlPath = so.value(QStringLiteral("stlPath")).toString();
+    step.triangleCount = so.value(QStringLiteral("triangleCount")).toInt(0);
+    step.volumeCm3 = so.value(QStringLiteral("volumeCm3")).toDouble(0.0);
+    step.elapsedMs = so.value(QStringLiteral("elapsedMs")).toInt(0);
+    if (!step.stlPath.isEmpty())
+      res.buildSteps.append(step);
+  }
+
   if (payload.contains(QStringLiteral("geometry"))) {
     res.geometry = parseGeometryCheck(payload.value(QStringLiteral("geometry")).toObject());
     CadParametricService::evaluateBedFit(res.geometry, bedWidthMm, bedDepthMm, bedHeightMm);
@@ -408,6 +424,21 @@ QVariantMap CadGeometryCheck::toVariantMap() const {
   return toJson().toVariantMap();
 }
 
+QJsonObject CadBuildStep::toJson() const {
+  QJsonObject o;
+  o.insert(QStringLiteral("index"), index);
+  o.insert(QStringLiteral("title"), title);
+  o.insert(QStringLiteral("stlPath"), stlPath);
+  o.insert(QStringLiteral("triangleCount"), triangleCount);
+  o.insert(QStringLiteral("volumeCm3"), volumeCm3);
+  o.insert(QStringLiteral("elapsedMs"), elapsedMs);
+  return o;
+}
+
+QVariantMap CadBuildStep::toVariantMap() const {
+  return toJson().toVariantMap();
+}
+
 QJsonObject CadBuildResult::toJson() const {
   QJsonObject o;
   o.insert(QStringLiteral("ok"), ok);
@@ -439,6 +470,12 @@ QJsonObject CadBuildResult::toJson() const {
   for (const CadParamDescriptor &p : paramSchema)
     schemaArr.append(p.toJson());
   o.insert(QStringLiteral("paramSchema"), schemaArr);
+  if (!buildSteps.isEmpty()) {
+    QJsonArray stepsArr;
+    for (const CadBuildStep &s : buildSteps)
+      stepsArr.append(s.toJson());
+    o.insert(QStringLiteral("buildSteps"), stepsArr);
+  }
   if (geometry.valid)
     o.insert(QStringLiteral("geometry"), geometry.toJson());
   o.insert(QStringLiteral("elapsedMs"), elapsedMs);
@@ -461,6 +498,10 @@ QJsonObject CadParametricRecord::toJson(int resolvedObjectIndex) const {
   for (const CadParamDescriptor &p : paramSchema)
     schemaArr.append(p.toJson());
   o.insert(QStringLiteral("paramSchema"), schemaArr);
+  QJsonArray stepsArr;
+  for (const CadBuildStep &s : buildSteps)
+    stepsArr.append(s.toJson());
+  o.insert(QStringLiteral("buildSteps"), stepsArr);
   o.insert(QStringLiteral("geometry"), geometry.toJson());
   return o;
 }
@@ -476,6 +517,10 @@ CadParametricService::CadParametricService(ProjectService *project,
     : QObject(parent) {
   qRegisterMetaType<OWzx::CadBuildResult>("OWzx::CadBuildResult");
   qRegisterMetaType<OWzx::CadQuadViewSnapshot>("OWzx::CadQuadViewSnapshot");
+  timelineTimer_ = new QTimer(this);
+  timelineTimer_->setInterval(550);
+  connect(timelineTimer_, &QTimer::timeout, this,
+          &CadParametricService::advanceTimelineStep);
   workRootDir_ = std::make_unique<QTemporaryDir>(
       QDir::temp().filePath(QStringLiteral("owzx_cad_XXXXXX")));
   setProjectService(project);
@@ -505,6 +550,8 @@ void CadParametricService::setProjectService(ProjectService *project) {
 }
 
 CadParametricService::~CadParametricService() {
+  if (timelineTimer_)
+    timelineTimer_->stop();
   if (projectDestroyedConn_)
     disconnect(projectDestroyedConn_);
   if (project_)
@@ -699,6 +746,7 @@ QString CadParametricService::registerRecord(const CadBuildResult &buildResult,
                                              const QString &script,
                                              quint64 stableId,
                                              int objectIndex) {
+  closeTimeline(true);
   CadParametricRecord rec;
   rec.cadId = QUuid::createUuid().toString(QUuid::WithoutBraces).left(12);
   rec.stableId = stableId;
@@ -708,6 +756,7 @@ QString CadParametricService::registerRecord(const CadBuildResult &buildResult,
   rec.initialParams = buildResult.params;
   rec.params = buildResult.params;
   rec.paramSchema = buildResult.paramSchema;
+  rec.buildSteps = buildResult.buildSteps;
   rec.stepPath = buildResult.stepPath;
   rec.stlPath = buildResult.stlPath;
   rec.geometry = buildResult.geometry;
@@ -726,12 +775,17 @@ QString CadParametricService::registerRecord(const CadBuildResult &buildResult,
     emit lastErrorChanged();
   }
   emit recordsChanged();
+  if (rec.buildSteps.size() > 1) {
+    startTimelineReplay(rec.cadId, true);
+    emit timelineFocusRequested(objectIndex);
+  }
   return rec.cadId;
 }
 
 bool CadParametricService::updateRecordFromBuild(
     const QString &cadId, const CadBuildResult &buildResult, quint64 stableId,
     int objectIndex) {
+  closeTimeline(false);
   auto it = records_.find(cadId);
   if (it == records_.end())
     return false;
@@ -742,6 +796,8 @@ bool CadParametricService::updateRecordFromBuild(
     rec.lastObjectIndex = objectIndex;
   rec.params = buildResult.params;
   rec.paramSchema = buildResult.paramSchema;
+  if (!buildResult.buildSteps.isEmpty())
+    rec.buildSteps = buildResult.buildSteps;
   rec.stepPath = buildResult.stepPath;
   rec.stlPath = buildResult.stlPath;
   rec.geometry = buildResult.geometry;
@@ -765,6 +821,7 @@ bool CadParametricService::restoreRecordSnapshot(
     const QString &cadId, const CadParametricRecord &snapshot) {
   if (cadId.isEmpty())
     return false;
+  closeTimeline(false);
   if (!records_.contains(cadId))
     recordOrder_.append(cadId);
   records_.insert(cadId, snapshot);
@@ -842,6 +899,7 @@ QList<CadParametricRecord> CadParametricService::allRecords() const {
 }
 
 void CadParametricService::clearRecords() {
+  closeTimeline(false);
   if (records_.isEmpty() && quadViewCache_.isEmpty())
     return;
   records_.clear();
@@ -1118,6 +1176,7 @@ QVariantMap CadParametricService::effectiveMergedParams(
 
 void CadParametricService::requestAsyncParamUpdate(
     const QString &cadId, const QVariantMap &newParams) {
+  closeTimeline(true);
   const auto rec = recordByCadId(cadId);
   if (!rec.has_value()) {
     emit asyncBuildFailed(cadId, QStringLiteral("Unknown parametric CAD id: %1").arg(cadId));
@@ -1192,6 +1251,187 @@ void CadParametricService::cancelAsyncUpdate() {
     busy_ = false;
     emit busyChanged();
   }
+}
+
+int CadParametricService::activeTimelineStepCount() const {
+  if (activeTimelineCadId_.isEmpty())
+    return 0;
+  const auto it = records_.constFind(activeTimelineCadId_);
+  return it != records_.constEnd() ? it.value().buildSteps.size() : 0;
+}
+
+QVariantList CadParametricService::activeTimelineSteps() const {
+  QVariantList out;
+  if (activeTimelineCadId_.isEmpty())
+    return out;
+  const auto it = records_.constFind(activeTimelineCadId_);
+  if (it == records_.constEnd())
+    return out;
+  out.reserve(it.value().buildSteps.size());
+  for (const CadBuildStep &step : it.value().buildSteps)
+    out.append(step.toVariantMap());
+  return out;
+}
+
+QString CadParametricService::activeTimelineTitle() const {
+  if (activeTimelineCadId_.isEmpty() || activeTimelineStep_ < 0)
+    return {};
+  const auto it = records_.constFind(activeTimelineCadId_);
+  if (it == records_.constEnd() ||
+      activeTimelineStep_ >= it.value().buildSteps.size()) {
+    return {};
+  }
+  return it.value().buildSteps.at(activeTimelineStep_).title;
+}
+
+void CadParametricService::startTimelineReplay(const QString &cadId,
+                                                 bool autoPlay) {
+  if (timelineTimer_)
+    timelineTimer_->stop();
+
+  const auto rec = recordByCadId(cadId);
+  if (!rec.has_value() || rec->buildSteps.isEmpty()) {
+    closeTimeline(false);
+    return;
+  }
+
+  activeTimelineCadId_ = cadId;
+  activeTimelineStep_ = 0;
+  timelineVisible_ = true;
+  timelinePlaying_ = autoPlay && rec->buildSteps.size() > 1;
+  emit timelineChanged();
+
+  const int objIdx = resolveObjectIndex(*rec);
+  const QString &stepStl = rec->buildSteps.first().stlPath;
+  if (objIdx >= 0 && !stepStl.isEmpty() && QFileInfo::exists(stepStl))
+    emit timelineStepMeshRequested(objIdx, stepStl);
+
+  if (timelinePlaying_ && timelineTimer_)
+    timelineTimer_->start(550);
+}
+
+void CadParametricService::selectTimelineStep(int stepIndex) {
+  if (!timelineVisible_ || activeTimelineCadId_.isEmpty())
+    return;
+  const auto rec = recordByCadId(activeTimelineCadId_);
+  if (!rec.has_value() || stepIndex < 0 ||
+      stepIndex >= rec->buildSteps.size()) {
+    return;
+  }
+
+  if (timelineTimer_)
+    timelineTimer_->stop();
+  timelinePlaying_ = false;
+  activeTimelineStep_ = stepIndex;
+  emit timelineChanged();
+
+  const int objIdx = resolveObjectIndex(*rec);
+  const QString &stepStl = rec->buildSteps.at(stepIndex).stlPath;
+  if (objIdx >= 0 && !stepStl.isEmpty() && QFileInfo::exists(stepStl))
+    emit timelineStepMeshRequested(objIdx, stepStl);
+}
+
+void CadParametricService::toggleTimelinePlay() {
+  if (!timelineVisible_ || activeTimelineCadId_.isEmpty())
+    return;
+  const auto rec = recordByCadId(activeTimelineCadId_);
+  if (!rec.has_value() || rec->buildSteps.size() <= 1)
+    return;
+
+  if (timelinePlaying_) {
+    if (timelineTimer_)
+      timelineTimer_->stop();
+    timelinePlaying_ = false;
+    emit timelineChanged();
+    return;
+  }
+
+  if (activeTimelineStep_ >= rec->buildSteps.size() - 1) {
+    startTimelineReplay(activeTimelineCadId_, true);
+    return;
+  }
+
+  timelinePlaying_ = true;
+  emit timelineChanged();
+  if (timelineTimer_)
+    timelineTimer_->start(550);
+}
+
+void CadParametricService::closeTimeline(bool restoreFinal) {
+  if (timelineTimer_)
+    timelineTimer_->stop();
+
+  const bool hadState =
+      timelineVisible_ || !activeTimelineCadId_.isEmpty() ||
+      activeTimelineStep_ != -1 || timelinePlaying_;
+  const QString prevCadId = activeTimelineCadId_;
+  const int prevStep = activeTimelineStep_;
+
+  int restoreObjIdx = -1;
+  QString restoreStlPath;
+  if (restoreFinal && !prevCadId.isEmpty()) {
+    if (const auto rec = recordByCadId(prevCadId)) {
+      const bool onNonFinalStep =
+          rec->buildSteps.isEmpty() ||
+          (prevStep >= 0 && prevStep < rec->buildSteps.size() - 1);
+      if (onNonFinalStep && !rec->stlPath.isEmpty() &&
+          QFileInfo::exists(rec->stlPath)) {
+        restoreObjIdx = resolveObjectIndex(*rec);
+        restoreStlPath = rec->stlPath;
+      }
+    }
+  }
+
+  activeTimelineCadId_.clear();
+  activeTimelineStep_ = -1;
+  timelinePlaying_ = false;
+  timelineVisible_ = false;
+
+  if (hadState)
+    emit timelineChanged();
+  if (restoreObjIdx >= 0 && !restoreStlPath.isEmpty())
+    emit timelineStepMeshRequested(restoreObjIdx, restoreStlPath);
+}
+
+void CadParametricService::ensureFinalGeometryActive() {
+  if (timelineVisible_ || activeTimelineStep_ >= 0)
+    closeTimeline(true);
+}
+
+void CadParametricService::advanceTimelineStep() {
+  if (!timelineVisible_ || activeTimelineCadId_.isEmpty()) {
+    closeTimeline(false);
+    return;
+  }
+  const auto rec = recordByCadId(activeTimelineCadId_);
+  if (!rec.has_value() || rec->buildSteps.isEmpty()) {
+    closeTimeline(false);
+    return;
+  }
+
+  const int nextStep = activeTimelineStep_ + 1;
+  if (nextStep >= rec->buildSteps.size()) {
+    if (timelineTimer_)
+      timelineTimer_->stop();
+    if (timelinePlaying_) {
+      timelinePlaying_ = false;
+      emit timelineChanged();
+    }
+    return;
+  }
+
+  activeTimelineStep_ = nextStep;
+  if (nextStep >= rec->buildSteps.size() - 1) {
+    if (timelineTimer_)
+      timelineTimer_->stop();
+    timelinePlaying_ = false;
+  }
+  emit timelineChanged();
+
+  const int objIdx = resolveObjectIndex(*rec);
+  const QString &stepStl = rec->buildSteps.at(nextStep).stlPath;
+  if (objIdx >= 0 && !stepStl.isEmpty() && QFileInfo::exists(stepStl))
+    emit timelineStepMeshRequested(objIdx, stepStl);
 }
 
 }  // namespace OWzx

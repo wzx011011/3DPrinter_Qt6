@@ -907,6 +907,8 @@ void SliceService::startCurrentPlate(const OWzx::CalibrationMaterial &material)
     calibConfig_ = {};
     return;
   }
+  if (preSliceHook_)
+    preSliceHook_();
   if (!projectService_ || !projectService_->currentPlateCanSlice())
   {
     failSliceStart(QStringLiteral("Current plate is outside the printable area"));
@@ -919,6 +921,8 @@ void SliceService::startSlicePlate(int plateIndex)
 {
   if (slicing() || exportActive_)
     return;
+  if (preSliceHook_)
+    preSliceHook_();
   if (!projectService_ || !projectService_->setCurrentPlateIndex(plateIndex))
   {
     failSliceStart(QStringLiteral("Invalid plate selection"));
@@ -936,6 +940,8 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
 {
   if (slicing() || exportActive_ || !projectService_)
     return;
+  if (preSliceHook_)
+    preSliceHook_();
 
   // Decide what needs slicing before disturbing the active preview, the
   // per-plate Print slots or the one-shot calibration parameters.

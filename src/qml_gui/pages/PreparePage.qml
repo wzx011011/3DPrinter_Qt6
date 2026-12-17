@@ -40,6 +40,7 @@ Item {
     // sidebar 操作回调 (转发到 Backend, 由 main.qml 注入)
     property var sidebarToggleRequested: null
     property var sidebarWidthChanged: null
+    property real rightOverlayWidth: 0
     focus: true
     // CANVAS-FOCUS: upstream plater letter keys are canvas events -- they
     // reach GLCanvas3D only while the canvas is the focused child. This page
@@ -692,30 +693,17 @@ Item {
         // the pinned values.
 
                 PrepareTransformPanels {
-                    anchors.fill: parent
-                    z: 10
-                    editorVm: root.editorVm
-                    viewport3d: root.viewport3d
-                    gizmoPanelTopOffset: root.gizmoPanelTopOffset
-                    settingsVm: root.settingsVm
+                    anchors.fill: parent; z: 10; editorVm: root.editorVm
+                    viewport3d: root.viewport3d; gizmoPanelTopOffset: root.gizmoPanelTopOffset; settingsVm: root.settingsVm
                 }
-
                 PrepareCutPanels {
-                    anchors.fill: parent
-                    z: 10
-                    editorVm: root.editorVm
-                    viewport3d: root.viewport3d
-                    gizmoPanelTopOffset: root.gizmoPanelTopOffset
+                    anchors.fill: parent; z: 10; editorVm: root.editorVm
+                    viewport3d: root.viewport3d; gizmoPanelTopOffset: root.gizmoPanelTopOffset
                 }
-
                 PreparePaintPanels {
-                    anchors.fill: parent
-                    z: 10
-                    editorVm: root.editorVm
-                    viewport3d: root.viewport3d
-                    gizmoPanelTopOffset: root.gizmoPanelTopOffset
+                    anchors.fill: parent; z: 10; editorVm: root.editorVm
+                    viewport3d: root.viewport3d; gizmoPanelTopOffset: root.gizmoPanelTopOffset
                 }
-
                 PrepareTextureDisplacementPanel {
                     anchors.fill: parent; z: 10; editorVm: root.editorVm
                     viewport3d: root.viewport3d; gizmoPanelTopOffset: root.gizmoPanelTopOffset
@@ -724,22 +712,23 @@ Item {
                     anchors.fill: parent; z: 10; editorVm: root.editorVm
                     viewport3d: root.viewport3d; gizmoPanelTopOffset: root.gizmoPanelTopOffset
                 }
-
                 PrepareMeasureAndMeshPanels {
-                    anchors.fill: parent
-                    z: 10
-                    editorVm: root.editorVm
-                    viewport3d: root.viewport3d
-                    gizmoPanelTopOffset: root.gizmoPanelTopOffset
-                    settingsVm: root.settingsVm
+                    anchors.fill: parent; z: 10; editorVm: root.editorVm
+                    viewport3d: root.viewport3d; gizmoPanelTopOffset: root.gizmoPanelTopOffset; settingsVm: root.settingsVm
                 }
-
                 PrepareEmbossAndTextPanels {
-                    anchors.fill: parent
-                    z: 10
+                    anchors.fill: parent; z: 10; editorVm: root.editorVm
+                    viewport3d: root.viewport3d; gizmoPanelTopOffset: root.gizmoPanelTopOffset
+                }
+                CadBuildTimelineBar {
+                    z: 15
+                    readonly property real freeLeft: 170
+                    readonly property real freeRight: Math.max(freeLeft + 320, parent.width - root.rightOverlayWidth - Theme.spacingLG)
+                    availableWidth: freeRight - freeLeft
+                    x: Math.round(freeLeft + (availableWidth - width) * 0.5)
+                    anchors { bottom: parent.bottom; bottomMargin: Theme.spacingLG }
                     editorVm: root.editorVm
                     viewport3d: root.viewport3d
-                    gizmoPanelTopOffset: root.gizmoPanelTopOffset
                 }
             } // end viewportArea
 

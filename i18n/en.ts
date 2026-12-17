@@ -11898,6 +11898,34 @@ This discards this preset's overrides and uses the global configuration.</transl
         <source>检测环境</source>
         <translation>Check Env</translation>
     </message>
+        <message>
+            <source>服务商快捷预设</source>
+            <translation>Provider Quick Presets</translation>
+        </message>
+        <message>
+            <source>自定义</source>
+            <translation>Custom</translation>
+        </message>
+        <message>
+            <source>智谱 GLM (Anthropic 兼容)</source>
+            <translation>Zhipu GLM (Anthropic Compatible)</translation>
+        </message>
+        <message>
+            <source>DeepSeek (OpenAI 兼容)</source>
+            <translation>DeepSeek (OpenAI Compatible)</translation>
+        </message>
+        <message>
+            <source>通义千问 (OpenAI 兼容)</source>
+            <translation>Qwen (OpenAI Compatible)</translation>
+        </message>
+        <message>
+            <source>Gemini (OpenAI 兼容)</source>
+            <translation>Gemini (OpenAI Compatible)</translation>
+        </message>
+        <message>
+            <source>本地 Ollama (免密钥)</source>
+            <translation>Local Ollama (No Key)</translation>
+        </message>
 </context>
     <context>
         <name>PrepareContextMenus</name>
@@ -25196,5 +25224,32 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
         <source>需检查流形</source>
         <translation>Check Manifold</translation>
     </message>
+        <message>
+            <source>▶ 重播过程</source>
+            <translation>▶ Replay Steps</translation>
+        </message>
 </context>
+    <context>
+        <name>CadBuildTimelineBar</name>
+        <message>
+            <source>AI 建模过程</source>
+            <translation>AI Modeling Timeline</translation>
+        </message>
+        <message>
+            <source>⏸ 暂停</source>
+            <translation>⏸ Pause</translation>
+        </message>
+        <message>
+            <source>▶ 重播</source>
+            <translation>▶ Replay</translation>
+        </message>
+        <message>
+            <source>关闭建模过程</source>
+            <translation>Close modeling timeline</translation>
+        </message>
+        <message>
+            <source>第 %1/%2 步</source>
+            <translation>Step %1/%2</translation>
+        </message>
+    </context>
 </TS>

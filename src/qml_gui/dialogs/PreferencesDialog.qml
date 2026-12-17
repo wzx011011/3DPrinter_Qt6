@@ -1204,6 +1204,44 @@ CxDialog {
                         }
                     }
 
+                    // Provider quick presets
+                    RowLayout {
+                        spacing: 16
+                        Text { text: qsTr("服务商快捷预设"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
+                        CxComboBox {
+                            id: aiProviderPresetCombo
+                            objectName: "aiProviderPresetCombo"
+                            Accessible.name: qsTr("服务商快捷预设")
+                            Layout.preferredWidth: 320
+                            readonly property var presets: [
+                                { label: qsTr("自定义"), baseUrl: "", model: "" },
+                                { label: qsTr("智谱 GLM (Anthropic 兼容)"), baseUrl: "https://open.bigmodel.cn/api/anthropic", model: "glm-5.3-flash" },
+                                { label: qsTr("DeepSeek (OpenAI 兼容)"), baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+                                { label: qsTr("通义千问 (OpenAI 兼容)"), baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-vl-max" },
+                                { label: "Claude (Anthropic)", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-20250514" },
+                                { label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1" },
+                                { label: qsTr("Gemini (OpenAI 兼容)"), baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-pro" },
+                                { label: qsTr("本地 Ollama (免密钥)"), baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5-coder:14b" }
+                            ]
+                            model: presets.map((p) => p.label)
+                            currentIndex: {
+                                const url = String(root.settingsVm.aiBaseUrl || "").trim()
+                                const mdl = String(root.settingsVm.aiModel || "").trim()
+                                for (let i = 1; i < presets.length; ++i) {
+                                    if (presets[i].baseUrl === url && (presets[i].model === mdl || mdl.length === 0))
+                                        return i
+                                }
+                                return 0
+                            }
+                            onActivated: (idx) => {
+                                if (idx > 0 && idx < presets.length) {
+                                    root.settingsVm.setAiBaseUrl(presets[idx].baseUrl)
+                                    root.settingsVm.setAiModel(presets[idx].model)
+                                }
+                            }
+                        }
+                    }
+
                     // Base URL
                     RowLayout {
                         spacing: 16
