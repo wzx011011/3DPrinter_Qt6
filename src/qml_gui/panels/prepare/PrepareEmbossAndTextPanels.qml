@@ -1,6 +1,7 @@
 import QtQuick
 pragma ComponentBehavior: Bound
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import OWzx
 
@@ -245,7 +246,29 @@ Item {
                 Text { text: qsTr("SVG 导入"); color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSM; font.bold: true; Layout.alignment: Qt.AlignHCenter }
 
                 Text { text: qsTr("文件路径"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
-                CxTextField { Layout.preferredWidth: 140; implicitHeight: 22; font.pixelSize: Theme.fontSizeXS; text: root.editorVm ? root.editorVm.svgFilePath : ""; placeholderText: qsTr("选择 SVG 文件..."); enabled: false }
+                RowLayout {
+                    spacing: 4
+                    CxTextField {
+                        Layout.preferredWidth: 120
+                        implicitHeight: 22
+                        font.pixelSize: Theme.fontSizeXS
+                        text: root.editorVm ? root.editorVm.svgFilePath : ""
+                        placeholderText: qsTr("选择 SVG 文件...")
+                        onEditingFinished: if (root.editorVm) root.editorVm.svgFilePath = text
+                    }
+                    CxButton {
+                        text: qsTr("浏览")
+                        compact: true
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: svgFileDialog.open()
+                    }
+                }
+                FileDialog {
+                    id: svgFileDialog
+                    title: qsTr("导入 SVG")
+                    nameFilters: ["SVG (*.svg)"]
+                    onAccepted: if (root.editorVm) root.editorVm.svgFilePath = Backend.urlToLocalPath(selectedFile)
+                }
 
                 Text { text: qsTr("缩放"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
                 CxSpinBox { Layout.preferredWidth: 80; value: root.editorVm ? root.editorVm.svgScale : 1; from: 1; to: 100; onValueModified: if (root.editorVm) root.editorVm.svgScale = value }

@@ -1181,6 +1181,231 @@ QVariantList EditorViewModel::extrudersColors() const
   return out;
 }
 
+namespace {
+
+int countSupportFacetsFromEngine(const ProjectService *projectService,
+                                 OWzx::PaintEngine *engine,
+                                 Slic3r::EnforcerBlockerType targetState)
+{
+  if (!projectService || !engine)
+    return 0;
+  int total = 0;
+  for (int oi = 0; oi < projectService->modelCount(); ++oi) {
+    const int volumes = projectService->objectVolumeCount(oi);
+    for (int vi = 0; vi < volumes; ++vi) {
+      const auto *selector = engine->cachedSelectorForVolume(oi, vi);
+      if (!selector && projectService->hasPaintOnModelVolume(oi, vi, PaintKind::Support)) {
+        if (auto *loaded = engine->ensureSelector(oi, vi)) {
+          projectService->deserializePaintIntoSelector(oi, vi, PaintKind::Support, *loaded);
+          selector = loaded;
+        }
+      }
+      // Counting the leaves does not require materializing a second triangle mesh.
+      if (selector)
+        total += selector->num_facets(targetState);
+    }
+  }
+  return total;
+}
+
+}  // namespace
+
+void EditorViewModel::clearSupportPaintOnSelection()
+{
+  const int obj = primarySelectedSourceIndex(this);
+  if (obj >= 0 && projectService_ && projectService_->rawModel()
+      && size_t(obj) < projectService_->rawModel()->objects.size()) {
+    const auto *mo = projectService_->rawModel()->objects[size_t(obj)];
+    QList<std::pair<int, QByteArray>> beforeSnaps;
+    if (mo) {
+      beforeSnaps.reserve(int(mo->volumes.size()));
+      for (int vi = 0; vi < int(mo->volumes.size()); ++vi) {
+        if (mo->volumes[size_t(vi)])
+          beforeSnaps.append({vi, projectService_->capturePaintSnapshot(obj, vi, int(PaintKind::Support))});
+      }
+    }
+    if (OWzx::PaintEngine *engine = cachedPaintEngineForKind(int(PaintKind::Support)))
+      engine->clearObject(obj);
+    for (auto &entry : m_paintData) {
+      if (entry.objectIndex == obj)
+        entry.clearAll();
+    }
+    for (const auto &[vi, _] : beforeSnaps)
+      projectService_->clearPaintOnModelVolume(obj, vi, PaintKind::Support);
+
+    QList<PaintCommand *> cmds;
+    for (const auto &[vi, before] : beforeSnaps) {
+      const QByteArray after = projectService_->capturePaintSnapshot(obj, vi, int(PaintKind::Support));
+      if (!before.isEmpty() && after != before) {
+        auto *cmd = new PaintCommand(obj, vi, int(PaintKind::Support), before, projectService_, this);
+        cmd->setNewResult(after);
+        cmds.append(cmd);
+      }
+    }
+    if (!cmds.isEmpty()) {
+      if (m_undoManager) {
+        // Macro prevents mergeWith from collapsing Clear into the previous stroke.
+        m_undoManager->beginMacro(tr("Clear Support Paint"));
+        for (PaintCommand *cmd : cmds)
+          m_undoManager->push(cmd);
+        m_undoManager->endMacro();
+      } else {
+        qDeleteAll(cmds);
+      }
+      invalidateSliceResultsForPlate(projectService_->plateIndexForObject(obj));
+    }
+  }
+  emitPaintClusterChanged();
+  emit paintDataChanged();
+}
+
+void EditorViewModel::clearSeamPaintOnSelection()
+{
+  const int obj = primarySelectedSourceIndex(this);
+  if (obj >= 0 && projectService_ && projectService_->rawModel()
+      && size_t(obj) < projectService_->rawModel()->objects.size()) {
+    const auto *mo = projectService_->rawModel()->objects[size_t(obj)];
+    QList<std::pair<int, QByteArray>> beforeSnaps;
+    if (mo) {
+      beforeSnaps.reserve(int(mo->volumes.size()));
+      for (int vi = 0; vi < int(mo->volumes.size()); ++vi) {
+        if (mo->volumes[size_t(vi)])
+          beforeSnaps.append({vi, projectService_->capturePaintSnapshot(obj, vi, int(PaintKind::Seam))});
+      }
+    }
+    if (OWzx::PaintEngine *engine = cachedPaintEngineForKind(int(PaintKind::Seam)))
+      engine->clearObject(obj);
+    for (const auto &[vi, _] : beforeSnaps)
+      projectService_->clearPaintOnModelVolume(obj, vi, PaintKind::Seam);
+
+    QList<PaintCommand *> cmds;
+    for (const auto &[vi, before] : beforeSnaps) {
+      const QByteArray after = projectService_->capturePaintSnapshot(obj, vi, int(PaintKind::Seam));
+      if (!before.isEmpty() && after != before) {
+        auto *cmd = new PaintCommand(obj, vi, int(PaintKind::Seam), before, projectService_, this);
+        cmd->setNewResult(after);
+        cmds.append(cmd);
+      }
+    }
+    if (!cmds.isEmpty()) {
+      if (m_undoManager) {
+        m_undoManager->beginMacro(tr("Clear Seam Paint"));
+        for (PaintCommand *cmd : cmds)
+          m_undoManager->push(cmd);
+        m_undoManager->endMacro();
+      } else {
+        qDeleteAll(cmds);
+      }
+      invalidateSliceResultsForPlate(projectService_->plateIndexForObject(obj));
+    }
+  }
+  emitPaintClusterChanged();
+  emit paintDataChanged();
+}
+
+bool EditorViewModel::clearMmuSegmentation()
+{
+  const int obj = primarySelectedSourceIndex(this);
+  if (obj >= 0 && projectService_ && projectService_->rawModel()
+      && size_t(obj) < projectService_->rawModel()->objects.size()) {
+    const auto *mo = projectService_->rawModel()->objects[size_t(obj)];
+    QList<std::pair<int, QByteArray>> beforeSnaps;
+    if (mo) {
+      beforeSnaps.reserve(int(mo->volumes.size()));
+      for (int vi = 0; vi < int(mo->volumes.size()); ++vi) {
+        if (mo->volumes[size_t(vi)])
+          beforeSnaps.append({vi, projectService_->capturePaintSnapshot(obj, vi, int(PaintKind::Mmu))});
+      }
+    }
+    if (OWzx::PaintEngine *engine = cachedPaintEngineForKind(int(PaintKind::Mmu)))
+      engine->clearObject(obj);
+    for (const auto &[vi, _] : beforeSnaps)
+      projectService_->clearPaintOnModelVolume(obj, vi, PaintKind::Mmu);
+
+    QList<PaintCommand *> cmds;
+    for (const auto &[vi, before] : beforeSnaps) {
+      const QByteArray after = projectService_->capturePaintSnapshot(obj, vi, int(PaintKind::Mmu));
+      if (!before.isEmpty() && after != before) {
+        auto *cmd = new PaintCommand(obj, vi, int(PaintKind::Mmu), before, projectService_, this);
+        cmd->setNewResult(after);
+        cmds.append(cmd);
+      }
+    }
+    if (!cmds.isEmpty()) {
+      if (m_undoManager) {
+        m_undoManager->beginMacro(tr("Clear Color Paint"));
+        for (PaintCommand *cmd : cmds)
+          m_undoManager->push(cmd);
+        m_undoManager->endMacro();
+      } else {
+        qDeleteAll(cmds);
+      }
+      invalidateSliceResultsForPlate(projectService_->plateIndexForObject(obj));
+    }
+  }
+  emit stateChanged();
+  emit paintDataChanged();
+  return true;
+}
+
+int EditorViewModel::enforcedSupportCount() const
+{
+  if (projectService_ && projectService_->modelCount() > 0) {
+    if (OWzx::PaintEngine *engine = ensurePaintEngineForKind(int(PaintKind::Support)))
+      return countSupportFacetsFromEngine(projectService_, engine, Slic3r::EnforcerBlockerType::ENFORCER);
+  }
+  int total = 0;
+  for (const auto &obj : m_paintData)
+    total += obj.enforcedCount();
+  return total;
+}
+
+int EditorViewModel::blockedSupportCount() const
+{
+  if (projectService_ && projectService_->modelCount() > 0) {
+    if (OWzx::PaintEngine *engine = ensurePaintEngineForKind(int(PaintKind::Support)))
+      return countSupportFacetsFromEngine(projectService_, engine, Slic3r::EnforcerBlockerType::BLOCKER);
+  }
+  int total = 0;
+  for (const auto &obj : m_paintData)
+    total += obj.blockedCount();
+  return total;
+}
+
+int EditorViewModel::totalPaintedTriangleCount() const
+{
+  if (projectService_ && projectService_->modelCount() > 0)
+    return enforcedSupportCount() + blockedSupportCount();
+  int total = 0;
+  for (const auto &obj : m_paintData)
+    for (const auto &tri : obj.triangles)
+      if (tri.state != OWzx::SupportPaintState::None) ++total;
+  return total;
+}
+
+void EditorViewModel::setTriangleSupportState(int objectIndex, int triangleIndex, int paintState)
+{
+  for (auto &obj : m_paintData) {
+    if (obj.objectIndex == objectIndex) {
+      obj.setTriangleState(triangleIndex,
+                           static_cast<OWzx::SupportPaintState>(paintState));
+      emit paintDataChanged();
+      return;
+    }
+  }
+  OWzx::ObjectPaintData newObj;
+  newObj.objectIndex = objectIndex;
+  newObj.setTriangleState(triangleIndex,
+                           static_cast<OWzx::SupportPaintState>(paintState));
+  m_paintData.push_back(newObj);
+  emit paintDataChanged();
+}
+
+void EditorViewModel::clearAllPaintData()
+{
+  clearSupportPaintOnSelection();
+}
+
 // Phase 114 (MEASURE-03): out-of-line destructor so the unique_ptr<MeasureEngine>
 // member (forward-declared in the header) destroys where MeasureEngine is
 // complete. Empty body -- unique_ptr + the Qt parent-child ownership handle

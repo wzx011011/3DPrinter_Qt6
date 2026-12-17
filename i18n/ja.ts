@@ -5459,6 +5459,18 @@ Note: ノズル 温度, ベッド 温度 と 最大 volumetric 速度 significan
     </context>
     <context>
         <name>EditorViewModel</name>
+    <message>
+        <source>Clear Color Paint</source>
+        <translation>カラーペイントをクリア</translation>
+    </message>
+    <message>
+        <source>Clear Seam Paint</source>
+        <translation>シームペイントをクリア</translation>
+    </message>
+    <message>
+        <source>Clear Support Paint</source>
+        <translation>サポートペイントをクリア</translation>
+    </message>
         <message>
             <source>Auto Drop</source>
             <translation>自動でプレートに接地</translation>
@@ -12876,6 +12888,10 @@ This permanently removes the plugin folder.</source>
     </context>
     <context>
         <name>PrepareEmbossAndTextPanels</name>
+    <message>
+        <source>浏览</source>
+        <translation>参照</translation>
+    </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareEmbossAndTextPanels.qml" line="29" />
             <source>文字浮雕</source>

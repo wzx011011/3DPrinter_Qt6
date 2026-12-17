@@ -12,6 +12,7 @@ import OWzx
 // consistent with the other Cx* tool dialogs).
 CxDialog {
     id: root
+    objectName: "preferencesDialog"
     dialogTitle: qsTr("偏好设置")
     width: 920
     height: 640
@@ -64,7 +65,7 @@ CxDialog {
     property bool updateCheckOk: false
 
     Connections {
-        target: root.Backend
+        target: Backend
         function onUpdateCheckFinished(ok, available, message) {
             root.updateCheckOk = ok
             root.updateCheckMessage = message
@@ -374,7 +375,7 @@ CxDialog {
                             text: Number(root.settingsVm.stepLinearDeflection).toFixed(3)
                             onEditingFinished: {
                                 root.settingsVm.setStepLinearDeflection(Number(text))
-                                text = Number(root.settingsVm.stepLinearDeflection).toFixed(3)
+                                text = Qt.binding(function() { return Number(root.settingsVm.stepLinearDeflection).toFixed(3) })
                             }
                         }
                         Text { text: "mm"; color: Theme.textTertiary; font.pixelSize: Theme.fontSizeSM }
@@ -387,7 +388,7 @@ CxDialog {
                             text: Number(root.settingsVm.stepAngleDeflection).toFixed(2)
                             onEditingFinished: {
                                 root.settingsVm.setStepAngleDeflection(Number(text))
-                                text = Number(root.settingsVm.stepAngleDeflection).toFixed(2)
+                                text = Qt.binding(function() { return Number(root.settingsVm.stepAngleDeflection).toFixed(2) })
                             }
                         }
                     }
@@ -1042,6 +1043,18 @@ CxDialog {
                         font.pixelSize: Theme.fontSizeXS
                         wrapMode: Text.Wrap
                         Layout.preferredWidth: 400
+                    }
+
+                    // Developer Mode toggle (accessible from Advanced so the
+                    // gated Developer category can actually be unlocked).
+                    RowLayout {
+                        spacing: 16
+                        Text { text: qsTr("开发者模式"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
+                        CxSwitch {
+                            objectName: "advancedDeveloperModeSwitch"
+                            checked: root.settingsVm.developerMode
+                            onToggled: root.settingsVm.setDeveloperMode(checked)
+                        }
                     }
                 }
 

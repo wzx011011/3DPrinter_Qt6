@@ -908,43 +908,18 @@ void SimplifyCommand::redo()
 
 // ── AddVolumeCommand ──────────────────────────────────────────────────────
 
-AddVolumeCommand::AddVolumeCommand(int objectIndex, int operationType, const QString &param,
-                                   ProjectService *service, EditorViewModel *viewModel,
-                                   QUndoCommand *parent)
+AddVolumeCommand::AddVolumeCommand(int objectIndex, ProjectService *service, EditorViewModel *viewModel)
     : QUndoCommand(QObject::tr("Add Volume")),
-      m_objectIndex(objectIndex), m_operationType(operationType), m_param(param),
-      m_volumeCountBefore(0), m_service(service), m_viewModel(viewModel)
+      m_objectIndex(objectIndex), m_service(service), m_viewModel(viewModel)
 {
-  Q_UNUSED(parent)
-  // Capture volume count before the add operation
-  m_volumeCountBefore = m_service ? m_service->objectVolumeCount(m_objectIndex) : 0;
-}
-
-void AddVolumeCommand::setVolumeCountBefore(int count)
-{
-  m_volumeCountBefore = count;
 }
 
 void AddVolumeCommand::undo()
 {
-  if (!m_service)
+  if (!m_service || !m_volumeId || m_service->undoObjectId(m_objectIndex) != m_hostId
+      || m_service->volumeStableId(m_objectIndex, m_volumeIndex) != m_volumeId
+      || !m_service->takeAddedVolume(m_objectIndex, m_volumeIndex, m_detached))
     return;
-
-  if (m_operationType == 1) {
-    if (m_service->undoObjectId(m_objectIndex) == m_svgHostId
-        && m_service->takeAddedSvg(m_objectIndex, m_volumeCountBefore, m_detachedSvg) && m_viewModel)
-      QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
-    return;
-  }
-  // Remove the last added volume (the one we added in this command)
-  // We look for volumes beyond m_volumeCountBefore
-  int currentCount = m_service->objectVolumeCount(m_objectIndex);
-  while (currentCount > m_volumeCountBefore)
-  {
-    m_service->deleteObjectVolume(m_objectIndex, currentCount - 1);
-    --currentCount;
-  }
-
   if (m_viewModel)
     QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
 }
@@ -964,12 +939,24 @@ UpdateVolumeMeshCommand::UpdateVolumeMeshCommand(int objectIndex, int volumeInde
 {
   Q_UNUSED(parent)
   if (m_service)
+  {
     m_before = m_service->captureVolumeMeshSnapshot(objectIndex, volumeIndex);
+    m_beforeTextCfg = m_service->volumeTextConfiguration(objectIndex, volumeIndex);
+  }
 }
 
 void UpdateVolumeMeshCommand::setAfterSnapshot(const QByteArray &after)
 {
   m_after = after;
+}
+
+void UpdateVolumeMeshCommand::setAfterState(const QByteArray &after,
+                                            const QString &afterName,
+                                            const QVariantMap &afterTextCfg)
+{
+  m_after = after;
+  m_afterVolumeName = afterName;
+  m_afterTextCfg = afterTextCfg;
 }
 
 void UpdateVolumeMeshCommand::setVolumeType(int type)
@@ -981,8 +968,8 @@ void UpdateVolumeMeshCommand::undo()
 {
   if (!m_service || m_before.isEmpty())
     return;
-  m_service->restoreVolumeSnapshot(m_objectIndex, m_volumeIndex, m_before,
-                                   m_volumeName, m_volumeType);
+  m_service->replaceVolumeMeshSnapshot(m_objectIndex, m_volumeIndex, m_before,
+                                       m_volumeName, m_beforeTextCfg);
   if (m_viewModel)
     QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
 }
@@ -998,8 +985,9 @@ void UpdateVolumeMeshCommand::redo()
     m_firstRedoDone = true;
     return;
   }
-  m_service->restoreVolumeSnapshot(m_objectIndex, m_volumeIndex, m_after,
-                                   m_volumeName, m_volumeType);
+  const QString &name = m_afterVolumeName.isEmpty() ? m_volumeName : m_afterVolumeName;
+  m_service->replaceVolumeMeshSnapshot(m_objectIndex, m_volumeIndex, m_after,
+                                       name, m_afterTextCfg);
   if (m_viewModel)
     QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
 }
@@ -1007,37 +995,22 @@ void UpdateVolumeMeshCommand::redo()
 
 void AddVolumeCommand::redo()
 {
-  // The initial redo is a no-op (volume was already added before push).
-  // For subsequent redos after undo, re-execute the add operation. The skip
-  // used to be only a comment, so every text/emboss/SVG add was applied twice
-  // (FB-R4-06: duplicate "AB" volume right after the first Execute).
+  if (!m_service)
+    return;
   if (!m_firstRedoDone)
   {
-    if (m_operationType == 1 && m_service)
-      m_svgHostId = m_service->undoObjectId(m_objectIndex);
+    // QUndoStack pushes after the append. Other edits may have happened
+    // between dispatching an asynchronous text job and this GUI-thread commit.
+    m_hostId = m_service->undoObjectId(m_objectIndex);
+    m_volumeIndex = m_service->objectVolumeCount(m_objectIndex) - 1;
+    m_volumeId = m_service->volumeStableId(m_objectIndex, m_volumeIndex);
     m_firstRedoDone = true;
     return;
   }
-  if (!m_service)
+  if (m_service->undoObjectId(m_objectIndex) != m_hostId
+      || !m_service->restoreAddedVolume(m_objectIndex, m_volumeIndex, m_detached))
     return;
-
-  switch (m_operationType)
-  {
-  case 0: // text
-    m_service->addTextVolume(m_objectIndex, m_param);
-    break;
-  case 1: // svg
-    // Redo preserves the imported geometry and depth even if the original
-    // file has since moved or changed.
-    if (m_service->undoObjectId(m_objectIndex) != m_svgHostId
-        || !m_service->restoreAddedSvg(m_objectIndex, m_volumeCountBefore, m_detachedSvg))
-      return;
-    break;
-  case 2: // emboss (same as text for volume add)
-    m_service->addTextVolume(m_objectIndex, m_param);
-    break;
-  }
-
+  m_volumeId = m_service->volumeStableId(m_objectIndex, m_volumeIndex);
   if (m_viewModel)
     QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
 }

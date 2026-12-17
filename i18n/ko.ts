@@ -5459,6 +5459,18 @@ Note: 노즐 온도, 베드 온도 및 최대 volumetric 속도 significantly af
     </context>
     <context>
         <name>EditorViewModel</name>
+    <message>
+        <source>Clear Color Paint</source>
+        <translation>색상 페인팅 지우기</translation>
+    </message>
+    <message>
+        <source>Clear Seam Paint</source>
+        <translation>심 페인팅 지우기</translation>
+    </message>
+    <message>
+        <source>Clear Support Paint</source>
+        <translation>서포트 페인팅 지우기</translation>
+    </message>
         <message>
             <source>Auto Drop</source>
             <translation>베드에 자동으로 내리기</translation>
@@ -12876,6 +12888,10 @@ This permanently removes the plugin folder.</source>
     </context>
     <context>
         <name>PrepareEmbossAndTextPanels</name>
+    <message>
+        <source>浏览</source>
+        <translation>찾아보기</translation>
+    </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareEmbossAndTextPanels.qml" line="29" />
             <source>文字浮雕</source>

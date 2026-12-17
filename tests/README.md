@@ -897,3 +897,10 @@ Metal 首轮右键菜单定位失败，单项复跑通过。测试补充检查�
 - 后续复核发现 `build/mac73gate` 未覆盖提交中的全部断言。`build/mac73-ualVjm/ui.log` 复现 3MF 几何厚 10 mm、投影深度仅 1 mm。修复见 `b7f08d21`，`build/mac73-27yBMQ` 中第二实例正面偏心拖入、锁盘拒绝、两实例撤销重做、重开后相对宿主六个边界和 3.5 mm 几何及投影深度均通过。拖入使用 Qt 窗口事件，未经过 Finder。
 - `build/mac73metal-vWCa07/ui.log` 记录相同代码在 Apple M6 Metal 上运行准备页拖放、涂绘裁剪、测量、导航、多盘预览五项，含初始化和清理 7/7。见 `svg_surface_redo.png`、`six-beds.png` 和三张盘预览。第 1、6、回 1 盘至下一次交换为 107、65、64 ms，含轮询，回 1 时缓存命中、零重建及上传。
 - `build/mac73final-a5xzdD` 构建后离屏 CTest 29/29（259.76 秒），QtTest 1396 通过、无失败或跳过。三轮 PerfBench 中位数为 200 万面加载 49 ms、展开 10 ms、拾取一致，40 万面切片 480 ms、预览解析 35 ms、250 层。`inputs`、`changed` 和 `binaries` 记录并行修改，运行期间另一任务重建了 ViewModelSmokeTests，其余 29 个二进制复核哈希相同。这次记录不能替代后续合并态验收。
+
+### MAC-74 至 MAC-76 离线交互与工具收尾
+
+- **MAC-74（涂绘清除、计数与布尔切片失效）**：`PreparePaintPanels.qml` 支撑“清除全部”改调 `clearSupportPaintOnSelection`；支撑、接缝、MMU 三项清除迁移至 `EditorPaintAndMeasure.cpp`，使用独立撤销宏避免与前一笔 `PaintCommand` 合并，并失效所属盘切片；`enforcedSupportCount`/`blockedSupportCount` 改读真实 `PaintEngine`/`supported_facets`；`booleanExecute` 成功后失效当前盘切片。`ViewModelSmokeTests::paintStrokeUndoRestoresFacets` 覆盖三类清除、独立撤销重做与真实支撑计数。
+- **MAC-75（浮雕/SVG/简化部件编辑与异步浮雕撤销）**：`canActivateGizmo` 在选中文字/SVG/模型部件时保持浮雕/SVG/简化可用；右键“Edit text”切至 mode 12（`GizmoEmboss`）；`UpdateVolumeMeshCommand` 改为修改前捕获并通过 `ProjectService::replaceVolumeMeshSnapshot` 原位恢复网格与 `text_configuration`；`embossSelectedAsync` 支持原位编辑、补齐撤销与切片失效、按稳定宿主 ID 守卫并去重信号连接；`PrepareEmbossAndTextPanels.qml` 为 SVG 面板补齐文件浏览并使 `svgScale` 生效。`ViewModelSmokeTests::embossInPlaceRegeneratesTextVolume` 覆盖原位编辑撤销重做及连续两次异步浮雕的单次信号与两步撤销。
+- **MAC-76（偏好设置更新回调、开发者模式入口与 STEP 绑定）**：`PreferencesDialog.qml` 修复检查更新 `Connections` 目标为全局 `Backend`，在“高级”分类补充“开发者模式”开关解除分类 8 显隐死锁，STEP 偏差输入框改用 `Qt.binding`。`QmlInteractiveUiTests::navigationPreferencesDriveSharedViewport` 离屏点击验证分类 8 显隐切换及 `updateCheckFinished` 信号更新文案。
+- `build/mac76gate` 记录干净合并态全量构建、离屏 CTest 29/29（260.39 秒），QtTest 27 套合计 1,396 通过、0 失败、0 跳过；六语 `i18n_audit.py --strict` 各覆盖 3,860 源串、零缺失零未完成；三轮同机 `PerfBench` 中位数为 200 万面加载 52 ms（109/50/52）、展开 10 ms、拾取三轮一致，40 万面切片 485 ms（486/481/485）、预览解析 36 ms、250 层。

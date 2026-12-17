@@ -3627,6 +3627,8 @@ private:
   bool m_embossCurveProjection = false;
   // Phase 196 (FEAT-01): true while an async emboss job is in flight.
   bool m_embossRunning = false;
+  bool m_embossSignalsConnected = false;
+  int m_pendingEmbossObjectIndex = -1;
   // Phase 158 (EMBO-F02): SVG depth-modifier (Z-scale on the imported mesh).
   float m_svgDepthModifier = 1.0f;
   // MeshBoolean (对齐上游 GLGizmoMeshBoolean)

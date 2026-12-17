@@ -5459,6 +5459,18 @@ Zu hinzufügen Profile für mehr Drucker, gehen zu Drucker Auswahl</translation>
     </context>
     <context>
         <name>EditorViewModel</name>
+    <message>
+        <source>Clear Color Paint</source>
+        <translation>Farbmalerei löschen</translation>
+    </message>
+    <message>
+        <source>Clear Seam Paint</source>
+        <translation>Nahtmalerei löschen</translation>
+    </message>
+    <message>
+        <source>Clear Support Paint</source>
+        <translation>Stützmalerei löschen</translation>
+    </message>
         <message>
             <source>Auto Drop</source>
             <translation>Automatisch auf Druckbett absenken</translation>
@@ -12883,6 +12895,10 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
     </context>
     <context>
         <name>PrepareEmbossAndTextPanels</name>
+    <message>
+        <source>浏览</source>
+        <translation>Durchsuchen</translation>
+    </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareEmbossAndTextPanels.qml" line="29" />
             <source>文字浮雕</source>

@@ -995,8 +995,8 @@ Item {
         CxMenuItem {
             text: qsTr("Edit text")
             enabled: root.ctxAvail("textEdit")
-                     && (root.editorVm.availableGizmoMask & (1 << 16)) !== 0
-            onTriggered: root.requestActivateGizmo(16)
+                     && (root.editorVm.availableGizmoMask & (1 << 12)) !== 0
+            onTriggered: root.requestActivateGizmo(12)
         }
         CxMenuItem {
             text: qsTr("Delete") + "\t" + qsTr("Del")

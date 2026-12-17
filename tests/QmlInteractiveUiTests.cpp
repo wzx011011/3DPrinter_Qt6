@@ -10203,6 +10203,21 @@ void QmlInteractiveUiTests::navigationPreferencesDriveSharedViewport()
   for (const auto key : {Qt::Key_1, Qt::Key_Period, Qt::Key_5, Qt::Key_Return})
     QTest::keyClick(window, key);
   QTRY_COMPARE(view->cameraOrbitMultiplier(), 1.5);
+  // MAC-76: Developer Mode toggle in Advanced unlocks category 8, and update
+  // check signal reaches PreferencesDialog via global Backend.
+  QVERIFY(!find("preferenceCategory8") || !find("preferenceCategory8")->isVisible());
+  QVERIFY(find("preferenceCategory7") && find("preferenceCategory7")->isVisible());
+  QVERIFY(clickItemCenter(window, find("preferenceCategory7")));
+  auto *devSwitch = find("advancedDeveloperModeSwitch");
+  QVERIFY(devSwitch && devSwitch->isVisible());
+  QVERIFY(clickItemCenter(window, devSwitch));
+  QTRY_VERIFY(find("preferenceCategory8") && find("preferenceCategory8")->isVisible());
+  QVERIFY(clickItemCenter(window, devSwitch));
+  QTRY_VERIFY(!find("preferenceCategory8") || !find("preferenceCategory8")->isVisible());
+  auto *prefsDlg = window->findChild<QObject *>(QStringLiteral("preferencesDialog"));
+  QVERIFY(prefsDlg);
+  emit backend_->updateCheckFinished(true, false, QStringLiteral("MAC76-OK"));
+  QTRY_COMPARE(prefsDlg->property("updateCheckMessage").toString(), QStringLiteral("MAC76-OK"));
   QTest::keyClick(window, Qt::Key_Escape);
   QTRY_VERIFY(!find("cameraNavStyleCombo") || !find("cameraNavStyleCombo")->isVisible());
   const auto eye = view->cameraEye();

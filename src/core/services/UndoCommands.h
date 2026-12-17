@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QUndoCommand>
+#include <QVariantMap>
 #include <array>
 #include <QByteArray>
 #include <QVector3D>
@@ -536,6 +537,8 @@ public:
 
   /// Call AFTER the update succeeded with the post-update snapshot.
   void setAfterSnapshot(const QByteArray &after);
+  void setAfterState(const QByteArray &after, const QString &afterName,
+                     const QVariantMap &afterTextCfg);
   void setVolumeType(int type);
 
   void undo() override;
@@ -546,9 +549,12 @@ private:
   int m_objectIndex;
   int m_volumeIndex;
   QString m_volumeName;
+  QString m_afterVolumeName;
   int m_volumeType = 0;
   QByteArray m_before;
   QByteArray m_after;
+  QVariantMap m_beforeTextCfg;
+  QVariantMap m_afterTextCfg;
   bool m_firstRedoDone = false;
   ProjectService *m_service;
   EditorViewModel *m_viewModel;
@@ -557,24 +563,16 @@ private:
 class AddVolumeCommand : public QUndoCommand
 {
 public:
-  /// operationType: 0=text, 1=svg, 2=emboss
-  AddVolumeCommand(int objectIndex, int operationType, const QString &param,
-                   ProjectService *service, EditorViewModel *viewModel,
-                   QUndoCommand *parent = nullptr);
-
-  /// Call after add succeeds to record the volume count before add (for undo).
-  void setVolumeCountBefore(int count);
-
+  AddVolumeCommand(int objectIndex, ProjectService *service, EditorViewModel *viewModel);
   void undo() override;
   void redo() override;
 
 private:
   int m_objectIndex;
-  int m_operationType;  ///< 0=text, 1=svg, 2=emboss
-  QString m_param;       ///< text string, SVG volume name, or emboss text
-  std::shared_ptr<Slic3r::ModelVolume> m_detachedSvg;
-  quint64 m_svgHostId = 0;
-  int m_volumeCountBefore;
+  int m_volumeIndex = -1;
+  quint64 m_hostId = 0;
+  quint64 m_volumeId = 0;
+  std::shared_ptr<Slic3r::ModelVolume> m_detached;
   ProjectService *m_service;
   EditorViewModel *m_viewModel;
   /// QUndoStack::push() calls redo() once while the volume is already added.

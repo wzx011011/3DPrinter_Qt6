@@ -716,6 +716,80 @@ bool ProjectService::restoreVolumeSnapshot(int objectIndex, int volumeIndex,
   }
 }
 
+bool ProjectService::replaceVolumeMeshSnapshot(int objectIndex, int volumeIndex,
+                                               const QByteArray &snapshot,
+                                               const QString &volName,
+                                               const QVariantMap &textConfig)
+{
+  if (loading_ || !model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+    return false;
+  auto *obj = model_->objects[size_t(objectIndex)];
+  if (!obj || volumeIndex < 0 || size_t(volumeIndex) >= obj->volumes.size()
+      || !obj->volumes[size_t(volumeIndex)] || snapshot.isEmpty())
+    return false;
+
+  const int kHeaderBytes = int(4 * sizeof(int32_t) + 16 * sizeof(double));
+  if (snapshot.size() < kHeaderBytes)
+    return false;
+
+  int offset = 0;
+  int32_t vCount = 0, iCount = 0, snapType = 0, snapExtruder = -1;
+  std::memcpy(&vCount, snapshot.constData() + offset, sizeof(int32_t)); offset += sizeof(int32_t);
+  std::memcpy(&iCount, snapshot.constData() + offset, sizeof(int32_t)); offset += sizeof(int32_t);
+  std::memcpy(&snapType, snapshot.constData() + offset, sizeof(int32_t)); offset += sizeof(int32_t);
+  std::memcpy(&snapExtruder, snapshot.constData() + offset, sizeof(int32_t)); offset += sizeof(int32_t);
+  Q_UNUSED(snapType)
+  if (vCount <= 0 || iCount <= 0
+      || offset + vCount * 3 * int(sizeof(float)) + iCount * 3 * int(sizeof(int32_t)) > snapshot.size())
+    return false;
+
+  Slic3r::Transform3d trafo = Slic3r::Transform3d::Identity();
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c)
+    {
+      double v = 0.0;
+      std::memcpy(&v, snapshot.constData() + offset, sizeof(double));
+      offset += sizeof(double);
+      trafo(r, c) = v;
+    }
+
+  indexed_triangle_set restored;
+  restored.vertices.resize(size_t(vCount));
+  restored.indices.resize(size_t(iCount));
+  std::memcpy(restored.vertices.data(), snapshot.constData() + offset, vCount * 3 * sizeof(float));
+  offset += vCount * 3 * sizeof(float);
+  std::memcpy(restored.indices.data(), snapshot.constData() + offset, iCount * 3 * sizeof(int32_t));
+
+  auto *vol = obj->volumes[size_t(volumeIndex)];
+  vol->set_mesh(Slic3r::TriangleMesh(std::move(restored)));
+  vol->set_transformation(trafo);
+  if (!volName.isEmpty())
+    vol->name = volName.toStdString();
+  if (snapExtruder >= 0)
+    vol->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(snapExtruder));
+  if (textConfig.value(QStringLiteral("valid")).toBool())
+  {
+    Slic3r::TextConfiguration tc = vol->text_configuration.value_or(Slic3r::TextConfiguration{});
+    tc.text = textConfig.value(QStringLiteral("text")).toString().toStdString();
+    tc.style.path = textConfig.value(QStringLiteral("fontPath")).toString().toStdString();
+    tc.style.prop.size_in_mm = float(textConfig.value(QStringLiteral("height"), 10.0).toDouble());
+    const float bold = float(textConfig.value(QStringLiteral("boldness"), 0.0).toDouble());
+    if (std::abs(bold) > 1e-6f)
+      tc.style.prop.boldness = bold;
+    else
+      tc.style.prop.boldness.reset();
+    if (textConfig.value(QStringLiteral("italic")).toBool())
+      tc.style.prop.skew = 0.25f;
+    else
+      tc.style.prop.skew.reset();
+    vol->text_configuration = std::move(tc);
+  }
+  obj->invalidate_bounding_box();
+  lastError_.clear();
+  emit projectChanged();
+  return true;
+}
+
 // ── v5.16 UNDO-03: whole plate-list snapshot ───────────────────────────────
 // Upstream truth: plate ops enter the undo stack through Plater::
 // _take_snapshot (PartPlate.cpp:7060 "add partplate", :13993 "lock partplate",

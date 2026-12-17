@@ -266,7 +266,7 @@ Item {
                         deleteConfirm.message = qsTr("确定要清除当前对象的全部绘制数据吗？")
                         deleteConfirm.confirmText = qsTr("清除")
                         deleteConfirm.openWithAction(function() {
-                            if (root.editorVm) root.editorVm.clearAllPaintData()
+                            if (root.editorVm) root.editorVm.clearSupportPaintOnSelection()
                         })
                     }
                 }

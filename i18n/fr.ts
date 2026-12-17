@@ -5459,6 +5459,18 @@ Note: buse température, plateau température et max volumetric vitesse signific
     </context>
     <context>
         <name>EditorViewModel</name>
+    <message>
+        <source>Clear Color Paint</source>
+        <translation>Effacer la peinture couleur</translation>
+    </message>
+    <message>
+        <source>Clear Seam Paint</source>
+        <translation>Effacer la peinture de couture</translation>
+    </message>
+    <message>
+        <source>Clear Support Paint</source>
+        <translation>Effacer la peinture de support</translation>
+    </message>
         <message>
             <source>Auto Drop</source>
             <translation>Déposer automatiquement sur le plateau</translation>
@@ -12883,6 +12895,10 @@ Ce discards ce préréglage's overrides et utilise le global configuration.</tra
     </context>
     <context>
         <name>PrepareEmbossAndTextPanels</name>
+    <message>
+        <source>浏览</source>
+        <translation>Parcourir</translation>
+    </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareEmbossAndTextPanels.qml" line="29" />
             <source>文字浮雕</source>

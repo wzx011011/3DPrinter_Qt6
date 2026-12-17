@@ -17553,6 +17553,47 @@ void ViewModelSmokeTests::paintStrokeUndoRestoresFacets()
   QCOMPARE(project.capturePaintSnapshot(0, 0, 0), emptySnap);
   undoManager.redo();
   QCOMPARE(project.capturePaintSnapshot(0, 0, 0), paintedSnap);
+
+  // MAC-74: support facet counts read real painted facets, and Clear Support /
+  // Seam / MMU push distinct undo steps (never merged into the prior stroke).
+  editor.rebuildObjectEntriesFromService();
+  QVERIFY(editor.selectSourceObject(0));
+  QVERIFY(editor.enforcedSupportCount() > 0);
+  QCOMPARE(editor.blockedSupportCount(), 0);
+  editor.clearSupportPaintOnSelection();
+  QCOMPARE(project.capturePaintSnapshot(0, 0, 0), emptySnap);
+  QCOMPARE(editor.enforcedSupportCount(), 0);
+  undoManager.undo();
+  QCOMPARE(project.capturePaintSnapshot(0, 0, 0), paintedSnap);
+  QVERIFY(editor.enforcedSupportCount() > 0);
+  undoManager.redo();
+  QCOMPARE(project.capturePaintSnapshot(0, 0, 0), emptySnap);
+  QCOMPARE(editor.enforcedSupportCount(), 0);
+
+  // Seam & MMU clear undo/redo
+  for (const PaintKind kind : {PaintKind::Seam, PaintKind::Mmu}) {
+    const int k = int(kind);
+    const QByteArray emptyK = project.capturePaintSnapshot(0, 0, k);
+    {
+      auto mesh = project.volumeMeshTriangleMesh(0, 0);
+      QVERIFY(mesh != nullptr);
+      Slic3r::TriangleSelector sel(*mesh);
+      sel.set_facet(0, kind == PaintKind::Seam ? Slic3r::EnforcerBlockerType::ENFORCER
+                                               : Slic3r::EnforcerBlockerType::Extruder2);
+      QVERIFY(project.writePaintToModelVolume(0, 0, kind, sel));
+    }
+    const QByteArray paintedK = project.capturePaintSnapshot(0, 0, k);
+    QVERIFY(paintedK != emptyK);
+    if (kind == PaintKind::Seam)
+      editor.clearSeamPaintOnSelection();
+    else
+      QVERIFY(editor.clearMmuSegmentation());
+    QCOMPARE(project.capturePaintSnapshot(0, 0, k), emptyK);
+    undoManager.undo();
+    QCOMPARE(project.capturePaintSnapshot(0, 0, k), paintedK);
+    undoManager.redo();
+    QCOMPARE(project.capturePaintSnapshot(0, 0, k), emptyK);
+  }
 #endif
 }
 
@@ -19570,6 +19611,54 @@ void ViewModelSmokeTests::embossInPlaceRegeneratesTextVolume()
   const QByteArray after = project.captureVolumeMeshSnapshot(0, 0);
   QVERIFY2(after != before,
            "GIZ-06: the regenerated mesh must differ from the original");
+
+  // MAC-75: selecting a text volume keeps Emboss/Simplify/SVG gizmos enabled,
+  // embossSelectedAsync respects in-place editing, pushes undo for async adds,
+  // and does not leak duplicate signal connections across repeated runs.
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+  editor.rebuildObjectEntriesFromService();
+  editor.selectVolume(0, 0);
+  QVERIFY(editor.embossEditingExistingVolume());
+  QVERIFY(editor.canActivateGizmo(12));
+  QVERIFY(editor.canActivateGizmo(9));
+  QVERIFY(editor.canActivateGizmo(17));
+  QSignalSpy addedSpy(&editor, &EditorViewModel::embossVolumeAdded);
+  editor.setEmbossText(QStringLiteral("Gamma"));
+  editor.embossSelectedAsync();
+  QCOMPARE(addedSpy.count(), 1);
+  QCOMPARE(project.objectVolumeCount(0), 1);
+  QCOMPARE(project.volumeTextConfiguration(0, 0).value(QStringLiteral("text")).toString(),
+           QStringLiteral("Gamma"));
+  undoManager.undo();
+  QCOMPARE(project.volumeTextConfiguration(0, 0).value(QStringLiteral("text")).toString(),
+           QStringLiteral("Beta"));
+  undoManager.redo();
+  QCOMPARE(project.volumeTextConfiguration(0, 0).value(QStringLiteral("text")).toString(),
+           QStringLiteral("Gamma"));
+
+  // Async add path on selected object: undoable & single signal per completion.
+  const int asyncObj = project.addPrimitiveToPlate(0);
+  QVERIFY(asyncObj >= 0);
+  editor.rebuildObjectEntriesFromService();
+  editor.clearObjectSelection();
+  QVERIFY(editor.selectSourceObject(asyncObj));
+  QVERIFY(!editor.embossEditingExistingVolume());
+  addedSpy.clear();
+  editor.setEmbossText(QStringLiteral("Async1"));
+  editor.embossSelectedAsync();
+  QTRY_COMPARE_WITH_TIMEOUT(addedSpy.count(), 1, 10000);
+  QCOMPARE(project.objectVolumeCount(asyncObj), 2);
+  editor.setEmbossText(QStringLiteral("Async2"));
+  editor.embossSelectedAsync();
+  QTRY_COMPARE_WITH_TIMEOUT(addedSpy.count(), 2, 10000);
+  QCOMPARE(project.objectVolumeCount(asyncObj), 3);
+  undoManager.undo();
+  QCOMPARE(project.objectVolumeCount(asyncObj), 2);
+  undoManager.undo();
+  QCOMPARE(project.objectVolumeCount(asyncObj), 1);
 }
 #else
 void ViewModelSmokeTests::embossInPlaceRegeneratesTextVolume()
@@ -20759,7 +20848,8 @@ void ViewModelSmokeTests::alignDistributeBehavior()
   QVERIFY(project.setObjectPosition(0, 10.0f, 0.0f, -10.0f));
   QVERIFY(project.setObjectPosition(1, 60.0f, 0.0f, -10.0f));
   QVERIFY(project.setObjectPosition(2, 120.0f, 0.0f, -10.0f));
-  editor.selectSourceObject(0);
+  editor.rebuildObjectEntriesFromService();
+  QVERIFY(editor.selectSourceObject(0));
   editor.toggleSourceObjectSelection(1);
   editor.toggleSourceObjectSelection(2);
 
@@ -21096,7 +21186,8 @@ void ViewModelSmokeTests::alignParentAndPlateBehavior()
 
   // Single object align to plate X-min (parent branch, whole object).
   editor.clearObjectSelection();
-  editor.selectSourceObject(0);
+  editor.rebuildObjectEntriesFromService();
+  QVERIFY(editor.selectSourceObject(0));
   const double minBefore = project.selectionWorldBoundingBox({0}).value(QStringLiteral("minX")).toDouble();
   QVERIFY(editor.alignSelected(0, 0, true));
   const double minAfter = project.selectionWorldBoundingBox({0}).value(QStringLiteral("minX")).toDouble();
@@ -25413,6 +25504,37 @@ void ViewModelSmokeTests::embossAddsMillimetreTextOnceAndUndoRemovesIt()
   QCOMPARE(project.objectVolumeCount(0), volumesBefore);
   undoManager.redo();
   QCOMPARE(project.objectVolumeCount(0), volumesBefore + 1);
+
+  // Another part arrives before async completion. Undo only the async part,
+  // then redo with its original mesh despite changed text tool settings.
+  QVERIFY(editor.selectSourceObject(0));
+  editor.setEmbossText(QStringLiteral("queued"));
+  editor.embossSelectedAsync();
+  QVERIFY(project.addTextVolume(0, QStringLiteral("intervening")));
+  const int intervening = volumesBefore + 1;
+  const auto partId = project.volumeStableId(0, intervening);
+  QTRY_VERIFY_WITH_TIMEOUT(!editor.embossRunning(), 10000);
+  QCOMPARE(project.objectVolumeCount(0), intervening + 2);
+  const auto mesh = project.captureVolumeMeshSnapshot(0, intervening + 1);
+  QVERIFY(!mesh.isEmpty());
+  undoManager.undo();
+  QCOMPARE(project.objectVolumeCount(0), intervening + 1);
+  QCOMPARE(project.volumeStableId(0, intervening), partId);
+  project.setEmbossDepth(4.0f);
+  undoManager.redo();
+  QCOMPARE(project.captureVolumeMeshSnapshot(0, intervening + 1), mesh);
+  QCOMPARE(project.volumeTextConfiguration(0, intervening + 1).value(QStringLiteral("text")).toString(),
+           QStringLiteral("queued"));
+
+  // Replace the host before the queued completion gets an event-loop turn.
+  QSignalSpy failed(&project, &ProjectService::embossVolumeFailed);
+  QSignalSpy added(&project, &ProjectService::embossVolumeAdded);
+  project.addTextVolumeAsync(0, QStringLiteral("stale"));
+  QVERIFY(project.deleteObject(0));
+  QCOMPARE(project.addPrimitiveToPlate(0), 0);
+  QTRY_COMPARE_WITH_TIMEOUT(failed.size() + added.size(), 1, 10000);
+  QCOMPARE(added.size(), 0);
+  QCOMPARE(project.objectVolumeCount(0), 1);
 }
 void ViewModelSmokeTests::splitUndoRestoresMergedObject()
 {
@@ -25530,7 +25652,8 @@ void ViewModelSmokeTests::platerHotkeysBackendAnchorsPresent()
   EditorViewModel editor(&project, &slice);
 
   editor.addPrimitiveToPlate(0);
-  editor.selectSourceObject(0);
+  editor.rebuildObjectEntriesFromService();
+  QVERIFY(editor.selectSourceObject(0));
 
   // Upstream "A": arrange all objects (ProjectService::arrangeObjects
   // needs a printable area string; EditorViewModel::arrangeAllObjects

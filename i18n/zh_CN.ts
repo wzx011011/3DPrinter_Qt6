@@ -4643,6 +4643,18 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     </context>
     <context>
         <name>EditorViewModel</name>
+    <message>
+        <source>Clear Color Paint</source>
+        <translation>清除颜色绘制</translation>
+    </message>
+    <message>
+        <source>Clear Seam Paint</source>
+        <translation>清除接缝绘制</translation>
+    </message>
+    <message>
+        <source>Clear Support Paint</source>
+        <translation>清除支撑绘制</translation>
+    </message>
         <message>
             <source>Auto Drop</source>
             <translation>自动落板</translation>
@@ -11024,6 +11036,10 @@ This permanently removes the plugin folder.</source>
     </context>
     <context>
         <name>PrepareEmbossAndTextPanels</name>
+    <message>
+        <source>浏览</source>
+        <translation>浏览</translation>
+    </message>
         <message>
             <location filename="../src/qml_gui/panels/prepare/PrepareEmbossAndTextPanels.qml" line="+29" />
             <source>文字浮雕</source>

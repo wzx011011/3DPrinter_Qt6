@@ -241,83 +241,6 @@ void EditorViewModel::setSupportPaintToolFromQml(int tool)
   setSupportPaintTool(internalTool);
 }
 
-void EditorViewModel::clearSupportPaintOnSelection()
-{
-  // Phase 122 (PAINT-04): clear Support paint on the selected object. Mirrors
-  // upstream GLGizmoFdmSupports reset: PaintEngine.clearObject + reset the
-  // ModelVolume supported_facets FacetsAnnotation + invalidate slice.
-  const int obj = primarySelectedSourceIndex(this);
-  if (obj >= 0) {
-    if (OWzx::PaintEngine *engine = cachedPaintEngineForKind(int(PaintKind::Support)))
-      engine->clearObject(obj);
-    if (projectService_ && projectService_->rawModel() &&
-        size_t(obj) < projectService_->rawModel()->objects.size()) {
-      int vi = 0;
-      for (auto *mv : projectService_->rawModel()->objects[size_t(obj)]->volumes) {
-        if (mv) projectService_->clearPaintOnModelVolume(obj, vi, PaintKind::Support);
-        ++vi;
-      }
-    }
-  }
-  // S1: paint/flatten plane rides the paintDataChanged carrier.
-  emitPaintClusterChanged();
-  emit paintDataChanged();
-}
-
-// ── Paint data management (对齐上游 TriangleSelector) ──────────────────────
-
-int EditorViewModel::enforcedSupportCount() const
-{
-  int total = 0;
-  for (const auto &obj : m_paintData)
-    total += obj.enforcedCount();
-  return total;
-}
-
-int EditorViewModel::blockedSupportCount() const
-{
-  int total = 0;
-  for (const auto &obj : m_paintData)
-    total += obj.blockedCount();
-  return total;
-}
-
-int EditorViewModel::totalPaintedTriangleCount() const
-{
-  int total = 0;
-  for (const auto &obj : m_paintData)
-    for (const auto &tri : obj.triangles)
-      if (tri.state != OWzx::SupportPaintState::None) ++total;
-  return total;
-}
-
-void EditorViewModel::setTriangleSupportState(int objectIndex, int triangleIndex, int paintState)
-{
-  // 查找或创建 ObjectPaintData 条目
-  for (auto &obj : m_paintData) {
-    if (obj.objectIndex == objectIndex) {
-      obj.setTriangleState(triangleIndex,
-                           static_cast<OWzx::SupportPaintState>(paintState));
-      emit paintDataChanged();
-      return;
-    }
-  }
-  // 新对象条目
-  OWzx::ObjectPaintData newObj;
-  newObj.objectIndex = objectIndex;
-  newObj.setTriangleState(triangleIndex,
-                           static_cast<OWzx::SupportPaintState>(paintState));
-  m_paintData.push_back(newObj);
-  emit paintDataChanged();
-}
-
-void EditorViewModel::clearAllPaintData()
-{
-  for (auto &obj : m_paintData)
-    obj.clearAll();
-  emit paintDataChanged();
-}
-
 // ── Seam painting (对齐上游 GLGizmoSeam) ──────────────────────────────────
 
 int EditorViewModel::seamPaintTool() const { return m_seamPaintTool; }
@@ -345,27 +268,6 @@ void EditorViewModel::setPaintLockAxis(int axis)
   const int clamped = qBound(0, axis, 2);
   if (m_paintLockAxis != clamped) { m_paintLockAxis = clamped; // S1: paint/flatten plane rides the paintDataChanged carrier.
   emitPaintClusterChanged(); }
-}
-void EditorViewModel::clearSeamPaintOnSelection()
-{
-  // Phase 122 (PAINT-04): clear Seam paint on the selected object. Mirrors
-  // upstream GLGizmoSeam reset: PaintEngine.clearObject + reset seam_facets.
-  const int obj = primarySelectedSourceIndex(this);
-  if (obj >= 0) {
-    if (OWzx::PaintEngine *engine = cachedPaintEngineForKind(int(PaintKind::Seam)))
-      engine->clearObject(obj);
-    if (projectService_ && projectService_->rawModel() &&
-        size_t(obj) < projectService_->rawModel()->objects.size()) {
-      int vi = 0;
-      for (auto *mv : projectService_->rawModel()->objects[size_t(obj)]->volumes) {
-        if (mv) projectService_->clearPaintOnModelVolume(obj, vi, PaintKind::Seam);
-        ++vi;
-      }
-    }
-  }
-  // S1: paint/flatten plane rides the paintDataChanged carrier.
-  emitPaintClusterChanged();
-  emit paintDataChanged();
 }
 
 // ── Hollow gizmo (对齐上游 GLGizmoHollow) ─────────────────────────────────
@@ -777,29 +679,6 @@ QStringList EditorViewModel::mmuExtruderColors() const
   return {};
 }
 
-bool EditorViewModel::clearMmuSegmentation()
-{
-  // Phase 123 (PAINT-05): clear MMU segmentation paint on the selected object.
-  // Mirrors upstream GLGizmoMmuSegmentation reset: PaintEngine.clearObject +
-  // reset mmu_segmentation_facets.
-  const int obj = primarySelectedSourceIndex(this);
-  if (obj >= 0) {
-    if (OWzx::PaintEngine *engine = cachedPaintEngineForKind(int(PaintKind::Mmu)))
-      engine->clearObject(obj);
-    if (projectService_ && projectService_->rawModel() &&
-        size_t(obj) < projectService_->rawModel()->objects.size()) {
-      int vi = 0;
-      for (auto *mv : projectService_->rawModel()->objects[size_t(obj)]->volumes) {
-        if (mv) projectService_->clearPaintOnModelVolume(obj, vi, PaintKind::Mmu);
-        ++vi;
-      }
-    }
-  }
-  emit stateChanged();
-  emit paintDataChanged();
-  return true;
-}
-
 // ── Drill gizmo (对齐上游 GLGizmoDrill) ──
 
 float EditorViewModel::drillRadius() const { return m_drillRadius; }
@@ -886,7 +765,7 @@ bool EditorViewModel::embossSelected()
     return false;
 
   // Capture undo command before adding emboss volume
-  auto *cmd = new AddVolumeCommand(idx, 2 /* emboss */, m_embossText, projectService_, this);
+  auto *cmd = new AddVolumeCommand(idx, projectService_, this);
 
   // Phase 144 (EMB-01/02): forward the user-selected font path + embossHeight/
   // embossDepth to the service before invoking addTextVolume. The service uses
@@ -909,6 +788,7 @@ bool EditorViewModel::embossSelected()
   {
     if (m_undoManager)
       m_undoManager->push(cmd);
+    invalidateSliceResultsForCurrentPlate();
     rebuildObjectEntriesFromService();
     refreshMeshCacheAndFitHint();
     emit stateChanged();
@@ -929,6 +809,18 @@ void EditorViewModel::embossSelectedAsync()
 {
   if (!projectService_)
     return;
+  if (m_embossText.isEmpty())
+    return;
+  if (embossEditingExistingVolume())
+  {
+    const int objIdx = m_selectedVolumeObjectSourceIndex;
+    const QString textName = m_embossText;
+    if (updateEmbossVolume())
+      emit embossVolumeAdded(objIdx, textName);
+    else
+      emit embossVolumeFailed(statusText_);
+    return;
+  }
   // Phase 146 (EMB-05): first-object fallback (parallel to sync path).
   int idx = selectedSourceObjectIndex();
   if (idx < 0)
@@ -937,46 +829,49 @@ void EditorViewModel::embossSelectedAsync()
     if (!plateObjs.isEmpty())
       idx = plateObjs.first();
   }
-  if (idx < 0 || m_embossText.isEmpty())
+  if (idx < 0)
     return;
   // Forward the current Q_PROPERTY inputs (parallel to the sync path).
   projectService_->setEmbossFont(m_embossFontPath);
   projectService_->setEmbossHeight(m_embossHeight);
   projectService_->setEmbossDepth(m_embossDepth);
-  // Phase 158 (EMBO-F01): forward the style axes so the service has a
-  // consistent snapshot before addTextVolume runs (mirrors the
-  // font/height/depth forwarding above).
   projectService_->setEmbossBoldness(m_embossBoldness);
   projectService_->setEmbossItalic(m_embossItalic);
   projectService_->setEmbossUseSurface(m_embossUseSurface);
   projectService_->setEmbossCurveProjection(m_embossCurveProjection);
-  // Wire service signals → viewmodel signals (idempotent — UniqueConnection).
-  connect(projectService_, &ProjectService::embossVolumeAdded,
-          this, [this](int objectIndex, const QString &volumeName) {
-            // Refresh the volume entries + mesh cache so the new volume shows
-            // up in the UI, then re-emit the signal for QML.
-            rebuildObjectEntriesFromService();
-            refreshMeshCacheAndFitHint();
-            emit stateChanged();
-            emit embossVolumeAdded(objectIndex, volumeName);
-            if (m_embossRunning)
-            {
-              m_embossRunning = false;
-              emit embossRunningChanged();
-            }
-          }, Qt::UniqueConnection);
-  connect(projectService_, &ProjectService::embossVolumeFailed,
-          this, [this](const QString &reason) {
-            qWarning("[EditorViewModel] async emboss failed: %s", qUtf8Printable(reason));
-            emit embossVolumeFailed(reason);
-            if (m_embossRunning)
-            {
-              m_embossRunning = false;
-              emit embossRunningChanged();
-            }
-          }, Qt::UniqueConnection);
-  // Phase 196 (FEAT-01): mark running so QML shows the spinner (CxBusyIndicator)
-  // during the async text generation.
+  // Wire service signals once (Qt::UniqueConnection does not deduplicate lambdas).
+  if (!m_embossSignalsConnected)
+  {
+    m_embossSignalsConnected = true;
+    connect(projectService_, &ProjectService::embossVolumeAdded,
+            this, [this](int objectIndex, const QString &volumeName) {
+              if (m_undoManager && m_embossRunning && m_pendingEmbossObjectIndex == objectIndex)
+                m_undoManager->push(new AddVolumeCommand(objectIndex, projectService_, this));
+              m_pendingEmbossObjectIndex = -1;
+              invalidateSliceResultsForPlate(projectService_->plateIndexForObject(objectIndex));
+              rebuildObjectEntriesFromService();
+              refreshMeshCacheAndFitHint();
+              emit stateChanged();
+              emit embossVolumeAdded(objectIndex, volumeName);
+              if (m_embossRunning)
+              {
+                m_embossRunning = false;
+                emit embossRunningChanged();
+              }
+            });
+    connect(projectService_, &ProjectService::embossVolumeFailed,
+            this, [this](const QString &reason) {
+              m_pendingEmbossObjectIndex = -1;
+              qWarning("[EditorViewModel] async emboss failed: %s", qUtf8Printable(reason));
+              emit embossVolumeFailed(reason);
+              if (m_embossRunning)
+              {
+                m_embossRunning = false;
+                emit embossRunningChanged();
+              }
+            });
+  }
+  m_pendingEmbossObjectIndex = idx;
   if (!m_embossRunning)
   {
     m_embossRunning = true;
@@ -1063,21 +958,25 @@ bool EditorViewModel::updateEmbossVolume()
   projectService_->setEmbossUseSurface(m_embossUseSurface);
   projectService_->setEmbossCurveProjection(m_embossCurveProjection);
 
+  // Capture BEFORE state before updateTextVolume mutates the volume in place.
+  std::unique_ptr<UpdateVolumeMeshCommand> cmd;
+  if (m_undoManager)
+  {
+    const QString beforeName = projectService_->objectVolumeName(obj, vol);
+    cmd = std::make_unique<UpdateVolumeMeshCommand>(obj, vol, beforeName,
+                                                    projectService_, this);
+    cmd->setVolumeType(projectService_->objectVolumeType(obj, vol));
+  }
+
   const bool ok = projectService_->updateTextVolume(obj, vol, m_embossText);
   if (ok)
   {
-    // v5.16 undo pattern (Phase 240 GIZ-06): the BEFORE snapshot was captured
-    // in the command constructor; record the AFTER snapshot so redo
-    // reproduces the regenerated mesh (upstream takes an UndoRedo snapshot
-    // per emboss edit).
-    if (m_undoManager)
+    if (cmd && m_undoManager)
     {
-      const QString volName = projectService_->objectVolumeName(obj, vol);
-      auto *cmd = new UpdateVolumeMeshCommand(obj, vol, volName,
-                                              projectService_, this);
-      cmd->setVolumeType(projectService_->objectVolumeType(obj, vol));
-      cmd->setAfterSnapshot(projectService_->captureVolumeMeshSnapshot(obj, vol));
-      m_undoManager->push(cmd);
+      cmd->setAfterState(projectService_->captureVolumeMeshSnapshot(obj, vol),
+                         projectService_->objectVolumeName(obj, vol),
+                         projectService_->volumeTextConfiguration(obj, vol));
+      m_undoManager->push(cmd.release());
     }
     rebuildObjectEntriesFromService();
     refreshMeshCacheAndFitHint();
@@ -1503,6 +1402,7 @@ bool EditorViewModel::booleanExecute()
     }
     rebuildObjectEntriesFromService();
     refreshMeshCacheAndFitHint();
+    invalidateSliceResultsForCurrentPlate();
     statusText_ = QStringLiteral("布尔运算完成");
     emit stateChanged();
   }
@@ -1804,7 +1704,7 @@ bool EditorViewModel::addTextObject()
     return false;
 
   // Capture undo command before adding text volume
-  auto *cmd = new AddVolumeCommand(idx, 0 /* text */, m_textContent, projectService_, this);
+  auto *cmd = new AddVolumeCommand(idx, projectService_, this);
 
   // Phase 144 (EMB-01/02): forward the emboss font + height + depth to the
   // service (parallel to the embossSelected path).
@@ -1825,6 +1725,7 @@ bool EditorViewModel::addTextObject()
   {
     if (m_undoManager)
       m_undoManager->push(cmd);
+    invalidateSliceResultsForCurrentPlate();
     rebuildObjectEntriesFromService();
     refreshMeshCacheAndFitHint();
     emit stateChanged();
@@ -1909,7 +1810,7 @@ bool EditorViewModel::importSVG()
 
   // Capture undo command before adding SVG volume
   auto cmd = std::make_unique<AddVolumeCommand>(
-      idx, 1 /* svg */, QFileInfo(m_svgFilePath).completeBaseName(), projectService_, this);
+      idx, projectService_, this);
 
   // Delegate to the real addSvgVolume API (对齐上游 GLGizmoSVG → Model::read_from_file).
   // Phase 158 (EMBO-F02): forward the depth-modifier so the imported mesh's Z
@@ -1917,6 +1818,23 @@ bool EditorViewModel::importSVG()
   bool ok = projectService_->addSvgVolume(idx, m_svgFilePath, m_svgDepthModifier);
   if (ok)
   {
+    if (m_svgScale > 0.f && std::abs(m_svgScale - 1.f) > 1e-4f
+        && projectService_->rawModel()
+        && size_t(idx) < projectService_->rawModel()->objects.size())
+    {
+      auto *mo = projectService_->rawModel()->objects[size_t(idx)];
+      if (mo && !mo->volumes.empty() && mo->volumes.back())
+      {
+        auto *vol = mo->volumes.back();
+        auto tr = vol->get_transformation();
+        auto s = tr.get_scaling_factor();
+        s.x() *= double(m_svgScale);
+        s.y() *= double(m_svgScale);
+        tr.set_scaling_factor(s);
+        vol->set_transformation(tr);
+        mo->invalidate_bounding_box();
+      }
+    }
     if (m_undoManager)
       m_undoManager->push(cmd.release());
     invalidateSliceResultsForCurrentPlate();
@@ -1964,7 +1882,7 @@ bool EditorViewModel::placeSvgOnSurface(const QString &svgPath,
     return false;
 
   auto cmd = std::make_unique<AddVolumeCommand>(
-      objectIndex, 1 /* svg */, QFileInfo(svgPath).completeBaseName(), projectService_, this);
+      objectIndex, projectService_, this);
   const bool ok = projectService_->addSvgVolumeOnSurface(
       objectIndex, instanceIndex, svgPath, m_svgDepthModifier, slicerPos, slicerNormal);
   if (!ok) {

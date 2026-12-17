@@ -1228,8 +1228,9 @@ bool EditorViewModel::canActivateGizmo(int gizmoMode) const
   case 2: // Scale
   case 4: // Flatten
   case 5: // Cut
-  case 9: // Simplify
     return hasSingleObject;
+  case 9: // Simplify
+    return hasSingleObject || hasSelectedVolume();
   case 3: // Measure
     return projectService_->modelCount() > 0;
   case 6: // Support paint
@@ -1250,8 +1251,9 @@ bool EditorViewModel::canActivateGizmo(int gizmoMode) const
     return kCgalMeshBooleanAvailable && hasSingleObject;
   case 12: // Emboss
   case 16: // Text
+    return hasSingleObject || embossEditingExistingVolume();
   case 17: // SVG
-    return hasSingleObject;
+    return hasSingleObject || hasSelectedVolume();
   case 13: // Mesh Boolean
     return kCgalMeshBooleanAvailable && !hasSelectedVolume() && m_selectedSourceIndices.size() == 2;
   // Phase 143 (VDB-03): Hollow gizmo is now reachable. Phase 142 linked OpenVDB

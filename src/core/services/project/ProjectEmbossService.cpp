@@ -382,6 +382,8 @@ void ProjectService::addTextVolumeAsync(int objectIndex, const QString &text)
     m_embossCancelFlag->store(true);
   m_embossCancelFlag = std::make_shared<std::atomic_bool>(false);
   const auto cancelFlag = m_embossCancelFlag;
+  // Object indices can be reused while the worker is building the mesh.
+  const quint64 hostId = objectStableId(objectIndex);
   const QPointer<ProjectService> receiver(this);
 
   // Snapshot the inputs the worker reads so they cannot race with a setter
@@ -397,7 +399,7 @@ void ProjectService::addTextVolumeAsync(int objectIndex, const QString &text)
 
   // (void) keeps QtConcurrent's exception-swallow future semantics -- see the
   // full rationale at the import lambda (G2 Qt 6.12 [[nodiscard]] review).
-  (void)QtConcurrent::run([receiver, objectIndex, text, cancelFlag, fontPath, height, depth, boldness, italic]()
+  (void)QtConcurrent::run([receiver, objectIndex, hostId, text, cancelFlag, fontPath, height, depth, boldness, italic]()
                     {
       // ── Worker thread: heavy text2shapes + polygons2model. No Qt signals,
       // no model_ mutation, no Qt-event-loop touch. This is the genuine
@@ -477,7 +479,7 @@ void ProjectService::addTextVolumeAsync(int objectIndex, const QString &text)
         const QString volName = text.length() > 12 ? text.left(12) + "..." : text;
         // Phase 155 (CLOS-02): capture fontPath/height/depth/text so the
         // GUI-thread handler can attach TextConfiguration metadata.
-        QMetaObject::invokeMethod(receiver, [receiver, objectIndex, ok, volName, errMsg, resultMesh, cancelFlag, text, fontPath, height, depth, boldness, italic]() {
+        QMetaObject::invokeMethod(receiver, [receiver, objectIndex, hostId, ok, volName, errMsg, resultMesh, cancelFlag, text, fontPath, height, depth, boldness, italic]() {
           if (!receiver)
             return;
           // If a newer job has started since, drop this result (stale).
@@ -487,6 +489,11 @@ void ProjectService::addTextVolumeAsync(int objectIndex, const QString &text)
           {
             if (errMsg != QStringLiteral("canceled"))
               emit receiver->embossVolumeFailed(errMsg);
+            return;
+          }
+          if (!hostId || receiver->objectStableId(objectIndex) != hostId)
+          {
+            emit receiver->embossVolumeFailed(tr("Text volume update failed: invalid object index"));
             return;
           }
           // Attach the worker-produced mesh to the model on the GUI thread.
@@ -602,14 +609,12 @@ bool ProjectService::addSvgVolume(int objectIndex, const QString &svgFilePath, f
 
 // Undoing an append must preserve the original coordinate frame. The ordinary
 // ModelObject::delete_volume folds a sole survivor's transform into all instances.
-bool ProjectService::takeAddedSvg(int objectIndex, int volumeIndex,
+bool ProjectService::takeAddedVolume(int objectIndex, int volumeIndex,
                                   std::shared_ptr<Slic3r::ModelVolume> &part)
 {
   if (part || volumeIndex < 1 || objectVolumeCount(objectIndex) != volumeIndex + 1)
     return false;
   auto *object = model_->objects[size_t(objectIndex)];
-  if (!object->volumes.back()->emboss_shape)
-    return false;
   auto *volume = object->volumes.back();
   object->volumes.pop_back();
   part.reset(volume);
@@ -619,7 +624,7 @@ bool ProjectService::takeAddedSvg(int objectIndex, int volumeIndex,
   return true;
 }
 
-bool ProjectService::restoreAddedSvg(int objectIndex, int volumeIndex,
+bool ProjectService::restoreAddedVolume(int objectIndex, int volumeIndex,
                                      std::shared_ptr<Slic3r::ModelVolume> &part)
 {
   if (!part || volumeIndex < 1 || objectVolumeCount(objectIndex) != volumeIndex)

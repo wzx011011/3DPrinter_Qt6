@@ -5439,6 +5439,18 @@ To add presets for more printers, go to Printer Selection</translation>
     </context>
     <context>
         <name>EditorViewModel</name>
+    <message>
+        <source>Clear Color Paint</source>
+        <translation>Clear Color Paint</translation>
+    </message>
+    <message>
+        <source>Clear Seam Paint</source>
+        <translation>Clear Seam Paint</translation>
+    </message>
+    <message>
+        <source>Clear Support Paint</source>
+        <translation>Clear Support Paint</translation>
+    </message>
         <message>
             <source>Auto Drop</source>
             <translation>Auto Drop</translation>
@@ -12920,6 +12932,10 @@ This discards this preset's overrides and uses the global configuration.</transl
     </context>
     <context>
         <name>PrepareEmbossAndTextPanels</name>
+    <message>
+        <source>浏览</source>
+        <translation>Browse</translation>
+    </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareEmbossAndTextPanels.qml" line="29" />
             <source>文字浮雕</source>

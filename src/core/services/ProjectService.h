@@ -1071,6 +1071,10 @@ public:
   bool restoreVolumeSnapshot(int objectIndex, int volumeIndex,
                              const QByteArray &snapshot, const QString &volName,
                              int volType);
+  bool replaceVolumeMeshSnapshot(int objectIndex, int volumeIndex,
+                                 const QByteArray &snapshot,
+                                 const QString &volName,
+                                 const QVariantMap &textConfig = {});
 
   // ── v5.16 UNDO-03: whole plate-list snapshot (plate-op undo fidelity) ──
   // Upstream truth: every plate operation takes a whole-model snapshot
@@ -1706,8 +1710,8 @@ signals:
 private:
   friend class ModelImportCommand;
   friend class AddVolumeCommand;
-  bool takeAddedSvg(int objectIndex, int volumeIndex, std::shared_ptr<Slic3r::ModelVolume> &part);
-  bool restoreAddedSvg(int objectIndex, int volumeIndex, std::shared_ptr<Slic3r::ModelVolume> &part);
+  bool takeAddedVolume(int objectIndex, int volumeIndex, std::shared_ptr<Slic3r::ModelVolume> &part);
+  bool restoreAddedVolume(int objectIndex, int volumeIndex, std::shared_ptr<Slic3r::ModelVolume> &part);
   struct CalibrationImport {
     QString source;
     quint64 fingerprint;
