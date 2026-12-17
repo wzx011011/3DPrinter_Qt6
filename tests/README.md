@@ -849,3 +849,13 @@ MAC-70 安装包证据在 `build/mac70gate-X0HPoR/`。临时签名 DMG 的 SHA-2
 Metal 首轮右键菜单定位失败，单项复跑通过。测试补充检查对象行几何与可见区域后，`build/mac70metal-GUwGIk/` 18 项通过，无跳过，`tree-menu.png` 留存菜单实图。第 1、6、回 1 盘至下一次交换分别为 109、59、60 ms。与 MAC-68 相同，预览切盘在缩放至 1100×700 后仍记录一次坐标 (458,736) 的越界鼠标事件警告，盘键、结果和图像交换断言通过。补充等待 Quick 内容尺寸与窗口实际尺寸同步，并在滚动前后按真实窗口矩形核对盘卡。定向离屏 `build/mac70rail-FqwkFx` 4 项和 Metal `build/mac70metal-5lj5zU` 18 项通过，均无越界警告。后者三次交换观测值为 116、8、59 ms，含事件轮询，不能作为 GPU 帧时间。
 
 最终构建复验 `build/mac70gate-Qqdo5L`。离屏 CTest 29/29（237.23 s），QtTest 1394 通过，0 失败、0 跳过，无上述越界事件警告。六个语言目录严格审计均通过，覆盖 3849 个源字符串。打包后仅调整测试、验收说明和 Windows 变动检测范围，未改安装版产品代码。未实测 Finder 拖放及官方桌面版预设包双向导入。
+
+### MAC-71 窗口拖入与 SVG 落点
+
+- 固定上游 `Plater.cpp:7156–7174,7820–7849`。单个 SVG 使用鼠标位置，其他拖放按完整列表分发。原先视口直接读取首条 URL，窗口还会引用未声明的计数。旧版 `build/mac71-fJaogC/drop.log` 只尝试加载首个 TXT，有效 STL 丢失。统一入口后 `QmlInteractiveUiTests::prepareWindowFileDrops` 在画布与顶栏发送本地 URL 的 Qt 拖放事件，核验含中文、空格、井号和百分号的 STL、忽略提示、ZIP 选择和 G-code 混合拒绝。`desktopDocumentsRespectUnsavedChanges` 拖入有项目设置的 3MF，取消后仍有两个对象且文档保持未保存。
+- SVG 先读取完整几何再加入工程，沿用上游坐标和居中原点。初版在目标 (110,110) 得到 (120,−10)，仅平移修正后重做得到 (99.9999,120)。证据分别在 `build/mac71-nLJT0s` 和 `build/mac71-xLd2Wp`。最终检查几何中心与射线交点误差和底面高度误差均小于 0.01 mm，撤销重做后相同。无效 SVG 警告且不破坏选择，正交前视图射线平行时在当前盘居中创建独立对象。此处覆盖床平面放置，未验证上游在已有模型表面拾取浮雕的流程。
+- `build/mac71-bjW6DM` 定向离屏通过，架构审计在落点逻辑归入视口宿主后通过 185 项。`build/mac71metal-Wm9vi3` 真实 Metal 窗口运行 20 项全过，含两个拖放用例。第 1、6、回 1 盘至下一次交换分别为 114、61、115 ms，含轮询。测试向实际窗口投递 QDragEnterEvent、QDragMoveEvent、QDropEvent，不代表 Finder 跨进程拖放已验收。
+
+`build/mac71gate-SKypdr` 离屏 CTest 29/29（284.59 s），QtTest 1395 通过，0 失败、0 跳过。MAC-70 和 MAC-71 同机各三轮 PerfBench 中位数，200 万面加载 49 → 51 ms、展开 10 → 9 ms，三轮拾取均一致；40 万面切片 475 → 482 ms，预览解析 34 → 33 ms，均 250 层。两版加载各有一次超过 100 ms，样本不足以断言性能变化。
+
+`build/mac71pkg-2k1WQQ` 临时签名 DMG SHA-256 为 `6e4622d3ab2ee00ee8f06fa9b35bd55eff602f1e02b64c5e37afeb99e4e72272`。隔离安装通过 283 个 arm64 文件审计、CLI 工程往返与导出。首启选 K1C 0.4、切片、原生 Save 与独立重开截图见 `installed/continuous/` 和 `installed/external/result.png`。289693 字节 GUI 导出、临时切片和安装 CLI 三份通过验证器，6683 条可执行指令相同，重开显示 100 层、5412 条移动及 20 分 9 秒。

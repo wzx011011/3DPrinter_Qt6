@@ -757,6 +757,7 @@ public:
   /// Mock 模式：创建 SvgEmboss 类型 volume
   /// Phase 158 (EMBO-F02): depthModifier scales the imported mesh's Z extent
   /// (1.0 = no change, 2.0 = double depth). Default 1.0 preserves backward compat.
+  int addSvgObjectAtBedPoint(const QString &path, float depthModifier, const QPointF &bed);
   Q_INVOKABLE bool addSvgVolume(int objectIndex, const QString &svgFilePath, float depthModifier = 1.0f);
   /// 简化对象网格（对齐上游 GLGizmoSimplify → its_quadric_edge_collapse）
   /// wantedCount: 目标三角面数 (0=不限制), maxError: 最大误差 (0=不限制)

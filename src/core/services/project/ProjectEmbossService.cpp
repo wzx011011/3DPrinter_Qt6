@@ -523,74 +523,96 @@ void ProjectService::cancelEmbossVolume()
 
 // ── SVG 浮雕 volume（对齐上游 GLGizmoSVG → Model::read_from_file）──
 
+namespace {
+// Read the complete SVG before changing the project. A failed drop must
+// never publish an empty object or remove an existing selection.
+bool attachSvg(Slic3r::ModelObject &object, const QString &path, float depthModifier, QString &error)
+{
+  const QFileInfo file(path);
+  if (!file.isFile()) {
+    error = ProjectService::tr("添加 SVG 失败：文件不存在");
+    return false;
+  }
+  try {
+    const auto svgModel = Slic3r::Model::read_from_file(QDir::toNativeSeparators(path).toStdString());
+    if (!svgModel.objects.empty() && svgModel.objects.front()) {
+      // Keep all filled contours in one editable ProjectVolumeType::SvgEmboss.
+      auto mesh = svgModel.objects.front()->raw_mesh();
+      if (!mesh.empty()) {
+        auto *volume = object.add_volume(std::move(mesh));
+        volume->name = file.completeBaseName().toStdString();
+        volume->set_type(Slic3r::ModelVolumeType::MODEL_PART);
+        if (depthModifier > 0.f && std::abs(depthModifier - 1.f) > 1e-4f) {
+          auto transform = volume->get_transformation();
+          auto scale = transform.get_scaling_factor();
+          scale.z() *= depthModifier;
+          transform.set_scaling_factor(scale);
+          volume->set_transformation(transform);
+        }
+        volume->emboss_shape.emplace();
+        error.clear();
+        return true;
+      }
+    }
+    error = ProjectService::tr("添加 SVG 失败：无法从文件生成有效几何");
+  } catch (const std::exception &e) {
+    error = QString::fromUtf8(e.what());
+  }
+  return false;
+}
+} // namespace
+
 bool ProjectService::addSvgVolume(int objectIndex, const QString &svgFilePath, float depthModifier)
 {
-  if (objectIndex < 0 || objectIndex >= objectNames_.size())
-  {
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)]) {
     lastError_ = tr("添加 SVG 失败：对象索引无效");
     return false;
   }
-
-  QFileInfo fi(svgFilePath);
-  if (!fi.exists())
-  {
-    lastError_ = tr("添加 SVG 失败：文件不存在");
+  if (!attachSvg(*model_->objects[size_t(objectIndex)], svgFilePath, depthModifier, lastError_))
     return false;
+  emit projectChanged();
+  return true;
+}
+
+int ProjectService::addSvgObjectAtBedPoint(const QString &path, float depthModifier, const QPointF &bed)
+{
+  if (loading_ || saving_)
+    return -1;
+  const bool hasHit = qIsFinite(bed.x()) && qIsFinite(bed.y());
+  auto *plate = m_plateList ? m_plateList->currentPlate() : nullptr;
+  if (hasHit && m_plateList && m_plateList->plateCount() > 1) {
+    const int index = m_plateList->computePlateIndex(bed.x(), bed.y());
+    if (index >= 0 && index < m_plateList->plateCount())
+      plate = m_plateList->plate(index);
   }
+  if (plate && (plate->isLocked() || !plate->isPrintable()))
+    return -1;
 
-  const QString baseName = fi.completeBaseName();
-
-  if (model_ && size_t(objectIndex) < model_->objects.size() &&
-      model_->objects[size_t(objectIndex)])
-  {
-    try
-    {
-      const auto svgModel = Slic3r::Model::read_from_file(
-          QDir::toNativeSeparators(svgFilePath).toStdString());
-      // The SVG reader returns one object with a volume per filled shape.
-      // Preserve all contours in the one editable volume owned by this action.
-      if (!svgModel.objects.empty() && svgModel.objects.front())
-      {
-        auto mesh = svgModel.objects.front()->raw_mesh();
-        if (!mesh.empty())
-        {
-          auto *newVol = model_->objects[size_t(objectIndex)]->add_volume(std::move(mesh));
-          if (newVol)
-          {
-            newVol->name = baseName.toStdString();
-            newVol->set_type(Slic3r::ModelVolumeType::MODEL_PART);
-            // Phase 158 (EMBO-F02): depth-modifier scales the imported mesh's
-            // Z extent. Applied via the volume's transform (Z scaling factor)
-            // so the source mesh is preserved. Modifier clamped to a sane
-            // range; 1.0 = no change (backward compat).
-            const float dz = (depthModifier > 0.0f) ? depthModifier : 1.0f;
-            if (std::abs(dz - 1.0f) > 1e-4f)
-            {
-              auto tr = newVol->get_transformation();
-              const auto sc = tr.get_scaling_factor();
-              tr.set_scaling_factor(Slic3r::Vec3d(sc.x(), sc.y(), sc.z() * static_cast<double>(dz)));
-              newVol->set_transformation(tr);
-            }
-            // Ensure upstream ModelVolume::is_svg() holds on the real volume
-            // so ProjectVolumeType::SvgEmboss derives directly from the model.
-            if (!newVol->emboss_shape.has_value())
-              newVol->emboss_shape = Slic3r::EmbossShape{};
-            lastError_.clear();
-            emit projectChanged();
-            return true;
-          }
-        }
-      }
-    }
-    catch (const std::exception &e)
-    {
-      lastError_ = QString::fromUtf8(e.what());
-      return false;
-    }
-  }
-
-  lastError_ = tr("添加 SVG 失败：无法从文件生成有效几何");
-  return false;
+  Slic3r::Model staged;
+  auto *object = staged.add_object();
+  object->name = QFileInfo(path).completeBaseName().toStdString();
+  object->module_name = "default";
+  if (!attachSvg(*object, path, depthModifier, lastError_))
+    return -1;
+  // Keep the local origin at the geometric centre, as on 3MF restore.
+  // The instance offset then remains the drop point after undo/redo.
+  object->center_around_origin();
+  auto *instance = object->add_instance();
+  if (hasHit)
+    instance->set_offset(Slic3r::Vec3d(bed.x(), bed.y(), 0.));
+  else
+    centerInstanceOnCurrentPlate(object, instance);
+  object->ensure_on_bed();
+  if (!model_)
+    model_ = new Slic3r::Model();
+  model_->add_object(*object);
+  const int index = int(model_->objects.size()) - 1;
+  if (plate)
+    plate->addInstance(index, 0);
+  syncObjectMetadataMirrors();
+  emit projectChanged();
+  return index;
 }
 
 // ── 网格简化（对齐上游 GLGizmoSimplify → its_quadric_edge_collapse）──

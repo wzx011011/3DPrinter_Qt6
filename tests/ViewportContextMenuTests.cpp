@@ -741,6 +741,9 @@ void ViewportContextMenuTests::previewReentryFitsPublishedPlateBeforeFirstFrame(
 void ViewportContextMenuTests::previewFrameTracksOverlaysAndLeavesOtherCanvasesCentered()
 {
   RhiViewport view;
+  // An uninitialised view cannot identify a bed point. (0,0) is valid.
+  const auto invalidBed = view.screenToBedPoint(0, 0);
+  QVERIFY(qIsNaN(invalidBed.x()) && qIsNaN(invalidBed.y()));
   view.setWidth(1000);
   view.setHeight(800);
   view.setBedWidth(220.f);

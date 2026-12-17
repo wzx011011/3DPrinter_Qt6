@@ -24,6 +24,17 @@ Item {
 
                 Item {
                     id: viewportHostItem
+                    property bool fileDragOverViewport: false
+                    function containsFileDrop(x, y) {
+                        return root.pageVisible && visible && !!root.viewport3d
+                                && contains(mapFromItem(null, x, y))
+                    }
+                    function placeDroppedSvg(path, x, y) {
+                        const point = root.viewport3d.mapFromItem(null, x, y)
+                        const bed = root.viewport3d.screenToBedPoint(point.x, point.y)
+                        if (root.editorVm.placeSvgAtBedPoint(path, bed.x, bed.y) < 0)
+                            Backend.postNotification(root.editorVm.statusText, "SVG", 2)
+                    }
                     anchors.fill: parent
                     z: 0
 
@@ -138,47 +149,26 @@ Item {
                         }
                     }
 
-                    DropArea {
+                    Rectangle {
                         anchors.fill: parent
-                        keys: ["text/uri-list"]
-                        onDropped: (drop) => {
-                            if (drop.hasUrls && drop.urls.length > 0 && root.editorVm) {
-                                const url = drop.urls[0].toString()
-                                if (url.toLowerCase().endsWith(".svg")) {
-                                    var bed = root.viewport3d ? root.viewport3d.screenToBedPoint(drop.x, drop.y) : Qt.point(NaN, NaN)
-                                    if (!isNaN(bed.x) && !isNaN(bed.y)
-                                            && root.editorVm.placeSvgAtBedPoint(url, bed.x, bed.y) >= 0) {
-                                        return
-                                    }
-                                    root.editorVm.setSvgFilePath(url)
-                                    root.editorVm.loadFile(url)
-                                    return
-                                }
-                                root.editorVm.loadFile(url)
-                            }
-                        }
+                        color: Theme.overlayDim
+                        visible: viewportHostItem.fileDragOverViewport
 
                         Rectangle {
-                            anchors.fill: parent
-                            color: Theme.overlayDim
-                            visible: parent.containsDrag
+                            anchors.centerIn: parent
+                            width: 260
+                            height: 64
+                            radius: Theme.radiusXL
+                            color: Theme.bgPanel
+                            border.width: 1
+                            border.color: Theme.accent
 
-                            Rectangle {
+                            Text {
                                 anchors.centerIn: parent
-                                width: 260
-                                height: 64
-                                radius: Theme.radiusXL
-                                color: Theme.bgPanel
-                                border.width: 1
-                                border.color: Theme.accent
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: qsTr("松开以导入模型")
-                                    color: Theme.textPrimary
-                                    font.pixelSize: Theme.fontSizeXL
-                                    font.bold: true
-                                }
+                                text: qsTr("松开以导入模型")
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSizeXL
+                                font.bold: true
                             }
                         }
                     }

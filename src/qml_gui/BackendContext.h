@@ -705,7 +705,7 @@ public:
   /// with QUrl::toLocalFile() (CJK, spaces and '%' intact on every
   /// platform); a url that is not a file is handed back as its string.
   Q_INVOKABLE QString urlToLocalPath(const QUrl &url) const;
-  bool requestDesktopFile(const QString &filePath);
+  Q_INVOKABLE bool requestDesktopFile(const QString &filePath);
   Q_INVOKABLE bool topbarOpenProject(const QString &filePath);
   Q_INVOKABLE bool topbarImportModel(const QString &filePath);
   /// Phase 237 (VIEW-02): Import Configs entry (upstream MainFrame::

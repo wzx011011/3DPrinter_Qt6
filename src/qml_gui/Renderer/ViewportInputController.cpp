@@ -1811,7 +1811,7 @@ QPointF RhiViewport::screenToBedPoint(qreal screenX, qreal screenY) const
 {
   const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
   if (viewSize.width() <= 1 || viewSize.height() <= 1)
-    return QPointF();
+    return QPointF(qQNaN(), qQNaN());
   const float aspect = float(viewSize.width()) / float(viewSize.height());
   auto [orig, dir] = GizmoMath::computeRay(
       float(screenX), float(screenY), viewSize,
@@ -1821,10 +1821,10 @@ QPointF RhiViewport::screenToBedPoint(qreal screenX, qreal screenY) const
   // the returned slic3r bed point is (hit.x, -hit.z). Reject parallel and
   // behind-camera hits.
   if (qFuzzyIsNull(dir.y()))
-    return QPointF();
+    return QPointF(qQNaN(), qQNaN());
   const float t = -orig.y() / dir.y();
   if (t < 0.f)
-    return QPointF();
+    return QPointF(qQNaN(), qQNaN());
   const QVector3D hit = orig + dir * t;
   return QPointF(double(hit.x()), double(-hit.z()));
 }

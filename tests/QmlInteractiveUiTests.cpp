@@ -33,6 +33,10 @@
 #include <QColor>
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QMimeData>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -357,6 +361,7 @@ private slots:
   void exportGCodeDialogsReopenInModelDirectory();
   void fileMenuExportsToolpathsObj();
   void topbarImportDialogChainDecodesUrls();
+  void prepareWindowFileDrops();
   void topbarPresetImportConflicts();
   void workflowAndTreeKeyboardAccess();
   void navigationPreferencesDriveSharedViewport();
@@ -3752,6 +3757,149 @@ void QmlInteractiveUiTests::fileMenuExportsToolpathsObj()
   releaseMainWindow(window);
 }
 
+static void dropFiles(QQuickWindow *window, QPoint point, const QStringList &paths)
+{
+  QList<QUrl> urls;
+  for (const auto &path : paths)
+    urls.append(QUrl::fromLocalFile(path));
+  QMimeData mime;
+  mime.setUrls(urls);
+  QDragEnterEvent enter(point, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+  QCoreApplication::sendEvent(window, &enter);
+  QVERIFY(enter.isAccepted());
+  QDragMoveEvent move(point, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+  QCoreApplication::sendEvent(window, &move);
+  QVERIFY(move.isAccepted());
+  QDropEvent drop(point, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+  QCoreApplication::sendEvent(window, &drop);
+  QVERIFY(drop.isAccepted());
+  QCOMPARE(drop.dropAction(), Qt::CopyAction);
+}
+
+void QmlInteractiveUiTests::prepareWindowFileDrops()
+{
+  QmlScriptErrorCapture scriptErrors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto release = qScopeGuard([&] { releaseMainWindow(window); });
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
+  auto *preview = qobject_cast<PreviewViewModel *>(backend_->property("previewViewModel").value<QObject *>());
+  QVERIFY(editor && preview);
+  const int previousChoice = backend_->dirtyProjectChoice();
+  const auto restoreChoice = qScopeGuard([&] { backend_->setDirtyProjectChoice(previousChoice); });
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+  RhiViewport *view = nullptr;
+  QTRY_VERIFY((view = window->findChild<RhiViewport *>()) && view->isVisible()
+              && !view->boundingRect().isEmpty());
+  QCOMPARE(editor->modelCount(), 0);
+
+  QTemporaryDir files;
+  QVERIFY(files.isValid());
+  const QString model = files.filePath(QStringLiteral("拖入 模型 #50%+1.stl"));
+  const QString unsupported = files.filePath(QStringLiteral("忽略.txt"));
+  const QString archive = files.filePath(QStringLiteral("中文 #1%.zip"));
+  const QString gcode = files.filePath(QStringLiteral("单独 加载.gcode"));
+  QVERIFY(QFile::copy(fixturePath(QStringLiteral("third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl")), model));
+  QVERIFY(QFile::copy(fixturePath(QStringLiteral("tests/data/archive_chinese_names.zip")), archive));
+  QVERIFY(writeTextFile(unsupported, QStringLiteral("unsupported")));
+  QVERIFY(writeTextFile(gcode, QStringLiteral("G1 X0 Y0 E0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\n")));
+
+  const auto hasWarning = [&](const QString &fragment) {
+    for (const auto &entry : backend_->notificationStack()) {
+      const auto row = entry.toMap();
+      if (row.value("severity").toInt() == 2 && row.value("message").toString().contains(fragment))
+        return true;
+    }
+    return false;
+  };
+
+  const QPoint center = view->mapToScene(view->boundingRect().center()).toPoint();
+  const QPoint topbar(window->width() / 2, 16);
+  QVERIFY(!view->contains(view->mapFromScene(topbar)));
+  int expected = 0;
+  for (const QPoint point : {center, topbar}) {
+    dismissInheritedNotifications();
+    dropFiles(window, point, {unsupported, model});
+    QVERIFY2(scriptErrors.messages().isEmpty(), qPrintable(scriptErrors.messages().join(QStringLiteral("; "))));
+    QTRY_VERIFY(hasWarning(QStringLiteral("1")));
+    ++expected;
+    QTRY_COMPARE_WITH_TIMEOUT(editor->modelCount(), expected, 30000);
+    QTRY_VERIFY(!editor->loading());
+    QVERIFY(editor->objectName(expected - 1).contains(QStringLiteral("拖入 模型 #50%+1")));
+
+    dropFiles(window, point, {archive});
+    QObject *picker = nullptr;
+    QTRY_VERIFY((picker = window->findChild<QObject *>(QStringLiteral("fileArchiveDialog")))
+                && picker->property("visible").toBool());
+    QCOMPARE(picker->property("archivePath").toString(), archive);
+    QTRY_COMPARE(picker->property("entries").toList().size(), 2);
+    QVERIFY(QMetaObject::invokeMethod(picker, "reject"));
+    QTRY_VERIFY(!picker->property("visible").toBool());
+
+    dismissInheritedNotifications();
+    dropFiles(window, point, {model, gcode});
+    QTRY_VERIFY(hasWarning(QStringLiteral("G-code")));
+    QVERIFY(!editor->loading());
+    QCOMPARE(editor->modelCount(), expected);
+    QVERIFY(!preview->externalGcodeReadOnly());
+    QVERIFY2(scriptErrors.messages().isEmpty(), qPrintable(scriptErrors.messages().join(QStringLiteral("; "))));
+  }
+  const QString svg = files.filePath(QStringLiteral("图案 #50%.svg"));
+  QVERIFY(writeTextFile(svg, QStringLiteral(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='20mm' height='20mm' viewBox='0 0 20 20'><path d='M0 0 L20 0 L20 20 L0 20 Z' fill='#000000'/></svg>")));
+  const auto point = view->mapFromScene(center);
+  const QPointF bed = view->screenToBedPoint(point.x(), point.y());
+  QVERIFY(qIsFinite(bed.x()) && qIsFinite(bed.y()));
+  dropFiles(window, center, {svg});
+  const auto verifyPlacement = [&] {
+    QTRY_COMPARE(editor->modelCount(), expected + 1);
+    const auto *project = editor->projectService_;
+    QCOMPARE(project->objectVolumeCount(expected), 1);
+    const auto box = project->instanceWorldBoundingBox(expected, 0);
+    QCOMPARE(box.size(), 6);
+    const QPointF actual((box.value("minX").toDouble() + box.value("maxX").toDouble()) / 2,
+                         -(box.value("minZ").toDouble() + box.value("maxZ").toDouble()) / 2);
+    QVERIFY2(QLineF(actual, bed).length() < 0.01, qPrintable(QStringLiteral("drop %1,%2 got %3,%4")
+        .arg(bed.x()).arg(bed.y()).arg(actual.x()).arg(actual.y())));
+    QVERIFY(qAbs(box.value("minY").toDouble()) < 0.01);
+  };
+  verifyPlacement();
+  if (QTest::currentTestFailed()) return;
+  editor->undo();
+  QTRY_COMPARE(editor->modelCount(), expected);
+  editor->redo();
+  verifyPlacement();
+  QVERIFY2(scriptErrors.messages().isEmpty(), qPrintable(scriptErrors.messages().join(QStringLiteral("; "))));
+  dismissInheritedNotifications();
+  QVERIFY(editor->selectSourceObject(expected));
+  QCOMPARE(editor->selectedSourceObjectIndex(), expected);
+  const auto broken = files.filePath(QStringLiteral("broken.svg"));
+  QVERIFY(writeTextFile(broken, QStringLiteral("<svg/>")));
+  dropFiles(window, center, {broken});
+  QVERIFY(!editor->statusText().isEmpty());
+  QTRY_VERIFY(hasWarning(editor->statusText()));
+  QCOMPARE(editor->modelCount(), expected + 1);
+  QCOMPARE(editor->selectedSourceObjectIndex(), expected);
+  QVERIFY2(scriptErrors.messages().isEmpty(), qPrintable(scriptErrors.messages().join(QStringLiteral("; "))));
+  // A parallel ray cannot hit the bed. Still create a separate object,
+  // even with another model selected (no implicit emboss on selection).
+  view->setOrthographicCamera(true);
+  view->selectView(QStringLiteral("front"));
+  const auto side = view->screenToBedPoint(point.x(), point.y());
+  QVERIFY(qIsNaN(side.x()) && qIsNaN(side.y()));
+  dropFiles(window, center, {svg});
+  QTRY_COMPARE(editor->modelCount(), expected + 2);
+  QCOMPARE(editor->projectService_->objectVolumeCount(expected), 1);
+  QCOMPARE(editor->projectService_->objectVolumeCount(expected + 1), 1);
+  const auto offset = editor->projectService_->objectPosition(expected + 1);
+  QVERIFY(qAbs(offset.x() - editor->bedWidth() / 2) < 0.01);
+  QVERIFY(qAbs(-offset.z() - editor->bedDepth() / 2) < 0.01);
+  QVERIFY2(scriptErrors.messages().isEmpty(), qPrintable(scriptErrors.messages().join(QStringLiteral("; "))));
+  dismissInheritedNotifications();
+}
+
 void QmlInteractiveUiTests::topbarImportDialogChainDecodesUrls()
 {
   // The topbar import dialog (File > Import) hands what was picked to
@@ -6734,6 +6882,15 @@ void QmlInteractiveUiTests::desktopDocumentsRespectUnsavedChanges()
   QVERIFY(ProjectService::hasProjectSettings(path));
   QVERIFY(session.editor->addPrimitiveToPlate(0, {}, true));
   QTRY_VERIFY(session.project->isDirty());
+  // A project dropped on the shell must not append its meshes or replace
+  // the current document before the user resolves unsaved changes.
+  dropFiles(window, QPoint(window->width() / 2, 16), {path});
+  QTRY_VERIFY(session.visible("projectGuardDialog"));
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY(!session.visible("projectGuardDialog"));
+  QCOMPARE(session.editor->modelCount(), 2);
+  QVERIFY(session.project->isDirty());
+  QVERIFY(loaded.isEmpty());
   QVERIFY(backend_->requestDesktopFile(gcode));
   QTRY_VERIFY(session.visible("projectGuardDialog"));
   QTest::keyClick(window, Qt::Key_Escape);

@@ -1938,25 +1938,16 @@ int EditorViewModel::placeSvgAtBedPoint(const QString &svgPath, float bedX, floa
   if (!projectService_ || svgPath.isEmpty())
     return -1;
 
-  const int newIdx = projectService_->addObject(QStringLiteral("SVG"));
+  const int newIdx = projectService_->addSvgObjectAtBedPoint(svgPath, m_svgDepthModifier, QPointF(bedX, bedY));
   if (newIdx < 0)
-    return -1;
-
-  auto *cmd = new AddObjectCommand(newIdx, QStringLiteral("SVG"),
-                                   projectService_);
-  if (!projectService_->addSvgVolume(newIdx, svgPath, m_svgDepthModifier))
   {
-    // Roll the shell object back off the model so a failed SVG read leaves
-    // no empty object behind (upstream load failure drops the object).
-    projectService_->deleteObject(newIdx);
-    delete cmd;
     statusText_ = tr("SVG import failed");
     emit stateChanged();
     return -1;
   }
-  projectService_->setObjectPosition(newIdx, bedX, bedY, 0.f);
   if (m_undoManager)
-    m_undoManager->push(cmd);
+    m_undoManager->push(new AddObjectCommand(newIdx, projectService_->objectNames().at(newIdx), projectService_));
+  invalidateSliceResultsForPlate(projectService_->plateIndexForObject(newIdx));
   m_selectedSourceIndices.clear();
   m_selectedSourceIndices.insert(newIdx);
   m_primarySelectedSourceIndex = newIdx;

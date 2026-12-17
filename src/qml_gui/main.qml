@@ -860,19 +860,25 @@ ApplicationWindow {
         }
     }
 
-    // Phase 237 (VIEW-03): window-level file drop (upstream
-    // PlaterDropTarget::OnDropFiles, Plater.cpp:2738-2767). Accepted model
-    // extensions match the upstream load_files drop patterns
-    // (Plater.cpp:17318-17319); a dropped .gcode joins them (U6) and routes
-    // through the same GAP-6 preview-only entry as the Ctrl+I dialog. A
-    // single .svg routes into the existing SVG emboss flow
-    // (EditorViewModel::importSVG, upstream emboss_svg, Plater.cpp:2158-2177);
-    // multiple files import into the current plate. Files outside the
-    // whitelist surface a toast through the shared notification channel
-    // (upstream drops them silently; U6 makes the outcome visible).
+    // PlaterDropTarget::OnDropFiles (Plater.cpp:7820). Only a single
+    // SVG uses the pointer position. Dispatch all other files as one batch.
     DropArea {
+        id: fileDrop
+        onEntered: drag => { drag.accepted = !!(drag.supportedActions & Qt.CopyAction) }
         anchors.fill: parent
+        keys: ["text/uri-list"]
+        readonly property var viewportHost: root.preparePage()?.viewportHost ?? null
+        Binding {
+            target: fileDrop.viewportHost
+            property: "fileDragOverViewport"
+            when: !!fileDrop.viewportHost
+            value: fileDrop.containsDrag && !!fileDrop.viewportHost
+                   && fileDrop.viewportHost.containsFileDrop(fileDrop.drag.x, fileDrop.drag.y)
+        }
         onDropped: function(drop) {
+            if (!drop.hasUrls || !drop.urls.length)
+                return
+            var ignoredCount = 0
             var modelSuffixes = ["3mf", "stl", "obj", "step", "stp", "amf", "svg", "zip", "gcode"]
             var paths = []
             for (var i = 0; i < drop.urls.length; ++i) {
@@ -901,6 +907,15 @@ ApplicationWindow {
                 Backend.postNotification(
                             qsTr("已忽略 %1 个不支持导入的拖入文件").arg(ignoredCount),
                             qsTr("拖放导入"), 2)
+            if (!paths.length)
+                return
+            drop.accept(Qt.CopyAction)
+            if (drop.urls.length === 1 && paths[0].toLowerCase().endsWith(".svg")
+                    && viewportHost && viewportHost.containsFileDrop(drop.x, drop.y)) {
+                root.requestActivate()
+                viewportHost.placeDroppedSvg(paths[0], drop.x, drop.y)
+                return
+            }
             root.routeImportSelection(paths, true)
         }
     }
@@ -923,6 +938,12 @@ ApplicationWindow {
         }
         if (dropped) {
             root.requestActivate()
+            // A single model uses the same background loader as File Open.
+            // Projects must first pass the desktop unsaved-changes guard.
+            if (paths.length === 1 && !/\.(zip|svg)$/i.test(paths[0])) {
+                Backend.requestDesktopFile(paths[0])
+                return
+            }
             if (Backend.currentPage !== Backend.tp3DEditor)
                 Backend.requestSelectTab(Backend.tp3DEditor)
         }
