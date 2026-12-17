@@ -11692,6 +11692,129 @@ void QmlInteractiveUiTests::cadModelingTimelineAndProviderPresets()
 
   const QString showcaseSpecPath = qEnvironmentVariable("OWZX_CAD_SHOWCASE_SPEC_JSON");
   if (!showcaseSpecPath.isEmpty()) {
+    const bool fpvCamera = (qEnvironmentVariableIntValue("OWZX_CAD_FPV_CAMERA") == 1);
+    const auto fpvCleanup = qScopeGuard([&] {
+      if (viewport)
+        viewport->clearCinematicCamera();
+    });
+
+    auto grabShowcaseFrame = [&](const QString &keyframeName = {}) {
+      if (!recordFrames)
+        return;
+      QCoreApplication::processEvents();
+      window->requestUpdate();
+      QTest::qWait(fpvCamera ? 6 : 50);
+      QCoreApplication::processEvents();
+      const QImage img = window->grabWindow();
+      if (!img.isNull()) {
+        ++frameSeq;
+        const QString ext = fpvCamera ? QStringLiteral("bmp") : QStringLiteral("png");
+        const char *fmt = fpvCamera ? "BMP" : "PNG";
+        const QString fpath = QDir(showcaseFramesDir)
+                                  .filePath(QStringLiteral("frame_%1.%2")
+                                                .arg(frameSeq, 5, 10, QLatin1Char('0'))
+                                                .arg(ext));
+        img.save(fpath, fmt);
+        if (!keyframeName.isEmpty() && !showcaseKeyframesDir.isEmpty())
+          img.save(QDir(showcaseKeyframesDir).filePath(keyframeName), "PNG");
+      }
+    };
+    auto captureShowcaseBurst = [&](int count, const QString &midKeyframe = {}) {
+      for (int i = 0; i < count; ++i)
+        grabShowcaseFrame((!midKeyframe.isEmpty() && i == count / 2) ? midKeyframe : QString());
+    };
+
+    auto flyFpvTrajectory = [&](const QString &kfOrbit) {
+      constexpr float kPi = 3.14159265358979323846f;
+      auto smoothstep = [](float x) {
+        x = qBound(0.0f, x, 1.0f);
+        return x * x * (3.0f - 2.0f * x);
+      };
+      auto hermite = [](float p0, float m0, float p1, float m1, float t) {
+        const float t2 = t * t;
+        const float t3 = t2 * t;
+        return (2.0f * t3 - 3.0f * t2 + 1.0f) * p0
+             + (t3 - 2.0f * t2 + t) * m0
+             + (-2.0f * t3 + 3.0f * t2) * p1
+             + (t3 - t2) * m1;
+      };
+      auto hermiteVec = [&](const QVector3D &p0, const QVector3D &m0,
+                            const QVector3D &p1, const QVector3D &m1, float t) {
+        return QVector3D(hermite(p0.x(), m0.x(), p1.x(), m1.x(), t),
+                         hermite(p0.y(), m0.y(), p1.y(), m1.y(), t),
+                         hermite(p0.z(), m0.z(), p1.z(), m1.z(), t));
+      };
+
+      // 60fps dense 3-phase FPV drone flight (~6.5s, 390 frames) around
+      // bed center (110, 0, -110) in GL world coordinates (Y-up).
+      constexpr int kDiveFrames = 90;
+      constexpr int kSkimFrames = 150;
+      constexpr int kPullUpFrames = 150;
+
+      const QVector3D p0(245.0f, 165.0f, -25.0f);
+      const QVector3D p1(165.0f, 38.0f, -55.0f);
+      const float r1 = std::hypot(55.0f, 55.0f);
+      const float r2 = r1 + 16.0f;
+      const float theta1 = kPi * 0.25f;
+      const float theta2 = kPi * 1.08f;
+      const float theta3 = kPi * 2.25f;
+
+      const float drDv0 = 16.0f * kPi * 0.5f;
+      const float dthDv0 = theta2 - theta1;
+      const float dyDv0 = 3.0f * (9.0f - 38.0f);
+      const QVector3D dPosDv0(
+          drDv0 * std::cos(theta1) - r1 * dthDv0 * std::sin(theta1),
+          dyDv0,
+          drDv0 * std::sin(theta1) + r1 * dthDv0 * std::cos(theta1));
+      const QVector3D m0(-20.0f, -110.0f, -10.0f);
+      const QVector3D m1 = dPosDv0 * (float(kDiveFrames - 1) / float(kSkimFrames));
+
+      // Phase 1: Dive-In Approach (~90 frames, wide 58->56 deg FOV, banked +14..+16 deg roll)
+      for (int i = 0; i < kDiveFrames; ++i) {
+        const float u = float(i) / float(kDiveFrames - 1);
+        const QVector3D eye = hermiteVec(p0, m0, p1, m1, u);
+        const QVector3D target(110.0f, 18.0f + 10.0f * smoothstep(u), -110.0f);
+        const float fov = 58.0f - 2.0f * smoothstep((u - 0.5f) * 2.0f);
+        const float roll = 2.0f + 14.0f * smoothstep(u);
+        viewport->setCinematicCameraPose(eye, target, roll, fov);
+        grabShowcaseFrame();
+      }
+
+      // Phase 2: Low-Altitude Ground-Skim Pass (~150 frames, 56 deg FOV, y=16..24mm, r=82..94mm)
+      for (int i = 0; i < kSkimFrames; ++i) {
+        const float v = float(i + 1) / float(kSkimFrames);
+        const float omt = 1.0f - v;
+        const float theta = theta1 + (theta2 - theta1) * v;
+        const float r = r1 + 16.0f * std::sin(kPi * 0.5f * v);
+        const float y = omt * omt * omt * 38.0f
+                      + 3.0f * omt * omt * v * 9.0f
+                      + 3.0f * omt * v * v * 15.0f
+                      + v * v * v * 22.0f;
+        const QVector3D eye(110.0f + r * std::cos(theta), y, -110.0f + r * std::sin(theta));
+        const QVector3D target(110.0f, 28.0f - 6.0f * smoothstep(v), -110.0f);
+        const float roll = 16.0f * (1.0f - 2.0f * smoothstep(v));
+        viewport->setCinematicCameraPose(eye, target, roll, 56.0f);
+        grabShowcaseFrame((i == kSkimFrames / 2) ? kfOrbit : QString());
+      }
+
+      // Phase 3: Corkscrew Pull-Up & Hero Orbit (~150 frames, y=22->115mm, FOV 56->45, roll->0)
+      const float dthDw0 = (theta2 - theta1) * (float(kPullUpFrames) / float(kSkimFrames));
+      const float dyDw0 = 3.0f * (22.0f - 15.0f) * (float(kPullUpFrames) / float(kSkimFrames));
+      for (int i = 0; i < kPullUpFrames; ++i) {
+        const float w = float(i + 1) / float(kPullUpFrames);
+        const float theta = hermite(theta2, dthDw0, theta3, 0.0f, w);
+        const float r = r2 + (175.0f - r2) * smoothstep(w);
+        const float y = hermite(22.0f, dyDw0, 115.0f, 0.0f, w);
+        const QVector3D eye(110.0f + r * std::cos(theta), y, -110.0f + r * std::sin(theta));
+        const QVector3D target(110.0f, 22.0f + 4.0f * smoothstep(w), -110.0f);
+        const float fov = 56.0f + (45.0f - 56.0f) * smoothstep(w);
+        const float roll = -16.0f * (1.0f - smoothstep(w));
+        viewport->setCinematicCameraPose(eye, target, roll, fov);
+        grabShowcaseFrame();
+      }
+      viewport->clearCinematicCamera();
+    };
+
     QFile specFile(showcaseSpecPath);
     QVERIFY2(specFile.open(QIODevice::ReadOnly), qPrintable(showcaseSpecPath));
     const QJsonObject spec = QJsonDocument::fromJson(specFile.readAll()).object();
@@ -11779,7 +11902,7 @@ void QmlInteractiveUiTests::cadModelingTimelineAndProviderPresets()
           find("cadBuildTimelineBar") && find("cadBuildTimelineBar")->isVisible(), 5000);
       QTRY_VERIFY_WITH_TIMEOUT(
           find("cadParametricCard") && find("cadParametricCard")->isVisible(), 5000);
-      viewport->setProperty("gizmoMode", 0);
+      viewport->setProperty("gizmoMode", (recordFrames && fpvCamera) ? -1 : 0);
       viewport->requestZoom(float(act.value(QStringLiteral("zoom")).toDouble(2.0)));
 
       const QString cadId = cad->activeTimelineCadId();
@@ -11796,28 +11919,32 @@ void QmlInteractiveUiTests::cadModelingTimelineAndProviderPresets()
       for (int s = 0; s < nSteps; ++s) {
         cad->selectTimelineStep(s);
         const QString kf = (s == 1) ? kfStepEarly : ((s == nSteps - 1) ? kfStepFinal : QString());
-        captureBurst(s == nSteps - 1 ? 18 : 13, kf);
+        captureShowcaseBurst(s == nSteps - 1 ? 18 : 13, kf);
       }
 
       if (recordFrames) {
-        const QPointF vpStart = viewport->mapToScene(
-            QPointF(viewport->width() * 0.24, viewport->height() * 0.28));
-        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, vpStart.toPoint());
-        for (int i = 0; i < 42; ++i) {
-          const QPoint pt(int(vpStart.x()) + i * 4,
-                          int(vpStart.y()) + (i < 21 ? i : 42 - i));
-          QTest::mouseMove(window, pt);
-          grabFrame(i == 21 ? kfOrbit : QString());
+        if (fpvCamera) {
+          flyFpvTrajectory(kfOrbit);
+        } else {
+          const QPointF vpStart = viewport->mapToScene(
+              QPointF(viewport->width() * 0.24, viewport->height() * 0.28));
+          QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, vpStart.toPoint());
+          for (int i = 0; i < 42; ++i) {
+            const QPoint pt(int(vpStart.x()) + i * 4,
+                            int(vpStart.y()) + (i < 21 ? i : 42 - i));
+            QTest::mouseMove(window, pt);
+            grabShowcaseFrame(i == 21 ? kfOrbit : QString());
+          }
+          QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier,
+                              QPoint(int(vpStart.x()) + 168, int(vpStart.y())));
         }
-        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier,
-                            QPoint(int(vpStart.x()) + 168, int(vpStart.y())));
 
         if (!kfQuad.isEmpty()) {
           if (auto *quadBtn = find("cadQuadViewToggleButton")) {
             QVERIFY(clickItemCenter(window, quadBtn));
-            captureBurst(28, kfQuad);
+            captureShowcaseBurst(28, kfQuad);
             QVERIFY(clickItemCenter(window, quadBtn));
-            captureBurst(6);
+            captureShowcaseBurst(6);
           }
         }
       }
@@ -11829,8 +11956,8 @@ void QmlInteractiveUiTests::cadModelingTimelineAndProviderPresets()
         QTRY_VERIFY_WITH_TIMEOUT(asyncDone.count() >= 1, 30000);
         if (const auto rec2 = cad->recordByCadId(cadId))
           dumpQuadViews(QStringLiteral("%1_v2").arg(assetPrefix), rec2->stlPath, true);
-        viewport->setProperty("gizmoMode", 0);
-        captureBurst(30, kfDeformed);
+        viewport->setProperty("gizmoMode", (recordFrames && fpvCamera) ? -1 : 0);
+        captureShowcaseBurst(30, kfDeformed);
       }
     };
 

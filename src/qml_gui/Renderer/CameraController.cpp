@@ -1,7 +1,9 @@
 #include "CameraController.h"
 
+#include <QMatrix3x3>
 #include <QtMath>
 #include <algorithm>
+#include <cmath>
 
 namespace
 {
@@ -72,6 +74,7 @@ QQuaternion CameraController::rotationFromAzEl(float azimuthDeg,
 
 void CameraController::setRotationAzEl(float azimuthDeg, float elevationDeg)
 {
+  clearCinematicFov();
   m_rotation = rotationFromAzElImpl(azimuthDeg, elevationDeg);
 }
 
@@ -228,8 +231,60 @@ void CameraController::setOrientation(float azimuthDeg, float elevationDeg)
   setRotationAzEl(azimuthDeg, qBound(-90.0f, elevationDeg, 90.0f));
 }
 
+void CameraController::setCinematicPose(const QVector3D &eyeWorld,
+                                        const QVector3D &targetWorld,
+                                        float rollDeg, float fovDeg)
+{
+  const QVector3D delta = targetWorld - eyeWorld;
+  const float dist = delta.length();
+  if (dist < 1e-5f || !std::isfinite(dist))
+    return;
+
+  m_useOrtho = false;
+  m_cinematicFovDeg = (fovDeg > 1.0f) ? qBound(20.0f, fovDeg, 85.0f) : 0.0f;
+
+  const QVector3D forward = delta / dist;
+  const QVector3D back = -forward;
+  const QVector3D worldUp =
+      (qAbs(QVector3D::dotProduct(forward, QVector3D(0.0f, 1.0f, 0.0f))) > 0.99f)
+          ? QVector3D(0.0f, 0.0f, -1.0f)
+          : QVector3D(0.0f, 1.0f, 0.0f);
+
+  QVector3D right = QVector3D::crossProduct(forward, worldUp).normalized();
+  if (right.lengthSquared() < 1e-8f)
+    return;
+  QVector3D up = QVector3D::crossProduct(right, forward).normalized();
+
+  if (qAbs(rollDeg) > 1e-5f) {
+    const QQuaternion rollQ = QQuaternion::fromAxisAndAngle(forward, rollDeg);
+    right = rollQ.rotatedVector(right).normalized();
+    up = QVector3D::crossProduct(right, forward).normalized();
+  }
+
+  QMatrix3x3 rotMat;
+  rotMat(0, 0) = right.x();
+  rotMat(0, 1) = up.x();
+  rotMat(0, 2) = back.x();
+  rotMat(1, 0) = right.y();
+  rotMat(1, 1) = up.y();
+  rotMat(1, 2) = back.y();
+  rotMat(2, 0) = right.z();
+  rotMat(2, 1) = up.z();
+  rotMat(2, 2) = back.z();
+
+  m_rotation = QQuaternion::fromRotationMatrix(rotMat).normalized();
+  m_target = targetWorld;
+  m_distance = dist;
+}
+
+void CameraController::clearCinematicFov()
+{
+  m_cinematicFovDeg = 0.0f;
+}
+
 void CameraController::fitView(float cx, float cy, float cz, float radius)
 {
+  clearCinematicFov();
   // Upstream Camera::zoom_to_box (Camera.cpp:348-356) only updates the zoom
   // (here: distance) and the target; the user's current orientation is kept.
   // A view that needs the isometric reset sets it explicitly first
@@ -245,6 +300,7 @@ void CameraController::fitView(float cx, float cy, float cz, float radius)
 
 void CameraController::resetToDefault()
 {
+  clearCinematicFov();
   // AXES-ROT: the 220mm default bed center is scene (110, 0, -110) under the
   // rotation mapping (slic3r bed center Y=110 negates into Z).
   m_target    = QVector3D(110.f, 0.f, -110.f);
@@ -520,6 +576,9 @@ QMatrix4x4 CameraController::fullProjection(float aspect) const
               -halfH, halfH, nearZ, farZ);
     return mat;
   }
-  mat.perspective(45.0f, std::max(0.01f, aspect), nearZ, farZ);
+  const float fov = (m_cinematicFovDeg > 1.0f)
+                        ? qBound(20.0f, m_cinematicFovDeg, 85.0f)
+                        : 45.0f;
+  mat.perspective(fov, std::max(0.01f, aspect), nearZ, farZ);
   return mat;
 }

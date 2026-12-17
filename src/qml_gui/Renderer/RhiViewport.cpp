@@ -1626,6 +1626,31 @@ void RhiViewport::setOrthographicCamera(bool ortho)
   update();
 }
 
+void RhiViewport::setCinematicCameraPose(const QVector3D &eyeWorld,
+                                         const QVector3D &targetWorld,
+                                         float rollDeg, float fovDeg)
+{
+  if (m_navigatorSnapTimer && m_navigatorSnapTimer->isActive())
+    m_navigatorSnapTimer->stop();
+  m_navigatorSnapFramesLeft = 0;
+  const bool wasOrtho = m_camera.useOrtho();
+  m_camera.setCinematicPose(eyeWorld, targetWorld, rollDeg, fovDeg);
+  m_cameraDirty = true;
+  if (wasOrtho != m_camera.useOrtho())
+    emit cameraProjectionChanged();
+  update();
+  emit navigatorLabelsChanged();
+}
+
+void RhiViewport::clearCinematicCamera()
+{
+  m_camera.clearCinematicFov();
+  m_camera.recoverFromFreeCamera();
+  m_cameraDirty = true;
+  update();
+  emit navigatorLabelsChanged();
+}
+
 void RhiViewport::requestThumbnailCapture(int plateIndex, int size, int variant)
 {
   // Phase 95 (THUMBCAP-01/03): real QRhi texture readback dispatch. The

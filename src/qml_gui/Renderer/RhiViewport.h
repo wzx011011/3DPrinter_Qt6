@@ -1049,6 +1049,12 @@ public:
   // "plate" additionally zooms to the bed (upstream zoom_to_bed) using the
   // viewport bed Q_PROPERTYs.
   Q_INVOKABLE void selectView(const QString &direction);
+  // 6-DOF cinematic / FPV drone camera control (perspective + roll + FOV).
+  Q_INVOKABLE void setCinematicCameraPose(const QVector3D &eyeWorld,
+                                          const QVector3D &targetWorld,
+                                          float rollDeg = 0.0f,
+                                          float fovDeg = 0.0f);
+  Q_INVOKABLE void clearCinematicCamera();
   // v5.16 (CIRC-01): undo()/redo()/clearHistory() repaint-only no-ops removed.
   // History actions live on EditorViewModel (QUndoStack) and BackendContext.
   // Phase 240 (GIZ-05): project a world-space point to viewport pixel

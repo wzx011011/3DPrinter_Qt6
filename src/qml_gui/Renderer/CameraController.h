@@ -65,6 +65,14 @@ public:
   // well-defined at the poles.
   void setOrientation(float azimuthDeg, float elevationDeg);
 
+  // 6-DOF cinematic / FPV camera pose: forces perspective mode, aims from
+  // eyeWorld to targetWorld, applies camera-local roll around forward, and
+  // optionally overrides perspective vertical FOV (clamped [20, 85] when > 1 deg).
+  void setCinematicPose(const QVector3D &eyeWorld, const QVector3D &targetWorld,
+                        float rollDeg = 0.0f, float fovDeg = 0.0f);
+  void clearCinematicFov();
+  float cinematicFovDeg() const { return m_cinematicFovDeg; }
+
   /// Upstream Camera::zoom_to_box (Camera.cpp:348-356): aim at the bbox
   /// center and adapt the distance only — the current orientation is kept
   /// (an isometric reset belongs to resetToDefault()/the view presets).
@@ -183,6 +191,7 @@ private:
   QVector3D m_target{110.f, 0.f, -110.f};  // AXES-ROT: 220mm bed center
   bool m_freeCamera = false;  // upstream use_free_camera
   bool m_useOrtho = false;    // Phase 237 (VIEW-01): orthographic projection
+  float m_cinematicFovDeg = 0.0f; // > 1.0f overrides default 45 deg perspective FOV
   QRectF m_projectionFrame;
   // Scene box (GL world). Defaults to the K1C 220x220 bed footprint with a
   // 120 height; RhiViewport refreshes it from the live bed properties.
