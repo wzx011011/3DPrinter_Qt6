@@ -727,3 +727,12 @@ macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过�
 - ViewModelSmokeTests 的 gcode3mfAllPlatesArchiveAndFailureSemantics 在打包线程启动前清空两盘，解压后逐字节核对两份 G-code，并检查源文件回收。E2EWorkflowTests 验证另存副本清空后可重载、预览且继续保留。
 - 本机 `build/mac54final-t29LHu` 全量构建与离屏 CTest 29/29，328.11 秒，按本机规则排除 VisualRegressionTests，Qt Test 1,390 项通过，零失败、零跳过。同机三轮 PerfBench 中位数对照 MAC-53，200 万面加载 49 → 51 ms，40 万面切片 503 → 482 ms，预览解析 35 → 34 ms。
 - 临时签名 DMG SHA-256 为 `96a9e679e49cda1f7d113f632f4f672618c9256e2d6e6e7c093e32ecc0ff2aa5`。隔离安装验证 283 个 arm64 文件、工程往返和 248,476 字节 G-code。未实测设备上传、进程异常退出清理或本版原生窗口与 Metal。旧目录保持原状。
+
+### MAC-55 和 MAC-56 导出保护
+
+旧版 CLI 在隔离目录 `build/mac55before-TXdvwP` 对 Block20XY 副本执行 `--scale-to-fit 30,30,30 --export-stl`，输出目录等于输入目录，原件由 1,487 字节变为 684 字节。另以 `--filename_format ../model.3mf` 切片，输出目录外的 4 字节哨兵变成 250,022 字节的 G-code。
+
+- `CliTests::testExportStlPreservesInputAndPreviousExport` 对同一输入两次缩放，保留原件及第一次导出，重载两个编号文件。`ViewModelSmokeTests::editorSinksAcceptDialogUrls` 检查混合大小写重复扩展名、中文目录、STL 和 DRC 重复导出及已有文件字节，另对照同步和异步 STL、OBJ。模型编码沿用上游，发布前分别检查二进制 STL 长度、OBJ 行数与结尾和 DRC 解码面数。在 CLI 子进程忽略 SIGXFSZ 并设置 RLIMIT_FSIZE 为 300 字节，STL 导出返回 250，原件字节未变，无半成品。未模拟 OBJ 或 DRC 磁盘写满。
+- `CliTests::testSliceTemplateStaysInOutputDirectory` 实测目录外 3MF 和目录内同名 G-code 均保持原字节，新文件为 model(1).gcode。`E2EWorkflowTests::test_gcode_export_embeds_thumbnails_and_filename_format` 另测混合路径分隔符、错误扩展名、制表符与占位符。首次测试夹具的反斜线被上游 Config.cpp:150 解码消耗，修正转义后保留预期文件名断言。模板限制不改变用户显式选择路径和后处理脚本的独立规则。
+- `build/mac55final-YI0lfC` 完整构建，离屏 CTest 29/29，335.74 秒，按本机规则排除 VisualRegressionTests。Qt Test 1,392 项通过，零失败和跳过。同机三轮 PerfBench 中位数对照 MAC-54，200 万面加载 51 → 50 ms，40 万面切片 482 → 483 ms，预览解析 34 → 35 ms。没有测量大型 DRC 导出的额外解码耗时和峰值内存。
+- 临时签名 DMG SHA-256 为 `aa24d2c02b43c44665d8e3ef0a0e387e423c0323b0d4aaa850882e1953a834cf`。隔离安装验证 283 个 arm64 文件、工程往返和 248,476 字节 G-code。未复验本版原生窗口及 Metal。

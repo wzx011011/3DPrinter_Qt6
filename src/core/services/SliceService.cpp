@@ -1479,8 +1479,21 @@ bool SliceService::exportGCodeToPath(const QString &targetPath)
                             std::move(sliceInfo));
 }
 
+bool SliceService::exportNewGCodeToPath(const QString &targetPath)
+{
+  const auto *result = resultForPlateIndex(resultPlateIndex());
+  return exportSourceToPath(outputPath(), targetPath, QFileInfo(targetPath).fileName(),
+                            result ? result->sliceInfo : nullptr, false);
+}
+
 QString SliceService::defaultExportGCodeFileName(int plateIndex) const
 {
+  const auto safeStem = [](QString name) {
+    for (QChar &ch : name)
+      if (ch.category() == QChar::Other_Control || ch.category() == QChar::Other_Format)
+        ch = QLatin1Char('_');
+    return OWzx::GCodeExportService::sanitizeFileStem(name);
+  };
   QString baseName;
   if (projectService_)
   {
@@ -1490,7 +1503,7 @@ QString SliceService::defaultExportGCodeFileName(int plateIndex) const
   }
   if (baseName.isEmpty())
     baseName = QFileInfo(outputPath()).completeBaseName();
-  baseName = OWzx::GCodeExportService::sanitizeFileStem(baseName);
+  baseName = safeStem(baseName);
 
   const int resolvedPlate = plateIndex >= 0
       ? plateIndex
@@ -1503,7 +1516,7 @@ QString SliceService::defaultExportGCodeFileName(int plateIndex) const
     {
       const QStringList names = projectService_->plateNames();
       if (resolvedPlate < names.size())
-        plateLabel = OWzx::GCodeExportService::sanitizeFileStem(names[resolvedPlate]);
+        plateLabel = safeStem(names[resolvedPlate]);
     }
     if (plateLabel.isEmpty())
       plateLabel = QStringLiteral("plate%1").arg(resolvedPlate + 1);
@@ -1532,25 +1545,13 @@ QString SliceService::defaultExportGCodeFileName(int plateIndex) const
       {
         const std::string resolved =
             slotIt->second->print->output_filename(baseName.toStdString());
-        const QString resolvedName = QString::fromStdString(resolved);
-        if (!resolvedName.trimmed().isEmpty())
-        {
-          // Sanitize illegal path characters in the stem (the format is user
-          // input; upstream lets the OS reject, the task contract cleans it).
-          QFileInfo resolvedInfo(resolvedName);
-          QString dir = resolvedInfo.dir().path();
-          QString stem = resolvedInfo.completeBaseName();
-          const QString suffix = resolvedInfo.suffix();
-          stem = OWzx::GCodeExportService::sanitizeFileStem(stem);
-          QString out = stem;
-          if (!suffix.isEmpty())
-            out += QLatin1Char('.') + suffix;
-          else
-            out = OWzx::GCodeExportService::ensureGcodeSuffix(out);
-          if (!dir.isEmpty() && dir != QLatin1String("."))
-            out = dir + QLatin1Char('/') + out;
-          return out;
-        }
+        // The template supplies a filename only. Discard directory components
+        // from either platform and always use the G-code export extension.
+        QString name = QString::fromStdString(resolved);
+        name.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        const QString stem = QFileInfo(name).completeBaseName();
+        if (!stem.trimmed().isEmpty())
+          return OWzx::GCodeExportService::ensureGcodeSuffix(safeStem(stem));
       }
       catch (const std::exception &)
       {
@@ -1816,7 +1817,7 @@ void SliceService::setExportStatus(State state, int progress, const QString &lab
 }
 
 bool SliceService::exportSourceToPath(const QString &sourcePath, const QString &targetPath, const QString &displayName,
-                                      std::shared_ptr<const OWzx::PlateSliceExportInfo> sliceInfo)
+                                      std::shared_ptr<const OWzx::PlateSliceExportInfo> sliceInfo, bool replaceExisting)
 {
   const auto failExport = [this, &sourcePath, &targetPath](const QString &reason) {
     if (!slicing() && !exportActive_)
@@ -1853,7 +1854,7 @@ bool SliceService::exportSourceToPath(const QString &sourcePath, const QString &
   emit exportStarted(statusLabel_);
 
   exportCopyFuture_ = QtConcurrent::run([receiver, cancelFlag, sourceAbs, targetAbs, displayName, totalBytes, generation,
-                                         sliceInfo, outputOwner]() {
+                                         sliceInfo, outputOwner, replaceExisting]() {
     const auto onProgress = [receiver](int percent) {
       if (!receiver)
         return;
@@ -1869,6 +1870,7 @@ bool SliceService::exportSourceToPath(const QString &sourcePath, const QString &
     OWzx::GCodePlateExportJob job;
     job.sourceAbs = sourceAbs;
     job.targetAbs = targetAbs;
+    job.replaceExisting = replaceExisting;
     job.outputOwner = outputOwner;
     if (sliceInfo) {
       job.postProcessScripts = sliceInfo->postProcessScripts;

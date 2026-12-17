@@ -19806,8 +19806,7 @@ void ViewModelSmokeTests::editorSinksAcceptDialogUrls()
     QCOMPARE(s.project.captureVolumeMeshSnapshot(0, before), saved);
   }
 
-  // exportAllObjects: one DRC at a url-named file, one STL per object in a
-  // url-named folder.
+  // exportAllObjects: a single DRC and repeated per-object exports to a URL folder.
   {
     Stack s;
     QVERIFY(s.editor.addPrimitiveToPlate(0));
@@ -19815,12 +19814,29 @@ void ViewModelSmokeTests::editorSinksAcceptDialogUrls()
     const QString drcPath = QDir(pickDir).filePath(QStringLiteral("中文 全部 对象 #1 %25.drc"));
     QVERIFY2(s.editor.exportAllObjects(urlOf(drcPath), false, true), qPrintable(s.project.lastError()));
     QVERIFY(QFileInfo::exists(drcPath) && QFileInfo(drcPath).size() > 0);
-    const QString stlDir = dir.filePath(QStringLiteral("中文 分别 STL"));
-    QVERIFY(QDir().mkpath(stlDir));
-    QVERIFY2(s.editor.exportAllObjects(urlOf(stlDir), true, false), qPrintable(s.project.lastError()));
-    const QStringList stls = QDir(stlDir).entryList({QStringLiteral("*.stl")}, QDir::Files);
-    QCOMPARE(stls.size(), 1);
-    QVERIFY(QFileInfo(QDir(stlDir).filePath(stls.first())).size() > 0);
+    const QDir parts(dir.filePath(QStringLiteral("中文 分别导出")));
+    QVERIFY(QDir().mkpath(parts.path()));
+    QVERIFY(s.project.renameObject(0, QStringLiteral("零件.STL.stl")));
+    for (const bool drc : {false, true}) {
+      const QString suffix = drc ? QStringLiteral(".drc") : QStringLiteral(".stl");
+      QVERIFY2(s.editor.exportAllObjects(urlOf(parts.path()), true, drc), qPrintable(s.project.lastError()));
+      QCOMPARE(parts.entryList({QStringLiteral("*") + suffix}, QDir::Files).size(), 1);
+      QFile original(parts.filePath(QStringLiteral("零件") + suffix));
+      QVERIFY(original.open(QIODevice::ReadOnly));
+      const auto bytes = original.readAll();
+      QVERIFY(drc ? bytes.startsWith("DRACO") : bytes.size() > 84);
+      original.close();
+      QVERIFY(original.open(QIODevice::WriteOnly));
+      QCOMPARE(original.write("keep"), 4);
+      original.close();
+
+      QVERIFY2(s.editor.exportAllObjects(urlOf(parts.path()), true, drc), qPrintable(s.project.lastError()));
+      QVERIFY(original.open(QIODevice::ReadOnly));
+      QCOMPARE(original.readAll(), QByteArray("keep"));
+      QFile next(parts.filePath(QStringLiteral("零件(1)") + suffix));
+      QVERIFY(next.open(QIODevice::ReadOnly));
+      QCOMPARE(next.readAll(), bytes);
+    }
 
     // The synchronous and worker paths must address the same Unicode files.
     // A directory in place of an output file must never count as a write.

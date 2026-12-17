@@ -415,6 +415,7 @@ public:
   /// before saveProject/saveProjectAs, mirroring upstream save_project).
   void setProjectEmbeddedPresets(const QVariantList &presets) { m_projectEmbeddedPresets = presets; }
   // v2.4 IO-02: 导出模型（STL/3MF/OBJ 格式）
+  QString exportStlToDirectory(const QString &directory, const QString &baseName);
   Q_INVOKABLE bool exportModel(const QString &filePath, const QString &format);
   /// v2.4: 当前项目路径（saveProjectAs 后更新）
   QString currentProjectPath() const { return currentProjectPath_; }

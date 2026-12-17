@@ -433,6 +433,7 @@ public:
   Q_INVOKABLE bool loadGCodeFromPrevious(const QString &gcodeFilePath);
   Q_INVOKABLE QString defaultExportGCodeFileName(int plateIndex = -1) const;
   Q_INVOKABLE bool exportGCodeToPath(const QString &targetPath);
+  bool exportNewGCodeToPath(const QString &targetPath);
   Q_INVOKABLE bool exportPlateGCodeToPath(int plateIndex, const QString &targetPath);
   Q_INVOKABLE bool exportAllPlateGCodeToDirectory(const QString &directoryPath, const QString &baseName = QString(),
       const QStringList &approvedPaths = QStringList());
@@ -704,5 +705,6 @@ private:
   /// Returns true when the export STARTED; completion is reported through the
   /// exportFinished / exportFailed signals.
   bool exportSourceToPath(const QString &sourcePath, const QString &targetPath, const QString &displayName,
-                          std::shared_ptr<const OWzx::PlateSliceExportInfo> sliceInfo = nullptr);
+                          std::shared_ptr<const OWzx::PlateSliceExportInfo> sliceInfo = nullptr,
+                          bool replaceExisting = true);
 };

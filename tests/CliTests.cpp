@@ -344,6 +344,29 @@ private slots:
         QVERIFY2(!files.isEmpty(), "export-gcode3mf must write per-plate .gcode.3mf files");
     }
 
+    void testSliceTemplateStaysInOutputDirectory()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString out = dir.filePath("jobs");
+        QVERIFY(QDir().mkpath(out));
+        QFile outside(dir.filePath("model.3mf"));
+        QFile existing(dir.filePath("jobs/model.gcode"));
+        for (auto *file : {&outside, &existing}) {
+            QVERIFY(file->open(QIODevice::WriteOnly));
+            QCOMPARE(file->write("keep"), 4);
+            file->close();
+        }
+        const auto result = runCli({"--load", testModelPath("Block20XY.stl"), "--slice",
+                                    "--filename_format", "../model.3mf", "--output-dir", out}, 120000);
+        QCOMPARE(result.exitCode, 0);
+        for (auto *file : {&outside, &existing}) {
+            QVERIFY(file->open(QIODevice::ReadOnly));
+            QCOMPARE(file->readAll(), QByteArray("keep"));
+        }
+        QVERIFY(validateGcode(dir.filePath("jobs/model(1).gcode")));
+    }
+
     void testSliceBlock20XY()
     {
         QFile metadata(QCoreApplication::applicationDirPath()
@@ -506,6 +529,55 @@ private slots:
         QVERIFY(r.stdout_.contains(QLatin1String("Arranged objects"))
                 || r.stdout_.contains(QLatin1String("original positions kept")));
         QVERIFY(QFileInfo::exists(tmpDir.path() + QStringLiteral("/hotend.stl")));
+    }
+
+    void testExportStlPreservesInputAndPreviousExport()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString input = dir.filePath(QStringLiteral("part.v1.stl"));
+        QVERIFY(QFile::copy(testModelPath(QStringLiteral("Block20XY.stl")), input));
+        const auto contents = [](const QString &path) {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+        };
+        const QByteArray original = contents(input);
+        QVERIFY(!original.isEmpty());
+        QByteArray firstExport;
+        const QString first = dir.filePath(QStringLiteral("part.v1(1).stl"));
+        for (int n : {1, 2}) {
+            const auto result = runCli({
+                QStringLiteral("--load"), input,
+                QStringLiteral("--scale-to-fit"), n == 1 ? QStringLiteral("10,10,10")
+                                                         : QStringLiteral("15,15,15"),
+                QStringLiteral("--export-stl"), QStringLiteral("--output-dir"), dir.path()
+            });
+            QCOMPARE(result.exitStatus, QProcess::NormalExit);
+            QCOMPARE(result.exitCode, 0);
+            const QString path = dir.filePath(QStringLiteral("part.v1(%1).stl").arg(n));
+            QVERIFY2(result.stdout_.contains(QStringLiteral("STL written: ") + path),
+                     qPrintable(result.stdout_));
+            QCOMPARE(contents(input), original);
+            const auto reload = runCli({QStringLiteral("--load"), path});
+            QCOMPARE(reload.exitCode, 0);
+            QVERIFY(reload.stdout_.contains(QStringLiteral("Objects: 1")));
+            if (n == 1)
+                firstExport = contents(first);
+            else {
+                QCOMPARE(contents(first), firstExport);
+                QVERIFY(contents(path) != firstExport);
+            }
+        }
+
+        // A file cannot serve as the output directory. POSIX exposes only
+        // the low byte of the CLI_DATA_FILE_ERROR (-6) process status.
+        const auto failed = runCli({QStringLiteral("--load"), input, QStringLiteral("--export-stl"),
+                                    QStringLiteral("--output-dir"), input});
+        QCOMPARE(failed.exitStatus, QProcess::NormalExit);
+        QCOMPARE(failed.exitCode & 0xff, -6 & 0xff);
+        QVERIFY(failed.stderr_.contains(QStringLiteral("--export-stl failed to write")));
+        QVERIFY(!failed.stdout_.contains(QStringLiteral("STL written:")));
+        QCOMPARE(contents(input), original);
     }
 
     void testCutAndScaleToFitTransforms()

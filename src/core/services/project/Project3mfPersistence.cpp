@@ -19,6 +19,8 @@
 
 #include "core/services/PresetService.h"  // G-13: project-embedded presets
 
+#include "core/util/ExportFile.h"
+#include <filesystem>
 #include <QFileInfo>
 #include <QFile>
 #include <QSaveFile>
@@ -111,18 +113,90 @@ void appendExportMesh(Slic3r::TriangleMesh &combined, const Slic3r::ModelObject 
   }
 }
 
-bool writeMesh(Slic3r::TriangleMesh &mesh, const QString &path, QStringView format)
+Slic3r::TriangleMesh mergedExportMesh(const Slic3r::Model &model)
 {
-  // These writers use boost::nowide::fopen, which requires UTF-8 on Windows.
-  // store_stl and WriteOBJFile discard the underlying open failure.
+  Slic3r::TriangleMesh mesh;
+  for (const auto *object : model.objects)
+    if (object)
+      appendExportMesh(mesh, *object);
+  return mesh;
+}
+
+// The upstream writers take a path, and some ignore fclose errors. Check
+// the encoded result before publishing it on the destination filesystem.
+bool encodeMesh(Slic3r::TriangleMesh &mesh, const QString &path, QStringView format)
+{
   const QByteArray utf8Path = path.toUtf8();
   if (format == u"stl")
-    return mesh.write_binary(utf8Path.constData());
-  if (format == u"obj")
-    return its_write_obj(mesh.its, utf8Path.constData());
-  if (format == u"drc")
-    return Slic3r::store_drc(utf8Path.constData(), &mesh, DRC_BITS_DEFAULT);
+    return mesh.write_binary(utf8Path.constData())
+        && QFileInfo(path).size() == 84 + 50 * qint64(mesh.its.indices.size());
+  if (format == u"obj") {
+    if (!its_write_obj(mesh.its, utf8Path.constData()))
+      return false;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+      return false;
+    qint64 lines = 0;
+    QByteArray block;
+    do {
+      block = file.read(256 * 1024);
+      if (file.error() != QFileDevice::NoError || block.isEmpty())
+        return false;
+      lines += block.count('\n');
+    } while (!file.atEnd());
+    return block.endsWith('\n') && lines == qint64(mesh.its.vertices.size() + mesh.its.indices.size());
+  }
+  if (format == u"drc") {
+    Slic3r::TriangleMesh decoded;
+    return Slic3r::store_drc(utf8Path.constData(), &mesh, DRC_BITS_DEFAULT)
+        && Slic3r::load_drc(utf8Path.constData(), &decoded)
+        && decoded.its.indices.size() == mesh.its.indices.size();
+  }
   return false;
+}
+
+bool writeMesh(Slic3r::TriangleMesh &mesh, const QString &path, QStringView format,
+               bool replaceExisting = true)
+{
+  const QFileInfo target(path);
+  QTemporaryFile stage(target.absoluteDir().filePath(QStringLiteral(".owzx-mesh-XXXXXX")));
+  if (!stage.open())
+    return false;
+  const QString staged = stage.fileName();
+  stage.close();
+  if (!encodeMesh(mesh, staged, format))
+    return false;
+  if (!replaceExisting)
+    return OWzx::publishNewExport(stage, path);
+
+  std::error_code error;
+  std::filesystem::rename(QFileInfo(staged).filesystemFilePath(), target.filesystemFilePath(), error);
+  if (!error)
+    stage.setAutoRemove(false);
+  return !error;
+}
+
+QString writeNamedMesh(Slic3r::TriangleMesh &mesh, const QDir &directory, QString name,
+                       const QString &format)
+{
+  // Plater.cpp get_save_file strips repeated model extensions, longest first.
+  static const QRegularExpression extension(
+      QStringLiteral(R"(\.(gcode\.3mf|zip\.amf|stl|3mf|obj|step|stp|amf|xml|drc|ply|svg|oltp|gltf|glb|fbx|usd|usda|usdc|usdz|abc)$)"),
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression edges(QStringLiteral("^[. ]+|[. ]+$"));
+  static const QRegularExpression invalid(QStringLiteral(R"([\\/:*?"<>|\x00-\x1f])"));
+  name.replace(invalid, QStringLiteral("_"));
+  for (;;) {
+    name.remove(edges);
+    const auto match = extension.match(name);
+    if (!match.hasMatch())
+      break;
+    name.truncate(match.capturedStart());
+  }
+  if (name.isEmpty())
+    name = QStringLiteral("object");
+  const auto path = OWzx::availableExportPath(directory, name, QLatin1Char('.') + format);
+  return writeMesh(mesh, path, format, false) ? path : QString();
 }
 
 } // namespace
@@ -130,13 +204,26 @@ bool writeMesh(Slic3r::TriangleMesh &mesh, const QString &path, QStringView form
 OWzx::MeshExportResult OWzx::exportModelMesh(const Slic3r::Model &model, const QString &path,
                                              QStringView format)
 {
-  Slic3r::TriangleMesh combined;
-  for (const auto *object : model.objects)
-    if (object)
-      appendExportMesh(combined, *object);
+  auto combined = mergedExportMesh(model);
   if (combined.empty())
     return MeshExportResult::Empty;
   return writeMesh(combined, path, format) ? MeshExportResult::Written : MeshExportResult::WriteFailed;
+}
+
+QString ProjectService::exportStlToDirectory(const QString &directory, const QString &baseName)
+{
+  if (!model_ || directory.isEmpty() || !QDir(directory).exists()) {
+    lastError_ = tr("Export failed");
+    return {};
+  }
+  auto mesh = mergedExportMesh(*model_);
+  if (mesh.empty()) {
+    lastError_ = tr("No printable mesh to export");
+    return {};
+  }
+  const QString path = writeNamedMesh(mesh, QDir(directory), baseName, QStringLiteral("stl"));
+  lastError_ = path.isEmpty() ? tr("Export failed") : QString();
+  return path;
 }
 
 bool ProjectService::exportModel(const QString &filePath, const QString &format)
@@ -320,9 +407,7 @@ bool ProjectService::exportObjects(const QList<int> &objectIndices,
         lastError_ = tr("Selected object has no printable mesh");
         return false;
       }
-      QString baseName = objectNames_.value(objectIndex, QStringLiteral("object"));
-      baseName.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|]")), QStringLiteral("_"));
-      if (!writeMesh(mesh, outputDirectory.filePath(baseName + QLatin1Char('.') + extension), extension)) {
+      if (writeNamedMesh(mesh, outputDirectory, objectNames_.value(objectIndex), extension).isEmpty()) {
         lastError_ = tr("Export failed");
         return false;
       }

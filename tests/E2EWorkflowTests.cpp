@@ -2657,8 +2657,18 @@ void E2EWorkflowTests::test_gcode_export_embeds_thumbnails_and_filename_format()
            "no post-processing was configured for this export");
 
   QFile::remove(exportPath);
-  if (QFileInfo::exists(slice.outputPath()))
-    QFile::remove(slice.outputPath());
+
+  // ConfigOptionString decodes C-style escapes before the template runs.
+  // Pass one literal Windows separator through that layer.
+  cfg.insert(QStringLiteral("filename_format"),
+             QStringLiteral("../nested/other\\\\part\t{layer_height}mm.3mf"));
+  slice.setMergedPresetConfig(cfg);
+  finishedSpy.clear();
+  failedSpy.clear();
+  slice.startSlice(QStringLiteral("filename_format_safety"));
+  QTRY_VERIFY_WITH_TIMEOUT(!finishedSpy.isEmpty() || !failedSpy.isEmpty(), 180000);
+  E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("filename safety slice"), finishedSpy, failedSpy);
+  QCOMPARE(slice.defaultExportGCodeFileName(0), QStringLiteral("part_0.2mm.gcode"));
 }
 
 // Batch 4A (post_process): the configured script runs on the exported G-code

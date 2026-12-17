@@ -1,4 +1,5 @@
 ﻿#include "CliRunner.h"
+#include "core/util/ExportFile.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
 #include "core/services/SliceConfigBuilder.h"
@@ -655,17 +656,18 @@ int CliRunner::runExports(const QHash<int, QString> &slicedGcodes)
                          : outputDir_;
     QDir().mkpath(outDir);
 
-    // --export-stl: one merged STL named after the first input
-    // (upstream export_models(IO::STL) writes <input_basename>.stl).
+    // Keep the merged export's first-input stem. The service allocates a
+    // numbered name if that would overwrite the input or an earlier export.
     if (exportStl_) {
         const QString baseName = loadFiles_.isEmpty()
                                      ? QStringLiteral("output")
                                      : QFileInfo(loadFiles_.first()).completeBaseName();
-        const QString stlPath = outDir + QStringLiteral("/") + baseName
-                                + QStringLiteral(".stl");
-        if (!projectService_->exportModel(stlPath, QStringLiteral("stl"))) {
+        const QString stlPath = projectService_->exportStlToDirectory(outDir, baseName);
+        if (stlPath.isEmpty()) {
             QTextStream err(stderr);
-            err << "Error: --export-stl failed to write: " << stlPath << "\n";
+            err << "Error: --export-stl failed to write: "
+                << QDir(outDir).filePath(baseName + QStringLiteral(".stl"))
+                << ": " << projectService_->lastError() << "\n";
             return CLI_DATA_FILE_ERROR;
         }
         if (!quiet_)
@@ -945,9 +947,10 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
             err << "Error: no G-code output from slice\n";
             return CLI_SLICING_ERROR;
         }
-        const QString gcodeDest = outDir + QStringLiteral("/")
-            + sliceService_->defaultExportGCodeFileName(plate);
-        // exportGCodeToPath() can fail synchronously (emitting exportFailed
+        const QString fileName = sliceService_->defaultExportGCodeFileName(plate);
+        const QString gcodeDest = OWzx::availableExportPath(
+            QDir(outDir), QFileInfo(fileName).completeBaseName(), QStringLiteral(".gcode"));
+        // exportNewGCodeToPath() can fail synchronously (emitting exportFailed
         // and returning false) or complete asynchronously on a worker thread.
         bool exportDone = false;
         int exportExitCode = CLI_SLICING_ERROR;
@@ -970,7 +973,7 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
             if (exportLoop.isRunning())
                 exportLoop.quit();
         });
-        const bool exportStarted = sliceService_->exportGCodeToPath(gcodeDest);
+        const bool exportStarted = sliceService_->exportNewGCodeToPath(gcodeDest);
         if (!exportStarted) {
             if (!exportDone)
                 exportError = sliceService_->statusLabel();

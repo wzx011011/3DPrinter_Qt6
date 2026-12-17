@@ -7,9 +7,7 @@
 #include <QSaveFile>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
-#ifdef Q_OS_MACOS
-#include <stdio.h>
-#endif
+#include "core/util/ExportFile.h"
 #include "core/services/GCodePostProcessor.h"
 #include "core/util/LocalPath.h"
 
@@ -197,14 +195,7 @@ static GCodeExportCopyOutcome copyAtomic(
     committed = replacement.commit();
   } else if (fresh.flush()) {
     fresh.close();
-#ifdef Q_OS_MACOS
-    committed = ::renamex_np(QFile::encodeName(fresh.fileName()).constData(),
-                             QFile::encodeName(targetAbs).constData(), RENAME_EXCL) == 0;
-#else
-    committed = fresh.rename(targetAbs);
-#endif
-    if (committed)
-      fresh.setAutoRemove(false);
+    committed = publishNewExport(fresh, targetAbs);
   }
   if (!committed)
   {
