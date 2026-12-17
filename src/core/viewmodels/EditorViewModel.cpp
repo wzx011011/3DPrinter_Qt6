@@ -1514,10 +1514,20 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
     emit busyStateChanged();
     if (!projectService_->loading())
       emit stateChanged(); });
+  connect(projectService_, &ProjectService::importZeroVolumeObjectsRemoved,
+          this, &EditorViewModel::zeroVolumeObjectsRemoved);
+  connect(projectService_, &ProjectService::editorImportCommitting, this, [this](bool replacesEmpty) {
+    if (!m_pendingLoadIsModelImport)
+      return;
+    m_preLoadModelCount = projectService_->modelCount();
+    if (m_undoManager)
+      m_pendingImportUndo = std::make_unique<ModelImportCommand>(projectService_, replacesEmpty, tr("Import"));
+  });
   connect(projectService_, &ProjectService::loadFinished, this, [this](bool success, const QString &message)
           {
     if (!success)
     {
+      m_pendingImportUndo.reset();
       m_pendingLoadIsModelImport = false;
       m_pendingObjCheckPath.clear();
       statusText_ = message;
@@ -1546,9 +1556,9 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
         m_selectedVolumeObjectSourceIndex = -1;
         m_selectedVolumeIndices.clear();
         m_selectedVolumeIndex = -1;
-        const int removedZeroVolume = projectService_->removeObjectsWithZeroVolume();
-        if (removedZeroVolume > 0)
-          emit zeroVolumeObjectsRemoved(removedZeroVolume);
+        auto importUndo = std::move(m_pendingImportUndo);
+        if (importUndo && m_undoManager && importUndo->finish())
+          m_undoManager->push(importUndo.release());
       }
       rebuildObjectEntriesFromService();
       ensureValidObjectSelection(true);

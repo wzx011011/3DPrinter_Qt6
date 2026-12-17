@@ -509,6 +509,7 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
     // also what ever set the plate-list bed size, so the size stayed 0 and
     // every position decode collapsed onto plate 0).
     bool loadedRealPlateData = false;
+    int removedZeroVolume = 0;
     // MP8: the embedded bed geometry (upstream load_project ->
     // set_bed_shape, Plater.cpp:12996-12998) -- without it the imported
     // plate list keeps a zero size and every position decode collapses
@@ -655,6 +656,10 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
           && loadedModel->looks_like_multipart_object()
           && multipartPrompt->ask(QFileInfo(localPath).fileName(), int(loadedModel->objects.size())))
         loadedModel->convert_multipart_object(1);
+      // Clean the candidate before indexing plates or adopting any geometry.
+      // A file with no printable objects must leave the live document intact.
+      if (prepareScene && !calibration && plateDataList.empty())
+        removedZeroVolume = loadedModel->removed_objects_with_zero_volume();
       // MP8: the bed geometry comes from the archive's project_settings
       // overlay (narrow miniz read), not a LoadConfig parse.
       if (!plateDataList.empty())
@@ -978,7 +983,7 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
       return;
 
     QMetaObject::invokeMethod(receiver, [receiver, loadedModel = std::move(loadedModel),
-        prepared = std::move(prepared), ok, cancelFlag, errorText, calibration, editGuard,
+        prepared = std::move(prepared), prepareScene, removedZeroVolume, ok, cancelFlag, errorText, calibration, editGuard,
         loadedProjectName, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedPlateInstancePairs, loadedRealPlateData, loadedBedWidthMm, loadedBedDepthMm, embeddedPayload, selectionPayload, persistedFilamentStates, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, pendingImexModes, pendingImexHeadMaps]() mutable {
       if (!receiver || receiver->activeCancelFlag_ != cancelFlag) {
         QObject::disconnect(editGuard);
@@ -1052,6 +1057,9 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
         const bool namedDocument = !receiver->currentProjectPath_.isEmpty() || !receiver->sourceFilePath_.isEmpty();
         const bool keepLayout = firstObject && embeddedPayload.isEmpty() && selectionPayload.isEmpty()
             && (namedDocument || receiver->hasPlateEdits());
+        if (prepareScene && !calibration && !loadedRealPlateData
+            && embeddedPayload.isEmpty() && selectionPayload.isEmpty())
+          emit receiver->editorImportCommitting(firstObject && !keepLayout);
         const bool mergeIntoProject =
             !calibration && !loadedRealPlateData && receiver->model_ && (!firstObject || keepLayout)
             && receiver->m_plateList && receiver->m_plateList->plateCount() > 0
@@ -1265,6 +1273,8 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
           receiver->m_projectPresetSelectionFromLoad = selectionPayload;
           emit receiver->projectPresetsLoaded();
         }
+        if (removedZeroVolume)
+          emit receiver->importZeroVolumeObjectsRemoved(removedZeroVolume);
         emit receiver->loadFinished(true, QObject::tr("加载完成"));
       }
       else
@@ -1277,6 +1287,8 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
                  localPath.toUtf8().constData(),
                  errorText.toUtf8().constData());
         emit receiver->projectChanged();
+        if (!canceled && removedZeroVolume)
+          emit receiver->importZeroVolumeObjectsRemoved(removedZeroVolume);
         emit receiver->loadFinished(false, errorText);
       }
     }, Qt::QueuedConnection); });

@@ -324,6 +324,14 @@ QList<int> PartPlateList::objectIndicesOnPlate(int plateIndex) const {
   return result;
 }
 
+void PartPlateList::swapLayout(PartPlateList &other) {
+  m_plate_list.swap(other.m_plate_list);
+  std::swap(m_current_plate, other.m_current_plate);
+  std::swap(m_next_print_index, other.m_next_print_index);
+  updatePlateCols();
+  updatePlateOrigins();
+}
+
 void PartPlateList::resetForProject() {
   // A project owns plates, memberships and slice results. The printer
   // snapshot is driven independently by ConfigViewModel, which will not

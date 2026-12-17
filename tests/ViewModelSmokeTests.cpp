@@ -399,6 +399,7 @@ private slots:
   void meshBufferPoolSharesChunksAndRebuildsIncrementally();
   void configViewModelScopeSwitchesInCppOnSelectionAndTreeActivation();
   void editor_import_model_updates_state();
+  void editorLoadFileUndoRedo();
   void editorReadinessBlocksPreviewAndExportUntilCurrentPlateResultIsValid();
   // P3 (dev plan 2026-10-10 §6): FuzzySkin gizmo backend — the per-object
   // fuzzy_skin config channel (upstream GLGizmoFuzzySkin.cpp:326-359):
@@ -1537,6 +1538,122 @@ void ViewModelSmokeTests::editor_import_model_updates_state()
 
   QTRY_VERIFY_WITH_TIMEOUT(editor.modelCount() >= 1, 5000);
   QVERIFY(spy.count() >= 1);
+}
+
+void ViewModelSmokeTests::editorLoadFileUndoRedo()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  UndoRedoManager history;
+  EditorViewModel editor(&project, &slice);
+  editor.setUndoRedoManager(&history);
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  const QString first = prusaStlPath();
+  QVERIFY(editor.loadFile(first));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+  QVERIFY(loaded.takeFirst().at(0).toBool());
+  QCOMPARE(editor.modelCount(), 1);
+  const int triangles = project.objectTriangleCount(0);
+  QVERIFY(triangles > 0);
+  QCOMPARE(project.sourceFilePath(), first);
+  QVERIFY(history.canUndo());
+  editor.undo();
+  QCOMPARE(editor.modelCount(), 0);
+  QVERIFY(project.sourceFilePath().isEmpty());
+  QVERIFY(!history.canUndo());
+  editor.redo();
+  QCOMPARE(editor.modelCount(), 1);
+  QCOMPARE(project.objectTriangleCount(0), triangles);
+  QCOMPARE(project.sourceFilePath(), first);
+
+  // A separate edit must remain independently undoable after an append.
+  QVERIFY(editor.addPrimitiveToPlate(0, {}, true));
+  QCOMPARE(editor.modelCount(), 2);
+  const int primitive = project.objectTriangleCount(1);
+  const QString second = QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR))
+                             .filePath(QStringLiteral("tests/test_models/Block20XY.stl"));
+  QVERIFY(editor.loadFile(second));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+  QVERIFY(loaded.takeFirst().at(0).toBool());
+  QCOMPARE(editor.modelCount(), 3);
+  const QString appendedName = editor.objectName(2);
+  QVERIFY(appendedName.contains(QStringLiteral("Block20XY")));
+  const int appended = project.objectTriangleCount(2);
+  QVERIFY(appended > 0);
+  QCOMPARE(project.sourceFilePath(), first);
+  editor.undo();
+  QCOMPARE(editor.modelCount(), 2);
+  QCOMPARE(project.objectTriangleCount(1), primitive);
+  editor.undo();
+  QCOMPARE(editor.modelCount(), 1);
+  QCOMPARE(project.objectTriangleCount(0), triangles);
+  editor.redo();
+  QCOMPARE(editor.modelCount(), 2);
+  editor.redo();
+  QCOMPARE(editor.modelCount(), 3);
+  QCOMPARE(project.objectTriangleCount(0), triangles);
+  QCOMPARE(project.objectTriangleCount(1), primitive);
+  QCOMPARE(project.objectTriangleCount(2), appended);
+  QCOMPARE(editor.objectName(2), appendedName);
+  QCOMPARE(project.sourceFilePath(), first);
+  QVERIFY(!history.canRedo());
+
+  // Return to an empty document and import onto a preconfigured second plate.
+  editor.undo();
+  editor.undo();
+  editor.undo();
+  QCOMPARE(editor.modelCount(), 0);
+  project.setPlateSize(220, 220, 250);
+  QVERIFY(editor.addPlate());
+  QVERIFY(editor.setCurrentPlateIndex(1));
+  QVERIFY(editor.loadFile(second));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+  QVERIFY(loaded.takeFirst().first().toBool());
+  QCOMPARE(project.plateObjectIndices(1), QList<int>{0});
+  editor.undo();
+  QCOMPARE(editor.modelCount(), 0);
+  QCOMPARE(project.plateCount(), 2);
+  QCOMPARE(editor.currentPlateIndex(), 1);
+  QVERIFY(project.plateObjectIndices(0).isEmpty());
+  QVERIFY(project.plateObjectIndices(1).isEmpty());
+
+  // Neither failure nor cancellation may replace the pending redo.
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  QFile bad(dir.filePath(QStringLiteral("bad.stl")));
+  QVERIFY(bad.open(QIODevice::WriteOnly));
+  QVERIFY(bad.write("invalid mesh") > 0);
+  bad.close();
+  const int index = history.stack()->index();
+  const int count = history.stack()->count();
+  QFile flat(dir.filePath(QStringLiteral("flat.obj")));
+  QVERIFY(flat.open(QIODevice::WriteOnly));
+  QVERIFY(flat.write("v 0 0 0\nv 10 0 0\nv 0 10 0\nf 1 2 3\n") > 0);
+  flat.close();
+  QSignalSpy removed(&editor, &EditorViewModel::zeroVolumeObjectsRemoved);
+  for (const QString &path : {bad.fileName(), flat.fileName(), first}) {
+    if (path == first)
+      connect(&project, &ProjectService::loadingChanged, &project, &ProjectService::cancelLoad,
+              Qt::SingleShotConnection);
+    QVERIFY(editor.loadFile(path));
+    QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+    QVERIFY(!loaded.takeFirst().first().toBool());
+    QCOMPARE(history.stack()->index(), index);
+    QCOMPARE(history.stack()->count(), count);
+    QCOMPARE(editor.modelCount(), 0);
+    QVERIFY(project.sourceFilePath().isEmpty());
+    QCOMPARE(editor.currentPlateIndex(), 1);
+  }
+  QCOMPARE(removed.count(), 1);
+  QCOMPARE(removed.first().first().toInt(), 1);
+  editor.redo();
+  QCOMPARE(editor.modelCount(), 1);
+  QCOMPARE(project.plateCount(), 2);
+  QCOMPARE(editor.currentPlateIndex(), 1);
+  QVERIFY(project.plateObjectIndices(0).isEmpty());
+  QCOMPARE(project.plateObjectIndices(1), QList<int>{0});
+  QCOMPARE(project.sourceFilePath(), second);
+  QCOMPARE(project.objectTriangleCount(0), appended);
 }
 
 void ViewModelSmokeTests::editorReadinessBlocksPreviewAndExportUntilCurrentPlateResultIsValid()
@@ -25608,7 +25725,9 @@ void ViewModelSmokeTests::editorImportReusesPreparedChunksAndMatchesCli()
   ProjectService project;
   SliceService slice(&project);
   OWzx::SceneRenderStore store;
+  UndoRedoManager history;
   EditorViewModel editor(&project, &slice);
+  editor.setUndoRedoManager(&history);
   editor.setSceneRenderStore(&store);
   QSignalSpy loaded(&project, &ProjectService::loadFinished);
   // Only the live GUI pool counts here. Worker-local construction is expected.
@@ -25671,6 +25790,16 @@ void ViewModelSmokeTests::editorImportReusesPreparedChunksAndMatchesCli()
     QVERIFY(chunk->normals == expected->normals);
   }
   QVERIFY(appended->batches.at(1).chunk->volumeId != original->volumeId);
+  QCOMPARE(pool.cacheMisses(), quint64(0));
+  editor.undo();
+  editor.undo();
+  QCOMPARE(project.modelCount(), 0);
+  editor.redo();
+  editor.redo();
+  const auto restored = store.sceneSnapshot();
+  QVERIFY(restored && restored->batches.size() == 2);
+  for (int i = 0; i < 2; ++i)
+    QCOMPARE(restored->batches.at(i).chunk.get(), appended->batches.at(i).chunk.get());
   QCOMPARE(pool.cacheMisses(), quint64(0));
 }
 

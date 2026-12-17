@@ -7,6 +7,7 @@
 #include <QSet>
 #include "core/services/project/ArrangeJob.h"
 #include "core/services/project/ObjectPlacement.h"
+#include <memory>
 #include <optional>
 #include <libslic3r/TriangleSelector.hpp>
 #include <QString>
@@ -14,6 +15,23 @@
 class ProjectService;
 class EditorViewModel;
 namespace Slic3r { class TriangleMesh; }
+
+// Created when the background model reader commits. Geometry is retained
+// only while the import is undone, without a project-wide 3MF round trip.
+class ModelImportCommand final : public QUndoCommand
+{
+public:
+  ModelImportCommand(ProjectService *project, bool replacesEmptyScene, const QString &label);
+  ~ModelImportCommand() override;
+  bool finish();
+  void undo() override;
+  void redo() override;
+
+private:
+  struct State;
+  std::unique_ptr<State> state_;
+  void publish(bool restoring);
+};
 
 // ── TransformCommand ────────────────────────────────────────────────────────
 /// Records before/after position/rotation/scale for one object.

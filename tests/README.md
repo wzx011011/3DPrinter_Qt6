@@ -859,3 +859,9 @@ Metal 首轮右键菜单定位失败，单项复跑通过。测试补充检查�
 `build/mac71gate-SKypdr` 离屏 CTest 29/29（284.59 s），QtTest 1395 通过，0 失败、0 跳过。MAC-70 和 MAC-71 同机各三轮 PerfBench 中位数，200 万面加载 49 → 51 ms、展开 10 → 9 ms，三轮拾取均一致；40 万面切片 475 → 482 ms，预览解析 34 → 33 ms，均 250 层。两版加载各有一次超过 100 ms，样本不足以断言性能变化。
 
 `build/mac71pkg-2k1WQQ` 临时签名 DMG SHA-256 为 `6e4622d3ab2ee00ee8f06fa9b35bd55eff602f1e02b64c5e37afeb99e4e72272`。隔离安装通过 283 个 arm64 文件审计、CLI 工程往返与导出。首启选 K1C 0.4、切片、原生 Save 与独立重开截图见 `installed/continuous/` 和 `installed/external/result.png`。289693 字节 GUI 导出、临时切片和安装 CLI 三份通过验证器，6683 条可执行指令相同，重开显示 100 层、5412 条移动及 20 分 9 秒。
+
+### MAC-72 后台导入撤销
+
+修复前 `build/mac72-1hspWf/model.log` 中首次导入后没有可撤销操作。修复后 `build/mac72-Y6Kd3X/target.log` 在隔离 HOME 和 Qt offscreen 下运行 ViewModelSmokeTests，8 个用例数据行及初始化、清理通过，无失败或跳过。
+
+`editorLoadFileUndoRedo` 覆盖首次载入、可撤销原始体编辑、追加、连续回退与恢复、第二盘及损坏文件、零体积 OBJ、取消后保留重做。使用 `editorImportReusesPreparedChunksAndMatchesCli` 验证连续撤销重做后两个网格块指针一致，GUI 缓存未命中计数为零。另跑取消、自动保存、多盘、拖入与多文件分组回归。本次未测原生窗口或安装包。

@@ -1649,6 +1649,9 @@ signals:
   void loadingChanged();
   void loadProgressChanged();
   void loadProgressUpdated(int progress, const QString &stageText);
+  // Emitted synchronously at adoption, only for editor model imports.
+  void importZeroVolumeObjectsRemoved(int count);
+  void editorImportCommitting(bool replacesEmptyScene);
   void loadFinished(bool success, const QString &message);
   /// A successful document replacement (including an empty preset library).
   /// Adopt presets before the selection/config and terminal loadFinished.
@@ -1694,6 +1697,7 @@ signals:
   void savingChanged();
 
 private:
+  friend class ModelImportCommand;
   struct CalibrationImport {
     QString source;
     quint64 fingerprint;

@@ -3364,6 +3364,7 @@ private:
   /// imports (upstream gates them on !is_project_file, Plater.cpp:4229).
   bool m_pendingLoadIsModelImport = false;
   int m_preLoadModelCount = 0;
+  std::unique_ptr<ModelImportCommand> m_pendingImportUndo;
   QSet<int> m_selectedSourceIndices;
   QSet<QString> m_selectedInstanceKeysSet;
   int m_primaryInstanceIndex = -1;

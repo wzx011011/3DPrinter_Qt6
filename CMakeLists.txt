@@ -301,6 +301,7 @@ endif()
         src/core/services/UndoRedoManager.cpp
         src/core/services/UndoRedoManager.h
         src/core/services/UndoCommands.cpp
+        src/core/services/project/ModelImportCommand.cpp
         src/core/services/UndoCommands.h
         src/core/services/NetworkService.cpp
         src/core/services/NetworkService.h

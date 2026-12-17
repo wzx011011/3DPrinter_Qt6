@@ -232,6 +232,8 @@ class PartPlateList {
   /// Discard all project-owned data, keeping the bound printer volume
   /// and the instance-bounds provider across imports and project changes.
   void resetForProject();
+  // Exchange document layout only. Keep the live printer and bounds provider.
+  void swapLayout(PartPlateList &other);
 
  private:
   /// Owns the plates (mirrors upstream m_plate_list ownership).
