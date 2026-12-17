@@ -25028,7 +25028,15 @@ Lors d’un changement de filament, économisez du matériau en purgeant dans le
             <source>检查当前模型的悬垂与强度风险并给出参数建议</source>
             <translation>Repère les surplombs problématiques et les points faibles du modèle actuel, puis recommande des réglages adaptés.</translation>
         </message>
-    </context>
+        <message>
+        <source>帮我建一个卡在 28 mm 桌边的耳机挂钩，宽 35 mm、带防滑挡唇与圆角，底部平放免支撑打印</source>
+        <translation>Conçois un crochet casque pour bureau de 28 mm, largeur 35 mm, avec rebord antidérapant et congés, à plat sans supports</translation>
+    </message>
+    <message>
+        <source>帮我建一个 2×1 Gridfinity 风格桌面收纳盒，总高 35 mm、带可调隔板与圆角内壁</source>
+        <translation>Crée un bac organisateur de bureau 2×1 style Gridfinity de 35 mm de haut avec séparateur réglable et coins intérieurs arrondis</translation>
+    </message>
+</context>
     <context>
         <name>SlicerEngine</name>
         <message>

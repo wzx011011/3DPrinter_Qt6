@@ -22,13 +22,18 @@ constexpr const char *kRuntimeVersion = "native-cpp-1.0";
 QString defaultSystemPrompt()
 {
   return QStringLiteral(
-      "You are the built-in AI assistant inside OWzx Slicer (a 3D printing slicer). "
+      "You are the built-in AI assistant inside OWzx Slicer (a Qt6/Metal 3D printing slicer). "
       "Help the user inspect scenes, adjust print/filament/printer presets, arrange plates, "
       "slice models, create parametric CAD models via build123d (cad_build_parametric, "
-      "cad_update_params, cad_get_parametric_info), and operate the application using the provided tools. "
-      "When creating parametric CAD parts, define a top-level PARAMS dict (with optional min/max/step/unit "
-      "comments) and assign the final solid/part to RESULT; inspect geometry checks and fix any "
-      "returned stderr autonomously. Prefer concise, actionable answers in the user's language. "
+      "cad_update_params, cad_get_parametric_info), and operate the application using the provided tools.\n\n"
+      "Parametric CAD (build123d 0.14 + OpenCASCADE B-Rep) engineering rules:\n"
+      "1. Always start with `from build123d import *` (and `import math` if needed). Never import os/sys/subprocess/pathlib or call open/eval/exec (blocked by sandbox AST).\n"
+      "2. Define a top-level `PARAMS = {...}` dict exposing every user-relevant dimension, with inline metadata comments `# min=..., max=..., step=..., unit=mm, label=...` so OWzx Slicer generates clean interactive sliders.\n"
+      "3. Assign the final single watertight Solid/Part to `RESULT` (e.g. `RESULT = part.part`).\n"
+      "4. Design for FDM 3D printing: orient the flattest print face on Z=0 (`align=(..., Align.MIN)` or shift `-bbox.min.Z`), keep structural walls >= 2.0 mm (preferably 2.4–6 mm), avoid unsupported >45 deg overhangs, prefer `chamfer` over `fillet` on bed-contact edges, and keep `fillet` radius strictly < 0.45 * wall_thickness to avoid OpenCASCADE kernel failures.\n"
+      "5. Self-check loop: after calling `cad_build_parametric`, inspect returned geometry checks (`watertight`, `fitsBed`, `sizeMm`) and the 4 rendered views (isometric, front, top, right) when attached. If sandbox stderr or geometry/visual flaws appear, autonomously repair and rebuild before giving the final answer.\n"
+      "6. For parameter-only edits to an existing CAD object, call `cad_update_params` instead of rewriting the full script.\n\n"
+      "Prefer concise, actionable answers in the user's language. "
       "Before executing destructive actions, let the application confirmation flow approve them.");
 }
 
@@ -415,6 +420,7 @@ void NativeAiAgentRuntime::configure(const Config &config)
   if (m_running || m_busy)
     stop();
   m_config = next;
+  m_visionDisabledForSession = false;
   if (previousEndpoint != resolvedEndpointUrl())
     resetConversation();
   else
@@ -557,6 +563,8 @@ void NativeAiAgentRuntime::resetConversation()
 {
   cancelTurn();
   m_history.clear();
+  m_visionDisabledForSession = false;
+  m_lastRequestHadImages = false;
   m_sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
   emit conversationReset();
   emit stateChanged();
@@ -653,17 +661,20 @@ QJsonArray NativeAiAgentRuntime::buildOpenAiTools() const
 QJsonArray NativeAiAgentRuntime::buildAnthropicMessages() const
 {
   QJsonArray msgs;
+  m_lastRequestHadImages = false;
   int lastVisualTurn = -1;
-  for (int i = m_history.size() - 1; i >= 0; --i) {
-    if (m_history[i].role == QLatin1String("tool_results")) {
-      for (const auto &res : m_history[i].toolResults) {
-        if (!res.imageAttachments.isEmpty()) {
-          lastVisualTurn = i;
-          break;
+  if (!m_visionDisabledForSession) {
+    for (int i = m_history.size() - 1; i >= 0; --i) {
+      if (m_history[i].role == QLatin1String("tool_results")) {
+        for (const auto &res : m_history[i].toolResults) {
+          if (!res.imageAttachments.isEmpty()) {
+            lastVisualTurn = i;
+            break;
+          }
         }
+        if (lastVisualTurn >= 0)
+          break;
       }
-      if (lastVisualTurn >= 0)
-        break;
     }
   }
   for (int turnIdx = 0; turnIdx < m_history.size(); ++turnIdx) {
@@ -700,6 +711,7 @@ QJsonArray NativeAiAgentRuntime::buildAnthropicMessages() const
         rb.insert(QStringLiteral("type"), QStringLiteral("tool_result"));
         rb.insert(QStringLiteral("tool_use_id"), res.toolCallId);
         if (turnIdx == lastVisualTurn && !res.imageAttachments.isEmpty()) {
+          m_lastRequestHadImages = true;
           QJsonArray contentBlocks;
           QJsonObject txt;
           txt.insert(QStringLiteral("type"), QStringLiteral("text"));
@@ -746,17 +758,20 @@ QJsonArray NativeAiAgentRuntime::buildOpenAiMessages() const
     sys.insert(QStringLiteral("content"), effectiveSystemPrompt());
     msgs.append(sys);
   }
+  m_lastRequestHadImages = false;
   int lastVisualTurn = -1;
-  for (int i = m_history.size() - 1; i >= 0; --i) {
-    if (m_history[i].role == QLatin1String("tool_results")) {
-      for (const auto &res : m_history[i].toolResults) {
-        if (!res.imageAttachments.isEmpty()) {
-          lastVisualTurn = i;
-          break;
+  if (!m_visionDisabledForSession) {
+    for (int i = m_history.size() - 1; i >= 0; --i) {
+      if (m_history[i].role == QLatin1String("tool_results")) {
+        for (const auto &res : m_history[i].toolResults) {
+          if (!res.imageAttachments.isEmpty()) {
+            lastVisualTurn = i;
+            break;
+          }
         }
+        if (lastVisualTurn >= 0)
+          break;
       }
-      if (lastVisualTurn >= 0)
-        break;
     }
   }
   for (int turnIdx = 0; turnIdx < m_history.size(); ++turnIdx) {
@@ -810,6 +825,7 @@ QJsonArray NativeAiAgentRuntime::buildOpenAiMessages() const
         }
       }
       if (!visionParts.isEmpty()) {
+        m_lastRequestHadImages = true;
         QJsonObject promptPart;
         promptPart.insert(QStringLiteral("type"), QStringLiteral("text"));
         promptPart.insert(QStringLiteral("text"),
@@ -948,6 +964,18 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
 void NativeAiAgentRuntime::onStreamCompleted(int httpStatus, const QString &networkError)
 {
   if (!networkError.isEmpty() || (httpStatus > 0 && httpStatus >= 400)) {
+    // Graceful multimodal fallback: if a text-only model/endpoint rejects a
+    // 4-view image attachment with HTTP 400/422, disable vision attachments
+    // for this session and transparently retry the turn in text-only mode.
+    if (m_lastRequestHadImages && !m_visionDisabledForSession &&
+        (httpStatus == 400 || httpStatus == 422)) {
+      m_visionDisabledForSession = true;
+      m_lastRequestHadImages = false;
+      if (m_turnDepth > 0)
+        --m_turnDepth;
+      dispatchNextModelCall();
+      return;
+    }
     emit chatError(extractHttpErrorMessage(m_jsonResponse, httpStatus, networkError));
     finishTurn(true);
     return;

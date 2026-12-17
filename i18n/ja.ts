@@ -25021,7 +25021,15 @@ ABS など反りやすい材料を使うときは、ヒートベッドの温度�
             <source>检查当前模型的悬垂与强度风险并给出参数建议</source>
             <translation>現在のモデルのオーバーハングと強度に問題がないか確認し、適切な設定を提案してください</translation>
         </message>
-    </context>
+        <message>
+        <source>帮我建一个卡在 28 mm 桌边的耳机挂钩，宽 35 mm、带防滑挡唇与圆角，底部平放免支撑打印</source>
+        <translation>厚さ 28 mm の机に掛ける幅 35 mm のヘッドホンフックを作成（滑り止めリップ・フィレット付き、サポート不要で平置き印刷）</translation>
+    </message>
+    <message>
+        <source>帮我建一个 2×1 Gridfinity 风格桌面收纳盒，总高 35 mm、带可调隔板与圆角内壁</source>
+        <translation>高さ 35 mm の 2×1 Gridfinity 風デスク収納ボックスを作成（可動仕切り・内側フィレット付き）</translation>
+    </message>
+</context>
     <context>
         <name>OWzx::NativeAiAgentRuntime</name>
         <message>

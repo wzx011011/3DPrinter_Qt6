@@ -25021,7 +25021,15 @@ ABS처럼 가장자리가 들뜨기 쉬운 재료를 출력할 때는 히팅 베
             <source>检查当前模型的悬垂与强度风险并给出参数建议</source>
             <translation>현재 모델의 오버행과 강도에 문제가 없는지 확인하고 적절한 설정을 추천해 주세요</translation>
         </message>
-    </context>
+        <message>
+        <source>帮我建一个卡在 28 mm 桌边的耳机挂钩，宽 35 mm、带防滑挡唇与圆角，底部平放免支撑打印</source>
+        <translation>28 mm 책상용 폭 35 mm 헤드폰 걸이 모델링 (미끄럼 방지 턱·필렛 포함, 서포트 없이 평면 출력)</translation>
+    </message>
+    <message>
+        <source>帮我建一个 2×1 Gridfinity 风格桌面收纳盒，总高 35 mm、带可调隔板与圆角内壁</source>
+        <translation>높이 35 mm의 2×1 Gridfinity 스타일 데스크 정리함 제작 (조절 가능한 칸막이와 둥근 내부 모서리)</translation>
+    </message>
+</context>
     <context>
         <name>OWzx::NativeAiAgentRuntime</name>
         <message>

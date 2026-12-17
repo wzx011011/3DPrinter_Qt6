@@ -28,6 +28,7 @@
 #include "core/ai/NativeAiAgentRuntime.h"
 #include "core/debug/CrashHandlerWin.h"
 #include "core/services/CadParametricService.h"
+#include "core/services/CadQuadViewRenderer.h"
 #include "core/services/CalibrationService.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
@@ -146,6 +147,7 @@ class AppToolTests final : public QObject {
   void cadToolsRejectUnsafeScriptsAndReportErrors();
   void cadToolsBuildUpdateUndoRoundTrip();
   void cadQuadViewMultimodalContract();
+  void nativeAiRuntimeFallsBackFromVisionToTextOnHttp400();
 
  private:
   std::unique_ptr<PresetService> preset_;
@@ -1582,6 +1584,113 @@ void AppToolTests::cadQuadViewMultimodalContract() {
   QVERIFY(openAiBlocks.first().toObject().value(QStringLiteral("image_url")).toObject()
               .value(QStringLiteral("url")).toString()
               .startsWith(QStringLiteral("data:image/png;base64,")));
+
+  // Optional opt-in dump for human visual inspection of real CAD showcase STLs.
+  const QString showcaseOut = qEnvironmentVariable("OWZX_CAD_SHOWCASE_OUT").trimmed();
+  const QString showcaseStls = qEnvironmentVariable("OWZX_CAD_SHOWCASE_STLS").trimmed();
+  if (!showcaseOut.isEmpty() && !showcaseStls.isEmpty()) {
+    QDir().mkpath(showcaseOut);
+    const QStringList entries = showcaseStls.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+    for (const QString &entry : entries) {
+      const int eq = entry.indexOf(QLatin1Char('='));
+      if (eq <= 0)
+        continue;
+      const QString prefix = entry.left(eq).trimmed();
+      const QString stlPath = entry.mid(eq + 1).trimmed();
+      const OWzx::CadQuadViewSnapshot rendered =
+          OWzx::renderStlQuadViews(stlPath, 0, 1, 420);
+      QVERIFY2(rendered.available, qPrintable(rendered.unavailableReason));
+      QCOMPARE(rendered.views.size(), 4);
+      for (const auto &v : rendered.views) {
+        QFile f(QDir(showcaseOut).filePath(QStringLiteral("%1_%2.png").arg(prefix, v.viewName)));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(v.pngBytes), qint64(v.pngBytes.size()));
+      }
+    }
+  }
+}
+
+void AppToolTests::nativeAiRuntimeFallsBackFromVisionToTextOnHttp400() {
+  QString envReason;
+  if (!cad_->isEnvironmentAvailable(&envReason, /*probeImport=*/true)) {
+    QSKIP(qPrintable(QStringLiteral("build123d not installed: %1").arg(envReason)));
+  }
+
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://api.openai.com/v1");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("text-only-coder");
+  runtime.configure(cfg);
+  QVERIFY(runtime.start());
+
+  int round = 0;
+  bool sawImagePayload = false;
+  bool retriedWithoutImages = false;
+  QString finalAssistantText;
+  connect(&runtime, &OWzx::NativeAiAgentRuntime::assistantTextChanged, &runtime,
+          [&](const QString &txt) { finalAssistantText = txt; });
+
+  const QString script = QStringLiteral(
+      "from build123d import *\n"
+      "PARAMS = {'w': 30.0}\n"
+      "RESULT = Box(PARAMS['w'], 20.0, 10.0)\n");
+
+  runtime.setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &body,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished) -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        const int cur = ++round;
+        if (cur == 1) {
+          QJsonObject args;
+          args.insert(QStringLiteral("name"), QStringLiteral("FallbackBox"));
+          args.insert(QStringLiteral("script"), script);
+          QJsonObject fn;
+          fn.insert(QStringLiteral("name"), QStringLiteral("cad_build_parametric"));
+          fn.insert(QStringLiteral("arguments"),
+                    QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)));
+          QJsonObject tc;
+          tc.insert(QStringLiteral("index"), 0);
+          tc.insert(QStringLiteral("id"), QStringLiteral("call_cad_1"));
+          tc.insert(QStringLiteral("type"), QStringLiteral("function"));
+          tc.insert(QStringLiteral("function"), fn);
+          QJsonObject delta;
+          delta.insert(QStringLiteral("tool_calls"), QJsonArray{tc});
+          QJsonObject choice;
+          choice.insert(QStringLiteral("delta"), delta);
+          choice.insert(QStringLiteral("finish_reason"), QStringLiteral("tool_calls"));
+          QJsonObject chunkObj;
+          chunkObj.insert(QStringLiteral("choices"), QJsonArray{choice});
+          onChunk("data: " + QJsonDocument(chunkObj).toJson(QJsonDocument::Compact) + "\n\n"
+                  "data: [DONE]\n\n");
+          onFinished(200, {});
+        } else if (cur == 2) {
+          // Simulate a text-only model rejecting image_url with HTTP 400.
+          sawImagePayload = body.contains("\"image_url\"");
+          onChunk("{\"error\":{\"message\":\"This model does not support image_url inputs\"}}");
+          onFinished(400, {});
+        } else {
+          // Automatic retry MUST strip image_url and succeed in text-only mode.
+          retriedWithoutImages = !body.contains("\"image_url\"");
+          onChunk("data: {\"choices\":[{\"delta\":{\"content\":\"FallbackBox built cleanly\"},\"finish_reason\":\"stop\"}]}\n\n"
+                  "data: [DONE]\n\n");
+          onFinished(200, {});
+        }
+        return {};
+      });
+
+  QSignalSpy doneSpy(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+  QSignalSpy errSpy(&runtime, &OWzx::NativeAiAgentRuntime::chatError);
+
+  QVERIFY(runtime.sendMessage(QStringLiteral("Build a 30x20x10 box")));
+  QCOMPARE(doneSpy.size(), 1);
+  QCOMPARE(doneSpy.first().at(0).toBool(), false);
+  QCOMPARE(errSpy.size(), 0);
+  QCOMPARE(round, 3);
+  QVERIFY2(sawImagePayload, "First follow-up turn must attach 4-view images");
+  QVERIFY2(retriedWithoutImages, "Fallback retry must strip image_url blocks");
+  QCOMPARE(finalAssistantText, QStringLiteral("FallbackBox built cleanly"));
 }
 
 QTEST_MAIN(AppToolTests)

@@ -139,6 +139,8 @@ QVariantList AiViewModel::messages() const { return messages_; }
 
 QVariantList AiViewModel::suggestionPrompts() const {
   return QVariantList{
+      tr("帮我建一个卡在 28 mm 桌边的耳机挂钩，宽 35 mm、带防滑挡唇与圆角，底部平放免支撑打印"),
+      tr("帮我建一个 2×1 Gridfinity 风格桌面收纳盒，总高 35 mm、带可调隔板与圆角内壁"),
       tr("查看当前打印板上的模型和关键切片参数"),
       tr("把层高改为 0.16 mm、填充密度 20% 并开启树状支撑"),
       tr("自动排版当前打印板并执行切片"),

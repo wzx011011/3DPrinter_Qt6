@@ -19381,7 +19381,15 @@ OWzx 支持空气净化和排气风扇控制。</translation>
             <source>检查当前模型的悬垂与强度风险并给出参数建议</source>
             <translation>检查当前模型的悬垂与强度风险并给出参数建议</translation>
         </message>
-    </context>
+        <message>
+        <source>帮我建一个卡在 28 mm 桌边的耳机挂钩，宽 35 mm、带防滑挡唇与圆角，底部平放免支撑打印</source>
+        <translation>帮我建一个卡在 28 mm 桌边的耳机挂钩，宽 35 mm、带防滑挡唇与圆角，底部平放免支撑打印</translation>
+    </message>
+    <message>
+        <source>帮我建一个 2×1 Gridfinity 风格桌面收纳盒，总高 35 mm、带可调隔板与圆角内壁</source>
+        <translation>帮我建一个 2×1 Gridfinity 风格桌面收纳盒，总高 35 mm、带可调隔板与圆角内壁</translation>
+    </message>
+</context>
     <context>
         <name>PrimitiveSizeDialog</name>
         <message>

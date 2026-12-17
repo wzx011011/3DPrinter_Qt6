@@ -25028,7 +25028,15 @@ Beim Filamentwechsel können Sie das Spülmaterial für Stützen, Objekte oder d
             <source>检查当前模型的悬垂与强度风险并给出参数建议</source>
             <translation>Prüfe das aktuelle Modell auf problematische Überhänge und mögliche Schwachstellen und schlage passende Einstellungen vor.</translation>
         </message>
-    </context>
+        <message>
+        <source>帮我建一个卡在 28 mm 桌边的耳机挂钩，宽 35 mm、带防滑挡唇与圆角，底部平放免支撑打印</source>
+        <translation>Erstelle einen Kopfhörerhaken für eine 28-mm-Tischplatte (35 mm breit, mit Abrutschlippe und Verrundungen, stützfrei flach druckbar)</translation>
+    </message>
+    <message>
+        <source>帮我建一个 2×1 Gridfinity 风格桌面收纳盒，总高 35 mm、带可调隔板与圆角内壁</source>
+        <translation>Erstelle eine 2×1 Gridfinity-Schreibtischbox (35 mm hoch) mit verstellbarem Trennsteg und gerundeten Innenkanten</translation>
+    </message>
+</context>
     <context>
         <name>SlicerEngine</name>
         <message>

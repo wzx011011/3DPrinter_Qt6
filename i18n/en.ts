@@ -24940,7 +24940,15 @@ When changing filament, flush into supports, objects or infill to reduce waste.<
             <source>检查当前模型的悬垂与强度风险并给出参数建议</source>
             <translation>Check overhangs and strength and suggest settings</translation>
         </message>
-    </context>
+        <message>
+        <source>帮我建一个卡在 28 mm 桌边的耳机挂钩，宽 35 mm、带防滑挡唇与圆角，底部平放免支撑打印</source>
+        <translation>Design a desk-edge headphone hook for a 28 mm desk, 35 mm wide, with anti-slip lip and fillets, flat on bed for support-free printing</translation>
+    </message>
+    <message>
+        <source>帮我建一个 2×1 Gridfinity 风格桌面收纳盒，总高 35 mm、带可调隔板与圆角内壁</source>
+        <translation>Create a 2×1 Gridfinity-style desk organizer bin, 35 mm tall, with an adjustable divider and filleted inner corners</translation>
+    </message>
+</context>
     <context>
         <name>OWzx::NativeAiAgentRuntime</name>
         <message>

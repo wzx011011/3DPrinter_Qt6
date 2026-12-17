@@ -253,6 +253,8 @@ private:
   QList<ConversationTurn::ToolOutcome> m_currentToolOutcomes;
   bool m_waitingPermission = false;
   int m_waitingPermissionCallId = -1;
+  bool m_visionDisabledForSession = false;
+  mutable bool m_lastRequestHadImages = false;
 };
 
 } // namespace OWzx
