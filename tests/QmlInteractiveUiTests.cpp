@@ -3976,6 +3976,22 @@ void QmlInteractiveUiTests::topbarImportDialogChainDecodesUrls()
            qPrintable(QStringLiteral("the CJK-named model must load, got: %1")
                           .arg(objectNames().join(QStringLiteral(" | ")))));
 
+  // The file URL above is supplied by the fixture. Exercise the actual
+  // window hit targets for both history operations after asynchronous load.
+  const auto initialStlNames = objectNames();
+  auto *undo = namedVisualChild(window->contentItem(), "topbarUndoButton");
+  auto *redo = namedVisualChild(window->contentItem(), "topbarRedoButton");
+  QVERIFY(undo && redo);
+  QTRY_VERIFY(undo->isEnabled() && undo->isVisible() && !undo->boundingRect().isEmpty());
+  QVERIFY(!redo->isEnabled());
+  QVERIFY(clickItemCenter(window, undo));
+  QTRY_COMPARE(editor->modelCount(), 0);
+  QTRY_VERIFY(redo->isEnabled() && redo->isVisible() && !redo->boundingRect().isEmpty());
+  QVERIFY(!undo->isEnabled());
+  QVERIFY(clickItemCenter(window, redo));
+  QTRY_COMPARE(objectNames(), initialStlNames);
+  QTRY_VERIFY(undo->isEnabled() && !redo->isEnabled());
+
   // SVG: importSvgFile receives the decoded path. With nothing selected it
   // imports as its own object (with a selection it would emboss onto it).
   QVERIFY(QMetaObject::invokeMethod(editor, "clearObjectSelection"));

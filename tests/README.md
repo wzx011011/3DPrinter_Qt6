@@ -883,3 +883,7 @@ Metal 首轮右键菜单定位失败，单项复跑通过。测试补充检查�
 修复前 `build/mac72-1hspWf/model.log` 中首次导入后没有可撤销操作。修复后 `build/mac72-Y6Kd3X/target.log` 在隔离 HOME 和 Qt offscreen 下运行 ViewModelSmokeTests，8 个用例数据行及初始化、清理通过，无失败或跳过。
 
 `editorLoadFileUndoRedo` 覆盖首次载入、可撤销原始体编辑、追加、连续回退与恢复、第二盘及损坏文件、零体积 OBJ、取消后保留重做。使用 `editorImportReusesPreparedChunksAndMatchesCli` 验证连续撤销重做后两个网格块指针一致，GUI 缓存未命中计数为零。另跑取消、自动保存、多盘、拖入与多文件分组回归。本次未测原生窗口或安装包。
+
+按[交互验证边界](#交互验证边界)复跑 `topbarImportDialogChainDecodesUrls` 和 `prepareWindowFileDrops`，见 `build/mac72ui-7bw6DD/ui.log`。前者预置中文 STL 的 URL，异步导入后用窗口鼠标事件点击顶栏撤销和重做，模型数回到 0，重做恢复原名称并切换按钮可用状态。未操作系统文件选择器。
+
+`build/mac72gate-YmdUOW` 记录本批 Mac 构建、离屏 CTest 29/29（255.46 秒），QtTest 1396 通过，0 失败、0 跳过。与 `build/mac71gate-SKypdr` 各三轮 PerfBench 中位数对比，200 万面加载 51 → 49 ms、展开 9 → 10 ms，拾取一致。40 万面切片 482 → 478 ms、预览解析 33 → 34 ms，均为 250 层。两组加载首轮均超过 100 ms。该测量不覆盖撤销操作延迟或 Metal 呈现。

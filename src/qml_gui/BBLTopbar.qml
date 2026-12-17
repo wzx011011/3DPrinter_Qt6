@@ -378,6 +378,7 @@ Item {
                 cxStyle: CxIconButton.Style.Chrome
                 buttonSize: 28
                 iconSize: 18
+                objectName: "topbarUndoButton"
                 iconSource: "qrc:/qml/assets/icons/arrow-back-up.svg"
                 toolTipText: qsTr("撤销")
                 enabled: Backend.currentPage === Backend.tp3DEditor && Backend.canUndo
@@ -389,6 +390,7 @@ Item {
                 cxStyle: CxIconButton.Style.Chrome
                 buttonSize: 28
                 iconSize: 18
+                objectName: "topbarRedoButton"
                 iconSource: "qrc:/qml/assets/icons/arrow-forward-up.svg"
                 toolTipText: qsTr("重做")
                 enabled: Backend.currentPage === Backend.tp3DEditor && Backend.canRedo
