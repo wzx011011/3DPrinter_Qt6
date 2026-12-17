@@ -1,0 +1,648 @@
+From: OWzx Slicer <dev@owzx.local>
+Subject: [PATCH] Accelerate 3MF triangle/vertex parsing, defer 3MF/split convex hulls, and parallelize multi-object slicing
+
+- Replace boost::spirit::qi::parse + 16x linear attribute scans in bbs_3mf.cpp
+  with single-pass attribute dispatch and sparse paint/property vectors so unpainted
+  triangles allocate zero std::string entries.
+- Defer eager Qhull convex hull construction during 3MF volume import and ModelObject::split
+  via the existing thread-safe ModelVolume::defer_convex_hull() mechanism.
+- Parallelize Print::process() across independent PrintObjects (slice, perimeters,
+  curling estimation, prepare_infill+infill, ironing) when no pipeline plugin is active,
+  and parallelize LayerRegion::prepare_fill_surfaces() across layers.
+- Fast-path Layer::make_fills when surface_fill.no_overlap_expolygons is empty.
+
+diff --git a/src/libslic3r/Model.hpp b/src/libslic3r/Model.hpp
+--- a/src/libslic3r/Model.hpp
++++ b/src/libslic3r/Model.hpp
+@@ -442,9 +442,9 @@
+     }
+ 
+     ModelVolume*            add_volume(const TriangleMesh &mesh, bool modify_to_center_geometry = true);
+-    ModelVolume*            add_volume(TriangleMesh &&mesh, ModelVolumeType type = ModelVolumeType::MODEL_PART, bool modify_to_center_geometry = true);
++    ModelVolume*            add_volume(TriangleMesh &&mesh, ModelVolumeType type = ModelVolumeType::MODEL_PART, bool modify_to_center_geometry = true, bool defer_hull = false);
+     ModelVolume*            add_volume(const ModelVolume &volume, ModelVolumeType type = ModelVolumeType::INVALID);
+-    ModelVolume*            add_volume(const ModelVolume &volume, TriangleMesh &&mesh);
++    ModelVolume*            add_volume(const ModelVolume &volume, TriangleMesh &&mesh, bool defer_hull = false);
+     ModelVolume*            add_volume_with_shared_mesh(const ModelVolume &other, ModelVolumeType type = ModelVolumeType::MODEL_PART);
+     // owzx-perf (HULL-DEFER): temp-model builder for the arrange worker --
+     // shares an immutable mesh and a ready convex hull without copying the
+@@ -1312,7 +1312,7 @@
+         this->set_material_id(other.material_id());
+     }
+     // Providing a new mesh, therefore this volume will get a new unique ID assigned.
+-    ModelVolume(ModelObject *object, const ModelVolume &other, TriangleMesh &&mesh) :
++    ModelVolume(ModelObject *object, const ModelVolume &other, TriangleMesh &&mesh, bool defer_hull = false) :
+         name(other.name), source(other.source), config(other.config), object(object), m_mesh(new TriangleMesh(std::move(mesh))), m_type(other.m_type), m_transformation(other.m_transformation),
+         cut_info(other.cut_info), text_configuration(other.text_configuration), emboss_shape(other.emboss_shape)
+     {
+@@ -1331,7 +1331,9 @@
+         assert(this->config.id() == other.config.id());
+         this->set_material_id(other.material_id());
+         this->config.set_new_unique_id();
+-        if (m_mesh->facets_count() > 1)
++        if (defer_hull)
++            defer_convex_hull();
++        else if (m_mesh->facets_count() > 1)
+             calculate_convex_hull();
+ 		assert(this->config.id().valid()); 
+         assert(this->config.id() != other.config.id()); 
+diff --git a/src/libslic3r/Model.cpp b/src/libslic3r/Model.cpp
+--- a/src/libslic3r/Model.cpp
++++ b/src/libslic3r/Model.cpp
+@@ -1411,10 +1411,14 @@
+     return v;
+ }
+ 
+-ModelVolume *ModelObject::add_volume(TriangleMesh &&mesh, ModelVolumeType type /*= ModelVolumeType::MODEL_PART*/, bool modify_to_center_geometry)
++ModelVolume *ModelObject::add_volume(TriangleMesh &&mesh, ModelVolumeType type /*= ModelVolumeType::MODEL_PART*/, bool modify_to_center_geometry, bool defer_hull)
+ {
+-    ModelVolume* v = new ModelVolume(this, std::move(mesh), type);
++    ModelVolume* v = defer_hull
++        ? new ModelVolume(this, std::move(mesh), TriangleMesh{}, type)
++        : new ModelVolume(this, std::move(mesh), type);
+     this->volumes.push_back(v);
++    if (defer_hull)
++        v->defer_convex_hull();
+     if (modify_to_center_geometry) {
+         v->center_geometry_after_creation();
+         this->invalidate_bounding_box();
+@@ -1441,9 +1445,9 @@
+     return v;
+ }
+ 
+-ModelVolume* ModelObject::add_volume(const ModelVolume &other, TriangleMesh &&mesh)
++ModelVolume* ModelObject::add_volume(const ModelVolume &other, TriangleMesh &&mesh, bool defer_hull)
+ {
+-    ModelVolume* v = new ModelVolume(this, other, std::move(mesh));
++    ModelVolume* v = new ModelVolume(this, other, std::move(mesh), defer_hull);
+     this->volumes.push_back(v);
+     v->center_geometry_after_creation();
+     this->invalidate_bounding_box();
+@@ -2335,7 +2339,7 @@
+             new_object->instances.reserve(this->instances.size());
+             for (const ModelInstance* model_instance : this->instances)
+                 new_object->add_instance(*model_instance);
+-            ModelVolume* new_vol = new_object->add_volume(*volume, std::move(mesh));
++            ModelVolume* new_vol = new_object->add_volume(*volume, std::move(mesh), /*defer_hull=*/true);
+ 
+             if (is_multi_volume_object) {
+                 // BBS: volume geometry not changed, so we can keep the paint facets
+diff --git a/src/libslic3r/Format/bbs_3mf.cpp b/src/libslic3r/Format/bbs_3mf.cpp
+--- a/src/libslic3r/Format/bbs_3mf.cpp
++++ b/src/libslic3r/Format/bbs_3mf.cpp
+@@ -550,14 +550,43 @@
+     return value;
+ }
+ 
+-int bbs_get_attribute_value_int(const char** attributes, unsigned int attributes_size, const char* attribute_key)
++static inline int bbs_fast_parse_int(const char* text)
+ {
+-    int value = 0;
+-    if (const char *text = bbs_get_attribute_value_charptr(attributes, attributes_size, attribute_key); text != nullptr)
+-        boost::spirit::qi::parse(text, text + strlen(text), boost::spirit::qi::int_, value);
++    if (!text)
++        return 0;
++    const char* p = text;
++    while (*p == ' ' || *p == '\t')
++        ++p;
++    bool neg = false;
++    if (*p == '-') {
++        neg = true;
++        ++p;
++    } else if (*p == '+') {
++        ++p;
++    }
++    unsigned int val = 0;
++    while (static_cast<unsigned int>(static_cast<unsigned char>(*p) - '0') <= 9u) {
++        val = val * 10u + static_cast<unsigned int>(*p - '0');
++        ++p;
++    }
++    return neg ? -static_cast<int>(val) : static_cast<int>(val);
++}
++
++static inline float bbs_fast_parse_float(const char* text)
++{
++    float value = 0.0f;
++    if (text != nullptr)
++        fast_float::from_chars(text, text + ::strlen(text), value);
+     return value;
+ }
+ 
++int bbs_get_attribute_value_int(const char** attributes, unsigned int attributes_size, const char* attribute_key)
++{
++    if (const char *text = bbs_get_attribute_value_charptr(attributes, attributes_size, attribute_key); text != nullptr)
++        return bbs_fast_parse_int(text);
++    return 0;
++}
++
+ bool bbs_get_attribute_value_bool(const char** attributes, unsigned int attributes_size, const char* attribute_key)
+ {
+     const char* text = bbs_get_attribute_value_charptr(attributes, attributes_size, attribute_key);
+@@ -3987,9 +4016,16 @@
+         // appends the vertex coordinates
+         // missing values are set equal to ZERO
+         if (m_curr_object) {
+-            const Vec3f v(m_unit_factor * bbs_get_attribute_value_float(attributes, num_attributes, X_ATTR),
+-                          m_unit_factor * bbs_get_attribute_value_float(attributes, num_attributes, Y_ATTR),
+-                          m_unit_factor * bbs_get_attribute_value_float(attributes, num_attributes, Z_ATTR));
++            float vx = 0.0f, vy = 0.0f, vz = 0.0f;
++            for (unsigned int a = 0; a + 1 < num_attributes; a += 2) {
++                const char *k = attributes[a];
++                if (k && k[1] == '\0') {
++                    if (k[0] == 'x') vx = bbs_fast_parse_float(attributes[a + 1]);
++                    else if (k[0] == 'y') vy = bbs_fast_parse_float(attributes[a + 1]);
++                    else if (k[0] == 'z') vz = bbs_fast_parse_float(attributes[a + 1]);
++                }
++            }
++            const Vec3f v(m_unit_factor * vx, m_unit_factor * vy, m_unit_factor * vz);
+             // A non-finite coordinate ("nan", "inf") used to be accepted and crashed
+             // qhull in ModelVolume's convex hull while the file was still loading. Refuse the file.
+             if (! v.allFinite()) {
+@@ -4023,33 +4059,59 @@
+ 
+     bool _BBS_3MF_Importer::_handle_start_triangle(const char** attributes, unsigned int num_attributes)
+     {
+-        // we are ignoring the following attributes:
+-        // p1
+-        // p2
+-        // p3
+-        // pid
+-        // see specifications
+-
+-        // appends the triangle's vertices indices
+-        // missing values are set equal to ZERO
++        // appends the triangle's vertices indices; optional paint/property vectors stay sparse
++        // unless a non-empty attribute is actually present on a triangle.
+         if (m_curr_object) {
+-            m_curr_object->geometry.triangles.emplace_back(
+-                bbs_get_attribute_value_int(attributes, num_attributes, V1_ATTR),
+-                bbs_get_attribute_value_int(attributes, num_attributes, V2_ATTR),
+-                bbs_get_attribute_value_int(attributes, num_attributes, V3_ATTR));
++            int v1 = 0, v2 = 0, v3 = 0;
++            const char *sup = nullptr;
++            const char *seam = nullptr;
++            const char *mmu = nullptr;
++            const char *fuzzy = nullptr;
++            const char *fprop = nullptr;
++            const char *disp[TEXTURE_DISPLACEMENT_MAX_LAYERS] = {};
++            bool has_disp = false;
+ 
+-            m_curr_object->geometry.custom_supports.push_back(bbs_get_attribute_value_string(attributes, num_attributes, CUSTOM_SUPPORTS_ATTR));
+-            m_curr_object->geometry.custom_seam.push_back(bbs_get_attribute_value_string(attributes, num_attributes, CUSTOM_SEAM_ATTR));
+-            m_curr_object->geometry.mmu_segmentation.push_back(bbs_get_attribute_value_string(attributes, num_attributes, MMU_SEGMENTATION_ATTR));
+-            m_curr_object->geometry.fuzzy_skin.push_back(bbs_get_attribute_value_string(attributes, num_attributes, CUSTOM_FUZZY_SKIN_ATTR));
+-            for (int slot = 0; slot < int(TEXTURE_DISPLACEMENT_MAX_LAYERS); ++slot)
+-                if (const char *paint = bbs_get_attribute_value_charptr(attributes, num_attributes, TEXTURE_DISPLACEMENT_ATTRS[slot])) {
+-                    std::vector<std::string> &mask = m_curr_object->geometry.texture_displacement[slot];
+-                    mask.resize(m_curr_object->geometry.triangles.size());
+-                    mask.back() = paint;
++            for (unsigned int a = 0; a + 1 < num_attributes; a += 2) {
++                const char *k = attributes[a];
++                const char *val = attributes[a + 1];
++                if (!k || !val)
++                    continue;
++                if (k[0] == 'v' && k[2] == '\0') {
++                    if (k[1] == '1') { v1 = bbs_fast_parse_int(val); continue; }
++                    if (k[1] == '2') { v2 = bbs_fast_parse_int(val); continue; }
++                    if (k[1] == '3') { v3 = bbs_fast_parse_int(val); continue; }
++                } else if (k[0] == 'p' && k[1] == 'a' && ::strncmp(k, "paint_", 6) == 0) {
++                    const char *sub = k + 6;
++                    if (::strcmp(sub, "supports") == 0) { sup = val; continue; }
++                    if (::strcmp(sub, "seam") == 0) { seam = val; continue; }
++                    if (::strcmp(sub, "color") == 0) { mmu = val; continue; }
++                    if (::strcmp(sub, "fuzzy_skin") == 0) { fuzzy = val; continue; }
++                    if (::strncmp(sub, "texture_", 8) == 0 && sub[8] >= '0' && sub[8] < '0' + int(TEXTURE_DISPLACEMENT_MAX_LAYERS) && sub[9] == '\0') {
++                        disp[sub[8] - '0'] = val;
++                        has_disp = true;
++                        continue;
++                    }
++                } else if (k[0] == 'f' && ::strcmp(k, FACE_PROPERTY_ATTR) == 0) {
++                    fprop = val;
+                 }
+-            // BBS
+-            m_curr_object->geometry.face_properties.push_back(bbs_get_attribute_value_string(attributes, num_attributes, FACE_PROPERTY_ATTR));
++            }
++
++            auto &geom = m_curr_object->geometry;
++            geom.triangles.emplace_back(v1, v2, v3);
++            const size_t n = geom.triangles.size();
++            if (sup && *sup) { geom.custom_supports.resize(n); geom.custom_supports.back() = sup; }
++            if (seam && *seam) { geom.custom_seam.resize(n); geom.custom_seam.back() = seam; }
++            if (mmu && *mmu) { geom.mmu_segmentation.resize(n); geom.mmu_segmentation.back() = mmu; }
++            if (fuzzy && *fuzzy) { geom.fuzzy_skin.resize(n); geom.fuzzy_skin.back() = fuzzy; }
++            if (has_disp) {
++                for (int slot = 0; slot < int(TEXTURE_DISPLACEMENT_MAX_LAYERS); ++slot)
++                    if (disp[slot] && *disp[slot]) {
++                        std::vector<std::string> &mask = geom.texture_displacement[slot];
++                        mask.resize(n);
++                        mask.back() = disp[slot];
++                    }
++            }
++            if (fprop && *fprop) { geom.face_properties.resize(n); geom.face_properties.back() = fprop; }
+         }
+         return true;
+     }
+@@ -5329,10 +5391,14 @@
+                 its.vertices.assign(sub_object->geometry.vertices.begin(), sub_object->geometry.vertices.end());
+ 
+                 // BBS
+-                for (const std::string& prop_str : sub_object->geometry.face_properties) {
+-                    FaceProperty face_prop;
+-                    face_prop.from_string(prop_str);
+-                    its.properties.push_back(face_prop);
++                if (!sub_object->geometry.face_properties.empty()) {
++                    its.properties.reserve(triangles_count);
++                    for (size_t i = 0; i < triangles_count; ++i) {
++                        FaceProperty face_prop;
++                        if (i < sub_object->geometry.face_properties.size() && !sub_object->geometry.face_properties[i].empty())
++                            face_prop.from_string(sub_object->geometry.face_properties[i]);
++                        its.properties.push_back(face_prop);
++                    }
+                 }
+ 
+                 TriangleMesh triangle_mesh(std::move(its), volume_data->mesh_stats);
+@@ -5351,7 +5417,7 @@
+                 if (triangle_mesh.volume() < 0)
+                     triangle_mesh.flip_triangles();
+ 
+-                volume = object.add_volume(std::move(triangle_mesh));
++                volume = object.add_volume(std::move(triangle_mesh), ModelVolumeType::MODEL_PART, true, /*defer_hull=*/true);
+ 
+                 if (shared_mesh_id != -1)
+                     //for some cases the shared mesh is in other plate and not loaded in cli slicing
+@@ -5369,14 +5435,10 @@
+             if (has_transform)
+                 volume->source.transform = Slic3r::Geometry::Transformation(volume_matrix_to_object);
+ 
+-            // owzx-fix (HULL-SHARE): volumes sharing one mesh share the
+-            // identical convex hull. Qhull on a 2M-triangle AMS mesh costs
+-            // seconds per volume; multi-color models recompute it N times.
+-            // Share the first volume's hull instead of recomputing.
++            // owzx-fix (HULL-SHARE) / owzx-perf (HULL-DEFER): share already-materialized
++            // hull if available, otherwise keep convex hull deferred so 3MF import avoids eager Qhull.
+             if (shared_volume && shared_volume->get_convex_hull_shared_ptr())
+                 volume->set_convex_hull(shared_volume->get_convex_hull_shared_ptr());
+-            else
+-                volume->calculate_convex_hull();
+ 
+             //set transform from 3mf
+             Slic3r::Geometry::Transformation comp_transformatino(sub_comp.transform);
+@@ -5391,29 +5453,43 @@
+ 
+             // recreate custom supports, seam and mmu segmentation from previously loaded attribute
+             {
+-                volume->supported_facets.reserve(triangles_count);
+-                volume->seam_facets.reserve(triangles_count);
+-                volume->mmu_segmentation_facets.reserve(triangles_count);
+-                volume->fuzzy_skin_facets.reserve(triangles_count);
+-                for (size_t i=0; i<triangles_count; ++i) {
+-                    assert(i < sub_object->geometry.custom_supports.size());
+-                    assert(i < sub_object->geometry.custom_seam.size());
+-                    assert(i < sub_object->geometry.mmu_segmentation.size());
+-                    assert(i < sub_object->geometry.fuzzy_skin.size());
+-                    if (! sub_object->geometry.custom_supports[i].empty())
+-                        volume->supported_facets.set_triangle_from_string(i, sub_object->geometry.custom_supports[i]);
+-                    if (! sub_object->geometry.custom_seam[i].empty())
+-                        volume->seam_facets.set_triangle_from_string(i, sub_object->geometry.custom_seam[i]);
+-                    if (! sub_object->geometry.mmu_segmentation[i].empty())
+-                        volume->mmu_segmentation_facets.set_triangle_from_string(i, sub_object->geometry.mmu_segmentation[i]);
+-                    if (!sub_object->geometry.fuzzy_skin[i].empty())
+-                        volume->fuzzy_skin_facets.set_triangle_from_string(i, sub_object->geometry.fuzzy_skin[i]);
++                const auto &sup_vec = sub_object->geometry.custom_supports;
++                if (!sup_vec.empty()) {
++                    volume->supported_facets.reserve(triangles_count);
++                    const size_t n = std::min(triangles_count, sup_vec.size());
++                    for (size_t i = 0; i < n; ++i)
++                        if (!sup_vec[i].empty())
++                            volume->supported_facets.set_triangle_from_string(i, sup_vec[i]);
++                    volume->supported_facets.shrink_to_fit();
+                 }
+-                volume->supported_facets.shrink_to_fit();
+-                volume->seam_facets.shrink_to_fit();
+-                volume->mmu_segmentation_facets.shrink_to_fit();
++                const auto &seam_vec = sub_object->geometry.custom_seam;
++                if (!seam_vec.empty()) {
++                    volume->seam_facets.reserve(triangles_count);
++                    const size_t n = std::min(triangles_count, seam_vec.size());
++                    for (size_t i = 0; i < n; ++i)
++                        if (!seam_vec[i].empty())
++                            volume->seam_facets.set_triangle_from_string(i, seam_vec[i]);
++                    volume->seam_facets.shrink_to_fit();
++                }
++                const auto &mmu_vec = sub_object->geometry.mmu_segmentation;
++                if (!mmu_vec.empty()) {
++                    volume->mmu_segmentation_facets.reserve(triangles_count);
++                    const size_t n = std::min(triangles_count, mmu_vec.size());
++                    for (size_t i = 0; i < n; ++i)
++                        if (!mmu_vec[i].empty())
++                            volume->mmu_segmentation_facets.set_triangle_from_string(i, mmu_vec[i]);
++                    volume->mmu_segmentation_facets.shrink_to_fit();
++                }
+                 volume->mmu_segmentation_facets.touch();
+-                volume->fuzzy_skin_facets.shrink_to_fit();
++                const auto &fuzzy_vec = sub_object->geometry.fuzzy_skin;
++                if (!fuzzy_vec.empty()) {
++                    volume->fuzzy_skin_facets.reserve(triangles_count);
++                    const size_t n = std::min(triangles_count, fuzzy_vec.size());
++                    for (size_t i = 0; i < n; ++i)
++                        if (!fuzzy_vec[i].empty())
++                            volume->fuzzy_skin_facets.set_triangle_from_string(i, fuzzy_vec[i]);
++                    volume->fuzzy_skin_facets.shrink_to_fit();
++                }
+                 volume->fuzzy_skin_facets.touch();
+                 for (int slot = 0; slot < int(TEXTURE_DISPLACEMENT_MAX_LAYERS); ++slot) {
+                     const std::vector<std::string> &mask = sub_object->geometry.texture_displacement[slot];
+@@ -5555,10 +5631,14 @@
+                 its.vertices.assign(geometry.vertices.begin() + min_id, geometry.vertices.begin() + max_id + 1);
+ 
+                 // BBS
+-                for (const std::string prop_str : geometry.face_properties) {
+-                    FaceProperty face_prop;
+-                    face_prop.from_string(prop_str);
+-                    its.properties.push_back(face_prop);
++                if (!geometry.face_properties.empty()) {
++                    its.properties.reserve(geometry.face_properties.size());
++                    for (const std::string &prop_str : geometry.face_properties) {
++                        FaceProperty face_prop;
++                        if (!prop_str.empty())
++                            face_prop.from_string(prop_str);
++                        its.properties.push_back(face_prop);
++                    }
+                 }
+ 
+                 // rebase indices to the current vertices list
+@@ -5582,31 +5662,39 @@
+             if (triangle_mesh.volume() < 0)
+                 triangle_mesh.flip_triangles();
+ 
+-			ModelVolume* volume = object.add_volume(std::move(triangle_mesh));
++			ModelVolume* volume = object.add_volume(std::move(triangle_mesh), ModelVolumeType::MODEL_PART, true, true);
+             // stores the volume matrix taken from the metadata, if present
+             if (has_transform)
+                 volume->source.transform = Slic3r::Geometry::Transformation(volume_matrix_to_object);
+-            volume->calculate_convex_hull();
+ 
+             // recreate custom supports, seam and mmu segmentation from previously loaded attribute
+-            volume->supported_facets.reserve(triangles_count);
+-            volume->seam_facets.reserve(triangles_count);
+-            volume->mmu_segmentation_facets.reserve(triangles_count);
+-            for (size_t i=0; i<triangles_count; ++i) {
+-                size_t index = volume_data.first_triangle_id + i;
+-                assert(index < geometry.custom_supports.size());
+-                assert(index < geometry.custom_seam.size());
+-                assert(index < geometry.mmu_segmentation.size());
+-                if (! geometry.custom_supports[index].empty())
+-                    volume->supported_facets.set_triangle_from_string(i, geometry.custom_supports[index]);
+-                if (! geometry.custom_seam[index].empty())
+-                    volume->seam_facets.set_triangle_from_string(i, geometry.custom_seam[index]);
+-                if (! geometry.mmu_segmentation[index].empty())
+-                    volume->mmu_segmentation_facets.set_triangle_from_string(i, geometry.mmu_segmentation[index]);
++            if (!geometry.custom_supports.empty()) {
++                volume->supported_facets.reserve(triangles_count);
++                for (size_t i = 0; i < triangles_count; ++i) {
++                    const size_t index = volume_data.first_triangle_id + i;
++                    if (index < geometry.custom_supports.size() && !geometry.custom_supports[index].empty())
++                        volume->supported_facets.set_triangle_from_string(i, geometry.custom_supports[index]);
++                }
++                volume->supported_facets.shrink_to_fit();
+             }
+-            volume->supported_facets.shrink_to_fit();
+-            volume->seam_facets.shrink_to_fit();
+-            volume->mmu_segmentation_facets.shrink_to_fit();
++            if (!geometry.custom_seam.empty()) {
++                volume->seam_facets.reserve(triangles_count);
++                for (size_t i = 0; i < triangles_count; ++i) {
++                    const size_t index = volume_data.first_triangle_id + i;
++                    if (index < geometry.custom_seam.size() && !geometry.custom_seam[index].empty())
++                        volume->seam_facets.set_triangle_from_string(i, geometry.custom_seam[index]);
++                }
++                volume->seam_facets.shrink_to_fit();
++            }
++            if (!geometry.mmu_segmentation.empty()) {
++                volume->mmu_segmentation_facets.reserve(triangles_count);
++                for (size_t i = 0; i < triangles_count; ++i) {
++                    const size_t index = volume_data.first_triangle_id + i;
++                    if (index < geometry.mmu_segmentation.size() && !geometry.mmu_segmentation[index].empty())
++                        volume->mmu_segmentation_facets.set_triangle_from_string(i, geometry.mmu_segmentation[index]);
++                }
++                volume->mmu_segmentation_facets.shrink_to_fit();
++            }
+ 
+             for (int slot = 0; slot < int(TEXTURE_DISPLACEMENT_MAX_LAYERS); ++slot) {
+                 const std::vector<std::string> &mask = geometry.texture_displacement[slot];
+@@ -5878,9 +5966,16 @@
+         // appends the vertex coordinates
+         // missing values are set equal to ZERO
+         if (current_object) {
+-            const Vec3f v(object_unit_factor * bbs_get_attribute_value_float(attributes, num_attributes, X_ATTR),
+-                          object_unit_factor * bbs_get_attribute_value_float(attributes, num_attributes, Y_ATTR),
+-                          object_unit_factor * bbs_get_attribute_value_float(attributes, num_attributes, Z_ATTR));
++            float vx = 0.0f, vy = 0.0f, vz = 0.0f;
++            for (unsigned int a = 0; a + 1 < num_attributes; a += 2) {
++                const char *k = attributes[a];
++                if (k && k[1] == '\0') {
++                    if (k[0] == 'x') vx = bbs_fast_parse_float(attributes[a + 1]);
++                    else if (k[0] == 'y') vy = bbs_fast_parse_float(attributes[a + 1]);
++                    else if (k[0] == 'z') vz = bbs_fast_parse_float(attributes[a + 1]);
++                }
++            }
++            const Vec3f v(object_unit_factor * vx, object_unit_factor * vy, object_unit_factor * vz);
+             // See _BBS_3MF_Importer::_handle_start_vertex: a non-finite coordinate
+             // crashed qhull while the file loaded. The dispatcher stops this parser on `false`.
+             if (! v.allFinite()) {
+@@ -5914,33 +6009,57 @@
+ 
+     bool _BBS_3MF_Importer::ObjectImporter::_handle_object_start_triangle(const char** attributes, unsigned int num_attributes)
+     {
+-        // we are ignoring the following attributes:
+-        // p1
+-        // p2
+-        // p3
+-        // pid
+-        // see specifications
+-
+-        // appends the triangle's vertices indices
+-        // missing values are set equal to ZERO
+         if (current_object) {
+-            current_object->geometry.triangles.emplace_back(
+-                bbs_get_attribute_value_int(attributes, num_attributes, V1_ATTR),
+-                bbs_get_attribute_value_int(attributes, num_attributes, V2_ATTR),
+-                bbs_get_attribute_value_int(attributes, num_attributes, V3_ATTR));
++            int v1 = 0, v2 = 0, v3 = 0;
++            const char *sup = nullptr;
++            const char *seam = nullptr;
++            const char *mmu = nullptr;
++            const char *fuzzy = nullptr;
++            const char *fprop = nullptr;
++            const char *disp[TEXTURE_DISPLACEMENT_MAX_LAYERS] = {};
++            bool has_disp = false;
+ 
+-            current_object->geometry.custom_supports.push_back(bbs_get_attribute_value_string(attributes, num_attributes, CUSTOM_SUPPORTS_ATTR));
+-            current_object->geometry.custom_seam.push_back(bbs_get_attribute_value_string(attributes, num_attributes, CUSTOM_SEAM_ATTR));
+-            current_object->geometry.mmu_segmentation.push_back(bbs_get_attribute_value_string(attributes, num_attributes, MMU_SEGMENTATION_ATTR));
+-            current_object->geometry.fuzzy_skin.push_back(bbs_get_attribute_value_string(attributes, num_attributes, CUSTOM_FUZZY_SKIN_ATTR));
+-            for (int slot = 0; slot < int(TEXTURE_DISPLACEMENT_MAX_LAYERS); ++slot)
+-                if (const char *paint = bbs_get_attribute_value_charptr(attributes, num_attributes, TEXTURE_DISPLACEMENT_ATTRS[slot])) {
+-                    std::vector<std::string> &mask = current_object->geometry.texture_displacement[slot];
+-                    mask.resize(current_object->geometry.triangles.size());
+-                    mask.back() = paint;
++            for (unsigned int a = 0; a + 1 < num_attributes; a += 2) {
++                const char *k = attributes[a];
++                const char *val = attributes[a + 1];
++                if (!k || !val)
++                    continue;
++                if (k[0] == 'v' && k[2] == '\0') {
++                    if (k[1] == '1') { v1 = bbs_fast_parse_int(val); continue; }
++                    if (k[1] == '2') { v2 = bbs_fast_parse_int(val); continue; }
++                    if (k[1] == '3') { v3 = bbs_fast_parse_int(val); continue; }
++                } else if (k[0] == 'p' && k[1] == 'a' && ::strncmp(k, "paint_", 6) == 0) {
++                    const char *sub = k + 6;
++                    if (::strcmp(sub, "supports") == 0) { sup = val; continue; }
++                    if (::strcmp(sub, "seam") == 0) { seam = val; continue; }
++                    if (::strcmp(sub, "color") == 0) { mmu = val; continue; }
++                    if (::strcmp(sub, "fuzzy_skin") == 0) { fuzzy = val; continue; }
++                    if (::strncmp(sub, "texture_", 8) == 0 && sub[8] >= '0' && sub[8] < '0' + int(TEXTURE_DISPLACEMENT_MAX_LAYERS) && sub[9] == '\0') {
++                        disp[sub[8] - '0'] = val;
++                        has_disp = true;
++                        continue;
++                    }
++                } else if (k[0] == 'f' && ::strcmp(k, FACE_PROPERTY_ATTR) == 0) {
++                    fprop = val;
+                 }
+-            // BBS
+-            current_object->geometry.face_properties.push_back(bbs_get_attribute_value_string(attributes, num_attributes, FACE_PROPERTY_ATTR));
++            }
++
++            auto &geom = current_object->geometry;
++            geom.triangles.emplace_back(v1, v2, v3);
++            const size_t n = geom.triangles.size();
++            if (sup && *sup) { geom.custom_supports.resize(n); geom.custom_supports.back() = sup; }
++            if (seam && *seam) { geom.custom_seam.resize(n); geom.custom_seam.back() = seam; }
++            if (mmu && *mmu) { geom.mmu_segmentation.resize(n); geom.mmu_segmentation.back() = mmu; }
++            if (fuzzy && *fuzzy) { geom.fuzzy_skin.resize(n); geom.fuzzy_skin.back() = fuzzy; }
++            if (has_disp) {
++                for (int slot = 0; slot < int(TEXTURE_DISPLACEMENT_MAX_LAYERS); ++slot)
++                    if (disp[slot] && *disp[slot]) {
++                        std::vector<std::string> &mask = geom.texture_displacement[slot];
++                        mask.resize(n);
++                        mask.back() = disp[slot];
++                    }
++            }
++            if (fprop && *fprop) { geom.face_properties.resize(n); geom.face_properties.back() = fprop; }
+         }
+         return true;
+     }
+diff --git a/src/libslic3r/Print.cpp b/src/libslic3r/Print.cpp
+--- a/src/libslic3r/Print.cpp
++++ b/src/libslic3r/Print.cpp
+@@ -3495,6 +3495,54 @@
+         };
+ 
+         // SlicingPipeline: dedicated slice loop so the Slice boundary is hookable before perimeters.
++        // When no pipeline plugin is active and multiple objects are on the plate,
++        // each PrintObject's slice/perimeters/curling/infill/ironing steps are mutually
++        // independent and can execute in parallel across objects (mirroring the
++        // existing generate_support_material parallel_for below) with 100% deterministic output.
++        if (!m_pipeline_plugin_active && m_objects.size() > 1) {
++            auto run_parallel_objects = [&](auto &&fn) {
++                tbb::parallel_for(tbb::blocked_range<size_t>(0, m_objects.size()),
++                    [&](const tbb::blocked_range<size_t> &range) {
++                        for (size_t i = range.begin(); i < range.end(); ++i)
++                            fn(m_objects[i]);
++                    });
++            };
++            run_parallel_objects([&](PrintObject *obj) {
++                if (need_slicing_objects.count(obj) != 0)
++                    obj->slice();
++                else if (obj->set_started(posSlice))
++                    obj->set_done(posSlice);
++            });
++            run_parallel_objects([&](PrintObject *obj) {
++                if (need_slicing_objects.count(obj) != 0)
++                    obj->make_perimeters();
++                else if (obj->set_started(posPerimeters))
++                    obj->set_done(posPerimeters);
++            });
++            run_parallel_objects([&](PrintObject *obj) {
++                if (need_slicing_objects.count(obj) != 0)
++                    obj->estimate_curled_extrusions();
++                else if (obj->set_started(posEstimateCurledExtrusions))
++                    obj->set_done(posEstimateCurledExtrusions);
++            });
++            run_parallel_objects([&](PrintObject *obj) {
++                if (need_slicing_objects.count(obj) != 0) {
++                    obj->prepare_infill();
++                    obj->infill();
++                } else {
++                    if (obj->set_started(posPrepareInfill))
++                        obj->set_done(posPrepareInfill);
++                    if (obj->set_started(posInfill))
++                        obj->set_done(posInfill);
++                }
++            });
++            run_parallel_objects([&](PrintObject *obj) {
++                if (need_slicing_objects.count(obj) != 0)
++                    obj->ironing();
++                else if (obj->set_started(posIroning))
++                    obj->set_done(posIroning);
++            });
++        } else {
+         for (PrintObject *obj : m_objects) {
+             if (need_slicing_objects.count(obj) != 0) {
+                 const bool was_done = obj->is_step_done(posSlice);
+@@ -3567,6 +3615,7 @@
+                     obj->set_done(posIroning);
+             }
+         }
++        }
+ 
+         // Z-Contouring
+         for (PrintObject *obj : m_objects) {
+diff --git a/src/libslic3r/PrintObject.cpp b/src/libslic3r/PrintObject.cpp
+--- a/src/libslic3r/PrintObject.cpp
++++ b/src/libslic3r/PrintObject.cpp
+@@ -651,11 +651,15 @@
+     // Here the stTop / stBottomBridge / stBottom infill is turned to just stInternal if zero top / bottom infill layers are configured.
+     // Also tiny stInternal surfaces are turned to stInternalSolid.
+     BOOST_LOG_TRIVIAL(info) << "Preparing fill surfaces..." << log_memory_info();
+-    for (auto *layer : m_layers)
+-        for (auto *region : layer->m_regions) {
+-            region->prepare_fill_surfaces();
+-            m_print->throw_if_canceled();
+-        }
++    tbb::parallel_for(tbb::blocked_range<size_t>(0, m_layers.size()),
++        [this](const tbb::blocked_range<size_t> &range) {
++            for (size_t i = range.begin(); i < range.end(); ++i) {
++                for (auto *region : m_layers[i]->m_regions) {
++                    region->prepare_fill_surfaces();
++                    m_print->throw_if_canceled();
++                }
++            }
++        });
+ 
+ 
+     // Add solid fills to ensure the shell vertical thickness.
+diff --git a/src/libslic3r/Fill/Fill.cpp b/src/libslic3r/Fill/Fill.cpp
+--- a/src/libslic3r/Fill/Fill.cpp
++++ b/src/libslic3r/Fill/Fill.cpp
+@@ -1488,11 +1488,15 @@
+             // expolygon's box first (padded past the safety offset, which grows the clip side). The result is
+             // identical; the cost is not: a layer split into many small fills, e.g. by colour painting,
+             // otherwise intersects every one of them with the whole layer.
+-            BoundingBox no_overlap_bbox = get_extents(expoly);
+-            no_overlap_bbox.offset(SCALED_EPSILON);
+-            f->no_overlap_expolygons = intersection_ex(
+-                ClipperUtils::clip_clipper_polygons_with_subject_bbox(surface_fill.no_overlap_expolygons, no_overlap_bbox),
+-                ExPolygons() = {expoly}, ApplySafetyOffset::Yes);
++            if (surface_fill.no_overlap_expolygons.empty()) {
++                f->no_overlap_expolygons.clear();
++            } else {
++                BoundingBox no_overlap_bbox = get_extents(expoly);
++                no_overlap_bbox.offset(SCALED_EPSILON);
++                f->no_overlap_expolygons = intersection_ex(
++                    ClipperUtils::clip_clipper_polygons_with_subject_bbox(surface_fill.no_overlap_expolygons, no_overlap_bbox),
++                    ExPolygons() = {expoly}, ApplySafetyOffset::Yes);
++            }
+             if (params.symmetric_infill_y_axis) {
+                 params.symmetric_y_axis = f->extended_object_bounding_box().center().x();
+                 expoly.symmetric_y(params.symmetric_y_axis);

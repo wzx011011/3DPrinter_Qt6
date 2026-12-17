@@ -255,8 +255,8 @@ file(GLOB LIBSLIC3R_GCODE_SOURCES CONFIGURE_DEPENDS
     "${LIBSLIC3R_SRC_DIR}/GCode/*.hpp"
 )
 
-# Keep G-code export line information for LLDB. MSVC uses its own PDB flags.
-if(NOT MSVC)
+# Keep G-code export line information for non-Release LLDB debugging.
+if(NOT MSVC AND NOT CMAKE_BUILD_TYPE STREQUAL "Release")
     set_source_files_properties("${LIBSLIC3R_SRC_DIR}/GCode.cpp"
         PROPERTIES COMPILE_OPTIONS "-g")
 endif()

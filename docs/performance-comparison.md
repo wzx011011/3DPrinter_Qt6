@@ -8,6 +8,21 @@
 
 ## 当前测量
 
+2026-12-17 在 Apple M6、macOS 27.0、16 GiB、Release 构建上，合入补丁 `0028`（`FastSeamBVH` 上游 DFS 平局决胜 + 回退 `KDTreeIndirect::visit_nearby_points` 可见性查询 + `AABBTreeIndirect` 隐式 DFS 键平局决胜）与补丁 `0029`（`bbs_3mf.cpp` 单遍顶点/三角形解析 + 稀疏涂色属性向量 + 3MF/拆分延迟凸包 + `Print::process()` 多对象并行 + `Layer::make_fills` 快速路径），以及 OWzx 侧 `PresetService` 并行 JSON 预解析和 `splitObject` 单对象克隆后，在同一台机器上与官方 OrcaSlicer 2.5.3 执行三轮无预热交替串行对标（原始记录位于 `build/mac77final/dual_cli_summary.json` 与 `build/mac77final/grid20_dual_summary.json`）：
+
+| 模型 | OWzx CLI 耗时（ms） | Orca 2.5.3 CLI 耗时（ms） | 峰值内存（OWzx / Orca） | 刀路校验 | Orca / OWzx |
+|---|---:|---:|---|---|---:|
+| `bench_sphere_400k.3mf`（40 万面，500 层） | **949.2**（min） | 1924.7（min） | **421 MiB** / 576 MiB | **等效**（334,155 条机器指令 0 差异） | **2.03×** |
+| `bench_overhang_tower.3mf`（23 万面，500 层，含支撑） | **959.5**（min） | 1749.3（min） | **498 MiB** / 572 MiB | **等效**（`executable_sequence_equal=True`） | **1.82×** |
+| `bench_grid_20x100k` 3MF（198 万面，20 岛屿，90 层） | **2959.6**（中位数 `[2928.7, 2959.6, 3006.9]`） | 3608.6（中位数 `[3550.7, 3608.6, 3638.2]`） | — | 694,372 vs 694,372 指令（24 处 M73/元信息行） | **1.22×** |
+
+补充单端复杂场景对比（同机 OWzx CLI）：
+- `bench_grid_20x100k.stl --split --enable_support 1`（20 壳体拆分 + 20 对象并行切片 + 支撑）：端到端从 `4512.2 ms` 降至 **`2482.3 ms`**（**1.82×** 提速）。
+- 500 万面精密模型 + 参数化 CAD 组合 3MF（`demo4_5m_precision_plus_parametric.3mf`，75.7 MB，500 层）：总耗时从 `28.43 s`（加载 `18.77 s`）降至 **`17.81 s`**（加载 `10.54 s`，缩短 `10.6 s`）。
+- 同机三轮 `PerfBench`（`build/mac77final/perf{1,2,3}.json`）中位数：200 万面加载 **`54 ms`**（`[109, 54, 53]`）、场景展开 **`10 ms`**、拾取一致 **`1`**；40 万面切片 **`497 ms`**（`[503, 494, 497]`）、预览解析 **`33 ms`**、`250` 层。
+
+### 历史基线（2026-12-15，补丁 0028/0029 落地前）
+
 2026-12-15 在 Apple M6、macOS 27.0、16 GiB 上使用 Release 构建复验耗材回抽。OWzx CLI 的 SHA-256 以 `232f06989114` 开头，基点为 `898cd125`，包含 PRESET-06 至 PRESET-09 和 CLI-03、CLI-04 的改动。对端为官方 OrcaSlicer 2.5.3。原始记录保存在 `build/perf_out/postpreset12-DG8Sa4/`。按下文两个入口各执行三轮，无人工预热，交替先后顺序，文件缓存自然保留。
 
 | 报告 | 模型 | OWzx CLI 分轮范围（ms） | Orca CLI 分轮范围（ms） | 刀路校验 | Orca / OWzx |

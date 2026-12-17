@@ -1015,10 +1015,10 @@ QList<int> ProjectService::splitObject(int objectIndex)
 
     auto *obj = model_->objects[size_t(objectIndex)];
 
-    // 对齐上游 Plater::priv::split_object()
-    // 在模型克隆上执行 split（对齐上游：clone model to avoid duplicate volumes）
-    Slic3r::Model tempModel = *model_;
-    auto *tempObj = tempModel.objects[size_t(objectIndex)];
+    // Clone only the target object (shares mesh via shared_ptr) rather than
+    // deep-cloning the entire Model with every other object on the plate.
+    Slic3r::Model tempModel;
+    auto *tempObj = tempModel.add_object(*obj);
 
     Slic3r::ModelObjectPtrs newObjects;
     // 8b93cc5df: split takes remap_paint (upstream Plater.cpp:8583 passes

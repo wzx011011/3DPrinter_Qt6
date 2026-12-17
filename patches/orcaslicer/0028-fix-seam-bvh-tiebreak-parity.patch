@@ -1,0 +1,246 @@
+From: OWzx Slicer <dev@owzx.local>
+Subject: [PATCH] Preserve upstream DFS tie-breaking and KDTree visibility parity in seam raycasting
+
+- Record upstream AABBTreeIndirect pre-order DFS leaf rank on FastSeamBVH::PackedTri
+  and break exact float(t) ray-triangle ties by rank, preserving 12.4x BVH4 speedup
+  while eliminating coplanar/shared-edge seam occlusion flips.
+- Restore KDTreeIndirect::visit_nearby_points for GlobalModelInfo::calculate_point_visibility
+  to eliminate FastVisBVH NEON FMA floating-point drift on symmetric corner ties.
+- Add implicit binary-tree DFS order key tie-breaking and 1e-6 safe slab/stack prune bound
+  to AABBTreeIndirect::intersect_ray_recursive_first_hit for all upstream callers.
+
+diff --git a/src/libslic3r/AABBTreeIndirect.hpp b/src/libslic3r/AABBTreeIndirect.hpp
+--- a/src/libslic3r/AABBTreeIndirect.hpp
++++ b/src/libslic3r/AABBTreeIndirect.hpp
+@@ -8,9 +8,14 @@
+ 
+ #include <Eigen/Core>
+ #include <algorithm>
++#include <cmath>
+ #include <cstddef>
++#include <cstdint>
+ #include <cassert>
+ #include <limits>
++#if defined(_MSC_VER)
++#include <intrin.h>
++#endif
+ #include <type_traits>
+ #include <utility>
+ #include <vector>
+@@ -423,6 +428,18 @@
+ 			return true;
+ 		}
+ 		return false;
++	}
++
++	static inline uint64_t dfs_order_key(size_t node_idx)
++	{
++		const uint64_t p = uint64_t(node_idx) + 1ULL;
++#if defined(_MSC_VER)
++		unsigned long msb = 0;
++		_BitScanReverse64(&msb, p);
++		return p << (63u - msb);
++#else
++		return p << __builtin_clzll(p);
++#endif
+ 	}
+ 
+     template<typename RayIntersectorType, typename Scalar>
+@@ -442,9 +459,14 @@
+ 		const bool neg_y = (iy < Scalar(0));
+ 		const bool neg_z = (iz < Scalar(0));
+ 
++		auto compute_prune_t = [](Scalar t) -> Scalar {
++			return std::isfinite(t) ? (t * (Scalar(1) + Scalar(1e-6)) + Scalar(1e-6)) : t;
++		};
++		Scalar prune_t = compute_prune_t(min_t);
++
+ 		Scalar t_root = Scalar(0);
+ 		if (! ray_box_slab_enter(ray_intersector.tree.node(node_idx).bbox,
+-				ox, oy, oz, ix, iy, iz, neg_x, neg_y, neg_z, min_t, t_root))
++				ox, oy, oz, ix, iy, iz, neg_x, neg_y, neg_z, prune_t, t_root))
+ 			return false;
+ 
+ 		struct StackItem {
+@@ -454,6 +476,7 @@
+ 		StackItem stack[96];
+ 		int sp = 0;
+ 		bool found = false;
++		uint64_t best_key = std::numeric_limits<uint64_t>::max();
+ 		size_t cur = node_idx;
+ 
+ 		for (;;) {
+@@ -469,8 +492,12 @@
+ 						t, u, v, ray_intersector.eps)
+ 					&& t > 0.) {
+ 					const float ft = float(t);
+-					if (Scalar(ft) < min_t) {
+-						min_t = Scalar(ft);
++					const Scalar sft = Scalar(ft);
++					const uint64_t key = dfs_order_key(cur);
++					if (sft < min_t || (sft == min_t && key < best_key)) {
++						min_t = sft;
++						prune_t = compute_prune_t(min_t);
++						best_key = key;
+ 						hit = igl::Hit<float>{ int(node.idx), -1, float(u), float(v), ft };
+ 						found = true;
+ 					}
+@@ -480,9 +507,9 @@
+ 				const size_t right = left + 1;
+ 				Scalar tl = Scalar(0), tr = Scalar(0);
+ 				const bool hl = ray_box_slab_enter(ray_intersector.tree.node(left).bbox,
+-					ox, oy, oz, ix, iy, iz, neg_x, neg_y, neg_z, min_t, tl);
++					ox, oy, oz, ix, iy, iz, neg_x, neg_y, neg_z, prune_t, tl);
+ 				const bool hr = ray_box_slab_enter(ray_intersector.tree.node(right).bbox,
+-					ox, oy, oz, ix, iy, iz, neg_x, neg_y, neg_z, min_t, tr);
++					ox, oy, oz, ix, iy, iz, neg_x, neg_y, neg_z, prune_t, tr);
+ 				if (hl && hr) {
+ 					if (tl <= tr) {
+ 						cur = left;
+@@ -506,7 +533,7 @@
+ 			bool popped = false;
+ 			while (sp > 0) {
+ 				const StackItem item = stack[--sp];
+-				if (item.t_enter < min_t) {
++				if (item.t_enter <= prune_t) {
+ 					cur = item.idx;
+ 					popped = true;
+ 					break;
+diff --git a/src/libslic3r/GCode/SeamPlacer.cpp b/src/libslic3r/GCode/SeamPlacer.cpp
+--- a/src/libslic3r/GCode/SeamPlacer.cpp
++++ b/src/libslic3r/GCode/SeamPlacer.cpp
+@@ -167,10 +167,11 @@
+ class FastSeamBVH {
+ public:
+   struct PackedTri {
+-    Vec3f v0;
+-    Vec3f v1;
+-    Vec3f v2;
+-    int   face_id;
++    Vec3f    v0;
++    Vec3f    v1;
++    Vec3f    v2;
++    int      face_id;
++    uint32_t rank;
+   };
+ 
+   struct BvhNode {
+@@ -213,6 +214,37 @@
+     const uint32_t n_tris = static_cast<uint32_t>(its.indices.size());
+     if (n_tris == 0)
+       return;
++
++    // Record upstream AABBTreeIndirect pre-order DFS leaf rank so exact float(t)
++    // ray-triangle ties (coplanar/shared-edge faces) break identically to upstream.
++    std::vector<uint32_t> face_rank(n_tris, 0);
++    {
++      auto ref_tree = AABBTreeIndirect::build_aabb_tree_over_indexed_triangle_set(its.vertices, its.indices);
++      if (!ref_tree.empty()) {
++        std::vector<size_t> dfs_stack;
++        dfs_stack.reserve(128);
++        dfs_stack.push_back(0);
++        uint32_t next_rank = 0;
++        while (!dfs_stack.empty()) {
++          const size_t idx = dfs_stack.back();
++          dfs_stack.pop_back();
++          const auto &node = ref_tree.node(idx);
++          if (!node.is_valid())
++            continue;
++          if (node.is_leaf()) {
++            if (static_cast<uint32_t>(node.idx) < n_tris)
++              face_rank[static_cast<uint32_t>(node.idx)] = next_rank++;
++          } else {
++            const size_t left = idx * 2 + 1;
++            const size_t right = left + 1;
++            if (right < ref_tree.nodes().size() && ref_tree.node(right).is_valid())
++              dfs_stack.push_back(right);
++            if (left < ref_tree.nodes().size() && ref_tree.node(left).is_valid())
++              dfs_stack.push_back(left);
++          }
++        }
++      }
++    }
+ 
+     struct TriBuildInfo {
+       float bmin[3];
+@@ -295,7 +327,7 @@
+             for (uint32_t i = begin; i < end; ++i) {
+               const uint32_t fid = order[i];
+               const stl_triangle_vertex_indices &f = its.indices[fid];
+-              m_tris.push_back(PackedTri{ its.vertices[f[0]], its.vertices[f[1]], its.vertices[f[2]], int(fid) });
++              m_tris.push_back(PackedTri{ its.vertices[f[0]], its.vertices[f[1]], its.vertices[f[2]], int(fid), face_rank[fid] });
+             }
+             return;
+           }
+@@ -474,9 +506,10 @@
+     const float ix = float(1.0 / dir.x()), iy = float(1.0 / dir.y()), iz = float(1.0 / dir.z());
+     const bool neg_x = std::signbit(ix), neg_y = std::signbit(iy), neg_z = std::signbit(iz);
+ 
+-    double min_t = std::numeric_limits<double>::infinity();
+-    float  min_t_f = std::numeric_limits<float>::infinity();
+-    bool   found = false;
++    double   min_t = std::numeric_limits<double>::infinity();
++    float    min_t_f = std::numeric_limits<float>::infinity();
++    uint32_t best_rank = std::numeric_limits<uint32_t>::max();
++    bool     found = false;
+ 
+     auto test_leaf_packets = [&](uint32_t pkt_first, uint32_t pkt_cnt) {
+       const uint32_t pkt_end = pkt_first + pkt_cnt;
+@@ -581,9 +614,11 @@
+                   orig, dir, tri.v0.cast<double>(), tri.v1.cast<double>(), tri.v2.cast<double>(), t, u, v, eps) &&
+               t > 0.0) {
+             const float ft = float(t);
+-            if (double(ft) < min_t) {
+-              min_t = double(ft);
++            const double dft = double(ft);
++            if (dft < min_t || (dft == min_t && tri.rank < best_rank)) {
++              min_t = dft;
+               min_t_f = ft + 1e-4f * std::max(1.0f, ft);
++              best_rank = tri.rank;
+               hit = igl::Hit<float>{ tri.face_id, -1, float(u), float(v), ft };
+               found = true;
+             }
+@@ -1183,7 +1218,25 @@
+   }
+ 
+   float calculate_point_visibility(const Vec3f &position) const {
+-    return mesh_samples_vis_bvh.query_visibility(position, mesh_samples_radius);
++    auto compute_dist_to_plane = [](const Vec3f &p, const Vec3f &plane_origin, const Vec3f &plane_normal) {
++      return std::abs((p - plane_origin).dot(plane_normal));
++    };
++
++    float total_weight = 0.0f;
++    float total_visibility = 0.0f;
++    bool found_any = false;
++    visit_nearby_points(mesh_samples_tree, position, mesh_samples_radius, [&](size_t sample_idx) {
++      found_any = true;
++      const Vec3f &sample_point = this->mesh_samples.positions[sample_idx];
++      const Vec3f &sample_normal = this->mesh_samples.normals[sample_idx];
++
++      float weight = mesh_samples_radius - compute_dist_to_plane(position, sample_point, sample_normal);
++      weight += (mesh_samples_radius - (position - sample_point).norm());
++      total_visibility += weight * mesh_samples_visibility[sample_idx];
++      total_weight += weight;
++    });
++
++    return found_any ? (total_visibility / total_weight) : 1.0f;
+   }
+ 
+ #ifdef DEBUG_FILES
+@@ -1802,6 +1855,8 @@
+   result.mesh_samples = sample_its_uniform_parallel(SeamPlacer::raycasting_visibility_samples_count,
+                                                     triangle_set);
+   result.mesh_samples_coordinate_functor = CoordinateFunctor(&result.mesh_samples.positions);
++  result.mesh_samples_tree = KDTreeIndirect<3, float, CoordinateFunctor>(result.mesh_samples_coordinate_functor,
++                                                                         result.mesh_samples.positions.size());
+ 
+   // The following code determines search area for random visibility samples on the mesh when calculating visibility of each perimeter point
+   // number of random samples in the given radius (area) is approximately poisson distribution
+@@ -1834,7 +1889,6 @@
+       << "SeamPlacer: build AABB tree: end";
+   result.mesh_samples_visibility = raycast_visibility(raycasting_bvh, triangle_set, result.mesh_samples,
+                                                       negative_volumes_start_index, seam_position);
+-  result.mesh_samples_vis_bvh.build(result.mesh_samples, result.mesh_samples_visibility);
+   throw_if_canceled();
+ #ifdef DEBUG_FILES
+   result.debug_export(triangle_set);

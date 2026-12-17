@@ -1,4 +1,5 @@
 #include <libslic3r/Preset.hpp>
+#include <tbb/parallel_for.h>
 #include "PresetService.h"
 #include "PresetImport.h"
 #include "OrcaPresetReader.h"
@@ -24,7 +25,9 @@
 #include <QUuid>
 #include <QCryptographicHash>
 #include <cmath>
+#include <functional>
 #include <tuple>
+#include <vector>
 #include "core/FlushVolCalculator.h"  // v5.12: flush matrix calc
 
 #include <libslic3r/Config.hpp>  // AU-4: unescape_strings_cstyle (renamed_from parsing)
@@ -1241,11 +1244,150 @@ int PresetService::loadSingleVendor(const QString &profilesDir, const QString &v
   const QList<SubFileEntry> processEntries = parseSubFileList(root, QStringLiteral("process_list"));
   const QList<SubFileEntry> filamentEntries = parseSubFileList(root, QStringLiteral("filament_list"));
 
+  // Pre-parse all indexed vendor preset JSON files in parallel (single disk read
+  // per file, eliminating duplicate reads for renamed_from and O(N^2) sibling scans).
+  QStringList uniquePaths;
+  uniquePaths.reserve(machineEntries.size() + processEntries.size() + filamentEntries.size());
+  {
+    QSet<QString> seenPaths;
+    auto collectPaths = [&](const QList<SubFileEntry> &entries) {
+      for (const auto &entry : entries) {
+        const QString fp = vendorDir + QStringLiteral("/") + entry.subPath;
+        if (!seenPaths.contains(fp)) {
+          seenPaths.insert(fp);
+          uniquePaths.append(fp);
+        }
+      }
+    };
+    collectPaths(machineEntries);
+    collectPaths(filamentEntries);
+    collectPaths(processEntries);
+  }
+
+  std::vector<QJsonObject> parsedObjects(static_cast<size_t>(uniquePaths.size()));
+  std::vector<bool> parsedOk(static_cast<size_t>(uniquePaths.size()), false);
+  if (!uniquePaths.isEmpty()) {
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, parsedObjects.size()),
+        [&](const tbb::blocked_range<size_t> &range) {
+          for (size_t i = range.begin(); i < range.end(); ++i) {
+            QFile pf(uniquePaths[static_cast<qsizetype>(i)]);
+            if (!pf.open(QIODevice::ReadOnly))
+              continue;
+            QJsonParseError perr;
+            const QJsonDocument doc = QJsonDocument::fromJson(pf.readAll(), &perr);
+            if (perr.error == QJsonParseError::NoError && doc.isObject()) {
+              parsedObjects[i] = doc.object();
+              parsedOk[i] = true;
+            }
+          }
+        });
+  }
+
+  QHash<QString, QJsonObject> parsedByPath;
+  parsedByPath.reserve(uniquePaths.size());
+  QHash<QString, QString> nameToPath;
+  nameToPath.reserve(uniquePaths.size() * 2);
+  QHash<QString, QStringList> renamedFromByPath;
+  for (qsizetype i = 0; i < uniquePaths.size(); ++i) {
+    const size_t idx = static_cast<size_t>(i);
+    if (!parsedOk[idx])
+      continue;
+    const QString &fp = uniquePaths[i];
+    const QJsonObject &obj = parsedObjects[idx];
+    parsedByPath.insert(fp, obj);
+    const QString pname = obj.value(QStringLiteral("name")).toString();
+    if (!pname.isEmpty() && !nameToPath.contains(pname))
+      nameToPath.insert(pname, fp);
+    const QStringList aliases = parseRenamedFrom(obj);
+    if (!aliases.isEmpty()) {
+      renamedFromByPath.insert(fp, aliases);
+      for (const QString &alias : aliases) {
+        if (!alias.isEmpty() && !nameToPath.contains(alias))
+          nameToPath.insert(alias, fp);
+      }
+    }
+  }
+
   // Resolved config cache (preset_name → merged key-values). Per-call so
   // cross-vendor inheritance collisions don't bleed (each vendor's inheritance
   // chain is self-contained within its own subdirectory).
   QMap<QString, QHash<QString, QVariant>> resolvedConfigs;
   QMap<QString, QString> inheritMap;
+
+  std::function<QHash<QString, QVariant>(const QString &, const QString &)> resolveCached;
+  resolveCached = [&](const QString &presetName, const QString &filePath) -> QHash<QString, QVariant> {
+    if (auto it = resolvedConfigs.constFind(presetName); it != resolvedConfigs.cend())
+      return it.value();
+
+    auto pit = parsedByPath.constFind(filePath);
+    if (pit == parsedByPath.cend())
+      return resolveInheritance(presetName, filePath, resolvedConfigs, inheritMap);
+
+    const QJsonObject &obj = pit.value();
+    const QString inherits = obj.value(QStringLiteral("inherits")).toString();
+    const QString type = obj.value(QStringLiteral("type")).toString();
+    const QString name = obj.value(QStringLiteral("name")).toString();
+    const QString instantiation = obj.value(QStringLiteral("instantiation")).toString();
+
+    QHash<QString, QVariant> result;
+    if (!inherits.isEmpty()) {
+      inheritMap[presetName] = inherits;
+      if (auto cit = resolvedConfigs.constFind(inherits); cit != resolvedConfigs.cend()) {
+        result = cit.value();
+      } else {
+        const QString dirPath = filePath.left(filePath.lastIndexOf(QLatin1Char('/')));
+        const QString candidate = dirPath + QLatin1Char('/') + inherits + QStringLiteral(".json");
+        if (parsedByPath.contains(candidate)) {
+          result = resolveCached(inherits, candidate);
+        } else if (auto nit = nameToPath.constFind(inherits); nit != nameToPath.cend()) {
+          const QString &targetPath = nit.value();
+          const QString targetName = parsedByPath.value(targetPath).value(QStringLiteral("name")).toString(inherits);
+          result = resolveCached(targetName, targetPath);
+        } else if (QFileInfo::exists(candidate)) {
+          result = resolveInheritance(inherits, candidate, resolvedConfigs, inheritMap);
+        }
+      }
+    }
+
+    for (auto it = obj.begin(); it != obj.end(); ++it) {
+      const QString key = it.key();
+      if (key == QStringLiteral("version") || key == QStringLiteral("type") || key == QStringLiteral("name") ||
+          key == QStringLiteral("from") || key == QStringLiteral("inherits") ||
+          key == QStringLiteral("instantiation") || key == QStringLiteral("setting_id"))
+        continue;
+      const QJsonValue val = it.value();
+      if (val.isString()) {
+        const QString str = val.toString();
+        bool ok = false;
+        const double dval = str.toDouble(&ok);
+        if (ok && !str.isEmpty()) {
+          if (str.indexOf('.') < 0 && str.indexOf('%') < 0)
+            result[key] = static_cast<int>(qRound(dval));
+          else
+            result[key] = dval;
+        } else {
+          result[key] = str;
+        }
+      } else if (val.isBool()) {
+        result[key] = val.toBool();
+      } else if (val.isDouble()) {
+        result[key] = val.toDouble();
+      } else if (val.isArray()) {
+        QVariantList list;
+        const QJsonArray arr = val.toArray();
+        list.reserve(arr.size());
+        for (const QJsonValue &av : arr)
+          list.append(av.toVariant());
+        result[key] = list;
+      }
+    }
+    result[QStringLiteral("__type__")] = type;
+    result[QStringLiteral("__name__")] = name;
+    result[QStringLiteral("__instantiation__")] = instantiation;
+    result[QStringLiteral("__inherits__")] = inherits;
+    resolvedConfigs[presetName] = result;
+    return result;
+  };
 
   int registered = 0;
 
@@ -1255,7 +1397,7 @@ int PresetService::loadSingleVendor(const QString &profilesDir, const QString &v
     for (const auto &entry : entries)
     {
       const QString filePath = vendorDir + QStringLiteral("/") + entry.subPath;
-      const QHash<QString, QVariant> resolved = resolveInheritance(entry.name, filePath, resolvedConfigs, inheritMap);
+      const QHash<QString, QVariant> resolved = resolveCached(entry.name, filePath);
       if (resolved.isEmpty())
         continue;
 
@@ -1281,17 +1423,8 @@ int PresetService::loadSingleVendor(const QString &profilesDir, const QString &v
         applyFactoryPrintDefaults(cleanValues);
       m_presetStore[entry.name] = std::move(cleanValues);
       registerPresetMetadata(entry.name, category, true, true, vendorName, {}, vendorVersion);
-      {
-        QFile renamedFile(filePath);
-        if (renamedFile.open(QIODevice::ReadOnly))
-        {
-          QJsonParseError renamedErr;
-          const QJsonObject renamedRoot =
-              QJsonDocument::fromJson(renamedFile.readAll(), &renamedErr).object();
-          if (renamedErr.error == QJsonParseError::NoError)
-            registerRenamedFrom(entry.name, parseRenamedFrom(renamedRoot));
-        }
-      }
+      if (auto rit = renamedFromByPath.constFind(filePath); rit != renamedFromByPath.cend())
+        registerRenamedFrom(entry.name, rit.value());
       // v5.15 (BEDTEX): remember the vendor directory so relative asset keys
       // like bed_texture can be resolved to absolute file paths (mirrors
       // upstream PresetUtils::system_printer_bed_texture's profiles-dir join).
