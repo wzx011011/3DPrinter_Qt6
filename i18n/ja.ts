@@ -1488,6 +1488,10 @@
             <translation>インポートしたプリセット（%1 件）</translation>
         </message>
         <message>
+            <source>Imported %1 presets without post-processing scripts. Review and add scripts manually.</source>
+            <translation>%1 件のプリセットを後処理スクリプトなしでインポートしました。スクリプトは内容を確認してから手動で追加してください。</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="570" />
             <source>Import result</source>
             <translation>インポート結果</translation>
@@ -22202,12 +22206,32 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="698" />
             <source>导入配置</source>
-            <translation>インポート 構成</translation>
+            <translation>プリセットのインポート</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="699" />
-            <source>配置文件 (*.json)</source>
-            <translation>構成 ファイル (*.JSON)</translation>
+            <source>预设文件 (*.json *.zip *.orca_printer *.orca_bundle *.orca_filament)</source>
+            <translation>プリセットファイル (*.json *.zip *.orca_printer *.orca_bundle *.orca_filament)</translation>
+        </message>
+        <message>
+            <source>预设名称冲突</source>
+            <translation>プリセット名の重複</translation>
+        </message>
+        <message>
+            <source>预设“%1”已存在。是否用导入的预设覆盖它？</source>
+            <translation>プリセット「%1」はすでに存在します。インポートするプリセットで上書きしますか？</translation>
+        </message>
+        <message>
+            <source>全部跳过</source>
+            <translation>すべてスキップ</translation>
+        </message>
+        <message>
+            <source>全部覆盖</source>
+            <translation>すべて上書き</translation>
+        </message>
+        <message>
+            <source>跳过</source>
+            <translation>スキップ</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="713" />

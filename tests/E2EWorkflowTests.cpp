@@ -441,6 +441,7 @@ void E2EWorkflowTests::userPrintOverridesSurviveStartupAndSlice()
   QVERIFY(scope.isValid());
   const QString standard = QStringLiteral("0.20mm Standard @Creality K1C");
   const QString custom = QStringLiteral("K1C custom walls");
+  const QString imported = QStringLiteral("K1C native walls");
   const QHash<QString, QVariant> edits{
       {"wall_loops", 4}, {"line_width", "0.46"}, {"outer_wall_line_width", "0.44"},
       {"inner_wall_line_width", "0.48"}, {"initial_layer_line_width", "0.52"},
@@ -449,6 +450,18 @@ void E2EWorkflowTests::userPrintOverridesSurviveStartupAndSlice()
   {
     PresetService first;
     QCOMPARE(first.presetValue(standard, "wall_loops").toInt(), 2);
+    QTemporaryDir source;
+    QVERIFY(source.isValid());
+    const QString path = source.filePath(QStringLiteral("process.json"));
+    Slic3r::DynamicPrintConfig native;
+    native.set_deserialize_strict("print_settings_id", imported.toStdString());
+    native.set_deserialize_strict("inherits", standard.toStdString());
+    native.set_deserialize_strict("layer_height", "0.16");
+    native.set_deserialize_strict("wall_loops", "3");
+    native.set_deserialize_strict("post_process", "external-preset-marker");
+    QVERIFY(!native.opt<Slic3r::ConfigOptionStrings>("post_process")->values.empty());
+    native.save_to_json(path.toStdString(), imported.toStdString(), "User", "2.5.3.0");
+    QCOMPARE(first.importBundleFile(path), 1);
     QVERIFY(first.deriveUserPresetFrom(standard, custom, edits));
     QVERIFY(first.setSelectedPresetForCategory(PresetService::PrintCat, custom));
   }
@@ -487,6 +500,21 @@ void E2EWorkflowTests::userPrintOverridesSurviveStartupAndSlice()
     const auto expected = "; " + it.key() + " = " + it.value().toString();
     QVERIFY2(lines.contains(expected), qPrintable(expected));
   }
+
+  QCOMPARE(restored.presetInherits(imported), standard);
+  QVERIFY(restored.presetValue(imported, "post_process").toStringList().isEmpty());
+  config.setCurrentPrintPreset(imported);
+  QCOMPARE(config.currentPrintPreset(), imported);
+  slice.setMergedPresetConfig(config.mergedConfigValues());
+  const auto native = sliceAndReadGcode(slice, project, "native_walls", nullptr);
+  QVERIFY2(native.ok, qPrintable(native.failReason));
+  const auto plate = slice.plateSliceInfo(0);
+  QVERIFY(plate && plate->postProcessScripts.isEmpty());
+  const auto nativeLines = native.gcode.split(QRegularExpression(QStringLiteral("\\r?\\n")));
+  QVERIFY(nativeLines.contains("; printer_settings_id = Creality K1C 0.4 nozzle"));
+  QVERIFY(nativeLines.contains("; print_settings_id = " + imported));
+  QVERIFY(nativeLines.contains("; layer_height = 0.16"));
+  QVERIFY(nativeLines.contains("; wall_loops = 3"));
 }
 
 void E2EWorkflowTests::factorySparseCr10ProjectRecomputesDefaultsAndSlices300x300x400()

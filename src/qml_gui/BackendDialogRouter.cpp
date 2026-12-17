@@ -1,6 +1,9 @@
 #include "BackendContext.h"
 
 #include <QFileInfo>
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
+#include "core/services/PresetImport.h"
 
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/DeviceServiceMock.h"
@@ -539,12 +542,85 @@ bool BackendContext::openProjectDocument(const QString &filePath,
   return loaded;
 }
 
-// Phase 237 (VIEW-02): Import Configs (upstream MainFrame::load_config_file,
-// MainFrame.cpp:3204-3247). The upstream file dialog accepts
-// *.json/zip/orca_* files; the OWzx import surface with a real consumer is
-// the JSON bundle or its directory manifest (PresetService::importBundleFile), so the QML dialog
-// filters .json and this entry routes there. The import result surfaces as
-// a notification (upstream shows a summary dialog).
+// MainFrame::load_config_file. Read the selection off the GUI thread.
+void BackendContext::beginPresetImport(const QVariantList &urls)
+{
+  if (presetImportActive_ || !presetService_ || urls.isEmpty())
+    return;
+  presetImportActive_ = true;
+  QStringList paths;
+  for (const auto &url : urls) {
+    const auto path = OWzx::urlToLocalPath(url.toString());
+    if (path.isEmpty()) {
+      finishPresetImport(-1);
+      return;
+    }
+    paths.append(path);
+    importLabel_ = paths.size() == 1 ? QFileInfo(path).fileName() : importLabel_ + ", " + QFileInfo(path).fileName();
+  }
+
+  auto *watcher = new QFutureWatcher<std::shared_ptr<OWzx::PresetImport>>(this);
+  connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+    watcher->deleteLater();
+    presetImport_ = watcher->result();
+    if (!presetImport_ || !presetService_->checkPresetImport(*presetImport_)) {
+      finishPresetImport(-1);
+      return;
+    }
+    presetConflicts_ = presetImport_->conflicts.keys();
+    advancePresetImport();
+  });
+  watcher->setFuture(QtConcurrent::run(&PresetService::readPresetImport, paths, presetService_->userPresetDir()));
+}
+
+void BackendContext::advancePresetImport()
+{
+  if (!presetConflicts_.isEmpty()) {
+    awaitingPreset_ = presetConflicts_.takeFirst();
+    emit presetImportConflict(awaitingPreset_);
+    return;
+  }
+  finishPresetImport(presetService_->applyPresetImport(*presetImport_, approvedPresetNames_));
+}
+
+void BackendContext::resolvePresetImport(const QString &decision)
+{
+  if (!presetImport_ || awaitingPreset_.isEmpty())
+    return;
+  const bool replaceAll = decision == QStringLiteral("replaceAll");
+  if (replaceAll || decision == QStringLiteral("replace"))
+    approvedPresetNames_.insert(awaitingPreset_);
+  else if (decision != QStringLiteral("skip") && decision != QStringLiteral("skipAll")) {
+    finishPresetImport(0);
+    return;
+  }
+  if (replaceAll)
+    for (const auto &name : std::as_const(presetConflicts_))
+      approvedPresetNames_.insert(name);
+  if (replaceAll || decision == QStringLiteral("skipAll"))
+    presetConflicts_.clear();
+  awaitingPreset_.clear();
+  QTimer::singleShot(0, this, &BackendContext::advancePresetImport);
+}
+
+void BackendContext::finishPresetImport(int count)
+{
+  const bool scriptsRemoved = presetImport_ && presetImport_->scriptsRemoved;
+  presetImport_.reset();
+  presetConflicts_.clear();
+  awaitingPreset_.clear();
+  approvedPresetNames_.clear();
+  if (count > 0)
+    postNotification((scriptsRemoved ? tr("Imported %1 presets without post-processing scripts. Review and add scripts manually.")
+                                     : tr("Imported presets (%1)")).arg(count), tr("Import result"));
+  else if (count < 0)
+    postError(tr("Could not import presets from %1").arg(importLabel_), NotiError);
+  importLabel_.clear();
+  presetImportActive_ = false;
+  emit presetImportFinished(count);
+}
+
+// Synchronous local tool entry. Never authorizes replacing an existing preset.
 bool BackendContext::topbarImportConfigs(const QString &filePath)
 {
   const qint64 start = m_latencyClock.elapsed();

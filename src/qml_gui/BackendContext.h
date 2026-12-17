@@ -25,6 +25,7 @@ class QNetworkAccessManager;
 
 class SliceService;
 class PresetService;
+namespace OWzx { struct PresetImport; }
 class DeviceServiceMock;
 class ProjectService;
 class NetworkService;
@@ -712,6 +713,8 @@ public:
   /// through PresetService::importBundle and posts an import-result
   /// notification. Returns true when at least one preset was imported.
   Q_INVOKABLE bool topbarImportConfigs(const QString &filePath);
+  Q_INVOKABLE void beginPresetImport(const QVariantList &urls);
+  Q_INVOKABLE void resolvePresetImport(const QString &decision);
   Q_INVOKABLE quint64 presetsFingerprintOf() const;
   Q_INVOKABLE bool topbarSaveProject();
   Q_INVOKABLE bool topbarSaveProjectAs(const QString &filePath);
@@ -846,6 +849,8 @@ public:
   int lastLatencyMs() const;
 
 signals:
+  void presetImportConflict(const QString &name);
+  void presetImportFinished(int count);
   void desktopDocumentRequested(const QString &path, bool gcode);
   /// Crash recovery available (pending recovery detected at startup).
   void crashRecoveryAvailable();
@@ -996,6 +1001,14 @@ private:
   void setUpdateCheckRunning(bool running);
   CalibrationService *calibrationService_ = nullptr;
   SliceService *sliceService_ = nullptr;
+  void advancePresetImport();
+  void finishPresetImport(int count);
+  bool presetImportActive_ = false;
+  std::shared_ptr<OWzx::PresetImport> presetImport_;
+  QStringList presetConflicts_;
+  QString awaitingPreset_;
+  QSet<QString> approvedPresetNames_;
+  QString importLabel_;
   PresetService *presetService_ = nullptr;
   /// feature/lan-printers L2：Device/Backend 装配开关
   /// （"mock"=演示设备 | "moonraker"=局域网真打印机），照抄 Cloud/Backend 先例。

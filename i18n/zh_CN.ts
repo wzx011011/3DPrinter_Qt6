@@ -1549,6 +1549,10 @@
             <translation>已导入 %1 个预设</translation>
         </message>
         <message>
+            <source>Imported %1 presets without post-processing scripts. Review and add scripts manually.</source>
+            <translation>已导入 %1 个预设，已移除后处理脚本。请审核后手动添加脚本。</translation>
+        </message>
+        <message>
             <location line="+1" />
             <source>Import result</source>
             <translation>导入结果</translation>
@@ -17736,12 +17740,32 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <location line="+36" />
             <source>导入配置</source>
-            <translation type="unfinished" />
+            <translation>导入配置</translation>
         </message>
         <message>
             <location line="+1" />
-            <source>配置文件 (*.json)</source>
-            <translation type="unfinished" />
+            <source>预设文件 (*.json *.zip *.orca_printer *.orca_bundle *.orca_filament)</source>
+            <translation>预设文件 (*.json *.zip *.orca_printer *.orca_bundle *.orca_filament)</translation>
+        </message>
+        <message>
+            <source>预设名称冲突</source>
+            <translation>预设名称冲突</translation>
+        </message>
+        <message>
+            <source>预设“%1”已存在。是否用导入的预设覆盖它？</source>
+            <translation>预设“%1”已存在。是否用导入的预设覆盖它？</translation>
+        </message>
+        <message>
+            <source>全部跳过</source>
+            <translation>全部跳过</translation>
+        </message>
+        <message>
+            <source>全部覆盖</source>
+            <translation>全部覆盖</translation>
+        </message>
+        <message>
+            <source>跳过</source>
+            <translation>跳过</translation>
         </message>
         <message>
             <location line="+14" />

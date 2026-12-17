@@ -1,7 +1,11 @@
+#include <libslic3r/Preset.hpp>
 #include "PresetService.h"
+#include "PresetImport.h"
+#include "OrcaPresetReader.h"
 #include "core/util/ExportFile.h"
 
 #include <QFile>
+#include <QScopeGuard>
 #include <QFileInfo>
 #include <QDir>
 #include <QTextStream>
@@ -240,7 +244,7 @@ PresetService::PresetService(QObject *parent, Startup startup)
   loadSelectedPresets(startup);
 }
 
-bool PresetService::isValidCategory(int category) const
+bool PresetService::isValidCategory(int category)
 {
   return category == PrintCat || category == FilamentCat || category == PrinterCat;
 }
@@ -1426,6 +1430,10 @@ QString PresetService::bedTextureFileForPreset(const QString &presetName) const
   // returned (upstream update_logo_texture_filename validation).
   const QString vendorDir = m_presetVendorDir.value(resolvedPresetName);
   const QHash<QString, QVariant> resolved = m_presetStore.value(resolvedPresetName);
+  const QString custom = resolved.value(QStringLiteral("bed_custom_texture")).toString();
+  if (!custom.isEmpty() && QFileInfo(custom).isFile() && (custom.endsWith(".png", Qt::CaseInsensitive)
+      || custom.endsWith(".svg", Qt::CaseInsensitive)))
+    return custom;
   QString printerModel = resolved.value(QStringLiteral("printer_model")).toString();
   if (vendorDir.isEmpty() || printerModel.isEmpty()) {
     // Fallback for presets without a machine_model link: a direct relative
@@ -1458,6 +1466,9 @@ QString PresetService::bedModelFileForPreset(const QString &presetName) const
   // PresetUtils::system_printer_bed_model path join).
   const QString vendorDir = m_presetVendorDir.value(resolvedPresetName);
   const QHash<QString, QVariant> resolved = m_presetStore.value(resolvedPresetName);
+  const QString custom = resolved.value(QStringLiteral("bed_custom_model")).toString();
+  if (!custom.isEmpty() && QFileInfo(custom).isFile() && custom.endsWith(".stl", Qt::CaseInsensitive))
+    return custom;
   QString printerModel = resolved.value(QStringLiteral("printer_model")).toString();
   if (vendorDir.isEmpty() || printerModel.isEmpty())
     return {};
@@ -2391,37 +2402,87 @@ bool PresetService::importBundle(const QString &filePath)
 
 int PresetService::importBundleFile(const QString &filePath)
 {
-  QByteArray input;
-  if (!readPresetBytes(filePath, input))
+  const auto batch = readPresetImport({filePath}, userPresetDirResolved());
+  if (!batch || !checkPresetImport(*batch) || !batch->conflicts.isEmpty())
     return -1;
-  const auto root = QJsonDocument::fromJson(input).object();
+  return applyPresetImport(*batch, {});
+}
+
+std::shared_ptr<OWzx::PresetImport> PresetService::readPresetImport(
+    const QStringList &paths, const QString &library)
+{
+  auto batch = std::make_shared<OWzx::PresetImport>();
+  batch->library = library;
+  for (const auto &path : paths)
+    if (!appendPresetFile(*batch, path))
+      return {};
+  return batch->items.isEmpty() ? nullptr : batch;
+}
+
+bool PresetService::appendPresetFile(OWzx::PresetImport &batch, const QString &filePath)
+{
+  auto &pending = batch.items;
+  QJsonObject root;
+  const QFileInfo info(filePath);
+  if (info.suffix().compare(QStringLiteral("json"), Qt::CaseInsensitive) == 0) {
+    QByteArray input;
+    if (info.size() > 32 * 1024 * 1024 || !readPresetBytes(filePath, input))
+      return false;
+    root = QJsonDocument::fromJson(input).object();
+    if (root.isEmpty())
+      return false;
+  }
+  if (!root.contains(QStringLiteral("kind"))) {
+    QList<OWzx::OrcaPresetRecord> records;
+    if (!OWzx::readOrcaPresets(filePath, records) || records.isEmpty())
+      return false;
+    for (auto &record : records) {
+      const QString name = record.name.trimmed();
+      if (name.isEmpty() || pending.contains(name) || !isValidCategory(record.category))
+        return false;
+      OWzx::PresetImport::Item item{record.category, true, record.parent.trimmed(), {}, {},
+                                   std::move(record.values), {}};
+      // Stage large assets on the parsing thread, on the destination volume.
+      // No zip entry supplies a filesystem path.
+      for (auto asset = record.bedAssets.cbegin(); asset != record.bedAssets.cend(); ++asset) {
+        const QDir root(batch.library);
+        if (!batch.staging) {
+          if (!QDir().mkpath(batch.library))
+            return false;
+          batch.staging = std::make_unique<QTemporaryDir>(root.filePath(".import-XXXXXX"));
+          if (!batch.staging->isValid())
+            return false;
+        }
+        const auto file = presetDigest(asset.value()) + "." + record.bedSuffixes.value(asset.key());
+        const auto staged = batch.staging->filePath(file);
+        if (!QFileInfo::exists(staged) && !writePresetBytes(staged, asset.value()))
+          return false;
+        item.assetFiles.append(file);
+        item.values[asset.key()] = root.absoluteFilePath("bed/" + file);
+      }
+      pending.insert(name, std::move(item));
+    }
+    return true;
+  }
   const auto kind = root.value(QStringLiteral("kind")).toString();
   const bool directory = kind == QStringLiteral("owzx-preset-bundle-dir");
   if ((!directory && kind != QStringLiteral("owzx-preset-bundle"))
       || root.value(QStringLiteral("version")).toString() != QStringLiteral("1.0"))
-    return -1;
+    return false;
 
   // Directory bundles describe a closed set of files. Never scan siblings
   // or accept a path outside the expected category directory.
   const QDir base = QFileInfo(filePath).absoluteDir();
   const auto entries = root.value(QStringLiteral("presets")).toArray();
   if (entries.isEmpty())
-    return -1;
-  struct ImportPreset {
-    int category;
-    QString parent;
-    QString vendor;
-    QString settingId;
-    QHash<QString, QVariant> values;
-  };
-  QMap<QString, ImportPreset> pending;
+    return false;
   for (const auto &value : entries)
   {
     const auto entry = value.toObject();
     const QString name = entry.value(QStringLiteral("name")).toString().trimmed();
     const int category = entry.value(QStringLiteral("category")).toInt(-1);
-    if (name.isEmpty() || !isValidCategory(category) || hasPreset(name) || pending.contains(name))
-      return -1;
+    if (name.isEmpty() || !isValidCategory(category) || pending.contains(name))
+      return false;
 
     QJsonObject data = entry;
     if (directory)
@@ -2432,20 +2493,20 @@ int PresetService::importBundleFile(const QString &filePath)
           || !parts.last().endsWith(QStringLiteral(".json"), Qt::CaseInsensitive)
           || relative.contains(QLatin1Char('\\')) || relative.contains(QChar::Null)
           || relative.contains(QLatin1Char(':')))
-        return -1;
+        return false;
       QByteArray bytes;
       if (!readPresetBytes(base.filePath(relative), bytes))
-        return -1;
+        return false;
       data = QJsonDocument::fromJson(bytes).object();
       const auto expectedType = category == PrinterCat ? QStringLiteral("machine") : parts.first();
       if (data.value(QStringLiteral("name")).toString() != name
           || data.value(QStringLiteral("type")).toString() != expectedType)
-        return -1;
+        return false;
     }
     else if (!data.value(QStringLiteral("values")).isObject())
-      return -1;
+      return false;
 
-    ImportPreset item;
+    OWzx::PresetImport::Item item;
     item.category = category;
     item.parent = data.value(QStringLiteral("inherits")).toString().trimmed();
     item.vendor = data.value(QStringLiteral("vendor")).toString();
@@ -2457,47 +2518,190 @@ int PresetService::importBundleFile(const QString &filePath)
     pending.insert(name, std::move(item));
   }
 
-  // Bundles carry resolved snapshots, including when a parent is omitted.
-  // Validate known ancestry without pulling in local printer credentials.
+  return true;
+}
+
+// Snapshot only writable user conflicts. A project, factory preset or alias
+// must never become an overwrite candidate.
+bool PresetService::checkPresetImport(OWzx::PresetImport &batch) const
+{
+  if (batch.library != userPresetDirResolved())
+    return false;
+  batch.conflicts.clear();
+  for (auto it = batch.items.cbegin(); it != batch.items.cend(); ++it) {
+    if (!hasPreset(it.key()))
+      continue;
+    if (!isUserPreset(it.key()) || isReadOnlyPreset(it.key()) || !m_presetStore.contains(it.key())
+        || presetCategory(it.key()) != it->category)
+      return false;
+    QByteArray bytes;
+    if (!readPresetBytes(presetJsonFilePath(batch.library, it->category, it.key()), bytes)
+        || bytes.isEmpty() || QJsonDocument::fromJson(bytes).object().value("name").toString() != it.key())
+      return false;
+    batch.conflicts.insert(it.key(), {bytes, m_presetStore.value(it.key()), m_presetInherits.value(it.key())});
+  }
+  return true;
+}
+
+bool PresetService::resolveImportedValues(OWzx::PresetImport &batch) const
+{
+  // Resolve parent-first even for child-first archives. A skipped parent
+  // refers to the current library, never to the declined replacement.
+  auto &items = batch.items;
+  QSet<QString> done;
+  const auto defaults = m_presetStore.value(QStringLiteral("__upstream_defaults__"));
+  for (auto it = items.begin(); it != items.end(); ++it) {
+    QString name = it.key();
+    QSet<QString> seen;
+    QStringList chain;
+    while (!name.isEmpty() && !done.contains(name)) {
+      if (seen.contains(name))
+        return false;
+      seen.insert(name);
+      const auto node = items.find(name);
+      if (node == items.end()) {
+        if (hasPreset(name) && presetCategory(name) != it->category)
+          return false;
+        name = m_presetInherits.value(name);
+        continue;
+      }
+      if (node->category != it->category)
+        return false;
+      chain.prepend(name);
+      if (!node->parent.isEmpty() && !items.contains(node->parent))
+        node->parent = resolvePresetName(node->parent);
+      name = node->parent;
+    }
+    for (const auto &key : chain) {
+      auto &item = items[key];
+      done.insert(key);
+      // OWzx packages already contain resolved snapshots.
+      if (!item.native)
+        continue;
+      QVariantHash values;
+      if (!item.parent.isEmpty()) {
+        const auto parent = items.constFind(item.parent);
+        if (parent != items.cend()) {
+          if (parent->category != item.category)
+            return false;
+          values = parent->values;
+        } else {
+          if (presetCategory(item.parent) != item.category || isProjectPreset(item.parent))
+            return false;
+          values = m_presetStore.value(item.parent);
+        }
+      } else {
+        const auto &keys = item.category == PrinterCat ? Slic3r::Preset::printer_options()
+                         : item.category == FilamentCat ? Slic3r::Preset::filament_options()
+                                                        : Slic3r::Preset::print_options();
+        for (const auto &option : keys) {
+          const auto field = QString::fromStdString(option);
+          if (defaults.contains(field))
+            values.insert(field, defaults.value(field));
+        }
+      }
+      values.insert(item.values);
+      item.values = valuesForExportBundle(item.category, values);
+      if (item.category == FilamentCat)
+        item.values[QStringLiteral("filament_settings_id")] = QStringList{key};
+      else
+        item.values[item.category == PrinterCat ? QStringLiteral("printer_settings_id")
+                                               : QStringLiteral("print_settings_id")] = key;
+    }
+  }
+  return true;
+}
+
+int PresetService::applyPresetImport(OWzx::PresetImport &batch, const QSet<QString> &replace)
+{
+  auto &pending = batch.items;
+  for (auto it = batch.conflicts.cbegin(); it != batch.conflicts.cend(); ++it)
+    if (!replace.contains(it.key()))
+      pending.remove(it.key());
+  if (pending.isEmpty())
+    return 0;
   const QString library = userPresetDirResolved();
+  if (library != batch.library || !resolveImportedValues(batch))
+    return -1;
   QLockFile lock(presetJournal(library) + QStringLiteral(".lock"));
   if (!QDir().mkpath(library) || !lock.tryLock() || !recoverPresetBatch(library))
     return -1;
   QList<PresetFileChange> files;
-  for (auto it = pending.cbegin(); it != pending.cend(); ++it)
+  for (auto it = pending.begin(); it != pending.end(); ++it)
   {
-    QSet<QString> seen{it.key()};
-    for (QString ancestor = it->parent; !ancestor.isEmpty(); )
-    {
-      if (seen.contains(ancestor))
-        return -1;
-      seen.insert(ancestor);
-      const auto parent = pending.constFind(ancestor);
-      if (parent != pending.cend()) {
-        if (parent->category != it->category)
-          return -1;
-        ancestor = parent->parent;
-      } else {
-        if (hasPreset(ancestor) && presetCategory(ancestor) != it->category)
-          return -1;
-        ancestor = m_presetInherits.value(ancestor);
-      }
-    }
     const auto path = presetJsonFilePath(library, it->category, it.key());
     QByteArray before;
-    if (!readPresetBytes(path, before) || !before.isEmpty())
+    if (!readPresetBytes(path, before))
       return -1;
-    files.append({it->category, it.key(), path, {},
+    // A preset selection or overwrite decision never authorizes shell commands.
+    // Clear after inheritance so a parent cannot restore an external script.
+    const auto scripts = QStringLiteral("post_process");
+    if (it->values.contains(scripts)) {
+      if (!variantStringList(it->values.value(scripts)).join(QString()).trimmed().isEmpty())
+        batch.scriptsRemoved = true;
+      it->values.insert(scripts, QStringList{});
+    }
+    // Local printer connections belong to this machine, never to an imported profile.
+    for (const char *key : kExportSensitivePrinterKeys)
+      it->values.remove(QLatin1String(key));
+    const auto prior = batch.conflicts.constFind(it.key());
+    if (prior != batch.conflicts.cend()) {
+      if (!isUserPreset(it.key()) || isReadOnlyPreset(it.key()) || presetCategory(it.key()) != it->category
+          || before != prior->bytes || m_presetStore.value(it.key()) != prior->values
+          || m_presetInherits.value(it.key()) != prior->parent)
+        return -1;
+      if (it->category == PrinterCat)
+        for (const char *key : kExportSensitivePrinterKeys)
+          if (prior->values.contains(QLatin1String(key)))
+            it->values.insert(QLatin1String(key), prior->values.value(QLatin1String(key)));
+    } else if (!before.isEmpty() || hasPreset(it.key())) {
+      return -1;
+    }
+    files.append({it->category, it.key(), path, before,
                   presetFileBytes(it->category, it.key(), it->values, it->parent, it->vendor, it->settingId)});
+  }
+  QStringList installed;
+  auto rollbackAssets = qScopeGuard([&] {
+    for (const auto &path : std::as_const(installed))
+      QFile::remove(path);
+  });
+  if (batch.staging) {
+    const QDir bed(QDir(library).absoluteFilePath("bed"));
+    QSet<QString> required;
+    for (const auto &item : std::as_const(pending))
+      for (const auto &file : item.assetFiles)
+        required.insert(file);
+    if (!required.isEmpty() && (QFileInfo(bed.path()).isSymLink() || !bed.mkpath(".")))
+      return -1;
+    for (const auto &file : std::as_const(required)) {
+      const auto target = bed.filePath(file);
+      const auto source = batch.staging->filePath(file);
+      const QFileInfo info(target);
+      if (info.isSymLink())
+        return -1;
+      if (info.exists()) {
+        QByteArray content;
+        if (info.size() != QFileInfo(source).size() || !readPresetBytes(target, content)
+            || presetDigest(content) != file.section('.', 0, 0))
+          return -1;
+        continue;
+      }
+      if (!OWzx::publishNewFile(source, target))
+        return -1;
+      installed.append(target);
+    }
   }
   if (!commitPresetFiles(library, files))
     return -1;
+  rollbackAssets.dismiss();
   QSet<int> touched;
   for (auto it = pending.cbegin(); it != pending.cend(); ++it)
   {
     m_presetStore[it.key()] = it->values;
     registerPresetMetadata(it.key(), it->category, false, false, it->vendor, it->settingId);
-    if (!it->parent.isEmpty())
+    if (it->parent.isEmpty())
+      m_presetInherits.remove(it.key());
+    else
       m_presetInherits[it.key()] = it->parent;
     touched.insert(it->category);
   }

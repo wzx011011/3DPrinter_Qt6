@@ -745,3 +745,12 @@ macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过�
 - `ad1ConvertedDialogsDecodeThroughBackend` 通过离屏 QML 目录选择框导出，首次冲突保留原字节和选择，再次提交成功。删除隔离测试耗材后通过顶栏处理函数读回清单，核对类别和流量比 0.973。未操作 macOS 原生文件框。
 - `build/mac57-KWP2Oc` 定向通过。六个目录均可用 lrelease 编译，英德法日韩严格审计各覆盖 3,797 个源串。中文目录有 1,267 个源文回退项。首轮全量有一项审计依赖 var 声明，改为验证统一解码和传参后，`build/mac57verified-awmdIJ` 全量构建与离屏 CTest 29/29，282.12 秒，Qt Test 1,392 项通过，零失败和跳过，排除 VisualRegressionTests。
 - `build/mac57final-WmaNSS` 同机三轮中位数对照 MAC-55，200 万面加载 50 → 51 ms，40 万面切片 483 → 485 ms，预览解析 35 → 34 ms。临时签名 DMG SHA-256 为 `f072ed697d02c94e88d443a4486fb95c90ccff0705d43baaefd48a67614c8875`。隔离安装核验 283 个 arm64 文件、工程往返和 248,476 字节 G-code。仅修正测试审计后复核 DMG 摘要未变。当前版本 Metal 与原生导出重开仍待实测。
+
+### MAC-58 OrcaSlicer 原生预设导入
+
+- `build/mac58-gXMdiE` 在隔离用户目录运行。E2E 用上游 DynamicPrintConfig::save_to_json 写工艺预设，导入后销毁源目录，重建服务再切片。G-code 记录 K1C 0.4 mm、导入的工艺名、0.16 mm 层高和三层墙。
+- `nativePresetFilesImportAtomically` 覆盖耗材数组和跨类别字段过滤、子项在父项之前、父项缺失、重名及床面附件缺失。用 miniz 构造含真实 STL 和测试 SVG 的压缩包，删除源包后重开，核对床面路径与字节。四种扩展名共用该压缩包样本，尚未逐一验证官方桌面版生成的不同类型压缩包。
+- `topbarPresetImportConflicts` 从顶栏打开离屏选择框并接受单个文件，多选列表从后端入口送入。实按取消、逐个及全部跳过和覆盖，在第二项按 Esc 时前一项也保持原值。离屏文件框关闭后显式激活测试窗口。未操作系统原生多选框。
+- 首轮全量 `build/mac58final-9P3Mpk` 有一项提示翻译测试失败。共享通知栈满时提示会排队，测试现复用已有清理函数保证空栈起步。另在上游写出的工艺中置入非空后处理标记，确认导入后重开为空、真实切片的 plateSliceInfo 不带脚本。未执行该标记。该保护覆盖顶栏预设包读取路径，未核验其他工程或脚本来源。`build/mac58-6fxgvr` 三组定向测试通过。
+- 最终 `build/mac58verified-TtsjH0` 全量构建和离屏 CTest 29/29 通过，排除 VisualRegressionTests，QtTest 统计 1,394 通过、零失败、零跳过。英德法日韩严格审计各覆盖 3,803 个源串。同机三轮中位数对照 MAC-57，200 万面加载 51 → 52 ms，40 万面切片 485 → 473 ms，预览解析 34 → 33 ms。
+- 临时签名 DMG SHA-256 为 `49144e6955da39fdf7a2613732e683239d04b8d1f4d2c33d692061a85745fe5b`，安装检查通过 283 个 arm64 文件、隔离 CLI 工程保存重开、248,476 字节 G-code。该包的原生窗口和 Metal 尚未验收。

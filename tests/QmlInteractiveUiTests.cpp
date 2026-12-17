@@ -357,6 +357,7 @@ private slots:
   void exportGCodeDialogsReopenInModelDirectory();
   void fileMenuExportsToolpathsObj();
   void topbarImportDialogChainDecodesUrls();
+  void topbarPresetImportConflicts();
   void workflowAndTreeKeyboardAccess();
   void navigationPreferencesDriveSharedViewport();
   void translatedWorkflowAndAiGuide();
@@ -3801,6 +3802,99 @@ void QmlInteractiveUiTests::topbarImportDialogChainDecodesUrls()
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
   releaseMainWindow(window);
+}
+
+void QmlInteractiveUiTests::topbarPresetImportConflicts()
+{
+  QmlScriptErrorCapture errors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto release = qScopeGuard([&] { releaseMainWindow(window); });
+  auto *presets = qobject_cast<PresetService *>(backend_->presetService());
+  QVERIFY(presets);
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  presets->setUserPresetDir(dir.path());
+  const QStringList names{"Import A", "Import B"};
+  const auto cleanup = qScopeGuard([&] {
+    for (const auto &name : names)
+      presets->deletePreset(name);
+    presets->setUserPresetDir({});
+  });
+  QVariantList files;
+  for (const auto &name : names) {
+    QVERIFY(presets->createCustomPreset(PresetService::FilamentCat, name, {{"filament_flow_ratio", 0.97}}));
+    const QString path = dir.filePath(name + QStringLiteral(" 预设.json"));
+    QVERIFY(writeTextFile(path, QStringLiteral(R"({"kind":"owzx-preset-bundle","version":"1.0",
+      "presets":[{"name":"%1","category":1,"values":{"filament_flow_ratio":0.93}}]})").arg(name)));
+    files.append(QUrl::fromLocalFile(path));
+  }
+  QSignalSpy finished(backend_, &BackendContext::presetImportFinished);
+  // Each host loads on first use. Preset the pick while the file dialog is closed.
+  const QStringList menu{"导入", "导入配置..."};
+  QVERIFY(clickFileMenuPath(window, menu));
+  QObject *picker = nullptr;
+  QTRY_VERIFY((picker = window->findChild<QObject *>("importConfigsFileDialog")));
+  QTRY_VERIFY(picker->property("visible").toBool());
+  QCOMPARE(picker->property("fileMode").toInt(), 1); // FileDialog.OpenFiles
+  QVERIFY(QMetaObject::invokeMethod(picker, "reject"));
+  QTRY_VERIFY(!picker->property("visible").toBool());
+  const auto pick = files.first().toUrl();
+  QVERIFY(presetPick(picker, pick));
+  QVERIFY(clickFileMenuPath(window, menu));
+  QVERIFY(acceptOpenDialog(picker, pick));
+  QCOMPARE(picker->property("selectedFiles").value<QList<QUrl>>(), QList<QUrl>{pick});
+  // The offscreen platform does not reactivate the owner after the file picker.
+  window->requestActivate();
+  QTRY_VERIFY(window->isActive());
+
+  QObject *conflict = nullptr;
+  QTRY_VERIFY((conflict = window->findChild<QObject *>("presetImportConflictDialog")));
+  const auto shown = [&](int index) {
+    return conflict->property("visible").toBool() && conflict->property("presetName").toString() == names[index];
+  };
+  const auto click = [&](const QString &button) {
+    return clickItemCenter(window, namedVisualChild(window->contentItem(), button));
+  };
+  const auto ratio = [&](int index) { return presets->presetValue(names[index], "filament_flow_ratio").toDouble(); };
+
+  QTRY_VERIFY(shown(0));
+  QVERIFY(click("presetImportCancel"));
+  QTRY_COMPARE(finished.size(), 1);
+  QCOMPARE(finished.takeFirst().first().toInt(), 0);
+
+  backend_->beginPresetImport(files);
+  QTRY_VERIFY(shown(0));
+  QVERIFY(click("presetImportReplace"));
+  QTRY_VERIFY(shown(1));
+  QTRY_VERIFY(conflict->property("opened").toBool());
+  QTRY_VERIFY(conflict->property("activeFocus").toBool());
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_COMPARE(finished.size(), 1);
+  QCOMPARE(finished.takeFirst().first().toInt(), 0);
+  QCOMPARE(ratio(0), 0.97);
+  QCOMPARE(ratio(1), 0.97);
+
+  backend_->beginPresetImport(files);
+  QTRY_VERIFY(shown(0));
+  QVERIFY(click("presetImportSkip"));
+  QTRY_VERIFY(shown(1));
+  QVERIFY(click("presetImportReplace"));
+  QTRY_COMPARE(finished.size(), 1);
+  QCOMPARE(finished.takeFirst().first().toInt(), 1);
+  QCOMPARE(ratio(0), 0.97);
+  QCOMPARE(ratio(1), 0.93);
+
+  for (bool replaceAll : {false, true}) {
+    backend_->beginPresetImport(files);
+    QTRY_VERIFY(shown(0));
+    QVERIFY(click(replaceAll ? "presetImportReplaceAll" : "presetImportSkipAll"));
+    QTRY_COMPARE(finished.size(), 1);
+    QCOMPARE(finished.takeFirst().first().toInt(), replaceAll ? 2 : 0);
+    QCOMPARE(ratio(0), replaceAll ? 0.93 : 0.97);
+    QCOMPARE(ratio(1), 0.93);
+  }
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
 }
 
 void QmlInteractiveUiTests::batchExportDialogsDecodeUrls()
@@ -9789,6 +9883,8 @@ void QmlInteractiveUiTests::translatedWorkflowAndAiGuide()
 
 void QmlInteractiveUiTests::translatedHintKeepsNotificationIdentity()
 {
+  // Start with a free notification stack so the hint is visible, not queued.
+  dismissInheritedNotifications();
   auto *settings = backend_->settingsViewModel();
   const auto language = settings->property("languageIndex");
   const bool enabled = backend_->hintsEnabled();

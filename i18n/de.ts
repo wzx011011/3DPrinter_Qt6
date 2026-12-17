@@ -1488,6 +1488,10 @@ zu assemble sie together.</translation>
             <translation>Importierte Profile (%1)</translation>
         </message>
         <message>
+            <source>Imported %1 presets without post-processing scripts. Review and add scripts manually.</source>
+            <translation>Für %1 importierte Profile wurden Nachbearbeitungsskripte entfernt. Prüfen Sie die Skripte und fügen Sie sie manuell hinzu.</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="570" />
             <source>Import result</source>
             <translation>Importergebnis</translation>
@@ -22209,12 +22213,32 @@ Sie können behalten der modifications für ein neu Projekt, verwerfen sie, oder
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="698" />
             <source>导入配置</source>
-            <translation>Importieren Konfiguration</translation>
+            <translation>Profile importieren</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="699" />
-            <source>配置文件 (*.json)</source>
-            <translation>Konfiguration Dateien (*.JSON)</translation>
+            <source>预设文件 (*.json *.zip *.orca_printer *.orca_bundle *.orca_filament)</source>
+            <translation>Profildateien (*.json *.zip *.orca_printer *.orca_bundle *.orca_filament)</translation>
+        </message>
+        <message>
+            <source>预设名称冲突</source>
+            <translation>Namenskonflikt bei Profilen</translation>
+        </message>
+        <message>
+            <source>预设“%1”已存在。是否用导入的预设覆盖它？</source>
+            <translation>Das Profil „%1“ ist bereits vorhanden. Mit dem importierten Profil überschreiben?</translation>
+        </message>
+        <message>
+            <source>全部跳过</source>
+            <translation>Alle überspringen</translation>
+        </message>
+        <message>
+            <source>全部覆盖</source>
+            <translation>Alle überschreiben</translation>
+        </message>
+        <message>
+            <source>跳过</source>
+            <translation>Überspringen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="713" />

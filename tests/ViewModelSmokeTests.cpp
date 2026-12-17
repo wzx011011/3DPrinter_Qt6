@@ -501,6 +501,7 @@ private slots:
   void configRestoreAllSystemValuesUsesParentValues();
   void bundleImportCategoriesRoundTrip();
   void bundleExportHonorsSelectedContents();
+  void nativePresetFilesImportAtomically();
   void configTransferPendingChangesAndDialogGate();
   void configDeleteCurrentPresetFallsBackToDefault();
   void filamentSlotVectorResizesAndPersistsWithProject();
@@ -5252,6 +5253,125 @@ void ViewModelSmokeTests::bundleExportHonorsSelectedContents()
     QVERIFY(target.hasPreset(QStringLiteral("UT Selected Printer")));
     QVERIFY(!target.hasPreset(QStringLiteral("UT Unselected Filament")));
   }
+}
+
+void ViewModelSmokeTests::nativePresetFilesImportAtomically()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("Orca preset bundles require miniz");
+#else
+  ScopedApplicationIdentity identity(QStringLiteral("OWzxTests"), QStringLiteral("NativePresetFiles"));
+  PresetService presets;
+  ScopedUserPresetDir library(presets);
+  QTemporaryDir files;
+  QVERIFY(files.isValid());
+  const QString custom = QStringLiteral("UT Native PLA");
+  const QString builtin = presets.defaultPresetForCategory(PresetService::FilamentCat);
+  QVERIFY(presets.isReadOnlyPreset(builtin));
+  const auto original = presets.presetValues(builtin);
+  auto filament = [](const QString &name, const QString &temperature) {
+    return QJsonDocument(QJsonObject{
+        {"name", name}, {"version", "2.3.0.0"}, {"from", "User"},
+        {"filament_settings_id", QJsonArray{name}}, {"filament_type", QJsonArray{"PLA"}},
+        {"layer_height", "0.33"}, {"nozzle_temperature", QJsonArray{temperature, "225"}}}).toJson();
+  };
+  QFile single(files.filePath(QStringLiteral("single.json")));
+  QVERIFY(single.open(QIODevice::WriteOnly));
+  QVERIFY(single.write(filament(custom, "210")) > 0);
+  single.close();
+  QCOMPARE(presets.importBundleFile(single.fileName()), 1);
+  QCOMPARE(presets.presetCategory(custom), int(PresetService::FilamentCat));
+
+  QVERIFY(!presets.presetValues(custom).contains("layer_height"));
+  const QString bundle = files.filePath(QStringLiteral("native.orca_bundle"));
+  const QString child = QStringLiteral("UT Native Child");
+  const QString parent = QStringLiteral("UT Native Parent");
+  const QString other = QStringLiteral("UT Native PLA Plus");
+  const QString printer = QStringLiteral("UT Native Bed");
+  QFile fixture(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)).filePath("tests/test_models/Block20XY.stl"));
+  QVERIFY(fixture.open(QIODevice::ReadOnly));
+  const auto model = fixture.readAll();
+  QVERIFY(!model.isEmpty());
+  const QByteArray texture = R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+    <rect width="20" height="20" fill="blue"/></svg>)";
+  auto writeBundle = [&](const QByteArray &base, const QByteArray &material, bool includeModel = true) {
+    mz_zip_archive zip{};
+    if (!Slic3r::open_zip_writer(&zip, QDir::toNativeSeparators(bundle).toStdString()))
+      return false;
+    auto add = [&](const char *path, const QByteArray &data) {
+      return mz_zip_writer_add_mem(&zip, path, data.constData(), size_t(data.size()), MZ_DEFAULT_COMPRESSION);
+    };
+    const bool ok = add("process/child.json", R"({
+      "name":"UT Native Child","version":"2.3.0.0","from":"User","print_settings_id":"UT Native Child",
+      "inherits":"UT Native Parent","sparse_infill_density":"27%"})")
+        && add("process/parent.json", base)
+        && add("filament/material.json", material)
+        && add("printer/bed.json", R"({
+          "name":"UT Native Bed","version":"2.3.0.0","from":"User","printer_settings_id":"UT Native Bed",
+          "inherits":"Creality K1C 0.4 nozzle","bed_custom_model":"/original/bed.stl",
+          "bed_custom_texture":"/original/bed.svg"})")
+        && add("bed/0/texture.svg", texture)
+        && (!includeModel || add("bed/0/model.stl", model))
+        && add("bundle_structure.json", R"({
+          "version":"","bundle_id":"offline_123","bundle_type":"printer config bundle",
+          "printer_preset_name":"export","printer_config":["printer/bed.json"],
+          "printer_asset":{"printer/bed.json":{"bed_custom_model":"bed/0/model.stl",
+            "bed_custom_texture":"bed/0/texture.svg"}},"filament_config":["filament/material.json"],
+          "process_config":["process/child.json","process/parent.json"]})")
+        && mz_zip_writer_finalize_archive(&zip);
+    Slic3r::close_zip_writer(&zip);
+    return ok;
+  };
+  const QByteArray base = R"({"name":"UT Native Parent","version":"2.3.0.0","from":"User",
+    "print_settings_id":"UT Native Parent","layer_height":"0.18"})";
+  const auto material = filament(other, "235");
+  for (const auto &collision : {custom, builtin}) {
+    QVERIFY(writeBundle(base, filament(collision, "299")));
+    QVERIFY(presets.importBundleFile(bundle) <= 0);
+    QVERIFY(!presets.hasPreset(parent) && !presets.hasPreset(child));
+  }
+  QVERIFY(writeBundle(QByteArray(base).replace("UT Native Parent", "UT Missing Link"), material));
+  QVERIFY(presets.importBundleFile(bundle) <= 0);
+  QVERIFY(!presets.hasPreset(QStringLiteral("UT Missing Link")) && !presets.hasPreset(other));
+  QVERIFY(writeBundle(base, "{"));
+  QVERIFY(presets.importBundleFile(bundle) <= 0);
+  QVERIFY(!presets.hasPreset(parent) && !presets.hasPreset(child));
+  QVERIFY(writeBundle(base, material, false));
+  QVERIFY(presets.importBundleFile(bundle) <= 0);
+  QVERIFY(!presets.hasPreset(printer) && !presets.hasPreset(other));
+  QVERIFY(!presets.hasPreset(parent) && !presets.hasPreset(child));
+  QVERIFY(writeBundle(base, material));
+  for (const auto &suffix : {"zip", "orca_printer", "orca_filament"}) {
+    const auto copy = files.filePath(QStringLiteral("native.") + suffix);
+    QVERIFY(QFile::copy(bundle, copy));
+    QVERIFY(PresetService::readPresetImport({copy}, library.temp->path()));
+  }
+  QCOMPARE(presets.importBundleFile(bundle), 4);
+  QVERIFY(QFile::remove(bundle));
+  PresetService reopened;
+  reopened.setUserPresetDir(library.temp->path());
+  for (auto *service : {&presets, &reopened}) {
+    QCOMPARE(service->presetCategory(printer), int(PresetService::PrinterCat));
+    for (const auto &key : {QStringLiteral("bed_custom_model"), QStringLiteral("bed_custom_texture")}) {
+      QFile asset(service->presetValue(printer, key).toString());
+      QVERIFY(QFileInfo(asset).isAbsolute());
+      QCOMPARE(key == "bed_custom_model" ? service->bedModelFileForPreset(printer)
+                                         : service->bedTextureFileForPreset(printer), asset.fileName());
+      QCOMPARE(asset.fileName(), presets.presetValue(printer, key).toString());
+      QVERIFY2(asset.open(QIODevice::ReadOnly), qPrintable(asset.fileName()));
+      QCOMPARE(asset.readAll(), key == "bed_custom_model" ? model : texture);
+    }
+    QVERIFY(!service->hasPreset(QStringLiteral("UT Missing Link")));
+    QCOMPARE(service->presetCategory(child), int(PresetService::PrintCat));
+    QCOMPARE(service->presetValues(builtin), original);
+    QCOMPARE(service->presetValue(custom, "nozzle_temperature").toStringList(), (QStringList{"210", "225"}));
+    QCOMPARE(service->presetValue(other, "filament_settings_id").toStringList(), QStringList{other});
+    QCOMPARE(service->presetInherits(child), parent);
+    QCOMPARE(service->presetValue(child, "layer_height").toDouble(), 0.18);
+    QCOMPARE(service->presetValue(child, "sparse_infill_density").toString(), QStringLiteral("27%"));
+    QCOMPARE(service->presetValue(child, "print_settings_id").toString(), child);
+  }
+#endif
 }
 
 // v5.16 (PSET2-03): the dirty-guard dialog gate is single-entry, and

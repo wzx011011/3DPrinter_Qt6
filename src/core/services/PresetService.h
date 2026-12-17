@@ -7,6 +7,9 @@
 #include <QMap>
 #include <QSet>
 #include <QUrl>
+#include <memory>
+
+namespace OWzx { struct PresetImport; }
 
 class PresetService final : public QObject
 {
@@ -125,6 +128,9 @@ public:
   Q_INVOKABLE bool importBundle(const QString &filePath);
   // Single JSON bundle or a directory manifest. Negative on failure.
   int importBundleFile(const QString &filePath);
+  static std::shared_ptr<OWzx::PresetImport> readPresetImport(const QStringList &paths, const QString &library);
+  bool checkPresetImport(OWzx::PresetImport &batch) const;
+  int applyPresetImport(OWzx::PresetImport &batch, const QSet<QString> &replace);
   /// Phase 147 (PSET-01) / v5.16 (PSET2-04): upstream-compatible bundle
   /// export. Writes one JSON file per user preset under
   /// `<dirPath>/{printer,filament,process}/` in the upstream user-preset
@@ -340,7 +346,9 @@ private:
 
   /// 初始化内置默认预设值（对齐上游 PresetBundle 默认值）
   void initBuiltinDefaults();
-  bool isValidCategory(int category) const;
+  static bool isValidCategory(int category);
+  static bool appendPresetFile(OWzx::PresetImport &batch, const QString &filePath);
+  bool resolveImportedValues(OWzx::PresetImport &batch) const;
   void registerPresetMetadata(const QString &name, int category, bool builtin, bool readOnly,
                               const QString &vendor = QString(), const QString &settingId = QString());
   void registerRenamedFrom(const QString &presetName, const QStringList &aliases);

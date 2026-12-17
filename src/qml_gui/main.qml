@@ -475,16 +475,97 @@ ApplicationWindow {
         }
     }
 
-    // Phase 237 (VIEW-02): Import Configs file dialog (upstream MainFrame::
-    // load_config_file, MainFrame.cpp:3209-3211). Only *.json has a real Qt6
-    // importer (PresetService::importBundle).
     CxDialogHost {
         id: importConfigsDialog
         deferredGate: root.dialogsReady
         sourceComponent: FileDialog {
-        title: qsTr("导入配置")
-        nameFilters: [qsTr("配置文件 (*.json)"), qsTr("所有文件 (*)")]
-        onAccepted: Backend.topbarImportConfigs(selectedFile.toString())
+            objectName: "importConfigsFileDialog"
+            title: qsTr("导入配置")
+            fileMode: FileDialog.OpenFiles
+            nameFilters: [qsTr("预设文件 (*.json *.zip *.orca_printer *.orca_bundle *.orca_filament)"), qsTr("所有文件 (*)")]
+            onAccepted: Backend.beginPresetImport(selectedFiles)
+        }
+    }
+
+    Connections {
+        target: Backend
+        function onPresetImportConflict(name) {
+            presetImportConflict.setProp("presetName", name)
+            presetImportConflict.open()
+        }
+    }
+
+    CxDialogHost {
+        id: presetImportConflict
+        deferredGate: root.dialogsReady
+        sourceComponent: CxDialog {
+            id: conflictDialog
+            objectName: "presetImportConflictDialog"
+            focus: true
+            property string presetName: ""
+            property string decision: "cancel"
+            dialogTitle: qsTr("预设名称冲突")
+            width: Math.max(520, conflictActions.implicitWidth + 2 * padding)
+            padding: Theme.spacingXL
+            function choose(action) {
+                decision = action
+                close()
+            }
+            onOpened: cancelImport.forceActiveFocus()
+            // Resolve after closing so the next conflict can reuse this dialog.
+            onClosed: {
+                const action = decision
+                decision = "cancel"
+                Backend.resolvePresetImport(action)
+            }
+            contentItem: ColumnLayout {
+                spacing: Theme.spacingXL
+                Text {
+                    objectName: "presetImportConflictMessage"
+                    Layout.fillWidth: true
+                    text: qsTr("预设“%1”已存在。是否用导入的预设覆盖它？").arg(conflictDialog.presetName)
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSizeMD
+                }
+                RowLayout {
+                    id: conflictActions
+                    Layout.fillWidth: true
+                    spacing: Theme.spacingSM
+                    CxButton {
+                        id: cancelImport
+                        objectName: "presetImportCancel"
+                        text: qsTr("取消")
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: conflictDialog.reject()
+                    }
+                    Item { Layout.fillWidth: true }
+                    CxButton {
+                        objectName: "presetImportSkipAll"
+                        text: qsTr("全部跳过")
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: conflictDialog.choose("skipAll")
+                    }
+                    CxButton {
+                        objectName: "presetImportReplaceAll"
+                        text: qsTr("全部覆盖")
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: conflictDialog.choose("replaceAll")
+                    }
+                    CxButton {
+                        objectName: "presetImportSkip"
+                        text: qsTr("跳过")
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: conflictDialog.choose("skip")
+                    }
+                    CxButton {
+                        objectName: "presetImportReplace"
+                        text: qsTr("覆盖")
+                        onClicked: conflictDialog.choose("replace")
+                    }
+                }
+            }
         }
     }
 

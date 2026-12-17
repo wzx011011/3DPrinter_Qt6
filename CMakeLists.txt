@@ -175,6 +175,9 @@ endif()
         # stays Qt-only for the standalone test targets.
         src/core/rendering/TexturePreviewExtract.cpp
         src/core/services/PresetService.cpp
+        src/core/services/PresetImport.h
+        src/core/services/OrcaPresetReader.h
+        src/core/services/OrcaPresetReader.cpp
         src/core/services/FilamentIdentityIndex.cpp
         src/core/services/PresetService.h
         src/core/services/DeviceServiceMock.cpp
@@ -1729,6 +1732,9 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/GCodePostProcessor.cpp
         src/core/services/GCodePostProcessor.h
         src/core/services/PresetService.cpp
+        src/core/services/PresetImport.h
+        src/core/services/OrcaPresetReader.h
+        src/core/services/OrcaPresetReader.cpp
         src/core/services/PresetService.h
         src/cli/CliRunner.cpp
         src/cli/CliSettings.cpp
