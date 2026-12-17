@@ -89,7 +89,7 @@ bool applyInstanceMoves(EditorViewModel *self, ProjectService *svc, UndoRedoMana
     const auto &it = items[i];
     ArrangeUndoCommand::Entry b, a;
     b.objectIndex = it.obj; b.instanceIndex = it.inst;
-    b.stableId = svc->objectStableId(it.obj);
+    b.stableId = svc->undoObjectId(it.obj);
     b.matrix = svc->objectInstanceMatrixAt(it.obj, it.inst);
     const QVector3D np = it.pos + (worldDeltas ? (*worldDeltas)[i] : deltaFor(glIdx, offsets[i]));
     svc->setInstancePosition(it.obj, it.inst, np.x(), np.y(), np.z());
@@ -118,7 +118,7 @@ bool applyInstanceMoves(EditorViewModel *self, ProjectService *svc, UndoRedoMana
           continue;
         ArrangeUndoCommand::Entry sib;
         sib.objectIndex = oi; sib.instanceIndex = ii;
-        sib.stableId = svc->objectStableId(oi);
+        sib.stableId = svc->undoObjectId(oi);
         sib.matrix = svc->objectInstanceMatrixAt(oi, ii);
         before.append(sib);
         after.append(sib);

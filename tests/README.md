@@ -808,3 +808,12 @@ macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过�
 - 从 CLI 的 Slicing plate 到 Slice complete，A、B 中位数分别 401.36、401.85 ms，范围 399.18–414.56、396.96–404.13 ms。逐对 B 减 A 的中位数约 −1.84 ms。进程总耗时中位数分别 601.57、599.93 ms。含预热共 22 份 G-code，均为 250 层，归一化 SHA-256 同为 `53b84ec914dc0277d2691c0f7c7182447753b11692c30e68f702c78e7fbd55b1`。该 CLI 场景未复现明显减速。PerfBench 阶段计时与配置不同，不能互相替代。
 - `build/mac67final-BTCpUE/installed` 的临时签名副本在新配置 `first` 下通过 --load-model 加载 input.stl，未跳过首启。向导滚动到 Creality K1C，勾选 0.4 后位置保持，完成后使用 0.20mm Standard @Creality K1C 与 Generic PLA @K1C-all。点击切片，预览 100 层、5,412 次移动、末层 20 mm。截图为 `picked.png`、`done.png` 和 `preview.png`。
 - GUI 临时切片和安装版 CLI 重开工程的输出均通过 verify_installed_gcode_file，去除注释和空行的 6,683 条指令一致。原生导出框 `dialog.png` 显示 jobs 和 input_PLA_20m9s。工具报告 window_not_focused，尚待确认实际保存与外部重开。
+
+### MAC-68 删除恢复与连续撤销
+
+- `build/mac68repro-Ryttgd` 实测为对象加一段高度范围后删除，撤销删除再撤销新增，仍有 1 段，预期为 0。上游 Model.hpp 的克隆会重新分配对象 ID。保留实际引擎 ID 用于异步任务校验，深度撤销快照另存最初的对象身份。普通复制继续使用不携带撤销来源的容器，兼容旧版裸 3MF。
+- `build/mac68-pi97ml` 修复高度范围后，同名双对象中恢复被删对象再回退到早先轻量盘布局，仍仅剩 1 个对象。盘快照改用同一撤销身份。检查恢复后同名副本占用原索引时拒绝交换旧范围。
+- `build/mac68checked-7JfJ0X/test.log` 七个针对性场景、初始化和清理共 9 项通过。涵盖删除后跨命令撤销重做、同名对象与粘贴、含连接件与旧格式快照、盘操作、多盘排版和过期任务。arrangeUndoRestoresLayout 检查排版后删除已移动对象，再撤销删除、撤销排版和重做排版时两个对象的实际位置。对齐与排版共用撤销记录，未单测对齐后再删除。
+- 三轮 PerfBench 中位数对照 MAC-67，200 万面加载 48 → 48 ms，40 万面切片 490 → 477 ms，预览解析 35 → 35 ms。
+- `build/mac68checked-7JfJ0X` 原生全量构建及离屏 CTest 排除 VisualRegressionTests 后 29/29，265.35 秒，QtTest 1,394 项通过，零失败、零跳过。`build/mac68metal-BhodzD` 的 16 个窗口场景及初始化与清理 18 项通过，含高度范围、盘预览、首启选择和键盘路径。连续撤销组合由前述服务与视图模型测试验证。
+- DMG SHA-256 为 `ac54689fa61a1d05463fc2d6220ae11b9324d8864f3303319158d16000f0c820`，临时签名。两次隔离安装均通过 283 个 arm64 文件审计、工程往返和 248,476 字节 CLI 导出。MAC-67 原生保存框未确认，未把上一版窗口结果计入本版安装 GUI 验收。

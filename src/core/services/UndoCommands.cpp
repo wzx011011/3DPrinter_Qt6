@@ -191,7 +191,7 @@ DeleteObjectsCommand::DeleteObjectsCommand(const QList<int> &indicesToDelete,
     // v5.16 (UNDO-01): full-object 3MF snapshot (mesh + volumes + config) —
     // mirrors upstream Plater::_take_snapshot whole-object fidelity. Empty in
     // mock mode / on capture failure; undo falls back to the name-only path.
-    snap.full3mf = service->captureFullObjectSnapshot(idx);
+    snap.full3mf = service->captureFullObjectSnapshot(idx, ProjectService::SnapshotPurpose::Undo);
     m_snapshots.append(snap);
   }
 }
@@ -323,7 +323,7 @@ AddObjectCommand::AddObjectCommand(int objectIndex, const QString &objectName,
   // back to the old name-only path.
   if (m_service && m_objectIndex >= 0 && m_objectIndex < m_service->objectNames().size())
   {
-    m_full3mf = m_service->captureFullObjectSnapshot(m_objectIndex);
+    m_full3mf = m_service->captureFullObjectSnapshot(m_objectIndex, ProjectService::SnapshotPurpose::Undo);
     m_pos = m_service->objectPosition(m_objectIndex);
     m_rot = m_service->objectRotation(m_objectIndex);
     m_scale = m_service->objectScale(m_objectIndex);
@@ -608,7 +608,7 @@ BooleanCommand::BooleanCommand(int srcObjectIndex, int srcVolumeIndex,
     snap.printable = svc->objectPrintable(idx);
     snap.visible = svc->objectVisible(idx);
     snap.plateIndex = svc->plateIndexForObject(idx);
-    snap.full3mf = svc->captureFullObjectSnapshot(idx);
+    snap.full3mf = svc->captureFullObjectSnapshot(idx, ProjectService::SnapshotPurpose::Undo);
     if (svc->rawModel() && idx >= 0 && size_t(idx) < svc->rawModel()->objects.size())
       for (const auto *vol : svc->rawModel()->objects[size_t(idx)]->volumes)
         snap.volumeMaterialIds.append(QString::fromStdString(vol->material_id()));
@@ -711,11 +711,11 @@ void ArrangeUndoCommand::apply(QList<Entry> &entries, QList<OWzx::ArrangePlateMe
   // dispatch may have shifted (object deleted/reordered since); entries
   // whose object is gone are skipped, never applied to the object that
   // shifted into their place.
+  const auto beforeInput = m_service->captureArrangeSnapshotInput();
   QHash<quint64, int> indexByStableId;
-  if (const Slic3r::Model *liveModel = m_service->rawModel())
-    for (int i = 0; i < int(liveModel->objects.size()); ++i)
-      if (liveModel->objects[size_t(i)])
-        indexByStableId.insert(quint64(liveModel->objects[size_t(i)]->id().id), i);
+  for (int i = 0; i < beforeInput.stableIds.size(); ++i)
+    if (const auto origin = beforeInput.stableIds.at(i))
+      indexByStableId.insert(origin, i);
   const auto resolveIndex = [&indexByStableId](const Entry &e) -> int {
     if (e.stableId != 0)
     {
@@ -728,7 +728,6 @@ void ArrangeUndoCommand::apply(QList<Entry> &entries, QList<OWzx::ArrangePlateMe
   // Affected plates (slice-cache invalidation): membership differences
   // vs the live state plus plates holding instances whose matrix this
   // apply actually changes. Untouched plates keep their slice validity.
-  const OWzx::ArrangeSnapshotInput beforeInput = m_service->captureArrangeSnapshotInput();
   QSet<int> affectedPlates;
   for (int i = 0; i < int(plates.size()); ++i)
   {
@@ -1278,7 +1277,7 @@ ObjectSnapshotCommand::ObjectSnapshotCommand(int objectIndex, const QString &tex
   m_before.printable = m_service->objectPrintable(m_objectIndex);
   m_before.visible = m_service->objectVisible(m_objectIndex);
   m_before.plateIndex = m_service->plateIndexForObject(m_objectIndex);
-  m_before.full3mf = m_service->captureFullObjectSnapshot(m_objectIndex);
+  m_before.full3mf = m_service->captureFullObjectSnapshot(m_objectIndex, ProjectService::SnapshotPurpose::Undo);
 }
 
 void ObjectSnapshotCommand::setAfterState()
@@ -1289,7 +1288,7 @@ void ObjectSnapshotCommand::setAfterState()
   m_after.printable = m_service->objectPrintable(m_objectIndex);
   m_after.visible = m_service->objectVisible(m_objectIndex);
   m_after.plateIndex = m_service->plateIndexForObject(m_objectIndex);
-  m_after.full3mf = m_service->captureFullObjectSnapshot(m_objectIndex);
+  m_after.full3mf = m_service->captureFullObjectSnapshot(m_objectIndex, ProjectService::SnapshotPurpose::Undo);
   m_hasAfter = true;
 }
 

@@ -967,7 +967,7 @@ QList<ArrangeUndoCommand::Entry> EditorViewModel::captureArrangeEntries(ProjectS
     if (!obj)
       continue;
     for (int ii = 0; ii < int(obj->instances.size()); ++ii)
-      entries.append({oi, ii, svc->objectInstanceMatrixAt(oi, ii), quint64(obj->id().id)});
+      entries.append({oi, ii, svc->objectInstanceMatrixAt(oi, ii), svc->undoObjectId(oi)});
   }
   return entries;
 }

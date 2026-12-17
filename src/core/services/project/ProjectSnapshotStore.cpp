@@ -210,9 +210,17 @@ namespace {
 // the header does not match, so in-flight/recorded snapshots stay loadable.
 constexpr char kFullObjectSnapshotMagic[8] = {'O', 'W', 'Z', 'X', 'O', 'B', 'J', '\0'};
 constexpr quint32 kFullObjectSnapshotVersion = 1;
+// Only undo snapshots have a trailing history ID. Copies are independent.
+constexpr quint32 kUndoSnapshotVersion = 2;
 }  // namespace
 
-QByteArray ProjectService::captureFullObjectSnapshot(int objectIndex) const
+quint64 ProjectService::undoObjectId(int index) const
+{
+  const auto id = objectStableId(index);
+  return restoredObjectOrigins_.value(id, id);
+}
+
+QByteArray ProjectService::captureFullObjectSnapshot(int objectIndex, SnapshotPurpose purpose) const
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return {};
@@ -314,8 +322,11 @@ QByteArray ProjectService::captureFullObjectSnapshot(int objectIndex) const
       QDataStream ds(&container, QIODevice::WriteOnly | QIODevice::Append);
       ds.setByteOrder(QDataStream::LittleEndian);
       ds.setVersion(QDataStream::Qt_6_0);
-      ds << kFullObjectSnapshotVersion << blob
+      const bool undo = purpose == SnapshotPurpose::Undo;
+      ds << (undo ? kUndoSnapshotVersion : kFullObjectSnapshotVersion) << blob
          << QByteArray(sidecarData.data(), int(sidecarData.size()));
+      if (undo)
+        ds << undoObjectId(objectIndex);
     }
     return container;
   }
@@ -353,6 +364,7 @@ int ProjectService::restoreFullObjectSnapshot(const QByteArray &snapshot, int in
     // outright instead of misreading the payload.
     QByteArray threeMfData;
     QByteArray connectorSidecar;
+    quint64 origin = 0;
     if (snapshot.size() >= int(sizeof(kFullObjectSnapshotMagic))
         && std::memcmp(snapshot.constData(), kFullObjectSnapshotMagic,
                        sizeof(kFullObjectSnapshotMagic)) == 0)
@@ -365,9 +377,16 @@ int ProjectService::restoreFullObjectSnapshot(const QByteArray &snapshot, int in
         return -1;
       quint32 version = 0;
       ds >> version;
-      if (version != kFullObjectSnapshotVersion)
+      if (version != kFullObjectSnapshotVersion && version != kUndoSnapshotVersion)
         return -1;
       ds >> threeMfData >> connectorSidecar;
+      if (version == kUndoSnapshotVersion) {
+        ds >> origin;
+        if (!origin) return -1;
+        // An undo restore must not assign a second live object the same history.
+        for (int i = 0; i < int(model_->objects.size()); ++i)
+          if (undoObjectId(i) == origin) return -1;
+      }
       if (ds.status() != QDataStream::Ok)
         return -1;
       if (threeMfData.isEmpty())
@@ -476,6 +495,9 @@ int ProjectService::restoreFullObjectSnapshot(const QByteArray &snapshot, int in
       if (inst)
         inst->printable = printable;
     }
+
+    if (origin)
+      restoredObjectOrigins_.insert(objectStableId(newIdx), origin);
 
     // S5: single converged mirror rebuild (was a copy-paste of the
     // addObject/duplicateObject sync block).
@@ -732,7 +754,7 @@ struct PlateSnapshotEntry {
 
 struct PlateObjectSnapshot {
   qint32 objectIndex = -1;
-  quint64 stableId = 0;  ///< G-06 (v2): Slic3r::ObjectID of the captured object; 0 = unknown (v1).
+  quint64 stableId = 0;  ///< G-06 (v2): undo identity of the captured object; 0 = unknown (v1).
   QByteArray full3mf;
   QString name;
   double pos[3] = {0, 0, 0};
@@ -810,8 +832,8 @@ QByteArray ProjectService::capturePlateListSnapshot(bool deepObjects) const
   ds << qint32(names.size());
   for (const QString &n : names) ds << n;
 
-  // G-06 (v2): stable per-object ids (Slic3r::ObjectID, monotonic within the
-  // process) parallel to `names`. restore() reconciles by id first and only
+  // Stable undo identities parallel to names survive a previous delete undo.
+  // Restore reconciles by history ID first and only
   // falls back to name matching, so duplicate object names can no longer
   // mismatch during undo (delete-plate/clone-plate undo with the same STL on
   // several plates).
@@ -819,8 +841,8 @@ QByteArray ProjectService::capturePlateListSnapshot(bool deepObjects) const
   if (model_)
   {
     stableIds.reserve(int(model_->objects.size()));
-    for (const auto *obj : model_->objects)
-      stableIds << quint64(obj ? obj->id().id : 0);
+    for (int i = 0; i < int(model_->objects.size()); ++i)
+      stableIds << undoObjectId(i);
   }
   ds << qint32(stableIds.size());
   for (quint64 id : stableIds) ds << id;
@@ -844,13 +866,11 @@ QByteArray ProjectService::capturePlateListSnapshot(bool deepObjects) const
     ds << qint32(sorted.size());
     for (qint32 idx : sorted)
     {
-      quint64 sid = 0;
-      if (model_ && size_t(idx) < model_->objects.size() && model_->objects[size_t(idx)])
-        sid = quint64(model_->objects[size_t(idx)]->id().id);
+      const quint64 sid = undoObjectId(idx);
       const QVector3D pos = objectPosition(int(idx));
       const QVector3D rot = objectRotation(int(idx));
       const QVector3D scl = objectScale(int(idx));
-      const QByteArray full3mf = deepObjects ? captureFullObjectSnapshot(int(idx)) : QByteArray{};
+      const QByteArray full3mf = deepObjects ? captureFullObjectSnapshot(int(idx), SnapshotPurpose::Undo) : QByteArray{};
       ds << idx << quint64(sid) << full3mf
          << objectNames().value(int(idx));
       ds << double(pos.x()) << double(pos.y()) << double(pos.z());
@@ -866,6 +886,13 @@ QByteArray ProjectService::capturePlateListSnapshot(bool deepObjects) const
 OWzx::ArrangeSnapshotInput ProjectService::captureArrangeSnapshotInput() const
 {
   OWzx::ArrangeSnapshotInput input;
+  input.allObjectNames = objectNames();
+  if (model_)
+  {
+    input.stableIds.reserve(int(model_->objects.size()));
+    for (int i = 0; i < int(model_->objects.size()); ++i)
+      input.stableIds.append(undoObjectId(i));
+  }
   if (!m_plateList)
     return input;
   input.currentPlateIndex = m_plateList->currentPlateIndex();
@@ -906,13 +933,6 @@ OWzx::ArrangeSnapshotInput ProjectService::captureArrangeSnapshotInput() const
     }
     input.plates.append(meta);
   }
-  input.allObjectNames = objectNames();
-  if (model_)
-  {
-    input.stableIds.reserve(int(model_->objects.size()));
-    for (const auto *obj : model_->objects)
-      input.stableIds.append(quint64(obj ? obj->id().id : 0));
-  }
   QSet<qint32> plateObjects;
   for (const auto &meta : input.plates)
     for (const auto &pair : meta.members)
@@ -923,8 +943,7 @@ OWzx::ArrangeSnapshotInput ProjectService::captureArrangeSnapshotInput() const
   {
     OWzx::ArrangeSnapshotObjectMeta e;
     e.index = int(idx);
-    e.stableId = (size_t(idx) < model_->objects.size() && model_->objects[size_t(idx)])
-        ? quint64(model_->objects[size_t(idx)]->id().id) : 0;
+    e.stableId = undoObjectId(idx);
     e.name = objectNames().value(int(idx));
     e.pos = objectPosition(int(idx));
     e.rot = objectRotation(int(idx));
@@ -1005,15 +1024,14 @@ void ProjectService::restoreArrangePlateMetas(const QList<OWzx::ArrangePlateMeta
   emit plateDataLoaded(m_plateList->plateCount());
 }
 
-int ProjectService::indexOfStableId(quint64 stableId) const
+int ProjectService::indexOfUndoObject(quint64 stableId) const
 {
-  // G-06: locate a current object by its Slic3r::ObjectID — the exact
-  // identity used for undo snapshot reconciliation (see restorePlateListSnapshot).
+  // This lookup is specific to plate history, not asynchronous job IDs.
   if (!model_ || stableId == 0)
     return -1;
   for (size_t i = 0; i < model_->objects.size(); ++i)
   {
-    if (model_->objects[i] && quint64(model_->objects[i]->id().id) == stableId)
+    if (undoObjectId(int(i)) == stableId)
       return int(i);
   }
   return -1;
@@ -1152,8 +1170,7 @@ bool ProjectService::restorePlateListSnapshot(const QByteArray &snapshot)
       QSet<quint64> remaining(targetIds.cbegin(), targetIds.cend());
       for (size_t i = 0; i < model_->objects.size(); ++i)
       {
-        const quint64 sid =
-            model_->objects[i] ? quint64(model_->objects[i]->id().id) : 0;
+        const quint64 sid = undoObjectId(int(i));
         if (remaining.remove(sid))
           continue;
         deleteObject(int(i));
@@ -1189,7 +1206,7 @@ bool ProjectService::restorePlateListSnapshot(const QByteArray &snapshot)
     int existingIdx = -1;
     if (o.stableId != 0)
     {
-      existingIdx = indexOfStableId(o.stableId);
+      existingIdx = indexOfUndoObject(o.stableId);
     }
     else if (o.objectIndex >= 0 && o.objectIndex < objectNames().size()
              && objectNames().value(o.objectIndex) == o.name)

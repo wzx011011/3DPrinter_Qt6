@@ -8330,6 +8330,10 @@ void ViewModelSmokeTests::deletePlateUndoReconcilesDuplicateNamesByStableId()
   QVERIFY(project.addPrimitiveToPlate(0) >= 1);   // object 1 "立方体" (same name)
   QCOMPARE(project.objectNames().value(0), project.objectNames().value(1));
 
+  const auto shallow = project.capturePlateListSnapshot(false);
+  const auto survivorId = project.objectStableId(1);
+  auto rangeSnapshot = project.snapshotLayerRanges(0);
+  QVERIFY(project.addObjectLayerRange(0, 1., 3.));
   const QByteArray snapshot = project.capturePlateListSnapshot(true);
   QVERIFY(!snapshot.isEmpty());
 
@@ -8342,6 +8346,21 @@ void ViewModelSmokeTests::deletePlateUndoReconcilesDuplicateNamesByStableId()
   QCOMPARE(project.modelCount(), 2);
   QVERIFY(project.volumeMeshTriangleMesh(0, 0) != nullptr);
   QVERIFY(project.volumeMeshTriangleMesh(1, 0) != nullptr);
+  // Restoring an earlier lightweight plate command must keep both objects.
+  const auto recoveredId = project.objectStableId(0);
+  QVERIFY(project.restorePlateListSnapshot(shallow));
+  QCOMPARE(project.modelCount(), 2);
+  QCOMPARE(project.objectStableId(0), recoveredId);
+  QCOMPARE(project.objectStableId(1), survivorId);
+  QVERIFY(project.swapLayerRanges(0, *rangeSnapshot));
+  QVERIFY(project.objectLayerRanges(0).isEmpty());
+  // A same-name clipboard copy in that exact slot has independent history.
+  const auto copy = project.captureFullObjectSnapshot(0);
+  QVERIFY(project.deleteObject(0));
+  QCOMPARE(project.restoreFullObjectSnapshot(copy, 0, project.objectNames().first(), true, true, 0), 0);
+  QVERIFY(!project.swapLayerRanges(0, *rangeSnapshot));
+  QVERIFY(project.objectLayerRanges(0).isEmpty());
+
 }
 #else
 void ViewModelSmokeTests::deletePlateUndoReconcilesDuplicateNamesByStableId()
@@ -14644,6 +14663,8 @@ void ViewModelSmokeTests::deleteUndoRestoresFullObject()
   // (selectSourceObject validates against m_objects, refreshed by rebuild).
   editor.rebuildAndNotify();
   QVERIFY(editor.selectSourceObject(1));
+  QVERIFY(editor.addObjectLayerRange(1, 1., 3., 0.12));
+  const auto deletedId = project.objectStableId(1);
   editor.deleteObject(1);  // pushes DeleteObjectsCommand (snapshot captured pre-delete)
   QCOMPARE(project.modelCount(), 1);
 
@@ -14662,6 +14683,12 @@ void ViewModelSmokeTests::deleteUndoRestoresFullObject()
                && qFuzzyCompare(project.objectPosition(1).z(), victimPos.z()),
            "UNDO-01: undo-restored object must keep its pre-delete transform");
 
+  QVERIFY(project.objectStableId(1) != deletedId);
+  QCOMPARE(project.layerRangeValue(1, 0, "layer_height").toDouble(), 0.12);
+  undoManager.undo();
+  QCOMPARE(project.objectLayerRanges(1).size(), 0);
+  undoManager.redo();
+  QCOMPARE(project.layerRangeValue(1, 0, "layer_height").toDouble(), 0.12);
   undoManager.redo();
   QCOMPARE(project.modelCount(), 1);
   QCOMPARE(project.objectNames().size(), 1);
@@ -22591,6 +22618,18 @@ void ViewModelSmokeTests::arrangeUndoRestoresLayout()
   const QVector3D pos0After = project.objectPosition(0);
   const QVector3D pos1After = project.objectPosition(1);
   QVERIFY(pos0After != pos0Before || pos1After != pos1Before);
+
+  // Undoing deletion recreates the moved object with a fresh engine ID.
+  // Both directions of the earlier arrange must still target that object.
+  const int moved = pos0After != pos0Before ? 0 : 1;
+  const auto deletedId = project.objectStableId(moved);
+  editor.deleteObject(moved);
+  QCOMPARE(project.modelCount(), 1);
+  undoManager.undo();
+  QCOMPARE(project.modelCount(), 2);
+  QVERIFY(project.objectStableId(moved) != deletedId);
+  QCOMPARE(project.objectPosition(0), pos0After);
+  QCOMPARE(project.objectPosition(1), pos1After);
 
   undoManager.undo();
   QCOMPARE(project.objectPosition(0), pos0Before);

@@ -772,6 +772,9 @@ public:
                              const std::shared_ptr<const indexed_triangle_set> &mesh,
                              bool keepPainting);
   quint64 objectStableId(int objectIndex) const;
+  // Only for matching undo records across a deep restore. Live async
+  // operations must use objectStableId to reject stale computations.
+  quint64 undoObjectId(int index) const;
   /// Stable volume id + shared source mesh identity (exact stale binding).
   quint64 volumeStableId(int objectIndex, int volumeIndex) const;
   const void *volumeSourceMeshPtr(int objectIndex, int volumeIndex) const;
@@ -1039,7 +1042,8 @@ public:
   // 把指定对象深拷贝进单对象 Slic3r::Model（Model::add_object(const ModelObject&)
   // → ModelObject::new_clone，Model.cpp:435），经临时 3MF 文件（store_3mf，对齐
   // saveProjectAs 路径）序列化为 QByteArray。失败返回空。
-  QByteArray captureFullObjectSnapshot(int objectIndex) const;
+  enum class SnapshotPurpose { Copy, Undo };
+  QByteArray captureFullObjectSnapshot(int objectIndex, SnapshotPurpose purpose = SnapshotPurpose::Copy) const;
   // 把快照恢复为 model_ 的新对象：写临时文件 → Model::read_from_file → 把
   // objects[0] 移进 model_->objects（insertAt 合法则插入该索引，否则 append）。
   // 本 API 只负责网格+volumes+name/printable/visible/plate 归属；instance 变换由
@@ -1084,10 +1088,6 @@ public:
   // (delete-plate undo), then the plates/membership/current index are
   // restored. Returns false on parse failure (state untouched on failure).
   bool restorePlateListSnapshot(const QByteArray &snapshot);
-  /// G-06 (snapshot v2): index of the current object carrying this
-  /// Slic3r::ObjectID, or -1. Exact undo reconciliation identity under
-  /// duplicate object names.
-  int indexOfStableId(quint64 stableId) const;
 
   // ── v5.16 UNDO-04: FacetsAnnotation snapshot (paint-stroke undo) ──
   // Serializes the ModelVolume FacetsAnnotation of the given paint kind
@@ -1487,6 +1487,10 @@ public:
                            const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate,
                            std::vector<std::shared_ptr<const OWzx::SliceOutput>> outputs);
 private:
+  // Undo restores a fresh engine object. Its history follows the original
+  // object while renderer, slice and async guards keep using the fresh ID.
+  QHash<quint64, quint64> restoredObjectOrigins_;
+  int indexOfUndoObject(quint64 stableId) const;
   bool importFilesToPlate(int plateIndex, const QStringList &filePaths, bool updateSource);
   bool loadImportModels(const QStringList &filePaths, bool failFast,
                         QList<Slic3r::Model> &outModels, QStringList &outLoadedPaths,

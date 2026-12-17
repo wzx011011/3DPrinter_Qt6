@@ -147,6 +147,7 @@ QString ProjectService::sourceFilePath() const
 }
 void ProjectService::clearObjectMetadataMirrors()
 {
+  restoredObjectOrigins_.clear();
   objectNames_.clear();
   objectModuleNames_.clear();
   objectPrintableStates_.clear();
@@ -159,6 +160,8 @@ void ProjectService::clearObjectMetadataMirrors()
 
 void ProjectService::syncObjectMetadataMirrors()
 {
+  QHash<quint64, quint64> origins;
+  origins.swap(restoredObjectOrigins_);
   clearObjectMetadataMirrors();
   if (!model_)
     return;
@@ -173,6 +176,11 @@ void ProjectService::syncObjectMetadataMirrors()
   for (size_t i = 0; i < model_->objects.size(); ++i)
   {
     const auto *obj = model_->objects[i];
+    if (obj && !origins.isEmpty()) {
+      const auto id = quint64(obj->id().id);
+      if (const auto origin = origins.value(id))
+        restoredObjectOrigins_.insert(id, origin);
+    }
     objectNames_ << ((obj && !obj->name.empty()) ? QString::fromStdString(obj->name)
                                                  : tr("对象 %1").arg(int(i + 1)));
     objectModuleNames_ << ((obj && !obj->module_name.empty()) ? QString::fromStdString(obj->module_name)

@@ -921,7 +921,7 @@ void placeRange(Slic3r::t_layer_config_ranges &ranges, double lo, double hi, Sli
 }
 
 struct ProjectService::LayerRangeSnapshot {
-  Slic3r::ObjectID id;
+  quint64 origin;
   Slic3r::t_layer_config_ranges ranges;
 };
 
@@ -929,13 +929,13 @@ std::shared_ptr<ProjectService::LayerRangeSnapshot> ProjectService::snapshotLaye
 {
   auto *obj = rangeObject(model_, index);
   if (!obj) return {};
-  return std::make_shared<LayerRangeSnapshot>(LayerRangeSnapshot{obj->id(), obj->layer_config_ranges});
+  return std::make_shared<LayerRangeSnapshot>(LayerRangeSnapshot{undoObjectId(index), obj->layer_config_ranges});
 }
 
 bool ProjectService::swapLayerRanges(int index, LayerRangeSnapshot &snapshot)
 {
   auto *obj = rangeObject(model_, index);
-  if (!obj || obj->id() != snapshot.id) return false;
+  if (!obj || undoObjectId(index) != snapshot.origin) return false;
   obj->layer_config_ranges.swap(snapshot.ranges);
   emit projectChanged();
   return true;
