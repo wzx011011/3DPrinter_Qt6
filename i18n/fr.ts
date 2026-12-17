@@ -6494,18 +6494,18 @@ Note: buse température, plateau température et max volumetric vitesse signific
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="98" />
-            <source>选择要导出的用户预设。导出结果是本地目录格式：分类 JSON 文件 + index.json。</source>
-            <translation>Sélectionner le utilisateur préréglages à export. Le résultat est un local dossier: categorized JSON fichiers + index.json.</translation>
+            <source>选择要导出的用户预设，保存为 Orca 预设包（.orca_bundle）。</source>
+            <translation>Sélectionnez les préréglages utilisateur à enregistrer dans un ensemble Orca (.orca_bundle).</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="108" />
-            <source>当前不支持 .zip 或 .bbscfg；不会生成或声称生成这些格式。</source>
-            <translation>.zip et .bbscfg sont pas supported; these formats sont neither generated nor claimed.</translation>
+            <source>也可导出到 OWzx 文件夹（分类 JSON 文件 + index.json）。</source>
+            <translation>Vous pouvez aussi exporter un dossier OWzx contenant les fichiers JSON par catégorie et index.json.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="114" />
             <source>已选择 %1 项</source>
-            <translation>Sélectionné %1 items</translation>
+            <translation>Sélection (%1)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="294" />
@@ -6524,8 +6524,32 @@ Note: buse température, plateau température et max volumetric vitesse signific
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="388" />
-            <source>选择目录...</source>
-            <translation>Sélectionner Dossier…</translation>
+            <source>导出到文件夹…</source>
+            <translation>Exporter vers un dossier…</translation>
+        </message>
+        <message>
+            <source>保存预设包…</source>
+            <translation>Enregistrer l’ensemble…</translation>
+        </message>
+        <message>
+            <source>正在导出…</source>
+            <translation>Exportation…</translation>
+        </message>
+        <message>
+            <source>保存预设包</source>
+            <translation>Enregistrer l’ensemble de préréglages</translation>
+        </message>
+        <message>
+            <source>Orca 预设包 (*.orca_bundle)</source>
+            <translation>Ensemble de préréglages Orca (*.orca_bundle)</translation>
+        </message>
+        <message>
+            <source>导出失败。请使用新文件名或选择其他文件夹重试。</source>
+            <translation>Échec de l’exportation. Réessayez avec un autre nom de fichier ou un autre dossier.</translation>
+        </message>
+        <message>
+            <source>已导出 %1 个预设到 %2</source>
+            <translation>Préréglages exportés (%1) dans %2</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="415" />

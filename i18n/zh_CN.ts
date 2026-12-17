@@ -5567,18 +5567,18 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         </message>
         <message>
             <location line="+23" />
-            <source>选择要导出的用户预设。导出结果是本地目录格式：分类 JSON 文件 + index.json。</source>
-            <translation type="unfinished" />
+            <source>选择要导出的用户预设，保存为 Orca 预设包（.orca_bundle）。</source>
+            <translation>选择要导出的用户预设，保存为 Orca 预设包（.orca_bundle）。</translation>
         </message>
         <message>
             <location line="+10" />
-            <source>当前不支持 .zip 或 .bbscfg；不会生成或声称生成这些格式。</source>
-            <translation type="unfinished" />
+            <source>也可导出到 OWzx 文件夹（分类 JSON 文件 + index.json）。</source>
+            <translation>也可导出到 OWzx 文件夹（分类 JSON 文件 + index.json）。</translation>
         </message>
         <message>
             <location line="+6" />
             <source>已选择 %1 项</source>
-            <translation type="unfinished" />
+            <translation>已选择 %1 项</translation>
         </message>
         <message>
             <location line="+180" />
@@ -5592,8 +5592,32 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         </message>
         <message>
             <location line="+48" />
-            <source>选择目录...</source>
-            <translation type="unfinished" />
+            <source>导出到文件夹…</source>
+            <translation>导出到文件夹…</translation>
+        </message>
+        <message>
+            <source>保存预设包…</source>
+            <translation>保存预设包…</translation>
+        </message>
+        <message>
+            <source>正在导出…</source>
+            <translation>正在导出…</translation>
+        </message>
+        <message>
+            <source>保存预设包</source>
+            <translation>保存预设包</translation>
+        </message>
+        <message>
+            <source>Orca 预设包 (*.orca_bundle)</source>
+            <translation>Orca 预设包 (*.orca_bundle)</translation>
+        </message>
+        <message>
+            <source>导出失败。请使用新文件名或选择其他文件夹重试。</source>
+            <translation>导出失败。请使用新文件名或选择其他文件夹重试。</translation>
+        </message>
+        <message>
+            <source>已导出 %1 个预设到 %2</source>
+            <translation>已导出 %1 个预设到 %2</translation>
         </message>
         <message>
             <location line="+34" />

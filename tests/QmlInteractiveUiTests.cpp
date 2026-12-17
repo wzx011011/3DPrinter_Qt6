@@ -4316,6 +4316,41 @@ void QmlInteractiveUiTests::ad1ConvertedDialogsDecodeThroughBackend()
     QVERIFY(presetSvc->hasPreset(presetName));
     QCOMPARE(presetSvc->presetCategory(presetName), int(PresetService::FilamentCat));
     QCOMPARE(presetSvc->presetValue(presetName, QStringLiteral("filament_flow_ratio")).toDouble(), 0.973);
+
+    // Save the restored preset as an Orca bundle. A collision must preserve
+    // both the original bytes and the selection for the next save.
+    dismissInheritedNotifications();
+    QTRY_VERIFY(!bundleDialog->property("visible").toBool());
+    QVERIFY(QMetaObject::invokeMethod(bundleDialog, "open"));
+    QTRY_VERIFY(bundleDialog->property("opened").toBool());
+    auto *save = win.findChild<QObject *>("exportOrcaBundleFileDialog");
+    auto *button = namedVisualChild(win.contentItem(), "exportOrcaBundleButton");
+    QVERIFY(save && button && !button->isEnabled());
+    QVERIFY(bundleDialog->setProperty("selectedPresets", QVariantMap{{presetName, true}}));
+    QSignalSpy completed(configVm, SIGNAL(orcaBundleExported(int)));
+    QSignalSpy busy(bundleDialog, SIGNAL(exportingChanged()));
+    QVERIFY(completed.isValid() && busy.isValid());
+    for (bool collision : {true, false}) {
+      const auto path = QDir(bundleDir).filePath(collision ? "已有.orca_bundle" : "新 预设 %25.orca_bundle");
+      if (collision)
+        QVERIFY(writeTextFile(path, "keep"));
+      const QUrl pick = QUrl::fromLocalFile(path);
+      QVERIFY(presetPick(save, pick));
+      QTRY_VERIFY(button->isEnabled());
+      QVERIFY(clickItemCenter(&win, button));
+      QVERIFY(acceptOpenDialog(save, pick));
+      QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 10000);
+      QCOMPARE(completed.takeFirst().first().toInt(), collision ? -1 : 1);
+      QCOMPARE(busy.size(), 2);
+      busy.clear();
+      QTRY_COMPARE(bundleDialog->property("visible").toBool(), collision);
+      QFile archive(path);
+      QVERIFY(archive.open(QIODevice::ReadOnly));
+      if (collision)
+        QCOMPARE(archive.readAll(), QByteArray("keep"));
+      else
+        QCOMPARE(archive.read(4), QByteArray("PK\003\004"));
+    }
     QVERIFY(presetSvc->deletePreset(presetName));
     win.hide();
   }

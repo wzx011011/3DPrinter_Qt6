@@ -2,6 +2,7 @@
 #include "PresetService.h"
 #include "PresetImport.h"
 #include "OrcaPresetReader.h"
+#include "OrcaPresetWriter.h"
 #include "core/util/ExportFile.h"
 
 #include <QFile>
@@ -2944,13 +2945,47 @@ QString PresetService::rankCompatiblePreset(int category, const QString &printer
   return best;
 }
 
-// v5.16 (PSET2-04): upstream-compatible bundle export. Each user preset is
-// written as one upstream-shaped JSON file (Config.cpp:1390-1433 save_to_json
-// header + Preset::save type/inherits, Preset.cpp:498-536) under
-// <dirPath>/{printer,filament,process}/, plus an index.json manifest.
-// Upstream ExportPresetBundleDialog packs the per-preset JSON tree into a
-// .zip; zip packaging is deferred here — the directory tree + manifest is
-// the interop unit (importBundleIni reads either).
+QList<OWzx::OrcaExportPreset> PresetService::orcaExportSnapshot(const QStringList &selectedNames) const
+{
+  const QSet<QString> selected(selectedNames.cbegin(), selectedNames.cend());
+  if (selected.size() != selectedNames.size())
+    return {};
+  QList<OWzx::OrcaExportPreset> result;
+  QSet<QString> emitted;
+  for (const auto &name : selectedNames) {
+    QStringList chain;
+    QSet<QString> visited;
+    QString current = name;
+    while (selected.contains(current) && !emitted.contains(current)) {
+      const auto meta = m_presetMetadata.constFind(current);
+      if (visited.contains(current) || meta == m_presetMetadata.cend() || meta->builtin ||
+          meta->projectEmbedded || !isValidCategory(meta->category) || !m_presetStore.contains(current))
+        return {};
+      visited.insert(current);
+      chain.prepend(current);
+      current = m_presetInherits.value(current);
+    }
+    // Orca imports in archive order. Only retain links to an exported parent
+    // or a factory preset. Stored values are already resolved, so an omitted
+    // user parent can be flattened without disclosing its name or settings file.
+    for (const auto &key : chain) {
+      const int category = m_presetMetadata.value(key).category;
+      QString parent = m_presetInherits.value(key);
+      if (!parent.isEmpty()) {
+        const auto base = m_presetMetadata.constFind(parent);
+        if (base == m_presetMetadata.cend() || base->category != category ||
+            (!base->builtin && !emitted.contains(parent)))
+          parent.clear();
+      }
+      result.append(OWzx::OrcaExportPreset{category, key, parent,
+                    valuesForExportBundle(category, m_presetStore.value(key))});
+      emitted.insert(key);
+    }
+  }
+  return result;
+}
+
+// OWzx directory backup: category JSON files and an index.json manifest.
 int PresetService::exportBundleIni(const QString &dirPath) const
 {
   QStringList allUserPresetNames;

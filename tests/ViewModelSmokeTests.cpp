@@ -96,6 +96,9 @@
 #include "core/services/OptionToggleRules.h"
 #include <libslic3r/Print.hpp>
 #include <libslic3r/Preset.hpp>
+#include <libslic3r/PresetBundle.hpp>
+#include <libslic3r/Utils.hpp>
+#include <QScopeGuard>
 #include "core/services/MultipartPrompt.h"
 #include "core/services/StepMeshPrompt.h"
 #include "core/services/PluginService.h"
@@ -5370,6 +5373,159 @@ void ViewModelSmokeTests::nativePresetFilesImportAtomically()
     QCOMPARE(service->presetValue(child, "layer_height").toDouble(), 0.18);
     QCOMPARE(service->presetValue(child, "sparse_infill_density").toString(), QStringLiteral("27%"));
     QCOMPARE(service->presetValue(child, "print_settings_id").toString(), child);
+  }
+
+  auto localPrinter = reopened.presetValues(printer);
+  localPrinter.insert("print_host", "private-host.invalid");
+  localPrinter.insert("printhost_apikey", "private-key");
+  QVERIFY(reopened.savePresetValues(printer, localPrinter));
+  ProjectService project;
+  ConfigViewModel config(&reopened, &project);
+  QSignalSpy exported(&config, &ConfigViewModel::orcaBundleExported);
+  const QStringList selected{child, parent, printer, other};
+  QVERIFY(config.exportOrcaBundle(bundle, selected));
+  QVERIFY(!config.exportOrcaBundle(bundle, {child}));
+  QTRY_COMPARE_WITH_TIMEOUT(exported.count(), 1, 30000);
+  QCOMPARE(exported.takeFirst().first().toInt(), 4);
+  QCOMPARE(reopened.presetValue(printer, "printhost_apikey").toString(), QStringLiteral("private-key"));
+  QFile archive(bundle);
+  QVERIFY(archive.open(QIODevice::ReadOnly));
+  const auto originalBundle = archive.readAll();
+  archive.close();
+  QVERIFY(config.exportOrcaBundle(bundle, {custom}));
+  QTRY_COMPARE_WITH_TIMEOUT(exported.count(), 1, 30000);
+  QCOMPARE(exported.takeFirst().first().toInt(), -1);
+  QVERIFY(archive.open(QIODevice::ReadOnly));
+  QCOMPARE(archive.readAll(), originalBundle);
+  archive.close();
+
+  QTemporaryDir unpacked;
+  QVERIFY(unpacked.isValid());
+  // Orca archives may omit explicit directory entries.
+  for (const auto *folder : {"printer", "process", "filament", "bed/0"})
+    QVERIFY(QDir(unpacked.path()).mkpath(QString::fromLatin1(folder)));
+  QVERIFY(Slic3r::extract_archive_confined(bundle.toStdString(), unpacked.path().toStdString()));
+  QVERIFY(QFileInfo::exists(unpacked.filePath("bundle_structure.json")));
+  QDirIterator entries(unpacked.path(), {"*.json"}, QDir::Files, QDirIterator::Subdirectories);
+  QSet<QString> names;
+  while (entries.hasNext()) {
+    QFile json(entries.next());
+    QVERIFY(json.open(QIODevice::ReadOnly));
+    const auto bytes = json.readAll();
+    QVERIFY(!bytes.contains(library.temp->path().toUtf8()));
+    QVERIFY(!bytes.contains("private-host.invalid") && !bytes.contains("private-key"));
+    if (entries.fileName() == "bundle_structure.json")
+      continue;
+    const auto root = QJsonDocument::fromJson(bytes).object();
+    QVERIFY(!root.contains("print_host") && !root.contains("printhost_apikey"));
+    Slic3r::DynamicPrintConfig parsed;
+    Slic3r::ConfigSubstitutionContext context(Slic3r::ForwardCompatibilitySubstitutionRule::Enable);
+    std::map<std::string, std::string> metadata;
+    std::string reason;
+    QVERIFY2(parsed.load_from_json(json.fileName().toStdString(), context, true, metadata, reason) == 0,
+             reason.c_str());
+    const auto name = QString::fromStdString(metadata["name"]);
+    QVERIFY(!names.contains(name));
+    names.insert(name);
+    if (name == parent)
+      QCOMPARE(parsed.opt_float("layer_height"), 0.18);
+    if (name == child)
+      QCOMPARE(QString::fromStdString(parsed.opt_serialize("sparse_infill_density")), QStringLiteral("27%"));
+  }
+  QCOMPARE(names, QSet<QString>(selected.cbegin(), selected.cend()));
+
+  // Test the full upstream archive importer as well as its JSON reader.
+  // The caller selected the child first, but the parent must load first.
+  {
+    QTemporaryDir upstreamDir;
+    QVERIFY(upstreamDir.isValid());
+    const auto savedDataDir = Slic3r::data_dir();
+    const auto resetData = qScopeGuard([&] { Slic3r::set_data_dir(savedDataDir); });
+    Slic3r::set_data_dir(upstreamDir.path().toStdString());
+    Slic3r::PresetBundle upstream;
+    Slic3r::AppConfig app;
+    // Install the actual external printer parent in the isolated catalogue.
+    const auto machine = QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)).filePath(
+        "third_party/OrcaSlicer/resources/profiles/Creality/machine/Creality K1C 0.4 nozzle.json");
+    Slic3r::DynamicPrintConfig machineConfig = upstream.printers.default_preset().config;
+    Slic3r::ConfigSubstitutionContext context(Slic3r::ForwardCompatibilitySubstitutionRule::Enable);
+    std::map<std::string, std::string> metadata;
+    std::string reason;
+    QVERIFY2(machineConfig.load_from_json(machine.toStdString(), context, false, metadata, reason) == 0,
+             reason.c_str());
+    upstream.printers.load_preset(upstreamDir.filePath("K1C.json").toStdString(),
+                                  "Creality K1C 0.4 nozzle", std::move(machineConfig), false).is_system = true;
+    std::vector<std::string> paths{bundle.toStdString()};
+    upstream.import_presets(paths, [](const std::string &) { return 0; },
+                            Slic3r::ForwardCompatibilitySubstitutionRule::Enable, app);
+    QCOMPARE(paths.size(), size_t(4));
+    bool foundPrinter = false;
+    for (const auto &preset : upstream.printers) {
+      if (Slic3r::get_preset_bare_name(preset.name) != printer.toStdString())
+        continue;
+      foundPrinter = true;
+      for (const auto *key : {"bed_custom_model", "bed_custom_texture"}) {
+        QFile asset(QString::fromStdString(preset.config.opt_string(key)));
+        QVERIFY(asset.fileName().startsWith(upstreamDir.path() + "/"));
+        QVERIFY(asset.open(QIODevice::ReadOnly));
+        QCOMPARE(asset.readAll(), QByteArray(key) == "bed_custom_model" ? model : texture);
+      }
+      const auto thumbnails = QString::fromStdString(preset.config.opt_string("thumbnails"));
+      QVERIFY(thumbnails.contains("96x96") && thumbnails.contains("300x300"));
+    }
+    QVERIFY(foundPrinter);
+    bool foundMaterial = false;
+    for (const auto &preset : upstream.filaments) {
+      if (Slic3r::get_preset_bare_name(preset.name) != other.toStdString())
+        continue;
+      foundMaterial = true;
+      QCOMPARE(preset.config.opt_int("nozzle_temperature", 0), 235);
+    }
+    QVERIFY(foundMaterial);
+    bool foundChild = false;
+    for (const auto &preset : upstream.prints) {
+      if (Slic3r::get_preset_bare_name(preset.name) != child.toStdString())
+        continue;
+      foundChild = true;
+      QCOMPARE(preset.config.opt_float("layer_height"), 0.18);
+      QCOMPARE(QString::fromStdString(preset.config.opt_serialize("sparse_infill_density")), QStringLiteral("27%"));
+      const auto *basePreset = upstream.prints.find_preset(preset.config.opt_string("inherits"));
+      QVERIFY(basePreset);
+      QCOMPARE(QString::fromStdString(Slic3r::get_preset_bare_name(basePreset->name)), parent);
+    }
+    QVERIFY(foundChild);
+  }
+  const auto standalone = files.filePath("standalone.orca_bundle");
+  QVERIFY(config.exportOrcaBundle(standalone, {child}));
+  QTRY_COMPARE_WITH_TIMEOUT(exported.count(), 1, 30000);
+  QCOMPARE(exported.takeFirst().first().toInt(), 1);
+  {
+    PresetService isolated;
+    ScopedUserPresetDir onlyChild(isolated);
+    QCOMPARE(isolated.importBundleFile(standalone), 1);
+    QVERIFY(!isolated.hasPreset(parent));
+    QVERIFY(isolated.presetInherits(child).isEmpty());
+    QCOMPARE(isolated.presetValue(child, "layer_height").toDouble(), 0.18);
+  }
+
+  PresetService destination;
+  ScopedUserPresetDir restoredLibrary(destination);
+  QCOMPARE(destination.importBundleFile(bundle), 4);
+  QVERIFY(archive.remove());
+  PresetService restored;
+  restored.setUserPresetDir(restoredLibrary.temp->path());
+  QVERIFY(!restored.hasPreset(custom));
+  QCOMPARE(restored.presetCategory(printer), int(PresetService::PrinterCat));
+  QCOMPARE(restored.presetCategory(other), int(PresetService::FilamentCat));
+  QCOMPARE(restored.presetCategory(child), int(PresetService::PrintCat));
+  QCOMPARE(restored.presetInherits(child), parent);
+  QCOMPARE(restored.presetValue(child, "layer_height").toDouble(), 0.18);
+  QCOMPARE(restored.presetValue(other, "nozzle_temperature").toStringList(), (QStringList{"235", "225"}));
+  for (const auto &key : {QStringLiteral("bed_custom_model"), QStringLiteral("bed_custom_texture")}) {
+    QFile asset(restored.presetValue(printer, key).toString());
+    QVERIFY(asset.fileName() != reopened.presetValue(printer, key).toString());
+    QVERIFY(asset.open(QIODevice::ReadOnly));
+    QCOMPARE(asset.readAll(), key == "bed_custom_model" ? model : texture);
   }
 #endif
 }

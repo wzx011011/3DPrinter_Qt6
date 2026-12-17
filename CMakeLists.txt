@@ -178,6 +178,9 @@ endif()
         src/core/services/PresetImport.h
         src/core/services/OrcaPresetReader.h
         src/core/services/OrcaPresetReader.cpp
+        src/core/services/OrcaPresetLimits.h
+        src/core/services/OrcaPresetWriter.h
+        src/core/services/OrcaPresetWriter.cpp
         src/core/services/FilamentIdentityIndex.cpp
         src/core/services/PresetService.h
         src/core/services/DeviceServiceMock.cpp
@@ -1735,6 +1738,9 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/PresetImport.h
         src/core/services/OrcaPresetReader.h
         src/core/services/OrcaPresetReader.cpp
+        src/core/services/OrcaPresetLimits.h
+        src/core/services/OrcaPresetWriter.h
+        src/core/services/OrcaPresetWriter.cpp
         src/core/services/PresetService.h
         src/cli/CliRunner.cpp
         src/cli/CliSettings.cpp

@@ -8,10 +8,8 @@ import OWzx
 // ─────────────────────────────────────────────────────────────────────────────
 // ExportPresetBundleDialog.qml — V21-02 PRESET-03 导出预设包
 //
-// Upstream ExportPresetBundleDialog offers selectable presets and zip/bbscfg
-// packaging. Qt6 currently supports the local directory JSON interchange
-// format only: category JSON files plus index.json. The unsupported archive
-// formats are disclosed in the dialog instead of being advertised as parity.
+// ExportPresetBundleDialog.cpp:91 saves an Orca preset bundle. Keep the
+// OWzx JSON directory available for compatibility with existing projects.
 //
 // Browser chrome follows the upstream web dialog
 // (resources/web/dialog/ExportPresetDialog/index.html:21-66 + styles.css):
@@ -36,11 +34,30 @@ CxDialog {
     property var selectedPresets: ({})
     property var presetSections: []
 
-    function selectedCount() {
-        var count = 0
-        for (var name in root.selectedPresets)
-            if (root.selectedPresets[name]) ++count
-        return count
+    property string pendingPath: ""
+    readonly property bool exporting: pendingPath.length > 0
+    showCloseButton: !exporting
+    closePolicy: exporting ? Popup.NoAutoClose : Popup.CloseOnEscape
+
+    readonly property var selectedNames: Object.keys(selectedPresets).filter(name => selectedPresets[name])
+
+    function finishExport(count) {
+        const path = pendingPath
+        pendingPath = ""
+        if (count <= 0) {
+            Backend.postNotification(qsTr("导出失败。请使用新文件名或选择其他文件夹重试。"), dialogTitle, 2)
+            return
+        }
+        Backend.postNotification(qsTr("已导出 %1 个预设到 %2").arg(count).arg(path), dialogTitle, 0)
+        accept()
+    }
+
+    Connections {
+        target: root.configVm
+        function onOrcaBundleExported(count) {
+            if (root.exporting)
+                root.finishExport(count)
+        }
     }
 
     function togglePreset(name, checked) {
@@ -78,15 +95,13 @@ CxDialog {
     }
 
     contentItem: Rectangle {
+        enabled: !root.exporting
         color: Theme.bgPanel
 
         ColumnLayout {
             anchors.fill: parent
             spacing: 0
 
-            // Format disclosures (V21-02 PRESET-03): the supported interchange
-            // format is stated first, the unsupported archive formats are
-            // disclosed right below instead of being advertised as parity.
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.spacingXL
@@ -95,7 +110,7 @@ CxDialog {
                 spacing: Theme.spacingSM
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("选择要导出的用户预设。导出结果是本地目录格式：分类 JSON 文件 + index.json。")
+                    text: qsTr("选择要导出的用户预设，保存为 Orca 预设包（.orca_bundle）。")
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontSizeMD
                     wrapMode: Text.WordWrap
@@ -105,13 +120,13 @@ CxDialog {
                     spacing: Theme.spacingLG
                     Text {
                         Layout.fillWidth: true
-                        text: qsTr("当前不支持 .zip 或 .bbscfg；不会生成或声称生成这些格式。")
+                        text: qsTr("也可导出到 OWzx 文件夹（分类 JSON 文件 + index.json）。")
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeXS
                         wrapMode: Text.WordWrap
                     }
                     Text {
-                        text: qsTr("已选择 %1 项").arg(root.selectedCount())
+                        text: qsTr("已选择 %1 项").arg(root.selectedNames.length)
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeXS
                         verticalAlignment: Text.AlignVCenter
@@ -385,12 +400,38 @@ CxDialog {
                     onClicked: root.reject()
                 }
                 CxButton {
-                    text: qsTr("选择目录...")
-                    enabled: root.selectedCount() > 0
-                    cxStyle: CxButton.Style.Primary
+                    objectName: "exportPresetFolderButton"
+                    text: qsTr("导出到文件夹…")
+                    enabled: root.selectedNames.length > 0
+                    cxStyle: CxButton.Style.Secondary
                     onClicked: exportFolderDialog.open()
                 }
+                CxButton {
+                    objectName: "exportOrcaBundleButton"
+                    text: root.exporting ? qsTr("正在导出…") : qsTr("保存预设包…")
+                    enabled: root.selectedNames.length > 0
+                    onClicked: exportFileDialog.open()
+                }
             }
+        }
+    }
+
+    FileDialog {
+        id: exportFileDialog
+        objectName: "exportOrcaBundleFileDialog"
+        title: qsTr("保存预设包")
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "orca_bundle"
+        nameFilters: [qsTr("Orca 预设包 (*.orca_bundle)")]
+        // Existing files are rejected by the writer, so never offer to overwrite.
+        options: FileDialog.DontConfirmOverwrite
+        onAccepted: {
+            if (root.exporting)
+                return
+            const path = Backend.urlToLocalPath(selectedFile)
+            root.pendingPath = path
+            if (!root.configVm || !path || !root.configVm.exportOrcaBundle(path, root.selectedNames))
+                root.finishExport(-1)
         }
     }
 
@@ -404,10 +445,10 @@ CxDialog {
             // FB-R7-07 family: the folder pick decodes through the single
             // QML-side decoder Backend.urlToLocalPath, which keeps the
             // POSIX root slash and resolves CJK/spaces/% escapes.
+            if (root.exporting)
+                return
             const path = Backend.urlToLocalPath(selectedFolder)
-            const selected = []
-            for (const name in root.selectedPresets)
-                if (root.selectedPresets[name]) selected.push(name)
+            const selected = root.selectedNames
             const count = root.configVm && path.length > 0
                 ? root.configVm.exportBundleIni(path, selected) : 0
             if (count <= 0) {

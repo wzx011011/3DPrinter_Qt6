@@ -3,6 +3,7 @@
 #include <libslic3r/miniz_extension.hpp>
 
 #include "OrcaPresetReader.h"
+#include "OrcaPresetLimits.h"
 #include "PresetService.h"
 
 #include <QDir>
@@ -25,11 +26,7 @@ namespace OWzx
 {
 namespace
 {
-constexpr qint64 maxJson = 4 * 1024 * 1024;
-constexpr qint64 maxTotalJson = 32 * 1024 * 1024;
-constexpr qint64 maxTotalAssets = 64 * 1024 * 1024;
-constexpr qint64 maxArchive = 128 * 1024 * 1024;
-constexpr mz_uint maxEntries = 4096;
+using namespace OrcaPresetLimits;
 
 QVariant presetValue(const std::string &key, const Slic3r::ConfigOption &option)
 {
@@ -264,6 +261,19 @@ bool readArchive(const QString &path, const QString &stagingPath, QList<OrcaPres
       return false;
     if (index < records.size() && records.at(index).category == PresetService::PrinterCat)
       printers.insert(entry, index);
+  }
+  // Orca keeps imported presets under _local/<bundle_id> while OWzx uses
+  // a single library. Only unqualify references within this very archive.
+  const auto bundleId = manifest.value(QStringLiteral("id")).toString(
+      manifest.value(QStringLiteral("bundle_id")).toString());
+  if (!bundleId.isEmpty()) {
+    const Slic3r::PresetOrigin origin(Slic3r::PresetOrigin::Kind::LocalBundle, bundleId.toStdString());
+    QHash<QString, QString> localNames;
+    for (const auto &record : std::as_const(records))
+      localNames.insert(QString::fromStdString(Slic3r::get_preset_canonical_name(record.name.toStdString(), origin)),
+                        record.name);
+    for (auto &record : records)
+      record.parent = localNames.value(record.parent, record.parent);
   }
   return attachBedAssets(zip, manifest, entries, printers, records);
 }

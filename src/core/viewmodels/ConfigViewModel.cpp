@@ -6,6 +6,8 @@
 #include "core/viewmodels/EditorViewModel.h"
 
 #include <QColor>
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
 #include <QDataStream>
 #include <QIODevice>
 #include <QDebug>
@@ -20,6 +22,7 @@
 
 #include "core/services/OptionToggleRules.h"
 #include "core/services/PresetService.h"
+#include "core/services/OrcaPresetWriter.h"
 #include "core/services/PresetValueTransaction.h"
 #include "core/services/LayerHeightEditPolicy.h"
 #include "core/services/SliceConfigBuilder.h"
@@ -796,6 +799,27 @@ bool ConfigViewModel::importBundle(const QString &filePath)
 }
 
 // v5.16 (PSET2-04): per-preset upstream-shape JSON bundle proxies.
+bool ConfigViewModel::exportOrcaBundle(const QString &path, const QStringList &selectedNames)
+{
+    if (orcaExportActive_ || !presetService_ || path.trimmed().isEmpty() || selectedNames.isEmpty())
+        return false;
+    auto snapshot = presetService_->orcaExportSnapshot(selectedNames);
+    if (snapshot.isEmpty())
+        return false;
+
+    orcaExportActive_ = true;
+    auto *watcher = new QFutureWatcher<int>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+        watcher->deleteLater();
+        orcaExportActive_ = false;
+        emit orcaBundleExported(watcher->result());
+    });
+    watcher->setFuture(QtConcurrent::run([path, presets = std::move(snapshot)] {
+        return OWzx::writeOrcaPresetBundle(path, presets) ? int(presets.size()) : -1;
+    }));
+    return true;
+}
+
 int ConfigViewModel::exportBundleIni(const QString &dirPath) const
 {
     return presetService_ ? presetService_->exportBundleIni(dirPath) : -1;

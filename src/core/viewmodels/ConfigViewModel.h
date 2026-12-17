@@ -411,6 +411,7 @@ public:
   Q_INVOKABLE void requestCreatePreset(const QString &tier = QString())
   { emit createPresetRequired(tier.isEmpty() ? activePresetTier_ : normalizedTier(tier)); }
   Q_INVOKABLE bool exportBundle(const QString &filePath) const;
+  Q_INVOKABLE bool exportOrcaBundle(const QString &path, const QStringList &selectedNames);
   Q_INVOKABLE bool importBundle(const QString &filePath);
   /// v5.16 (PSET2-04): per-preset upstream-shape JSON bundle export/import
   /// (directory tree + index.json manifest). Proxies PresetService.
@@ -797,6 +798,7 @@ public:
   Q_INVOKABLE void resolveFirmwareRetractionConflict(bool setRetractBeforeWipeTo100);
 
 signals:
+  void orcaBundleExported(int count);
   void filamentIndexChanged();
   void viewModeChanged();
   /// Raised after a printer edit leaves use_firmware_retraction + wipe +
@@ -829,6 +831,7 @@ private:
   mutable quint64 embeddedFingerprint_ = 0;
   int userMode_ = 0;
   bool developerMode_ = false;
+  bool orcaExportActive_ = false;
   PresetService *presetService_ = nullptr;
   ProjectService *projectService_ = nullptr;
   ConfigOptionModel *printOptions_ = nullptr;

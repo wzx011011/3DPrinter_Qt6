@@ -6494,18 +6494,18 @@ Note: 노즐 온도, 베드 온도 및 최대 volumetric 속도 significantly af
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="98" />
-            <source>选择要导出的用户预设。导出结果是本地目录格式：分类 JSON 文件 + index.json。</source>
-            <translation>선택  사용자 프리셋 으로 export.  결과 입니다  로컬 디렉터리: categorized JSON 파일 + index.json.</translation>
+            <source>选择要导出的用户预设，保存为 Orca 预设包（.orca_bundle）。</source>
+            <translation>Orca 프리셋 번들(.orca_bundle)로 저장할 사용자 프리셋을 선택하세요.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="108" />
-            <source>当前不支持 .zip 或 .bbscfg；不会生成或声称生成这些格式。</source>
-            <translation>.zip 및 .bbscfg 입니다 아닙니다 supported; these formats 입니다 neither generated nor claimed.</translation>
+            <source>也可导出到 OWzx 文件夹（分类 JSON 文件 + index.json）。</source>
+            <translation>카테고리별 JSON 파일과 index.json이 포함된 OWzx 폴더로 내보낼 수도 있습니다.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="114" />
             <source>已选择 %1 项</source>
-            <translation>선택됨 %1 items</translation>
+            <translation>%1개 선택됨</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="294" />
@@ -6524,8 +6524,32 @@ Note: 노즐 온도, 베드 온도 및 최대 volumetric 속도 significantly af
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="388" />
-            <source>选择目录...</source>
-            <translation>선택 디렉터리…</translation>
+            <source>导出到文件夹…</source>
+            <translation>폴더로 내보내기…</translation>
+        </message>
+        <message>
+            <source>保存预设包…</source>
+            <translation>프리셋 번들 저장…</translation>
+        </message>
+        <message>
+            <source>正在导出…</source>
+            <translation>내보내는 중…</translation>
+        </message>
+        <message>
+            <source>保存预设包</source>
+            <translation>프리셋 번들 저장</translation>
+        </message>
+        <message>
+            <source>Orca 预设包 (*.orca_bundle)</source>
+            <translation>Orca 프리셋 번들 (*.orca_bundle)</translation>
+        </message>
+        <message>
+            <source>导出失败。请使用新文件名或选择其他文件夹重试。</source>
+            <translation>내보내기에 실패했습니다. 파일 이름을 바꾸거나 다른 폴더를 선택하고 다시 시도하세요.</translation>
+        </message>
+        <message>
+            <source>已导出 %1 个预设到 %2</source>
+            <translation>프리셋 %1개를 %2에 내보냈습니다</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="415" />

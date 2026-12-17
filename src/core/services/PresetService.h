@@ -9,7 +9,7 @@
 #include <QUrl>
 #include <memory>
 
-namespace OWzx { struct PresetImport; }
+namespace OWzx { struct PresetImport; struct OrcaExportPreset; }
 
 class PresetService final : public QObject
 {
@@ -125,6 +125,7 @@ public:
   bool hasPreset(const QString &presetName) const;
   // v2.4 IO-04/05: 预设包导入导出（JSON 格式，简化版）
   Q_INVOKABLE bool exportBundle(const QString &filePath) const;
+  QList<OWzx::OrcaExportPreset> orcaExportSnapshot(const QStringList &selectedNames) const;
   Q_INVOKABLE bool importBundle(const QString &filePath);
   // Single JSON bundle or a directory manifest. Negative on failure.
   int importBundleFile(const QString &filePath);
@@ -136,9 +137,7 @@ public:
   /// `<dirPath>/{printer,filament,process}/` in the upstream user-preset
   /// shape (Config.cpp:1390-1433 save_to_json + Preset::save
   /// type/inherits, Preset.cpp:498-536), plus an `index.json` manifest.
-  /// Upstream packs this per-preset JSON tree into a .zip
-  /// (ExportPresetBundleDialog); zip packaging is deferred — the directory
-  /// tree + manifest is the interop unit. Returns the count of exported
+  /// OWzx directory backup, separate from .orca_bundle. Returns the count of exported
   /// presets (-1 = invalid selection, conflict or write failure).
   Q_INVOKABLE int exportBundleIni(const QString &dirPath) const;
   /// Export only the named user presets into the supported directory JSON

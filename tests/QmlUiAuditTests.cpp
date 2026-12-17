@@ -8485,8 +8485,11 @@ void QmlUiAuditTests::exportPresetBundleUsesSupportedFormatAndSelection()
            "Wave 6: dialog must pass selected presets to the export API");
   QVERIFY2(dialog.contains(QStringLiteral("userPresetNamesForCategory")),
            "Wave 6: dialog must expose only exportable user presets");
-  QVERIFY2(dialog.contains(QStringLiteral(".zip 或 .bbscfg")),
-           "Wave 6: dialog must disclose unsupported zip/bbscfg formats");
+  QVERIFY2(dialog.contains(QStringLiteral("*.orca_bundle")) &&
+           dialog.contains(QStringLiteral("exportOrcaBundle(")) &&
+           dialog.contains(QStringLiteral("Backend.urlToLocalPath(selectedFile)")) &&
+           configVmH.contains(QStringLiteral("orcaBundleExported(")),
+           "Native bundle export must use the selected local file and report completion");
   QVERIFY2(dialog.contains(QStringLiteral("分类 JSON 文件 + index.json")),
            "Wave 6: dialog must name the supported local directory format");
   QVERIFY2(presetSvcH.contains(QStringLiteral("exportBundleIni(const QString &dirPath, const QStringList &presetNames)")),
