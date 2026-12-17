@@ -145,6 +145,8 @@ OWZX_UI_NATIVE_METAL=1 OWZX_UI_SHOTS_DIR="$PWD/build/paint-frames" \
 
 无头 CLI 默认采用 GUI 首启组合 `Creality K1C 0.4 nozzle`、`0.20mm Standard @Creality K1C` 和 `Generic PLA @K1C-all`。CLI 不读取或修改 GUI 用户预设库。打开 3MF 时会在内存中解析可用的系统和内嵌预设。之后追加 STL 会保留工程配置。
 
+工程里的 `post_process` 不能直接授权执行外部程序。载入 3MF 后，项目配置和内嵌预设携带的后处理命令会被停用，工程自动选中的本地工艺也不会带入脚本。本地预设原值保留。确需后处理时，请审核后在界面重新设置，或显式传入可信的 `--load-settings`。旧目录 JSON 和 INI 导入同样清除后处理脚本。
+
 同一参数按以下顺序覆盖，后者优先。出厂与工程预设 → 3MF 工程参数 → `--load-settings <json>` → 显式参数（如 `--layer_height`、`--wall_loops`）。设置文件使用 JSON 对象，`{}` 表示不覆盖。若参数名拼错或值无法解析，CLI 会在切片和导出前报错。
 
 ```bash

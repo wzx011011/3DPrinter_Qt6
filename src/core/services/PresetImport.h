@@ -17,6 +17,7 @@ struct PresetImport {
     QString settingId;
     QVariantHash values;
     QStringList assetFiles;
+    QString version;
   };
   struct Existing {
     QByteArray bytes;

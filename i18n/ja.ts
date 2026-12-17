@@ -1488,6 +1488,10 @@
             <translation>インポートしたプリセット（%1 件）</translation>
         </message>
         <message>
+            <source>Post-processing scripts were disabled for this project. Review and add scripts manually.</source>
+            <translation>このプロジェクトの後処理スクリプトを無効にしました。内容を確認してから手動で追加してください。</translation>
+        </message>
+        <message>
             <source>Imported %1 presets without post-processing scripts. Review and add scripts manually.</source>
             <translation>%1 件のプリセットを後処理スクリプトなしでインポートしました。スクリプトは内容を確認してから手動で追加してください。</translation>
         </message>

@@ -855,6 +855,9 @@ BackendContext::BackendContext(QObject *parent)
             [this](int progress, const QString &stage)
             { postImportProgress(progress, stage); });
 
+    connect(configViewModel_, &ConfigViewModel::projectScriptsIgnored, this, [this] {
+      postPlaterWarning(tr("Post-processing scripts were disabled for this project. Review and add scripts manually."));
+    });
     // Propagate 3MF embedded config to ConfigViewModel on project load
     connect(projectService_, &ProjectService::projectConfigLoaded,
             configViewModel_, &ConfigViewModel::applyProjectConfig);

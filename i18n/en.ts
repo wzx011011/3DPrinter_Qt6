@@ -1484,6 +1484,10 @@ to assemble them together.</translation>
             <translation>Imported presets (%1)</translation>
         </message>
         <message>
+            <source>Post-processing scripts were disabled for this project. Review and add scripts manually.</source>
+            <translation>Post-processing scripts were disabled for this project. Review and add scripts manually.</translation>
+        </message>
+        <message>
             <source>Imported %1 presets without post-processing scripts. Review and add scripts manually.</source>
             <translation>Imported %1 presets without post-processing scripts. Review and add scripts manually.</translation>
         </message>

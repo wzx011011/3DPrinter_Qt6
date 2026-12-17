@@ -1488,6 +1488,10 @@ zu assemble sie together.</translation>
             <translation>Importierte Profile (%1)</translation>
         </message>
         <message>
+            <source>Post-processing scripts were disabled for this project. Review and add scripts manually.</source>
+            <translation>Nachbearbeitungsskripte wurden für dieses Projekt deaktiviert. Prüfen Sie die Skripte und fügen Sie sie manuell hinzu.</translation>
+        </message>
+        <message>
             <source>Imported %1 presets without post-processing scripts. Review and add scripts manually.</source>
             <translation>Für %1 importierte Profile wurden Nachbearbeitungsskripte entfernt. Prüfen Sie die Skripte und fügen Sie sie manuell hinzu.</translation>
         </message>

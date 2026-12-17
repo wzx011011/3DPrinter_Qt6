@@ -515,6 +515,54 @@ void E2EWorkflowTests::userPrintOverridesSurviveStartupAndSlice()
   QVERIFY(nativeLines.contains("; print_settings_id = " + imported));
   QVERIFY(nativeLines.contains("; layer_height = 0.16"));
   QVERIFY(nativeLines.contains("; wall_loops = 3"));
+
+  // Neither a project overlay nor a preset selected by the project grants
+  // permission to run a post-processor. Inspect the slice metadata only.
+  const QStringList localMarker{"local-parent-marker"};
+  auto localValues = restored.presetValues(custom);
+  localValues.insert("post_process", localMarker);
+  QVERIFY(restored.savePresetValues(custom, localValues));
+  const QString child = QStringLiteral("Embedded K1C walls");
+  project.setProjectEmbeddedPresets({QVariantMap{
+      {"category", PresetService::PrintCat}, {"name", child}, {"inherits", custom},
+      {"values", QVariantMap{{"wall_loops", 5}, {"post_process", QStringList{"embedded-marker"}}}}}});
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const auto saved = dir.filePath("saved.3mf");
+  const auto external = dir.filePath("external.3mf");
+  QVERIFY(project.saveProject(saved));
+  QVERIFY(rewrite3mfEntry(saved, external, "Metadata/project_settings.config",
+                          R"({"print_settings_id":"Embedded K1C walls","post_process":["project-marker"]})"));
+  ProjectService reopened;
+  ConfigViewModel active(&restored, &reopened);
+  SliceService projectSlice(&reopened);
+  QSignalSpy opened(&reopened, &ProjectService::loadFinished);
+  QVERIFY(reopened.loadFile(external));
+  QTRY_VERIFY_WITH_TIMEOUT(!opened.isEmpty(), 10000);
+  QVERIFY2(opened.first().first().toBool(), qPrintable(reopened.lastError()));
+  restored.applyProjectPresetSelection({}, reopened.takeProjectEmbeddedPresets());
+  active.refreshPresetLists();
+  QCOMPARE(restored.presetInherits(child), custom);
+  QVERIFY(restored.presetValue(child, "post_process").toStringList().isEmpty());
+  const auto selection = reopened.takeProjectPresetSelection();
+  QSignalSpy ignored(&active, &ConfigViewModel::projectScriptsIgnored);
+  active.applyProjectConfig(QHash<QString, QVariant>(selection.begin(), selection.end()));
+  QCOMPARE(ignored.size(), 1);
+  const auto bed = owzx::flatPointCoordsString(owzx::printableAreaPointsMm(active.mergedConfigValues()));
+  QVERIFY(!bed.isEmpty());
+  QVERIFY(reopened.arrangeObjects(5.0f, false, false, bed));
+  for (const auto &name : {child, custom}) {
+    if (name == custom)
+      active.applyProjectConfig({{"print_settings_id", custom}});
+    QCOMPARE(active.currentPrintPreset(), name);
+    projectSlice.setMergedPresetConfig(active.mergedConfigValues());
+    const auto sliced = sliceAndReadGcode(projectSlice, reopened, "project_walls", nullptr);
+    QVERIFY2(sliced.ok, qPrintable(sliced.failReason));
+    QVERIFY(sliced.gcode.contains(name == child ? "; wall_loops = 5" : "; wall_loops = 4"));
+    const auto info = projectSlice.plateSliceInfo(0);
+    QVERIFY(info && info->postProcessScripts.isEmpty());
+  }
+  QCOMPARE(restored.presetValue(custom, "post_process").toStringList(), localMarker);
 }
 
 void E2EWorkflowTests::factorySparseCr10ProjectRecomputesDefaultsAndSlices300x300x400()

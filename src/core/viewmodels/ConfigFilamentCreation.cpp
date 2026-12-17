@@ -222,7 +222,7 @@ QVariantMap ConfigViewModel::createFilamentPresets(const QString &vendor, const 
     values["filament_vendor"] = QStringList{vendor.trimmed()};
     values["filament_type"] = QStringList{type};
     values["compatible_printers"] = QStringList{printer};
-    batch.append({filament, target, std::move(values), {}, replace});
+    batch.append({filament, target, std::move(values), {}, replace, source});
   }
   if (active && isFilamentPresetDirty())
     return fail(tr("覆盖当前耗材预设前，请先保存或放弃未保存的修改。"));

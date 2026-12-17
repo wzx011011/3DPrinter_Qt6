@@ -1549,6 +1549,10 @@
             <translation>已导入 %1 个预设</translation>
         </message>
         <message>
+            <source>Post-processing scripts were disabled for this project. Review and add scripts manually.</source>
+            <translation>已停用此工程的后处理脚本。请审核后手动添加。</translation>
+        </message>
+        <message>
             <source>Imported %1 presets without post-processing scripts. Review and add scripts manually.</source>
             <translation>已导入 %1 个预设，已移除后处理脚本。请审核后手动添加脚本。</translation>
         </message>

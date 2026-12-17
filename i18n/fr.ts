@@ -1488,6 +1488,10 @@ Paramètres → Réseau → LAN Accès Code</translation>
             <translation>Préréglages importés (%1)</translation>
         </message>
         <message>
+            <source>Post-processing scripts were disabled for this project. Review and add scripts manually.</source>
+            <translation>Les scripts de post-traitement ont été désactivés pour ce projet. Vérifiez-les avant de les ajouter manuellement.</translation>
+        </message>
+        <message>
             <source>Imported %1 presets without post-processing scripts. Review and add scripts manually.</source>
             <translation>Import de %1 préréglages sans scripts de post-traitement. Vérifiez les scripts avant de les ajouter manuellement.</translation>
         </message>

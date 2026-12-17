@@ -1,5 +1,5 @@
 #include <libslic3r/Preset.hpp>
-#include <libslic3r_version.h>
+#include <libslic3r/Semver.hpp>
 #include <miniz.h>
 
 #include "OrcaPresetWriter.h"
@@ -95,7 +95,10 @@ bool encodePreset(const OrcaExportPreset &preset, const std::string &parent, std
         config.option<Slic3r::ConfigOptionString>(key, true)->value.clear();
 
   std::ostringstream stream;
-  config.save_to_json(stream, preset.name.toStdString(), "User", SLIC3R_VERSION);
+  const auto version = preset.version.toStdString();
+  if (!Slic3r::Semver::parse(version))
+    return false;
+  config.save_to_json(stream, preset.name.toStdString(), "User", version);
   if (!stream)
     return false;
   payload = std::move(stream).str();

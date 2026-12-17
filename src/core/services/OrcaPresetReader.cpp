@@ -114,6 +114,7 @@ bool parseJson(const QByteArray &bytes, const QString &stagingPath,
     return false;
 
   OrcaPresetRecord record;
+  record.version = QString::fromStdString(metadata[BBL_JSON_KEY_VERSION]);
   record.name = QString::fromStdString(metadata[BBL_JSON_KEY_NAME]);
   if (record.name.trimmed().isEmpty() || record.name == QStringLiteral("project_settings") ||
       record.name == QStringLiteral(".") ||

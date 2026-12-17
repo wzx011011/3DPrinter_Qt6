@@ -58,6 +58,9 @@ std::optional<QHash<QString, QVariant>> buildMergedPresetConfig(
     // Aliases from a lower layer otherwise win again after saving a 3MF.
     QVariantMap authored;
     apply(authored, project);
+    // Only explicit CLI options and --load-settings supply executable commands.
+    if (authored.remove(QStringLiteral("post_process")))
+        QTextStream(stderr) << "Ignored project post-processing scripts. Use --load-settings for trusted scripts.\n";
     const auto overlay = [&](const auto &layer) {
         const auto replaceSelection = [&](std::initializer_list<QString> keys) {
             if (std::any_of(keys.begin(), keys.end(), [&](const QString &key) { return layer.contains(key); }))
@@ -130,6 +133,7 @@ std::optional<QHash<QString, QVariant>> buildMergedPresetConfig(
             authored.insert(colourKey, colours);
         }
     }
+    merged.remove(QStringLiteral("post_process"));
     apply(merged, authored);
     apply(merged, resolvedIds);
     if (!merged.contains(area))

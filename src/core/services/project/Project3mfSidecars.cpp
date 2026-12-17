@@ -514,7 +514,8 @@ static QVariantMap parseEmbeddedPresetJson(const QByteArray &payload, const QStr
       QStringLiteral("version"), QStringLiteral("name"),
       QStringLiteral("from"), QStringLiteral("is_custom")};
   for (auto it = root.constBegin(); it != root.constEnd(); ++it) {
-    if (kHeaderKeys.contains(it.key()))
+    // The CLI also forwards these entries when re-exporting the project.
+    if (kHeaderKeys.contains(it.key()) || it.key() == QStringLiteral("post_process"))
       continue;
     const QJsonValue v = it.value();
     if (v.isArray()) {

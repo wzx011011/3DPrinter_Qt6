@@ -799,6 +799,7 @@ public:
 
 signals:
   void orcaBundleExported(int count);
+  void projectScriptsIgnored();
   void filamentIndexChanged();
   void viewModeChanged();
   /// Raised after a printer edit leaves use_firmware_retraction + wipe +

@@ -1488,6 +1488,10 @@
             <translation>가져온 프리셋 %1개</translation>
         </message>
         <message>
+            <source>Post-processing scripts were disabled for this project. Review and add scripts manually.</source>
+            <translation>이 프로젝트의 후처리 스크립트를 비활성화했습니다. 스크립트를 검토한 후 직접 추가하세요.</translation>
+        </message>
+        <message>
             <source>Imported %1 presets without post-processing scripts. Review and add scripts manually.</source>
             <translation>후처리 스크립트를 제외하고 프리셋 %1개를 가져왔습니다. 스크립트를 검토한 후 직접 추가하세요.</translation>
         </message>

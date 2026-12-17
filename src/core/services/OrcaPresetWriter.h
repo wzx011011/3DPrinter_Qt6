@@ -12,6 +12,7 @@ struct OrcaExportPreset
   QString name;
   QString parent;
   QVariantHash values;
+  QString version;
 };
 
 // The snapshot is already stripped of credentials and ordered parent first.

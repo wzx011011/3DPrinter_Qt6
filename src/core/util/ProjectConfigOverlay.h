@@ -14,6 +14,20 @@
 
 namespace owzx {
 
+// File import and overwrite decisions never authorize a shell command.
+// Clear after resolving parents. An explicit empty list also masks inherited
+// commands without touching the user's own source preset.
+inline bool clearImportedScripts(QVariantHash &values)
+{
+  auto scripts = values.find(QStringLiteral("post_process"));
+  if (scripts == values.end())
+    return false;
+  const auto value = scripts.value();
+  scripts.value() = QStringList{};
+  return !(value.canConvert<QStringList>() ? value.toStringList().join(QString()) : value.toString())
+              .trimmed().isEmpty();
+}
+
 // Only call this for schema-declared booleans. The same words can be
 // meaningful enum labels or verbatim strings in other options.
 inline QString projectBoolToken(const QString &value)

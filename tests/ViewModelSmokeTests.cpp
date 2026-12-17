@@ -5177,6 +5177,49 @@ void ViewModelSmokeTests::bundleImportCategoriesRoundTrip()
                               QStringLiteral("nozzle_diameter")).toDouble(), 0.6);
   QCOMPARE(target.presetValue(QStringLiteral("UT Bundle Process"),
                               QStringLiteral("layer_height")).toDouble(), 0.24);
+
+  // Loose JSON and INI files take a different path from indexed backups.
+  QTemporaryDir loose;
+  QVERIFY(loose.isValid());
+  QFile json(loose.filePath("loose.json"));
+  QVERIFY(json.open(QIODevice::WriteOnly));
+  QVERIFY(json.write(R"({"name":"Loose JSON","type":"process","wall_loops":"4",
+                       "version":"2.4.1.0","post_process":["external-marker"]})") > 0);
+  json.close();
+  QFile ini(loose.filePath("loose.ini"));
+  QVERIFY(ini.open(QIODevice::WriteOnly));
+  QVERIFY(ini.write("[preset]\nname=Loose INI\ncategory=print\nversion=2.4.1.0\n"
+                    "[values]\nwall_loops=4\npost_process=external-marker\n") > 0);
+  ini.close();
+  QCOMPARE(target.importBundleIni(loose.path()), 2);
+  const QString machine = "UT Version K1C";
+  QVERIFY(target.createPresetFromBase(PresetService::PrinterCat, machine,
+                                      "Creality K1C 0.4 nozzle", {}, false));
+  QVERIFY(target.detachPresetFromParent(PresetService::PrinterCat, machine, {}));
+  QVERIFY(target.renamePreset(machine, "UT Moved K1C"));
+  PresetService reloaded;
+  reloaded.setUserPresetDir(dir.temp->path());
+  const QString backup = scratch.filePath("backup.json");
+  QVERIFY(reloaded.exportBundle(backup));
+  QFile archive(backup);
+  QVERIFY(archive.open(QIODevice::ReadOnly));
+  QMap<QString, QString> versions;
+  for (const auto &value : QJsonDocument::fromJson(archive.readAll()).object().value("presets").toArray()) {
+    const auto item = value.toObject();
+    versions.insert(item.value("name").toString(), item.value("version").toString());
+  }
+  for (const QString &name : {QStringLiteral("Loose JSON"), QStringLiteral("Loose INI")}) {
+    QCOMPARE(versions.value(name), QStringLiteral("2.4.1.0"));
+    QCOMPARE(reloaded.presetValue(name, "wall_loops").toInt(), 4);
+    QVERIFY(!reloaded.presetValues(name).contains("version"));
+    QVERIFY(reloaded.presetValue(name, "post_process").toList().isEmpty());
+    QVERIFY(reloaded.presetValue(name, "post_process").toString().isEmpty());
+  }
+  QFile vendor(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)).filePath(
+      "third_party/OrcaSlicer/resources/profiles/Creality.json"));
+  QVERIFY(vendor.open(QIODevice::ReadOnly));
+  QCOMPARE(versions.value("UT Moved K1C"),
+           QJsonDocument::fromJson(vendor.readAll()).object().value("version").toString());
 }
 
 void ViewModelSmokeTests::bundleExportHonorsSelectedContents()
@@ -5418,6 +5461,7 @@ void ViewModelSmokeTests::nativePresetFilesImportAtomically()
       continue;
     const auto root = QJsonDocument::fromJson(bytes).object();
     QVERIFY(!root.contains("print_host") && !root.contains("printhost_apikey"));
+    QCOMPARE(root.value("version").toString(), QStringLiteral("2.3.0.0"));
     Slic3r::DynamicPrintConfig parsed;
     Slic3r::ConfigSubstitutionContext context(Slic3r::ForwardCompatibilitySubstitutionRule::Enable);
     std::map<std::string, std::string> metadata;

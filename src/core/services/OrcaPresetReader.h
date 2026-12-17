@@ -18,6 +18,7 @@ struct OrcaPresetRecord
   // Validated embedded files only. The service assigns permanent paths.
   QMap<QString, QByteArray> bedAssets;
   QMap<QString, QString> bedSuffixes;
+  QString version;
 };
 
 // Append only after the whole input is parsed. Inheritance and persistence

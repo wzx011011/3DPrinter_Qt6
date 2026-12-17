@@ -163,6 +163,8 @@ public:
     QHash<QString, QVariant> values;
     QString parentName;
     bool replaceExisting = false;
+    // A detached copy still has a source, even when it has no parent.
+    QString sourceName = {};
   };
   /// Publish all files before changing the library. The caller owns selection.
   bool savePresetBatch(const QList<PresetSaveRequest> &requests, bool projectOnly = false);
@@ -314,7 +316,10 @@ private:
     bool projectEmbedded = false;
     QString vendor;
     QString settingId;
+    QString version;
   };
+  bool savePresetBatchImpl(const QList<PresetSaveRequest> &requests, bool projectOnly,
+                           const PresetMetadata *legacyImport);
 
   /// 预设值存储（预设名 → key-value 映射）
   QMap<QString, QHash<QString, QVariant>> m_presetStore;
@@ -349,7 +354,8 @@ private:
   static bool appendPresetFile(OWzx::PresetImport &batch, const QString &filePath);
   bool resolveImportedValues(OWzx::PresetImport &batch) const;
   void registerPresetMetadata(const QString &name, int category, bool builtin, bool readOnly,
-                              const QString &vendor = QString(), const QString &settingId = QString());
+                              const QString &vendor = QString(), const QString &settingId = QString(),
+                              const QString &version = QString());
   void registerRenamedFrom(const QString &presetName, const QStringList &aliases);
   void loadSelectedPresets(Startup startup);
   void updateSelectedPresetFallback(int category);
@@ -376,7 +382,8 @@ private:
   /// Write one preset as upstream-shaped user JSON (Config.cpp:1390-1433
   /// save_to_json header + Preset::save type/inherits, Preset.cpp:498-536).
   static bool writePresetJsonFile(const QString &baseDir, int category, const QString &name,
-                                  const QHash<QString, QVariant> &values, const QString &inherits);
+                                  const QHash<QString, QVariant> &values, const QString &inherits,
+                                  const PresetMetadata &metadata);
   bool writeUserPresetFile(int category, const QString &name, const QHash<QString, QVariant> &values) const;
   bool removeUserPresetFile(int category, const QString &name) const;
   /// Scan <userDir>/{printer,filament,process}/*.json and register each as a

@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <miniz.h>
 
 struct CliResult {
     int exitCode = -1;
@@ -659,14 +660,51 @@ private slots:
     {
         QTemporaryDir tmpDir;
         QVERIFY(tmpDir.isValid());
+        // Only serialize settings. Neither invocation slices or exports G-code,
+        // even if a regression lets the project restore the marker.
+        QFile settings(tmpDir.filePath("settings.json"));
+        QVERIFY(settings.open(QIODevice::WriteOnly));
+        const QByteArray json = R"({"post_process":["external-project-marker"],"wall_loops":"3"})";
+        QCOMPARE(settings.write(json), json.size());
+        settings.close();
         auto r = runCli({
             QStringLiteral("--load"), modelPath(QStringLiteral("profiles/hotend.stl")),
+            QStringLiteral("--load-settings"), settings.fileName(),
             QStringLiteral("--export-3mf"), QStringLiteral("proj.3mf"),
             QStringLiteral("--output-dir"), tmpDir.path()
         }, 120000);
         QCOMPARE(r.exitCode, 0);
         QVERIFY(r.stdout_.contains(QLatin1String("3MF written")));
         QVERIFY(QFileInfo::exists(tmpDir.path() + QStringLiteral("/proj.3mf")));
+
+        const auto projectSettings = [](const QString &path) -> QJsonObject {
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly))
+                return {};
+            const auto bytes = file.readAll();
+            mz_zip_archive zip{};
+            if (!mz_zip_reader_init_mem(&zip, bytes.constData(), size_t(bytes.size()), 0))
+                return {};
+            size_t size = 0;
+            void *data = mz_zip_reader_extract_file_to_heap(&zip, "Metadata/project_settings.config", &size, 0);
+            mz_zip_reader_end(&zip);
+            if (!data)
+                return {};
+            const auto config = QJsonDocument::fromJson(QByteArray::fromRawData(
+                static_cast<const char *>(data), qsizetype(size))).object();
+            mz_free(data);
+            return config;
+        };
+        const auto project = tmpDir.filePath("proj.3mf");
+        const auto before = projectSettings(project);
+        QCOMPARE(before.value("post_process").toArray(), QJsonArray{"external-project-marker"});
+        const auto copy = tmpDir.filePath("reopened.3mf");
+        const auto reopened = runCli({"--load", project, "--export-3mf", copy,
+                                      "--output-dir", tmpDir.path()}, 120000);
+        QVERIFY2(reopened.exitCode == 0, qPrintable(reopened.stderr_));
+        const auto after = projectSettings(copy);
+        QCOMPARE(after.value("wall_loops").toVariant().toInt(), 3);
+        QVERIFY(!after.contains("post_process") || after.value("post_process") == QJsonArray{});
     }
 
     void testExportSlicedataRequiresSlice()

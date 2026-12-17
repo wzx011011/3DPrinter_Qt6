@@ -2261,7 +2261,7 @@ bool ConfigViewModel::saveEditedPresetAs(int category, const QString &name, bool
   // A user copy must remain loadable after the source project closes.
   if (!projectOnly && presetService_->isProjectPreset(parent))
     parent.clear();
-  if (!presetService_->savePresetBatch({{category, target, values, parent, replace}}, projectOnly))
+  if (!presetService_->savePresetBatch({{category, target, values, parent, replace, source}}, projectOnly))
     return fail(tr("Failed to save preset '%1' to disk.").arg(target));
   setCurrentPresetTierValue(tier, target);
   refreshPresetDerivedState();
@@ -4879,7 +4879,7 @@ bool ConfigViewModel::applyNewProjectPresets(NewProjectPresetAction action,
              || presetService_->hasPreset(tier.target))
       return false;
     const QString parent = replace ? presetService_->presetInherits(tier.current) : tier.current;
-    writes.append({tier.category, tier.target, tier.result, parent, replace});
+    writes.append({tier.category, tier.target, tier.result, parent, replace, tier.current});
   }
   if (action == NewProjectPresetAction::Save && !presetService_->savePresetBatch(writes))
     return false;
@@ -5262,6 +5262,15 @@ void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
     }
     printPresetValues_[key] = it.value();
   }
+  // The file can select a local preset as well as specify its own scripts.
+  // Suppress both only in the project editing copy. A later manual edit or
+  // explicit preset choice may configure post-processing again.
+  const auto scripts = QStringLiteral("post_process");
+  const bool ignored = owzx::clearImportedScripts(printPresetValues_);
+  if (printerPresetValues_.contains(scripts) || filamentPresetValues_.contains(scripts))
+    printPresetValues_[scripts] = QStringList{};
+  if (ignored)
+    emit projectScriptsIgnored();
   if (!config.isEmpty())
   {
     // Project overlays are unsaved work: a background preset-store reload

@@ -1831,7 +1831,7 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
     if(BUILD_TESTING)
         find_package(Qt6 REQUIRED COMPONENTS Test)
         qt_add_executable(CliTests tests/CliTests.cpp)
-        target_link_libraries(CliTests PRIVATE Qt6::Test)
+        target_link_libraries(CliTests PRIVATE Qt6::Test miniz_from_source)
         target_compile_definitions(CliTests PRIVATE
             QT_TESTCASE_SOURCEDIR="${CMAKE_SOURCE_DIR}"
         )

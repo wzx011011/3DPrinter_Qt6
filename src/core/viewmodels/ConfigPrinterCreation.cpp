@@ -112,7 +112,7 @@ bool ConfigViewModel::createPrinterWithTemplates(const QString &name, const QStr
 
   // PresetCollection::clone_presets resolves the base before detaching it.
   // Publish the printer and all of its selections in a single transaction.
-  QList<PresetService::PresetSaveRequest> batch{{PresetService::PrinterCat, target, printer, {}, overwrite}};
+  QList<PresetService::PresetSaveRequest> batch{{PresetService::PrinterCat, target, printer, {}, overwrite, base}};
   const auto collect = [&](int category, const QStringList &templates) {
     for (const QString &source : templates) {
       if (!presetService_->hasPreset(source) || presetService_->presetCategory(source) != category)
@@ -125,7 +125,7 @@ bool ConfigViewModel::createPrinterWithTemplates(const QString &name, const QStr
         return false;
       Values values = presetService_->presetValues(source);
       values["compatible_printers"] = QStringList{target};
-      batch.append({category, copy, values, {}, exists});
+      batch.append({category, copy, values, {}, exists, source});
     }
     return true;
   };
