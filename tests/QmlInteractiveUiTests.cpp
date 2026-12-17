@@ -11644,6 +11644,10 @@ void QmlInteractiveUiTests::cadModelingTimelineAndProviderPresets()
   QVERIFY(viewport != nullptr);
   const bool nativeMetal = (qEnvironmentVariableIntValue("OWZX_UI_NATIVE_METAL") == 1);
   if (nativeMetal) {
+    window->setPosition(120, 60);
+    window->raise();
+    window->requestActivate();
+    QTest::qWaitForWindowExposed(window, 5000);
     QCOMPARE(QGuiApplication::platformName(), QStringLiteral("cocoa"));
     QVERIFY(window->isExposed());
     QCOMPARE(window->rendererInterface()->graphicsApi(), QSGRendererInterface::Metal);
