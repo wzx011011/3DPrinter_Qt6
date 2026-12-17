@@ -252,6 +252,8 @@ void BackendContext::applyLanguage(int idx)
     delete m_translator;
     m_translator = nullptr;
   }
+  if (configViewModel_)
+    configViewModel_->setDisplayLanguage(QString::fromLatin1(kLangCodes[idx]));
   emit languageChanged();
   // WR-06: tr("未命名") 占位符在 displayProjectTitle 内惰性求值，需要显式 emit
   // displayProjectTitleChanged 让 QML 绑定重新求值并刷新本地化占位符。

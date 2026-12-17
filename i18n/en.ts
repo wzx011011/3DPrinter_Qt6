@@ -8270,7 +8270,7 @@ Deleting it will break those components and mark the mixed rows as invalid. Cont
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/Legend.qml" line="246" />
             <source>走线类型</source>
-            <translation>Travel Type</translation>
+            <translation>Line Type</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/Legend.qml" line="247" />
@@ -16097,7 +16097,7 @@ Note: after closing this dialog, the newly modified preset will be selected in t
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="63" />
             <source>走线类型</source>
-            <translation>Travel Type</translation>
+            <translation>Line Type</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="64" />
@@ -24893,6 +24893,145 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
             <translation>The travel acceleration setting exceeds the printer's maximum travel acceleration (machine_max_acceleration_travel).
 Orca will automatically cap the travel acceleration speed to ensure it doesn't surpass the printer's capabilities.
 You can adjust the machine_max_acceleration_travel value in your printer's configuration to get higher speeds.</translation>
+        </message>
+    </context>
+    <context>
+        <name>PreviewMotion</name>
+        <message>
+            <source>Bottom surface</source>
+            <translation>Bottom surface</translation>
+        </message>
+        <message>
+            <source>Bridge</source>
+            <translation>Bridge</translation>
+        </message>
+        <message>
+            <source>Brim</source>
+            <translation>Brim</translation>
+        </message>
+        <message>
+            <source>Color Change</source>
+            <translation>Color Change</translation>
+        </message>
+        <message>
+            <source>Custom</source>
+            <translation>Custom</translation>
+        </message>
+        <message>
+            <source>Extrude</source>
+            <translation>Extrude</translation>
+        </message>
+        <message>
+            <source>Extruder %1</source>
+            <translation>Extruder %1</translation>
+        </message>
+        <message>
+            <source>Flushed</source>
+            <translation>Flushed</translation>
+        </message>
+        <message>
+            <source>Gap infill</source>
+            <translation>Gap infill</translation>
+        </message>
+        <message>
+            <source>Inner wall</source>
+            <translation>Inner wall</translation>
+        </message>
+        <message>
+            <source>Internal bridge</source>
+            <translation>Internal bridge</translation>
+        </message>
+        <message>
+            <source>Internal solid infill</source>
+            <translation>Internal solid infill</translation>
+        </message>
+        <message>
+            <source>Ironing</source>
+            <translation>Ironing</translation>
+        </message>
+        <message>
+            <source>Mixed</source>
+            <translation>Mixed</translation>
+        </message>
+        <message>
+            <source>Model</source>
+            <translation>Model</translation>
+        </message>
+        <message>
+            <source>Outer wall</source>
+            <translation>Outer wall</translation>
+        </message>
+        <message>
+            <source>Overhang wall</source>
+            <translation>Overhang wall</translation>
+        </message>
+        <message>
+            <source>Pause</source>
+            <translation>Pause</translation>
+        </message>
+        <message>
+            <source>Prime tower</source>
+            <translation>Prime tower</translation>
+        </message>
+        <message>
+            <source>Retract</source>
+            <translation>Retract</translation>
+        </message>
+        <message>
+            <source>Seam</source>
+            <translation>Seam</translation>
+        </message>
+        <message>
+            <source>Skirt</source>
+            <translation>Skirt</translation>
+        </message>
+        <message>
+            <source>Sparse infill</source>
+            <translation>Sparse infill</translation>
+        </message>
+        <message>
+            <source>Support</source>
+            <translation>Support</translation>
+        </message>
+        <message>
+            <source>Support interface</source>
+            <translation>Support interface</translation>
+        </message>
+        <message>
+            <source>Support transition</source>
+            <translation>Support transition</translation>
+        </message>
+        <message>
+            <source>Template</source>
+            <translation>Template</translation>
+        </message>
+        <message>
+            <source>Tool Change</source>
+            <translation>Tool Change</translation>
+        </message>
+        <message>
+            <source>Top surface</source>
+            <translation>Top surface</translation>
+        </message>
+        <message>
+            <source>Tower</source>
+            <translation>Tower</translation>
+        </message>
+        <message>
+            <source>Travel</source>
+            <translation>Travel</translation>
+        </message>
+        <message>
+            <source>Unknown</source>
+            <translation>Unknown</translation>
+        </message>
+        <message>
+            <source>Unretract</source>
+            <translation>Unretract</translation>
+        </message>
+        <message>
+            <source>Wipe</source>
+            <translation>Wipe</translation>
         </message>
     </context>
 </TS>

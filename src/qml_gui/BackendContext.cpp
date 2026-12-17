@@ -401,6 +401,7 @@ BackendContext::BackendContext(QObject *parent)
   auto *undoManager = new UndoRedoManager(this);
   editorViewModel_->setUndoRedoManager(undoManager);
   previewViewModel_ = new PreviewViewModel(projectService_, sliceService_, this);
+  connect(this, &BackendContext::languageChanged, previewViewModel_, &PreviewViewModel::retranslatePreview);
   previewViewModel_->setSceneRenderStore(sceneRenderStore_);
   // Forward only shell-relevant fine-grained signals into BackendContext::stateChanged
   // so high-frequency gizmo/tool/preview updates never wake global shell bindings.

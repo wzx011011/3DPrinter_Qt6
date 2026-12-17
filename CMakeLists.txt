@@ -1874,3 +1874,22 @@ qt_add_translations(TARGETS ${owzx_translation_targets}
         i18n/de.ts
         i18n/fr.ts
 )
+
+# Load upstream option labels separately from application translations.
+# The PO files have an empty Qt context and must never override UI strings.
+set(_option_catalog_dir "${CMAKE_CURRENT_BINARY_DIR}/option_i18n")
+set(_option_catalogs)
+foreach(_lang IN ITEMS de fr ja ko)
+    set(_po "${OWZX_UPSTREAM_ROOT}/localization/i18n/${_lang}/OrcaSlicer_${_lang}.po")
+    set(_qm "${_option_catalog_dir}/${_lang}.qm")
+    add_custom_command(OUTPUT "${_qm}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_option_catalog_dir}"
+        COMMAND Qt6::lconvert -i "${_po}" -o "${_qm}"
+        DEPENDS "${_po}" Qt6::lconvert
+        VERBATIM)
+    list(APPEND _option_catalogs "${_qm}")
+endforeach()
+foreach(_target IN LISTS owzx_translation_targets)
+    qt_add_resources(${_target} "option_catalogs_${_target}"
+        PREFIX "/option_i18n" BASE "${_option_catalog_dir}" FILES ${_option_catalogs})
+endforeach()

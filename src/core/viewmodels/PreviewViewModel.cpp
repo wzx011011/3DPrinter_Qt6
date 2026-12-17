@@ -11,6 +11,7 @@
 #include "core/services/SliceService.h"
 
 #include <QColor>
+#include <QCoreApplication>
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -50,7 +51,11 @@ constexpr double kPlaybackSpeedMin = 0.25;
 constexpr double kPlaybackSpeedMax = 8.0;
 
 const char *kFilamentSplitKeys[4] = {"model", "support", "flushed", "tower"};
-const char *kFilamentSplitLabels[4] = {"Model", "Support", "Flushed", "Tower"};
+constexpr const char *kFilamentSplitLabels[] = {
+    QT_TRANSLATE_NOOP("PreviewMotion", "Model"),
+    QT_TRANSLATE_NOOP("PreviewMotion", "Support"),
+    QT_TRANSLATE_NOOP("PreviewMotion", "Flushed"),
+    QT_TRANSLATE_NOOP("PreviewMotion", "Tower")};
 
 QString formatTime(float totalSecs)
 {
@@ -93,49 +98,59 @@ QString displayTotalTime(const QString &normal, const OWzx::PreviewRenderPackage
   return seconds > 0.f ? formatTime(seconds * 1.4f) : normal;
 }
 
+QString motionText(const char *source)
+{
+  return QCoreApplication::translate("PreviewMotion", source);
+}
+
 QString moveTypeToString(int kind)
 {
   switch (kind)
   {
-    case PreviewKindExtrude:    return QStringLiteral("Extrude");
-    case PreviewKindTravel:     return QStringLiteral("Travel");
-    case PreviewKindRetract:    return QStringLiteral("Retract");
-    case PreviewKindUnretract:  return QStringLiteral("Unretract");
-    case PreviewKindWipe:       return QStringLiteral("Wipe");
-    case PreviewKindSeam:       return QStringLiteral("Seam");
-    case PreviewKindToolChange: return QStringLiteral("Tool change");
-    default:                    return QStringLiteral("Unknown");
+    case PreviewKindExtrude: return motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Extrude"));
+    case PreviewKindTravel: return motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Travel"));
+    case PreviewKindRetract: return motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Retract"));
+    case PreviewKindUnretract: return motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Unretract"));
+    case PreviewKindWipe: return motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Wipe"));
+    case PreviewKindSeam: return motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Seam"));
+    case PreviewKindToolChange: return motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Tool Change"));
+    default: return motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Unknown"));
   }
 }
 
+// Indexed by the renderer's canonical role. Never use translated text as a
+// parser key: e.g. upstream displays "Internal bridge" for "Internal Bridge".
 QString moveRoleToString(int role)
 {
-  static const QList<QString> labels = [] {
-    QList<QString> l;
-    l.reserve(PreviewStyle::kRoleCount);
-    l.push_back(QStringLiteral("Unknown"));
-    l.push_back(QStringLiteral("Inner wall"));
-    l.push_back(QStringLiteral("Outer wall"));
-    l.push_back(QStringLiteral("Overhang wall"));
-    l.push_back(QStringLiteral("Sparse infill"));
-    l.push_back(QStringLiteral("Internal solid infill"));
-    l.push_back(QStringLiteral("Top surface"));
-    l.push_back(QStringLiteral("Ironing"));
-    l.push_back(QStringLiteral("Bridge"));
-    l.push_back(QStringLiteral("Gap infill"));
-    l.push_back(QStringLiteral("Skirt"));
-    l.push_back(QStringLiteral("Support"));
-    l.push_back(QStringLiteral("Support interface"));
-    l.push_back(QStringLiteral("Prime tower"));
-    l.push_back(QStringLiteral("Custom"));
-    l.push_back(QStringLiteral("Bottom surface"));
-    l.push_back(QStringLiteral("Internal bridge"));
-    l.push_back(QStringLiteral("Brim"));
-    l.push_back(QStringLiteral("Support transition"));
-    l.push_back(QStringLiteral("Mixed"));
-    return l;
-  }();
-  return (role >= 0 && role < labels.size()) ? labels[role] : labels[0];
+  static constexpr const char *labels[] = {
+      QT_TRANSLATE_NOOP("PreviewMotion", "Unknown"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Inner wall"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Outer wall"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Overhang wall"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Sparse infill"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Internal solid infill"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Top surface"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Ironing"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Bridge"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Gap infill"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Skirt"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Support"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Support interface"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Prime tower"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Custom"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Bottom surface"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Internal bridge"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Brim"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Support transition"),
+      QT_TRANSLATE_NOOP("PreviewMotion", "Mixed")};
+  static_assert(std::size(labels) == PreviewStyle::kRoleCount);
+  return motionText(labels[role >= 0 && role < PreviewStyle::kRoleCount ? role : 0]);
+}
+
+int roleIndexForKey(const QString &key)
+{
+  const int role = PreviewStyle::roleForType(key);
+  return PreviewStyle::roleLabel(role) == key ? role : -1;
 }
 
 QString formatTimeDhms(float secs)
@@ -1802,7 +1817,7 @@ QVariantList PreviewViewModel::filamentSplit() const
     }
     QVariantMap row;
     row.insert(QStringLiteral("key"), QString::fromLatin1(kFilamentSplitKeys[i]));
-    row.insert(QStringLiteral("label"), QString::fromLatin1(kFilamentSplitLabels[i]));
+    row.insert(QStringLiteral("label"), motionText(kFilamentSplitLabels[i]));
     row.insert(QStringLiteral("lengthM"), lengthMm / 1000.0);
     row.insert(QStringLiteral("weightG"), grams);
     row.insert(QStringLiteral("lengthText"), formatFilamentLength(lengthMm));
@@ -1844,7 +1859,7 @@ QVariantList PreviewViewModel::extruderVisibilities() const
   {
     QVariantMap row;
     row.insert(QStringLiteral("extruderId"), id);
-    row.insert(QStringLiteral("label"), QStringLiteral("Extruder %1").arg(id + 1));
+    row.insert(QStringLiteral("label"), motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Extruder %1")).arg(id + 1));
     row.insert(QStringLiteral("color"),
                PreviewStyle::colorHex(PreviewStyle::effectiveExtruderColor(id, configured)));
     row.insert(QStringLiteral("visible"), isExtruderVisible(id));
@@ -1932,7 +1947,7 @@ QVariantList PreviewViewModel::roleVisibilities() const
     const QString color = PreviewStyle::colorHex({c[0], c[1], c[2]});
     QVariantMap row;
     row.insert(QStringLiteral("roleIndex"), role);
-    row.insert(QStringLiteral("label"), QString::fromUtf8(PreviewStyle::kRoleLabels[role]));
+    row.insert(QStringLiteral("label"), moveRoleToString(role));
     row.insert(QStringLiteral("color"), color);
     row.insert(QStringLiteral("visible"), m_roleVisibility[size_t(role)]);
     const double secs = activePackage_ ? activePackage_->roleTimeByIndex.value(role, 0.0) : 0.0;
@@ -1984,12 +1999,12 @@ QVariantList PreviewViewModel::customGcodeRows() const
     row.insert(QStringLiteral("type"), [tc]() {
       switch (tc.type)
       {
-        case OWzx::TickType::PausePrint:  return QStringLiteral("Pause");
-        case OWzx::TickType::CustomGcode: return QStringLiteral("Custom");
-        case OWzx::TickType::Template:    return QStringLiteral("Template");
-        case OWzx::TickType::ToolChange:  return QStringLiteral("Tool change");
-        case OWzx::TickType::ColorChange: return QStringLiteral("Color change");
-        default:                          return QStringLiteral("Custom");
+        case OWzx::TickType::PausePrint:  return motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Pause"));
+        case OWzx::TickType::CustomGcode: return motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Custom"));
+        case OWzx::TickType::Template:    return motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Template"));
+        case OWzx::TickType::ToolChange:  return motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Tool Change"));
+        case OWzx::TickType::ColorChange: return motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Color Change"));
+        default:                          return motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Custom"));
       }
     }());
     row.insert(QStringLiteral("layer"), tc.tick);
@@ -2039,6 +2054,7 @@ void PreviewViewModel::resetPreviewState()
     m_sceneRenderStore->clearPreviewSnapshot();
   legendItems_.clear();
   m_roleTimes.clear();
+  m_roleTimesStealth.clear();
   m_legendRoleColumns.clear();
   m_legendGradientStops.clear();
 
@@ -2115,7 +2131,7 @@ void PreviewViewModel::buildRoleTimeBreakdown(const QHash<QString, double> &role
 {
   m_roleTimes.clear();
   m_roleTimesStealth.clear();
-  static const QHash<QString, QString> roleLabels = {
+  const QHash<QString, QString> roleLabels = {
       {QStringLiteral("WALL-INNER"),        tr("内壁")},
       {QStringLiteral("WALL-OUTER"),        tr("外壁")},
       {QStringLiteral("WALL"),              tr("墙壁")},
@@ -2139,7 +2155,9 @@ void PreviewViewModel::buildRoleTimeBreakdown(const QHash<QString, double> &role
   for (auto it = roleTimeAccum.cbegin(); it != roleTimeAccum.cend(); ++it)
   {
     RoleTimeEntry entry;
-    entry.name = roleLabels.value(it.key(), it.key());
+    entry.roleIndex = roleIndexForKey(it.key());
+    entry.name = entry.roleIndex >= 0 ? moveRoleToString(entry.roleIndex)
+                                      : roleLabels.value(it.key(), it.key());
     entry.timeSecs = it.value();
     m_roleTimes.append(entry);
   }
@@ -2156,8 +2174,8 @@ void PreviewViewModel::buildRoleTimeBreakdown(const QHash<QString, double> &role
       if (it.value() <= 0.0)
         continue;
       RoleTimeEntry entry;
-      entry.name = QString::fromUtf8(PreviewStyle::kRoleLabels
-          [qBound(0, it.key(), int(PreviewStyle::kRoleCount) - 1)]);
+      entry.roleIndex = qBound(0, it.key(), int(PreviewStyle::kRoleCount) - 1);
+      entry.name = moveRoleToString(entry.roleIndex);
       entry.timeSecs = it.value();
       m_roleTimesStealth.append(entry);
     }
@@ -2171,6 +2189,18 @@ const QList<PreviewViewModel::RoleTimeEntry> &PreviewViewModel::activeRoleTimes(
   if (stealthMode_ && !m_roleTimesStealth.isEmpty())
     return m_roleTimesStealth;
   return m_roleTimes;
+}
+
+QVariantList PreviewViewModel::roleTimeRows() const
+{
+  QVariantList rows;
+  const int count = std::min(8, roleTimeCount());
+  rows.reserve(count);
+  for (int i = 0; i < count; ++i)
+    rows.append(QVariantMap{{QStringLiteral("name"), roleTimeName(i)},
+                            {QStringLiteral("value"), roleTimeValue(i)},
+                            {QStringLiteral("percent"), roleTimePercent(i)}});
+  return rows;
 }
 
 int PreviewViewModel::roleTimeCount() const { return activeRoleTimes().size(); }
@@ -2480,6 +2510,22 @@ quint64 PreviewViewModel::legendCacheKey(int mode, float minV, float maxV) const
   return key;
 }
 
+void PreviewViewModel::retranslatePreview()
+{
+  // Refresh presentation data only. Keep the package, view state and filters.
+  if (activePackage_)
+  {
+    buildRoleTimeBreakdown(activePackage_->roleTimeAccum);
+    updateToolPositionData();
+    if (hasRenderablePreview_)
+      buildLegendItems(viewModeIndex_, m_lastViewState.minValue, m_lastViewState.maxValue);
+    emit cursorChanged();
+    emit gcodeWindowChanged();
+  }
+  emit statisticsAndLegendChanged();
+  emit viewOptionsChanged();
+}
+
 void PreviewViewModel::refreshLegend(int mode, float minV, float maxV)
 {
   const quint64 key = legendCacheKey(mode, minV, maxV);
@@ -2560,20 +2606,12 @@ void PreviewViewModel::buildLegendItems(int mode, float minV, float maxV)
   if (mode == VT_LineType)
   {
     m_legendRoleColumns.clear();
-    auto roleIndexFromLabel = [](const QString &label) {
-      for (int r = 0; r < PreviewStyle::kRoleCount; ++r)
-      {
-        if (QString::fromUtf8(PreviewStyle::kRoleLabels[r]) == label)
-          return r;
-      }
-      return -1;
-    };
     double roleTimeTotal = 0.0;
     for (const auto &entry : m_roleTimes)
       roleTimeTotal += entry.timeSecs;
     for (const auto &entry : m_roleTimes)
     {
-      const int roleIdx = roleIndexFromLabel(entry.name);
+      const int roleIdx = entry.roleIndex;
       QString colorHex = QStringLiteral("#53D890");
       if (roleIdx >= 0 && roleIdx < PreviewStyle::kRoleCount)
       {
@@ -2606,25 +2644,27 @@ void PreviewViewModel::buildLegendItems(int mode, float minV, float maxV)
       for (auto it = activePackage_->featureCount.cbegin(); it != activePackage_->featureCount.cend(); ++it)
       {
         QString color = QStringLiteral("#53D890");
-        for (int r = 0; r < PreviewStyle::kRoleCount; ++r)
+        QString label = it.key();
+        const int role = roleIndexForKey(it.key());
+        if (role >= 0)
         {
-          if (it.key() == QString::fromUtf8(PreviewStyle::kRoleLabels[r]))
-          {
-            const auto &c = PreviewStyle::kRoleColors[r];
-            color = PreviewStyle::colorHex({c[0], c[1], c[2]});
-            break;
-          }
+          const auto &c = PreviewStyle::kRoleColors[role];
+          color = PreviewStyle::colorHex({c[0], c[1], c[2]});
+          label = moveRoleToString(role);
         }
-        for (int k = 1; k <= 6; ++k)
+        else
         {
-          if (it.key() == PreviewStyle::kindFeatureLabel(k))
+          for (int k = PreviewKindTravel; k <= PreviewKindToolChange; ++k)
           {
+            if (it.key() != PreviewStyle::kindFeatureLabel(k))
+              continue;
             const float *kc = PreviewStyle::kindBaseColor(k);
             color = PreviewStyle::colorHex({kc[0], kc[1], kc[2]});
+            label = moveTypeToString(k);
             break;
           }
         }
-        legendItems_.append(legendItem(it.key(), color, it.value()));
+        legendItems_.append(legendItem(label, color, it.value()));
       }
     }
   }
@@ -2658,7 +2698,7 @@ void PreviewViewModel::buildLegendItems(int mode, float minV, float maxV)
       // GCodeViewer.cpp:4923); filament_settings_id is a 0-based list, so
       // extruder id pairs with presetNames[id] (the previous id-1 pairing
       // shifted every preset name onto the wrong slot).
-      QString label = QStringLiteral("Extruder %1").arg(id + 1);
+      QString label = motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Extruder %1")).arg(id + 1);
       if (id >= 0 && id < presetNames.size())
         label += QStringLiteral(" (%1)").arg(presetNames.at(id));
       int cnt = 0;

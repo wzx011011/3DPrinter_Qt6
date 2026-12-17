@@ -777,3 +777,17 @@ macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过�
 - `build/mac62metal-8sz5wZ` 在 macOS 27.0 隔离 Cocoa/Metal 窗口复跑。第 1、6、1 盘从请求预览到后续交换分别为 109、63、59 ms，含轮询。第 6 盘截图显示一条带预览与导出按钮的成功通知，以及两盘相同警告合并的中文提示。实点预览通过，未操作系统保存框。
 - 官方桌面互导另用 `build/mac61official-CfApJf` 的独立 HOME、临时目录与 --datadir，沙箱限制实际用户目录访问和 IP 收发。官方 2.5.3 日志确认加载测试工艺 OWzx Interop，OWzx 导出四项与单项包。窗口内容未提供系统菜单，待打开官方导入对话框。未将此计为互导通过。
 - `build/mac62checked-mJV0VJ` 复验离屏 29/29，QtTest 合计 1,394 通过，零失败与跳过。五个非中文目录各覆盖 3,815 源串。对照 MAC-61 三轮中位数，200 万面加载 48 → 49 ms，40 万面切片 487 → 480 ms，预览解析 34 → 34 ms。临时签名 DMG SHA-256 为 `159e6e97f57578e4e16b75dd6a3aa60b7a97de8fb22804a0645579787e443c65`，283 个 arm64 文件通过，隔离安装 CLI 工程往返并导出 248,476 字节。
+
+### MAC-63 预览图例与 MAC-64 预设和页签
+
+- 对照 GCodeViewer.cpp 的角色与移动提示、IMSlider.cpp 的层号和 Z 值。保留原始解析键、过滤编号与包，按当前语言刷新展示、统计和光标。展开时将两端读数放在图例上方，折叠时保留跟随把手的读数。实测 `build/mac63metal-7PNWrG` 的热切换暴露了预设框回到分组标题。
+- `build/mac64-eh67NZ` 复现窄栏翻页后由延迟定位重置，宽 230、内容宽 416、点击后位置仍为 0。`build/mac64-7h9QHS` 修复后为 186。复用 previewPlateSwitchRendersActiveResult，检查中英中三种预设显示、合并配置、内部实心填充与内部桥接、过滤掩码、徽标与表头以及鼠标翻页和方向键导航。配置比较只证明此场景下合并配置未变化，双盘切片使用测试配置。
+- macOS 27.0 原生窗口 `build/mac64metal-sTC1fJ` 通过。截图 `plate-b-en.png` 可核对英文机型、耗材及图例，`plate-b-narrow.png` 可核对 300 像素侧栏切换。第 1、6、1 盘请求预览到后续交换为 115、63、71 ms，含轮询。`build/mac64scale-NNj4Sz` 另跑 125% 与 150% 离屏缩放。窄栏机型文字及英文界面动态参数残留另见 MAC-65。
+
+### MAC-65 参数语言与窄栏布局
+
+- `build/mac64final-OazwEf` 首次全量 28/29。两个键盘场景在窗口关闭后仍执行页签定位。改为控件持有的单次 Timer，手动翻页取消定位。`build/mac65-vqJ9rR` 复跑两个键盘场景、语言与预览相关用例，含初始化和清理共 7 项通过。
+- `build/mac65metal-BrX29t` 原生 Metal 测试通过。抽查六种语言的层高、接缝枚举、喷嘴材质和原始选项值。第 1、6、1 盘请求预览到下一次观测到的换帧为 72、66、63 ms，含轮询。截图 `plate-b-narrow.png` 显示 300 像素侧栏内 K1C 可辨认，工艺四个按钮完整，作用域控件换行，多材料页可见。切换前已生成的通知仍使用生成时的语言。`build/mac65scale-npFZoI` 125% 和 150% 离屏复跑均通过。
+- 英、德、法、日、韩的 TS 严格审计各覆盖 3,849 源串。动态参数另用固定上游 PO 目录，未逐条审核译文。三轮 PerfBench 中位数对照 MAC-62，200 万面加载 49 → 49 ms、40 万面切片 480 → 475 ms、预览解析 34 → 34 ms。
+- `build/mac65final-AcfeSN` 全量构建通过，离屏 CTest 排除 VisualRegressionTests 后 29/29，269.49 秒。QtTest 1,394 项通过，零失败与跳过。临时签名 DMG SHA-256 为 `e0cad32311f9563ad1e208c5f38c439dbf3deacff00a33296f965c70f462da06`，两次隔离安装均检查 283 个 arm64 文件并从重开的工程导出 248,476 字节 G-code。
+- 第二次安装使用 `installed/gui` 独立配置、languageIndex=1 和 --skip-first-run，加载 jobs/input.stl。见 `installed/cold.png` 的 Layer height、Aligned、Brass 和 `installed/sliced.png` 的 100 层、末层 20 mm。原生保存框预填 jobs 和 input_PLA_20m9s，系统拒绝获取焦点，未确认 GUI 写盘。未复跑首启向导。

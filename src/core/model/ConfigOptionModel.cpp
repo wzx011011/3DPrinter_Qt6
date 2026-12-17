@@ -13,6 +13,7 @@
 #include <QDebug>
 #include <QPair>
 #include <QVector>
+#include <QTranslator>
 #include <climits>
 #include <limits>
 #include <initializer_list>
@@ -86,6 +87,60 @@ static QString pageForCategory(const QString &cat)
   return map.value(cat, QStringLiteral("Other"));
 }
 
+void ConfigOptionModel::setDisplayLanguage(const QString &code, const QTranslator *catalog)
+{
+  if (m_displayLanguage == code && m_catalog == catalog)
+    return;
+  m_displayLanguage = code;
+  m_catalog = catalog;
+  if (!m_options.isEmpty())
+    emit dataChanged(index(0), index(m_options.size() - 1),
+                     {DisplayLabelRole, LineLabelRole, SubLabelRole, EnumLabelsRole, TooltipRole});
+  emit displayLanguageChanged();
+}
+
+QString ConfigOptionModel::translated(const QString &source) const
+{
+  if (source.isEmpty() || !m_catalog || m_displayLanguage == QLatin1String("en"))
+    return source;
+  const QString label = m_catalog->translate("", source.toUtf8().constData());
+  return label.isEmpty() ? source : label;
+}
+
+QString ConfigOptionModel::displayLabel(const ConfigOption &option) const
+{
+  if (m_displayLanguage == QLatin1String("zh_CN"))
+    return OptionLabelTable::rowLabels().value(option.key, option.label);
+  return translated(option.label);
+}
+
+QString ConfigOptionModel::enumLabel(const ConfigOption &option, int index) const
+{
+  const auto &raw = option.enumLabels.at(index);
+  if (option.translateEnumLabels)
+    return m_displayLanguage == QLatin1String("zh_CN") ? zhEnumLabel(raw) : translated(raw);
+  // A dynamic filament list has a translated slot zero followed by user
+  // material names. Never interpret those names as translation keys.
+  if (index == 0 && option.enumIntValues && option.enumValues.value(0) == QLatin1String("0")
+      && raw == QStringLiteral("默认") && m_displayLanguage != QLatin1String("zh_CN"))
+    return translated(QStringLiteral("Default"));
+  return raw;
+}
+
+int ConfigOptionModel::enumLabelIndex(const ConfigOption &option, const QString &text) const
+{
+  // Callers check serialized values first. Keep accepting English schema
+  // defaults and labels from older zh_CN profiles after a language change.
+  const int raw = option.enumLabels.indexOf(text);
+  if (raw >= 0)
+    return raw;
+  for (int i = 0; i < option.enumLabels.size(); ++i)
+    if (enumLabel(option, i) == text ||
+        (option.translateEnumLabels && zhEnumLabel(option.enumLabels.at(i)) == text))
+      return i;
+  return -1;
+}
+
 int ConfigOptionModel::rowCount(const QModelIndex &parent) const
 {
   return parent.isValid() ? 0 : m_options.size();
@@ -122,7 +177,7 @@ QVariant ConfigOptionModel::data(const QModelIndex &index, int role) const
   case StepRole:
     return o.step;
   case EnumLabelsRole:
-    return o.enumLabels;
+    return optEnumLabelsList(index.row());
   case CategoryRole:
     return o.category;
   case GroupRole:
@@ -134,7 +189,7 @@ QVariant ConfigOptionModel::data(const QModelIndex &index, int role) const
   case DirtyRole:
     return m_dirtyKeys.contains(o.key);
   case TooltipRole:
-    return o.tooltip;
+    return translated(o.tooltip);
   case ModeRole:
     return o.mode;
   case NullableRole:
@@ -144,9 +199,7 @@ QVariant ConfigOptionModel::data(const QModelIndex &index, int role) const
   case SidetextRole:
     return o.sidetext;
   case DisplayLabelRole:
-    // zh_CN row label table (former OptionLabels.js ROW_LABELS); keys outside
-    // the table fall back to the model label.
-    return OptionLabelTable::rowLabels().value(o.key, o.label);
+    return displayLabel(o);
   case UnitRole:
     return optUnit(index.row());
   case ValueSourceRole:
@@ -162,7 +215,10 @@ QVariant ConfigOptionModel::data(const QModelIndex &index, int role) const
   case LineHeadRole:
     return m_lineHeadByKey.value(o.key);
   case LineLabelRole:
-    return m_lineLabelByHead.value(o.key);
+  {
+    const auto labels = m_lineLabelByHead.value(o.key);
+    return m_displayLanguage == QLatin1String("zh_CN") ? labels.first : translated(labels.second);
+  }
   case OverrideRole:
   {
     const auto it = m_overrideStates.constFind(o.key);
@@ -175,7 +231,17 @@ QVariant ConfigOptionModel::data(const QModelIndex &index, int role) const
   case InheritedValueRole:
     return m_overrideStates.value(o.key).value(QStringLiteral("inheritedValue"));
   case SubLabelRole:
-    return lineSubLabels().value(o.key, OptionLabelTable::rowLabels().value(o.key, o.label));
+    if (m_displayLanguage == QLatin1String("zh_CN"))
+      return lineSubLabels().value(o.key, displayLabel(o));
+    // TabFilament overrides the chamber pair; other sublabels come from
+    // ConfigOptionDef::label, including empty labels on checkbox controls.
+    if (o.key == QLatin1String("chamber_temperature"))
+      return translated(QStringLiteral("Target"));
+    if (o.key == QLatin1String("chamber_minimal_temperature"))
+      return translated(QStringLiteral("Minimal"));
+    if (lineSubLabels().contains(o.key) && lineSubLabels().value(o.key).isEmpty())
+      return QString{};
+    return translated(o.label);
   case EnumValuesRole:
     return o.enumValues;
   case EnumColorsRole:
@@ -287,8 +353,8 @@ QString ConfigOptionModel::optEnumLabel(int i, int j) const
 {
   if (i < 0 || i >= m_options.size())
     return {};
-  const auto &e = m_options[i].enumLabels;
-  return (j >= 0 && j < e.size()) ? e[j] : QString{};
+  const auto &o = m_options[i];
+  return (j >= 0 && j < o.enumLabels.size()) ? enumLabel(o, j) : QString{};
 }
 
 QStringList ConfigOptionModel::optEnumValuesList(int i) const
@@ -303,7 +369,14 @@ QStringList ConfigOptionModel::optEnumColorsList(int i) const
 
 QStringList ConfigOptionModel::optEnumLabelsList(int i) const
 {
-  return (i >= 0 && i < m_options.size()) ? m_options[i].enumLabels : QStringList{};
+  if (i < 0 || i >= m_options.size())
+    return {};
+  const auto &o = m_options[i];
+  QStringList labels;
+  labels.reserve(o.enumLabels.size());
+  for (int j = 0; j < o.enumLabels.size(); ++j)
+    labels.append(enumLabel(o, j));
+  return labels;
 }
 
 QString ConfigOptionModel::optUnit(int i) const
@@ -335,7 +408,7 @@ QString ConfigOptionModel::optUnit(int i) const
 
 QString ConfigOptionModel::optTooltip(int i) const
 {
-  return (i >= 0 && i < m_options.size()) ? m_options[i].tooltip : QString{};
+  return (i >= 0 && i < m_options.size()) ? translated(m_options[i].tooltip) : QString{};
 }
 
 int ConfigOptionModel::optMode(int i) const
@@ -1280,7 +1353,7 @@ QString ConfigOptionModel::openEnumText(int row, const QVariant &value) const
   if (v.typeId() == QMetaType::Double)
     text = QString::number(v.toDouble(), 'g', 12);
   const int index = o.enumValues.indexOf(text);
-  return index >= 0 && index < o.enumLabels.size() ? o.enumLabels.at(index) : text;
+  return index >= 0 && index < o.enumLabels.size() ? enumLabel(o, index) : text;
 }
 
 bool ConfigOptionModel::parseOpenEnumValue(int row, const QString &rawText, QVariant *parsed) const
@@ -1290,7 +1363,7 @@ bool ConfigOptionModel::parseOpenEnumValue(int row, const QString &rawText, QVar
   const ConfigOption &o = m_options[row];
   const QString text = rawText.trimmed();
   QString valueText = text;
-  const int labelIndex = o.enumLabels.indexOf(text);
+  const int labelIndex = o.enumValues.contains(text) ? -1 : enumLabelIndex(o, text);
   if (labelIndex >= 0 && labelIndex < o.enumValues.size())
     valueText = o.enumValues.at(labelIndex);
 
@@ -1354,9 +1427,7 @@ int ConfigOptionModel::enumValueIndex(int row, const QVariant &value) const
     const QString text = v.toString();
     int index = o.enumValues.indexOf(text);
     if (index < 0)
-      index = o.enumLabels.indexOf(text);
-    if (index < 0)
-      index = o.enumLabels.indexOf(zhEnumLabel(text)); // English def label (extractDefault)
+      index = enumLabelIndex(o, text);
     if (index >= 0)
       return index;
     bool isNumber = false;
@@ -1499,12 +1570,18 @@ void ConfigOptionModel::setDynamicEnumOptions(const QString &key,
   const QString targetType = openEnum ? QStringLiteral("enum_open") : QStringLiteral("enum");
   const QString targetBase =
       openEnum ? (intValues ? QStringLiteral("int") : QStringLiteral("string")) : QString();
-  if (o.type == targetType && o.openBase == targetBase && o.enumLabels == labels
+  // PrintConfig's input_shaping_type labels are exactly its value keys.
+  // Do not store the previous locale's labels when the dialect narrows them.
+  const bool shaper = key == QLatin1String("input_shaping_type");
+  const auto &sources = shaper ? values : labels;
+  if (o.type == targetType && o.openBase == targetBase && o.enumLabels == sources
+      && o.translateEnumLabels == shaper
       && o.enumValues == values && o.enumColors == colors && o.enumIntValues == intValues)
     return;
   o.type = targetType;
   o.openBase = targetBase;
-  o.enumLabels = labels;
+  o.enumLabels = sources;
+  o.translateEnumLabels = shaper;
   o.enumValues = values;
   o.enumColors = colors;
   o.enumIntValues = intValues;
@@ -1816,6 +1893,7 @@ namespace
   struct OptionLineDefinition
   {
     QString label;
+    QString source;
     QStringList keys;
   };
 
@@ -1823,32 +1901,32 @@ namespace
   {
     // TabPrint::build (Tab.cpp:2866-2877)
     static const QList<OptionLineDefinition> print = {
-        {QStringLiteral("悬垂速度"), {QStringLiteral("overhang_1_4_speed"), QStringLiteral("overhang_2_4_speed"),
+        {QStringLiteral("悬垂速度"), QStringLiteral("Overhang speed"), {QStringLiteral("overhang_1_4_speed"), QStringLiteral("overhang_2_4_speed"),
                                     QStringLiteral("overhang_3_4_speed"), QStringLiteral("overhang_4_4_speed")}},
-        {QStringLiteral("桥接"), {QStringLiteral("bridge_speed"), QStringLiteral("internal_bridge_speed")}},
+        {QStringLiteral("桥接"), QStringLiteral("Bridge"), {QStringLiteral("bridge_speed"), QStringLiteral("internal_bridge_speed")}},
     };
     // TabFilament::build (Tab.cpp:4309-4523)
     static const QList<OptionLineDefinition> filament = {
-        {QStringLiteral("建议喷嘴温度"), {QStringLiteral("nozzle_temperature_range_low"), QStringLiteral("nozzle_temperature_range_high")}},
-        {QStringLiteral("机箱温度"), {QStringLiteral("chamber_temperature"), QStringLiteral("chamber_minimal_temperature")}},
-        {QStringLiteral("喷嘴"), {QStringLiteral("nozzle_temperature_initial_layer"), QStringLiteral("nozzle_temperature")}},
-        {QStringLiteral("低温打印板（超强粘附）"), {QStringLiteral("supertack_plate_temp_initial_layer"), QStringLiteral("supertack_plate_temp")}},
-        {QStringLiteral("低温打印热床"), {QStringLiteral("cool_plate_temp_initial_layer"), QStringLiteral("cool_plate_temp")}},
-        {QStringLiteral("纹理的低温打印床"), {QStringLiteral("textured_cool_plate_temp_initial_layer"), QStringLiteral("textured_cool_plate_temp")}},
-        {QStringLiteral("工程材料热床"), {QStringLiteral("eng_plate_temp_initial_layer"), QStringLiteral("eng_plate_temp")}},
-        {QStringLiteral("光滑PEI板/高温板"), {QStringLiteral("hot_plate_temp_initial_layer"), QStringLiteral("hot_plate_temp")}},
-        {QStringLiteral("纹理PEI热床"), {QStringLiteral("textured_plate_temp_initial_layer"), QStringLiteral("textured_plate_temp")}},
-        {QStringLiteral("最小风扇速度阈值"), {QStringLiteral("fan_min_speed"), QStringLiteral("fan_cooling_layer_time")}},
-        {QStringLiteral("最大风扇速度阈值"), {QStringLiteral("fan_max_speed"), QStringLiteral("slow_down_layer_time")}},
-        {QStringLiteral("打印中"), {QStringLiteral("activate_air_filtration_during_print"), QStringLiteral("during_print_exhaust_fan_speed")}},
-        {QStringLiteral("完成打印"), {QStringLiteral("activate_air_filtration_on_completion"), QStringLiteral("complete_print_exhaust_fan_speed")}},
+        {QStringLiteral("建议喷嘴温度"), QStringLiteral("Recommended nozzle temperature"), {QStringLiteral("nozzle_temperature_range_low"), QStringLiteral("nozzle_temperature_range_high")}},
+        {QStringLiteral("机箱温度"), QStringLiteral("Chamber temperature"), {QStringLiteral("chamber_temperature"), QStringLiteral("chamber_minimal_temperature")}},
+        {QStringLiteral("喷嘴"), QStringLiteral("Nozzle"), {QStringLiteral("nozzle_temperature_initial_layer"), QStringLiteral("nozzle_temperature")}},
+        {QStringLiteral("低温打印板（超强粘附）"), QStringLiteral("Cool Plate (SuperTack)"), {QStringLiteral("supertack_plate_temp_initial_layer"), QStringLiteral("supertack_plate_temp")}},
+        {QStringLiteral("低温打印热床"), QStringLiteral("Cool Plate"), {QStringLiteral("cool_plate_temp_initial_layer"), QStringLiteral("cool_plate_temp")}},
+        {QStringLiteral("纹理的低温打印床"), QStringLiteral("Textured Cool Plate"), {QStringLiteral("textured_cool_plate_temp_initial_layer"), QStringLiteral("textured_cool_plate_temp")}},
+        {QStringLiteral("工程材料热床"), QStringLiteral("Engineering Plate"), {QStringLiteral("eng_plate_temp_initial_layer"), QStringLiteral("eng_plate_temp")}},
+        {QStringLiteral("光滑PEI板/高温板"), QStringLiteral("Smooth PEI Plate / High Temp Plate"), {QStringLiteral("hot_plate_temp_initial_layer"), QStringLiteral("hot_plate_temp")}},
+        {QStringLiteral("纹理PEI热床"), QStringLiteral("Textured PEI Plate"), {QStringLiteral("textured_plate_temp_initial_layer"), QStringLiteral("textured_plate_temp")}},
+        {QStringLiteral("最小风扇速度阈值"), QStringLiteral("Min fan speed threshold"), {QStringLiteral("fan_min_speed"), QStringLiteral("fan_cooling_layer_time")}},
+        {QStringLiteral("最大风扇速度阈值"), QStringLiteral("Max fan speed threshold"), {QStringLiteral("fan_max_speed"), QStringLiteral("slow_down_layer_time")}},
+        {QStringLiteral("打印中"), QStringLiteral("During print"), {QStringLiteral("activate_air_filtration_during_print"), QStringLiteral("during_print_exhaust_fan_speed")}},
+        {QStringLiteral("完成打印"), QStringLiteral("Complete print"), {QStringLiteral("activate_air_filtration_on_completion"), QStringLiteral("complete_print_exhaust_fan_speed")}},
     };
     // TabPrinter::build_fff / build_kinematics_page (Tab.cpp:5113, 5427-5446)
     static const QList<OptionLineDefinition> printer = {
-        {QStringLiteral("风扇响应时间"), {QStringLiteral("fan_speedup_time"), QStringLiteral("fan_speedup_overhangs")}},
-        {QStringLiteral("共振规避速度"), {QStringLiteral("min_resonance_avoidance_speed"), QStringLiteral("max_resonance_avoidance_speed")}},
-        {QStringLiteral("频率"), {QStringLiteral("input_shaping_freq_x"), QStringLiteral("input_shaping_freq_y")}},
-        {QStringLiteral("阻尼"), {QStringLiteral("input_shaping_damp_x"), QStringLiteral("input_shaping_damp_y")}},
+        {QStringLiteral("风扇响应时间"), QStringLiteral("Fan speed-up time"), {QStringLiteral("fan_speedup_time"), QStringLiteral("fan_speedup_overhangs")}},
+        {QStringLiteral("共振规避速度"), QStringLiteral("Resonance Avoidance Speed"), {QStringLiteral("min_resonance_avoidance_speed"), QStringLiteral("max_resonance_avoidance_speed")}},
+        {QStringLiteral("频率"), QStringLiteral("Frequency"), {QStringLiteral("input_shaping_freq_x"), QStringLiteral("input_shaping_freq_y")}},
+        {QStringLiteral("阻尼"), QStringLiteral("Damping"), {QStringLiteral("input_shaping_damp_x"), QStringLiteral("input_shaping_damp_y")}},
     };
     return tier == 1 ? filament : tier == 2 ? printer : print;
   }
@@ -3177,7 +3255,7 @@ void ConfigOptionModel::assignProcessHierarchyMetadata()
         members.append(key);
       }
     m_lineMembersByHead.insert(head, members);
-    m_lineLabelByHead.insert(head, line.label);
+    m_lineLabelByHead.insert(head, {line.label, line.source});
   }
 
   QHash<QString, QPair<QString, QString>> lookup;
@@ -3282,10 +3360,12 @@ void ConfigOptionModel::loadSchemaFromKeys(const char *const keys[])
     // Step
     entry.step = (opt->type == Slic3r::coFloat || opt->type == Slic3r::coFloatOrPercent) ? 0.01 : 1.0;
 
-    // Enum labels — translated at the model boundary (zhEnumLabel).
+    // Retain upstream strings so the display locale can change without
+    // reloading options or changing any stored values.
+    entry.translateEnumLabels = !opt->enum_labels.empty();
     for (size_t i = 0; i < opt->enum_labels.size() && i < opt->enum_values.size(); ++i)
     {
-      entry.enumLabels.append(zhEnumLabel(QString::fromUtf8(opt->enum_labels[i].c_str())));
+      entry.enumLabels.append(QString::fromUtf8(opt->enum_labels[i].c_str()));
       entry.enumValues.append(QString::fromUtf8(opt->enum_values[i].c_str()));
     }
     // Open enums may list values only (filament_type): the value is the label.

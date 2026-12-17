@@ -229,6 +229,7 @@ Item {
 
         Rectangle {
             id: leftPanel
+            objectName: "previewSidebar"
             Layout.preferredWidth: root.leftPanelWidth
             Layout.fillHeight: true
             color: Theme.bgCard
@@ -662,6 +663,7 @@ Item {
 
                 PreviewLayerRail {
                     id: previewLayerRail
+                    badgeHost: root.analysisExpanded ? layerReadout : null
                     anchors.fill: parent
                     anchors.margins: 4
                     previewVm: root.previewVm
@@ -753,12 +755,15 @@ Item {
                         Rectangle {
                             id: previewHeader
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 28
+                            Layout.preferredHeight: cameraStrip.implicitHeight + 8
                             radius: Theme.radiusSM
                             color: Theme.bgInset
 
-                            RowLayout {
-                                anchors.fill: parent
+                            Flow {
+                                id: cameraStrip
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: parent.left
+                                anchors.right: parent.right
                                 anchors.leftMargin: 6
                                 anchors.rightMargin: 6
                                 spacing: 4
@@ -769,14 +774,15 @@ Item {
                                         id: cameraPresetButton
                                         required property int index
                                         readonly property int preset: index
-                                        Layout.preferredWidth: index === 3 ? 34 : 22
-                                        Layout.preferredHeight: 20
+                                        width: Math.max(22, cameraLabel.implicitWidth + 10)
+                                        height: 20
                                         radius: Theme.radiusXS
                                         color: cameraButtonMouse.containsMouse ? Theme.bgHover : Theme.bgElevated
                                         border.width: 1
                                         border.color: cameraButtonMouse.containsMouse ? Theme.accentDark : Theme.borderSubtle
 
                                         Text {
+                                            id: cameraLabel
                                             anchors.centerIn: parent
                                             text: root.cameraButtonLabel(cameraPresetButton.index)
                                             color: Theme.textPrimary
@@ -795,14 +801,15 @@ Item {
 
                                 Rectangle {
                                     id: previewFitButton
-                                    Layout.preferredWidth: 34
-                                    Layout.preferredHeight: 20
+                                    width: Math.max(34, fitLabel.implicitWidth + 10)
+                                    height: 20
                                     radius: Theme.radiusXS
                                     color: previewFitMouse.containsMouse ? Theme.bgHover : Theme.bgElevated
                                     border.width: 1
                                     border.color: previewFitMouse.containsMouse ? Theme.accentDark : Theme.borderSubtle
 
                                     Text {
+                                        id: fitLabel
                                         anchors.centerIn: parent
                                         text: qsTr("适配")
                                         color: Theme.textPrimary
@@ -823,9 +830,9 @@ Item {
                                     ToolTip.delay: 450
                                 }
 
-                                Item { Layout.fillWidth: true }
-
                                 Text {
+                                    width: cameraStrip.width
+                                    horizontalAlignment: Text.AlignHCenter
                                     text: root.previewVm
                                           ? (qsTr("层 ") + root.previewVm.currentLayerLabel
                                              + " · " + root.previewVm.currentMoveLabel)
@@ -833,9 +840,16 @@ Item {
                                     color: Theme.textSecondary
                                     font.pixelSize: Theme.fontSizeXS
                                     font.family: Theme.fontMono
-                                    elide: Text.ElideLeft
+                                    wrapMode: Text.Wrap
                                 }
                             }
+                        }
+
+                        Item {
+                            id: layerReadout
+                            objectName: "previewLayerReadout"
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: previewLayerRail.badgeHeight
                         }
 
                         ScrollView {

@@ -19355,4 +19355,143 @@ Orca将自动限制加速度，以确保不超过打印机的速度限制。
 您可以调整打印机配置中的machine_max_acceleration_travel值，以获得更高的速度。</translation>
         </message>
     </context>
+    <context>
+        <name>PreviewMotion</name>
+        <message>
+            <source>Bottom surface</source>
+            <translation>底面</translation>
+        </message>
+        <message>
+            <source>Bridge</source>
+            <translation>桥接</translation>
+        </message>
+        <message>
+            <source>Brim</source>
+            <translation>Brim</translation>
+        </message>
+        <message>
+            <source>Color Change</source>
+            <translation>颜色更换</translation>
+        </message>
+        <message>
+            <source>Custom</source>
+            <translation>自定义</translation>
+        </message>
+        <message>
+            <source>Extrude</source>
+            <translation>拉伸</translation>
+        </message>
+        <message>
+            <source>Extruder %1</source>
+            <translation>挤出机 %1</translation>
+        </message>
+        <message>
+            <source>Flushed</source>
+            <translation>冲刷</translation>
+        </message>
+        <message>
+            <source>Gap infill</source>
+            <translation>缝隙填充</translation>
+        </message>
+        <message>
+            <source>Inner wall</source>
+            <translation>内墙</translation>
+        </message>
+        <message>
+            <source>Internal bridge</source>
+            <translation>内部桥接</translation>
+        </message>
+        <message>
+            <source>Internal solid infill</source>
+            <translation>内部实心填充</translation>
+        </message>
+        <message>
+            <source>Ironing</source>
+            <translation>熨烫</translation>
+        </message>
+        <message>
+            <source>Mixed</source>
+            <translation>混合</translation>
+        </message>
+        <message>
+            <source>Model</source>
+            <translation>型号</translation>
+        </message>
+        <message>
+            <source>Outer wall</source>
+            <translation>外墙</translation>
+        </message>
+        <message>
+            <source>Overhang wall</source>
+            <translation>悬垂墙</translation>
+        </message>
+        <message>
+            <source>Pause</source>
+            <translation>暂停</translation>
+        </message>
+        <message>
+            <source>Prime tower</source>
+            <translation>擦拭塔</translation>
+        </message>
+        <message>
+            <source>Retract</source>
+            <translation>回抽</translation>
+        </message>
+        <message>
+            <source>Seam</source>
+            <translation>接缝</translation>
+        </message>
+        <message>
+            <source>Skirt</source>
+            <translation>裙边</translation>
+        </message>
+        <message>
+            <source>Sparse infill</source>
+            <translation>稀疏填充</translation>
+        </message>
+        <message>
+            <source>Support</source>
+            <translation>支撑</translation>
+        </message>
+        <message>
+            <source>Support interface</source>
+            <translation>支撑面</translation>
+        </message>
+        <message>
+            <source>Support transition</source>
+            <translation>支撑转换层</translation>
+        </message>
+        <message>
+            <source>Template</source>
+            <translation>模板</translation>
+        </message>
+        <message>
+            <source>Tool Change</source>
+            <translation>换料</translation>
+        </message>
+        <message>
+            <source>Top surface</source>
+            <translation>顶面</translation>
+        </message>
+        <message>
+            <source>Tower</source>
+            <translation>擦拭塔</translation>
+        </message>
+        <message>
+            <source>Travel</source>
+            <translation>空驶</translation>
+        </message>
+        <message>
+            <source>Unknown</source>
+            <translation>未知</translation>
+        </message>
+        <message>
+            <source>Unretract</source>
+            <translation>装填回抽</translation>
+        </message>
+        <message>
+            <source>Wipe</source>
+            <translation>擦拭</translation>
+        </message>
+    </context>
 </TS>

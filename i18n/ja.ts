@@ -3831,42 +3831,42 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="922" />
             <source>黄铜</source>
-            <translation>Brass</translation>
+            <translation>真鍮</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="923" />
             <source>硬化钢</source>
-            <translation>Hardened Steel</translation>
+            <translation>焼入れ鋼</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="924" />
             <source>不锈钢</source>
-            <translation>Stainless Steel</translation>
+            <translation>ステンレス鋼</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="925" />
             <source>碳化钨</source>
-            <translation>Tungsten Carbide</translation>
+            <translation>炭化タングステン</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="926" />
             <source>未定义</source>
-            <translation>Undefined</translation>
+            <translation>未定義</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="927" />
             <source>双金属</source>
-            <translation>Bimetal</translation>
+            <translation>バイメタル</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="1117" />
             <source>用户预设</source>
-            <translation>ユーザー プリセット</translation>
+            <translation>ユーザープリセット</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="1122" />
             <source>系统预设</source>
-            <translation>システム プリセット</translation>
+            <translation>システムプリセット</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="1459" />
@@ -8250,7 +8250,7 @@ Deleting それ します break those components と mark  混合 rows として
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/Legend.qml" line="246" />
             <source>走线类型</source>
-            <translation>移動 タイプ</translation>
+            <translation>線種</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/Legend.qml" line="247" />
@@ -16174,7 +16174,7 @@ Note: 後 closing この ダイアログ,  newly 変更済み プリセット �
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="50" />
             <source>前</source>
-            <translation>Front</translation>
+            <translation>正面</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="51" />
@@ -16184,12 +16184,12 @@ Note: 後 closing この ダイアログ,  newly 変更済み プリセット �
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="52" />
             <source>等轴</source>
-            <translation>Isometric</translation>
+            <translation>等角</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="63" />
             <source>走线类型</source>
-            <translation>移動 タイプ</translation>
+            <translation>線種</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="64" />
@@ -24974,6 +24974,145 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
             <translation>移動加速度の設定がプリンターの最大移動加速度 (machine_max_acceleration_travel) を超えています。
 Orcaはプリンターの能力を超えないよう、移動加速度を自動的に制限します。
 より高い速度を得るには、プリンター設定でmachine_max_acceleration_travelの値を調整してください。</translation>
+        </message>
+    </context>
+    <context>
+        <name>PreviewMotion</name>
+        <message>
+            <source>Bottom surface</source>
+            <translation>底面</translation>
+        </message>
+        <message>
+            <source>Bridge</source>
+            <translation>ブリッジ</translation>
+        </message>
+        <message>
+            <source>Brim</source>
+            <translation>ブリム</translation>
+        </message>
+        <message>
+            <source>Color Change</source>
+            <translation>色変更</translation>
+        </message>
+        <message>
+            <source>Custom</source>
+            <translation>カスタム</translation>
+        </message>
+        <message>
+            <source>Extrude</source>
+            <translation>押し出し</translation>
+        </message>
+        <message>
+            <source>Extruder %1</source>
+            <translation>エクストルーダー %1</translation>
+        </message>
+        <message>
+            <source>Flushed</source>
+            <translation>フラッシュ</translation>
+        </message>
+        <message>
+            <source>Gap infill</source>
+            <translation>隙間充填</translation>
+        </message>
+        <message>
+            <source>Inner wall</source>
+            <translation>内壁</translation>
+        </message>
+        <message>
+            <source>Internal bridge</source>
+            <translation>内部ブリッジ</translation>
+        </message>
+        <message>
+            <source>Internal solid infill</source>
+            <translation>内部ソリッド インフィル</translation>
+        </message>
+        <message>
+            <source>Ironing</source>
+            <translation>アイロン</translation>
+        </message>
+        <message>
+            <source>Mixed</source>
+            <translation>混合</translation>
+        </message>
+        <message>
+            <source>Model</source>
+            <translation>機種</translation>
+        </message>
+        <message>
+            <source>Outer wall</source>
+            <translation>外壁</translation>
+        </message>
+        <message>
+            <source>Overhang wall</source>
+            <translation>オーバーハング壁</translation>
+        </message>
+        <message>
+            <source>Pause</source>
+            <translation>一時停止</translation>
+        </message>
+        <message>
+            <source>Prime tower</source>
+            <translation>プライムタワー</translation>
+        </message>
+        <message>
+            <source>Retract</source>
+            <translation>リトラクション</translation>
+        </message>
+        <message>
+            <source>Seam</source>
+            <translation>継ぎ目</translation>
+        </message>
+        <message>
+            <source>Skirt</source>
+            <translation>スカート</translation>
+        </message>
+        <message>
+            <source>Sparse infill</source>
+            <translation>スパース インフィル</translation>
+        </message>
+        <message>
+            <source>Support</source>
+            <translation>サポート</translation>
+        </message>
+        <message>
+            <source>Support interface</source>
+            <translation>サポート接触面</translation>
+        </message>
+        <message>
+            <source>Support transition</source>
+            <translation>サポート変換層</translation>
+        </message>
+        <message>
+            <source>Template</source>
+            <translation>テンプレート</translation>
+        </message>
+        <message>
+            <source>Tool Change</source>
+            <translation>ツール交換</translation>
+        </message>
+        <message>
+            <source>Top surface</source>
+            <translation>上面</translation>
+        </message>
+        <message>
+            <source>Tower</source>
+            <translation>タワー</translation>
+        </message>
+        <message>
+            <source>Travel</source>
+            <translation>移動</translation>
+        </message>
+        <message>
+            <source>Unknown</source>
+            <translation>不明</translation>
+        </message>
+        <message>
+            <source>Unretract</source>
+            <translation>リトラクション回復</translation>
+        </message>
+        <message>
+            <source>Wipe</source>
+            <translation>拭き上げ</translation>
         </message>
     </context>
 </TS>

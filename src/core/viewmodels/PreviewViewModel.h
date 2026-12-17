@@ -87,6 +87,7 @@ class PreviewViewModel final : public QObject
   /// playback.
   Q_PROPERTY(int currentGcodeRowIndex READ currentGcodeRowIndex NOTIFY gcodeWindowChanged)
   Q_PROPERTY(QVariantList gcodeLines READ gcodeLines NOTIFY gcodeWindowChanged)
+  Q_PROPERTY(QVariantList roleTimeRows READ roleTimeRows NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(QVariantList legendItems READ legendItems NOTIFY statisticsAndLegendChanged)
   /// Legend rendering type aligned with upstream GCodeViewer legend: 0=discrete, 1=gradient, 2=extruder.
   Q_PROPERTY(int legendType READ legendType NOTIFY statisticsAndLegendChanged)
@@ -339,6 +340,7 @@ public:
   int currentGcodeLine() const { return currentGcodeLine_; }
   int currentGcodeRowIndex() const { return currentGcodeRowIndex_; }
   QVariantList gcodeLines() const { return gcodeLines_; }
+  void retranslatePreview();
   QVariantList legendItems() const { return legendItems_; }
   int legendType() const { return m_legendType; }
   QString legendGradientTitle() const { return m_legendGradTitle; }
@@ -383,6 +385,7 @@ public:
   /// Prepare tab. No-op while no conflict is loaded.
   Q_INVOKABLE void locateConflict();
   /// Per-role time breakdown aligned with upstream PrintEstimatedStatistics::roles_times.
+  QVariantList roleTimeRows() const;
   Q_INVOKABLE int roleTimeCount() const;
   Q_INVOKABLE QString roleTimeName(int i) const;
   Q_INVOKABLE QString roleTimeValue(int i) const;
@@ -773,6 +776,7 @@ private:
 
   struct RoleTimeEntry
   {
+    int roleIndex = -1;
     QString name;
     double timeSecs = 0.0;
   };

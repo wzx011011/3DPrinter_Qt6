@@ -9850,9 +9850,36 @@ void QmlInteractiveUiTests::translatedWorkflowAndAiGuide()
   for (int i = backend_->currentHintIndex(); i > 0; --i)
     backend_->prevHint();
   const QStringList titles{"层高", "Layer height", "層の高さ", "레이어 높이", "Schichthöhe", "Hauteur de couche"};
+  auto *config = qobject_cast<ConfigViewModel *>(backend_->configViewModel());
+  auto *presets = qobject_cast<PresetService *>(backend_->presetService());
+  QVERIFY(config && presets);
+  auto *options = qobject_cast<ConfigOptionModel *>(config->printOptions());
+  QVERIFY(options);
+  const int layer = options->indexOfKey("layer_height");
+  const int seam = options->indexOfKey("seam_position");
+  QVERIFY(layer >= 0 && seam >= 0);
+  const auto layerValue = options->optValue(layer);
+  const auto seamValue = options->optValue(seam);
+  const auto seamKeys = options->optEnumValuesList(seam);
+  const int aligned = seamKeys.indexOf("aligned");
+  QVERIFY(aligned >= 0);
+  const auto nozzle = presets->presetValue(config->currentPrinterPreset(), "nozzle_type");
+  const bool brass = nozzle.toStringList().value(0, nozzle.toString()) == "brass";
+  // The Japanese setting and the daily tip use different translations.
+  const QStringList layerLabels{"层高", "Layer height", "積層ピッチ", "레이어 높이", "Schichthöhe", "Hauteur de couche"};
+  const QStringList alignedLabels{"对齐", "Aligned", "整列", "정렬", "Ausgerichtet", "Alignée"};
+  const QStringList brassLabels{"黄铜", "Brass", "真鍮", "황동", "Messing", "Laiton"};
   QSet<QString> suggestions;
   for (int index : {1, 2, 3, 4, 5, 0}) {
     QVERIFY(settings->setProperty("languageIndex", index));
+    QCOMPARE(options->index(layer, 0).data(ConfigOptionModel::DisplayLabelRole).toString(), layerLabels[index]);
+    QCOMPARE(options->index(seam, 0).data(ConfigOptionModel::EnumLabelsRole).toStringList().value(aligned),
+             alignedLabels[index]);
+    QCOMPARE(options->optEnumValuesList(seam), seamKeys);
+    QCOMPARE(options->optValue(layer), layerValue);
+    QCOMPARE(options->optValue(seam), seamValue);
+    if (brass)
+      QCOMPARE(config->nozzleTypeLabel(), brassLabels[index]);
     QCOMPARE(calibration->selectedTitle(), QCoreApplication::translate("CalibrationService", "Input Shaping Frequency"));
     QCOMPARE(calibration->paramFieldLabel(0), QCoreApplication::translate("CalibrationService", "Test model"));
     QCOMPARE(calibration->testModelLabels().value(0), QCoreApplication::translate("CalibrationService", "Ringing Tower"));
@@ -10163,6 +10190,116 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
   show(5, QStringLiteral("plate-b"));
   verifySliceToast();
   if (QTest::currentTestFailed()) return;
+  // The Prusa plate has both internal roles. Re-find delegates after every
+  // model change and exercise the same filter across a live language switch.
+  {
+    auto *vm = qobject_cast<PreviewViewModel *>(backend_->previewViewModel());
+    QVERIFY(vm);
+    auto *config = qobject_cast<ConfigViewModel *>(backend_->configViewModel());
+    QVERIFY(config);
+    const auto merged = config->mergedConfigValues();
+    const auto printer = config->currentPrinterPreset();
+    const auto filament = config->filamentPresetForSlot(0);
+    const auto process = config->currentPrintPreset();
+    auto *sidebar = namedVisualChild(window->contentItem(), "previewSidebar");
+    QVERIFY(sidebar && sidebar->isVisible());
+    const auto selectionMatches = [&] {
+      const auto selected = [&](const QString &key, const QString &value) {
+        auto *combo = namedVisualChild(sidebar, key);
+        return combo && combo->isVisible() && !value.isEmpty() && combo->property("currentText").toString() == value;
+      };
+      return selected("sidebarPrinterPresets", printer) && selected("sidebarFilamentPresets0", filament)
+          && selected("sidebarPrintPresets", process);
+    };
+    QTRY_VERIFY(selectionMatches());
+    const auto initial = vm->roleVisibilityMask();
+    QVERIFY(initial.size() > 16);
+    auto toggled = initial;
+    toggled[5] = !initial.at(5).toBool();
+    const auto connection = connect(backend_, &BackendContext::languageChanged,
+                                    engine_, &QQmlApplicationEngine::retranslate);
+    const auto restore = qScopeGuard([&] {
+      settings->setProperty("languageIndex", 0);
+      disconnect(connection);
+      for (int i = 0; i < initial.size(); ++i)
+        if (vm->isRoleVisible(i) != initial.at(i).toBool())
+          vm->toggleRoleVisibility(i);
+    });
+    const auto row = [&](int role) {
+      return namedVisualChild(window->contentItem(), QStringLiteral("previewRoleRow%1").arg(role));
+    };
+    const auto fits = [&](int role, const QString &text) {
+      auto *item = row(role);
+      auto *label = item ? namedVisualChild(item, QStringLiteral("previewLegendLabel")) : nullptr;
+      // The Repeater creates delegates before Column positions them.
+      return item && item->y() > 0 && label && label->isVisible() && label->property("text").toString() == text
+          && !label->property("truncated").toBool() && label->width() > 0 && label->height() > 0
+          && label->property("contentWidth").toReal() <= label->width() + 1
+          && label->property("contentHeight").toReal() <= label->height() + 1
+          && item->boundingRect().contains(label->mapRectToItem(item, label->boundingRect()));
+    };
+    QTRY_VERIFY(fits(5, QStringLiteral("内部实心填充")) && fits(16, QStringLiteral("内部桥接")));
+    const auto usage = [&] {
+      return QStringList{row(5)->property("lengthText").toString(), row(5)->property("weightText").toString()};
+    };
+    const auto originalUsage = usage();
+    QVERIFY(!originalUsage.contains(QString()));
+    auto *lower = namedVisualChild(window->contentItem(), "previewLowerLayerBadge");
+    auto *upper = namedVisualChild(window->contentItem(), "previewUpperLayerBadge");
+    auto *header = namedVisualChild(window->contentItem(), "previewLegendHeader");
+    QVERIFY(lower && upper && header && lower->isVisible() && upper->isVisible());
+    const auto rect = [](QQuickItem *item) { return item->mapRectToScene(item->boundingRect()); };
+    QTRY_VERIFY(rect(lower).right() < rect(upper).left()
+                && qMax(rect(lower).bottom(), rect(upper).bottom()) < rect(header).top());
+    QVERIFY(clickItemCenter(window, row(5)));
+    QTRY_COMPARE(vm->roleVisibilityMask(), toggled);
+    QVERIFY(settings->setProperty("languageIndex", 1));
+    QTRY_VERIFY(fits(5, QStringLiteral("Internal solid infill")) && fits(16, QStringLiteral("Internal bridge")));
+    QTRY_VERIFY(selectionMatches());
+    QVERIFY(config->mergedConfigValues() == merged);
+    QCOMPARE(usage(), originalUsage);
+    auto *multi = namedVisualChild(sidebar, "sidebarParamsLabelMultimaterial");
+    auto *other = namedVisualChild(sidebar, "sidebarParamsLabelOthers");
+    QVERIFY(multi && other);
+    QTRY_VERIFY(rect(multi).width() > 0 && rect(multi).right() < rect(other).left());
+    if (native)
+      capture(QStringLiteral("plate-b-en"));
+    {
+      const int width = backend_->sidebarWidth();
+      const auto resetWidth = qScopeGuard([&] { backend_->requestSetSidebarWidth(width); });
+      backend_->requestSetSidebarWidth(backend_->sidebarMinWidth());
+      QTRY_COMPARE(int(sidebar->width()), backend_->sidebarMinWidth());
+      auto *settingsButton = namedVisualChild(sidebar, "sidebarProcessSettings");
+      QVERIFY(settingsButton && settingsButton->isVisible());
+      QTRY_VERIFY(rect(sidebar).contains(rect(settingsButton)));
+      auto *strip = namedVisualChild(sidebar, "sidebarParamsTabs");
+      auto *next = namedVisualChild(sidebar, "sidebarParamsNext");
+      auto *last = namedVisualChild(sidebar, "sidebarParamsTabOthers");
+      auto *previous = namedVisualChild(sidebar, "sidebarParamsTabMultimaterial");
+      QVERIFY(strip && next && last && previous);
+      QTRY_VERIFY(next->isVisible() && next->property("controlEnabled").toBool());
+      QSignalSpy advanced(next, SIGNAL(triggered()));
+      QVERIFY(clickItemCenter(window, next));
+      QCOMPARE(advanced.size(), 1);
+      QTRY_VERIFY(rect(strip).contains(rect(last).center()));
+      QVERIFY(clickItemCenter(window, last));
+      QTRY_VERIFY(last->property("selected").toBool());
+      QTest::keyClick(window, Qt::Key_Left);
+      QTRY_VERIFY(previous->property("selected").toBool() && rect(strip).contains(rect(previous).center()));
+      if (native)
+        capture(QStringLiteral("plate-b-narrow"));
+    }
+    QCOMPARE(vm->roleVisibilityMask(), toggled);
+    QCOMPARE(row(5)->property("checked").toBool(), toggled.at(5).toBool());
+    QCOMPARE(row(16)->property("checked").toBool(), toggled.at(16).toBool());
+    QVERIFY(clickItemCenter(window, row(5)));
+    QTRY_COMPARE(vm->roleVisibilityMask(), initial);
+    QVERIFY(settings->setProperty("languageIndex", 0));
+    QTRY_VERIFY(fits(5, QStringLiteral("内部实心填充")) && fits(16, QStringLiteral("内部桥接")));
+    QTRY_VERIFY(selectionMatches());
+    QVERIFY(config->mergedConfigValues() == merged);
+    QCOMPARE(usage(), originalUsage);
+  }
   QVERIFY(!editor->gcodeExportValidationError(currentExport).isEmpty());
   QVERIFY(editor->gcodeExportValidationError(allExport, -2).isEmpty());
   QVERIFY(editor->gcodeExportValidationError(plateExport, 0).isEmpty());

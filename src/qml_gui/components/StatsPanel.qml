@@ -192,7 +192,7 @@ Item {
 
                         Label {
                             Layout.fillWidth: true
-                            text: qsTr(splitRow.modelData.label)
+                            text: splitRow.modelData.label
                             color: Theme.textPrimary
                             font.pixelSize: Theme.fontSizeSM
                             elide: Text.ElideRight
@@ -283,7 +283,7 @@ Item {
                 }
 
                 Label {
-                    visible: root.previewVm && root.previewVm.roleTimeCount() > 0
+                    visible: roleTimeRepeater.count > 0
                     text: qsTr("按类型耗时")
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontSizeSM
@@ -292,24 +292,25 @@ Item {
                 }
 
                 Repeater {
-                    model: root.previewVm ? Math.min(root.previewVm.roleTimeCount(), 8) : 0
+                    id: roleTimeRepeater
+                    model: root.previewVm ? root.previewVm.roleTimeRows : []
                     delegate: RowLayout {
                         id: roleTimeRow
-                        required property int index
+                        required property var modelData
                         Layout.fillWidth: true
                         spacing: 6
-                        visible: root.previewVm && root.previewVm.roleTimePercent(roleTimeRow.index) >= 0.1
+                        visible: roleTimeRow.modelData.percent >= 0.1
 
                         Label {
                             Layout.fillWidth: true
-                            text: root.previewVm ? root.previewVm.roleTimeName(roleTimeRow.index) : ""
+                            text: roleTimeRow.modelData.name
                             color: Theme.textPrimary
                             font.pixelSize: Theme.fontSizeSM
                             elide: Text.ElideRight
                         }
                         // U12: selectable value cells (read-only TextEdit).
                         TextEdit {
-                            text: root.previewVm ? root.previewVm.roleTimeValue(roleTimeRow.index) : ""
+                            text: roleTimeRow.modelData.value
                             readOnly: true
                             selectByMouse: true
                             color: Theme.textPrimary
@@ -321,7 +322,7 @@ Item {
                         }
                         TextEdit {
                             Layout.preferredWidth: 44
-                            text: root.previewVm ? root.previewVm.roleTimePercent(roleTimeRow.index).toFixed(1) + "%" : "0%"
+                            text: roleTimeRow.modelData.percent.toFixed(1) + "%"
                             readOnly: true
                             selectByMouse: true
                             color: Theme.textSecondary

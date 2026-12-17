@@ -3,9 +3,12 @@
 #include <QAbstractListModel>
 #include <QHash>
 #include <QPointF>
+#include <QPointer>
 #include <QSet>
 #include <QStringList>
 #include <QVariant>
+
+class QTranslator;
 
 // G1 — ConfigOptionModel: QAbstractListModel exposing ~30 print parameters.
 // Driven by QJsonArray-like structs; no dependency on DynamicPrintConfig.
@@ -18,7 +21,8 @@ struct ConfigOption
   double min = 0;
   double max = 0;
   double step = 1;
-  QStringList enumLabels{};
+  QStringList enumLabels{}; // upstream source labels or literal user-supplied candidates
+  bool translateEnumLabels = false;
   QStringList enumValues{}; // upstream ConfigOptionDef::enum_values (preset keys), same order as enumLabels
   /// Per-entry "#RRGGBB" swatch ("" = no chip), same order as enumLabels.
   /// Filled only by runtime candidate pushes (DynamicEnumCandidates).
@@ -69,6 +73,7 @@ struct ConfigOption
 class ConfigOptionModel final : public QAbstractListModel
 {
   Q_OBJECT
+  Q_PROPERTY(QString displayLanguage READ displayLanguage NOTIFY displayLanguageChanged)
   Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
   Q_PROPERTY(int dataVersion READ dataVersion NOTIFY dataVersionChanged)
   /// Tab pages removed by the current config (processPageNames skips them).
@@ -114,7 +119,7 @@ public:
     // Extended presentation roles (UserRole+19..+22). Consumed directly by
     // delegates through the ConfigOptionFilterProxy (which forwards unknown
     // roles to the source model).
-    DisplayLabelRole,   // zh_CN row label: OptionLabelTable::rowLabels(), falls back to label
+    DisplayLabelRole,   // localized row label, distinct from raw LabelRole
     UnitRole,           // optUnit(i) — sidetext-first + key-heuristic unit string
     ValueSourceRole,    // "printer" | "filament" | "print" | "default" mirror (see setValueSources)
     SourceRowRole,      // source row index — survives proxy re-mapping (optIdx write path)
@@ -128,7 +133,7 @@ public:
     // line.append_option(...)`): the first member is the line head and
     // renders the whole line; the other members only appear inside it.
     LineHeadRole,       // optLineHead: head key of the line this option belongs to ("" = single-option line)
-    LineLabelRole,      // optLineLabel: zh line label (head rows only)
+    LineLabelRole,      // optLineLabel: localized line label (head rows only)
     SubLabelRole,       // optSubLabel: zh per-option label inside a line (ConfigOptionDef::label)
     // Filament "Setting Overrides" near-label checkbox (OptionToggleRules).
     OverrideRole,       // optOverride: 0 = no checkbox, 1 = override on, 2 = off (value inherited)
@@ -144,6 +149,9 @@ public:
   Q_ENUM(Roles)
 
   explicit ConfigOptionModel(QObject *parent = nullptr);
+
+  void setDisplayLanguage(const QString &code, const QTranslator *catalog);
+  QString displayLanguage() const { return m_displayLanguage; }
 
   int rowCount(const QModelIndex &parent = {}) const override;
   int dataVersion() const { return m_dataVersion; }
@@ -414,6 +422,7 @@ public:
   void loadSchemaFromKeys(const char *const keys[]);
 
 signals:
+  void displayLanguageChanged();
   void countChanged();
   void optionValueChanged(const QString &key, const QVariant &value);
   void dataVersionChanged();
@@ -425,6 +434,12 @@ signals:
   void variantSwitchChanged();
 
 private:
+  QString m_displayLanguage = QStringLiteral("zh_CN");
+  QPointer<const QTranslator> m_catalog;
+  QString translated(const QString &source) const;
+  QString displayLabel(const ConfigOption &option) const;
+  QString enumLabel(const ConfigOption &option, int index) const;
+  int enumLabelIndex(const ConfigOption &option, const QString &text) const;
   int findIndex(const QString &key) const;
   /// Parse half of setOpenEnumText shared with validateValue: resolve a
   /// label to its enum value and parse the base type ("int"/"float"/
@@ -478,7 +493,7 @@ private:
   int nozzleTypeForExtruder(int extruder) const;
   QHash<QString, QString> m_lineHeadByKey;          ///< member key -> head key
   QHash<QString, QStringList> m_lineMembersByHead;  ///< head key -> members (head first)
-  QHash<QString, QString> m_lineLabelByHead;        ///< head key -> zh line label
+  QHash<QString, QPair<QString, QString>> m_lineLabelByHead; ///< head key -> zh_CN and upstream labels
   QSet<QString> m_disabledKeys; ///< toggle_field(false) keys
   QHash<QString, QVariantMap> m_overrideStates; ///< Setting Overrides rows
   QHash<QString, QString> m_valueSourceByKey; ///< valueSource mirror (see setValueSources)

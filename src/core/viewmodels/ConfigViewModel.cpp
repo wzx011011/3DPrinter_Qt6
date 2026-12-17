@@ -19,6 +19,7 @@
 #include <QRegularExpression>
 #include <QScopedValueRollback>
 #include <QSettings>
+#include <QTranslator>
 
 #include "core/services/OptionToggleRules.h"
 #include "core/services/PresetService.h"
@@ -40,6 +41,7 @@
 ConfigViewModel::ConfigViewModel(PresetService *presetService, ProjectService *projectService, QObject *parent)
     : QObject(parent), presetService_(presetService), projectService_(projectService)
 {
+  connect(this, &ConfigViewModel::stateChanged, this, &ConfigViewModel::presetLabelsChanged);
   printOptions_ = new ConfigOptionModel(this);
   machineOptions_ = new ConfigOptionModel(this);
   filamentOptions_ = new ConfigOptionModel(this);
@@ -1255,6 +1257,26 @@ QString ConfigViewModel::plainPresetName(const QString &displayName) const
   if (displayName.endsWith(kIncompatibleSuffix))
     return displayName.left(displayName.size() - kIncompatibleSuffix.size());
   return displayName;
+}
+
+void ConfigViewModel::setDisplayLanguage(const QString &code)
+{
+  if (displayLanguage_ == code)
+    return;
+  QTranslator *previous = optionCatalog_;
+  optionCatalog_ = nullptr;
+  // English comes from the raw schema and Chinese uses the curated key
+  // table. Other locales use the pinned OrcaSlicer catalogs, on demand.
+  if (code != QStringLiteral("en") && code != QStringLiteral("zh_CN")) {
+    optionCatalog_ = new QTranslator(this);
+    if (!optionCatalog_->load(QStringLiteral(":/option_i18n/%1.qm").arg(code)))
+      qWarning() << "Unable to load option translations for" << code;
+  }
+  displayLanguage_ = code;
+  for (auto *model : {printOptions_, machineOptions_, filamentOptions_})
+    model->setDisplayLanguage(code, optionCatalog_);
+  delete previous;
+  emit presetLabelsChanged();
 }
 
 QStringList ConfigViewModel::decoratedPrinterPresetNames() const
@@ -3384,20 +3406,11 @@ void ConfigViewModel::refreshDynamicEnumOptions()
       const int row = machineOptions_->indexOfKey(key);
       if (row < 0)
         break;
-      // Tab.cpp:6604-6641: allowed InputShaperType entries per dialect, in
-      // upstream order; labels ride the row's (translated) def labels.
-      const DynamicEnumCandidates::Candidates allowed =
+      // PrintConfig.cpp provides identical source labels and keys for
+      // shaper types. The option model translates the allowed subset.
+      const auto allowed =
           DynamicEnumCandidates::shaperTypes(printerGCodeFlavor(printerPresetValues_, machineOptions_));
-      const QStringList defValues = machineOptions_->optEnumValuesList(row);
-      const QStringList defLabels = machineOptions_->optEnumLabelsList(row);
-      QStringList labels;
-      labels.reserve(allowed.values.size());
-      for (const QString &valueKey : allowed.values)
-      {
-        const int idx = defValues.indexOf(valueKey);
-        labels.append(idx >= 0 && idx < defLabels.size() ? defLabels.at(idx) : valueKey);
-      }
-      machineOptions_->setDynamicEnumOptions(key, labels, allowed.values, allowed.colors,
+      machineOptions_->setDynamicEnumOptions(key, allowed.values, allowed.values, allowed.colors,
                                              allowed.intValues, allowed.openEnum);
       // Tab.cpp:6652-6660: a stored value outside the dialect resets to the
       // first allowed entry, through the same path as a hand edit. The
@@ -3405,14 +3418,10 @@ void ConfigViewModel::refreshDynamicEnumOptions()
       // forms explicitly -- enumIndexOf's unmatched->0 fallback would mask
       // an invalid value as "the first entry".
       const QVariant storedValue = machineOptions_->optValue(row);
-      const QStringList rowValues = machineOptions_->optEnumValuesList(row);
       QString currentKey;
       if (storedValue.typeId() == QMetaType::QString)
       {
-        const QString text = storedValue.toString();
-        int vi = rowValues.indexOf(text);
-        if (vi < 0)
-          vi = labels.indexOf(text);
+        const int vi = machineOptions_->enumValueIndex(row, storedValue);
         if (vi >= 0 && vi < allowed.values.size())
           currentKey = allowed.values.at(vi);
       }

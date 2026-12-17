@@ -14,6 +14,7 @@
 
 class PresetService;
 class ProjectService;
+class QTranslator;
 class ConfigOptionModel;
 class PresetListModel;
 class EditorViewModel;
@@ -54,7 +55,7 @@ class ConfigViewModel final : public QObject
   /// different nozzle), their diameter labels, and the nozzle-type label.
   Q_PROPERTY(QStringList printerVariantPresets READ printerVariantPresets NOTIFY stateChanged)
   Q_PROPERTY(QStringList printerVariantLabels READ printerVariantLabels NOTIFY stateChanged)
-  Q_PROPERTY(QString nozzleTypeLabel READ nozzleTypeLabel NOTIFY stateChanged)
+  Q_PROPERTY(QString nozzleTypeLabel READ nozzleTypeLabel NOTIFY presetLabelsChanged)
   Q_PROPERTY(QStringList filamentPresetNames READ filamentPresetNames NOTIFY stateChanged)
   Q_PROPERTY(QStringList printPresetNames READ printPresetNames NOTIFY stateChanged)
   Q_PROPERTY(QStringList compatibleFilamentPresetNames READ compatibleFilamentPresetNames NOTIFY stateChanged)
@@ -88,9 +89,9 @@ class ConfigViewModel final : public QObject
   // separators + " (不兼容)" gray-out suffixes) for the preset combos
   // (upstream PresetComboBoxes.cpp:1281-1317 Project/User/System sections +
   // LABEL_ITEM_DISABLED graying).
-  Q_PROPERTY(QStringList decoratedPrinterPresetNames READ decoratedPrinterPresetNames NOTIFY stateChanged)
-  Q_PROPERTY(QStringList decoratedFilamentPresetNames READ decoratedFilamentPresetNames NOTIFY stateChanged)
-  Q_PROPERTY(QStringList decoratedPrintPresetNames READ decoratedPrintPresetNames NOTIFY stateChanged)
+  Q_PROPERTY(QStringList decoratedPrinterPresetNames READ decoratedPrinterPresetNames NOTIFY presetLabelsChanged)
+  Q_PROPERTY(QStringList decoratedFilamentPresetNames READ decoratedFilamentPresetNames NOTIFY presetLabelsChanged)
+  Q_PROPERTY(QStringList decoratedPrintPresetNames READ decoratedPrintPresetNames NOTIFY presetLabelsChanged)
   // Per-extruder filament compatibility bitmap (item i = 1 when
   // isFilamentCompatibleForSlot(i), else 0; length = 1 + slot count). NOTIFY
   // property replacement for the former QML-side compatRefreshTick counter —
@@ -122,6 +123,7 @@ public:
   /// can sync active filament colours into ProjectService.
   PresetService *presetService() const { return presetService_; }
 
+  void setDisplayLanguage(const QString &code);
   QStringList presetNames() const;
   QString currentPreset() const;
   double layerHeight() const;
@@ -806,6 +808,7 @@ signals:
   /// retract_before_wipe < 100% (Tab.cpp:6200-6222 MessageDialog).
   void firmwareRetractionConflict();
   void stateChanged();
+  void presetLabelsChanged();
   void sliceAffectingConfigChanged();
   /// Emitted for plate- or object/volume-scoped edits whose effect is confined
   /// to a single plate so unaffected plates keep their slice/preview results.
@@ -835,6 +838,8 @@ private:
   bool orcaExportActive_ = false;
   PresetService *presetService_ = nullptr;
   ProjectService *projectService_ = nullptr;
+  QString displayLanguage_ = QStringLiteral("zh_CN");
+  QTranslator *optionCatalog_ = nullptr;
   ConfigOptionModel *printOptions_ = nullptr;
   ConfigOptionModel *machineOptions_ = nullptr;
   ConfigOptionModel *filamentOptions_ = nullptr;

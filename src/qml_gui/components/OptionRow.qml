@@ -672,8 +672,12 @@ Item {
                     sourceComponent: Component {
                         Item {
                             id: openEnumField
-                            readonly property string valueText: root.optionModel
-                                ? root.optionModel.openEnumText(root.optIdx, root.oVal) : ""
+                            readonly property string valueText: {
+                                if (!root.optionModel) return ""
+                                // The stored key stays unchanged when its label is translated.
+                                const labels = root.oEnumLabels
+                                return root.optionModel.openEnumText(root.optIdx, root.oVal)
+                            }
                             function commit(text) {
                                 if (!root.optionModel || !root.optionModel.setOpenEnumText(root.optIdx, text))
                                     openEnumInput.text = openEnumField.valueText

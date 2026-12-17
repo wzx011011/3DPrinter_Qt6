@@ -3831,42 +3831,42 @@ Aktivieren Sie die erforderlichen Optionen unter Druckereinstellungen → Bewegu
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="922" />
             <source>黄铜</source>
-            <translation>Brass</translation>
+            <translation>Messing</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="923" />
             <source>硬化钢</source>
-            <translation>Hardened Steel</translation>
+            <translation>Gehärteter Stahl</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="924" />
             <source>不锈钢</source>
-            <translation>Stainless Steel</translation>
+            <translation>Edelstahl</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="925" />
             <source>碳化钨</source>
-            <translation>Tungsten Carbide</translation>
+            <translation>Wolframkarbid</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="926" />
             <source>未定义</source>
-            <translation>Undefined</translation>
+            <translation>Nicht definiert</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="927" />
             <source>双金属</source>
-            <translation>Bimetal</translation>
+            <translation>Bimetall</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="1117" />
             <source>用户预设</source>
-            <translation>Benutzer Profil</translation>
+            <translation>Benutzervoreinstellungen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="1122" />
             <source>系统预设</source>
-            <translation>System Profil</translation>
+            <translation>Systemvoreinstellungen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="1459" />
@@ -8250,7 +8250,7 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/Legend.qml" line="246" />
             <source>走线类型</source>
-            <translation>Leerfahrt Typ</translation>
+            <translation>Linientyp</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/Legend.qml" line="247" />
@@ -16181,7 +16181,7 @@ Note: nach closing dies Dialog, der newly geändert Profil wird sein ausgewählt
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="50" />
             <source>前</source>
-            <translation>Front</translation>
+            <translation>Vorne</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="51" />
@@ -16191,12 +16191,12 @@ Note: nach closing dies Dialog, der newly geändert Profil wird sein ausgewählt
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="52" />
             <source>等轴</source>
-            <translation>Isometric</translation>
+            <translation>Isometrisch</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="63" />
             <source>走线类型</source>
-            <translation>Leerfahrt Typ</translation>
+            <translation>Linientyp</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="64" />
@@ -24974,6 +24974,145 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
             <translation>Die Beschleunigungseinstellung für das Verfahren überschreitet die maximale Verfahrensbeschleunigung des Druckers (machine_max_acceleration_travel).
 Orca wird automatisch die Verfahrensbeschleunigungsgeschwindigkeit begrenzen, um sicherzustellen, dass sie nicht die Fähigkeiten des Druckers überschreitet.
 Sie können den Wert von machine_max_acceleration_travel in der Konfiguration Ihres Druckers anpassen, um höhere Geschwindigkeiten zu erreichen.</translation>
+        </message>
+    </context>
+    <context>
+        <name>PreviewMotion</name>
+        <message>
+            <source>Bottom surface</source>
+            <translation>Untere Fläche</translation>
+        </message>
+        <message>
+            <source>Bridge</source>
+            <translation>Brücke</translation>
+        </message>
+        <message>
+            <source>Brim</source>
+            <translation>Rand</translation>
+        </message>
+        <message>
+            <source>Color Change</source>
+            <translation>Farbwechsel</translation>
+        </message>
+        <message>
+            <source>Custom</source>
+            <translation>Benutzerdefiniert</translation>
+        </message>
+        <message>
+            <source>Extrude</source>
+            <translation>Extrudieren</translation>
+        </message>
+        <message>
+            <source>Extruder %1</source>
+            <translation>Extruder %1</translation>
+        </message>
+        <message>
+            <source>Flushed</source>
+            <translation>Gereinigt</translation>
+        </message>
+        <message>
+            <source>Gap infill</source>
+            <translation>Lückenfüllung</translation>
+        </message>
+        <message>
+            <source>Inner wall</source>
+            <translation>Innere Wand</translation>
+        </message>
+        <message>
+            <source>Internal bridge</source>
+            <translation>Interne Brücke</translation>
+        </message>
+        <message>
+            <source>Internal solid infill</source>
+            <translation>Innere massive Füllung</translation>
+        </message>
+        <message>
+            <source>Ironing</source>
+            <translation>Glätten</translation>
+        </message>
+        <message>
+            <source>Mixed</source>
+            <translation>Gemischt</translation>
+        </message>
+        <message>
+            <source>Model</source>
+            <translation>Modell</translation>
+        </message>
+        <message>
+            <source>Outer wall</source>
+            <translation>Außenwand</translation>
+        </message>
+        <message>
+            <source>Overhang wall</source>
+            <translation>Überhang Wand</translation>
+        </message>
+        <message>
+            <source>Pause</source>
+            <translation>Pausieren</translation>
+        </message>
+        <message>
+            <source>Prime tower</source>
+            <translation>Reinigungsturm</translation>
+        </message>
+        <message>
+            <source>Retract</source>
+            <translation>Rückzug</translation>
+        </message>
+        <message>
+            <source>Seam</source>
+            <translation>Naht</translation>
+        </message>
+        <message>
+            <source>Skirt</source>
+            <translation>Umrandung</translation>
+        </message>
+        <message>
+            <source>Sparse infill</source>
+            <translation>Füllung</translation>
+        </message>
+        <message>
+            <source>Support</source>
+            <translation>Stützen</translation>
+        </message>
+        <message>
+            <source>Support interface</source>
+            <translation>Stützstruktur-Schnittstelle</translation>
+        </message>
+        <message>
+            <source>Support transition</source>
+            <translation>Stützenübergang</translation>
+        </message>
+        <message>
+            <source>Template</source>
+            <translation>Vorlage</translation>
+        </message>
+        <message>
+            <source>Tool Change</source>
+            <translation>Werkzeugwechsel</translation>
+        </message>
+        <message>
+            <source>Top surface</source>
+            <translation>Obere Oberfläche</translation>
+        </message>
+        <message>
+            <source>Tower</source>
+            <translation>Turm</translation>
+        </message>
+        <message>
+            <source>Travel</source>
+            <translation>Eilgang</translation>
+        </message>
+        <message>
+            <source>Unknown</source>
+            <translation>Unbekannt</translation>
+        </message>
+        <message>
+            <source>Unretract</source>
+            <translation>Einzug</translation>
+        </message>
+        <message>
+            <source>Wipe</source>
+            <translation>Reinigen</translation>
         </message>
     </context>
 </TS>

@@ -20,6 +20,9 @@ Item {
     // text itself is computed in PreviewViewModel::layerRailBadgeText --
     // the rail only forwards the presentation input.
     property int measurementUnits: 0
+    // The expanded analysis panel occupies the area beside the handles.
+    property Item badgeHost: null
+    readonly property real badgeHeight: upperBadge.height
 
     readonly property int totalLayers: root.previewVm ? root.previewVm.layerCount : 0
     readonly property int lastLayerIndex: Math.max(0, root.totalLayers - 1)
@@ -352,16 +355,8 @@ Item {
                 ToolTip.text: root.handleReadoutText(Math.round(layerRangeSlider.second.value))
             }
 
-            // Batch 4A (rail polish): persistent "L<layer> · <Z> mm" callout
-            // beside each handle (upstream IMSlider renders higher_label /
-            // lower_label beside the handles whenever the slider shows --
-            // get_label ltHeightWithLayer, IMSlider.cpp:1296-1300 /
-            // :1773-1781 -- not only on hover). The rail sits on the page's
-            // right edge, so the badges float LEFT of the track (negative x,
-            // no parent clipping). Text lives in
-            // PreviewViewModel::layerRailBadgeText; the badge only positions
-            // and highlights the active handle. Lower badge hides in
-            // single-layer mode like upstream one_layer_flag (IMSlider.cpp:955).
+            // IMSlider.cpp:1773-1781 keeps both layer/Z values visible.
+            // Dock the same labels above the legend while it is expanded.
             component HandleBadge: Rectangle {
                 readonly property bool isActive: root.previewVm
                     && !root.previewVm.singleLayer
@@ -375,8 +370,14 @@ Item {
                 border.width: 1
                 border.color: isActive ? Theme.asmSelectTeal : Theme.borderSubtle
                 opacity: root.previewVm && root.totalLayers > 0 && handleItem ? 1 : 0
-                x: -width - 4
-                y: {
+                parent: root.badgeHost || railTrackHost
+                x: !root.badgeHost ? -width - 4
+                   : activeWhenLower ? 0 : root.badgeHost.width - width
+                y: root.badgeHost ? 0
+                   : activeWhenLower ? Math.max(handleTop, upperBadge.y + upperBadge.height + 2)
+                   : Math.min(handleTop, Math.max(0, railTrackHost.height - height
+                              - (lowerBadge.visible ? lowerBadge.height + 2 : 0)))
+                readonly property real handleTop: {
                     if (!handleItem)
                         return 0
                     // QML-level x/y reads (before the C++ mapFromItem) are
@@ -406,12 +407,16 @@ Item {
             }
 
             HandleBadge {
+                id: lowerBadge
+                objectName: "previewLowerLayerBadge"
                 handleItem: layerRangeSlider.first.handle
                 activeWhenLower: true
                 visible: opacity > 0 && (!root.previewVm || !root.previewVm.singleLayer)
             }
 
             HandleBadge {
+                id: upperBadge
+                objectName: "previewUpperLayerBadge"
                 handleItem: layerRangeSlider.second.handle
                 activeWhenLower: false
                 visible: opacity > 0

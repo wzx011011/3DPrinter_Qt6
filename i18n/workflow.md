@@ -59,3 +59,16 @@ Report missing and unfinished entries, duplicate warnings and untranslated text 
 1. Create `i18n/<locale>.ts` (copy structure from an existing one).
 2. Add to `TS_FILES` in `CMakeLists.txt` `qt_add_translations`.
 3. Run the sync command for the new locale, translate and run strict audit.
+
+## Dynamic slicer parameters
+
+The option model preserves schema keys, serialized enum values and user-defined
+names across language changes. English labels come from the schema. Chinese
+labels use the existing key tables. For German, French, Japanese and Korean,
+CMake converts the pinned OrcaSlicer PO catalogs with Qt Linguist's `lconvert`
+and embeds them under `:/option_i18n`. ConfigViewModel loads one catalog on
+demand for option display only. Missing entries fall back to schema text.
+
+The TS audit covers application strings. Check dynamic labels separately with
+`QmlInteractiveUiTests translatedWorkflowAndAiGuide previewPlateSwitchRendersActiveResult`
+after updating upstream catalogs or parameter display logic.

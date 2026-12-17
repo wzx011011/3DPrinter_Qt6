@@ -3831,32 +3831,32 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="922" />
             <source>黄铜</source>
-            <translation>Brass</translation>
+            <translation>황동</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="923" />
             <source>硬化钢</source>
-            <translation>Hardened Steel</translation>
+            <translation>경화강</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="924" />
             <source>不锈钢</source>
-            <translation>Stainless Steel</translation>
+            <translation>스테인리스강</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="925" />
             <source>碳化钨</source>
-            <translation>Tungsten Carbide</translation>
+            <translation>탄화텅스텐</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="926" />
             <source>未定义</source>
-            <translation>Undefined</translation>
+            <translation>미정의</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="927" />
             <source>双金属</source>
-            <translation>Bimetal</translation>
+            <translation>바이메탈</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/ConfigViewModel.cpp" line="1117" />
@@ -8250,7 +8250,7 @@ Deleting 그것 합니다 break those components 및 mark  혼합 rows 으로 in
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/Legend.qml" line="246" />
             <source>走线类型</source>
-            <translation>이동 유형</translation>
+            <translation>선 유형</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/Legend.qml" line="247" />
@@ -16174,7 +16174,7 @@ Note: 후 closing 이 대화상자,  newly 수정됨 프리셋 합니다 입니�
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="50" />
             <source>前</source>
-            <translation>Front</translation>
+            <translation>정면</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="51" />
@@ -16184,12 +16184,12 @@ Note: 후 closing 이 대화상자,  newly 수정됨 프리셋 합니다 입니�
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="52" />
             <source>等轴</source>
-            <translation>Isometric</translation>
+            <translation>등각</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="63" />
             <source>走线类型</source>
-            <translation>이동 유형</translation>
+            <translation>선 유형</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/PreviewPage.qml" line="64" />
@@ -24974,6 +24974,145 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
             <translation>이동 가속도 설정이 프린터의 최대 이동 가속도(machine_max_acceleration_travel)를 초과합니다.
 Orca는 이동 가속 속도를 자동으로 제한하여 프린터의 성능을 초과하지 않도록 합니다.
 더 빠른 속도를 얻으려면 프린터 구성에서 machine_max_acceleration_travel 값을 조정할 수 있습니다.</translation>
+        </message>
+    </context>
+    <context>
+        <name>PreviewMotion</name>
+        <message>
+            <source>Bottom surface</source>
+            <translation>하단 표면</translation>
+        </message>
+        <message>
+            <source>Bridge</source>
+            <translation>브릿지</translation>
+        </message>
+        <message>
+            <source>Brim</source>
+            <translation>브림</translation>
+        </message>
+        <message>
+            <source>Color Change</source>
+            <translation>색상 변경</translation>
+        </message>
+        <message>
+            <source>Custom</source>
+            <translation>사용자 정의</translation>
+        </message>
+        <message>
+            <source>Extrude</source>
+            <translation>돌출</translation>
+        </message>
+        <message>
+            <source>Extruder %1</source>
+            <translation>압출기 %1</translation>
+        </message>
+        <message>
+            <source>Flushed</source>
+            <translation>플러시</translation>
+        </message>
+        <message>
+            <source>Gap infill</source>
+            <translation>간격 채우기</translation>
+        </message>
+        <message>
+            <source>Inner wall</source>
+            <translation>내벽</translation>
+        </message>
+        <message>
+            <source>Internal bridge</source>
+            <translation>내부 브릿지</translation>
+        </message>
+        <message>
+            <source>Internal solid infill</source>
+            <translation>꽉찬 내부 채우기</translation>
+        </message>
+        <message>
+            <source>Ironing</source>
+            <translation>다림질</translation>
+        </message>
+        <message>
+            <source>Mixed</source>
+            <translation>혼합</translation>
+        </message>
+        <message>
+            <source>Model</source>
+            <translation>모델</translation>
+        </message>
+        <message>
+            <source>Outer wall</source>
+            <translation>외벽</translation>
+        </message>
+        <message>
+            <source>Overhang wall</source>
+            <translation>오버행 벽</translation>
+        </message>
+        <message>
+            <source>Pause</source>
+            <translation>일시 정지</translation>
+        </message>
+        <message>
+            <source>Prime tower</source>
+            <translation>프라임 타워</translation>
+        </message>
+        <message>
+            <source>Retract</source>
+            <translation>후퇴</translation>
+        </message>
+        <message>
+            <source>Seam</source>
+            <translation>재봉선</translation>
+        </message>
+        <message>
+            <source>Skirt</source>
+            <translation>스커트</translation>
+        </message>
+        <message>
+            <source>Sparse infill</source>
+            <translation>드문 채우기</translation>
+        </message>
+        <message>
+            <source>Support</source>
+            <translation>서포트</translation>
+        </message>
+        <message>
+            <source>Support interface</source>
+            <translation>서포트 접점</translation>
+        </message>
+        <message>
+            <source>Support transition</source>
+            <translation>서포트 전환</translation>
+        </message>
+        <message>
+            <source>Template</source>
+            <translation>탬플릿</translation>
+        </message>
+        <message>
+            <source>Tool Change</source>
+            <translation>툴체인지</translation>
+        </message>
+        <message>
+            <source>Top surface</source>
+            <translation>상단 표면</translation>
+        </message>
+        <message>
+            <source>Tower</source>
+            <translation>타워</translation>
+        </message>
+        <message>
+            <source>Travel</source>
+            <translation>이동</translation>
+        </message>
+        <message>
+            <source>Unknown</source>
+            <translation>알 수 없는</translation>
+        </message>
+        <message>
+            <source>Unretract</source>
+            <translation>후퇴 취소</translation>
+        </message>
+        <message>
+            <source>Wipe</source>
+            <translation>노즐 청소</translation>
         </message>
     </context>
 </TS>

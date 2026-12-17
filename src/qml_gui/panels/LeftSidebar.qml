@@ -205,6 +205,28 @@ Rectangle {
         "qrc:/qml/assets/icons/orca_bed_pei_cool.png",
         "qrc:/qml/assets/icons/orca_bed_cool_supertack.png"
     ]
+    component PresetCombo: CxComboBox {
+        id: combo
+        required property var names
+        required property string selectedPreset
+        frameless: true
+        font.pixelSize: Theme.fontSizeMD
+        readonly property int presetIndex: {
+            if (!root.configVm || !selectedPreset) return -1
+            for (let i = 0; i < names.length; ++i)
+                if (root.configVm.plainPresetName(names[i]) === selectedPreset) return i
+            return -1
+        }
+        currentIndex: presetIndex
+        // Replacing a translated model can reset the control to its first
+        // section header even when the VM selection has the same index.
+        function restoreSelection() {
+            if (currentIndex !== presetIndex)
+                currentIndex = Qt.binding(function() { return combo.presetIndex })
+        }
+        onModelChanged: Qt.callLater(restoreSelection)
+    }
+
     // Preset-card cell chrome (Orca PanelColors, Plater.cpp:2537-2543):
     // #DBDBDB resting border stepping to the #009688 sidebar accent on
     // hover/focus.
@@ -268,6 +290,10 @@ Rectangle {
             // Main preset cell: thumbnail + borderless combo + hover edit.
             PresetCell {
                 id: printerPresetRow
+                // Keep the preset name across the full cell when the thumbnail
+                // and edit action would leave less than 120px for the combo.
+                readonly property bool compact: width < 120 + 40 + Theme.insetMD + 24 + 6
+                                                + 3 * 4 + (printerDirty.visible ? 14 : 0)
                 Layout.fillWidth: true
                 Layout.fillHeight: true
 
@@ -279,13 +305,17 @@ Rectangle {
                     onClicked: printerPresetCombo.popup.open()
                 }
 
-                RowLayout {
+                GridLayout {
                     anchors.fill: parent
-                    spacing: 4
+                    columns: 5
+                    columnSpacing: 4
+                    rowSpacing: 0
 
                     Image {
-                        Layout.preferredWidth: 40
-                        Layout.preferredHeight: 40
+                        Layout.row: printerPresetRow.compact ? 1 : 0
+                        Layout.column: 0
+                        Layout.preferredWidth: printerPresetRow.compact ? 22 : 40
+                        Layout.preferredHeight: Layout.preferredWidth
                         Layout.alignment: Qt.AlignVCenter
                         Layout.leftMargin: Theme.insetMD
                         // Upstream seeds the cell with "printer_placeholder"
@@ -297,23 +327,21 @@ Rectangle {
                         fillMode: Image.PreserveAspectFit
                     }
 
-                    CxComboBox {
+                    PresetCombo {
                         id: printerPresetCombo
                         objectName: "sidebarPrinterPresets"
+                        Layout.row: 0
+                        Layout.column: printerPresetRow.compact ? 0 : 1
+                        Layout.columnSpan: printerPresetRow.compact ? 5 : 1
+                        hoverEnabled: true
+                        ToolTip.visible: hovered && !popup.visible && selectedPreset.length > 0
+                        ToolTip.text: selectedPreset
+                        ToolTip.delay: 400
                         Layout.fillWidth: true
                         Layout.preferredHeight: 30
-                        frameless: true
-                        font.pixelSize: Theme.fontSizeMD
-                        readonly property var names: root.configVm ? root.configVm.decoratedPrinterPresetNames : []
+                        names: root.configVm ? root.configVm.decoratedPrinterPresetNames : []
+                        selectedPreset: root.configVm ? root.configVm.currentPrinterPreset : ""
                         model: names.slice().concat([qsTr("选择或移除打印机（系统预设）"), qsTr("创建打印机")])
-                        readonly property int presetIndex: {
-                            if (!root.configVm) return -1
-                            const current = root.configVm.currentPrinterPreset
-                            for (let i = 0; i < names.length; ++i)
-                                if (root.configVm.plainPresetName(names[i]) === current) return i
-                            return -1
-                        }
-                        currentIndex: presetIndex
                         onActivated: (i) => {
                             if (!root.configVm) return
                             if (i >= 0 && i < names.length)
@@ -322,14 +350,24 @@ Rectangle {
                                 sidebarWizard.invoke("openForTier", "printer", 0)
                             else if (i === names.length + 1)
                                 root.createPreset(2)
-                            currentIndex = Qt.binding(function() { return printerPresetCombo.presetIndex })
+                            restoreSelection()
                         }
+                    }
+
+                    Item {
+                        visible: printerPresetRow.compact
+                        Layout.row: 1
+                        Layout.column: 1
+                        Layout.fillWidth: true
                     }
 
                     // Dirty marker (PREPSB-03): the preset card surfaces
                     // isPresetDirty — 8px accent dot with the compatibility
                     // tooltip, matching the process row's marker.
                     Rectangle {
+                        id: printerDirty
+                        Layout.row: printerPresetRow.compact ? 1 : 0
+                        Layout.column: 2
                         visible: !!root.configVm && root.configVm.isPrinterPresetDirty
                         Layout.preferredWidth: 8
                         Layout.preferredHeight: 8
@@ -346,18 +384,26 @@ Rectangle {
                     // hovered; a disabled control never reports hovered, so
                     // the gate is opacity-only).
                     CxIconButton {
+                        objectName: "sidebarPrinterEdit"
+                        Layout.row: printerPresetRow.compact ? 1 : 0
+                        Layout.column: 3
                         buttonSize: 24
                         iconSize: 14
                         cxStyle: CxIconButton.Style.Ghost
                         bareBorder: true
-                        opacity: (hovered || printerPresetRow.hoverActive) ? 1.0 : 0.0
+                        opacity: (printerPresetRow.compact || activeFocus || hovered || printerPresetRow.hoverActive) ? 1.0 : 0.0
                         Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
                         iconSource: "qrc:/qml/assets/icons/orca_edit.svg"
                         toolTipText: qsTr("点击编辑预设")
                         onClicked: root.editPreset(2, root.configVm ? root.configVm.currentPrinterPreset : "")
                     }
 
-                    Item { Layout.rightMargin: 6; Layout.fillHeight: true }
+                    Item {
+                        Layout.row: printerPresetRow.compact ? 1 : 0
+                        Layout.column: 4
+                        Layout.rightMargin: 6
+                        Layout.fillHeight: true
+                    }
                 }
             }
 
@@ -637,24 +683,15 @@ Rectangle {
                             }
                         }
 
-                        CxComboBox {
+                        PresetCombo {
                             id: filamentCombo
                             objectName: "sidebarFilamentPresets" + filamentPixelRow.index
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            frameless: true
-                            font.pixelSize: Theme.fontSizeMD
-                            readonly property var names: root.configVm ? root.configVm.decoratedFilamentPresetNames : []
+                            names: root.configVm ? root.configVm.decoratedFilamentPresetNames : []
+                            selectedPreset: root.configVm && filamentPixelRow.index < root.configVm.filamentSlotTotal
+                                ? root.configVm.filamentPresetForSlot(filamentPixelRow.index) : ""
                             model: names.slice().concat([qsTr("添加或移除耗材")])
-                            readonly property int presetIndex: {
-                                if (!root.configVm) return -1
-                                var slotPreset = root.configVm.filamentPresetForSlot(filamentPixelRow.index)
-                                for (var i = 0; i < names.length; i++) {
-                                    if (root.configVm.plainPresetName(names[i]) === slotPreset) return i
-                                }
-                                return -1
-                            }
-                            currentIndex: presetIndex
                             onActivated: (i) => {
                                 if (!root.configVm) return
                                 if (i >= 0 && i < names.length)
@@ -663,7 +700,7 @@ Rectangle {
                                         root.configVm.plainPresetName(names[i]))
                                 else if (i === names.length)
                                     sidebarWizard.invoke("openForTier", "filament", filamentPixelRow.index)
-                                currentIndex = Qt.binding(function() { return filamentCombo.presetIndex })
+                                restoreSelection()
                             }
                         }
 
@@ -844,20 +881,18 @@ Rectangle {
                     anchors.rightMargin: 2
                     spacing: 4
 
-                    CxComboBox {
+                    PresetCombo {
+                        objectName: "sidebarPrintPresets"
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        frameless: true
-                        font.pixelSize: Theme.fontSizeMD
-                        model: root.configVm ? root.configVm.decoratedPrintPresetNames : []
-                        currentIndex: {
-                            if (!root.configVm) return -1
-                            return root.configVm.decoratedPrintPresetNames.indexOf(root.configVm.currentPrintPreset)
-                        }
+                        names: root.configVm ? root.configVm.decoratedPrintPresetNames : []
+                        model: names
+                        selectedPreset: root.configVm ? root.configVm.currentPrintPreset : ""
                         onActivated: (i) => {
-                            if (root.configVm && i >= 0)
+                            if (root.configVm && i >= 0 && i < names.length)
                                 root.configVm.requestCurrentPrintPreset(
-                                    root.configVm.plainPresetName(model[i]))
+                                    root.configVm.plainPresetName(names[i]))
+                            restoreSelection()
                         }
                     }
 
@@ -1023,53 +1058,144 @@ Rectangle {
                 anchors.margins: 0
                 spacing: 0
 
-                // Tab strip (TabCtrl.cpp:346-351): selected = textPrimary
-                // bold over a 3px #009688 underline, unselected =
-                // textSecondary, 58px slots, 1px #CECECE baseline.
+                // Reserve the bold label width so selection never shifts adjacent tabs.
                 RowLayout {
+                    id: paramsStrip
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.leftMargin: 2
                     spacing: 0
+                    readonly property bool overflow: tabRow.implicitWidth > width
 
-                    Repeater {
-                        model: root.visibleParamsTabs
-                        delegate: Item {
-                            id: paramsTabDelegate
-                            required property var modelData
-                            readonly property bool selected: paramsTabDelegate.modelData.key === root.paramsCurrentTab
-                            implicitWidth: 58
-                            implicitHeight: 34
+                    FontMetrics {
+                        id: tabMetrics
+                        font.pixelSize: Theme.fontSizeLG
+                        font.bold: true
+                    }
 
-                            Text {
-                                id: paramsTabLabel
-                                anchors.verticalCenter: parent.verticalCenter
-                                x: 0
-                                text: paramsTabDelegate.modelData.label
-                                color: paramsTabDelegate.selected ? Theme.textPrimary : Theme.textSecondary
-                                font.pixelSize: Theme.fontSizeLG
-                                font.bold: paramsTabDelegate.selected
-                            }
+                    CxStepButton {
+                        objectName: "sidebarParamsPrevious"
+                        visible: paramsStrip.overflow
+                        preferredWidth: 22
+                        label: "‹"
+                        controlEnabled: !tabViewport.atXBeginning
+                        onTriggered: tabViewport.page(-1)
+                    }
 
-                            // 3px selected underline, text-width
-                            // (TabCtrl.cpp:346-351).
-                            Rectangle {
-                                visible: paramsTabDelegate.selected
-                                anchors.bottom: parent.bottom
-                                x: 0
-                                width: paramsTabLabel.implicitWidth
-                                height: 3
-                                color: Theme.sidebarAccent
-                            }
+                    Flickable {
+                        id: tabViewport
+                        objectName: "sidebarParamsTabs"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredHeight: 34
+                        clip: true
+                        contentWidth: tabRow.width
+                        contentHeight: height
+                        flickableDirection: Flickable.HorizontalFlick
+                        boundsBehavior: Flickable.StopAtBounds
 
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                // Tab flips only change visibility — the
-                                // per-page proxy inputs (page/searchText) are
-                                // untouched, so no re-filtering happens.
-                                onClicked: root.paramsCurrentTab = paramsTabDelegate.modelData.key
+                        // Layout may finish after the user has already paged.
+                        // A pending resize must not undo explicit navigation.
+                        Timer {
+                            id: revealAfterLayout
+                            interval: 0
+                            onTriggered: tabViewport.revealCurrent()
+                        }
+                        onWidthChanged: revealAfterLayout.restart()
+                        onContentWidthChanged: revealAfterLayout.restart()
+                        onMovementStarted: revealAfterLayout.stop()
+                        function page(direction) {
+                            revealAfterLayout.stop()
+                            contentX = Math.max(0, Math.min(contentWidth - width, contentX + direction * width))
+                        }
+                        function revealCurrent() {
+                            for (let i = 0; i < tabRepeater.count; ++i) {
+                                const tab = tabRepeater.itemAt(i)
+                                if (tab && tab.selected) {
+                                    reveal(tab)
+                                    return
+                                }
                             }
                         }
+                        function reveal(tab) {
+                            if (tab.x < contentX) contentX = tab.x
+                            else if (tab.x + tab.width > contentX + width)
+                                contentX = tab.x + tab.width - width
+                        }
+
+                        RowLayout {
+                            id: tabRow
+                            width: Math.max(tabViewport.width, implicitWidth)
+                            height: tabViewport.height
+                            spacing: 0
+
+                            Repeater {
+                                id: tabRepeater
+                                model: root.visibleParamsTabs
+                                delegate: AbstractButton {
+                                    id: paramsTabDelegate
+                                    required property var modelData
+                                    required property int index
+                                    objectName: "sidebarParamsTab" + modelData.key
+                                    readonly property bool selected: modelData.key === root.paramsCurrentTab
+                                    text: modelData.label
+                                    implicitWidth: Math.ceil(tabMetrics.advanceWidth(text)) + 10
+                                    Layout.minimumWidth: implicitWidth
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    focusPolicy: Qt.StrongFocus
+                                    Accessible.role: Accessible.PageTab
+                                    Accessible.name: text
+                                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+
+                                    onActiveFocusChanged: if (activeFocus) tabViewport.reveal(paramsTabDelegate)
+                                    onSelectedChanged: if (selected) revealAfterLayout.restart()
+                                    function selectAdjacent(delta) {
+                                        const tab = tabRepeater.itemAt(index + delta)
+                                        if (!tab) return
+                                        tab.forceActiveFocus(Qt.TabFocusReason)
+                                        root.paramsCurrentTab = tab.modelData.key
+                                    }
+                                    Keys.onLeftPressed: selectAdjacent(-1)
+                                    Keys.onRightPressed: selectAdjacent(1)
+                                    Keys.onReturnPressed: clicked()
+                                    Keys.onEnterPressed: clicked()
+                                    onClicked: root.paramsCurrentTab = modelData.key
+
+                                    contentItem: Text {
+                                        id: paramsTabLabel
+                                        objectName: "sidebarParamsLabel" + paramsTabDelegate.modelData.key
+                                        text: paramsTabDelegate.text
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        color: paramsTabDelegate.selected ? Theme.textPrimary : Theme.textSecondary
+                                        font.pixelSize: Theme.fontSizeLG
+                                        font.bold: paramsTabDelegate.selected
+                                    }
+                                    background: Rectangle {
+                                        color: "transparent"
+                                        border.color: paramsTabDelegate.visualFocus ? Theme.borderFocus : "transparent"
+                                        Rectangle {
+                                            visible: paramsTabDelegate.selected
+                                            anchors.bottom: parent.bottom
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            width: paramsTabLabel.implicitWidth
+                                            height: 3
+                                            color: Theme.sidebarAccent
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    CxStepButton {
+                        objectName: "sidebarParamsNext"
+                        visible: paramsStrip.overflow
+                        preferredWidth: 22
+                        label: "›"
+                        controlEnabled: !tabViewport.atXEnd
+                        onTriggered: tabViewport.page(1)
                     }
                 }
 
@@ -1937,7 +2063,9 @@ Rectangle {
         signal extraActionTriggered(int index)
         signal actionTriggered()
 
-        implicitHeight: 30
+        readonly property bool stacked: !!middleComponent && middleLoader.implicitWidth > middleSlot.width
+        implicitHeight: stacked ? 60 : 30
+        Layout.minimumHeight: implicitHeight
 
         // Title-bar band (vertical #F8F8F8 → #F1F1F1 gradient).
         Rectangle {
@@ -1959,7 +2087,11 @@ Rectangle {
         }
 
         RowLayout {
-            anchors.fill: parent
+            id: headerRow
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 30
             anchors.leftMargin: 6
             anchors.rightMargin: 4
             spacing: 4
@@ -1973,6 +2105,7 @@ Rectangle {
             }
 
             Text {
+                Layout.minimumWidth: headerRoot.middleComponent ? implicitWidth : 0
                 text: {
                     if (!headerRoot.collapsible || headerRoot.expanded
                         || headerRoot.collapsedDetail.length === 0)
@@ -1985,15 +2118,22 @@ Rectangle {
                 elide: Text.ElideRight
             }
 
-            // Inline middle content hugs the title (the reference 工艺 band
-            // renders the scope capsule right of the label); the stretch
-            // comes after it so the right-side icon group stays flush.
-            Loader {
-                sourceComponent: headerRoot.middleComponent
+            // Reserve the action buttons first. Moving the scope controls
+            // below the title must not change the available width.
+            Item {
+                id: middleSlot
+                Layout.fillWidth: true
+                Layout.preferredWidth: 0
+                implicitHeight: middleLoader.implicitHeight
+                Layout.minimumWidth: 0
                 Layout.alignment: Qt.AlignVCenter
+                Loader {
+                    id: middleLoader
+                    sourceComponent: headerRoot.middleComponent
+                    x: headerRoot.stacked ? -middleSlot.x : 0
+                    y: headerRoot.stacked ? headerRow.height : 0
+                }
             }
-
-            Item { Layout.fillWidth: true }
 
             Repeater {
                 model: headerRoot.extraActions
@@ -2018,6 +2158,7 @@ Rectangle {
                 cxStyle: CxIconButton.Style.Ghost
                 bareBorder: true
                 visible: headerRoot.actionIcon !== ""
+                objectName: headerRoot === processHeader ? "sidebarProcessSettings" : ""
                 iconSource: headerRoot.actionIcon
                 toolTipText: headerRoot.actionToolTip
                 enabled: headerRoot.enabled
