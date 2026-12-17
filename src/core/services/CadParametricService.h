@@ -140,6 +140,7 @@ struct CadBuildStep {
 
 struct CadBuildResult {
   bool ok = false;
+  QString engine = QStringLiteral("build123d");  // "build123d" | "threejs"
   QString cadId;
   QString name;
   QString errorType;  // syntax_error | security_violation | runtime_error | geometry_error | timeout | environment_error
@@ -151,6 +152,7 @@ struct CadBuildResult {
   QString stepPath;
   QString stlPath;
   QString build123dVersion;
+  QString engineVersion;
   QVariantMap params;
   QList<CadParamDescriptor> paramSchema;
   QList<CadBuildStep> buildSteps;
@@ -162,6 +164,7 @@ struct CadBuildResult {
 
 struct CadParametricRecord {
   QString cadId;
+  QString engine = QStringLiteral("build123d");  // "build123d" | "threejs"
   quint64 stableId = 0;
   int lastObjectIndex = -1;
   QString name;
@@ -210,6 +213,15 @@ class CadParametricService final : public QObject {
   QString runnerScriptPath() const { return runnerScriptPath_; }
   QString resolveRunnerScriptPath() const;
 
+  void setNodeExecutable(const QString &nodePath);
+  QString nodeExecutable() const { return nodeExecutable_; }
+  QString resolveNodeExecutable() const;
+
+  void setThreejsRunnerScriptPath(const QString &scriptPath);
+  QString threejsRunnerScriptPath() const { return threejsRunnerScriptPath_; }
+  QString resolveThreejsRunnerScriptPath() const;
+  QString resolveThreejsNodeModulesDir() const;
+
   void setTimeoutMs(int timeoutMs);
   int timeoutMs() const { return timeoutMs_; }
 
@@ -235,19 +247,25 @@ class CadParametricService final : public QObject {
   bool isEnvironmentAvailable(QString *reason = nullptr,
                               bool probeImport = false) const;
 
+  /// Checks whether Node.js, run_threejs_sandbox.mjs, and three + manifold-3d
+  /// packages exist (and optionally probes loading them in Node).
+  bool isThreejsEnvironmentAvailable(QString *reason = nullptr,
+                                     bool probeModules = false) const;
+
   /// Evaluates bed-fit flags on `geo` against the given bed extents (mm).
   static void evaluateBedFit(CadGeometryCheck &geo, double bedWidthMm,
                              double bedDepthMm, double bedHeightMm);
 
   /// Executes `script` synchronously inside the sandboxed subprocess with a
-  /// timeout circuit breaker. Used by AppToolRegistry on the GUI thread and
-  /// headless tests.
+  /// timeout circuit breaker. `engine` selects `"build123d"` (default) or
+  /// `"threejs"`. Used by AppToolRegistry on the GUI thread and headless tests.
   CadBuildResult executeScript(const QString &script,
                                const QString &modelName = {},
                                const QVariantMap &paramOverrides = {},
                                double stlTolerance = 0.005,
                                double stlAngularTolerance = 0.1,
-                               bool checkOnly = false) const;
+                               bool checkOnly = false,
+                               const QString &engine = QStringLiteral("build123d")) const;
 
   /// Registers a newly imported parametric CAD object and returns its cadId.
   QString registerRecord(const CadBuildResult &buildResult,
@@ -326,6 +344,8 @@ class CadParametricService final : public QObject {
   QMetaObject::Connection projectDestroyedConn_;
   QString pythonExecutable_;
   QString runnerScriptPath_;
+  QString nodeExecutable_;
+  QString threejsRunnerScriptPath_;
   int timeoutMs_ = 30000;
   double bedWidthMm_ = 220.0;
   double bedDepthMm_ = 220.0;

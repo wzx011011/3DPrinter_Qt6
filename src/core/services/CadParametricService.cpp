@@ -90,8 +90,68 @@ CadGeometryCheck parseGeometryCheck(const QJsonObject &obj) {
   return g;
 }
 
-CadBuildResult runSandboxProcess(const QString &pythonExe,
+QString normalizeCadEngine(const QString &engine) {
+  return engine.trimmed().compare(QStringLiteral("threejs"), Qt::CaseInsensitive) == 0
+             ? QStringLiteral("threejs")
+             : QStringLiteral("build123d");
+}
+
+QString resolveRelativeCadAsset(const QString &explicitPath,
+                                const char *envVar,
+                                const QString &relPath) {
+  if (!explicitPath.isEmpty() && QFileInfo::exists(explicitPath))
+    return explicitPath;
+
+  if (envVar && *envVar) {
+    const QString envVal = qEnvironmentVariable(envVar).trimmed();
+    if (!envVal.isEmpty() && QFileInfo::exists(envVal))
+      return envVal;
+  }
+
+  const QStringList roots = {
+      QCoreApplication::applicationDirPath(),
+      QDir::currentPath(),
+  };
+  for (const QString &start : roots) {
+    if (start.isEmpty())
+      continue;
+    QDir dir(start);
+    for (int depth = 0; depth < 7; ++depth) {
+      const QString candidate = dir.filePath(relPath);
+      if (QFileInfo::exists(candidate))
+        return QDir::cleanPath(candidate);
+      if (!dir.cdUp())
+        break;
+    }
+  }
+
+  const QString bundlePath = QDir::cleanPath(
+      QCoreApplication::applicationDirPath() +
+      QStringLiteral("/../Resources/") + relPath);
+  if (QFileInfo::exists(bundlePath))
+    return bundlePath;
+
+#ifdef OWZX_CAD_SOURCE_DIR
+  const QString srcPath = QDir(QStringLiteral(OWZX_CAD_SOURCE_DIR)).filePath(relPath);
+  if (QFileInfo::exists(srcPath))
+    return QDir::cleanPath(srcPath);
+#endif
+
+  return {};
+}
+
+bool hasThreejsPackages(const QString &nodeModulesDir) {
+  if (nodeModulesDir.isEmpty())
+    return false;
+  const QDir dir(nodeModulesDir);
+  return QFileInfo::exists(dir.filePath(QStringLiteral("three/build/three.module.js"))) &&
+         QFileInfo::exists(dir.filePath(QStringLiteral("manifold-3d/manifold.js")));
+}
+
+CadBuildResult runSandboxProcess(const QString &engineRaw,
+                                 const QString &runtimeExe,
                                  const QString &runnerScript,
+                                 const QString &threejsNodeModules,
                                  const QString &outDir,
                                  const QString &script,
                                  const QString &modelName,
@@ -103,7 +163,11 @@ CadBuildResult runSandboxProcess(const QString &pythonExe,
                                  double bedWidthMm,
                                  double bedDepthMm,
                                  double bedHeightMm) {
+  const QString engine = normalizeCadEngine(engineRaw);
+  const bool isThreejs = (engine == QLatin1String("threejs"));
+
   CadBuildResult res;
+  res.engine = engine;
   res.name = modelName.trimmed().isEmpty() ? QStringLiteral("parametric_part")
                                            : modelName.trimmed();
 
@@ -116,11 +180,23 @@ CadBuildResult runSandboxProcess(const QString &pythonExe,
     res.stderrOutput = res.error;
     return res;
   }
-  if (pythonExe.isEmpty()) {
+  if (runtimeExe.isEmpty()) {
+    res.errorType = QStringLiteral("environment_error");
+    res.error = isThreejs
+                    ? QStringLiteral(
+                          "Node.js executable not found. Set OWZX_CAD_NODE or install "
+                          "Node.js and run scripts/cad/setup_threejs_sandbox.sh.")
+                    : QStringLiteral(
+                          "Python interpreter with build123d not found. Set OWZX_CAD_PYTHON or "
+                          "install build123d into ~/.cache/owzx-cad-venv.");
+    res.stderrOutput = res.error;
+    return res;
+  }
+  if (isThreejs && threejsNodeModules.isEmpty()) {
     res.errorType = QStringLiteral("environment_error");
     res.error = QStringLiteral(
-        "Python interpreter with build123d not found. Set OWZX_CAD_PYTHON or "
-        "install build123d into ~/.cache/owzx-cad-venv.");
+        "Three.js / manifold-3d packages not found. Run scripts/cad/setup_threejs_sandbox.sh "
+        "or set OWZX_THREEJS_NODE_MODULES.");
     res.stderrOutput = res.error;
     return res;
   }
@@ -131,7 +207,9 @@ CadBuildResult runSandboxProcess(const QString &pythonExe,
     return res;
   }
 
-  const QString scriptPath = QDir(outDir).filePath(QStringLiteral("script.py"));
+  const QString scriptFileName = isThreejs ? QStringLiteral("script.mjs")
+                                           : QStringLiteral("script.py");
+  const QString scriptPath = QDir(outDir).filePath(scriptFileName);
   {
     QFile sf(scriptPath);
     if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
@@ -163,6 +241,8 @@ CadBuildResult runSandboxProcess(const QString &pythonExe,
       QStringLiteral("--result-json"),
       resultJsonPath,
   };
+  if (isThreejs)
+    args << QStringLiteral("--timeout-ms") << QString::number(timeoutMs);
   if (checkOnly)
     args << QStringLiteral("--check-only");
 
@@ -182,22 +262,28 @@ CadBuildResult runSandboxProcess(const QString &pythonExe,
   }
 
   QProcess proc;
-  proc.setProgram(pythonExe);
+  proc.setProgram(runtimeExe);
   proc.setArguments(args);
   proc.setWorkingDirectory(outDir);
   proc.setProcessChannelMode(QProcess::SeparateChannels);
 
   QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-  env.insert(QStringLiteral("PYTHONDONTWRITEBYTECODE"), QStringLiteral("1"));
-  env.insert(QStringLiteral("PYTHONUTF8"), QStringLiteral("1"));
+  if (isThreejs) {
+    if (!threejsNodeModules.isEmpty())
+      env.insert(QStringLiteral("OWZX_THREEJS_NODE_MODULES"), threejsNodeModules);
+  } else {
+    env.insert(QStringLiteral("PYTHONDONTWRITEBYTECODE"), QStringLiteral("1"));
+    env.insert(QStringLiteral("PYTHONUTF8"), QStringLiteral("1"));
+  }
   proc.setProcessEnvironment(env);
 
   proc.start();
   if (!proc.waitForStarted(5000)) {
     res.elapsedMs = int(timer.elapsed());
     res.errorType = QStringLiteral("environment_error");
-    res.error = QStringLiteral("Failed to start CAD Python sandbox (%1): %2")
-                    .arg(pythonExe, proc.errorString());
+    res.error = QStringLiteral("Failed to start CAD %1 sandbox (%2): %3")
+                    .arg(isThreejs ? QStringLiteral("Node.js") : QStringLiteral("Python"),
+                         runtimeExe, proc.errorString());
     res.stderrOutput = res.error;
     return res;
   }
@@ -252,6 +338,8 @@ CadBuildResult runSandboxProcess(const QString &pythonExe,
   }
 
   res.ok = payload.value(QStringLiteral("ok")).toBool(false);
+  if (payload.contains(QStringLiteral("engine")))
+    res.engine = normalizeCadEngine(payload.value(QStringLiteral("engine")).toString(engine));
   res.errorType = payload.value(QStringLiteral("errorType")).toString();
   res.error = payload.value(QStringLiteral("error")).toString();
   res.stderrOutput = payload.value(QStringLiteral("stderr")).toString();
@@ -262,6 +350,7 @@ CadBuildResult runSandboxProcess(const QString &pythonExe,
   res.stepPath = payload.value(QStringLiteral("stepPath")).toString();
   res.stlPath = payload.value(QStringLiteral("stlPath")).toString();
   res.build123dVersion = payload.value(QStringLiteral("build123dVersion")).toString();
+  res.engineVersion = payload.value(QStringLiteral("engineVersion")).toString();
   res.params = payload.value(QStringLiteral("params")).toObject().toVariantMap();
 
   const QJsonArray violations = payload.value(QStringLiteral("securityViolations")).toArray();
@@ -442,6 +531,7 @@ QVariantMap CadBuildStep::toVariantMap() const {
 QJsonObject CadBuildResult::toJson() const {
   QJsonObject o;
   o.insert(QStringLiteral("ok"), ok);
+  o.insert(QStringLiteral("engine"), engine.isEmpty() ? QStringLiteral("build123d") : engine);
   if (!cadId.isEmpty())
     o.insert(QStringLiteral("cadId"), cadId);
   if (!name.isEmpty())
@@ -465,6 +555,8 @@ QJsonObject CadBuildResult::toJson() const {
     o.insert(QStringLiteral("stlPath"), stlPath);
   if (!build123dVersion.isEmpty())
     o.insert(QStringLiteral("build123dVersion"), build123dVersion);
+  if (!engineVersion.isEmpty())
+    o.insert(QStringLiteral("engineVersion"), engineVersion);
   o.insert(QStringLiteral("params"), QJsonObject::fromVariantMap(params));
   QJsonArray schemaArr;
   for (const CadParamDescriptor &p : paramSchema)
@@ -485,6 +577,7 @@ QJsonObject CadBuildResult::toJson() const {
 QJsonObject CadParametricRecord::toJson(int resolvedObjectIndex) const {
   QJsonObject o;
   o.insert(QStringLiteral("cadId"), cadId);
+  o.insert(QStringLiteral("engine"), engine.isEmpty() ? QStringLiteral("build123d") : engine);
   o.insert(QStringLiteral("stableId"), QString::number(stableId));
   o.insert(QStringLiteral("objectIndex"),
            resolvedObjectIndex >= 0 ? resolvedObjectIndex : lastObjectIndex);
@@ -603,43 +696,77 @@ void CadParametricService::setRunnerScriptPath(const QString &scriptPath) {
 }
 
 QString CadParametricService::resolveRunnerScriptPath() const {
-  if (!runnerScriptPath_.isEmpty() && QFileInfo::exists(runnerScriptPath_))
-    return runnerScriptPath_;
+  return resolveRelativeCadAsset(
+      runnerScriptPath_, "OWZX_CAD_RUNNER_SCRIPT",
+      QStringLiteral("scripts/cad/run_build123d_sandbox.py"));
+}
 
-  const QString envRunner = qEnvironmentVariable("OWZX_CAD_RUNNER_SCRIPT").trimmed();
-  if (!envRunner.isEmpty() && QFileInfo::exists(envRunner))
-    return envRunner;
+void CadParametricService::setNodeExecutable(const QString &nodePath) {
+  nodeExecutable_ = nodePath.trimmed();
+}
 
-  const QString relScript = QStringLiteral("scripts/cad/run_build123d_sandbox.py");
-  const QStringList roots = {
-      QCoreApplication::applicationDirPath(),
-      QDir::currentPath(),
-  };
-  for (const QString &start : roots) {
-    if (start.isEmpty())
-      continue;
-    QDir dir(start);
-    for (int depth = 0; depth < 7; ++depth) {
-      const QString candidate = dir.filePath(relScript);
-      if (QFileInfo::exists(candidate))
-        return QDir::cleanPath(candidate);
-      if (!dir.cdUp())
-        break;
-    }
-  }
+QString CadParametricService::resolveNodeExecutable() const {
+  if (!nodeExecutable_.isEmpty() && QFileInfo::exists(nodeExecutable_))
+    return nodeExecutable_;
 
-  const QString bundleScript = QDir::cleanPath(
-      QCoreApplication::applicationDirPath() +
-      QStringLiteral("/../Resources/") + relScript);
-  if (QFileInfo::exists(bundleScript))
-    return bundleScript;
+  const QString envNode = qEnvironmentVariable("OWZX_CAD_NODE").trimmed();
+  if (!envNode.isEmpty() && QFileInfo::exists(envNode))
+    return envNode;
 
-#ifdef OWZX_CAD_SOURCE_DIR
-  const QString srcScript = QDir(QStringLiteral(OWZX_CAD_SOURCE_DIR)).filePath(relScript);
-  if (QFileInfo::exists(srcScript))
-    return QDir::cleanPath(srcScript);
+  const QString appDir = QCoreApplication::applicationDirPath();
+  const QStringList candidates = {
+#ifdef Q_OS_WIN
+      appDir + QStringLiteral("/node.exe"),
+      qEnvironmentVariable("ProgramFiles") + QStringLiteral("/nodejs/node.exe"),
+      qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Programs/nodejs/node.exe"),
+#else
+      QStringLiteral("/opt/homebrew/bin/node"),
+      QStringLiteral("/usr/local/bin/node"),
+      appDir + QStringLiteral("/node"),
+      appDir + QStringLiteral("/../Resources/node"),
 #endif
+  };
+  for (const QString &c : candidates) {
+    if (!c.isEmpty() && QFileInfo::exists(c))
+      return QDir::cleanPath(c);
+  }
+  return QStandardPaths::findExecutable(QStringLiteral("node"));
+}
 
+void CadParametricService::setThreejsRunnerScriptPath(const QString &scriptPath) {
+  threejsRunnerScriptPath_ = scriptPath.trimmed();
+}
+
+QString CadParametricService::resolveThreejsRunnerScriptPath() const {
+  return resolveRelativeCadAsset(
+      threejsRunnerScriptPath_, "OWZX_THREEJS_RUNNER_SCRIPT",
+      QStringLiteral("scripts/cad/run_threejs_sandbox.mjs"));
+}
+
+QString CadParametricService::resolveThreejsNodeModulesDir() const {
+  QStringList candidates;
+  const QString envModules = qEnvironmentVariable("OWZX_THREEJS_NODE_MODULES").trimmed();
+  if (!envModules.isEmpty()) {
+    candidates << envModules << QDir(envModules).filePath(QStringLiteral("node_modules"));
+  }
+  const QString envSandboxDir = qEnvironmentVariable("OWZX_THREEJS_SANDBOX_DIR").trimmed();
+  if (!envSandboxDir.isEmpty()) {
+    candidates << QDir(envSandboxDir).filePath(QStringLiteral("node_modules"));
+  }
+  const QString appDir = QCoreApplication::applicationDirPath();
+  candidates << QDir::homePath() + QStringLiteral("/.cache/owzx-threejs-sandbox/node_modules")
+#ifdef Q_OS_WIN
+             << qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/owzx-threejs-sandbox/node_modules")
+#endif
+             << appDir + QStringLiteral("/threejs-sandbox/node_modules")
+             << appDir + QStringLiteral("/../Resources/threejs-sandbox/node_modules")
+             << QStringLiteral("/tmp/owzx-threejs-sandbox/node_modules");
+
+  for (const QString &c : candidates) {
+    const QString cleaned = QDir::cleanPath(c);
+    if (hasThreejsPackages(cleaned))
+      return cleaned;
+  }
   return {};
 }
 
@@ -690,6 +817,57 @@ bool CadParametricService::isEnvironmentAvailable(QString *reason,
   return true;
 }
 
+bool CadParametricService::isThreejsEnvironmentAvailable(QString *reason,
+                                                         bool probeModules) const {
+  const QString runner = resolveThreejsRunnerScriptPath();
+  if (runner.isEmpty() || !QFileInfo::exists(runner)) {
+    if (reason)
+      *reason = QStringLiteral("Three.js sandbox runner script not found (scripts/cad/run_threejs_sandbox.mjs)");
+    return false;
+  }
+  const QString node = resolveNodeExecutable();
+  if (node.isEmpty() || !QFileInfo::exists(node)) {
+    if (reason)
+      *reason = QStringLiteral("Node.js executable not found");
+    return false;
+  }
+  const QString nodeModules = resolveThreejsNodeModulesDir();
+  if (nodeModules.isEmpty()) {
+    if (reason)
+      *reason = QStringLiteral("three / manifold-3d packages not found in ~/.cache/owzx-threejs-sandbox");
+    return false;
+  }
+  if (probeModules) {
+    QProcess probe;
+    probe.setProgram(node);
+    probe.setArguments({
+        QStringLiteral("--input-type=module"),
+        QStringLiteral("-e"),
+        QStringLiteral(
+            "import path from 'node:path'; import { pathToFileURL } from 'node:url';"
+            "const d = process.env.OWZX_THREEJS_NODE_MODULES;"
+            "await import(pathToFileURL(path.join(d,'three/build/three.module.js')).href);"
+            "const M = (await import(pathToFileURL(path.join(d,'manifold-3d/manifold.js')).href)).default;"
+            "const w = await M(); w.setup();"),
+    });
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("OWZX_THREEJS_NODE_MODULES"), nodeModules);
+    probe.setProcessEnvironment(env);
+    probe.start();
+    if (!probe.waitForStarted(3000) || !probe.waitForFinished(10000) ||
+        probe.exitCode() != 0) {
+      if (reason) {
+        const QString err = QString::fromUtf8(probe.readAllStandardError()).trimmed();
+        *reason = err.isEmpty()
+                      ? QStringLiteral("three/manifold-3d probe failed in %1").arg(node)
+                      : QStringLiteral("three/manifold-3d import failed in %1: %2").arg(node, err);
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
 void CadParametricService::evaluateBedFit(CadGeometryCheck &geo,
                                           double bedWidthMm,
                                           double bedDepthMm,
@@ -726,7 +904,8 @@ QString CadParametricService::allocateRunDirectory() const {
 CadBuildResult CadParametricService::executeScript(
     const QString &script, const QString &modelName,
     const QVariantMap &paramOverrides, double stlTolerance,
-    double stlAngularTolerance, bool checkOnly) const {
+    double stlAngularTolerance, bool checkOnly,
+    const QString &engine) const {
   double bedW = bedWidthMm_;
   double bedD = bedDepthMm_;
   if (project_) {
@@ -736,7 +915,13 @@ CadBuildResult CadParametricService::executeScript(
       bedD = double(project_->bedDepthMm());
   }
 
-  return runSandboxProcess(resolvePythonExecutable(), resolveRunnerScriptPath(),
+  const QString normEngine = normalizeCadEngine(engine);
+  const bool isThreejs = (normEngine == QLatin1String("threejs"));
+  const QString runtimeExe = isThreejs ? resolveNodeExecutable() : resolvePythonExecutable();
+  const QString runner = isThreejs ? resolveThreejsRunnerScriptPath() : resolveRunnerScriptPath();
+  const QString nodeModules = isThreejs ? resolveThreejsNodeModulesDir() : QString();
+
+  return runSandboxProcess(normEngine, runtimeExe, runner, nodeModules,
                            allocateRunDirectory(), script, modelName,
                            paramOverrides, stlTolerance, stlAngularTolerance,
                            checkOnly, timeoutMs_, bedW, bedD, bedHeightMm_);
@@ -749,6 +934,7 @@ QString CadParametricService::registerRecord(const CadBuildResult &buildResult,
   closeTimeline(true);
   CadParametricRecord rec;
   rec.cadId = QUuid::createUuid().toString(QUuid::WithoutBraces).left(12);
+  rec.engine = normalizeCadEngine(buildResult.engine);
   rec.stableId = stableId;
   rec.lastObjectIndex = objectIndex;
   rec.name = buildResult.name;
@@ -1014,6 +1200,14 @@ QVariantMap CadParametricService::environmentStatus(bool probeImport) const {
   out.insert(QStringLiteral("reason"), reason);
   out.insert(QStringLiteral("installCommand"),
              QStringLiteral("uv venv ~/.cache/owzx-cad-venv --python 3.12 && uv pip install --python ~/.cache/owzx-cad-venv/bin/python build123d"));
+
+  QString threejsReason;
+  const bool threejsOk = isThreejsEnvironmentAvailable(&threejsReason, probeImport);
+  out.insert(QStringLiteral("threejsAvailable"), threejsOk);
+  out.insert(QStringLiteral("nodePath"), resolveNodeExecutable());
+  out.insert(QStringLiteral("threejsRunnerPath"), resolveThreejsRunnerScriptPath());
+  out.insert(QStringLiteral("threejsNodeModulesDir"), resolveThreejsNodeModulesDir());
+  out.insert(QStringLiteral("threejsReason"), threejsReason);
   return out;
 }
 
@@ -1055,6 +1249,7 @@ QByteArray CadParametricService::serializeRecordsToJson() const {
       continue;  // Skip deleted objects when saving 3MF.
     QJsonObject obj;
     obj.insert(QStringLiteral("cadId"), rec.cadId);
+    obj.insert(QStringLiteral("engine"), rec.engine.isEmpty() ? QStringLiteral("build123d") : rec.engine);
     obj.insert(QStringLiteral("name"), rec.name);
     obj.insert(QStringLiteral("objectIndex"), idx);
     obj.insert(QStringLiteral("script"), rec.script);
@@ -1090,6 +1285,7 @@ int CadParametricService::restoreRecordsFromJson(const QByteArray &jsonBytes) {
     const QJsonObject obj = val.toObject();
     CadParametricRecord rec;
     rec.cadId = obj.value(QStringLiteral("cadId")).toString();
+    rec.engine = normalizeCadEngine(obj.value(QStringLiteral("engine")).toString(QStringLiteral("build123d")));
     rec.name = obj.value(QStringLiteral("name")).toString();
     rec.script = obj.value(QStringLiteral("script")).toString();
     if (rec.cadId.isEmpty() || rec.script.isEmpty())
@@ -1196,8 +1392,11 @@ void CadParametricService::requestAsyncParamUpdate(
     emit busyChanged();
   }
 
-  const QString pyExe = resolvePythonExecutable();
-  const QString runner = resolveRunnerScriptPath();
+  const QString engine = normalizeCadEngine(rec->engine);
+  const bool isThreejs = (engine == QLatin1String("threejs"));
+  const QString runtimeExe = isThreejs ? resolveNodeExecutable() : resolvePythonExecutable();
+  const QString runner = isThreejs ? resolveThreejsRunnerScriptPath() : resolveRunnerScriptPath();
+  const QString nodeModules = isThreejs ? resolveThreejsNodeModulesDir() : QString();
   const QString outDir = allocateRunDirectory();
   const QString script = rec->script;
   const QString name = rec->name;
@@ -1211,11 +1410,11 @@ void CadParametricService::requestAsyncParamUpdate(
   const double bedH = bedHeightMm_;
 
   QPointer<CadParametricService> self(this);
-  (void)QtConcurrent::run([self, gen, cadId, pyExe, runner, outDir, script, name,
-                           merged, timeout, bedW, bedD, bedH]() {
+  (void)QtConcurrent::run([self, gen, cadId, engine, runtimeExe, runner, nodeModules,
+                           outDir, script, name, merged, timeout, bedW, bedD, bedH]() {
     CadBuildResult result = runSandboxProcess(
-        pyExe, runner, outDir, script, name, merged, 0.005, 0.1, false,
-        timeout, bedW, bedD, bedH);
+        engine, runtimeExe, runner, nodeModules, outDir, script, name, merged,
+        0.005, 0.1, false, timeout, bedW, bedD, bedH);
     result.cadId = cadId;
 
     if (!self)

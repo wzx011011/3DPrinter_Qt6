@@ -149,6 +149,7 @@ class AppToolTests final : public QObject {
   void cadBuildTimelineReplayAndSafetyGuards();
   void cadQuadViewMultimodalContract();
   void nativeAiRuntimeFallsBackFromVisionToTextOnHttp400();
+  void cadThreejsEngineSchemaAndSerializationRoundTrip();
 
  private:
   std::unique_ptr<PresetService> preset_;
@@ -1796,6 +1797,159 @@ void AppToolTests::nativeAiRuntimeFallsBackFromVisionToTextOnHttp400() {
   QVERIFY2(sawImagePayload, "First follow-up turn must attach 4-view images");
   QVERIFY2(retriedWithoutImages, "Fallback retry must strip image_url blocks");
   QCOMPARE(finalAssistantText, QStringLiteral("FallbackBox built cleanly"));
+}
+
+void AppToolTests::cadThreejsEngineSchemaAndSerializationRoundTrip() {
+  // 1. cad_build_parametric schema must advertise engine enum ["build123d", "threejs"].
+  const QJsonArray defs = registry_->toolDefinitions();
+  QJsonObject cadToolSchema;
+  for (const QJsonValue &v : defs) {
+    const QJsonObject obj = v.toObject();
+    if (obj.value(QStringLiteral("name")).toString() == QLatin1String("cad_build_parametric")) {
+      cadToolSchema = obj.value(QStringLiteral("inputSchema")).toObject();
+      break;
+    }
+  }
+  const QJsonObject engineProp =
+      cadToolSchema.value(QStringLiteral("properties")).toObject()
+          .value(QStringLiteral("engine")).toObject();
+  QCOMPARE(engineProp.value(QStringLiteral("type")).toString(), QStringLiteral("string"));
+  const QJsonArray engineEnum = engineProp.value(QStringLiteral("enum")).toArray();
+  QVERIFY(engineEnum.contains(QStringLiteral("build123d")));
+  QVERIFY(engineEnum.contains(QStringLiteral("threejs")));
+
+  // 2. Reject unknown engine values cleanly.
+  const OWzx::AppToolResult badEngine = registry_->execute(
+      QStringLiteral("cad_build_parametric"),
+      QJsonObject{{QStringLiteral("engine"), QStringLiteral("blender")},
+                  {QStringLiteral("script"), QStringLiteral("const RESULT = null;")}});
+  QVERIFY(!badEngine.ok);
+  QVERIFY(badEngine.error.contains(QStringLiteral("Unsupported CAD engine")));
+
+  // 3. Serialization round-trip preserves engine="threejs" and defaults legacy JSON to "build123d".
+  cad_->clearRecords();
+  const int countBefore = project_->modelCount();
+  const int stubIdx = editor_->importCadParametricModel(kStlPath, QStringLiteral("ThreejsStub"));
+  QVERIFY(stubIdx >= 0);
+  const quint64 stubStableId = project_->objectStableId(stubIdx);
+  QVERIFY(stubStableId != 0);
+
+  OWzx::CadBuildResult fakeBuild;
+  fakeBuild.ok = true;
+  fakeBuild.engine = QStringLiteral("threejs");
+  fakeBuild.name = QStringLiteral("ThreejsStub");
+  fakeBuild.stlPath = kStlPath;
+  fakeBuild.params.insert(QStringLiteral("radius"), 12.0);
+  fakeBuild.geometry.valid = true;
+  fakeBuild.geometry.watertight = true;
+  fakeBuild.geometry.fitsBed = true;
+  fakeBuild.geometry.sizeMm = QVector3D(24.0f, 24.0f, 30.0f);
+
+  const QString fakeCadId =
+      cad_->registerRecord(fakeBuild, QStringLiteral("const PARAMS = { radius: 12 };"),
+                           stubStableId, stubIdx);
+  const QByteArray serialized = cad_->serializeRecordsToJson();
+  const QJsonArray serializedRecords =
+      QJsonDocument::fromJson(serialized).object().value(QStringLiteral("records")).toArray();
+  QCOMPARE(serializedRecords.size(), 1);
+  QCOMPARE(serializedRecords.at(0).toObject().value(QStringLiteral("engine")).toString(),
+           QStringLiteral("threejs"));
+  QCOMPARE(cad_->restoreRecordsFromJson(serialized), 1);
+  const auto restored = cad_->recordByCadId(fakeCadId);
+  QVERIFY(restored.has_value());
+  QCOMPARE(restored->engine, QStringLiteral("threejs"));
+
+  // Legacy JSON without "engine" field must default to "build123d".
+  const QByteArray legacyJson =
+      QByteArrayLiteral("{\"version\":1,\"records\":[{\"cadId\":\"legacy01\",\"name\":\"") +
+      project_->objectNames().value(stubIdx).toUtf8() +
+      QByteArrayLiteral("\",\"objectIndex\":") + QByteArray::number(stubIdx) +
+      QByteArrayLiteral(",\"script\":\"RESULT = Box(10,10,10)\",\"params\":{}}]}");
+  QCOMPARE(cad_->restoreRecordsFromJson(legacyJson), 1);
+  const auto legacyRec = cad_->recordByCadId(QStringLiteral("legacy01"));
+  QVERIFY(legacyRec.has_value());
+  QCOMPARE(legacyRec->engine, QStringLiteral("build123d"));
+
+  // Clean up stub model.
+  cad_->clearRecords();
+  QVERIFY(registry_->execute(
+      QStringLiteral("delete_object"),
+      QJsonObject{{QStringLiteral("index"), stubIdx}}).ok);
+  QCOMPARE(project_->modelCount(), countBefore);
+
+  // 4. Full end-to-end Three.js + Manifold3D execution, update, and undo/redo when available.
+  QString threejsReason;
+  if (!cad_->isThreejsEnvironmentAvailable(&threejsReason, /*probeModules=*/true)) {
+    QSKIP(qPrintable(QStringLiteral("Three.js sandbox unavailable: %1").arg(threejsReason)));
+  }
+
+  const OWzx::AppToolResult secFail = registry_->execute(
+      QStringLiteral("cad_build_parametric"),
+      QJsonObject{{QStringLiteral("engine"), QStringLiteral("threejs")},
+                  {QStringLiteral("script"), QStringLiteral("const x = process.exit(1);")}});
+  QVERIFY(!secFail.ok);
+  QCOMPARE(secFail.data.value(QStringLiteral("errorType")).toString(),
+           QStringLiteral("security_violation"));
+
+  const QString mechaTower = QStringLiteral(
+      "const PARAMS = {\n"
+      "  base_w: 30.0,  // min=16, max=60, step=1, unit=mm, label=Base Width\n"
+      "  tower_h: 24.0, // min=12, max=60, step=1, unit=mm, label=Tower Height\n"
+      "};\n"
+      "const g = new THREE.Group();\n"
+      "const base = new THREE.Mesh(new THREE.BoxGeometry(PARAMS.base_w, 24, 10));\n"
+      "base.position.set(0, 0, 5);\n"
+      "g.add(base);\n"
+      "STEP('底座方台', g);\n"
+      "const dome = new THREE.Mesh(new THREE.SphereGeometry(10, 20, 16));\n"
+      "dome.position.set(0, 0, PARAMS.tower_h * 0.5);\n"
+      "g.add(dome);\n"
+      "const spire = new THREE.Mesh(new THREE.CylinderGeometry(3, 5, PARAMS.tower_h, 20));\n"
+      "spire.rotation.x = Math.PI / 2;\n"
+      "spire.position.set(0, 0, PARAMS.tower_h * 0.5 + 8);\n"
+      "g.add(spire);\n"
+      "STEP('顶部尖塔', g);\n"
+      "const RESULT = g;\n");
+
+  const OWzx::AppToolResult built = registry_->execute(
+      QStringLiteral("cad_build_parametric"),
+      QJsonObject{{QStringLiteral("engine"), QStringLiteral("threejs")},
+                  {QStringLiteral("script"), mechaTower},
+                  {QStringLiteral("name"), QStringLiteral("MechaTower")}});
+  QVERIFY2(built.ok, qPrintable(built.error));
+  QCOMPARE(built.data.value(QStringLiteral("engine")).toString(), QStringLiteral("threejs"));
+  QCOMPARE(built.data.value(QStringLiteral("stepPath")).toString(), QString());
+  const QString cadId = built.data.value(QStringLiteral("cadId")).toString();
+  const int objIdx = built.data.value(QStringLiteral("objectIndex")).toInt(-1);
+  QVERIFY(!cadId.isEmpty());
+  QVERIFY(objIdx == countBefore);
+
+  const QJsonObject geo = built.data.value(QStringLiteral("geometry")).toObject();
+  QCOMPARE(geo.value(QStringLiteral("watertight")).toBool(), true);
+  QCOMPARE(geo.value(QStringLiteral("openEdges")).toInt(-1), 0);
+  QCOMPARE(geo.value(QStringLiteral("nonManifoldEdges")).toInt(-1), 0);
+  QCOMPARE(built.data.value(QStringLiteral("buildSteps")).toArray().size(), 2);
+
+  cad_->closeTimeline(true);
+  const float volBefore = project_->objectVolume(objIdx);
+
+  const OWzx::AppToolResult updated = registry_->execute(
+      QStringLiteral("cad_update_params"),
+      QJsonObject{{QStringLiteral("cadId"), cadId},
+                  {QStringLiteral("params"), QJsonObject{{QStringLiteral("base_w"), 48.0}}}});
+  QVERIFY2(updated.ok, qPrintable(updated.error));
+  QCOMPARE(updated.data.value(QStringLiteral("engine")).toString(), QStringLiteral("threejs"));
+  QCOMPARE(updated.data.value(QStringLiteral("revision")).toInt(), 2);
+  QVERIFY(project_->objectVolume(objIdx) > volBefore + 1000.0f);
+
+  QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
+  QVERIFY(qAbs(project_->objectVolume(objIdx) - volBefore) < 50.0f);
+  QVERIFY(registry_->execute(QStringLiteral("redo"), {}).ok);
+  QVERIFY(project_->objectVolume(objIdx) > volBefore + 1000.0f);
+
+  QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
+  QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
+  QCOMPARE(project_->modelCount(), countBefore);
 }
 
 QTEST_MAIN(AppToolTests)

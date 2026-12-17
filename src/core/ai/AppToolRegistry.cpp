@@ -57,6 +57,15 @@ QJsonObject stringProp(const QString &description) {
   return prop(QStringLiteral("string"), description);
 }
 
+QJsonObject enumProp(const QString &description, const QStringList &values) {
+  QJsonObject p = prop(QStringLiteral("string"), description);
+  QJsonArray arr;
+  for (const QString &v : values)
+    arr.append(v);
+  p.insert(QStringLiteral("enum"), arr);
+  return p;
+}
+
 QJsonObject boolProp(const QString &description) {
   return prop(QStringLiteral("boolean"), description);
 }
@@ -2945,17 +2954,23 @@ void AppToolRegistry::buildTools() {
 
   tools_.push_back(AppTool{
       QStringLiteral("cad_build_parametric"),
-      QStringLiteral("Generate a parametric 3D CAD model from a build123d "
-                     "(OpenCASCADE B-Rep) Python script inside a restricted "
-                     "sandbox. Define a top-level PARAMS dict (with optional "
-                     "# min=..., max=..., step=..., unit=... comments) and "
-                     "assign the final solid/part to RESULT. Exports STEP and "
-                     "watertight STL, runs geometric checks (dimensions mm, "
-                     "volume cm3, watertightness, bed fit), and imports onto "
-                     "the current plate (undoable). On failure returns "
-                     "structured stderr and line number for self-repair."),
+      QStringLiteral("Generate a parametric 3D CAD model inside a restricted "
+                     "sandbox using either 'build123d' (OpenCASCADE B-Rep "
+                     "Python for precision mechanical parts + STEP export, "
+                     "default) or 'threejs' (Three.js JavaScript + Manifold3D "
+                     "watertight CSG solidification for sculptural, mecha, "
+                     "figurine, architectural, or decorative models). Define "
+                     "top-level PARAMS (with optional min/max/step/unit/label "
+                     "comments) and assign the final model to RESULT. Runs "
+                     "geometric checks (dimensions mm, volume cm3, "
+                     "watertightness, bed fit) and imports onto the plate "
+                     "(undoable). On failure returns structured stderr and "
+                     "line number for self-repair."),
       objSchema({{QStringLiteral("script"),
-                  stringProp(QStringLiteral("build123d Python script with PARAMS dict and RESULT"))},
+                  stringProp(QStringLiteral("build123d Python or Three.js JavaScript script with PARAMS and RESULT"))},
+                 {QStringLiteral("engine"),
+                  enumProp(QStringLiteral("CAD engine: 'build123d' (default, precision B-Rep + STEP) or 'threejs' (Three.js + Manifold3D sculptural/mecha/creative watertight mesh)"),
+                           {QStringLiteral("build123d"), QStringLiteral("threejs")})},
                  {QStringLiteral("name"),
                   stringProp(QStringLiteral("Display name for the generated object"))},
                  {QStringLiteral("params"),
@@ -2975,6 +2990,16 @@ void AppToolRegistry::buildTools() {
         if (script.trimmed().isEmpty()) {
           return AppToolResult::failure(QStringLiteral("script must not be empty"));
         }
+        const QString rawEngine = args.value(QStringLiteral("engine"))
+                                      .toString(QStringLiteral("build123d"))
+                                      .trimmed()
+                                      .toLower();
+        if (rawEngine != QLatin1String("build123d") &&
+            rawEngine != QLatin1String("threejs")) {
+          return AppToolResult::failure(QStringLiteral(
+              "Unsupported CAD engine '%1' (expected 'build123d' or 'threejs')")
+                                            .arg(rawEngine));
+        }
         const int plate = args.value(QStringLiteral("plateIndex"))
                               .toInt(project_->currentPlateIndex());
         if (plate < 0 || plate >= project_->plateCount()) {
@@ -2991,7 +3016,7 @@ void AppToolRegistry::buildTools() {
                                double(editor_->bedDepth()),
                                editor_->property("printableHeight").toDouble());
         CadBuildResult buildRes =
-            cad_->executeScript(script, name, overrides, stlTol);
+            cad_->executeScript(script, name, overrides, stlTol, 0.1, false, rawEngine);
         if (!buildRes.ok) {
           AppToolResult fail = AppToolResult::failure(buildRes.error);
           fail.data = buildRes.toJson();
@@ -3103,7 +3128,8 @@ void AppToolRegistry::buildTools() {
         cad_->setBedDimensions(double(editor_->bedWidth()),
                                double(editor_->bedDepth()),
                                editor_->property("printableHeight").toDouble());
-        CadBuildResult buildRes = cad_->executeScript(rec.script, rec.name, merged);
+        CadBuildResult buildRes = cad_->executeScript(
+            rec.script, rec.name, merged, 0.005, 0.1, false, rec.engine);
         buildRes.cadId = rec.cadId;
         if (!buildRes.ok) {
           AppToolResult fail = AppToolResult::failure(buildRes.error);
@@ -3172,6 +3198,8 @@ void AppToolRegistry::buildTools() {
           QJsonObject out = target->toJson(resolvedIdx);
           out.insert(QStringLiteral("presentInScene"), resolvedIdx >= 0);
           out.insert(QStringLiteral("environmentAvailable"), envOk);
+          out.insert(QStringLiteral("threejsEnvironmentAvailable"),
+                     cad_->isThreejsEnvironmentAvailable(nullptr, false));
           if (!envReason.isEmpty())
             out.insert(QStringLiteral("environmentReason"), envReason);
           if (resolvedIdx >= 0) {
@@ -3190,6 +3218,8 @@ void AppToolRegistry::buildTools() {
         }
         QJsonObject out;
         out.insert(QStringLiteral("environmentAvailable"), envOk);
+        out.insert(QStringLiteral("threejsEnvironmentAvailable"),
+                   cad_->isThreejsEnvironmentAvailable(nullptr, false));
         if (!envReason.isEmpty())
           out.insert(QStringLiteral("environmentReason"), envReason);
         out.insert(QStringLiteral("count"), arr.size());
