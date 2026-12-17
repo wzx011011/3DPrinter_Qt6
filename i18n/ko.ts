@@ -24937,4 +24937,43 @@ ABS처럼 가장자리가 들뜨기 쉬운 재료를 출력할 때는 히팅 베
             <translation>AI 서비스에서 비어 있거나 유효하지 않은 응답을 반환했습니다.</translation>
         </message>
     </context>
+    <context>
+        <name>SlicerEngine</name>
+        <message>
+            <source>Setting the jerk speed too low could lead to artifacts on curved surfaces</source>
+            <translation>저크 속도를 너무 낮게 설정하면 곡면에 아티팩트가 생길 수 있습니다</translation>
+        </message>
+        <message>
+            <source>The jerk setting exceeds the printer's maximum jerk (machine_max_jerk_x/machine_max_jerk_y).
+Orca will automatically cap the jerk speed to ensure it doesn't surpass the printer's capabilities.
+You can adjust the maximum jerk setting in your printer's configuration to get higher speeds.</source>
+            <translation>저크 설정이 프린터의 최대 저크(machine_max_jerk_x/machine_max_jerk_y)를 초과합니다.
+Orca는 저크 속도를 자동으로 제한하여 프린터 성능을 초과하지 않도록 합니다.
+더 빠른 속도를 얻으려면 프린터 구성에서 최대 저크 설정을 조정할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>Junction deviation setting exceeds the printer's maximum value (machine_max_junction_deviation).
+Orca will automatically cap the junction deviation to ensure it doesn't surpass the printer's capabilities.
+You can adjust the machine_max_junction_deviation value in your printer's configuration to get higher limits.</source>
+            <translation>Junction Deviation 설정이 프린터의 최대값(machine_max_junction_deviation)을 초과합니다.
+Orca는 프린터의 성능을 넘지 않도록 Junction Deviation을 자동으로 제한합니다.
+더 높은 한계값을 사용하려면 프린터 구성에서 machine_max_junction_deviation 값을 조정하십시오.</translation>
+        </message>
+        <message>
+            <source>The acceleration setting exceeds the printer's maximum acceleration (machine_max_acceleration_extruding).
+Orca will automatically cap the acceleration speed to ensure it doesn't surpass the printer's capabilities.
+You can adjust the machine_max_acceleration_extruding value in your printer's configuration to get higher speeds.</source>
+            <translation>가속 설정이 프린터의 최대 가속(machine_max_acceleration_extruding)을 초과합니다.
+Orca는 프린터의 성능을 초과하지 않도록 가속 속도를 자동으로 제한합니다.
+더 빠른 속도를 얻으려면 프린터 구성에서 machine_max_acceleration_extruding 값을 조정할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>The travel acceleration setting exceeds the printer's maximum travel acceleration (machine_max_acceleration_travel).
+Orca will automatically cap the travel acceleration speed to ensure it doesn't surpass the printer's capabilities.
+You can adjust the machine_max_acceleration_travel value in your printer's configuration to get higher speeds.</source>
+            <translation>이동 가속도 설정이 프린터의 최대 이동 가속도(machine_max_acceleration_travel)를 초과합니다.
+Orca는 이동 가속 속도를 자동으로 제한하여 프린터의 성능을 초과하지 않도록 합니다.
+더 빠른 속도를 얻으려면 프린터 구성에서 machine_max_acceleration_travel 값을 조정할 수 있습니다.</translation>
+        </message>
+    </context>
 </TS>

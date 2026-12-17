@@ -24856,4 +24856,43 @@ When changing filament, flush into supports, objects or infill to reduce waste.<
             <translation>The AI service returned an empty or invalid response.</translation>
         </message>
     </context>
+    <context>
+        <name>SlicerEngine</name>
+        <message>
+            <source>Setting the jerk speed too low could lead to artifacts on curved surfaces</source>
+            <translation>Setting the jerk speed too low could lead to artifacts on curved surfaces</translation>
+        </message>
+        <message>
+            <source>The jerk setting exceeds the printer's maximum jerk (machine_max_jerk_x/machine_max_jerk_y).
+Orca will automatically cap the jerk speed to ensure it doesn't surpass the printer's capabilities.
+You can adjust the maximum jerk setting in your printer's configuration to get higher speeds.</source>
+            <translation>The jerk setting exceeds the printer's maximum jerk (machine_max_jerk_x/machine_max_jerk_y).
+Orca will automatically cap the jerk speed to ensure it doesn't surpass the printer's capabilities.
+You can adjust the maximum jerk setting in your printer's configuration to get higher speeds.</translation>
+        </message>
+        <message>
+            <source>Junction deviation setting exceeds the printer's maximum value (machine_max_junction_deviation).
+Orca will automatically cap the junction deviation to ensure it doesn't surpass the printer's capabilities.
+You can adjust the machine_max_junction_deviation value in your printer's configuration to get higher limits.</source>
+            <translation>Junction deviation setting exceeds the printer's maximum value (machine_max_junction_deviation).
+Orca will automatically cap the junction deviation to ensure it doesn't surpass the printer's capabilities.
+You can adjust the machine_max_junction_deviation value in your printer's configuration to get higher limits.</translation>
+        </message>
+        <message>
+            <source>The acceleration setting exceeds the printer's maximum acceleration (machine_max_acceleration_extruding).
+Orca will automatically cap the acceleration speed to ensure it doesn't surpass the printer's capabilities.
+You can adjust the machine_max_acceleration_extruding value in your printer's configuration to get higher speeds.</source>
+            <translation>The acceleration setting exceeds the printer's maximum acceleration (machine_max_acceleration_extruding).
+Orca will automatically cap the acceleration speed to ensure it doesn't surpass the printer's capabilities.
+You can adjust the machine_max_acceleration_extruding value in your printer's configuration to get higher speeds.</translation>
+        </message>
+        <message>
+            <source>The travel acceleration setting exceeds the printer's maximum travel acceleration (machine_max_acceleration_travel).
+Orca will automatically cap the travel acceleration speed to ensure it doesn't surpass the printer's capabilities.
+You can adjust the machine_max_acceleration_travel value in your printer's configuration to get higher speeds.</source>
+            <translation>The travel acceleration setting exceeds the printer's maximum travel acceleration (machine_max_acceleration_travel).
+Orca will automatically cap the travel acceleration speed to ensure it doesn't surpass the printer's capabilities.
+You can adjust the machine_max_acceleration_travel value in your printer's configuration to get higher speeds.</translation>
+        </message>
+    </context>
 </TS>

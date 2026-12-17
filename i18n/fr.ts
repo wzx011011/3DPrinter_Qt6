@@ -24937,4 +24937,43 @@ Lors d’un changement de filament, économisez du matériau en purgeant dans le
             <translation>Repère les surplombs problématiques et les points faibles du modèle actuel, puis recommande des réglages adaptés.</translation>
         </message>
     </context>
+    <context>
+        <name>SlicerEngine</name>
+        <message>
+            <source>Setting the jerk speed too low could lead to artifacts on curved surfaces</source>
+            <translation>Un réglage trop bas de la vitesse de jerk peut entraîner des artefacts sur les surfaces courbes</translation>
+        </message>
+        <message>
+            <source>The jerk setting exceeds the printer's maximum jerk (machine_max_jerk_x/machine_max_jerk_y).
+Orca will automatically cap the jerk speed to ensure it doesn't surpass the printer's capabilities.
+You can adjust the maximum jerk setting in your printer's configuration to get higher speeds.</source>
+            <translation>Le réglage du jerk dépasse le jerk maximum de l’imprimante (machine_max_jerk_x/machine_max_jerk_y).
+Orca plafonne automatiquement la vitesse du jerk pour s’assurer qu’elle ne dépasse pas les capacités de l’imprimante.
+Vous pouvez ajuster le réglage du jerk maximum dans la configuration de votre imprimante pour obtenir des vitesses plus élevées.</translation>
+        </message>
+        <message>
+            <source>Junction deviation setting exceeds the printer's maximum value (machine_max_junction_deviation).
+Orca will automatically cap the junction deviation to ensure it doesn't surpass the printer's capabilities.
+You can adjust the machine_max_junction_deviation value in your printer's configuration to get higher limits.</source>
+            <translation>Le réglage de déviation de jonction dépasse la valeur maximale de l'imprimante (machine_max_junction_deviation).
+Orca limitera automatiquement la déviation de jonction pour ne pas dépasser les capacités de l'imprimante.
+Vous pouvez ajuster la valeur machine_max_junction_deviation dans la configuration de votre imprimante pour obtenir des limites plus élevées.</translation>
+        </message>
+        <message>
+            <source>The acceleration setting exceeds the printer's maximum acceleration (machine_max_acceleration_extruding).
+Orca will automatically cap the acceleration speed to ensure it doesn't surpass the printer's capabilities.
+You can adjust the machine_max_acceleration_extruding value in your printer's configuration to get higher speeds.</source>
+            <translation>Le paramètre d’accélération dépasse l’accélération maximale de l’imprimante (machine_max_acceleration_extruding).
+Orca limitera automatiquement la vitesse d’accélération pour s’assurer qu’elle ne dépasse pas les capacités de l’imprimante.
+Vous pouvez ajuster la valeur machine_max_acceleration_extruding dans la configuration de votre imprimante pour obtenir des vitesses plus élevées.</translation>
+        </message>
+        <message>
+            <source>The travel acceleration setting exceeds the printer's maximum travel acceleration (machine_max_acceleration_travel).
+Orca will automatically cap the travel acceleration speed to ensure it doesn't surpass the printer's capabilities.
+You can adjust the machine_max_acceleration_travel value in your printer's configuration to get higher speeds.</source>
+            <translation>Le réglage de l’accélération de déplacement dépasse l’accélération de déplacement maximale de l’imprimante (machine_max_acceleration_travel).
+Orca plafonnera automatiquement la vitesse d’accélération du déplacement pour s’assurer qu’elle ne dépasse pas les capacités de l’imprimante.
+Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configuration de votre imprimante pour obtenir des vitesses plus élevées.</translation>
+        </message>
+    </context>
 </TS>

@@ -19316,4 +19316,43 @@ OWzx 支持空气净化和排气风扇控制。</translation>
             <translation>默认</translation>
         </message>
     </context>
+    <context>
+        <name>SlicerEngine</name>
+        <message>
+            <source>Setting the jerk speed too low could lead to artifacts on curved surfaces</source>
+            <translation>将抖动(jerk)速度设置得太低可能会导致打印曲面时出现瑕疵</translation>
+        </message>
+        <message>
+            <source>The jerk setting exceeds the printer's maximum jerk (machine_max_jerk_x/machine_max_jerk_y).
+Orca will automatically cap the jerk speed to ensure it doesn't surpass the printer's capabilities.
+You can adjust the maximum jerk setting in your printer's configuration to get higher speeds.</source>
+            <translation>抖动速度设置超过了打印机的最大抖动速度（machine_max_jerk_x/machine_max_jerk_y）。
+Orca将自动限制抖动速度，以确保不超过打印机的速度限制。
+您可以调整打印机配置中的最大抖动速度设置，以获得更高的速度。</translation>
+        </message>
+        <message>
+            <source>Junction deviation setting exceeds the printer's maximum value (machine_max_junction_deviation).
+Orca will automatically cap the junction deviation to ensure it doesn't surpass the printer's capabilities.
+You can adjust the machine_max_junction_deviation value in your printer's configuration to get higher limits.</source>
+            <translation>结点偏差设置超出打印机的最大值 (machine_max_junction_deviation)。
+Orca 将自动限制结点偏差，以确保其不会超出打印机的能力。
+您可以调整打印机配置中的 machine_max_junction_deviation 值以获得更高的限制。</translation>
+        </message>
+        <message>
+            <source>The acceleration setting exceeds the printer's maximum acceleration (machine_max_acceleration_extruding).
+Orca will automatically cap the acceleration speed to ensure it doesn't surpass the printer's capabilities.
+You can adjust the machine_max_acceleration_extruding value in your printer's configuration to get higher speeds.</source>
+            <translation>加速度设置超过了打印机的最大加速度（machine_max_acceleration_extruding）。
+Orca将自动限制加速度，以确保不超过打印机的速度限制。
+您可以调整打印机配置中的machine_max_acceleration_extruding值，以获得更高的速度。</translation>
+        </message>
+        <message>
+            <source>The travel acceleration setting exceeds the printer's maximum travel acceleration (machine_max_acceleration_travel).
+Orca will automatically cap the travel acceleration speed to ensure it doesn't surpass the printer's capabilities.
+You can adjust the machine_max_acceleration_travel value in your printer's configuration to get higher speeds.</source>
+            <translation>空驶加速度设置超过了打印机的最大空驶加速度（machine_max_acceleration_travel）。
+Orca将自动限制加速度，以确保不超过打印机的速度限制。
+您可以调整打印机配置中的machine_max_acceleration_travel值，以获得更高的速度。</translation>
+        </message>
+    </context>
 </TS>

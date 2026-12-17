@@ -536,18 +536,20 @@ Item {
 
                     // Preview button
                     CxButton {
+                        objectName: entry.showPreviewBtn ? "sliceToastPreview" : ""
                         visible: entry.showPreviewBtn
                         text: qsTr("预览")
                         compact: true
                         cxStyle: CxButton.Style.Secondary
                         onClicked: {
                             Backend.dismissNotificationById(entry.entryId)
-                            Backend.setCurrentPage(2)
+                            Backend.requestSelectTab(Backend.tpPreview)
                         }
                     }
 
                     // Export button
                     CxButton {
+                        objectName: entry.showExportBtn ? "sliceToastExport" : ""
                         visible: entry.showExportBtn
                         text: qsTr("导出")
                         compact: true

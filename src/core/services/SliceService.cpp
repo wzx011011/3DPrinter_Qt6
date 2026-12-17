@@ -1,6 +1,7 @@
 // Include libslic3r headers BEFORE Qt so Qt's `emit` macro cannot collide
 // with identifiers inside OrcaSlicer headers.
 #include <libslic3r/GCode/GCodeProcessor.hpp>
+#include <libslic3r/I18N.hpp>
 #include <libslic3r/Model.hpp>
 #include <libslic3r/Print.hpp>
 #include <libslic3r/PrintConfig.hpp>
@@ -170,6 +171,29 @@ double filamentLengthMm(const QString &label)
   bool ok = false;
   const double val = label.left(label.indexOf(QLatin1Char(' '))).toDouble(&ok);
   return ok ? val * 1000.0 : 0.0;
+}
+
+// Print::validate translates before it formats and combines warnings.
+// Keep the motion-limit messages discoverable by lupdate.
+[[maybe_unused]] static constexpr const char *motionWarnings[] = {
+    QT_TRANSLATE_NOOP("SlicerEngine", "Setting the jerk speed too low could lead to artifacts on curved surfaces"),
+    QT_TRANSLATE_NOOP("SlicerEngine", "The jerk setting exceeds the printer's maximum jerk (machine_max_jerk_x/machine_max_jerk_y).\n"
+                      "Orca will automatically cap the jerk speed to ensure it doesn't surpass the printer's capabilities.\n"
+                      "You can adjust the maximum jerk setting in your printer's configuration to get higher speeds."),
+    QT_TRANSLATE_NOOP("SlicerEngine", "Junction deviation setting exceeds the printer's maximum value (machine_max_junction_deviation).\n"
+                      "Orca will automatically cap the junction deviation to ensure it doesn't surpass the printer's capabilities.\n"
+                      "You can adjust the machine_max_junction_deviation value in your printer's configuration to get higher limits."),
+    QT_TRANSLATE_NOOP("SlicerEngine", "The acceleration setting exceeds the printer's maximum acceleration (machine_max_acceleration_extruding).\n"
+                      "Orca will automatically cap the acceleration speed to ensure it doesn't surpass the printer's capabilities.\n"
+                      "You can adjust the machine_max_acceleration_extruding value in your printer's configuration to get higher speeds."),
+    QT_TRANSLATE_NOOP("SlicerEngine", "The travel acceleration setting exceeds the printer's maximum travel acceleration (machine_max_acceleration_travel).\n"
+                      "Orca will automatically cap the travel acceleration speed to ensure it doesn't surpass the printer's capabilities.\n"
+                      "You can adjust the machine_max_acceleration_travel value in your printer's configuration to get higher speeds."),
+};
+
+static std::string translateEngineMessage(const char *source)
+{
+  return QCoreApplication::translate("SlicerEngine", source).toStdString();
 }
 
 void initSlic3rPathsOnGuiThread()
@@ -569,6 +593,11 @@ struct SliceService::SliceRequest
 SliceService::SliceService(ProjectService *projectService, QObject *parent)
     : QObject(parent), projectService_(projectService)
 {
+  // Install once before slicing. The callback resolves the active Qt
+  // catalog on each call and never retains a UI or service instance.
+  static std::once_flag translation;
+  std::call_once(translation, Slic3r::I18N::set_translate_callback, translateEngineMessage);
+
   if (projectService_)
   {
     connect(projectService_, &ProjectService::plateRemoved, this, [this](int printIndex) {

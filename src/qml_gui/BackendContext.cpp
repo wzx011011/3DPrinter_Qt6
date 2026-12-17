@@ -766,19 +766,46 @@ BackendContext::BackendContext(QObject *parent)
   // 切片进度通知（对齐上游 NotificationManager::SlicingProgressNotification）
   if (sliceService_)
   {
+    connect(sliceService_, &SliceService::slicingChanged, this, [this] {
+      // A new request must not inherit the previous result's actions or ID,
+      // even if progress notifications have since been switched off.
+      if (sliceService_->slicing())
+        retireNotificationType(NotiTypeSlicingProgress);
+    });
     connect(sliceService_, &SliceService::progressUpdated, this,
             [this](int percent, const QString &label)
-            { postSlicingProgress(percent, label); });
-    connect(sliceService_, &SliceService::sliceFinished, this,
-            [this](const QString &estimatedTime)
             {
-              Q_UNUSED(estimatedTime)
-              postSlicingComplete();
-              requestSelectTab(static_cast<int>(TabPosition::tpPreview));
+              // Exports share this signal. completePlate also publishes one
+              // last progress update after releasing the slice request.
+              if (sliceService_->slicing() && sliceService_->sliceState() == SliceService::State::Slicing)
+                postSlicingProgress(percent, label);
             });
+    const auto finishSlice = [this] {
+      // During a batch sliceFinished is a per-plate event. Only the batch
+      // terminal signal runs after all plates have settled.
+      if (sliceService_->slicing() || sliceService_->sliceState() != SliceService::State::Completed)
+        return;
+      if (sliceService_->resultPlateIndex() < 0) {
+        retireNotificationType(NotiTypeSlicingProgress);
+        return;
+      }
+      const auto generation = sliceService_->sliceGeneration();
+      postSlicingComplete();
+      if (sliceService_->sliceGeneration() == generation)
+        requestSelectTab(static_cast<int>(TabPosition::tpPreview));
+    };
+    connect(sliceService_, &SliceService::sliceFinished, this, finishSlice);
+    connect(sliceService_, &SliceService::sliceAllCompleted, this, finishSlice);
+    connect(sliceService_, &SliceService::sliceStateChanged, this, [this] {
+      // resetResults invalidates the generation without a terminal signal.
+      if (sliceService_->sliceState() == SliceService::State::Idle)
+        retireNotificationType(NotiTypeSlicingProgress);
+    });
     connect(sliceService_, &SliceService::sliceFailed, this,
             [this](const QString &message)
             {
+              if (sliceService_->slicing())
+                return; // A direct terminal handler already started the next request.
               // U3: a slice attempt that terminates as failed OR cancelled
               // must retire its live progress toast. The toasts posted below
               // are Custom-type entries, so they never hit the same-type
@@ -820,13 +847,7 @@ BackendContext::BackendContext(QObject *parent)
     connect(sliceService_, &SliceService::exportFinished, this,
             [this](const QString &filePath)
             {
-              // U3: retire the export-ongoing toast on the terminal signal.
-              // The G-code copy progress reuses the progressUpdated channel
-              // (SliceService copyGcodeChunked onProgress), which revives a
-              // NotiTypeSlicingProgress entry mid-export; retire that too,
-              // but only while the slice engine is idle -- a slice started
-              // during the export owns a live progress toast that must
-              // survive.
+              // Export progress never owns a slicing entry.
               retireNotificationType(NotiTypeExportOngoing);
               if (!sliceService_->slicing())
                 retireNotificationType(NotiTypeSlicingProgress);

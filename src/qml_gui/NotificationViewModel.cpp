@@ -258,8 +258,13 @@ void BackendContext::pushNotificationEntry(NotificationEntry entry, bool dedupBy
           (live.message != entry.message || live.title != entry.title)))
         continue;
       entry.id = live.id;
-      entry.repeatCount = live.repeatCount;
-      entry.repeatCount += 1;
+      // A new state of the same live operation is not another occurrence.
+      // Only duplicate messages earn the repeat badge.
+      if (!dedupByTypeOnly)
+      {
+        entry.repeatCount = live.repeatCount;
+        entry.repeatCount += 1;
+      }
       live = std::move(entry);
       return true;
     }

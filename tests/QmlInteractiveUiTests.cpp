@@ -10011,6 +10011,12 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
   }
   if (native)
     capture(QStringLiteral("six-beds"));
+  dismissInheritedNotifications();
+  auto *settings = backend_->settingsViewModel();
+  const auto language = settings->property("languageIndex");
+  const auto restoreLanguage = qScopeGuard([&] { settings->setProperty("languageIndex", language); });
+  settings->setProperty("languageIndex", 0);
+  QSignalSpy warnings(slice, &SliceService::validateWarning);
   slice->setMergedPresetConfig({{QStringLiteral("printable_height"), 250.0},
                                 {QStringLiteral("nozzle_diameter"), QVariantList{0.4}}});
   slice->setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
@@ -10021,6 +10027,27 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
   QVERIFY2(fail.isEmpty(), qPrintable(slice->statusLabel()));
   QCOMPARE(done.first().at(0).toInt(), 2);
 
+  QVERIFY(std::any_of(warnings.cbegin(), warnings.cend(), [](const auto &args) {
+    const auto text = args.front().toString();
+    return text.contains("machine_max_acceleration_extruding") && text.contains(QStringLiteral("最大加速度"));
+  }));
+  const auto verifySliceToast = [&] {
+    int completions = 0;
+    for (const auto &value : backend_->notificationStack()) {
+      const auto toast = value.toMap();
+      if (toast.value("type").toInt() != NotiTypeSlicingProgress)
+        continue;
+      QCOMPARE(toast.value("severity").toInt(), int(NotiSuccess));
+      QVERIFY(!toast.value("hasProgress").toBool());
+      QVERIFY(!toast.value("cancellable").toBool());
+      QCOMPARE(toast.value("repeatCount").toInt(), 1);
+      QVERIFY(toast.value("showPreviewButton").toBool());
+      QVERIFY(toast.value("showExportButton").toBool());
+      ++completions;
+    }
+    QCOMPARE(completions, 1);
+  };
+  verifySliceToast();
   std::shared_ptr<const OWzx::PreviewRenderPackage> first;
   const auto show = [&](int plate, const QString &name) {
     backend_->requestSelectTab(prepare);
@@ -10134,6 +10161,7 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
   QVERIFY(editor->gcodeExportValidationError(currentExport).isEmpty());
   QVERIFY(editor->gcodeExportValidationError(plateExport, 0).isEmpty());
   show(5, QStringLiteral("plate-b"));
+  verifySliceToast();
   if (QTest::currentTestFailed()) return;
   QVERIFY(!editor->gcodeExportValidationError(currentExport).isEmpty());
   QVERIFY(editor->gcodeExportValidationError(allExport, -2).isEmpty());
@@ -10142,6 +10170,15 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
   show(0, QStringLiteral("plate-a-return"));
   if (QTest::currentTestFailed()) return;
   QVERIFY(editor->gcodeExportValidationError(currentExport).isEmpty());
+
+  // Return from Prepare using the actual toast. The tab and the shared
+  // canvas must switch together, just as for a top-bar navigation.
+  backend_->requestSelectTab(prepare);
+  QTRY_COMPARE(view->canvasType(), int(RhiViewport::CanvasView3D));
+  QVERIFY(clickItemCenter(window, namedVisualChild(window->contentItem(), "sliceToastPreview")));
+  QTRY_COMPARE(backend_->currentPage(), preview);
+  QTRY_COMPARE(backend_->currentViewMode(), backend_->vmPreview());
+  QTRY_COMPARE(view->canvasType(), int(RhiViewport::CanvasPreview));
 
   // Six cards need more than the minimum window height. Navigate through
   // the preview rail itself, including wheel scrolling and real clicks.
@@ -10204,6 +10241,7 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
   const QString freshExport = editor->gcodeExportIdentity();
   QVERIFY(!freshExport.isEmpty());
   QVERIFY(editor->gcodeExportValidationError(freshExport).isEmpty());
+  verifySliceToast();
   if (native) {
     QTRY_VERIFY_WITH_TIMEOUT(!redrawn.isEmpty(), 10000);
     QCOMPARE(redrawn.first().at(1).toInt(), first->plateResultKey);
@@ -10214,6 +10252,14 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
   auto *vm = qobject_cast<PreviewViewModel *>(
       backend_->property("previewViewModel").value<QObject *>());
   QVERIFY(vm);
+  if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
+    QVERIFY(clickItemCenter(window, namedVisualChild(window->contentItem(), "sliceToastExport")));
+    auto *dialog = window->findChild<QObject *>("exportGCodeDlg");
+    QVERIFY(dialog);
+    QTRY_VERIFY(dialog->property("visible").toBool());
+    QCOMPARE(dialog->property("selectedFile").toUrl().fileName(), editor->defaultExportGCodeFileName(0));
+    QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+  }
   const auto fresh = view->currentPreviewSnapshot()->package;
   QTRY_VERIFY(vm->previewReady() && vm->layerCount() > 0 && vm->moveCount() > 0);
   const int layers = vm->layerCount();
