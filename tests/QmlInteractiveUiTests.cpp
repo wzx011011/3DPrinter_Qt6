@@ -95,6 +95,7 @@
 #include <QJsonObject>
 #include "core/ai/NativeAiAgentRuntime.h"
 #include "core/services/CadParametricService.h"
+#include "core/services/CadQuadViewRenderer.h"
 #include "core/services/SliceService.h"
 #include "core/services/UndoRedoManager.h"
 #include "qml_gui/CameraImageProvider.h"
@@ -11684,6 +11685,176 @@ void QmlInteractiveUiTests::cadModelingTimelineAndProviderPresets()
 
   if (!cad->isEnvironmentAvailable(nullptr, true))
     QSKIP("build123d venv not available on this host");
+
+  const QString showcaseSpecPath = qEnvironmentVariable("OWZX_CAD_SHOWCASE_SPEC_JSON");
+  if (!showcaseSpecPath.isEmpty()) {
+    QFile specFile(showcaseSpecPath);
+    QVERIFY2(specFile.open(QIODevice::ReadOnly), qPrintable(showcaseSpecPath));
+    const QJsonObject spec = QJsonDocument::fromJson(specFile.readAll()).object();
+    auto loadScript = [](const QJsonObject &act) -> QString {
+      QFile sf(act.value(QStringLiteral("scriptPath")).toString());
+      return sf.open(QIODevice::ReadOnly) ? QString::fromUtf8(sf.readAll()) : QString();
+    };
+    const QJsonObject act1 = spec.value(QStringLiteral("act1")).toObject();
+    const QJsonObject act2 = spec.value(QStringLiteral("act2")).toObject();
+    const QString script1 = loadScript(act1);
+    const QString script2 = loadScript(act2);
+    QVERIFY2(!script1.isEmpty() && !script2.isEmpty(), "Failed to load flagship CAD scripts");
+
+    int stage = 0;
+    aiRuntime->setRequestSenderForTest(
+        [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &, const QByteArray &,
+            OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+            OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+            -> OWzx::NativeAiAgentRuntime::AbortCallback {
+          const int st = ++stage;
+          const QJsonObject &act = (st <= 2) ? act1 : act2;
+          if (st == 1 || st == 3) {
+            QJsonObject args;
+            args.insert(QStringLiteral("name"), act.value(QStringLiteral("name")).toString());
+            args.insert(QStringLiteral("script"), (st == 1) ? script1 : script2);
+            QJsonObject fn;
+            fn.insert(QStringLiteral("name"), QStringLiteral("cad_build_parametric"));
+            fn.insert(QStringLiteral("arguments"),
+                      QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)));
+            QJsonObject tc;
+            tc.insert(QStringLiteral("index"), 0);
+            tc.insert(QStringLiteral("id"), QStringLiteral("flagship_%1").arg(st));
+            tc.insert(QStringLiteral("type"), QStringLiteral("function"));
+            tc.insert(QStringLiteral("function"), fn);
+            QJsonObject delta;
+            delta.insert(QStringLiteral("tool_calls"), QJsonArray{tc});
+            QJsonObject choice;
+            choice.insert(QStringLiteral("delta"), delta);
+            choice.insert(QStringLiteral("finish_reason"), QStringLiteral("tool_calls"));
+            onChunk("data: "
+                    + QJsonDocument(QJsonObject{{QStringLiteral("choices"), QJsonArray{choice}}})
+                          .toJson(QJsonDocument::Compact)
+                    + "\n\ndata: [DONE]\n\n");
+            onFinished(200, {});
+          } else {
+            QJsonObject delta;
+            delta.insert(QStringLiteral("content"), act.value(QStringLiteral("summary")).toString());
+            QJsonObject choice;
+            choice.insert(QStringLiteral("delta"), delta);
+            choice.insert(QStringLiteral("finish_reason"), QStringLiteral("stop"));
+            onChunk("data: "
+                    + QJsonDocument(QJsonObject{{QStringLiteral("choices"), QJsonArray{choice}}})
+                          .toJson(QJsonDocument::Compact)
+                    + "\n\ndata: [DONE]\n\n");
+            onFinished(200, {});
+          }
+          return {};
+        });
+
+    auto dumpQuadViews = [&](const QString &prefix, const QString &stlPath, bool allFour) {
+      if (showcaseKeyframesDir.isEmpty() || stlPath.isEmpty())
+        return;
+      const auto snap = OWzx::renderStlQuadViews(stlPath, -1, 0, 768);
+      if (!snap.available)
+        return;
+      for (const auto &v : snap.views) {
+        if (!allFour && v.viewName != QStringLiteral("isometric"))
+          continue;
+        QFile out(QDir(showcaseKeyframesDir)
+                      .filePath(QStringLiteral("%1_%2.png").arg(prefix, v.viewName)));
+        if (out.open(QIODevice::WriteOnly))
+          out.write(v.pngBytes);
+      }
+    };
+
+    auto recordAct = [&](const QJsonObject &act, const QString &assetPrefix,
+                         const QString &kfStepEarly,
+                         const QString &kfStepFinal, const QString &kfOrbit,
+                         const QString &kfQuad, const QString &kfDeformed) {
+      QVERIFY(QMetaObject::invokeMethod(
+          aiVm, "sendMessage",
+          Q_ARG(QString, act.value(QStringLiteral("prompt")).toString())));
+      QTRY_VERIFY_WITH_TIMEOUT(cad->timelineVisible() && cad->activeTimelineStepCount() >= 3, 30000);
+      QTRY_VERIFY_WITH_TIMEOUT(
+          find("cadBuildTimelineBar") && find("cadBuildTimelineBar")->isVisible(), 5000);
+      QTRY_VERIFY_WITH_TIMEOUT(
+          find("cadParametricCard") && find("cadParametricCard")->isVisible(), 5000);
+      viewport->setProperty("gizmoMode", 0);
+      viewport->requestZoom(float(act.value(QStringLiteral("zoom")).toDouble(2.0)));
+
+      const QString cadId = cad->activeTimelineCadId();
+      QVERIFY(!cadId.isEmpty());
+      if (const auto rec = cad->recordByCadId(cadId)) {
+        for (int s = 0; s < rec->buildSteps.size(); ++s) {
+          dumpQuadViews(QStringLiteral("%1_step%2").arg(assetPrefix).arg(s + 1, 2, 10, QLatin1Char('0')),
+                        rec->buildSteps[s].stlPath, false);
+        }
+        dumpQuadViews(QStringLiteral("%1_v1").arg(assetPrefix), rec->stlPath, true);
+      }
+
+      const int nSteps = cad->activeTimelineStepCount();
+      for (int s = 0; s < nSteps; ++s) {
+        cad->selectTimelineStep(s);
+        const QString kf = (s == 1) ? kfStepEarly : ((s == nSteps - 1) ? kfStepFinal : QString());
+        captureBurst(s == nSteps - 1 ? 18 : 13, kf);
+      }
+
+      if (recordFrames) {
+        const QPointF vpStart = viewport->mapToScene(
+            QPointF(viewport->width() * 0.24, viewport->height() * 0.28));
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, vpStart.toPoint());
+        for (int i = 0; i < 42; ++i) {
+          const QPoint pt(int(vpStart.x()) + i * 4,
+                          int(vpStart.y()) + (i < 21 ? i : 42 - i));
+          QTest::mouseMove(window, pt);
+          grabFrame(i == 21 ? kfOrbit : QString());
+        }
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier,
+                            QPoint(int(vpStart.x()) + 168, int(vpStart.y())));
+
+        if (!kfQuad.isEmpty()) {
+          if (auto *quadBtn = find("cadQuadViewToggleButton")) {
+            QVERIFY(clickItemCenter(window, quadBtn));
+            captureBurst(28, kfQuad);
+            QVERIFY(clickItemCenter(window, quadBtn));
+            captureBurst(6);
+          }
+        }
+      }
+
+      const QVariantMap patch = act.value(QStringLiteral("updateParams")).toObject().toVariantMap();
+      if (!patch.isEmpty()) {
+        QSignalSpy asyncDone(cad, &OWzx::CadParametricService::asyncBuildCompleted);
+        cad->requestAsyncParamUpdate(cadId, patch);
+        QTRY_VERIFY_WITH_TIMEOUT(asyncDone.count() >= 1, 30000);
+        if (const auto rec2 = cad->recordByCadId(cadId))
+          dumpQuadViews(QStringLiteral("%1_v2").arg(assetPrefix), rec2->stlPath, true);
+        viewport->setProperty("gizmoMode", 0);
+        captureBurst(30, kfDeformed);
+      }
+    };
+
+    recordAct(act1,
+              QStringLiteral("flagship_enclosure"),
+              QStringLiteral("flagship_kf_01_enclosure_step2.png"),
+              QStringLiteral("flagship_kf_02_enclosure_final.png"),
+              QStringLiteral("flagship_kf_03_enclosure_orbit.png"),
+              QString(),
+              QStringLiteral("flagship_kf_04_enclosure_deformed.png"));
+
+    backend_->setDirtyProjectChoice(2);
+    backend_->topbarNewProject();
+    QVERIFY(QMetaObject::invokeMethod(aiVm, "clearHistory"));
+
+    recordAct(act2,
+              QStringLiteral("flagship_gearbox"),
+              QStringLiteral("flagship_kf_05_gearbox_planets.png"),
+              QStringLiteral("flagship_kf_06_gearbox_final.png"),
+              QStringLiteral("flagship_kf_07_gearbox_orbit.png"),
+              QStringLiteral("flagship_kf_08_gearbox_quadview.png"),
+              QStringLiteral("flagship_kf_09_gearbox_deformed.png"));
+
+    QVERIFY2(scriptErrors.messages().isEmpty(),
+             qPrintable(QStringLiteral("QML script errors: %1")
+                            .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+    return;
+  }
 
   const QString gearScript = QStringLiteral(
       "from build123d import *\n"
