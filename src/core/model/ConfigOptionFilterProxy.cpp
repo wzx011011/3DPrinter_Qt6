@@ -31,13 +31,22 @@ ConfigOptionFilterProxy::ConfigOptionFilterProxy(QObject *parent)
   // toggle_line results change which rows exist; value dataChanged does not
   // re-filter (dynamic filtering is off), so re-filter on the model's
   // explicit visibility signal instead.
-  connect(this, &QAbstractProxyModel::sourceModelChanged, this, [this]() {
+  connect(this, &QAbstractProxyModel::sourceModelChanged, this,
+          [this, languageConnection = QMetaObject::Connection{}]() mutable {
     disconnect(m_toggleConnection);
+    disconnect(languageConnection);
     if (ConfigOptionModel *model = optionModel())
+    {
       m_toggleConnection = connect(model, &ConfigOptionModel::toggleVisibilityChanged, this, [this]() {
         invalidate();
         refreshSorting();
       });
+      // A translated label can bring a previously filtered-out row back.
+      languageConnection = connect(model, &ConfigOptionModel::displayLanguageChanged, this, [this]() {
+        if (!m_searchText.isEmpty() && m_lineHead.isEmpty())
+          invalidate();
+      });
+    }
   });
 }
 

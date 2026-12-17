@@ -1527,15 +1527,17 @@ void QmlInteractiveUiTests::objectLayerRangeEditing()
   // corrected accordingly). Min-Z edits clamp the new max to min+0.5 when
   // pushed past it; max-Z edits below min are rejected; same-value edits
   // are no-ops; unparseable/negative input reverts (Invalid numeric.).
-  // +/- row buttons add/remove ranges; commits carry the per-range
-  // layer_height override across the erase+insert (edit_layer_range).
+  // +/- row buttons add/remove ranges; edits preserve all per-range overrides.
   // Drive the real dialog with real pointer/key events.
   ProjectService project;
   SliceService slice(&project);
+  UndoRedoManager undo;
   EditorViewModel editor(&project, &slice);
+  editor.setUndoRedoManager(&undo);
   QVERIFY(project.addPrimitiveToPlate(0) >= 0);
   QVERIFY(editor.addObjectLayerRange(0, 0.0, 10.0));
   QVERIFY(editor.setLayerRangeValue(0, 0, QStringLiteral("layer_height"), QStringLiteral("0.12")));
+  QVERIFY(editor.setLayerRangeValue(0, 0, QStringLiteral("wall_loops"), QStringLiteral("4")));
 
   // Hosted the production way: PreparePage owns the dialog instance and
   // binds editorVm/objectIndex from selection (PreparePage.qml:170).
@@ -1643,6 +1645,8 @@ void QmlInteractiveUiTests::objectLayerRangeEditing()
   QVERIFY(qFuzzyCompare(ranges().at(0).maxZ, 10.0));
   QCOMPARE(ranges().at(0).overrides.value(QStringLiteral("layer_height")).toString(),
            QStringLiteral("0.12"));
+  QCOMPARE(ranges().at(0).overrides.value(QStringLiteral("wall_loops")).toString(),
+           QStringLiteral("4"));
 
   // Min pushed past max: new max clamps to min + 0.5 (pin rule).
   fields = textFields();
@@ -1702,7 +1706,7 @@ void QmlInteractiveUiTests::objectLayerRangeEditing()
   QCoreApplication::processEvents();
   QCOMPARE(ranges().size(), 2);
   bool sawInserted = false;
-  for (const MockLayerRange &r : ranges())
+  for (const ObjectLayerRange &r : ranges())
     if (qFuzzyCompare(r.minZ, 12.5) && qFuzzyCompare(r.maxZ, 14.5))
       sawInserted = true;
   QVERIFY2(sawInserted, "'+' must insert [maxZ, maxZ+2] after the current range");
@@ -1731,7 +1735,7 @@ void QmlInteractiveUiTests::objectLayerRangeEditing()
   QCoreApplication::processEvents();
   QCOMPARE(ranges().size(), 3);
   bool sawAdded = false;
-  for (const MockLayerRange &r : ranges())
+  for (const ObjectLayerRange &r : ranges())
   {
     if (qFuzzyCompare(r.minZ, 20.0) && qFuzzyCompare(r.maxZ, 22.0))
     {
@@ -1741,16 +1745,71 @@ void QmlInteractiveUiTests::objectLayerRangeEditing()
   }
   QVERIFY2(sawAdded, "add row must create [20,22] with layer_height 0.3");
 
+  // Edit the first row after adding lower rows. Sorting must not move
+  // either override onto the last range, even during undo and redo.
+  const auto beforeEdit = ranges();
+  QCOMPARE(beforeEdit.first().overrides.value("layer_height").toString(), QStringLiteral("0.12"));
+  QCOMPARE(beforeEdit.first().overrides.value("wall_loops").toString(), QStringLiteral("4"));
+  const auto checkRanges = [&](double firstMin) {
+    const auto current = ranges();
+    QCOMPARE(current.size(), beforeEdit.size());
+    for (int i = 0; i < current.size(); ++i) {
+      QCOMPARE(current.at(i).minZ, i == 0 ? firstMin : beforeEdit.at(i).minZ);
+      QCOMPARE(current.at(i).maxZ, beforeEdit.at(i).maxZ);
+      QCOMPARE(current.at(i).overrides, beforeEdit.at(i).overrides);
+    }
+  };
+  QTRY_COMPARE(textFields().size(), 9);
+  const int beforeIndex = undo.stack()->index();
+  setFieldText(textFields().first(), QStringLiteral("1.2oops"));
+  checkRanges(12.0);
+  QCOMPARE(undo.stack()->index(), beforeIndex);
+  QCOMPARE(textFields().first()->property("text").toString(), QStringLiteral("12"));
+  setFieldText(textFields().first(), QStringLiteral("11"));
+  checkRanges(11.0);
+  QCOMPARE(undo.stack()->index(), beforeIndex + 1);
+  editor.undo();
+  checkRanges(12.0);
+  editor.redo();
+  checkRanges(11.0);
+
+  // A second + splits the adjacent row rather than replacing it.
+  QVERIFY(editor.setLayerRangeValue(0, 1, "wall_loops", 5));
+  clickCenter(iconButtons().at(1));
+  QTRY_COMPARE(ranges().size(), 4);
+  QCOMPARE(ranges().at(1).maxZ, 13.5);
+  QCOMPARE(ranges().at(2).minZ, 13.5);
+  QCOMPARE(ranges().at(2).overrides.value("wall_loops").toInt(), 5);
+  QVERIFY(ranges().at(1).overrides.value("layer_height").toDouble() > 0.);
+  editor.undo();
+  QCOMPARE(ranges().size(), 3);
+  QVERIFY(editor.addObjectLayerRangeAfter(0, 1));
+  QCOMPARE(ranges().at(2).minZ, 14.5);
+  QCOMPARE(ranges().at(2).maxZ, 20.);
+  editor.undo();
+
   // Overlapping add is trimmed by the Backend (no overlapping ranges).
   QVERIFY(editor.addObjectLayerRange(0, 21.0, 21.5));
   {
     double prevEnd = -1.0;
-    for (const MockLayerRange &r : ranges())
+    for (const ObjectLayerRange &r : ranges())
     {
       QVERIFY2(r.minZ >= prevEnd && r.minZ < r.maxZ, "ranges must stay disjoint and non-empty");
       prevEnd = r.maxZ;
     }
   }
+
+  // Insert before the first row. Its height must not reach the sorted tail.
+  fields = textFields();
+  setFieldText(fields.at(fields.size() - 3), QStringLiteral("1"));
+  setFieldText(fields.at(fields.size() - 2), QStringLiteral("3"));
+  setFieldText(fields.last(), QStringLiteral("0.18"));
+  const auto tailOverrides = ranges().last().overrides;
+  const int beforeInsert = ranges().size();
+  clickCenter(addButton);
+  QTRY_COMPARE(ranges().size(), beforeInsert + 1);
+  QCOMPARE(ranges().first().overrides.value("layer_height").toDouble(), .18);
+  QCOMPARE(ranges().last().overrides, tailOverrides);
 
   // Delete button removes its row's range.
   btns = iconButtons();
@@ -1770,7 +1829,7 @@ void QmlInteractiveUiTests::objectLayerRangeEditing()
   QVERIFY(reopened.loadFile(savedPath));
   QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 30000);
   QVERIFY2(loadSpy.last().at(0).toBool(), qPrintable(reopened.lastError()));
-  const QList<MockLayerRange> back = reopened.objectLayerRanges(0);
+  const QList<ObjectLayerRange> back = reopened.objectLayerRanges(0);
   QCOMPARE(back.size(), ranges().size());
   for (int i = 0; i < back.size(); ++i)
   {
@@ -9873,6 +9932,7 @@ void QmlInteractiveUiTests::translatedWorkflowAndAiGuide()
   for (int index : {1, 2, 3, 4, 5, 0}) {
     QVERIFY(settings->setProperty("languageIndex", index));
     QCOMPARE(options->index(layer, 0).data(ConfigOptionModel::DisplayLabelRole).toString(), layerLabels[index]);
+    QVERIFY(options->matchesFilter(layer, layerLabels[index].toLower(), true));
     QCOMPARE(options->index(seam, 0).data(ConfigOptionModel::EnumLabelsRole).toStringList().value(aligned),
              alignedLabels[index]);
     QCOMPARE(options->optEnumValuesList(seam), seamKeys);

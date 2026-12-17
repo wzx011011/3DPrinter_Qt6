@@ -791,3 +791,13 @@ macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过�
 - 英、德、法、日、韩的 TS 严格审计各覆盖 3,849 源串。动态参数另用固定上游 PO 目录，未逐条审核译文。三轮 PerfBench 中位数对照 MAC-62，200 万面加载 49 → 49 ms、40 万面切片 480 → 475 ms、预览解析 34 → 34 ms。
 - `build/mac65final-AcfeSN` 全量构建通过，离屏 CTest 排除 VisualRegressionTests 后 29/29，269.49 秒。QtTest 1,394 项通过，零失败与跳过。临时签名 DMG SHA-256 为 `e0cad32311f9563ad1e208c5f38c439dbf3deacff00a33296f965c70f462da06`，两次隔离安装均检查 283 个 arm64 文件并从重开的工程导出 248,476 字节 G-code。
 - 第二次安装使用 `installed/gui` 独立配置、languageIndex=1 和 --skip-first-run，加载 jobs/input.stl。见 `installed/cold.png` 的 Layer height、Aligned、Brass 和 `installed/sliced.png` 的 100 层、末层 20 mm。原生保存框预填 jobs 和 input_PLA_20m9s，系统拒绝获取焦点，未确认 GUI 写盘。未复跑首启向导。
+
+### MAC-66 高度范围与 MAC-67 参数检索
+
+- 上游 `GUI_ObjectList.cpp:3585–3598,4763–4845,4928–4950` 定义新范围默认值、加号和边界编辑，`Slicing.cpp:256–259` 直接读取层高。Qt 原有删除后重建仅转移层高，排序后写末项，另有一份按对象编号维护的范围缓存。改由模型范围表提供边界和完整配置。新增和改边界沿用项目的重叠剪裁规则，加号补空隙或拆下一段，单次编辑支持撤销。
+- `build/mac66-fwNXcT` 的 objectLayerRangeEditing 在同一窗口检查多段间移动边界、壁数和层高、非法输入、撤销重做、连续加号、逆序插入和 3MF 重开。layerRangeSliceAppliesVariableHeights 实切检查区间内外步距为 0.12、0.20 mm，缺值重切依次继承 0.16、0.24 mm，验证原工程未被写入，显式零值报错。装配核对两段随源对象合并，第三个对象保留独立范围。
+- `build/mac67final-BTCpUE/probe.py` 在测试 3MF 中写入 0–2 mm 范围和四壁。开发 CLI 指定 0.16 mm 后，缺值样本 125 层，显式 0.12 mm 样本 128 层，检查区间内部和 4–8 mm 的逐层差值。零值进程报错退出，未生成 G-code。
+- 参考 `Search.cpp:178–195,230–245`。optionLinesFollowUpstreamTabLines 检查中文短词、键、英文、组合行标题和子项，保留搜索词切换语言后刷新结果。translatedWorkflowAndAiGuide 逐一使用六种语言显示的层高标签匹配。五个非中文 TS 严格审计各通过 3,849 源串。
+- `build/mac67metal-9JtQ0W` 原生窗口 16 个场景及初始化和清理共 18 项通过，包含高度范围、双盘预览、首启选择、预设保存、六语和 AI 入口。第 1、6、1 盘请求预览至后续窗口交换分别为 123、64、59 ms，含轮询。此轮编译同时进行，不作为性能基线。
+- `build/mac67final-BTCpUE` 全量构建、离屏 CTest 排除 VisualRegressionTests 后 29/29，273.30 秒，QtTest 1,394 通过，无失败或跳过。临时签名 DMG 的 SHA-256 为 `0839170df9c0e056995f1b5f322922105036a93bdcbaac5c912bff421104635d`，两次隔离安装均审计 283 个 arm64 文件，CLI 工程往返导出 248,476 字节。安装版 CLI 复跑上述三个范围工程，两个有效样本分别有 8,237、8,473 条非空去注释指令，逐条等于开发版。无效样本退出码 156，无输出文件。尚未在该安装版 GUI 完成官方互导和首启至保存重开。
+- PerfBench 三轮中位数依次比较 MAC-65、本轮全量构建后、全部测试结束后复跑。200 万面加载 49 / 48 / 50 ms，40 万面切片 475 / 490 / 484 ms，预览解析 34 / 35 / 34 ms。切片复测仍高 9 ms，未做同机两版本交替测试，不能将差异归因于本次改动。

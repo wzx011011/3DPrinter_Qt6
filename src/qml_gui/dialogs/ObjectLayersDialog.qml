@@ -4,46 +4,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import OWzx
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ObjectLayersDialog.qml — Phase 175 (FEAT-02) Object Layer-Range Editor
-//
-// Upstream: third_party/OrcaSlicer/src/slic3r/GUI/GUI_ObjectLayers.cpp
-//   - Per-layer-height ranges with editable bounds. Each row mirrors the
-//     upstream grid row built by ObjectLayers::create_layer
-//     (GUI_ObjectLayers.cpp:63-168): "Height Range | [Min Z] to [Max Z] mm"
-//     followed by the -/+ buttons appended in create_layers_list (:172-203).
-//     BBS upstream has the per-range layer_height editor commented out
-//     (GUI_ObjectLayers.cpp:135-160), so the row contract here is bounds
-//     editing + row actions only; a layer_height override for a new range is
-//     still accepted by the add row through setLayerRangeValue.
-//
-// U12 alignment:
-//   ① Min/Max Z are inline CxTextField editors committing with upstream
-//      validation (GUI_ObjectLayers.cpp:88-135): |Δ|<EPSILON rejected, a min
-//      pushed past max clamps max = min + 0.5, max pulled below min rejected.
-//      Parse failure / negative value reverts the field to the previous valid
-//      value like LayerRangeEditor::get_value + m_valid_value (:347-352,
-//      :369-379, error text _L("Invalid numeric.") :453). A bounds edit
-//      removes + re-adds the range through the existing VM channels — the QML
-//      composition of ObjectList::edit_layer_range erase+insert
-//      (GUI_ObjectList.cpp:4717-4745) — carrying the layer_height override
-//      across; the Backend clips overlaps on add (ProjectService.cpp:
-//      6989-7031, call-only per U12 — U07 mutex).
-//   ② Per-row '+' inserts after the row's maxZ via addObjectLayerRange
-//      (upstream add_layer_range_after_current, GUI_ObjectList.cpp:4552-4644:
-//      new range {second, second + 2.0}); disabled + tooltip when no object is
-//      selected (BBS can_add_new_range_after_current :4647-4668 only fails on
-//      the missing-object assert).
-//   ③ Add row parseFloat guarded by Number.isFinite; invalid input is kept and
-//      reported, mirroring the m_valid_value rollback.
-//   ④/⑤ R11 row rhythm: row height 30 / pitch 30, numeric inputs 119×25
-//      (dialog width widened 480→520 so the 119-wide fields fit).
-//   ⑥ Object selection change rebuilds the whole list via onObjectIndexChanged
-//      (upstream update_layers_list, GUI_ObjectLayers.cpp:226-257).
-//   ⑦ Focused-range 3D highlight: deferred (layers gizmo not landed in the Qt
-//      port).
-// ─────────────────────────────────────────────────────────────────────────────
-
+// GUI_ObjectLayers.cpp edits bounds inline. The editor commits each change
+// as one operation on the model's ordered range map (GUI_ObjectList.cpp).
 CxDialog {
     id: root
     modal: false
@@ -76,23 +38,14 @@ CxDialog {
         rangeModel.clear()
         clearHint()
         if (!root.editorVm || root.objectIndex < 0) return
-        var rows = []
-        var n = root.editorVm.objectLayerRangeCount(root.objectIndex)
-        for (var i = 0; i < n; ++i) {
-            rows.push({
-                rangeIndex: i,
-                minZ: root.editorVm.layerRangeMinZ(root.objectIndex, i),
-                maxZ: root.editorVm.layerRangeMaxZ(root.objectIndex, i)
-            })
-        }
-        // Upstream shows layer_config_ranges (std::map → sorted by range);
-        // the mock keeps list order (appends at the end), so sort for display
-        // and carry the Backend index used by remove/set calls.
-        rows.sort(function(a, b) {
-            return a.minZ !== b.minZ ? a.minZ - b.minZ : a.maxZ - b.maxZ
-        })
-        for (var j = 0; j < rows.length; ++j)
-            rangeModel.append(rows[j])
+        const rows = root.editorVm.layerRangeBounds(root.objectIndex)
+        for (let i = 0; i < rows.length; ++i)
+            rangeModel.append({rangeIndex: i, minZ: rows[i].minZ, maxZ: rows[i].maxZ})
+    }
+
+    Connections {
+        target: root.editorVm
+        function onLayerRangesRestored() { if (root.visible) root.refreshModel() }
     }
 
     // Inline error hint (upstream shows _L("Invalid numeric.") as a modal
@@ -111,7 +64,8 @@ CxDialog {
     // Upstream LayerRangeEditor::get_value (GUI_ObjectLayers.cpp:347-352):
     // unparseable or negative input is invalid. Returns NaN on rejection.
     function parseEditorValue(text) {
-        var v = parseFloat(text)
+        const token = text.trim().replace(",", ".")
+        const v = /^(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)$/.test(token) ? Number(token) : NaN
         if (!Number.isFinite(v) || v < 0.0) {
             showHint(qsTr("Invalid numeric."))
             return NaN
@@ -138,65 +92,34 @@ CxDialog {
         applyRangeEdit(rangeIndex, oldMin, v, editor, oldMax)
     }
 
-    // QML composition of upstream ObjectList::edit_layer_range(range,new_range)
-    // (GUI_ObjectList.cpp:4717-4745: erase the old key, insert the new key,
-    // move the per-range config): remove + re-add through the existing VM
-    // proxies and carry the layer_height override over via setLayerRangeValue.
-    // The Backend trims overlaps of neighbouring ranges on add
-    // (ProjectService.cpp:6989-7031 — call-only per U12).
     function applyRangeEdit(rangeIndex, newMin, newMax, editor, revertValue) {
         if (!root.editorVm || root.objectIndex < 0) return
-        var carryLH = root.editorVm.layerRangeValue(root.objectIndex, rangeIndex, "layer_height", "")
-        var oldMin = root.editorVm.layerRangeMinZ(root.objectIndex, rangeIndex)
-        var oldMax = root.editorVm.layerRangeMaxZ(root.objectIndex, rangeIndex)
-        if (!root.editorVm.removeObjectLayerRange(root.objectIndex, rangeIndex))
-            return
-        if (!root.editorVm.addObjectLayerRange(root.objectIndex, newMin, newMax)) {
-            // Rejected by the Backend (e.g. minZ >= maxZ) — roll the range
-            // back so it is not lost and revert the field (m_valid_value).
-            root.editorVm.addObjectLayerRange(root.objectIndex, oldMin, oldMax)
-            if (carryLH !== "")
-                root.editorVm.setLayerRangeValue(root.objectIndex,
-                    root.editorVm.objectLayerRangeCount(root.objectIndex) - 1,
-                    "layer_height", carryLH)
+        if (!root.editorVm.editObjectLayerRange(root.objectIndex, rangeIndex, newMin, newMax)) {
             editor.text = formatZ(revertValue)
-            // The remove+re-add round-trip moved the restored range to the
-            // end of the Backend list — rebuild so delegate rangeIndex values
-            // match the Backend indices again before any further row action.
-            refreshModel()
             showHint(qsTr("修改失败：范围无效"))
             return
         }
-        if (carryLH !== "")
-            root.editorVm.setLayerRangeValue(root.objectIndex,
-                root.editorVm.objectLayerRangeCount(root.objectIndex) - 1,
-                "layer_height", carryLH)
         refreshModel()
     }
 
-    // ③ Add row with the upstream numeric guard: parse failure or negative
-    // keeps the inputs and reports instead of silently clearing
-    // (LayerRangeEditor::get_value rollback, GUI_ObjectLayers.cpp:347-352/:369-379).
     function addRangeFromInputs() {
         clearHint()
         if (!root.editorVm || root.objectIndex < 0) return
-        var minZ = parseFloat(newMinZ.text)
-        var maxZ = parseFloat(newMaxZ.text)
-        var lhText = newLH.text
-        var lh = lhText.length > 0 ? parseFloat(lhText) : NaN
-        if (!Number.isFinite(minZ) || !Number.isFinite(maxZ) || minZ < 0.0 || maxZ < 0.0 ||
-                (lhText.length > 0 && (!Number.isFinite(lh) || lh < 0.0))) {
+        const minZ = parseEditorValue(newMinZ.text)
+        const maxZ = parseEditorValue(newMaxZ.text)
+        const explicitHeight = newLH.text.trim().length > 0
+        const height = explicitHeight ? parseEditorValue(newLH.text) : undefined
+        if (!Number.isFinite(minZ) || !Number.isFinite(maxZ) || (explicitHeight && !(height > 0))) {
             showHint(qsTr("Invalid numeric."))
-            return // inputs intentionally kept on failure
+            return
         }
-        if (!root.editorVm.addObjectLayerRange(root.objectIndex, minZ, maxZ)) {
+        const added = explicitHeight
+            ? root.editorVm.addObjectLayerRange(root.objectIndex, minZ, maxZ, height)
+            : root.editorVm.addObjectLayerRange(root.objectIndex, minZ, maxZ)
+        if (!added) {
             showHint(qsTr("添加失败：最小值需小于最大值"))
             return
         }
-        if (lhText.length > 0)
-            root.editorVm.setLayerRangeValue(root.objectIndex,
-                root.editorVm.objectLayerRangeCount(root.objectIndex) - 1,
-                "layer_height", lhText)
         newMinZ.text = ""
         newMaxZ.text = ""
         newLH.text = ""
@@ -328,13 +251,10 @@ CxDialog {
                         }
                         onClicked: {
                             if (root.editorVm && root.objectIndex >= 0) {
-                                // upstream add_layer_range_after_current
-                                // (GUI_ObjectList.cpp:4552-4644): the new range
-                                // starts at the row's maxZ; the Backend clips
-                                // overlaps with the following ranges
-                                // (ProjectService.cpp:6989-7031).
-                                root.editorVm.addObjectLayerRange(root.objectIndex, maxZ, maxZ + 2.0)
-                                root.refreshModel()
+                                if (root.editorVm.addObjectLayerRangeAfter(root.objectIndex, rangeIndex))
+                                    root.refreshModel()
+                                else
+                                    root.showHint(qsTr("修改失败：范围无效"))
                             }
                         }
                     }

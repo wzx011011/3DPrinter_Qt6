@@ -742,42 +742,36 @@ bool ConfigOptionModel::matchesFilter(int row, const QString &needle, int viewMo
     return false;
   const ConfigOption &o = m_options[row];
 
-  // Same semantics as the search arm of ConfigViewModel::filterOptionIndices:
-  // needles >= 2 chars use the fuzzy score (>= 60), shorter needles substring;
-  // fields are optLabel + optKey, both lowered.
   // A non-head line member is rendered inside its head row.
   const QString lineHead = m_lineHeadByKey.value(o.key);
   if (!lineHead.isEmpty() && lineHead != o.key)
     return false;
   const QStringList lineMembers = lineHead.isEmpty() ? QStringList{o.key} : m_lineMembersByHead.value(lineHead);
 
-  const QString loweredNeedle = needle.toLower();
-  if (!loweredNeedle.isEmpty())
+  if (!needle.isEmpty())
   {
-    const bool useFuzzy = loweredNeedle.length() >= 2;
-    bool matched = false;
-    // A line matches when any of its options does (upstream search lands on
-    // the line that holds the option).
+    // Direct hits must also work for short labels such as 层高, which
+    // cannot reach the fuzzy score threshold even with consecutive chars.
+    const auto matches = [&needle](const QString &field) {
+      if (field.contains(needle, Qt::CaseInsensitive))
+        return true;
+      int score = 0;
+      return needle.size() >= 3 && fuzzyMatch(needle, field, score);
+    };
+    bool matched = !lineHead.isEmpty() && matches(data(index(row), LineLabelRole).toString());
+    // Search the same localized roles as OptionRow. Keep raw labels and
+    // config keys searchable even when a line replaces its members' labels.
     for (const QString &memberKey : lineMembers)
     {
+      if (matched)
+        break;
       const int memberRow = memberKey == o.key ? row : findIndex(memberKey);
       if (memberRow < 0)
         continue;
-      const ConfigOption &m = m_options[memberRow];
-      if (useFuzzy)
-      {
-        int score = 0;
-        matched = fuzzyMatch(loweredNeedle, m.label.toLower(), score);
-        if (!matched)
-          matched = fuzzyMatch(loweredNeedle, m.key.toLower(), score);
-      }
-      else
-      {
-        matched = m.label.toLower().contains(loweredNeedle) ||
-                  m.key.toLower().contains(loweredNeedle);
-      }
-      if (matched)
-        break;
+      const ConfigOption &member = m_options[memberRow];
+      matched = matches(member.key) || matches(member.label)
+                || (lineHead.isEmpty() ? matches(displayLabel(member))
+                                       : matches(data(index(memberRow), SubLabelRole).toString()));
     }
     if (!matched)
       return false;

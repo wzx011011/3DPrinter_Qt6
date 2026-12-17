@@ -739,11 +739,9 @@ bool ProjectService::applyFilamentSlotRemap(const FilamentSlotRemap &remap, bool
     }
   }
 
-  bool changedRanges = false;
   for (const auto &entry : remap.assignments)
   {
     auto &object = *model_->objects[entry.object];
-    changedRanges |= entry.range.has_value();
     Slic3r::ModelConfig &config = entry.range ? object.layer_config_ranges.at(*entry.range)
         : entry.volume < 0 ? object.config : object.volumes[size_t(entry.volume)]->config;
     if (forward && entry.after < 0)
@@ -751,8 +749,6 @@ bool ProjectService::applyFilamentSlotRemap(const FilamentSlotRemap &remap, bool
     else
       config.set_key_value(entry.key, new Slic3r::ConfigOptionInt(forward ? entry.after : entry.before));
   }
-  if (changedRanges)
-    rebuildMockLayerRangesFromModel();
   for (const auto &entry : remap.paintedVolumes)
   {
     auto data = forward ? entry.after : entry.before;
@@ -895,148 +891,154 @@ bool ProjectService::resetPlateScopedOptionValue(int plateIndex, const QString &
   emit projectChanged();
   return true;
 }
-QList<MockLayerRange> ProjectService::objectLayerRanges(int objectIndex) const
+
+namespace {
+Slic3r::ModelObject *rangeObject(Slic3r::Model *model, int index)
 {
-  return m_mockLayerRanges.value(objectIndex);
+  return model && size_t(index) < model->objects.size() ? model->objects[index] : nullptr;
 }
 
-bool ProjectService::addObjectLayerRange(int objectIndex, double minZ, double maxZ)
+bool validBounds(double lo, double hi)
 {
-  if (objectIndex < 0 || objectIndex >= objectNames_.size())
-    return false;
-  if (minZ >= maxZ)
-    return false;
+  return std::isfinite(lo) && std::isfinite(hi) && lo >= 0. && lo < hi;
+}
 
-  MockLayerRange range;
-  range.minZ = minZ;
-  range.maxZ = maxZ;
-  m_mockLayerRanges[objectIndex].append(range);
-  // v5.16 (UNDO-06): upstream GUI_ObjectLayers::add_range trims overlapping
-  // parts of existing ranges so ranges never overlap, then the map feeds
-  // ModelObject::layer_config_ranges which Print consumes for variable layer
-  // heights. Mirror the trim on the mock mirror + sync to the real model.
-  auto &ranges = m_mockLayerRanges[objectIndex];
-  for (int i = ranges.size() - 2; i >= 0; --i)
-  {
-    MockLayerRange &r = ranges[i];
-    if (r.maxZ <= range.minZ || r.minZ >= range.maxZ)
-      continue; // no overlap
-    if (r.minZ < range.minZ && r.maxZ > range.maxZ)
-    {
-      // Strictly contains the new range -> split into two neighbors.
-      MockLayerRange upper;
-      upper.minZ = range.maxZ;
-      upper.maxZ = r.maxZ;
-      upper.overrides = r.overrides;
-      r.maxZ = range.minZ;
-      ranges.insert(i + 1, upper);
-    }
-    else if (r.maxZ > range.minZ && r.minZ < range.minZ)
-      r.maxZ = range.minZ; // trim the tail
-    else if (r.minZ < range.maxZ && r.maxZ > range.maxZ)
-      r.minZ = range.maxZ; // trim the head
-    else
-      ranges.removeAt(i); // fully covered by the new range
+// A new interval owns its overlap. Preserve both remaining pieces of a
+// split interval with their native typed options, including unknown UI keys.
+void placeRange(Slic3r::t_layer_config_ranges &ranges, double lo, double hi, Slic3r::ModelConfig config)
+{
+  for (auto it = ranges.begin(); it != ranges.end() && it->first.first < hi; ) {
+    const auto [start, end] = it->first;
+    if (end <= lo) { ++it; continue; }
+    auto old = ranges.extract(it++);
+    if (start < lo)
+      ranges.emplace(std::make_pair(start, lo), old.mapped());
+    if (end > hi)
+      ranges.emplace(std::make_pair(hi, end), std::move(old.mapped()));
   }
-  // The mock list mirrors ModelObject::layer_config_ranges (a std::map
-  // keyed by range): keep it sorted by (minZ, maxZ) so index-based access
-  // (dialog rows, layerRangeValue) sees the same order the engine map
-  // iterates. Trimming above can leave a split upper neighbor after the
-  // appended range; without this the list order diverges from the map.
-  std::sort(ranges.begin(), ranges.end(), [](const MockLayerRange &a, const MockLayerRange &b) {
-    if (a.minZ != b.minZ)
-      return a.minZ < b.minZ;
-    return a.maxZ < b.maxZ;
-  });
-  syncLayerRangesToModel(objectIndex);
+  ranges.emplace(std::make_pair(lo, hi), std::move(config));
+}
+}
+
+struct ProjectService::LayerRangeSnapshot {
+  Slic3r::ObjectID id;
+  Slic3r::t_layer_config_ranges ranges;
+};
+
+std::shared_ptr<ProjectService::LayerRangeSnapshot> ProjectService::snapshotLayerRanges(int index) const
+{
+  auto *obj = rangeObject(model_, index);
+  if (!obj) return {};
+  return std::make_shared<LayerRangeSnapshot>(LayerRangeSnapshot{obj->id(), obj->layer_config_ranges});
+}
+
+bool ProjectService::swapLayerRanges(int index, LayerRangeSnapshot &snapshot)
+{
+  auto *obj = rangeObject(model_, index);
+  if (!obj || obj->id() != snapshot.id) return false;
+  obj->layer_config_ranges.swap(snapshot.ranges);
   emit projectChanged();
   return true;
 }
 
-void ProjectService::rebuildMockLayerRangesFromModel()
+QVariantList ProjectService::layerRangeBounds(int index) const
 {
-  m_mockLayerRanges.clear();
-  if (!model_)
-    return;
-  for (int oi = 0; oi < int(model_->objects.size()); ++oi)
-  {
-    const auto *obj = model_->objects[size_t(oi)];
-    if (!obj || obj->layer_config_ranges.empty())
-      continue;
-    QList<MockLayerRange> ranges;
-    for (const auto &kv : obj->layer_config_ranges)
-    {
-      MockLayerRange range;
-      range.minZ = kv.first.first;
-      range.maxZ = kv.first.second;
-      for (const std::string &key : kv.second.keys())
-      {
-        const QString qkey = QString::fromStdString(key);
-        const QVariant v = configOptionToVariant(qkey, kv.second.option(key), QVariant());
-        if (v.isValid())
-          range.overrides.insert(qkey, v);
+  QVariantList bounds;
+  if (auto *obj = rangeObject(model_, index))
+    for (const auto &entry : obj->layer_config_ranges)
+      bounds.append(QVariantMap{{"minZ", entry.first.first}, {"maxZ", entry.first.second}});
+  return bounds;
+}
+
+QList<ObjectLayerRange> ProjectService::objectLayerRanges(int index) const
+{
+  QList<ObjectLayerRange> ranges;
+  if (auto *obj = rangeObject(model_, index)) {
+    for (const auto &[bounds, config] : obj->layer_config_ranges) {
+      ObjectLayerRange range{bounds.first, bounds.second, {}};
+      for (const auto &key : config.keys()) {
+        const auto name = QString::fromStdString(key);
+        const auto value = configOptionToVariant(name, config.option(key), {});
+        if (value.isValid()) range.overrides.insert(name, value);
       }
       ranges.append(range);
     }
-    if (!ranges.isEmpty())
-      m_mockLayerRanges.insert(oi, ranges);
   }
+  return ranges;
 }
 
-void ProjectService::syncLayerRangesToModel(int objectIndex)
+bool ProjectService::addObjectLayerRange(int index, double lo, double hi)
 {
-  // v5.16 (UNDO-06): bridge the mock layer ranges into the real
-  // ModelObject::layer_config_ranges (Slicing.hpp:147-148 map of
-  // (minZ,maxZ)->ModelConfig) so slicing consumes variable layer heights.
-  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
-    return;
-  auto *obj = model_->objects[size_t(objectIndex)];
-  if (!obj)
-    return;
-  obj->layer_config_ranges.clear();
-  const auto ranges = m_mockLayerRanges.value(objectIndex);
-  for (const auto &r : ranges)
-  {
-    Slic3r::ModelConfig &cfg = obj->layer_config_ranges[{r.minZ, r.maxZ}];
-    for (auto it = r.overrides.constBegin(); it != r.overrides.constEnd(); ++it)
-      writeConfigValue(&cfg, it.key(), it.value());
-  }
+  return insertObjectLayerRange(index, lo, hi, {}, {});
 }
 
-bool ProjectService::removeObjectLayerRange(int objectIndex, int rangeIndex)
+bool ProjectService::insertObjectLayerRange(int index, double lo, double hi,
+                                            const QVariant &height, const QVariant &presetHeight)
 {
-  auto it = m_mockLayerRanges.find(objectIndex);
-  if (it == m_mockLayerRanges.end())
-    return false;
-  if (rangeIndex < 0 || rangeIndex >= it->size())
-    return false;
-  it->removeAt(rangeIndex);
-  syncLayerRangesToModel(objectIndex);
+  auto *obj = rangeObject(model_, index);
+  if (!obj || !validBounds(lo, hi)) return false;
+  // GUI_ObjectList::get_default_layer_config. The slicer requires a height
+  // even when the optional field was left blank.
+  QVariant value = height;
+  if (!value.isValid()) {
+    value = presetHeight;
+    if (auto *opt = obj->config.option("layer_height"))
+      value = opt->getFloat();
+    if (!value.isValid()) {
+      const auto defaults = defaultConfigForKey("layer_height");
+      if (!defaults) return false;
+      value = defaults->opt_float("layer_height");
+    }
+  }
+  const double h = value.toDouble();
+  if (!std::isfinite(h) || h <= 0.) return false;
+  Slic3r::ModelConfig config;
+  config.set_key_value("layer_height", new Slic3r::ConfigOptionFloat(h));
+  config.set_key_value("extruder", new Slic3r::ConfigOptionInt(0));
+  placeRange(obj->layer_config_ranges, lo, hi, std::move(config));
   emit projectChanged();
   return true;
 }
 
-bool ProjectService::setLayerRangeValue(int objectIndex, int rangeIndex, const QString &key, const QVariant &value)
+bool ProjectService::editObjectLayerRange(int index, int row, double lo, double hi)
 {
-  auto it = m_mockLayerRanges.find(objectIndex);
-  if (it == m_mockLayerRanges.end())
-    return false;
-  if (rangeIndex < 0 || rangeIndex >= it->size())
-    return false;
-  it->operator[](rangeIndex).overrides[key] = value;
-  syncLayerRangesToModel(objectIndex);
+  auto *obj = rangeObject(model_, index);
+  if (!obj || !validBounds(lo, hi) || size_t(row) >= obj->layer_config_ranges.size()) return false;
+  auto &ranges = obj->layer_config_ranges;
+  auto it = std::next(ranges.begin(), row);
+  if (it->first == std::make_pair(lo, hi)) return false;
+  auto old = ranges.extract(it);
+  placeRange(ranges, lo, hi, std::move(old.mapped()));
   emit projectChanged();
   return true;
 }
 
-QVariant ProjectService::layerRangeValue(int objectIndex, int rangeIndex, const QString &key, const QVariant &fallback) const
+bool ProjectService::removeObjectLayerRange(int index, int row)
 {
-  auto it = m_mockLayerRanges.constFind(objectIndex);
-  if (it == m_mockLayerRanges.cend())
-    return fallback;
-  if (rangeIndex < 0 || rangeIndex >= it->size())
-    return fallback;
-  return it->at(rangeIndex).overrides.value(key, fallback);
+  auto *obj = rangeObject(model_, index);
+  if (!obj || size_t(row) >= obj->layer_config_ranges.size()) return false;
+  obj->layer_config_ranges.erase(std::next(obj->layer_config_ranges.begin(), row));
+  emit projectChanged();
+  return true;
+}
+
+bool ProjectService::setLayerRangeValue(int index, int row, const QString &key, const QVariant &value)
+{
+  auto *obj = rangeObject(model_, index);
+  if (!obj || size_t(row) >= obj->layer_config_ranges.size()) return false;
+  if (key == "layer_height" && (!std::isfinite(value.toDouble()) || value.toDouble() <= 0.)) return false;
+  auto &config = std::next(obj->layer_config_ranges.begin(), row)->second;
+  if (!writeConfigValue(&config, key, value)) return false;
+  emit projectChanged();
+  return true;
+}
+
+QVariant ProjectService::layerRangeValue(int index, int row, const QString &key, const QVariant &fallback) const
+{
+  auto *obj = rangeObject(model_, index);
+  if (!obj || size_t(row) >= obj->layer_config_ranges.size()) return fallback;
+  const auto &config = std::next(obj->layer_config_ranges.begin(), row)->second;
+  return configOptionToVariant(key, config.option(key.toStdString()), fallback);
 }
 
 void ProjectService::setGlobalFilamentMap(const std::vector<int> &map, int mode, bool isBbl)

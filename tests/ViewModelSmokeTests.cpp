@@ -3068,6 +3068,23 @@ void ViewModelSmokeTests::optionLinesFollowUpstreamTabLines()
   QVERIFY(!printer->matchesFilter(overhangsRow, QString(), 3)); // rendered inside the head
   // Searching a member's label finds the line (its head row).
   QVERIFY(printer->matchesFilter(timeRow, QStringLiteral("fan_speedup_overhangs"), 3));
+  QVERIFY(printer->matchesFilter(timeRow, QStringLiteral("风扇响应时间"), 3));
+  QVERIFY(printer->matchesFilter(timeRow, QStringLiteral("仅悬垂"), 3));
+
+  ConfigOptionFilterProxy quality;
+  quality.setSourceModel(print);
+  quality.setPage(QStringLiteral("Quality"));
+  const auto layer = print->index(print->indexOfKey(QStringLiteral("layer_height")));
+  QVERIFY(layer.isValid());
+  for (const auto &term : {QStringLiteral("layer_height"), QStringLiteral("Layer height"), QStringLiteral("层高")}) {
+    quality.setSearchText(term);
+    QVERIFY2(quality.mapFromSource(layer).isValid(), qPrintable(term));
+  }
+  // Keep the same query while the displayed label changes in both directions.
+  config.setDisplayLanguage(QStringLiteral("en"));
+  QVERIFY(!quality.mapFromSource(layer).isValid());
+  config.setDisplayLanguage(QStringLiteral("zh_CN"));
+  QVERIFY(quality.mapFromSource(layer).isValid());
 
   ConfigOptionFilterProxy members;
   members.setSourceModel(printer);
@@ -14821,6 +14838,37 @@ void ViewModelSmokeTests::layerRangeSliceAppliesVariableHeights()
            qPrintable(QStringLiteral("in-range layer spacing must be ~0.12, got %1").arg(inside)));
   QVERIFY2(std::abs(above - 0.2) < 0.015,
            qPrintable(QStringLiteral("above-range layer spacing must stay global 0.2, got %1").arg(above)));
+
+  // A legacy file can contain only wall overrides. A cached reslice must
+  // inherit the latest job height without changing the original range.
+  auto &legacy = project.rawModel()->objects.front()->layer_config_ranges.begin()->second;
+  legacy.erase("layer_height");
+  legacy.set_key_value("wall_loops", new Slic3r::ConfigOptionInt(4));
+  SliceService slice(&project);
+  slice.setBedShape(inputs.bedPoints);
+  QSignalSpy done(&slice, &SliceService::sliceFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  for (double height : {0.16, 0.24}) {
+    slice.setMergedPresetConfig({{"layer_height", height}, {"printable_height", 250.},
+                                 {"nozzle_diameter", QVariantList{0.4}}});
+    slice.startSlice("legacy-range");
+    QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty() || !failed.isEmpty(), 30000);
+    QVERIFY2(failed.isEmpty(), qPrintable(slice.statusLabel()));
+    done.clear();
+    QFile output(slice.outputPath());
+    QVERIFY(output.open(QIODevice::ReadOnly));
+    layerZs.clear();
+    for (const auto &line : output.readAll().split('\n'))
+      if (line.startsWith(";Z:")) layerZs.append(line.mid(3).toDouble());
+    QVERIFY(std::abs(spacingIn(.4, 1.9) - height) < .015);
+    QVERIFY(!legacy.has("layer_height"));
+    QCOMPARE(legacy.opt_int("wall_loops"), 4);
+  }
+  legacy.set_key_value("layer_height", new Slic3r::ConfigOptionFloat(0.));
+  slice.startSlice("invalid-range");
+  QTRY_VERIFY_WITH_TIMEOUT(!failed.isEmpty() || !done.isEmpty(), 30000);
+  QVERIFY(done.isEmpty());
+  QVERIFY(failed.first().first().toString().contains("layer_height"));
 #endif
 }
 
@@ -17053,6 +17101,11 @@ void ViewModelSmokeTests::layerRangesReachModelConfig()
     prevEnd = kv.first.second;
   }
 
+  QVERIFY(obj->layer_config_ranges.at({1., 5.}).opt_float("layer_height") > 0.);
+  QVERIFY(!project.setLayerRangeValue(0, 1, "layer_height", 0.));
+  QVERIFY(!project.addObjectLayerRange(0, -1., 1.));
+  QVERIFY(!project.editObjectLayerRange(0, 0, 1., 1.));
+  QCOMPARE(project.objectLayerRanges(0).size(), 3);
   // Remove restores the model-side map.
   QVERIFY(project.removeObjectLayerRange(0, 0));
   model = project.rawModel();
@@ -17084,11 +17137,14 @@ void ViewModelSmokeTests::assembleShiftsScopedConfigStores()
   QVERIFY(merged >= 0);
   QCOMPARE(project.modelCount(), 2);
 
-  // The merged sources' scoped data dies with them.
-  QVERIFY2(project.objectLayerRanges(merged).isEmpty(),
-           "R-P1.C: the fresh assembly must start without layer ranges");
-  // The survivor kept ITS OWN ranges under the SHIFTED key.
-  const QList<MockLayerRange> survivor = project.objectLayerRanges(0);
+  // GUI_ObjectList.cpp merges the actual range maps of both sources.
+  const auto assembled = project.objectLayerRanges(merged);
+  QCOMPARE(assembled.size(), 2);
+  QCOMPARE(assembled.first().minZ, 0.0);
+  QCOMPARE(assembled.first().maxZ, 2.0);
+  QCOMPARE(assembled.last().minZ, 2.0);
+  QCOMPARE(assembled.last().maxZ, 4.0);
+  const QList<ObjectLayerRange> survivor = project.objectLayerRanges(0);
   QCOMPARE(survivor.size(), 1);
   QCOMPARE(survivor.first().minZ, 4.0);
   QCOMPARE(survivor.first().maxZ, 6.0);

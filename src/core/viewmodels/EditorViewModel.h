@@ -1949,7 +1949,11 @@ public:
   Q_INVOKABLE double layerRangeMinZ(int objectIndex, int rangeIndex) const;
   Q_INVOKABLE double layerRangeMaxZ(int objectIndex, int rangeIndex) const;
   Q_INVOKABLE QVariant layerRangeValue(int objectIndex, int rangeIndex, const QString &key, const QVariant &fallback = QVariant()) const;
-  Q_INVOKABLE bool addObjectLayerRange(int objectIndex, double minZ, double maxZ);
+  Q_INVOKABLE bool addObjectLayerRange(int objectIndex, double minZ, double maxZ, const QVariant &height = QVariant());
+  Q_INVOKABLE bool addObjectLayerRangeAfter(int objectIndex, int row);
+  Q_INVOKABLE bool editObjectLayerRange(int objectIndex, int rangeIndex, double minZ, double maxZ);
+  Q_INVOKABLE QVariantList layerRangeBounds(int objectIndex) const;
+  Q_SIGNAL void layerRangesRestored();
   Q_INVOKABLE bool removeObjectLayerRange(int objectIndex, int rangeIndex);
   Q_INVOKABLE bool setLayerRangeValue(int objectIndex, int rangeIndex, const QString &key, const QVariant &value);
   /// Phase 198 (PHASE198): request opening the per-object layer-range editor
@@ -2437,6 +2441,7 @@ public:
   /// or fill-bed). The computed layout is discarded; the model is untouched.
   Q_INVOKABLE void cancelArrange();
 private:
+  bool changeLayerRanges(int objectIndex, const std::function<bool()> &change);
   /// AU-1: pending background arrangement state (single flight). Job holds
   /// polygon copies + signature; undo entries captured at dispatch are
   /// deleted without push when the run is cancelled, fails, or is stale.

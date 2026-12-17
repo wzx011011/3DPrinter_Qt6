@@ -251,18 +251,8 @@ bool ProjectService::deleteObject(int index)
 
     model_->delete_object(size_t(index));
 
-    // R-P1.C: the scoped-config stores are keyed by object index -- after the
-    // real Model delete above they must shift exactly like the mirrors,
-    // otherwise layer ranges / overrides attach to the WRONG (shifted)
-    // objects after any deletion.
+    // Shift the remaining object and volume overrides after deletion.
     {
-      QHash<int, QList<MockLayerRange>> shiftedRanges;
-      for (auto it = m_mockLayerRanges.constBegin(); it != m_mockLayerRanges.constEnd(); ++it) {
-        if (it.key() == index) continue;
-        shiftedRanges[(it.key() > index) ? it.key() - 1 : it.key()] = it.value();
-      }
-      m_mockLayerRanges = shiftedRanges;
-
       QHash<int, QHash<QString, QVariant>> shiftedOverrides;
       for (auto it = m_mockObjectOverrides.constBegin(); it != m_mockObjectOverrides.constEnd(); ++it) {
         if (it.key() == index) continue;
@@ -1066,13 +1056,6 @@ QList<int> ProjectService::splitObject(int objectIndex)
     // R-P1.C: shift the scoped stores with the mirrors (the split object's
     // entries are dropped; its parts start fresh).
     {
-      QHash<int, QList<MockLayerRange>> shiftedRanges;
-      for (auto it = m_mockLayerRanges.constBegin(); it != m_mockLayerRanges.constEnd(); ++it) {
-        if (it.key() == objectIndex) continue;
-        shiftedRanges[(it.key() > objectIndex) ? it.key() - 1 : it.key()] = it.value();
-      }
-      m_mockLayerRanges = shiftedRanges;
-
       QHash<int, QHash<QString, QVariant>> shiftedOverrides;
       for (auto it = m_mockObjectOverrides.constBegin(); it != m_mockObjectOverrides.constEnd(); ++it) {
         if (it.key() == objectIndex) continue;

@@ -40,7 +40,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
@@ -136,6 +138,11 @@ struct SlicePlateJobInput
   QString outputStem;
   std::shared_ptr<OWzx::SliceWorkspace> workspace;
   std::unique_ptr<Slic3r::Model> modelForSlice;
+  struct RangeFallback {
+    Slic3r::ModelConfig config;
+    Slic3r::ConfigOptionFloat *height = nullptr; // owned by config until swapped
+  };
+  std::map<Slic3r::ModelConfig *, RangeFallback> rangeFallbacks;
   std::shared_ptr<PersistentSlice> persistentSlot;
   bool reusedPersistentPrint = false;
   quint64 plateGeometrySignature = 0;
@@ -378,7 +385,40 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
       const auto &[key, reason] = *errors.begin();
       throw std::runtime_error(key + ": " + reason);
     }
-    print.apply(*modelForSlicePtr, config);
+    {
+      // Slicing.cpp:258 reads layer_height unconditionally, even for a
+      // range imported with only other overrides. Print::apply copies the
+      // ranges. Restore the reusable input so the next job inherits anew.
+      const auto restore = qScopeGuard([&] {
+        for (auto &[range, fallback] : job.rangeFallbacks)
+          if (!fallback.height)
+            std::swap(*range, fallback.config);
+      });
+      for (auto *object : modelForSlicePtr->objects) {
+        if (!object || object->layer_config_ranges.empty())
+          continue;
+        const auto *base = object->config.option("layer_height");
+        if (!base)
+          base = config.option("layer_height");
+        for (auto &[bounds, range] : object->layer_config_ranges) {
+          const auto *option = range.option("layer_height");
+          const auto *effective = option ? option : base;
+          const double height = effective ? effective->getFloat() : 0.0;
+          if (!std::isfinite(height) || height <= 0.0)
+            throw std::runtime_error("layer_height: height range requires a finite positive layer height");
+          if (!option) {
+            const auto it = job.rangeFallbacks.find(&range);
+            if (it == job.rangeFallbacks.end())
+              throw std::runtime_error("layer_height: unprepared height range");
+            auto &fallback = it->second;
+            fallback.height->value = height;
+            std::swap(range, fallback.config);
+            fallback.height = nullptr;
+          }
+        }
+      }
+      print.apply(*modelForSlicePtr, config);
+    }
 
     if (job.calibMode != 0) {
       // Overhang provini switch temperatures via discrete custom G-code.
@@ -1040,6 +1080,26 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
       }
       if (!job.reusedPersistentPrint && !job.modelForSlice)
         job.modelForSlice = projectService_->clonePlateModel(plateIndex);
+    }
+
+    // ModelConfig::set_key_value increments a non-atomic global timestamp.
+    // Prepare only missing options here on the GUI thread. Their effective
+    // values are known only after the worker resolves plate and object settings.
+    auto *snapshot = job.modelForSlice ? job.modelForSlice.get()
+                   : job.persistentSlot ? job.persistentSlot->model.get() : nullptr;
+    if (snapshot) {
+      for (auto *object : snapshot->objects) {
+        if (!object)
+          continue;
+        for (auto &[bounds, range] : object->layer_config_ranges) {
+          if (range.has("layer_height"))
+            continue;
+          auto &fallback = job.rangeFallbacks[&range];
+          fallback.config = range;
+          fallback.height = new Slic3r::ConfigOptionFloat();
+          fallback.config.set_key_value("layer_height", fallback.height);
+        }
+      }
     }
 
     job.configInputs.bedPoints = bedShape_;

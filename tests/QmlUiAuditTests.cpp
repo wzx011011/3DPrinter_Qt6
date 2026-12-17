@@ -9864,12 +9864,12 @@ void QmlUiAuditTests::v53LayerRangeEditor()
            "FEAT-02: addObjectLayerRange must forward to projectService_");
 
   // (3) ObjectLayersDialog.qml exists and consumes the API.
-  QVERIFY2(dialog.contains(QStringLiteral("objectLayerRangeCount")),
-           "FEAT-02: ObjectLayersDialog must call objectLayerRangeCount");
+  QVERIFY2(dialog.contains(QStringLiteral("layerRangeBounds")),
+           "FEAT-02: ObjectLayersDialog must query ordered bounds");
   QVERIFY2(dialog.contains(QStringLiteral("addObjectLayerRange")),
            "FEAT-02: ObjectLayersDialog must call addObjectLayerRange");
-  QVERIFY2(dialog.contains(QStringLiteral("setLayerRangeValue")),
-           "FEAT-02: ObjectLayersDialog must call setLayerRangeValue");
+  QVERIFY2(dialog.contains(QStringLiteral("editObjectLayerRange")),
+           "FEAT-02: ObjectLayersDialog must commit the complete range edit");
 
   // (4) PreparePage instantiates the dialog + has a menu entry.
   QVERIFY2(preparePage.contains(QStringLiteral("ObjectLayersDialog {")),

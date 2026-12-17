@@ -146,7 +146,7 @@ inline int clampedTextureSlot(int slot)
 }
 
 /// Layer range entry aligned with upstream t_layer_height_range -> ModelConfig.
-struct MockLayerRange {
+struct ObjectLayerRange {
   double minZ = 0.0;
   double maxZ = 0.0;
   QHash<QString, QVariant> overrides;
@@ -1120,7 +1120,7 @@ public:
 
   /// ── Layer range support (对齐上游 ModelObject::layer_config_ranges) ──
   /// Get layer ranges for an object
-  QList<MockLayerRange> objectLayerRanges(int objectIndex) const;
+  QList<ObjectLayerRange> objectLayerRanges(int objectIndex) const;
   /// Add a new layer range to an object
   Q_INVOKABLE bool addObjectLayerRange(int objectIndex, double minZ, double maxZ);
   /// Remove a layer range by index
@@ -1129,14 +1129,13 @@ public:
   Q_INVOKABLE bool setLayerRangeValue(int objectIndex, int rangeIndex, const QString &key, const QVariant &value);
   /// Get override value for a specific layer range
   QVariant layerRangeValue(int objectIndex, int rangeIndex, const QString &key, const QVariant &fallback = QVariant()) const;
-  /// v5.16 (UNDO-06): bridge the mock layer ranges into the real
-  /// ModelObject::layer_config_ranges so slicing consumes variable layer
-  /// heights (upstream GUI_ObjectLayers -> ModelObject::layer_config_ranges).
-  void syncLayerRangesToModel(int objectIndex);
-  /// Rebuilds the mock layer-range mirror from the loaded model's
-  /// layer_config_ranges (engine 3MF Metadata/layer_config_ranges.xml).
-  /// Called after a successful load so dialog queries see persisted ranges.
-  void rebuildMockLayerRangesFromModel();
+  struct LayerRangeSnapshot;
+  std::shared_ptr<LayerRangeSnapshot> snapshotLayerRanges(int objectIndex) const;
+  bool swapLayerRanges(int objectIndex, LayerRangeSnapshot &snapshot);
+  bool editObjectLayerRange(int objectIndex, int rangeIndex, double minZ, double maxZ);
+  bool insertObjectLayerRange(int objectIndex, double minZ, double maxZ,
+                              const QVariant &height, const QVariant &presetHeight);
+  QVariantList layerRangeBounds(int objectIndex) const;
 
   Q_INVOKABLE bool deleteObject(int index);
 
@@ -1773,8 +1772,6 @@ private:
   QHash<int, QHash<QString, QVariant>> m_mockVolumeOverrides;
   /// Per-plate scoped overrides adapted for QML/QVariant consumers.
   QHash<int, QHash<QString, QVariant>> m_mockPlateOverrides;
-  /// Per-object layer ranges (objectIndex -> list of layer ranges).
-  QHash<int, QList<MockLayerRange>> m_mockLayerRanges;
 
   QString projectName_; // Empty until named. Translate the placeholder at read time.
   int modelCount_ = 0;

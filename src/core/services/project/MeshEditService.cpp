@@ -726,7 +726,6 @@ bool ProjectService::meshBooleanVolumes(int srcObjectIndex, int srcVolumeIndex,
           objectRotations_.removeAt(toolObjectIndex);
           objectScales_.removeAt(toolObjectIndex);
           m_mockObjectOverrides.remove(toolObjectIndex);
-          m_mockLayerRanges.remove(toolObjectIndex);
           modelCount_ = objectNames_.size();
           if (m_plateList) {
             for (int pi = 0; pi < m_plateList->plateCount(); ++pi) {
@@ -898,19 +897,11 @@ int ProjectService::booleanCombineObjectVolumes(int objectIndex)
     // are dropped — per-part settings do not survive the upstream combine.
     const int newCount = oldCount - 1;
     QHash<QString, QVariant> oldOverrides = m_mockObjectOverrides.value(objectIndex);
-    QList<MockLayerRange> oldRanges = m_mockLayerRanges.value(objectIndex);
+    newObj->layer_config_ranges.swap(obj->layer_config_ranges);
 
     model_->delete_object(size_t(objectIndex));
 
     {
-      QHash<int, QList<MockLayerRange>> shiftedRanges;
-      for (auto it = m_mockLayerRanges.constBegin(); it != m_mockLayerRanges.constEnd(); ++it)
-      {
-        if (it.key() == objectIndex) continue;
-        shiftedRanges[(it.key() > objectIndex) ? it.key() - 1 : it.key()] = it.value();
-      }
-      m_mockLayerRanges = shiftedRanges;
-
       QHash<int, QHash<QString, QVariant>> shiftedOverrides;
       for (auto it = m_mockObjectOverrides.constBegin(); it != m_mockObjectOverrides.constEnd(); ++it)
       {
@@ -936,8 +927,6 @@ int ProjectService::booleanCombineObjectVolumes(int objectIndex)
     const int newIndex = newCount;
     if (!oldOverrides.isEmpty())
       m_mockObjectOverrides.insert(newIndex, oldOverrides);
-    if (!oldRanges.isEmpty())
-      m_mockLayerRanges.insert(newIndex, oldRanges);
 
     // Plate instance membership follows the moved object index.
     if (m_plateList)

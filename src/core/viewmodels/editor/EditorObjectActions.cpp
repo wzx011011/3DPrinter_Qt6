@@ -1390,10 +1390,10 @@ bool EditorViewModel::selectionHasModifierVolume() const
 
 namespace
 {
-class FilamentSlotCommand final : public QUndoCommand
+class AppliedConfigCommand final : public QUndoCommand
 {
 public:
-  FilamentSlotCommand(const QString &text, std::function<void(bool)> apply)
+  AppliedConfigCommand(const QString &text, std::function<void(bool)> apply)
       : QUndoCommand(text), m_apply(std::move(apply)) {}
 
   void undo() override { m_apply(false); }
@@ -1539,7 +1539,7 @@ bool EditorViewModel::changeFilamentSlot(OWzx::FilamentSlotEdit edit, const QStr
     const auto after = configViewModel_->filamentSlots();
     const QPointer<EditorViewModel> editor(this);
     const QPointer<ConfigViewModel> config(configViewModel_);
-    m_undoManager->push(new FilamentSlotCommand(
+    m_undoManager->push(new AppliedConfigCommand(
         label, [editor, config, remap, before, after, globalBefore, globalAfter,
                 selectedBefore, selectedAfter, refresh](bool forward) {
           if (editor && config && editor->configViewModel_ == config.data()
@@ -1689,28 +1689,90 @@ QVariant EditorViewModel::layerRangeValue(int objectIndex, int rangeIndex, const
   return projectService_ ? projectService_->layerRangeValue(objectIndex, rangeIndex, key, fallback) : fallback;
 }
 
-bool EditorViewModel::addObjectLayerRange(int objectIndex, double minZ, double maxZ)
+QVariantList EditorViewModel::layerRangeBounds(int index) const
 {
-  if (!projectService_) return false;
-  const bool ok = projectService_->addObjectLayerRange(objectIndex, minZ, maxZ);
-  if (ok) emit stateChanged();
-  return ok;
+  return projectService_ ? projectService_->layerRangeBounds(index) : QVariantList{};
 }
 
-bool EditorViewModel::removeObjectLayerRange(int objectIndex, int rangeIndex)
+bool EditorViewModel::changeLayerRanges(int index, const std::function<bool()> &change)
 {
   if (!projectService_) return false;
-  const bool ok = projectService_->removeObjectLayerRange(objectIndex, rangeIndex);
-  if (ok) emit stateChanged();
-  return ok;
+  const auto before = m_undoManager ? projectService_->snapshotLayerRanges(index) : nullptr;
+  if (!change()) return false;
+  if (before) {
+    const QPointer<EditorViewModel> editor(this);
+    const QPointer<ProjectService> project(projectService_);
+    m_undoManager->push(new AppliedConfigCommand(
+        QCoreApplication::translate("ObjectLayersDialog", "层高范围"),
+        [editor, project, index, before](bool) {
+          if (editor && project && editor->projectService_ == project &&
+              project->swapLayerRanges(index, *before)) {
+            editor->invalidateSliceResultsForConfigChange();
+            emit editor->layerRangesRestored();
+            emit editor->stateChanged();
+          }
+        }));
+  }
+  invalidateSliceResultsForConfigChange();
+  emit stateChanged();
+  return true;
 }
 
-bool EditorViewModel::setLayerRangeValue(int objectIndex, int rangeIndex, const QString &key, const QVariant &value)
+bool EditorViewModel::addObjectLayerRange(int index, double lo, double hi, const QVariant &height)
+{
+  return changeLayerRanges(index, [&] {
+    if (!height.isValid() && !configViewModel_)
+      return projectService_->addObjectLayerRange(index, lo, hi);
+    const auto preset = !height.isValid() && configViewModel_
+        ? QVariant(configViewModel_->layerHeight()) : QVariant{};
+    return projectService_->insertObjectLayerRange(index, lo, hi, height, preset);
+  });
+}
+
+bool EditorViewModel::addObjectLayerRangeAfter(int index, int row)
 {
   if (!projectService_) return false;
-  const bool ok = projectService_->setLayerRangeValue(objectIndex, rangeIndex, key, value);
-  if (ok) emit stateChanged();
-  return ok;
+  const auto bounds = projectService_->layerRangeBounds(index);
+  if (row < 0 || row >= bounds.size()) return false;
+  const double lo = bounds.at(row).toMap().value("maxZ").toDouble();
+  if (++row == bounds.size()) return addObjectLayerRange(index, lo, lo + 2.);
+
+  // GUI_ObjectList::add_layer_range_after_current fills a gap or splits
+  // the adjacent range. Preserve the upper portion and its overrides.
+  const auto next = bounds.at(row).toMap();
+  const double start = next.value("minZ").toDouble();
+  const double end = next.value("maxZ").toDouble();
+  const auto limits = configViewModel_ ? configViewModel_->mergedConfigValues().value("min_layer_height") : QVariant{};
+  const auto values = limits.canConvert<QVariantList>() ? limits.toList() : QVariantList{limits};
+  const auto minimum = [&](int extruder) {
+    const double value = values.value(std::max(0, extruder - 1), values.value(0)).toDouble();
+    return value > 0. ? value : variableLayerHeightMinMm();
+  };
+  const double addedMin = minimum(0);
+  if (start != lo)
+    return start - lo >= addedMin - 1e-4 && addObjectLayerRange(index, lo, start);
+  const double oldMin = minimum(layerRangeValue(index, row, "extruder").toInt());
+  const double delta = end - start;
+  if (delta < oldMin + addedMin - 1e-4) return false;
+  const double middle = addedMin > delta * .5 ? end - addedMin : start + std::max(oldMin, delta * .5);
+  return addObjectLayerRange(index, lo, middle);
+}
+
+bool EditorViewModel::editObjectLayerRange(int index, int row, double lo, double hi)
+{
+  return changeLayerRanges(index, [&] {
+    return projectService_->editObjectLayerRange(index, row, lo, hi);
+  });
+}
+
+bool EditorViewModel::removeObjectLayerRange(int index, int row)
+{
+  return changeLayerRanges(index, [&] { return projectService_->removeObjectLayerRange(index, row); });
+}
+
+bool EditorViewModel::setLayerRangeValue(int index, int row, const QString &key, const QVariant &value)
+{
+  return changeLayerRanges(index, [&] { return projectService_->setLayerRangeValue(index, row, key, value); });
 }
 
 QString EditorViewModel::plateName(int i) const

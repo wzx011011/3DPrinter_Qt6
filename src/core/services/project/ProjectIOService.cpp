@@ -1058,7 +1058,6 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
             && receiver->mergeImportedModelIntoCurrentPlate(loadedModel.get());
         if (mergeIntoProject)
         {
-          receiver->rebuildMockLayerRangesFromModel();
           loadedModel.reset();
           receiver->lastError_.clear();
           receiver->m_lastImportMergedIntoScene = true;
@@ -1084,7 +1083,6 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
         // worker-built name/module/printable/visible lists and the inline
         // AXES-ROT transform loop that used to follow the assignment.
         receiver->syncObjectMetadataMirrors();
-        receiver->rebuildMockLayerRangesFromModel();
 
         // v3.0 Phase 16 (D-05): rebuild m_plateList from the loaded plate data.
         // loadedPlateNames / loadedPlateObjectIndices are local QStringLists / QList<QList<int>>
