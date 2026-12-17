@@ -12,6 +12,24 @@
 | 图形 | 相机与几何测试验证数学条件。VisualRegressionTests 对照受控像素基线。真实 GPU 显示需在目标后端取得画面并关联业务状态。 |
 | 发布 | 从候选安装包启动并走关键流程，记录平台、二进制版本和外部依赖。 |
 
+## 交互验证边界
+
+- 业务逻辑优先用 CLI、服务或 ViewModel。QML 操作默认使用隔离配置和 `QT_QPA_PLATFORM=offscreen`，复用 `QmlInteractiveUiTests` 的生产窗口和已有场景。下例只运行一个离屏场景，不需要解锁桌面。
+- 声称“点击通过”时，确认控件可见、启用、尺寸有效，用 `mapToScene` 将命中点映射到所属窗口，通过 `QTest::mouseClick` 发送事件。键盘操作确认焦点并发送按键。等待实际状态、输出或恢复结果，不能只检查事件已发出。按风险覆盖禁用、遮挡或取消。直接调用槽、发射 `clicked`、设置属性或注入文件 URL 只证明对应入口之后的行为。
+- 离屏可以验证 Qt 场景内的事件路由，不能证明系统窗口无遮挡。原生面板、Finder 跨进程拖入、系统焦点、Metal 像素与呈现流畅度在真实桌面分项验收。开发期保留这些待验项，阶段集成时按影响合并操作，相关缺陷可提前实测。发布候选仍须验证同版安装包。后台控制原生窗口同样依赖桌面。
+
+```sh
+(
+  set -e
+  cmake --build build --target QmlInteractiveUiTests --parallel
+  run="$(mktemp -d "$PWD/build/offscreen-XXXXXX")"
+  mkdir "$run/home" "$run/tmp"
+  env HOME="$run/home" CFFIXED_USER_HOME="$run/home" OWZX_ISOLATED_HOME="$run/home" \
+    TMPDIR="$run/tmp/" QT_QPA_PLATFORM=offscreen OWZX_UI_NATIVE_METAL=0 \
+    ./build/QmlInteractiveUiTests topbarImportDialogChainDecodesUrls
+)
+```
+
 ## 回归用例
 
 - 先按入口、测试名和断言搜索。已有测试能发现故障时直接复用。同一流程仅输入不同，优先增加数据行。缺少关键观察点时补断言。新的行为、失败路径或隔离要求才单列用例。单元、集成和窗口测试各自说明独有风险，避免逐层重复同一断言。
