@@ -225,13 +225,18 @@ root="$(mktemp -d "$PWD/build/dmg-XXXXXX")/suite"
 python3 -B scripts/verify_mac_bundle.py build/OWzxSlicer-macos-arm64.dmg --install-to "$root"
 profile="$root/gui"
 mkdir -p "$profile/tmp" "$profile/logs"
-cd "$root/jobs"
+# 仅复制合成模型。保留安装目录及隔离配置，避免原生列视图展开整个 build。
+fixture="$(mktemp -d /Users/Shared/OWzx-XXXXXX)" || exit 1
+mkdir "$fixture/jobs" && cp "$root/jobs/input.stl" "$fixture/jobs/" || exit 1
+cd "$fixture/jobs" || exit 1
 env -i HOME="$profile" CFFIXED_USER_HOME="$profile" OWZX_ISOLATED_HOME="$profile" \
   OWZX_DIAGNOSTIC_DIR="$profile/logs" TMPDIR="$profile/tmp/" PATH=/usr/bin:/bin LANG=zh_CN.UTF-8 \
   "$root/Applications/OWzxSlicer.app/Contents/MacOS/OWzxSlicer" --allow-multiple-instances
 ```
 
-安装脚本从只读挂载的镜像复制应用，校验签名并用随包 CLI 生成和重开 `sample.3mf`。图形验收需另走首启，当前默认组选择 Creality K1C 0.4 nozzle 并核实自动匹配的 Generic PLA @K1C-all。另测兼容性时选择 Creality CR-10 0.4 nozzle 与 CR-PLA @CR-10-all。关闭后用相同环境重开并传入 `"$root/jobs/input.stl"`。核对型号和耗材，从窗口切片并用系统保存框导出到本次 jobs 下的新文件。检查 `printer_settings_id`、`print_settings_id`、`filament_settings_id`、`printable_area`、`printable_height`、实际挤出和换层标记。重开导出的 G-code，比较层数、运动条数和预计总时长。总时长见文件尾的 `estimated printing time (normal mode)`。缺少逐段时钟时按运动耗时和停留时长估算中间进度。启动引线与第一层高度不同也不能多计层。记录 DMG 和二进制 SHA-256，签名、正式公证和各平台兼容性分别判断。
+用 Orca 操作原生保存框时，按隔离 PID 读取主窗口的最新快照，定位「导出 G-code」sheet。核对输入框、目标目录及无同名文件后，用本次快照中的 Save 或「保存」按钮索引执行一次。检查弹窗关闭、实际输出和外部重开。若出现覆盖提示，取消。若 `truncation.truncated` 为真且看不到按钮，先核查目录列中的条目数量。保留原目录和窗口，另用上述独立夹具验证。深目录本身的兼容性需单独记录。验收结束将导出证据归档到本次安装目录，清理本次创建的夹具。
+
+安装脚本从只读挂载的镜像复制应用，校验签名并用随包 CLI 生成和重开 `sample.3mf`。图形验收需另走首启，当前默认组选择 Creality K1C 0.4 nozzle 并核实自动匹配的 Generic PLA @K1C-all。另测兼容性时选择 Creality CR-10 0.4 nozzle 与 CR-PLA @CR-10-all。关闭后用相同环境重开并传入 `"$fixture/jobs/input.stl"`。核对型号和耗材，从窗口切片并用系统保存框导出到本次 jobs 下的新文件。检查 `printer_settings_id`、`print_settings_id`、`filament_settings_id`、`printable_area`、`printable_height`、实际挤出和换层标记。重开导出的 G-code，比较层数、运动条数和预计总时长。总时长见文件尾的 `estimated printing time (normal mode)`。缺少逐段时钟时按运动耗时和停留时长估算中间进度。启动引线与第一层高度不同也不能多计层。记录 DMG 和二进制 SHA-256，签名、正式公证和各平台兼容性分别判断。
 
 ### 2026-12-15 临时签名安装实测
 
@@ -817,3 +822,13 @@ macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过�
 - 三轮 PerfBench 中位数对照 MAC-67，200 万面加载 48 → 48 ms，40 万面切片 490 → 477 ms，预览解析 35 → 35 ms。
 - `build/mac68checked-7JfJ0X` 原生全量构建及离屏 CTest 排除 VisualRegressionTests 后 29/29，265.35 秒，QtTest 1,394 项通过，零失败、零跳过。`build/mac68metal-BhodzD` 的 16 个窗口场景及初始化与清理 18 项通过，含高度范围、盘预览、首启选择和键盘路径。连续撤销组合由前述服务与视图模型测试验证。
 - DMG SHA-256 为 `ac54689fa61a1d05463fc2d6220ae11b9324d8864f3303319158d16000f0c820`，临时签名。两次隔离安装均通过 283 个 arm64 文件审计、工程往返和 248,476 字节 CLI 导出。MAC-67 原生保存框未确认，未把上一版窗口结果计入本版安装 GUI 验收。
+
+### MAC-68 原生保存框与外部重开
+
+同一临时签名 DMG（SHA-256 `ac54689fa61a1d05463fc2d6220ae11b9324d8864f3303319158d16000f0c820`），证据在 `build/mac68checked-7JfJ0X/installed/`。首启选择 K1C 后完成切片，`first/jobs` 的原生保存框显示默认名和蓝色 Save，工具读取 1200 个节点后截断，未在该窗口完成保存。另起隔离实例跳过向导，使用相同模型和文件名、私有浅目录，读取 229 个节点且未截断，按主窗口 sheet 中的 Save 执行 AXPress。见 `axtrial/sheet.png`、`axtrial/evidence/` 和 `reopen/result.png`。
+
+实存文件通过 verify_installed_gcode_file，6683 条可执行指令与两次 GUI 切片一致。随包 CLI 使用 input.stl，201 条 EXCLUDE_OBJECT 指令仅 NAME 中的模型名不同。另一隔离实例重开导出文件显示 100 层、5412 条移动、20 分 9 秒。首轮为分段验证。
+
+第二轮用同一安装版（主程序 SHA-256 `ac97e0f05dfd0e21460acfa773e73074ee36c0f2d2c799d0a95004394c910aaf`）和全新隔离配置，在首启时由 `--load-model` 传入私有目录中的 input.stl。在同一实例选择 K1C 0.4、完成向导、切片，点击通知中的导出，读取完整 232 个节点并调用原生 Save。实际生成 input_PLA_20m9s.gcode，安装校验通过，与本次 GUI 临时结果及同名输入的随包 CLI 结果逐条比较，6683 条可执行指令一致。独立进程重开显示 100 层、5412 条移动和 20 分 9 秒。证据在 `continuous/` 和 `external/result.png`。此项不覆盖系统打开文件面板或超大目录的工具可操作性。
+
+同机安装版补验 `build/mac68paired-WIaqKj`。核验两个临时签名和 CLI 摘要后，沿用 MAC-67 的 40 万面球体和十对交替方法。MAC-67 与 MAC-68 切片中位数 404.16 和 403.83 ms，逐对差中位数 −3.16 ms，进程中位数 599.27 和 598.91 ms。含预热共 22 份输出均为 250 层、198210 行归一化内容，归一化摘要与 MAC-67 记录相同。六个语言目录通过严格审计，源键 3849 项，中文含 1434 个源文回退。
