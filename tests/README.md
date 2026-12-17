@@ -801,3 +801,10 @@ macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过�
 - `build/mac67metal-9JtQ0W` 原生窗口 16 个场景及初始化和清理共 18 项通过，包含高度范围、双盘预览、首启选择、预设保存、六语和 AI 入口。第 1、6、1 盘请求预览至后续窗口交换分别为 123、64、59 ms，含轮询。此轮编译同时进行，不作为性能基线。
 - `build/mac67final-BTCpUE` 全量构建、离屏 CTest 排除 VisualRegressionTests 后 29/29，273.30 秒，QtTest 1,394 通过，无失败或跳过。临时签名 DMG 的 SHA-256 为 `0839170df9c0e056995f1b5f322922105036a93bdcbaac5c912bff421104635d`，两次隔离安装均审计 283 个 arm64 文件，CLI 工程往返导出 248,476 字节。安装版 CLI 复跑上述三个范围工程，两个有效样本分别有 8,237、8,473 条非空去注释指令，逐条等于开发版。无效样本退出码 156，无输出文件。尚未在该安装版 GUI 完成官方互导和首启至保存重开。
 - PerfBench 三轮中位数依次比较 MAC-65、本轮全量构建后、全部测试结束后复跑。200 万面加载 49 / 48 / 50 ms，40 万面切片 475 / 490 / 484 ms，预览解析 34 / 35 / 34 ms。切片复测仍高 9 ms，未做同机两版本交替测试，不能将差异归因于本次改动。
+
+### MAC-67 两版安装包交替对照与首启
+
+- `build/mac67paired-Fbzp0E` 的 A、B 分别来自 MAC-65、MAC-67 的隔离安装，运行前核对签名与可执行文件摘要。使用 `bench_sphere_400k.stl`、工厂默认预设、指定 0.20 mm、单盘自动排版。每进程单独的 HOME 和临时目录。每版预热一次，随后十对交替 AB、BA。
+- 从 CLI 的 Slicing plate 到 Slice complete，A、B 中位数分别 401.36、401.85 ms，范围 399.18–414.56、396.96–404.13 ms。逐对 B 减 A 的中位数约 −1.84 ms。进程总耗时中位数分别 601.57、599.93 ms。含预热共 22 份 G-code，均为 250 层，归一化 SHA-256 同为 `53b84ec914dc0277d2691c0f7c7182447753b11692c30e68f702c78e7fbd55b1`。该 CLI 场景未复现明显减速。PerfBench 阶段计时与配置不同，不能互相替代。
+- `build/mac67final-BTCpUE/installed` 的临时签名副本在新配置 `first` 下通过 --load-model 加载 input.stl，未跳过首启。向导滚动到 Creality K1C，勾选 0.4 后位置保持，完成后使用 0.20mm Standard @Creality K1C 与 Generic PLA @K1C-all。点击切片，预览 100 层、5,412 次移动、末层 20 mm。截图为 `picked.png`、`done.png` 和 `preview.png`。
+- GUI 临时切片和安装版 CLI 重开工程的输出均通过 verify_installed_gcode_file，去除注释和空行的 6,683 条指令一致。原生导出框 `dialog.png` 显示 jobs 和 input_PLA_20m9s。工具报告 window_not_focused，尚待确认实际保存与外部重开。
