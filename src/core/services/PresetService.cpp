@@ -1,4 +1,5 @@
 #include "PresetService.h"
+#include "core/util/ExportFile.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -186,10 +187,10 @@ QVariant variantFromJsonValue(const QJsonValue &value)
   return value.toVariant();
 }
 
-// Upstream ExportPresetBundleDialog.cpp:190-204 — printer presets entering an
+// Upstream ExportPresetBundleDialog.cpp:228-242 — printer presets entering an
 // export bundle are fresh copies with the sensitive host credentials erased
 // ("make new and erase sensitive information"). Applied only on the export
-// path (exportBundleIni): the live/local preset keeps the keys so host
+// path (both bundle formats): the live/local preset keeps the keys so host
 // printing keeps working after the export.
 constexpr const char *kExportSensitivePrinterKeys[] = {
     "print_host",       "print_host_webui", "printhost_apikey",
@@ -426,9 +427,13 @@ QString PresetService::presetJsonFilePath(const QString &baseDir, int category, 
 
 namespace {
 QByteArray presetFileBytes(int category, const QString &name, const QHash<QString, QVariant> &values,
-                           const QString &inherits)
+                           const QString &inherits, const QString &vendor = {}, const QString &settingId = {})
 {
   QJsonObject root;
+  if (!vendor.isEmpty())
+    root[QStringLiteral("vendor")] = vendor;
+  if (!settingId.isEmpty())
+    root[QStringLiteral("setting_id")] = settingId;
   root[QStringLiteral("version")] = QStringLiteral("1.0.0.0");
   root[QStringLiteral("name")] = name;
   root[QStringLiteral("from")] = QStringLiteral("User");
@@ -484,6 +489,15 @@ bool writePresetBytes(const QString &path, const QByteArray &bytes, const QByteA
 {
   if (bytes.isEmpty() || !QDir().mkpath(QFileInfo(path).absolutePath()))
     return false;
+  if (expected && expected->isEmpty()) {
+    if (QFileInfo(QFileInfo(path).absolutePath()).isSymLink())
+      return false;
+    QTemporaryFile file(QFileInfo(path).dir().filePath(QStringLiteral(".owzx-preset-XXXXXX")));
+    if (!file.open() || file.write(bytes) != bytes.size() || !file.flush())
+      return false;
+    file.close();
+    return OWzx::publishNewExport(file, path);
+  }
   QSaveFile file(path);
   if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
     return false;
@@ -555,6 +569,52 @@ bool PresetService::recoverPresetBatch(const QString &root)
   return QFile::rename(journal, preserved);
 }
 
+struct PresetService::PresetFileChange
+{
+  int category;
+  QString name;
+  QString path;
+  QByteArray before;
+  QByteArray after;
+};
+
+// Caller holds the library lock and has validated the entire batch.
+bool PresetService::commitPresetFiles(const QString &root, const QList<PresetFileChange> &files)
+{
+  QJsonArray records;
+  if (files.size() > 1)
+    for (const auto &file : files)
+      records.append(QJsonObject{{QStringLiteral("category"), file.category},
+                                 {QStringLiteral("name"), file.name},
+                                 {QStringLiteral("original"), QString::fromLatin1(file.before.toBase64())},
+                                 {QStringLiteral("publishedSha256"), presetDigest(file.after)}});
+  // Each publication is atomic on its own. Until the journal is removed,
+  // a multi-tier save can be rolled back either here or on the next load.
+  const QString journal = presetJournal(root);
+  if (!records.isEmpty())
+  {
+    const QJsonObject pending{{QStringLiteral("version"), 1}, {QStringLiteral("presets"), records}};
+    if (!writePresetBytes(journal, QJsonDocument(pending).toJson(QJsonDocument::Compact)))
+      return false;
+  }
+  for (const auto &entry : files)
+  {
+    if (!writePresetBytes(entry.path, entry.after, &entry.before))
+    {
+      if (!records.isEmpty() && !recoverPresetBatch(root))
+        qCritical() << "[Preset] Incomplete rollback, recovery retained in" << journal;
+      return false;
+    }
+  }
+  if (!records.isEmpty() && !QFile::remove(journal))
+  {
+    if (!recoverPresetBatch(root))
+      qCritical() << "[Preset] Cannot finalize preset batch" << journal;
+    return false;
+  }
+  return true;
+}
+
 bool PresetService::savePresetBatch(const QList<PresetSaveRequest> &requests, bool projectOnly)
 {
   if (requests.isEmpty())
@@ -570,12 +630,9 @@ bool PresetService::savePresetBatch(const QList<PresetSaveRequest> &requests, bo
     QString name;
     QString parent;
     QHash<QString, QVariant> resolved;
-    QString path;
-    QByteArray before;
-    QByteArray after;
   };
   QList<Entry> entries;
-  QJsonArray records;
+  QList<PresetFileChange> files;
   QSet<QString> names;
   for (const auto &request : requests)
   {
@@ -628,7 +685,7 @@ bool PresetService::savePresetBatch(const QList<PresetSaveRequest> &requests, bo
     }
     if (projectOnly)
     {
-      entries.append({request.category, name, parent, std::move(resolved), {}, {}, {}});
+      entries.append({request.category, name, parent, std::move(resolved)});
       continue;
     }
     QByteArray before;
@@ -640,42 +697,11 @@ bool PresetService::savePresetBatch(const QList<PresetSaveRequest> &requests, bo
     if (stored.value(QStringLiteral("name")).toString() != name
         || stored.value(QStringLiteral("inherits")).toString() != parent)
       return false;
-    if (requests.size() > 1)
-      records.append(QJsonObject{{QStringLiteral("category"), request.category},
-                                 {QStringLiteral("name"), name},
-                                 {QStringLiteral("original"), QString::fromLatin1(before.toBase64())},
-                                 {QStringLiteral("publishedSha256"), presetDigest(after)}});
-    entries.append({request.category, name, parent, std::move(resolved), path,
-                    std::move(before), std::move(after)});
+    files.append({request.category, name, path, std::move(before), std::move(after)});
+    entries.append({request.category, name, parent, std::move(resolved)});
   }
-
-  // Each QSaveFile is atomic on its own. Until the journal is removed,
-  // a multi-tier save can be rolled back either here or on the next load.
-  const QString journal = presetJournal(root);
-  if (!records.isEmpty())
-  {
-    const QJsonObject pending{{QStringLiteral("version"), 1}, {QStringLiteral("presets"), records}};
-    if (!writePresetBytes(journal, QJsonDocument(pending).toJson(QJsonDocument::Compact)))
-      return false;
-  }
-  if (!projectOnly)
-  {
-    for (const auto &entry : std::as_const(entries))
-    {
-      if (!writePresetBytes(entry.path, entry.after, &entry.before))
-      {
-        if (!records.isEmpty() && !recoverPresetBatch(root))
-          qCritical() << "[Preset] Incomplete rollback, recovery retained in" << journal;
-        return false;
-      }
-    }
-  }
-  if (!records.isEmpty() && !QFile::remove(journal))
-  {
-    if (!recoverPresetBatch(root))
-      qCritical() << "[Preset] Cannot finalize preset batch" << journal;
+  if (!projectOnly && !commitPresetFiles(root, files))
     return false;
-  }
   for (const auto &entry : std::as_const(entries))
   {
     m_presetStore[entry.name] = entry.resolved;
@@ -781,7 +807,8 @@ bool PresetService::loadUserPresetJson(const QString &filePath, int category)
   }
 
   m_presetStore[name] = values;
-  registerPresetMetadata(name, category, false, false);
+  registerPresetMetadata(name, category, false, false, root.value(QStringLiteral("vendor")).toString(),
+                         root.value(QStringLiteral("setting_id")).toString());
   registerRenamedFrom(name, parseRenamedFrom(root));
   const QString inherits = root.value(QStringLiteral("inherits")).toString();
   if (!inherits.isEmpty())
@@ -2317,7 +2344,6 @@ bool PresetService::exportBundle(const QString &filePath) const
 {
   QJsonObject root;
   QJsonArray presets;
-  int exported = 0;
 
   for (auto it = m_presetStore.constBegin(); it != m_presetStore.constEnd(); ++it)
   {
@@ -2340,11 +2366,11 @@ bool PresetService::exportBundle(const QString &filePath) const
       presetObj[QStringLiteral("inherits")] = inherits;
 
     QJsonObject values;
-    for (auto vit = it.value().constBegin(); vit != it.value().constEnd(); ++vit)
+    const auto portable = valuesForExportBundle(metaIt->category, it.value());
+    for (auto vit = portable.constBegin(); vit != portable.constEnd(); ++vit)
       values[vit.key()] = QJsonValue::fromVariant(vit.value());
     presetObj[QStringLiteral("values")] = values;
     presets.append(presetObj);
-    ++exported;
   }
 
   root[QStringLiteral("kind")] = QStringLiteral("owzx-preset-bundle");
@@ -2352,137 +2378,133 @@ bool PresetService::exportBundle(const QString &filePath) const
   root[QStringLiteral("exported")] = QDateTime::currentDateTime().toString(Qt::ISODate);
   root[QStringLiteral("presets")] = presets;
 
-  QFile f(filePath);
-  if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-  {
-    qWarning("[Preset] exportBundle: cannot open %s", filePath.toUtf8().constData());
+  if (presets.isEmpty() || filePath.trimmed().isEmpty())
     return false;
-  }
-  f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-  f.close();
-  qDebug("[Preset] exported %d user presets to: %s", exported, filePath.toUtf8().constData());
-  return true;
+  const QByteArray absent;
+  return writePresetBytes(filePath, QJsonDocument(root).toJson(QJsonDocument::Indented), &absent);
 }
 
-// v2.4 IO-05: 导入预设包（JSON 格式）
 bool PresetService::importBundle(const QString &filePath)
 {
-  QFile f(filePath);
-  if (!f.open(QIODevice::ReadOnly))
-  {
-    qWarning("[Preset] importBundle: cannot open %s", filePath.toUtf8().constData());
-    return false;
-  }
+  return importBundleFile(filePath) > 0;
+}
 
-  QJsonParseError err;
-  const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
-  f.close();
-  if (err.error != QJsonParseError::NoError || !doc.isObject())
-  {
-    qWarning("[Preset] importBundle: invalid JSON: %s", err.errorString().toUtf8().constData());
-    return false;
-  }
+int PresetService::importBundleFile(const QString &filePath)
+{
+  QByteArray input;
+  if (!readPresetBytes(filePath, input))
+    return -1;
+  const auto root = QJsonDocument::fromJson(input).object();
+  const auto kind = root.value(QStringLiteral("kind")).toString();
+  const bool directory = kind == QStringLiteral("owzx-preset-bundle-dir");
+  if ((!directory && kind != QStringLiteral("owzx-preset-bundle"))
+      || root.value(QStringLiteral("version")).toString() != QStringLiteral("1.0"))
+    return -1;
 
-  const QJsonObject root = doc.object();
-  if (root.value(QStringLiteral("kind")).toString() != QStringLiteral("owzx-preset-bundle") ||
-      root.value(QStringLiteral("version")).toString() != QStringLiteral("1.0"))
-  {
-    qWarning("[Preset] importBundle: unsupported bundle kind or version");
-    return false;
-  }
-
-  const QJsonValue presetsValue = root.value(QStringLiteral("presets"));
-  if (!presetsValue.isArray())
-  {
-    qWarning("[Preset] importBundle: presets array missing");
-    return false;
-  }
-
-  struct ImportPreset
-  {
-    QString name;
-    int category = -1;
-    bool readOnly = false;
+  // Directory bundles describe a closed set of files. Never scan siblings
+  // or accept a path outside the expected category directory.
+  const QDir base = QFileInfo(filePath).absoluteDir();
+  const auto entries = root.value(QStringLiteral("presets")).toArray();
+  if (entries.isEmpty())
+    return -1;
+  struct ImportPreset {
+    int category;
+    QString parent;
     QString vendor;
     QString settingId;
-    QString inherits;
     QHash<QString, QVariant> values;
   };
-
-  QList<ImportPreset> pending;
-  QSet<QString> bundleNames;
-  const QJsonArray presets = presetsValue.toArray();
-  for (const QJsonValue &presetValue : presets)
+  QMap<QString, ImportPreset> pending;
+  for (const auto &value : entries)
   {
-    if (!presetValue.isObject())
-    {
-      qWarning("[Preset] importBundle: preset entry must be an object");
-      return false;
-    }
+    const auto entry = value.toObject();
+    const QString name = entry.value(QStringLiteral("name")).toString().trimmed();
+    const int category = entry.value(QStringLiteral("category")).toInt(-1);
+    if (name.isEmpty() || !isValidCategory(category) || hasPreset(name) || pending.contains(name))
+      return -1;
 
-    const QJsonObject presetObj = presetValue.toObject();
+    QJsonObject data = entry;
+    if (directory)
+    {
+      const QString relative = entry.value(QStringLiteral("file")).toString();
+      const auto parts = relative.split(QLatin1Char('/'));
+      if (parts.size() != 2 || parts.first() != userPresetCategoryDir(category)
+          || !parts.last().endsWith(QStringLiteral(".json"), Qt::CaseInsensitive)
+          || relative.contains(QLatin1Char('\\')) || relative.contains(QChar::Null)
+          || relative.contains(QLatin1Char(':')))
+        return -1;
+      QByteArray bytes;
+      if (!readPresetBytes(base.filePath(relative), bytes))
+        return -1;
+      data = QJsonDocument::fromJson(bytes).object();
+      const auto expectedType = category == PrinterCat ? QStringLiteral("machine") : parts.first();
+      if (data.value(QStringLiteral("name")).toString() != name
+          || data.value(QStringLiteral("type")).toString() != expectedType)
+        return -1;
+    }
+    else if (!data.value(QStringLiteral("values")).isObject())
+      return -1;
+
     ImportPreset item;
-    item.name = presetObj.value(QStringLiteral("name")).toString().trimmed();
-    item.category = presetObj.value(QStringLiteral("category")).toInt(-1);
-    item.readOnly = false;
-    item.vendor = presetObj.value(QStringLiteral("vendor")).toString();
-    item.settingId = presetObj.value(QStringLiteral("settingId")).toString();
-    item.inherits = presetObj.value(QStringLiteral("inherits")).toString();
-
-    if (item.name.isEmpty() || !isValidCategory(item.category))
-    {
-      qWarning("[Preset] importBundle: invalid preset name or category");
-      return false;
-    }
-    if (m_presetStore.contains(item.name) || bundleNames.contains(item.name))
-    {
-      qWarning("[Preset] importBundle: duplicate preset %s", item.name.toUtf8().constData());
-      return false;
-    }
-    if (!presetObj.value(QStringLiteral("values")).isObject())
-    {
-      qWarning("[Preset] importBundle: values object missing for %s", item.name.toUtf8().constData());
-      return false;
-    }
-
-    const QJsonObject valuesObj = presetObj.value(QStringLiteral("values")).toObject();
-    for (auto vit = valuesObj.constBegin(); vit != valuesObj.constEnd(); ++vit)
-      item.values[vit.key()] = vit.value().toVariant();
-
-    bundleNames.insert(item.name);
-    pending.append(item);
+    item.category = category;
+    item.parent = data.value(QStringLiteral("inherits")).toString().trimmed();
+    item.vendor = data.value(QStringLiteral("vendor")).toString();
+    item.settingId = data.value(directory ? QStringLiteral("setting_id") : QStringLiteral("settingId")).toString();
+    const auto values = directory ? data : data.value(QStringLiteral("values")).toObject();
+    for (auto it = values.begin(); it != values.end(); ++it)
+      if (!isUserPresetHeaderKey(it.key()))
+        item.values.insert(it.key(), variantFromJsonValue(it.value()));
+    pending.insert(name, std::move(item));
   }
 
-  QList<ImportPreset> persisted;
-  for (const ImportPreset &item : pending)
+  // Bundles carry resolved snapshots, including when a parent is omitted.
+  // Validate known ancestry without pulling in local printer credentials.
+  const QString library = userPresetDirResolved();
+  QLockFile lock(presetJournal(library) + QStringLiteral(".lock"));
+  if (!QDir().mkpath(library) || !lock.tryLock() || !recoverPresetBatch(library))
+    return -1;
+  QList<PresetFileChange> files;
+  for (auto it = pending.cbegin(); it != pending.cend(); ++it)
   {
-    if (!writePresetJsonFile(userPresetDirResolved(), item.category, item.name,
-                             item.values, item.inherits))
+    QSet<QString> seen{it.key()};
+    for (QString ancestor = it->parent; !ancestor.isEmpty(); )
     {
-      for (const ImportPreset &written : persisted)
-        removeUserPresetFile(written.category, written.name);
-      return false;
+      if (seen.contains(ancestor))
+        return -1;
+      seen.insert(ancestor);
+      const auto parent = pending.constFind(ancestor);
+      if (parent != pending.cend()) {
+        if (parent->category != it->category)
+          return -1;
+        ancestor = parent->parent;
+      } else {
+        if (hasPreset(ancestor) && presetCategory(ancestor) != it->category)
+          return -1;
+        ancestor = m_presetInherits.value(ancestor);
+      }
     }
-    persisted.append(item);
+    const auto path = presetJsonFilePath(library, it->category, it.key());
+    QByteArray before;
+    if (!readPresetBytes(path, before) || !before.isEmpty())
+      return -1;
+    files.append({it->category, it.key(), path, {},
+                  presetFileBytes(it->category, it.key(), it->values, it->parent, it->vendor, it->settingId)});
   }
-
-  for (const ImportPreset &item : pending)
-  {
-    m_presetStore[item.name] = item.values;
-    registerPresetMetadata(item.name, item.category, false, item.readOnly, item.vendor, item.settingId);
-    if (!item.inherits.isEmpty())
-      m_presetInherits[item.name] = item.inherits;
-  }
-
-  // One notification per affected category, after the whole bundle landed.
+  if (!commitPresetFiles(library, files))
+    return -1;
   QSet<int> touched;
-  for (const ImportPreset &item : pending)
-    touched.insert(item.category);
+  for (auto it = pending.cbegin(); it != pending.cend(); ++it)
+  {
+    m_presetStore[it.key()] = it->values;
+    registerPresetMetadata(it.key(), it->category, false, false, it->vendor, it->settingId);
+    if (!it->parent.isEmpty())
+      m_presetInherits[it.key()] = it->parent;
+    touched.insert(it->category);
+  }
+  lock.unlock();
   for (int category : touched)
     emit presetsChanged(category);
-
-  qDebug("[Preset] imported %d presets from: %s", int(pending.size()), filePath.toUtf8().constData());
-  return true;
+  return int(pending.size());
 }
 
 bool PresetService::isBuiltinPreset(const QString &presetName) const
@@ -2738,65 +2760,65 @@ int PresetService::exportBundleIni(const QString &dirPath) const
 
 int PresetService::exportBundleIni(const QString &dirPath, const QStringList &selectedNames) const
 {
-  QDir dir(dirPath);
-  if (!dir.exists() && !dir.mkpath(QStringLiteral(".")))
-  {
-    qWarning("[Preset] exportBundleIni: cannot create directory %s", dirPath.toUtf8().constData());
-    return -1;
-  }
-  if (selectedNames.isEmpty() && !m_presetStore.isEmpty())
-  {
-    qWarning("[Preset] exportBundleIni: no presets selected");
+  if (selectedNames.isEmpty())
     return 0;
-  }
+  QDir dir(dirPath);
+  if (dirPath.trimmed().isEmpty() || !dir.mkpath(QStringLiteral(".")))
+    return -1;
+  const auto index = dir.absoluteFilePath(QStringLiteral("index.json"));
+  const QFileInfo indexInfo(index);
+  if (indexInfo.exists() || indexInfo.isSymLink())
+    return -1;
 
-  const bool filterSelection = !selectedNames.isEmpty();
-  const QSet<QString> selection(selectedNames.cbegin(), selectedNames.cend());
-  QJsonArray manifestPresets;
-  int exported = 0;
-  for (auto it = m_presetStore.constBegin(); it != m_presetStore.constEnd(); ++it)
+  // Validate all destinations before writing. In particular, selecting the
+  // live library must never overwrite a local printer with its scrubbed copy.
+  QJsonArray entries;
+  QMap<QString, QByteArray> files;
+  for (const auto &name : selectedNames)
   {
-    const QString &name = it.key();
-    const auto metaIt = m_presetMetadata.constFind(name);
-    if (metaIt == m_presetMetadata.constEnd() || metaIt->builtin || metaIt->projectEmbedded ||
-        (filterSelection && !selection.contains(name)))
-      continue;
-
-    const QString categoryDir = userPresetCategoryDir(metaIt->category);
-    if (!writePresetJsonFile(dirPath, metaIt->category, name,
-                             valuesForExportBundle(metaIt->category, it.value()),
-                             m_presetInherits.value(name)))
-    {
-      qWarning("[Preset] exportBundleIni: cannot write preset %s", name.toUtf8().constData());
-      continue;
-    }
-
-    QJsonObject entry;
-    entry[QStringLiteral("name")] = name;
-    entry[QStringLiteral("category")] = metaIt->category;
-    entry[QStringLiteral("categoryName")] = bundleCategoryName(metaIt->category);
-    entry[QStringLiteral("file")] = categoryDir + QStringLiteral("/")
-                                        + safePresetFileName(name) + QStringLiteral(".json");
-    manifestPresets.append(entry);
-    ++exported;
+    const auto meta = m_presetMetadata.constFind(name);
+    if (meta == m_presetMetadata.cend() || meta->builtin || meta->projectEmbedded
+        || !m_presetStore.contains(name) || !isValidCategory(meta->category))
+      return -1;
+    const auto path = presetJsonFilePath(dir.absolutePath(), meta->category, name);
+    const QFileInfo file(path);
+    const QFileInfo parent(file.absolutePath());
+    if (files.contains(path) || file.exists() || file.isSymLink()
+        || parent.isSymLink() || (parent.exists() && !parent.isDir()))
+      return -1;
+    files.insert(path, presetFileBytes(meta->category, name,
+                 valuesForExportBundle(meta->category, m_presetStore.value(name)),
+                 m_presetInherits.value(name), meta->vendor, meta->settingId));
+    entries.append(QJsonObject{{QStringLiteral("name"), name},
+                               {QStringLiteral("category"), meta->category},
+                               {QStringLiteral("categoryName"), bundleCategoryName(meta->category)},
+                               {QStringLiteral("file"), dir.relativeFilePath(path)}});
   }
 
-  // Manifest: upstream bundles carry a machine index; ours lists the exported
-  // preset files so imports stay name/category-exact without path guessing.
-  QJsonObject manifest;
-  manifest[QStringLiteral("kind")] = QStringLiteral("owzx-preset-bundle-dir");
-  manifest[QStringLiteral("version")] = QStringLiteral("1.0");
-  manifest[QStringLiteral("exported")] = QDateTime::currentDateTime().toString(Qt::ISODate);
-  manifest[QStringLiteral("presets")] = manifestPresets;
-  QFile manifestFile(dir.absoluteFilePath(QStringLiteral("index.json")));
-  if (manifestFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
+  const QJsonObject manifest{{QStringLiteral("kind"), QStringLiteral("owzx-preset-bundle-dir")},
+                             {QStringLiteral("version"), QStringLiteral("1.0")},
+                             {QStringLiteral("exported"), QDateTime::currentDateTime().toString(Qt::ISODate)},
+                             {QStringLiteral("presets"), entries}};
+  // Publish the manifest last. Only roll back files this invocation created
+  // that still match the exported bytes. Never copy the library journal here.
+  QStringList published;
+  const QByteArray absent;
+  for (auto it = files.cbegin(); it != files.cend(); ++it)
   {
-    manifestFile.write(QJsonDocument(manifest).toJson(QJsonDocument::Indented));
-    manifestFile.close();
+    if (!writePresetBytes(it.key(), it.value(), &absent))
+      break;
+    published.append(it.key());
   }
-
-  qDebug("[Preset] exportBundleIni: exported %d user presets to %s", exported, dirPath.toUtf8().constData());
-  return exported;
+  if (published.size() == files.size()
+      && writePresetBytes(index, QJsonDocument(manifest).toJson(QJsonDocument::Indented), &absent))
+    return int(files.size());
+  for (const auto &path : std::as_const(published))
+  {
+    QByteArray current;
+    if (readPresetBytes(path, current) && current == files.value(path))
+      QFile::remove(path);
+  }
+  return -1;
 }
 
 // v5.16 (PSET2-04): upstream-compatible bundle import. Reads the export
@@ -2806,12 +2828,17 @@ int PresetService::exportBundleIni(const QString &dirPath, const QStringList &se
 int PresetService::importBundleIni(const QString &dirPath)
 {
   QDir dir(dirPath);
-  if (!dir.exists())
+  if (dirPath.trimmed().isEmpty() || !dir.exists())
   {
     qWarning("[Preset] importBundleIni: directory does not exist %s", dirPath.toUtf8().constData());
     return -1;
   }
 
+  const QFileInfo index(dir, QStringLiteral("index.json"));
+  if (index.exists() || index.isSymLink())
+    return importBundleFile(index.absoluteFilePath());
+
+  // Legacy unindexed directories retain their loose-file import behavior.
   struct PendingImport
   {
     QString name;
@@ -2869,28 +2896,6 @@ int PresetService::importBundleIni(const QString &dirPath)
     }
     pending.append(item);
   };
-
-  // 1) Manifest-driven import (exact name/category/file triples).
-  QFile manifestFile(dir.absoluteFilePath(QStringLiteral("index.json")));
-  if (manifestFile.open(QIODevice::ReadOnly))
-  {
-    const QJsonDocument doc = QJsonDocument::fromJson(manifestFile.readAll());
-    manifestFile.close();
-    if (doc.isObject() && doc.object().value(QStringLiteral("kind")).toString()
-                              == QStringLiteral("owzx-preset-bundle-dir"))
-    {
-      const QJsonArray presets = doc.object().value(QStringLiteral("presets")).toArray();
-      for (const QJsonValue &v : presets)
-      {
-        const QJsonObject entry = v.toObject();
-        const int category = entry.value(QStringLiteral("category")).toInt(-1);
-        const QString file = entry.value(QStringLiteral("file")).toString();
-        if (!isValidCategory(category) || file.isEmpty())
-          continue;
-        ingestJsonFile(dir.absoluteFilePath(file), category);
-      }
-    }
-  }
 
   // 2) Category-subdir scan (upstream user preset layout, no manifest).
   const QStringList subDirs = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);

@@ -1480,8 +1480,8 @@ to assemble them together.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="569" />
-            <source>There is 1 config imported.</source>
-            <translation>There is 1 config imported.</translation>
+            <source>Imported presets (%1)</source>
+            <translation>Imported presets (%1)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="570" />
@@ -1490,8 +1490,8 @@ to assemble them together.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="572" />
-            <source>Config import failed: %1</source>
-            <translation>Config import failed: %1</translation>
+            <source>Could not import presets from %1</source>
+            <translation>Could not import presets from %1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="653" />
@@ -6451,7 +6451,7 @@ To add presets for more printers, go to Printer Selection</translation>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="400" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="417" />
             <source>导出预设包</source>
-            <translation>Export Preset Bundle</translation>
+            <translation>Export preset bundle</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="73" />
@@ -6505,13 +6505,13 @@ To add presets for more printers, go to Printer Selection</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="415" />
-            <source>已导出 %1 个用户预设到 %2</source>
-            <translation>Exported %1 user presets to %2</translation>
+            <source>已导出 %1 个预设到 %2。选择 index.json 可重新导入。</source>
+            <translation>Exported presets (%1) to %2. Select index.json to import them again.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="416" />
-            <source>未导出任何预设（写入失败或选择为空）</source>
-            <translation>No presets exported (write failed or nothing selected)</translation>
+            <source>导出失败。请选择空文件夹重试。</source>
+            <translation>Export failed. Select an empty folder and try again.</translation>
         </message>
         <message>
             <source>将当前所有自定义预设导出为可分享的预设包文件。</source>

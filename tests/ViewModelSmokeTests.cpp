@@ -27,6 +27,7 @@
 #include <QTimer>
 #include <QStandardPaths>
 #include <QRandomGenerator>
+#include <QDirIterator>
 #include <QTemporaryDir>
 #include "core/util/UiSettings.h"
 #include <QHostAddress>
@@ -5080,8 +5081,9 @@ void ViewModelSmokeTests::bundleImportCategoriesRoundTrip()
       QStringLiteral("presets/selectedPrinter")});
   snapshot.clear();
 
-  const QString exportDir = QDir::temp().filePath(QStringLiteral("owzx_pset2_bundle_export"));
-  QDir(exportDir).removeRecursively();
+  QTemporaryDir scratch;
+  QVERIFY(scratch.isValid());
+  const QString exportDir = scratch.filePath(QStringLiteral("bundle"));
 
   {
     PresetService source;
@@ -5123,6 +5125,46 @@ void ViewModelSmokeTests::bundleImportCategoriesRoundTrip()
   // Fresh instance (own wiped AppData tree) imports the directory bundle.
   PresetService target;
   ScopedUserPresetDir dir(target);
+  QFile index(QDir(exportDir).filePath(QStringLiteral("index.json")));
+  QVERIFY(index.open(QIODevice::ReadOnly));
+  const auto original = index.readAll();
+  index.close();
+  auto manifest = QJsonDocument::fromJson(original).object();
+  auto entries = manifest.value(QStringLiteral("presets")).toArray();
+  auto last = entries.last().toObject();
+  QFile child(QDir(exportDir).filePath(last.value(QStringLiteral("file")).toString()));
+  const QString outside = scratch.filePath(QStringLiteral("outside.json"));
+  QVERIFY(child.copy(outside));
+  QVERIFY(child.open(QIODevice::WriteOnly));
+  QCOMPARE(child.write("{"), 1);
+  child.close();
+  QVERIFY(target.importBundleIni(exportDir) <= 0);
+  for (const auto &entry : entries)
+    QVERIFY(!target.hasPreset(entry.toObject().value(QStringLiteral("name")).toString()));
+  QVERIFY(child.remove());
+  QVERIFY(QFile::copy(outside, child.fileName()));
+
+  // A real, matching preset outside the bundle must still fail the whole import.
+  last.insert(QStringLiteral("file"), QStringLiteral("../outside.json"));
+  entries.replace(entries.size() - 1, last);
+  manifest.insert(QStringLiteral("presets"), entries);
+  QVERIFY(index.open(QIODevice::WriteOnly));
+  QVERIFY(index.write(QJsonDocument(manifest).toJson()) > 0);
+  index.close();
+  QVERIFY(!target.importBundle(index.fileName()));
+  for (const auto &entry : entries)
+    QVERIFY(!target.hasPreset(entry.toObject().value(QStringLiteral("name")).toString()));
+  QVERIFY(index.open(QIODevice::WriteOnly));
+  QCOMPARE(index.write(original), original.size());
+  index.close();
+  // An unregistered on-disk collision must leave the entire library intact.
+  const auto collision = QDir(target.userPresetDir()).filePath(QDir(exportDir).relativeFilePath(child.fileName()));
+  QVERIFY(QDir().mkpath(QFileInfo(collision).absolutePath()));
+  QVERIFY(QFile::copy(outside, collision));
+  QVERIFY(target.importBundleIni(exportDir) < 0);
+  for (const auto &entry : entries)
+    QVERIFY(!target.hasPreset(entry.toObject().value(QStringLiteral("name")).toString()));
+  QVERIFY(QFile::remove(collision));
   QCOMPARE(target.importBundleIni(exportDir), 3);
   QCOMPARE(target.presetCategory(QStringLiteral("UT Bundle Printer")), int(PresetService::PrinterCat));
   QCOMPARE(target.presetCategory(QStringLiteral("UT Bundle Filament")), int(PresetService::FilamentCat));
@@ -5131,22 +5173,22 @@ void ViewModelSmokeTests::bundleImportCategoriesRoundTrip()
                               QStringLiteral("nozzle_diameter")).toDouble(), 0.6);
   QCOMPARE(target.presetValue(QStringLiteral("UT Bundle Process"),
                               QStringLiteral("layer_height")).toDouble(), 0.24);
-
-  QDir(exportDir).removeRecursively();
 }
 
 void ViewModelSmokeTests::bundleExportHonorsSelectedContents()
 {
   ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
                                         QStringLiteral("BundleSelection"));
-  const QString exportDir = QDir::temp().filePath(QStringLiteral("owzx_pset2_bundle_selection"));
-  QDir(exportDir).removeRecursively();
+  QTemporaryDir scratch;
+  QVERIFY(scratch.isValid());
+  const QString exportDir = scratch.path();
 
   PresetService source;
   ScopedUserPresetDir dir(source);
   QVERIFY(source.createCustomPreset(PresetService::PrinterCat,
                                     QStringLiteral("UT Selected Printer"),
-                                    {{QStringLiteral("nozzle_diameter"), 0.6}}));
+                                    {{QStringLiteral("nozzle_diameter"), 0.6},
+                                     {QStringLiteral("printhost_apikey"), QStringLiteral("test-only-secret")}}));
   QVERIFY(source.createCustomPreset(PresetService::FilamentCat,
                                     QStringLiteral("UT Unselected Filament"),
                                     {{QStringLiteral("nozzle_temp"), 230}}));
@@ -5156,19 +5198,60 @@ void ViewModelSmokeTests::bundleExportHonorsSelectedContents()
   QVERIFY(manifestFile.open(QIODevice::ReadOnly));
   const QJsonArray entries = QJsonDocument::fromJson(manifestFile.readAll())
                                  .object().value(QStringLiteral("presets")).toArray();
+  manifestFile.close();
   QCOMPARE(entries.size(), 1);
   QCOMPARE(entries.at(0).toObject().value(QStringLiteral("name")).toString(),
            QStringLiteral("UT Selected Printer"));
-  QVERIFY(QFile::exists(QDir(exportDir).filePath(
-      entries.at(0).toObject().value(QStringLiteral("file")).toString())));
-  QVERIFY(!QFile::exists(QDir(exportDir).filePath(QStringLiteral("filament/UT Unselected Filament.json"))));
+  const auto printerFile = entries.first().toObject().value(QStringLiteral("file")).toString();
+  // Both portable formats must strip host credentials without rewriting the library.
+  const auto single = scratch.filePath(QStringLiteral("portable.json"));
+  QVERIFY(source.exportBundle(single));
+  for (const auto &path : {single, scratch.filePath(printerFile)}) {
+    QFile portable(path);
+    QVERIFY(portable.open(QIODevice::ReadOnly));
+    const auto bytes = portable.readAll();
+    QVERIFY(bytes.contains("nozzle_diameter"));
+    QVERIFY(!bytes.contains("test-only-secret") && !bytes.contains("printhost_apikey"));
+  }
+  QVERIFY(source.exportBundleIni(source.userPresetDir()) < 0);
+  PresetService reopened;
+  reopened.setUserPresetDir(source.userPresetDir());
+  QCOMPARE(reopened.presetValue(QStringLiteral("UT Selected Printer"), QStringLiteral("printhost_apikey")).toString(),
+           QStringLiteral("test-only-secret"));
+  const QDir filament(scratch.filePath(QStringLiteral("filament")));
+  QVERIFY(filament.entryList(QDir::Files).isEmpty());
 
-  PresetService target;
-  ScopedUserPresetDir targetDir(target);
-  QCOMPARE(target.importBundleIni(exportDir), 1);
-  QVERIFY(target.hasPreset(QStringLiteral("UT Selected Printer")));
-  QVERIFY(!target.hasPreset(QStringLiteral("UT Unselected Filament")));
-  QDir(exportDir).removeRecursively();
+  for (const auto &existing : {QStringLiteral("index.json"), printerFile}) {
+    QTemporaryDir conflict;
+    QVERIFY(conflict.isValid());
+    QFile keep(conflict.filePath(existing));
+    QVERIFY(QDir().mkpath(QFileInfo(keep).absolutePath()));
+    QVERIFY(keep.open(QIODevice::WriteOnly));
+    QCOMPARE(keep.write("keep"), 4);
+    keep.close();
+    QVERIFY(source.exportBundleIni(conflict.path()) <= 0);
+    QVERIFY(keep.open(QIODevice::ReadOnly));
+    QCOMPARE(keep.readAll(), QByteArray("keep"));
+    QDirIterator files(conflict.path(), QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    QCOMPARE(files.next(), keep.fileName());
+    QVERIFY(!files.hasNext());
+  }
+
+  QVERIFY(QDir().mkpath(filament.path()));
+  QFile stray(filament.filePath(QStringLiteral("extra.json")));
+  QVERIFY(stray.open(QIODevice::WriteOnly));
+  QVERIFY(stray.write(R"({"name":"UT Unselected Filament","type":"filament","nozzle_temp":230})") > 0);
+  stray.close();
+  for (const bool viaFile : {false, true}) {
+    PresetService target;
+    ScopedUserPresetDir targetDir(target);
+    if (viaFile)
+      QVERIFY(target.importBundle(manifestFile.fileName()));
+    else
+      QCOMPARE(target.importBundleIni(exportDir), 1);
+    QVERIFY(target.hasPreset(QStringLiteral("UT Selected Printer")));
+    QVERIFY(!target.hasPreset(QStringLiteral("UT Unselected Filament")));
+  }
 }
 
 // v5.16 (PSET2-03): the dirty-guard dialog gate is single-entry, and

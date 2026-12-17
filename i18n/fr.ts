@@ -1484,18 +1484,18 @@ Paramètres → Réseau → LAN Accès Code</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="569" />
-            <source>There is 1 config imported.</source>
-            <translation>There est 1 configuration imported.</translation>
+            <source>Imported presets (%1)</source>
+            <translation>Préréglages importés (%1)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="570" />
             <source>Import result</source>
-            <translation>Importer résultat</translation>
+            <translation>Résultat de l’importation</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="572" />
-            <source>Config import failed: %1</source>
-            <translation>Configuration importer échec: %1</translation>
+            <source>Could not import presets from %1</source>
+            <translation>Impossible d’importer les préréglages depuis %1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="653" />
@@ -6471,7 +6471,7 @@ Note: buse température, plateau température et max volumetric vitesse signific
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="400" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="417" />
             <source>导出预设包</source>
-            <translation>Exporter Préréglage Paquet</translation>
+            <translation>Exporter un ensemble de préréglages</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="73" />
@@ -6525,13 +6525,13 @@ Note: buse température, plateau température et max volumetric vitesse signific
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="415" />
-            <source>已导出 %1 个用户预设到 %2</source>
-            <translation>Exporté %1 utilisateur préréglages à %2</translation>
+            <source>已导出 %1 个预设到 %2。选择 index.json 可重新导入。</source>
+            <translation>Préréglages exportés (%1) dans %2. Sélectionnez index.json pour les réimporter.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="416" />
-            <source>未导出任何预设（写入失败或选择为空）</source>
-            <translation>Aucun préréglages exporté (écrire échec ou nothing sélectionné)</translation>
+            <source>导出失败。请选择空文件夹重试。</source>
+            <translation>Échec de l’exportation. Sélectionnez un dossier vide et réessayez.</translation>
         </message>
         <message>
             <source>将当前所有自定义预设导出为可分享的预设包文件。</source>

@@ -1545,8 +1545,8 @@
         </message>
         <message>
             <location line="+64" />
-            <source>There is 1 config imported.</source>
-            <translation>已导入 1 个配置。</translation>
+            <source>Imported presets (%1)</source>
+            <translation>已导入 %1 个预设</translation>
         </message>
         <message>
             <location line="+1" />
@@ -1555,8 +1555,8 @@
         </message>
         <message>
             <location line="+2" />
-            <source>Config import failed: %1</source>
-            <translation>配置导入失败：%1</translation>
+            <source>Could not import presets from %1</source>
+            <translation>无法从 %1 导入预设</translation>
         </message>
         <message>
             <location line="+82" />
@@ -5593,13 +5593,13 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         </message>
         <message>
             <location line="+34" />
-            <source>已导出 %1 个用户预设到 %2</source>
-            <translation type="unfinished" />
+            <source>已导出 %1 个预设到 %2。选择 index.json 可重新导入。</source>
+            <translation>已导出 %1 个预设到 %2。选择 index.json 可重新导入。</translation>
         </message>
         <message>
             <location line="+1" />
-            <source>未导出任何预设（写入失败或选择为空）</source>
-            <translation type="unfinished" />
+            <source>导出失败。请选择空文件夹重试。</source>
+            <translation>导出失败。请选择空文件夹重试。</translation>
         </message>
         <message>
             <location line="-40" />

@@ -736,3 +736,12 @@ macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过�
 - `CliTests::testSliceTemplateStaysInOutputDirectory` 实测目录外 3MF 和目录内同名 G-code 均保持原字节，新文件为 model(1).gcode。`E2EWorkflowTests::test_gcode_export_embeds_thumbnails_and_filename_format` 另测混合路径分隔符、错误扩展名、制表符与占位符。首次测试夹具的反斜线被上游 Config.cpp:150 解码消耗，修正转义后保留预期文件名断言。模板限制不改变用户显式选择路径和后处理脚本的独立规则。
 - `build/mac55final-YI0lfC` 完整构建，离屏 CTest 29/29，335.74 秒，按本机规则排除 VisualRegressionTests。Qt Test 1,392 项通过，零失败和跳过。同机三轮 PerfBench 中位数对照 MAC-54，200 万面加载 51 → 50 ms，40 万面切片 482 → 483 ms，预览解析 34 → 35 ms。没有测量大型 DRC 导出的额外解码耗时和峰值内存。
 - 临时签名 DMG SHA-256 为 `aa24d2c02b43c44665d8e3ef0a0e387e423c0323b0d4aaa850882e1953a834cf`。隔离安装验证 283 个 arm64 文件、工程往返和 248,476 字节 G-code。未复验本版原生窗口及 Metal。
+
+### MAC-57 预设包导出与回读
+
+旧版在 `build/mac57-vLsmTq` 复现目录冲突仍报告成功、损坏条目导致部分导入、顶栏拒绝本软件的目录包。修复依据包括固定上游 ExportPresetBundleDialog.cpp:228–242 的七项打印主机字段清理，以及 OWzx 既有两种 JSON 格式。目录包以清单为准，无清单的分类、散装 JSON 和 INI 仍走原有目录接口。
+
+- `bundleImportCategoriesRoundTrip`、`bundleExportHonorsSelectedContents` 和旧版单文件包用例覆盖三类预设、跨目录条目、损坏文件、已存在的索引和预设、用户库磁盘冲突、忽略未选文件。检查两种导出均不含测试 API Key，尝试导出到原库后新服务仍能读到原值。
+- `ad1ConvertedDialogsDecodeThroughBackend` 通过离屏 QML 目录选择框导出，首次冲突保留原字节和选择，再次提交成功。删除隔离测试耗材后通过顶栏处理函数读回清单，核对类别和流量比 0.973。未操作 macOS 原生文件框。
+- `build/mac57-KWP2Oc` 定向通过。六个目录均可用 lrelease 编译，英德法日韩严格审计各覆盖 3,797 个源串。中文目录有 1,267 个源文回退项。首轮全量有一项审计依赖 var 声明，改为验证统一解码和传参后，`build/mac57verified-awmdIJ` 全量构建与离屏 CTest 29/29，282.12 秒，Qt Test 1,392 项通过，零失败和跳过，排除 VisualRegressionTests。
+- `build/mac57final-WmaNSS` 同机三轮中位数对照 MAC-55，200 万面加载 50 → 51 ms，40 万面切片 483 → 485 ms，预览解析 35 → 34 ms。临时签名 DMG SHA-256 为 `f072ed697d02c94e88d443a4486fb95c90ccff0705d43baaefd48a67614c8875`。隔离安装核验 283 个 arm64 文件、工程往返和 248,476 字节 G-code。仅修正测试审计后复核 DMG 摘要未变。当前版本 Metal 与原生导出重开仍待实测。

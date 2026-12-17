@@ -126,6 +126,14 @@ OWZX_UI_NATIVE_METAL=1 OWZX_UI_SHOTS_DIR="$PWD/build/paint-frames" \
 
 同一屏幕位置在 `paint-upper.png` 显示红色阻止区，裁掉上层并落笔后在 `paint-lower.png` 显示绿色强制区，切入实体后在 `paint-section.png` 显示不可涂装的灰色截面。重置后应恢复上层颜色。该用例检查局部像素和模型写入，Windows 整帧基线由 `VisualRegressionTests` 单独验证。
 
+### 备份和恢复用户预设
+
+1. 在顶栏选择「导出预设包」，勾选需要的打印机、耗材和工艺预设，选择一个空文件夹。已有同名文件时，换一个目录重试。
+2. 保留整个文件夹，包括 `index.json` 和各分类子目录。仅复制清单无法恢复预设。打印主机地址和凭据不会随打印机预设导出。
+3. 在目标用户库选择「导入配置」，打开文件夹里的 `index.json`。程序只读取清单列出的预设。若用户库已有同名项或包内文件损坏，整批导入会停止，已有预设保持不变。
+
+此入口也接受旧版 OWzx 单文件 JSON 预设包。OrcaSlicer 的压缩预设包尚未接入。
+
 ### CLI (`owzx-cli`)
 
 无头 CLI 默认采用 GUI 首启组合 `Creality K1C 0.4 nozzle`、`0.20mm Standard @Creality K1C` 和 `Generic PLA @K1C-all`。CLI 不读取或修改 GUI 用户预设库。打开 3MF 时会在内存中解析可用的系统和内嵌预设。之后追加 STL 会保留工程配置。

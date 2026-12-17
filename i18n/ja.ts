@@ -1484,18 +1484,18 @@
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="569" />
-            <source>There is 1 config imported.</source>
-            <translation>There です 1 構成 imported.</translation>
+            <source>Imported presets (%1)</source>
+            <translation>インポートしたプリセット（%1 件）</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="570" />
             <source>Import result</source>
-            <translation>インポート 結果</translation>
+            <translation>インポート結果</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="572" />
-            <source>Config import failed: %1</source>
-            <translation>構成 インポート 失敗: %1</translation>
+            <source>Could not import presets from %1</source>
+            <translation>%1 からプリセットをインポートできませんでした</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="653" />
@@ -6471,7 +6471,7 @@ Note: ノズル 温度, ベッド 温度 と 最大 volumetric 速度 significan
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="400" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="417" />
             <source>导出预设包</source>
-            <translation>エクスポート プリセット バンドル</translation>
+            <translation>プリセットバンドルのエクスポート</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="73" />
@@ -6525,13 +6525,13 @@ Note: ノズル 温度, ベッド 温度 と 最大 volumetric 速度 significan
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="415" />
-            <source>已导出 %1 个用户预设到 %2</source>
-            <translation>エクスポート済み %1 ユーザー プリセット へ %2</translation>
+            <source>已导出 %1 个预设到 %2。选择 index.json 可重新导入。</source>
+            <translation>%1 件のプリセットを %2 にエクスポートしました。再度インポートするには index.json を選択してください。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="416" />
-            <source>未导出任何预设（写入失败或选择为空）</source>
-            <translation>なし プリセット エクスポート済み (書き込み 失敗 または nothing 選択済み)</translation>
+            <source>导出失败。请选择空文件夹重试。</source>
+            <translation>エクスポートに失敗しました。空のフォルダーを選択して、もう一度お試しください。</translation>
         </message>
         <message>
             <source>将当前所有自定义预设导出为可分享的预设包文件。</source>

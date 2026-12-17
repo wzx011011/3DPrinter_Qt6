@@ -123,6 +123,8 @@ public:
   // v2.4 IO-04/05: 预设包导入导出（JSON 格式，简化版）
   Q_INVOKABLE bool exportBundle(const QString &filePath) const;
   Q_INVOKABLE bool importBundle(const QString &filePath);
+  // Single JSON bundle or a directory manifest. Negative on failure.
+  int importBundleFile(const QString &filePath);
   /// Phase 147 (PSET-01) / v5.16 (PSET2-04): upstream-compatible bundle
   /// export. Writes one JSON file per user preset under
   /// `<dirPath>/{printer,filament,process}/` in the upstream user-preset
@@ -131,7 +133,7 @@ public:
   /// Upstream packs this per-preset JSON tree into a .zip
   /// (ExportPresetBundleDialog); zip packaging is deferred — the directory
   /// tree + manifest is the interop unit. Returns the count of exported
-  /// presets (-1 = directory creation failure).
+  /// presets (-1 = invalid selection, conflict or write failure).
   Q_INVOKABLE int exportBundleIni(const QString &dirPath) const;
   /// Export only the named user presets into the supported directory JSON
   /// bundle. An empty selection is rejected so the UI cannot claim to export
@@ -140,7 +142,7 @@ public:
   /// Phase 147 (PSET-01) / v5.16 (PSET2-04): upstream-compatible bundle
   /// import. Reads the export tree (index.json or per-category subdirs of
   /// upstream-shaped JSON) plus legacy flat `.ini` files. Returns the count
-  /// of imported presets (-1 = directory access failure).
+  /// of imported presets (-1 = invalid directory or manifest).
   Q_INVOKABLE int importBundleIni(const QString &dirPath);
   /// Phase 149 (PSET-05): compare two presets key-by-key. Returns a QVariantList
   /// of {key, valueA, valueB} maps for every key where the two presets differ
@@ -361,6 +363,8 @@ private:
   static QString safePresetFileName(const QString &name);
   /// <baseDir>/<category>/<name>.json
   static QString presetJsonFilePath(const QString &baseDir, int category, const QString &name);
+  struct PresetFileChange;
+  bool commitPresetFiles(const QString &root, const QList<PresetFileChange> &files);
   bool recoverPresetBatch(const QString &root);
   /// Write one preset as upstream-shaped user JSON (Config.cpp:1390-1433
   /// save_to_json header + Preset::save type/inherits, Preset.cpp:498-536).

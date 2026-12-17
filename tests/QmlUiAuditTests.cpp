@@ -1886,9 +1886,14 @@ void QmlUiAuditTests::importEntryPointsAdvertiseConsistentModelFormats()
            "Prepare add-part dialog must decode the picked url through BackendContext::urlToLocalPath");
   QVERIFY2(contextMenus.contains(QStringLiteral("root.editorVm.addVolumeFromFile(root.editorVm.selectedObjectIndex,")),
            "Prepare add-part dialog must hand the decoded path to EditorViewModel::addVolumeFromFile");
-  QVERIFY2(exportBundleDialog.contains(
-               QStringLiteral("var path = Backend.urlToLocalPath(selectedFolder)")),
-           "Export-preset-bundle dialog must decode the picked folder url through BackendContext::urlToLocalPath");
+  // ad1ConvertedDialogsDecodeThroughBackend also checks the real destination.
+  const QRegularExpression decodedSelection(QStringLiteral(
+      R"(\b(?:const|let|var)\s+(\w+)\s*=\s*Backend\.urlToLocalPath\(selectedFolder\))"));
+  const auto decoded = decodedSelection.match(exportBundleDialog);
+  QVERIFY2(decoded.hasMatch(), "Preset export must decode the picked folder via BackendContext");
+  QVERIFY2(exportBundleDialog.indexOf(QStringLiteral("exportBundleIni(%1, selected)").arg(decoded.captured(1)),
+                                      decoded.capturedEnd()) >= 0,
+           "Preset export must use the decoded folder for the selected presets");
   // The topbar export path is exercised by batchExportDialogsDecodeUrls.
   QVERIFY2(mainQml.contains(QStringLiteral("var path = Backend.urlToLocalPath(rawUrl)")),
            "Window drop handler must decode every dropped url through BackendContext::urlToLocalPath");

@@ -4131,6 +4131,7 @@ void QmlInteractiveUiTests::ad1ConvertedDialogsDecodeThroughBackend()
     const QString scratchPresetDir = QDir(tempDir_->path()).filePath(QStringLiteral("ad1 presets"));
     QVERIFY(QDir().mkpath(scratchPresetDir));
     presetSvc->setUserPresetDir(scratchPresetDir);
+    const auto restorePresetDir = qScopeGuard([&] { presetSvc->setUserPresetDir(QString()); });
     QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/ExportPresetBundleDialog.qml")));
     QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
     QQuickWindow win;
@@ -4140,10 +4141,12 @@ void QmlInteractiveUiTests::ad1ConvertedDialogsDecodeThroughBackend()
     // A scratch user preset so the export writes for real (and its outcome
     // notification embeds the decoded path).
     bool ok = false;
+    const QString presetName = QStringLiteral("AD1ExportPLA");
     const QVariantMap plaOverrides{
+        {QStringLiteral("filament_flow_ratio"), 0.973},
         {QStringLiteral("filament_type"), QStringList{QStringLiteral("PLA")}}};
     QVERIFY(QMetaObject::invokeMethod(configVm, "createPresetFromBase", Q_RETURN_ARG(bool, ok),
-                                      Q_ARG(int, 1), Q_ARG(QString, QStringLiteral("AD1ExportPLA")),
+                                      Q_ARG(int, 1), Q_ARG(QString, presetName),
                                       Q_ARG(QString, QStringLiteral("Creality Generic PLA")),
                                       Q_ARG(QVariantMap, plaOverrides),
                                       Q_ARG(bool, false)));
@@ -4179,15 +4182,29 @@ void QmlInteractiveUiTests::ad1ConvertedDialogsDecodeThroughBackend()
     QVERIFY(waitUntil([&]() { return !dialog->property("visible").toBool(); }, 5000));
     // Select the scratch preset so the export writes for real.
     QVERIFY(bundleDialog->setProperty("selectedPresets",
-                                      QVariantMap{{QStringLiteral("AD1ExportPLA"), true}}));
+                                      QVariantMap{{presetName, true}}));
+    // A conflicting manifest must leave the selection available for retry.
+    QFile occupied(QDir(bundleDir).filePath(QStringLiteral("index.json")));
+    QVERIFY(occupied.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(occupied.write("keep"), 4);
+    occupied.close();
+    QVERIFY(presetPick(dialog, folderPick));
+    QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+    QVERIFY(acceptOpenDialog(dialog, folderPick));
+    QTRY_COMPARE(backend_->visibleNotificationCount(), 1);
+    QVERIFY(bundleDialog->property("visible").toBool());
+    QVERIFY(occupied.open(QIODevice::ReadOnly));
+    QCOMPARE(occupied.readAll(), QByteArray("keep"));
+    QVERIFY(occupied.remove());
+    dismissInheritedNotifications();
     QVERIFY(presetPick(dialog, folderPick));
     QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
     QVERIFY(acceptOpenDialog(dialog, folderPick));
 
     // The bundle really writes into the decoded CJK directory and the
     // outcome notification embeds the same decoded path.
-    QTRY_VERIFY_WITH_TIMEOUT(
-        QFileInfo::exists(QDir(bundleDir).filePath(QStringLiteral("index.json"))), 5000);
+    const QString manifest = QDir(bundleDir).filePath(QStringLiteral("index.json"));
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(manifest), 5000);
     QTRY_VERIFY_WITH_TIMEOUT(notifications->property("notificationStack").toList().size() == 1,
                              5000);
     const QVariantList stack = notifications->property("notificationStack").toList();
@@ -4198,7 +4215,14 @@ void QmlInteractiveUiTests::ad1ConvertedDialogsDecodeThroughBackend()
     QVERIFY2(sawDecodedPath,
              qPrintable(QStringLiteral("the export outcome must embed the decoded CJK path, got: %1")
                             .arg(stack.first().toMap().value(QStringLiteral("message")).toString())));
-    presetSvc->setUserPresetDir(QString());
+
+    QVERIFY(presetSvc->deletePreset(presetName));
+    QVERIFY(!presetSvc->hasPreset(presetName));
+    QVERIFY(backend_->topbarImportConfigs(QUrl::fromLocalFile(manifest).toString()));
+    QVERIFY(presetSvc->hasPreset(presetName));
+    QCOMPARE(presetSvc->presetCategory(presetName), int(PresetService::FilamentCat));
+    QCOMPARE(presetSvc->presetValue(presetName, QStringLiteral("filament_flow_ratio")).toDouble(), 0.973);
+    QVERIFY(presetSvc->deletePreset(presetName));
     win.hide();
   }
 

@@ -404,18 +404,18 @@ CxDialog {
             // FB-R7-07 family: the folder pick decodes through the single
             // QML-side decoder Backend.urlToLocalPath, which keeps the
             // POSIX root slash and resolves CJK/spaces/% escapes.
-            var path = Backend.urlToLocalPath(selectedFolder)
-            if (root.configVm && path.length > 0) {
-                var selected = []
-                for (var name in root.selectedPresets)
-                    if (root.selectedPresets[name]) selected.push(name)
-                var count = root.configVm.exportBundleIni(path, selected)
-                if (Backend)
-                    Backend.postNotification(count > 0
-                        ? qsTr("已导出 %1 个用户预设到 %2").arg(count).arg(path)
-                        : qsTr("未导出任何预设（写入失败或选择为空）"),
-                        qsTr("导出预设包"), count > 0 ? 0 : 2)
+            const path = Backend.urlToLocalPath(selectedFolder)
+            const selected = []
+            for (const name in root.selectedPresets)
+                if (root.selectedPresets[name]) selected.push(name)
+            const count = root.configVm && path.length > 0
+                ? root.configVm.exportBundleIni(path, selected) : 0
+            if (count <= 0) {
+                Backend.postNotification(qsTr("导出失败。请选择空文件夹重试。"), qsTr("导出预设包"), 2)
+                return
             }
+            Backend.postNotification(qsTr("已导出 %1 个预设到 %2。选择 index.json 可重新导入。").arg(count).arg(path),
+                                     qsTr("导出预设包"), 0)
             root.accept()
         }
     }

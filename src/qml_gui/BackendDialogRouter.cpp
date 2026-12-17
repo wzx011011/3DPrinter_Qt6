@@ -542,7 +542,7 @@ bool BackendContext::openProjectDocument(const QString &filePath,
 // Phase 237 (VIEW-02): Import Configs (upstream MainFrame::load_config_file,
 // MainFrame.cpp:3204-3247). The upstream file dialog accepts
 // *.json/zip/orca_* files; the OWzx import surface with a real consumer is
-// the .json bundle (PresetService::importBundle), so the QML dialog
+// the JSON bundle or its directory manifest (PresetService::importBundleFile), so the QML dialog
 // filters .json and this entry routes there. The import result surfaces as
 // a notification (upstream shows a summary dialog).
 bool BackendContext::topbarImportConfigs(const QString &filePath)
@@ -552,15 +552,14 @@ bool BackendContext::topbarImportConfigs(const QString &filePath)
   if (localPath.isEmpty() || !presetService_)
     return false;
 
-  const bool imported = presetService_->importBundle(localPath);
-  if (imported)
-    postNotification(tr("There is 1 config imported."),
-                     tr("Import result"));
+  const int imported = presetService_->importBundleFile(localPath);
+  if (imported > 0)
+    postNotification(tr("Imported presets (%1)").arg(imported), tr("Import result"));
   else
-    postError(tr("Config import failed: %1").arg(QFileInfo(localPath).fileName()), NotiError);
+    postError(tr("Could not import presets from %1").arg(QFileInfo(localPath).fileName()), NotiError);
   pushLatencySample(QStringLiteral("topbar-import-configs"),
                     int(m_latencyClock.elapsed() - start), localPath);
-  return imported;
+  return imported > 0;
 }
 
 bool BackendContext::topbarImportModel(const QString &filePath)

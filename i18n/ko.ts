@@ -1484,8 +1484,8 @@
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="569" />
-            <source>There is 1 config imported.</source>
-            <translation>There 입니다 1 구성 imported.</translation>
+            <source>Imported presets (%1)</source>
+            <translation>가져온 프리셋 %1개</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="570" />
@@ -1494,8 +1494,8 @@
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="572" />
-            <source>Config import failed: %1</source>
-            <translation>구성 가져오기 실패: %1</translation>
+            <source>Could not import presets from %1</source>
+            <translation>%1에서 프리셋을 가져올 수 없습니다</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="653" />
@@ -6471,7 +6471,7 @@ Note: 노즐 온도, 베드 온도 및 최대 volumetric 속도 significantly af
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="400" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="417" />
             <source>导出预设包</source>
-            <translation>내보내기 프리셋 번들</translation>
+            <translation>프리셋 번들 내보내기</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="73" />
@@ -6525,13 +6525,13 @@ Note: 노즐 온도, 베드 온도 및 최대 volumetric 속도 significantly af
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="415" />
-            <source>已导出 %1 个用户预设到 %2</source>
-            <translation>내보냄 %1 사용자 프리셋 으로 %2</translation>
+            <source>已导出 %1 个预设到 %2。选择 index.json 可重新导入。</source>
+            <translation>프리셋 %1개를 %2에 내보냈습니다. 다시 가져오려면 index.json을 선택하세요.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="416" />
-            <source>未导出任何预设（写入失败或选择为空）</source>
-            <translation>없음 프리셋 내보냄 (쓰기 실패 또는 nothing 선택됨)</translation>
+            <source>导出失败。请选择空文件夹重试。</source>
+            <translation>내보내기에 실패했습니다. 빈 폴더를 선택하고 다시 시도하세요.</translation>
         </message>
         <message>
             <source>将当前所有自定义预设导出为可分享的预设包文件。</source>

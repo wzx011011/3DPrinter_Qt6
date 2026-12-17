@@ -1484,18 +1484,18 @@ zu assemble sie together.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="569" />
-            <source>There is 1 config imported.</source>
-            <translation>There ist 1 Konfiguration imported.</translation>
+            <source>Imported presets (%1)</source>
+            <translation>Importierte Profile (%1)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="570" />
             <source>Import result</source>
-            <translation>Importieren Ergebnis</translation>
+            <translation>Importergebnis</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="572" />
-            <source>Config import failed: %1</source>
-            <translation>Konfiguration importieren fehlgeschlagen: %1</translation>
+            <source>Could not import presets from %1</source>
+            <translation>Profile konnten nicht aus %1 importiert werden</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="653" />
@@ -6471,7 +6471,7 @@ Zu hinzufügen Profile für mehr Drucker, gehen zu Drucker Auswahl</translation>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="400" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="417" />
             <source>导出预设包</source>
-            <translation>Exportieren Profil Paket</translation>
+            <translation>Profilpaket exportieren</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="73" />
@@ -6525,13 +6525,13 @@ Zu hinzufügen Profile für mehr Drucker, gehen zu Drucker Auswahl</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="415" />
-            <source>已导出 %1 个用户预设到 %2</source>
-            <translation>Exportiert %1 Benutzer Profile zu %2</translation>
+            <source>已导出 %1 个预设到 %2。选择 index.json 可重新导入。</source>
+            <translation>Profile (%1) nach %2 exportiert. Wählen Sie zum erneuten Importieren index.json aus.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="416" />
-            <source>未导出任何预设（写入失败或选择为空）</source>
-            <translation>Kein Profile exportiert (schreiben fehlgeschlagen oder nothing ausgewählt)</translation>
+            <source>导出失败。请选择空文件夹重试。</source>
+            <translation>Export fehlgeschlagen. Wählen Sie einen leeren Ordner und versuchen Sie es erneut.</translation>
         </message>
         <message>
             <source>将当前所有自定义预设导出为可分享的预设包文件。</source>
