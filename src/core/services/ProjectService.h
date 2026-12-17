@@ -18,6 +18,7 @@ namespace Slic3r { class AABBMesh; } // has_valid_groove raycast cache (shared_p
 
 #include "core/model/PartPlateList.h"
 #include "core/services/project/ArrangeJob.h"
+#include "core/services/project/ObjectPlacement.h"
 #include "core/services/UndoCommands.h"
 #include "core/services/MultiNozzleService.h"  // FilamentRequirement (multi-nozzle batch A)
 #include "core/rendering/MeshBufferPool.h"
@@ -1225,6 +1226,16 @@ public:
 
   /// Align the object with the build plate using ModelObject::ensure_on_bed.
   bool dropObjectToBed(int objectIndex);
+  // nullopt is a one-shot manual drop, preserving each object's preference.
+  bool applyObjectDrop(const QList<int> &indices, std::optional<bool> autoDrop,
+                       QList<OWzx::ObjectDropState> &previous);
+  bool exchangeObjectDrop(QList<OWzx::ObjectDropState> &state);
+  // Object gizmos edit the first instance. A part edit affects every host.
+  QList<double> gizmoStartBottoms(int objectIndex, bool part) const;
+  // Move has no start-bottom test. For a part, return the displaced host
+  // offsets so the volume edit and its landing can be undone together.
+  QList<OWzx::ObjectDropState> settleGizmoDrag(int objectIndex, bool part,
+                                   const QList<double> &startBottoms);
   /// Subdivide selected mesh volumes through upstream TriangleMeshDeal.
   bool subdivideObject(int objectIndex, int volumeIndex = -1);
   /// Convert an object's mesh units using upstream ModelObject::convert_units.

@@ -5460,6 +5460,10 @@ Note: ノズル 温度, ベッド 温度 と 最大 volumetric 速度 significan
     <context>
         <name>EditorViewModel</name>
         <message>
+            <source>Auto Drop</source>
+            <translation>自動でプレートに接地</translation>
+        </message>
+        <message>
             <source>打印盘或切片结果已更改，请重新导出。</source>
             <translation>プレートまたはスライス結果が変更されました。もう一度エクスポートしてください。</translation>
         </message>
@@ -12369,7 +12373,7 @@ This permanently removes the plugin folder.</source>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/PrepareContextMenus.qml" line="763" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/PrepareContextMenus.qml" line="1171" />
             <source>Auto Drop</source>
-            <translation>自動 Drop</translation>
+            <translation>自動でプレートに接地</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/PrepareContextMenus.qml" line="765" />

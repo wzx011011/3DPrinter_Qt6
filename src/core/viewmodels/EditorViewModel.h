@@ -207,6 +207,7 @@ class EditorViewModel final : public QObject
   Q_PROPERTY(bool canRenameSelectedObject READ canRenameSelectedObject NOTIFY selectionChanged)
   Q_PROPERTY(bool canDuplicateSelectedObjects READ canDuplicateSelectedObjects NOTIFY selectionChanged)
   Q_PROPERTY(bool canDeleteSelection READ canDeleteSelection NOTIFY selectionChanged)
+  Q_PROPERTY(bool selectionAutoDrop READ selectionAutoDrop NOTIFY selectionChanged)
   Q_PROPERTY(bool canSetSelectionPrintable READ canSetSelectionPrintable NOTIFY selectionChanged)
   Q_PROPERTY(bool canTransformSelection READ canTransformSelection NOTIFY selectionChanged)
   Q_PROPERTY(bool canArrangeObjects READ canArrangeObjects NOTIFY sceneTopologyChanged)
@@ -1489,6 +1490,8 @@ public:
   Q_INVOKABLE bool addHandyModelToContextPlate(const QString &modelId);
   Q_INVOKABLE bool addHandyModelToCurrentPlate(const QString &modelId);
   Q_INVOKABLE bool replaceAllOnContextPlate(const QStringList &filePaths);
+  bool selectionAutoDrop() const;
+  Q_INVOKABLE bool toggleSelectionAutoDrop();
   Q_INVOKABLE bool dropSelectedObjectsToBed();
   Q_INVOKABLE bool subdivideSelectedMesh();
   Q_INVOKABLE bool convertSelectedObjectUnits(int conversionType);
@@ -3134,6 +3137,7 @@ signals:
   void importGroupingRequested(const QStringList &filePaths);
 
 private:
+  bool applySelectionDrop(bool toggleAutoDrop);
   bool addHandyModelToPlate(int plateIndex, const QString &modelId);
   void refreshMeshCacheAndFitHint();
   void syncSceneRenderStoreTransforms();
@@ -3636,10 +3640,12 @@ private:
   QVector3D m_gizmoMoveDragStartPos;
   int m_gizmoMoveDragSourceIndex = -1;
   int m_gizmoMoveDragVolumeIndex = -1;
+  QList<double> m_gizmoRotateStartBottoms;
   bool m_gizmoRotateDragActive = false;
   QVector3D m_gizmoRotateDragStartRot;
   int m_gizmoRotateDragSourceIndex = -1;
   int m_gizmoRotateDragVolumeIndex = -1;
+  QList<double> m_gizmoScaleStartBottoms;
   bool m_gizmoScaleDragActive = false;
   QVector3D m_gizmoScaleDragStartScale;
   int m_gizmoScaleDragSourceIndex = -1;

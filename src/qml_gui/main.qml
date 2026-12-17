@@ -295,6 +295,11 @@ ApplicationWindow {
     // Plater.cpp:10096-10124): single-object-with-parts choice + Auto-Drop.
     CxDialog {
         id: importGroupingDialog
+        onClosed: {
+            root.pendingImportPaths = []
+            if (archivePrompts.waiting)
+                archivePrompts.settled()
+        }
         dialogTitle: qsTr("多文件导入")
         width: 420
         height: 190
@@ -375,55 +380,12 @@ ApplicationWindow {
                 var allPaths = []
                 for (var i = 0; i < picked.length; ++i)
                     allPaths.push(Backend.urlToLocalPath(picked[i]))
-                var hasSpecial = allPaths.some(function(p) {
-                    var l = p.toLowerCase()
-                    return l.endsWith(".zip") || l.endsWith(".gcode") || l.endsWith(".svg")
-                })
-                if (!hasSpecial) {
-                    if (root.maybeGroupImport(allPaths))
-                        return
-                    if (Backend.editorViewModel)
-                        Backend.editorViewModel.addFilesToCurrentPlate(allPaths)
-                    return
-                }
-                // Mixed special files: import model files only, note the rest.
-                var modelOnly = allPaths.filter(function(p) {
-                    var l = p.toLowerCase()
-                    return !(l.endsWith(".zip") || l.endsWith(".gcode") || l.endsWith(".svg"))
-                })
-                if (modelOnly.length > 0 && Backend.editorViewModel) {
-                    if (!root.maybeGroupImport(modelOnly))
-                        Backend.editorViewModel.addFilesToCurrentPlate(modelOnly)
-                    return
-                }
-                // fall through to single-file handling for the special pick
-                picked = [picked[0]]
+                root.routeImportSelection(allPaths, false)
+                return
             }
-            // Phase 236 (DLG-03): zip archives open the FileArchiveDialog tree
-            // (upstream FileArchiveDialog) instead of a direct import.
-            // FB-R1-03/04: selectedFile is a file:// URL — the zip/gcode
-            // branches hand it to APIs that expect a local path, so decode
-            // it once here (topbarImportModel normalizes internally, the
-            // other two branches did not and silently no-op'd). QML url
-            // values expose no toLocalFile(): the one decoder is
-            // BackendContext::urlToLocalPath.
             var modelPath = Backend.urlToLocalPath(picked[0])
-            if (modelPath.toLowerCase().substring(modelPath.length - 4) === ".zip") {
-                fileArchiveDialog.invoke("openFor", modelPath)
-                return
-            }
-            // GAP-6: an externally sliced .gcode opens as a new project in
-            // the preview-only context (upstream Plater::load_gcode,
-            // Plater.cpp:10037-10058).
-            if (modelPath.toLowerCase().substring(modelPath.length - 6) === ".gcode") {
-                root.handleGuard("gcode", modelPath)
-                return
-            }
-            // R1C-02 / C10: an .svg becomes an embossed part of the selection,
-            // or a new object when nothing is selected (EditorViewModel).
-            if (modelPath.toLowerCase().substring(modelPath.length - 4) === ".svg") {
-                if (Backend.editorViewModel)
-                    Backend.editorViewModel.importSvgFile(modelPath)
+            if (/\.(zip|gcode|svg)$/i.test(modelPath)) {
+                root.routeImportSelection([modelPath], false)
                 return
             }
             Backend.topbarImportModel(modelPath)
@@ -741,6 +703,9 @@ ApplicationWindow {
 
     Connections {
         target: Backend.editorViewModel
+        function onArchiveImportFinished() {
+            archivePrompts.settled()
+        }
         function onBatchGcodeOverwriteRequested(directory, baseName, files) {
             if (!files.length || (batchGcodeOverwrite.item && batchGcodeOverwrite.item.visible))
                 return
@@ -760,7 +725,10 @@ ApplicationWindow {
             root.handleGuard(gcode ? "gcode" : "open", path)
         }
         function onImportGroupingRequested(filePaths) {
-            root.maybeGroupImport(filePaths.slice())
+            if (!root.maybeGroupImport(filePaths.slice()) && archivePrompts.waiting) {
+                root.importLooseModels(filePaths.slice())
+                archivePrompts.settled()
+            }
         }
         function onProjectSaveFinished(success, filePath, error) {
             root.onGuardSaveFinished(success)
@@ -907,8 +875,6 @@ ApplicationWindow {
         onDropped: function(drop) {
             var modelSuffixes = ["3mf", "stl", "obj", "step", "stp", "amf", "svg", "zip", "gcode"]
             var paths = []
-            var gcodePaths = []
-            var ignoredCount = 0
             for (var i = 0; i < drop.urls.length; ++i) {
                 var rawUrl = drop.urls[i].toString()
                 // Local file URLs only (upstream OnDropFiles receives paths);
@@ -923,9 +889,7 @@ ApplicationWindow {
                 var path = Backend.urlToLocalPath(rawUrl)
                 var dot = path.lastIndexOf(".")
                 var suffix = dot >= 0 ? path.substring(dot + 1).toLowerCase() : ""
-                if (suffix === "gcode")
-                    gcodePaths.push(path)
-                else if (modelSuffixes.indexOf(suffix) >= 0)
+                if (modelSuffixes.indexOf(suffix) >= 0)
                     paths.push(path)
                 else
                     ++ignoredCount
@@ -937,52 +901,76 @@ ApplicationWindow {
                 Backend.postNotification(
                             qsTr("已忽略 %1 个不支持导入的拖入文件").arg(ignoredCount),
                             qsTr("拖放导入"), 2)
-            // Upstream load_files partitions the drop set: G-code and models
-            // cannot load together (Plater.cpp:17352-17355) and only one
-            // G-code file opens at a time (Plater.cpp:17346-17350); both
-            // rejections surface as "G-code loading" messages.
-            if (gcodePaths.length > 0) {
-                if (paths.length > 0) {
-                    Backend.postNotification(qsTr("G-code 文件与模型不能同时加载"),
-                                             qsTr("G-code 加载"), 2)
-                    return
-                }
-                if (gcodePaths.length > 1) {
-                    Backend.postNotification(qsTr("一次只能打开一个 G-code 文件"),
-                                             qsTr("G-code 加载"), 2)
-                    return
-                }
-                root.requestActivate()
-                // Same GAP-6 routing as the Ctrl+I openModelDialog onAccepted:
-                // a new preview-only project; openExternalGcode switches to
-                // the Preview tab itself (BackendContext::openExternalGcode).
-                root.handleGuard("gcode", gcodePaths[0])
+            root.routeImportSelection(paths, true)
+        }
+    }
+
+    function routeImportSelection(paths, dropped) {
+        if (!paths.length)
+            return
+        var gcode = paths.filter(p => p.toLowerCase().endsWith(".gcode"))
+        if (gcode.length) {
+            if (paths.length !== gcode.length || gcode.length > 1) {
+                Backend.postNotification(paths.length !== gcode.length
+                    ? qsTr("G-code 文件与模型不能同时加载") : qsTr("一次只能打开一个 G-code 文件"),
+                    qsTr("G-code 加载"), 2)
                 return
             }
-            if (paths.length === 0)
-                return
-            // Upstream raises the window and switches to the Prepare tab
-            // before importing (Plater.cpp:2745-2748).
+            if (dropped)
+                root.requestActivate()
+            root.handleGuard("gcode", gcode[0])
+            return
+        }
+        if (dropped) {
             root.requestActivate()
             if (Backend.currentPage !== Backend.tp3DEditor)
                 Backend.requestSelectTab(Backend.tp3DEditor)
-            // Single .svg: upstream emboss_svg (Plater.cpp:7310-7321) --
-            // embossed part of the selection, or a new object (C10).
-            if (paths.length === 1 && paths[0].toLowerCase().endsWith(".svg")) {
-                if (Backend.editorViewModel)
-                    Backend.editorViewModel.importSvgFile(paths[0])
+        }
+        archivePrompts.begin(paths)
+    }
+
+    function importLooseModels(paths) {
+        if (!paths.length || !Backend.editorViewModel)
+            return
+        if (paths.length === 1 && paths[0].toLowerCase().endsWith(".svg"))
+            Backend.editorViewModel.importSvgFile(paths[0])
+        else if (!root.maybeGroupImport(paths))
+            Backend.editorViewModel.addFilesToCurrentPlate(paths)
+    }
+
+    // Plater::handle_zips shows one modal picker per archive before the
+    // remaining files. A picker closing and its asynchronous import settling
+    // can occur in either order. Grouped entries use the grouping dialog.
+    QtObject {
+        id: archivePrompts
+        property var archives: []
+        property var loose: []
+        property bool waiting: false
+        function begin(paths) {
+            if (waiting || archives.length || loose.length || importGroupingDialog.visible
+                    || (fileArchiveDialog.item && fileArchiveDialog.item.visible)) {
+                Backend.postNotification(qsTranslate("EditorViewModel", "压缩包导入正在进行中"),
+                                         qsTr("拖放导入"), 2)
                 return
             }
-            // Zip archives open the Phase 236 FileArchiveDialog tree instead
-            // of a direct import (same routing as the import dialog).
-            if (paths.length === 1 && paths[0].toLowerCase().endsWith(".zip")) {
-                fileArchiveDialog.invoke("openFor", paths[0])
+            archives = paths.filter(p => p.toLowerCase().endsWith(".zip"))
+            loose = paths.filter(p => !p.toLowerCase().endsWith(".zip"))
+            advance()
+        }
+        function advance() {
+            if (waiting || importGroupingDialog.visible || (fileArchiveDialog.item && fileArchiveDialog.item.visible))
+                return
+            if (archives.length) {
+                fileArchiveDialog.invoke("openFor", archives.shift())
                 return
             }
-            if (root.maybeGroupImport(paths))
-                return
-            if (Backend.editorViewModel)
-                Backend.editorViewModel.addFilesToCurrentPlate(paths)
+            var remaining = loose
+            loose = []
+            root.importLooseModels(remaining)
+        }
+        function settled() {
+            waiting = false
+            Qt.callLater(advance)
         }
     }
 
@@ -2166,9 +2154,11 @@ ApplicationWindow {
         deferredGate: root.dialogsReady
         sourceComponent: FileArchiveDialog {
         editorVm: Backend.editorViewModel
+        onClosed: Qt.callLater(archivePrompts.advance)
         onImportRequested: function(archivePath, selectedEntries) {
-            if (Backend.editorViewModel && selectedEntries.length > 0)
-                Backend.editorViewModel.importArchiveEntries(archivePath, selectedEntries)
+            archivePrompts.waiting = true
+            if (!editorVm || !editorVm.importArchiveEntries(archivePath, selectedEntries))
+                archivePrompts.settled()
         }
         }
     }

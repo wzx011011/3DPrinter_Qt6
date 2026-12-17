@@ -5440,6 +5440,10 @@ To add presets for more printers, go to Printer Selection</translation>
     <context>
         <name>EditorViewModel</name>
         <message>
+            <source>Auto Drop</source>
+            <translation>Auto Drop</translation>
+        </message>
+        <message>
             <source>打印盘或切片结果已更改，请重新导出。</source>
             <translation>The plate or slice result has changed. Please export again.</translation>
         </message>

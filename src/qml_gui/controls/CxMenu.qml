@@ -13,6 +13,15 @@ Menu {
 
     popupType: Popup.Item
 
+    // The Basic menu ListView enables scrolling when its content exceeds
+    // the popup height. Constrain long menus to the actual host window.
+    readonly property var hostWindow: parent ? parent.Window.window : null
+    height: hostWindow ? Math.min(implicitHeight, hostWindow.height) : implicitHeight
+    onCurrentIndexChanged: {
+        if (visible && currentIndex >= 0 && contentItem && contentItem.contentHeight > contentItem.height)
+            contentItem.positionViewAtIndex(currentIndex, ListView.Contain)
+    }
+
     // Upstream dropdown metrics (BBL Topbar file menu): compact 28px-ish rows,
     // thin visible separators, tight vertical padding.
     topPadding: 4

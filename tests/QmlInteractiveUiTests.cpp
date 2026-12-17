@@ -3762,6 +3762,7 @@ void QmlInteractiveUiTests::topbarImportDialogChainDecodesUrls()
   QmlScriptErrorCapture scriptErrors;
   QQuickWindow *window = loadMainWindow();
   QVERIFY(window != nullptr);
+  const auto release = qScopeGuard([&] { releaseMainWindow(window); });
   auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
   auto *preview = qobject_cast<PreviewViewModel *>(backend_->property("previewViewModel").value<QObject *>());
   QVERIFY(editor != nullptr);
@@ -3848,6 +3849,50 @@ void QmlInteractiveUiTests::topbarImportDialogChainDecodesUrls()
   QTRY_VERIFY_WITH_TIMEOUT(!archiveDialog->property("visible").toBool(), 5000);
   QCOMPARE(editor->property("modelCount").toInt(), 2);
 
+  // MAC-69: cancelling one archive must leave the other archive and the
+  // loose model in the same multi-selection available for import.
+  const QString firstZip = QDir(pickDir).filePath(QStringLiteral("取消 第一包.zip"));
+  const QString looseStl = QDir(pickDir).filePath(QStringLiteral("独立 零件.stl"));
+  QVERIFY(QFile::copy(fixturePath(QStringLiteral("tests/data/archive_step_then_stl.zip")), firstZip));
+  QVERIFY(QFile::copy(modelPath, looseStl));
+  const QStringList picks{QUrl::fromLocalFile(firstZip).toString(),
+                          QUrl::fromLocalFile(looseStl).toString(),
+                          QUrl::fromLocalFile(zipPath).toString()};
+  QSignalSpy archiveFinished(editor, &EditorViewModel::archiveImportFinished);
+  QVERIFY(QMetaObject::invokeMethod(dialog, "acceptPickedUrls",
+                                    Q_ARG(QVariant, QVariant::fromValue(picks))));
+  QTRY_COMPARE_WITH_TIMEOUT(archiveDialog->property("archivePath").toString(), firstZip, 5000);
+  QTRY_VERIFY_WITH_TIMEOUT(archiveDialog->property("opened").toBool(), 5000);
+  QVERIFY(QMetaObject::invokeMethod(archiveDialog, "reject"));
+  QTRY_COMPARE_WITH_TIMEOUT(archiveDialog->property("archivePath").toString(), zipPath, 5000);
+  QTRY_VERIFY_WITH_TIMEOUT(archiveDialog->property("opened").toBool(), 5000);
+  const QString entry = QStringLiteral("utf8模型.stl");
+  QVERIFY(archiveDialog->property("entries").toStringList().contains(entry));
+  QVERIFY(QMetaObject::invokeMethod(archiveDialog, "setEntryChecked",
+                                    Q_ARG(QVariant, entry), Q_ARG(QVariant, false), Q_ARG(QVariant, true)));
+  QCOMPARE(archiveDialog->property("checkedCount").toInt(), 1);
+  QQuickItem *importButton = nullptr;
+  auto *archiveContent = archiveDialog->property("contentItem").value<QQuickItem *>();
+  QVERIFY(archiveContent);
+  QList<QQuickItem *> archiveItems;
+  collectItems(archiveContent, archiveItems);
+  for (auto *item : archiveItems) {
+    if (item->property("cxStyle").isValid()
+        && item->property("text").toString() == QCoreApplication::translate("FileArchiveDialog", "导入选中")) {
+      importButton = item;
+      break;
+    }
+  }
+  QVERIFY(importButton && importButton->isEnabled());
+  QVERIFY(clickItemCenter(window, importButton));
+  QTRY_COMPARE_WITH_TIMEOUT(archiveFinished.count(), 1, 30000);
+  QCOMPARE(archiveFinished.first().at(0).toInt(), 1);
+  QCOMPARE(archiveFinished.first().at(1).toInt(), 1);
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 4, 30000);
+  const QStringList importedNames = objectNames();
+  QCOMPARE(importedNames.filter(QStringLiteral("utf8模型")).size(), 1);
+  QCOMPARE(importedNames.filter(QStringLiteral("独立 零件")).size(), 1);
+
   // External G-code: routed through the preview-only entry and opened as
   // the project's preview (the workspace is reset for it).
   QVERIFY(importPick(gcodePath));
@@ -3860,7 +3905,6 @@ void QmlInteractiveUiTests::topbarImportDialogChainDecodesUrls()
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
-  releaseMainWindow(window);
 }
 
 void QmlInteractiveUiTests::topbarPresetImportConflicts()
@@ -9785,6 +9829,35 @@ void QmlInteractiveUiTests::workflowAndTreeKeyboardAccess()
   QTest::keyClick(window, Qt::Key_Space);
   QCOMPARE(window->activeFocusItem(), tree);
   QTRY_COMPARE(editor->selectedSourceObjectIndex(), 0);
+  const bool originalDrop = editor->selectionAutoDrop();
+  QTest::keyClick(window, Qt::Key_D, Qt::ShiftModifier);
+  QCOMPARE(editor->selectionAutoDrop(), originalDrop);
+  QTest::keyClick(window, Qt::Key_D);
+  QTRY_COMPARE(editor->selectionAutoDrop(), !originalDrop);
+  // Toggling placement can reset the tree. Wait for the replacement
+  // delegate to be laid out before computing its mouse position.
+  QTRY_VERIFY((row = find(QStringLiteral("objectTreeRow1"))) && row->isVisible()
+              && row->width() > 0 && row->height() > 0
+              && row->property("sourceObjectIndex").toInt() == 0
+              && tree->boundingRect().contains(row->mapToItem(tree, row->boundingRect().center())));
+  const QPoint center = row->mapToScene(QPointF(row->width() / 2, row->height() / 2)).toPoint();
+  QVERIFY(window->contentItem()->contains(center));
+  QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, center);
+  if (!shotsDir_.isEmpty())
+    QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath(QStringLiteral("tree-menu.png"))));
+  QQuickItem *dropAction = nullptr;
+  QTRY_VERIFY((dropAction = find(QStringLiteral("objectAutoDropAction"))) && dropAction->isVisible());
+  QVERIFY(dropAction->isEnabled());
+  QCOMPARE(dropAction->property("checked").toBool(), !originalDrop);
+  // A long object menu scrolls on compact windows. Navigate the real menu
+  // until the action is highlighted before clicking its visible row.
+  for (int n = 0; n < 80 && !dropAction->property("highlighted").toBool(); ++n)
+    QTest::keyClick(window, Qt::Key_Down);
+  QVERIFY(dropAction->property("highlighted").toBool());
+  QTRY_VERIFY(window->contentItem()->contains(dropAction->mapToScene(
+      QPointF(dropAction->width() / 2, dropAction->height() / 2))));
+  QVERIFY(clickItemCenter(window, dropAction));
+  QTRY_COMPARE(editor->selectionAutoDrop(), originalDrop);
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
 }
 
@@ -10384,6 +10457,11 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
   auto *rail = namedVisualChild(window->contentItem(), QStringLiteral("previewPlateCards"));
   auto *bar = namedVisualChild(window->contentItem(), QStringLiteral("previewMoveBar"));
   QVERIFY(rail && bar);
+  // QWindow reports the new size before Quick delivers the resize to
+  // the scene. The old 900px layout still fits all six cards.
+  QTRY_COMPARE(window->contentItem()->size(), QSizeF(window->size()));
+  const QRectF viewport(QPointF(), window->size());
+  QTRY_VERIFY(viewport.contains(rail->mapRectToScene(rail->boundingRect())));
   QTRY_VERIFY(rail->mapRectToScene(rail->boundingRect()).bottom()
               <= bar->mapRectToScene(bar->boundingRect()).top());
   for (int plate : {5, 0}) {
@@ -10391,7 +10469,8 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
     const auto name = QStringLiteral("previewPlateCard%1").arg(plate);
     const auto visibleCard = [&]() -> QQuickItem * {
       auto *item = namedVisualChild(rail, name);
-      return item && rail->boundingRect().contains(item->mapRectToItem(rail, item->boundingRect()))
+      return item && viewport.contains(item->mapRectToScene(item->boundingRect()))
+          && rail->boundingRect().contains(item->mapRectToItem(rail, item->boundingRect()))
           ? item : nullptr;
     };
     for (int tick = 0; tick < 12 && !visibleCard(); ++tick) {

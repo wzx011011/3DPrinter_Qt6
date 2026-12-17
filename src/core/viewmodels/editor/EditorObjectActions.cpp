@@ -1188,57 +1188,6 @@ bool EditorViewModel::autoOrientContextPlate()
   return true;
 }
 
-bool EditorViewModel::dropSelectedObjectsToBed()
-{
-  if (!projectService_ || m_selectedSourceIndices.isEmpty())
-    return false;
-
-  // P16.8: capture transforms so the drop rides the undo stack as
-  // TransformCommands (upstream Selection::drop takes a snapshot and do_move
-  // records "Move Object", Selection.cpp:491-496).
-  struct Before
-  {
-    int index;
-    QVector3D position, rotation, scale;
-  };
-  QList<Before> before;
-  before.reserve(m_selectedSourceIndices.size());
-  for (int objectIndex : m_selectedSourceIndices)
-    before.append(Before{objectIndex, projectService_->objectPosition(objectIndex),
-                         projectService_->objectRotation(objectIndex),
-                         projectService_->objectScale(objectIndex)});
-
-  bool changed = false;
-  for (int objectIndex : m_selectedSourceIndices)
-    changed = projectService_->dropObjectToBed(objectIndex) || changed;
-  if (!changed)
-  {
-    statusText_ = projectService_->lastError();
-  }
-  else {
-    if (m_undoManager)
-    {
-      m_undoManager->beginMacro(tr("Drop"));
-      for (const Before &entry : before)
-      {
-        auto *cmd = new TransformCommand(entry.index, entry.position, entry.rotation,
-                                         entry.scale, projectService_);
-        cmd->setNewTransform(projectService_->objectPosition(entry.index),
-                             projectService_->objectRotation(entry.index),
-                             projectService_->objectScale(entry.index));
-        m_undoManager->push(cmd);
-      }
-      m_undoManager->endMacro();
-    }
-    // S3: drop-to-bed is a pure translation transform -- the
-    // meshBatchInstanceTransforms channel carries it; the refresh is
-    // topology-only by contract.
-    invalidateSliceResultsForCurrentPlate();
-  }
-  emit stateChanged();
-  return changed;
-}
-
 bool EditorViewModel::subdivideSelectedMesh()
 {
   if (!projectService_ || m_contextSourceObjectIndex < 0)
@@ -1390,10 +1339,10 @@ bool EditorViewModel::selectionHasModifierVolume() const
 
 namespace
 {
-class AppliedConfigCommand final : public QUndoCommand
+class AppliedEditCommand final : public QUndoCommand
 {
 public:
-  AppliedConfigCommand(const QString &text, std::function<void(bool)> apply)
+  AppliedEditCommand(const QString &text, std::function<void(bool)> apply)
       : QUndoCommand(text), m_apply(std::move(apply)) {}
 
   void undo() override { m_apply(false); }
@@ -1409,6 +1358,58 @@ private:
   std::function<void(bool)> m_apply;
   bool m_firstRedo = true;
 };
+}
+
+bool EditorViewModel::selectionAutoDrop() const
+{
+  if (!projectService_ || hasSelectedVolume() || m_selectedSourceIndices.isEmpty())
+    return false;
+  for (int index : m_selectedSourceIndices)
+    if (!projectService_->objectAutoDrop(index))
+      return false;
+  return true;
+}
+
+bool EditorViewModel::toggleSelectionAutoDrop()
+{
+  if (hasSelectedVolume())
+    return false;
+  return applySelectionDrop(true);
+}
+
+bool EditorViewModel::dropSelectedObjectsToBed()
+{
+  return applySelectionDrop(false);
+}
+
+bool EditorViewModel::applySelectionDrop(bool toggleAutoDrop)
+{
+  if (!projectService_ || m_selectedSourceIndices.isEmpty())
+    return false;
+
+  const std::optional<bool> enabled = toggleAutoDrop ? std::optional<bool>(!selectionAutoDrop())
+                                                     : std::nullopt;
+  QList<OWzx::ObjectDropState> previous;
+  if (!projectService_->applyObjectDrop(m_selectedSourceIndices.values(), enabled, previous)) {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+
+  QSet<int> plates;
+  for (const auto &entry : std::as_const(previous))
+    for (int plate : projectService_->platesForObjectInstances(entry.objectIndex))
+      plates.insert(plate);
+  invalidateSliceResultsForPlates(plates.values());
+
+  if (m_undoManager) {
+    const QString label = toggleAutoDrop ? tr("Auto Drop") : tr("Drop");
+    m_undoManager->push(new AppliedEditCommand(label,
+        [service = projectService_, state = std::move(previous)](bool) mutable {
+          service->exchangeObjectDrop(state);
+        }));
+  }
+  return true;
 }
 
 bool EditorViewModel::addFilamentSlot()
@@ -1539,7 +1540,7 @@ bool EditorViewModel::changeFilamentSlot(OWzx::FilamentSlotEdit edit, const QStr
     const auto after = configViewModel_->filamentSlots();
     const QPointer<EditorViewModel> editor(this);
     const QPointer<ConfigViewModel> config(configViewModel_);
-    m_undoManager->push(new AppliedConfigCommand(
+    m_undoManager->push(new AppliedEditCommand(
         label, [editor, config, remap, before, after, globalBefore, globalAfter,
                 selectedBefore, selectedAfter, refresh](bool forward) {
           if (editor && config && editor->configViewModel_ == config.data()
@@ -1702,7 +1703,7 @@ bool EditorViewModel::changeLayerRanges(int index, const std::function<bool()> &
   if (before) {
     const QPointer<EditorViewModel> editor(this);
     const QPointer<ProjectService> project(projectService_);
-    m_undoManager->push(new AppliedConfigCommand(
+    m_undoManager->push(new AppliedEditCommand(
         QCoreApplication::translate("ObjectLayersDialog", "层高范围"),
         [editor, project, index, before](bool) {
           if (editor && project && editor->projectService_ == project &&

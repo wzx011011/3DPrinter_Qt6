@@ -228,13 +228,12 @@ mkdir -p "$profile/tmp" "$profile/logs"
 # 仅复制合成模型。保留安装目录及隔离配置，避免原生列视图展开整个 build。
 fixture="$(mktemp -d /Users/Shared/OWzx-XXXXXX)" || exit 1
 mkdir "$fixture/jobs" && cp "$root/jobs/input.stl" "$fixture/jobs/" || exit 1
-cd "$fixture/jobs" || exit 1
 env -i HOME="$profile" CFFIXED_USER_HOME="$profile" OWZX_ISOLATED_HOME="$profile" \
   OWZX_DIAGNOSTIC_DIR="$profile/logs" TMPDIR="$profile/tmp/" PATH=/usr/bin:/bin LANG=zh_CN.UTF-8 \
-  "$root/Applications/OWzxSlicer.app/Contents/MacOS/OWzxSlicer" --allow-multiple-instances
+  "$root/Applications/OWzxSlicer.app/Contents/MacOS/OWzxSlicer" --allow-multiple-instances --load-model "$fixture/jobs/input.stl"
 ```
 
-用 Orca 操作原生保存框时，按隔离 PID 读取主窗口的最新快照，定位「导出 G-code」sheet。核对输入框、目标目录及无同名文件后，用本次快照中的 Save 或「保存」按钮索引执行一次。检查弹窗关闭、实际输出和外部重开。若出现覆盖提示，取消。若 `truncation.truncated` 为真且看不到按钮，先核查目录列中的条目数量。保留原目录和窗口，另用上述独立夹具验证。深目录本身的兼容性需单独记录。验收结束将导出证据归档到本次安装目录，清理本次创建的夹具。
+用 Orca 操作原生保存框时，按隔离 PID 读取主窗口的最新快照，定位「导出 G-code」sheet。核对输入框、目标目录及无同名文件后，用本次快照中的 Save 或「保存」按钮索引执行一次。检查弹窗关闭、实际输出和外部重开。若出现覆盖提示，取消。若 `truncation.truncated` 为真且看不到按钮，先按 sheet 的当前索引读取子树。若仍被截断，核查各级目录列中的条目数量。`--query` 只筛选已读取的节点，不能以搜索不到 Save 推断弹窗没有焦点。保留原目录和窗口，另用上述独立夹具验证。深目录本身的兼容性需单独记录。验收结束将导出证据归档到本次安装目录，清理本次创建的夹具。
 
 安装脚本从只读挂载的镜像复制应用，校验签名并用随包 CLI 生成和重开 `sample.3mf`。图形验收需另走首启，当前默认组选择 Creality K1C 0.4 nozzle 并核实自动匹配的 Generic PLA @K1C-all。另测兼容性时选择 Creality CR-10 0.4 nozzle 与 CR-PLA @CR-10-all。关闭后用相同环境重开并传入 `"$fixture/jobs/input.stl"`。核对型号和耗材，从窗口切片并用系统保存框导出到本次 jobs 下的新文件。检查 `printer_settings_id`、`print_settings_id`、`filament_settings_id`、`printable_area`、`printable_height`、实际挤出和换层标记。重开导出的 G-code，比较层数、运动条数和预计总时长。总时长见文件尾的 `estimated printing time (normal mode)`。缺少逐段时钟时按运动耗时和停留时长估算中间进度。启动引线与第一层高度不同也不能多计层。记录 DMG 和二进制 SHA-256，签名、正式公证和各平台兼容性分别判断。
 
@@ -832,3 +831,21 @@ macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过�
 第二轮用同一安装版（主程序 SHA-256 `ac97e0f05dfd0e21460acfa773e73074ee36c0f2d2c799d0a95004394c910aaf`）和全新隔离配置，在首启时由 `--load-model` 传入私有目录中的 input.stl。在同一实例选择 K1C 0.4、完成向导、切片，点击通知中的导出，读取完整 232 个节点并调用原生 Save。实际生成 input_PLA_20m9s.gcode，安装校验通过，与本次 GUI 临时结果及同名输入的随包 CLI 结果逐条比较，6683 条可执行指令一致。独立进程重开显示 100 层、5412 条移动和 20 分 9 秒。证据在 `continuous/` 和 `external/result.png`。此项不覆盖系统打开文件面板或超大目录的工具可操作性。
 
 同机安装版补验 `build/mac68paired-WIaqKj`。核验两个临时签名和 CLI 摘要后，沿用 MAC-67 的 40 万面球体和十对交替方法。MAC-67 与 MAC-68 切片中位数 404.16 和 403.83 ms，逐对差中位数 −3.16 ms，进程中位数 599.27 和 598.91 ms。含预热共 22 份输出均为 250 层、198210 行归一化内容，归一化摘要与 MAC-67 记录相同。六个语言目录通过严格审计，源键 3849 项，中文含 1434 个源文回退。
+
+### MAC-69 归档混选和 MAC-70 自动落床
+
+- `build/mac69-obNoop` 的文件选择框混选两份 ZIP 和一个独立 STL 后未打开第一份 ZIP。`build/mac70-6EvKy9` 的 `topbarImportDialogChainDecodesUrls` 从真实文件菜单创建选择框，用 `acceptPickedUrls` 传入带空格和中文的三个 URL。取消第一包、勾选第二包中的一个文件并实点导入，归档完成信号为 1/1，两个新增模型分别来自第二包和独立 STL。输入经过对话框的 URL 处理函数，未用 Finder 拖放。
+- `build/mac70-3Iiq6G` 的对象列表右键未打开菜单。对象和部件行没有实例索引，原来传入的 −1 被视口拒绝。修复后 `build/mac70-yZEefZ` 在 1440×900 窗口点击长菜单的 y=1327 超出范围，`build/mac70menu-iM3ycw` 用方向键能高亮但仍在窗口外。限制菜单高度并跟随当前项滚动后，`workflowAndTreeKeyboardAccess` 通过 D 键切换、右键打开、方向键定位、点击还原，Shift+D 不改变开关。
+- `multiFileImportGroupingModes` 将两个对象移至不同高度，验证混合选择开启时落床、第三对象不动、两步撤销重做及 3MF 重开三个对象的开关。手动落床不改变开关。开启操作对齐 GUI_ObjectList.cpp:7246 的立即落床，单选与多选共用此路径。上游 Selection.cpp:662 的批量入口设置后请求场景更新。
+- `gizmo*DragCoalescesIntoSingleUndoCommand` 验证准备页拖动释放。移动使用最终底面，旋转和缩放还比较原始底面。按 FFF 的 −0.001 mm 阈值保留操作前后均已沉底的模型。缩放夹具将部件偏移 5 mm，避免原点位于底面而无法触发垂直修正。另测两实例共用的部件移动，一步撤销恢复各自不同的高度和局部位置。镜像覆盖开启时贴床、撤销和关闭时保持抬高 5 mm。对象手柄沿用原先的首实例编辑范围，未扩展侧栏数值输入。
+
+MAC-70 安装包证据在 `build/mac70gate-X0HPoR/`。临时签名 DMG 的 SHA-256 为 `c2e32f757f019aacd4ddb532f7108d4a78cdaff04e4cc94d35b39467785a65ae`，283 个 arm64 文件通过审计。隔离首启选择 K1C 0.4，切片后由主窗口的辅助功能树访问原生保存框，浅目录下读取 229 个节点，未截断。直接点击 Save 后生成 289693 字节的 G-code。GUI 导出、临时切片及安装 CLI 三份均通过 `verify_installed_gcode_file`，6683 条可执行指令相同。独立进程重开核对 100 层、5412 条移动和 20 分 9 秒。截图见 `installed/continuous/` 与 `installed/external/result.png`。未改变系统焦点策略，深目录仍可能触发工具的节点上限。
+
+首次全量测试由架构审计拦下，已缩小属性通知范围、提取 ObjectPlacement 并将部件宿主高度的撤销并入变换命令。修正后离屏 29/29，1394 通过、无跳过。与 `build/mac68checked-7JfJ0X` 同机各三轮 PerfBench 中位数比较，200 万面加载 48 → 49 ms，展开均 10 ms，拾取均一致。40 万面切片 477 → 475 ms，预览解析 35 → 34 ms，均为 250 层。此处只记录阶段值。
+
+
+同包深路径对照见 `installed/deep/`。隔离实例跳过向导，在私有目录与 jobs 之间增加六层单子目录，辅助功能树为 265 个节点，后台点击原生 Save 成功，字节数和 6683 条指令均与首启一致。对照 MAC-68 的原始 build 路径，单读 sheet 仍达到 1200 节点上限，其中一个分支有超过 7300 个未展示节点。未再次操作该窗口。不能仅凭目录深度或安装方式推断焦点故障。
+
+Metal 首轮右键菜单定位失败，单项复跑通过。测试补充检查对象行几何与可见区域后，`build/mac70metal-GUwGIk/` 18 项通过，无跳过，`tree-menu.png` 留存菜单实图。第 1、6、回 1 盘至下一次交换分别为 109、59、60 ms。与 MAC-68 相同，预览切盘在缩放至 1100×700 后仍记录一次坐标 (458,736) 的越界鼠标事件警告，盘键、结果和图像交换断言通过。补充等待 Quick 内容尺寸与窗口实际尺寸同步，并在滚动前后按真实窗口矩形核对盘卡。定向离屏 `build/mac70rail-FqwkFx` 4 项和 Metal `build/mac70metal-5lj5zU` 18 项通过，均无越界警告。后者三次交换观测值为 116、8、59 ms，含事件轮询，不能作为 GPU 帧时间。
+
+最终构建复验 `build/mac70gate-Qqdo5L`。离屏 CTest 29/29（237.23 s），QtTest 1394 通过，0 失败、0 跳过，无上述越界事件警告。六个语言目录严格审计均通过，覆盖 3849 个源字符串。打包后仅调整测试、验收说明和 Windows 变动检测范围，未改安装版产品代码。未实测 Finder 拖放及官方桌面版预设包双向导入。

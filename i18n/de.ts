@@ -5460,6 +5460,10 @@ Zu hinzufügen Profile für mehr Drucker, gehen zu Drucker Auswahl</translation>
     <context>
         <name>EditorViewModel</name>
         <message>
+            <source>Auto Drop</source>
+            <translation>Automatisch auf Druckbett absenken</translation>
+        </message>
+        <message>
             <source>打印盘或切片结果已更改，请重新导出。</source>
             <translation>Die Druckplatte oder das Slicing-Ergebnis hat sich geändert. Bitte erneut exportieren.</translation>
         </message>
@@ -12376,7 +12380,7 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/PrepareContextMenus.qml" line="763" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/PrepareContextMenus.qml" line="1171" />
             <source>Auto Drop</source>
-            <translation>Automatisch Drop</translation>
+            <translation>Automatisch auf Druckbett absenken</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/PrepareContextMenus.qml" line="765" />

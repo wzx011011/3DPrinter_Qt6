@@ -1,4 +1,5 @@
 #include <QElapsedTimer>
+#include <utility>
 #include "UndoCommands.h"
 #include "ProjectService.h"
 #include "core/viewmodels/EditorViewModel.h"
@@ -1375,9 +1376,22 @@ void VolumeTransformCommand::setNewTransform(const QVector3D &newPos, const QVec
   m_newScale = newScale;
 }
 
+void VolumeTransformCommand::setHostPlacement(QList<OWzx::ObjectDropState> hosts)
+{
+  m_hosts = std::move(hosts);
+}
+
+bool VolumeTransformCommand::exchangeHosts()
+{
+  if (m_hosts.isEmpty())
+    return true;
+  const QSignalBlocker suppressIntermediateState(m_service);
+  return m_service->exchangeObjectDrop(m_hosts);
+}
+
 void VolumeTransformCommand::undo()
 {
-  if (m_service && m_objectIndex >= 0 && m_volumeIndex >= 0)
+  if (m_service && m_objectIndex >= 0 && m_volumeIndex >= 0 && exchangeHosts())
   {
     m_service->setVolumePosition(m_objectIndex, m_volumeIndex, m_oldPos.x(), m_oldPos.y(), m_oldPos.z());
     m_service->setVolumeRotation(m_objectIndex, m_volumeIndex, m_oldRot.x(), m_oldRot.y(), m_oldRot.z());
@@ -1387,7 +1401,8 @@ void VolumeTransformCommand::undo()
 
 void VolumeTransformCommand::redo()
 {
-  if (m_service && m_objectIndex >= 0 && m_volumeIndex >= 0)
+  if (m_service && m_objectIndex >= 0 && m_volumeIndex >= 0
+      && (std::exchange(m_firstRedo, false) || exchangeHosts()))
   {
     m_service->setVolumePosition(m_objectIndex, m_volumeIndex, m_newPos.x(), m_newPos.y(), m_newPos.z());
     m_service->setVolumeRotation(m_objectIndex, m_volumeIndex, m_newRot.x(), m_newRot.y(), m_newRot.z());

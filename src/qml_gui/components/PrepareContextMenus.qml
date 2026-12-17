@@ -31,6 +31,18 @@ Item {
         return !!editorVm && editorVm.contextActionAvailable(action)
     }
 
+    // Shared by the object and multi-selection menus (GUI_Factories.cpp).
+    component AutoDropAction: CxMenuItem {
+        checkable: true
+        text: qsTr("Auto Drop")
+        enabled: root.ctxAvail("drop")
+        checked: {
+            void root.menuRefreshTick
+            return !!root.editorVm && !!root.editorVm.selectionAutoDrop
+        }
+        onTriggered: root.editorVm.toggleSelectionAutoDrop()
+    }
+
     signal requestAddModels()
     // Add-primitive flow: the page shell checks
     // editorVm.primitiveSizeDialogEnabled() and either invokes the undoable
@@ -755,19 +767,7 @@ Item {
                              !root.editorVm.objectPrintable(root.editorVm.selectedObjectIndex))
         }
         MenuSeparator { }
-        // Upstream Auto Drop check item (append_menu_item_auto_drop :936-951,
-        // called :1518). The Qt6 baseline has no per-selection auto_drop
-        // state to read or toggle, so the entry stays honestly disabled with
-        // a tooltip instead of a dead toggle.
-        CxMenuItem {
-            checkable: true
-            checked: false
-            enabled: false
-            text: qsTr("Auto Drop")
-            ToolTip.visible: autoDropHover.hovered
-            ToolTip.text: qsTr("Per-selection auto drop is not available in this build")
-            HoverHandler { id: autoDropHover }
-        }
+        AutoDropAction { objectName: "objectAutoDropAction" }
         MenuSeparator { }
         // Edit Process Settings + Copy/Paste Process Settings
         // (append_menu_item_per_object_process :2149-2187, called :1521).
@@ -1165,18 +1165,7 @@ Item {
                              !root.editorVm.objectPrintable(root.editorVm.selectedObjectIndex))
         }
         MenuSeparator { }
-        // Upstream carries an Auto Drop check item here too
-        // (append_menu_item_set_auto_drop :2336-2354, called :1953); disabled
-        // for the same no-Backend reason as on the object menu.
-        CxMenuItem {
-            checkable: true
-            checked: false
-            enabled: false
-            text: qsTr("Auto Drop")
-            ToolTip.visible: multiAutoDropHover.hovered
-            ToolTip.text: qsTr("Per-selection auto drop is not available in this build")
-            HoverHandler { id: multiAutoDropHover }
-        }
+        AutoDropAction { objectName: "multiAutoDropAction" }
         MenuSeparator { }
         CxMenuItem {
             text: qsTr("Edit Process Settings")

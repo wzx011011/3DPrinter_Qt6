@@ -590,7 +590,8 @@ bool ProjectService::mirrorObject(int objectIndex, int axis)
     // the whole object across its origin -- it jumped by up to one object
     // size and out of the plate. Upstream Selection::mirror pivots on the
     // selection centre and keeps the object on the bed (ensure_on_bed for a
-    // Z flip): keep the world bbox centre in X/Y and the bbox bottom in Z.
+    // Z flip). Preserve an intentionally sunk object and honor Auto Drop
+    // after pivoting about the bounding-box center (GLCanvas3D::do_mirror).
     const Slic3r::BoundingBoxf3 before = obj->instance_bounding_box(0);
     const double current = inst->get_mirror(axes[axis]);
     inst->set_mirror(axes[axis], -current); // Toggle: 1→-1 or -1→1
@@ -599,9 +600,12 @@ bool ProjectService::mirrorObject(int objectIndex, int axis)
     {
       const Slic3r::Vec3d beforeCenter = before.center();
       const Slic3r::Vec3d afterCenter = after.center();
+      const double bottom = obj->auto_drop && before.min.z() >= Slic3r::SINKING_Z_THRESHOLD
+                              ? 0.0 : before.min.z();
       inst->set_offset(inst->get_offset() + Slic3r::Vec3d(beforeCenter.x() - afterCenter.x(),
                                                          beforeCenter.y() - afterCenter.y(),
-                                                         before.min.z() - after.min.z()));
+                                                         bottom - after.min.z()));
+      obj->invalidate_bounding_box();
     }
     return true;
   }

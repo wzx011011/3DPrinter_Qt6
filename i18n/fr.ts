@@ -5460,6 +5460,10 @@ Note: buse température, plateau température et max volumetric vitesse signific
     <context>
         <name>EditorViewModel</name>
         <message>
+            <source>Auto Drop</source>
+            <translation>Déposer automatiquement sur le plateau</translation>
+        </message>
+        <message>
             <source>打印盘或切片结果已更改，请重新导出。</source>
             <translation>Le plateau ou le résultat du tranchage a changé. Relancez l’exportation.</translation>
         </message>
@@ -12376,7 +12380,7 @@ Ce discards ce préréglage's overrides et utilise le global configuration.</tra
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/PrepareContextMenus.qml" line="763" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/PrepareContextMenus.qml" line="1171" />
             <source>Auto Drop</source>
-            <translation>Automatique Drop</translation>
+            <translation>Déposer automatiquement sur le plateau</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/PrepareContextMenus.qml" line="765" />

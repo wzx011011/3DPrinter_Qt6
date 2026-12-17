@@ -209,8 +209,12 @@ Rectangle {
             kind = root.targetPlate
         else if (type === root.nodeVolume)
             kind = root.targetPart
+        // Object and volume rows have no instance role (-1). Use the
+        // primary instance for the shared viewport menu, preserving explicit
+        // instance hits and the plate sentinel.
+        const instance = type === root.nodeObject || type === root.nodeVolume ? 0 : instIdx
         const family = root.editorVm.synchronizeViewportContext(
-                    kind, srcObj, volIdx, instIdx, plateIdx)
+                    kind, srcObj, volIdx, instance, plateIdx)
         if (family < 0)
             return
         const scene = fromItem.mapToItem(null, localX, localY)
@@ -302,6 +306,17 @@ Rectangle {
             // TreeView owns arrow navigation and disclosure. Activation goes
             // through the same source-index selection and scope as a click.
             Keys.onPressed: event => {
+                if (event.key === Qt.Key_D && event.modifiers === Qt.NoModifier
+                        && treeView.activeFocus && root.editingSourceIndex < 0 && root.editorVm) {
+                    const current = treeView.selectionModel.currentIndex
+                    if (!current.valid || !treeView.model)
+                        return
+                    const kind = treeView.model.nodeTypeAt(current)
+                    if ((kind === root.nodeObject || kind === root.nodeInstance)
+                            && root.editorVm.objectSelectedBySource(treeView.model.sourceObjectIndexAt(current)))
+                        event.accepted = root.editorVm.toggleSelectionAutoDrop()
+                    return
+                }
                 if (event.key !== Qt.Key_Space && event.key !== Qt.Key_Return
                         && event.key !== Qt.Key_Enter)
                     return

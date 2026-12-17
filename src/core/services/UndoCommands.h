@@ -6,6 +6,7 @@
 #include <QVector3D>
 #include <QSet>
 #include "core/services/project/ArrangeJob.h"
+#include "core/services/project/ObjectPlacement.h"
 #include <optional>
 #include <libslic3r/TriangleSelector.hpp>
 #include <QString>
@@ -86,10 +87,14 @@ public:
 
   void undo() override;
   void redo() override;
-  int id() const override { return 14; }
+  void setHostPlacement(QList<OWzx::ObjectDropState> hosts);
+  int id() const override { return m_hosts.isEmpty() ? 14 : -1; }
   bool mergeWith(const QUndoCommand *other) override;
 
 private:
+  bool exchangeHosts();
+  QList<OWzx::ObjectDropState> m_hosts;
+  bool m_firstRedo = true;
   int m_objectIndex;
   int m_volumeIndex;
   QVector3D m_oldPos, m_oldRot, m_oldScale;

@@ -1462,33 +1462,6 @@ bool ProjectService::splitVolumeIntoParts(int objectIndex, int volumeIndex)
   }
 }
 
-bool ProjectService::dropObjectToBed(int objectIndex)
-{
-  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
-      || !model_->objects[size_t(objectIndex)]) {
-    lastError_ = tr("Invalid drop target");
-    return false;
-  }
-
-  Slic3r::ModelObject *object = model_->objects[size_t(objectIndex)];
-  try {
-    // 0632bae8 baseline: ModelInstance has no auto_drop member, and
-    // ensure_on_bed() drops every instance unconditionally. The
-    // 4cb3b9ce save/restore-auto_drop dance is therefore unnecessary
-    // here — a direct invalidate + ensure_on_bed achieves the same.
-    object->invalidate_bounding_box();
-    object->ensure_on_bed();
-    syncTransformsFromModel();
-    lastError_.clear();
-    emit projectChanged();
-    return true;
-  } catch (const std::exception &exception) {
-    lastError_ = QString::fromLatin1(exception.what());
-    return false;
-  }
-}
-
-
 // Shared per-file temp-model loader for plate imports. failFast preserves
 // the legacy addFilesToPlate contract (first bad file aborts everything,
 // nothing appended); tolerant mode (grouped import) collects per-file

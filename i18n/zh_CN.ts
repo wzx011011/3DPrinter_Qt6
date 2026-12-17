@@ -4644,6 +4644,10 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <context>
         <name>EditorViewModel</name>
         <message>
+            <source>Auto Drop</source>
+            <translation>自动落板</translation>
+        </message>
+        <message>
             <source>打印盘或切片结果已更改，请重新导出。</source>
             <translation>打印盘或切片结果已更改，请重新导出。</translation>
         </message>

@@ -798,6 +798,7 @@ $sliceGateSurface = @(
   'src/core/services/project/Project3mfPersistence.cpp',
   'src/core/services/project/ProjectConfigStore.cpp',
   'src/core/services/project/ProjectIOService.cpp',
+  'src/core/services/project/ObjectPlacement.*',
   'src/core/services/project/ProjectPlateSlicing.cpp',
   'src/core/services/project/ProjectServiceInternal.*',
   'src/core/services/project/PlateLayoutService.cpp',

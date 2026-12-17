@@ -211,6 +211,7 @@ quint64 ProjectService::projectStateFingerprint() const
     fnvMix(h, quint64(obj->volumes.size()));
     fnvMix(h, quint64(obj->instances.size()));
     fnvMix(h, quint64(obj->printable ? 1 : 0));
+    fnvMix(h, quint64(obj->auto_drop));
     mixConfig(h, obj->config);
     fnvMix(h, quint64(obj->layer_config_ranges.size()));
     for (const auto &range : obj->layer_config_ranges)

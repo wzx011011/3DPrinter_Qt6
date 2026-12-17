@@ -5460,6 +5460,10 @@ Note: 노즐 온도, 베드 온도 및 최대 volumetric 속도 significantly af
     <context>
         <name>EditorViewModel</name>
         <message>
+            <source>Auto Drop</source>
+            <translation>베드에 자동으로 내리기</translation>
+        </message>
+        <message>
             <source>打印盘或切片结果已更改，请重新导出。</source>
             <translation>플레이트 또는 슬라이싱 결과가 변경되었습니다. 다시 내보내세요.</translation>
         </message>
@@ -12369,7 +12373,7 @@ This permanently removes the plugin folder.</source>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/PrepareContextMenus.qml" line="763" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/PrepareContextMenus.qml" line="1171" />
             <source>Auto Drop</source>
-            <translation>자동 Drop</translation>
+            <translation>베드에 자동으로 내리기</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/PrepareContextMenus.qml" line="765" />

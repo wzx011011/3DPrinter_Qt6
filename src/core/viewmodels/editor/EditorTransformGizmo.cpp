@@ -4,6 +4,7 @@
 #include <libslic3r/CutUtils.hpp>  // 5.2 B3: Cut::Groove + calculate_groove_width for the spacing readout
 
 #include <algorithm>
+#include <utility>
 
 using namespace OWzx::EditorInternal;
 
@@ -56,11 +57,13 @@ static QUndoCommand *createTargetTransformCommand(int idx, int volIdx,
                                                   const QVector3D &newPos,
                                                   const QVector3D &newRot,
                                                   const QVector3D &newScale,
-                                                  ProjectService *svc)
+                                                  ProjectService *svc,
+                                                  QList<OWzx::ObjectDropState> hosts = {})
 {
   if (volIdx >= 0)
   {
     auto *cmd = new VolumeTransformCommand(idx, volIdx, oldPos, oldRot, oldScale, svc);
+    cmd->setHostPlacement(std::move(hosts));
     cmd->setNewTransform(newPos, newRot, newScale);
     return cmd;
   }
@@ -447,12 +450,22 @@ void EditorViewModel::endGizmoMoveDrag()
     return;
   }
 
+  auto hosts = projectService_->settleGizmoDrag(idx, volIdx >= 0, {});
+  if (volIdx >= 0)
+    invalidateSliceResultsForPlates(projectService_->platesForObjectInstances(idx));
+  const QVector3D landedPos = readTargetPos(projectService_, idx, volIdx);
+  if ((landedPos - m_gizmoMoveDragStartPos).lengthSquared() <= 1e-12f && hosts.isEmpty())
+  {
+    m_gizmoMoveDragStartPos = {};
+    emitTransformEdited();
+    return;
+  }
   if (m_undoManager)
   {
     const QVector3D rot = readTargetRot(projectService_, idx, volIdx);
     const QVector3D scl = readTargetScale(projectService_, idx, volIdx);
     auto *cmd = createTargetTransformCommand(idx, volIdx, m_gizmoMoveDragStartPos, rot, scl,
-                                             finalPos, rot, scl, projectService_);
+                                             landedPos, rot, scl, projectService_, std::move(hosts));
     if (m_undoManager->isInMacro()) {
       m_undoManager->push(cmd);
     } else {
@@ -508,6 +521,8 @@ void EditorViewModel::beginGizmoRotateDrag()
   // P15.11: rotate drags drive the live clearance preview too (upstream
   // update_sequential_clearance runs for the Move/Scale/Rotate gizmos,
   // GLCanvas3D.cpp:4051-4056).
+  m_gizmoRotateStartBottoms = m_activeCanvasType == 2 ? QList<double>{}
+      : projectService_->gizmoStartBottoms(idx, m_gizmoRotateDragVolumeIndex >= 0);
   beginDragSequentialClearance();
 }
 
@@ -672,12 +687,16 @@ void EditorViewModel::endGizmoRotateDrag()
     return;
   }
 
+  const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+  auto hosts = projectService_->settleGizmoDrag(idx, volIdx >= 0, m_gizmoRotateStartBottoms);
+  if (volIdx >= 0)
+    invalidateSliceResultsForPlates(projectService_->platesForObjectInstances(idx));
   if (m_undoManager)
   {
-    const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+    const QVector3D landedPos = readTargetPos(projectService_, idx, volIdx);
     const QVector3D scl = readTargetScale(projectService_, idx, volIdx);
     auto *cmd = createTargetTransformCommand(idx, volIdx, pos, m_gizmoRotateDragStartRot, scl,
-                                             pos, finalRot, scl, projectService_);
+                                             landedPos, finalRot, scl, projectService_, std::move(hosts));
     if (m_undoManager->isInMacro()) {
       m_undoManager->push(cmd);
     } else {
@@ -714,6 +733,8 @@ void EditorViewModel::beginGizmoScaleDrag()
     m_gizmoScaleDragStartScale = readTargetScale(projectService_, idx, m_gizmoScaleDragVolumeIndex);
   // P15.11: scale drags drive the live clearance preview (upstream
   // Move/Scale/Rotate gizmo path, GLCanvas3D.cpp:4051-4056).
+  m_gizmoScaleStartBottoms = m_activeCanvasType == 2 ? QList<double>{}
+      : projectService_->gizmoStartBottoms(idx, m_gizmoScaleDragVolumeIndex >= 0);
   beginDragSequentialClearance();
 }
 
@@ -891,12 +912,16 @@ void EditorViewModel::endGizmoScaleDrag()
     return;
   }
 
+  const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+  auto hosts = projectService_->settleGizmoDrag(idx, volIdx >= 0, m_gizmoScaleStartBottoms);
+  if (volIdx >= 0)
+    invalidateSliceResultsForPlates(projectService_->platesForObjectInstances(idx));
   if (m_undoManager)
   {
-    const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+    const QVector3D landedPos = readTargetPos(projectService_, idx, volIdx);
     const QVector3D rot = readTargetRot(projectService_, idx, volIdx);
     auto *cmd = createTargetTransformCommand(idx, volIdx, pos, rot, m_gizmoScaleDragStartScale,
-                                             pos, rot, finalScale, projectService_);
+                                             landedPos, rot, finalScale, projectService_, std::move(hosts));
     if (m_undoManager->isInMacro()) {
       m_undoManager->push(cmd);
     } else {

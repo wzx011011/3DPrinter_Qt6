@@ -845,6 +845,7 @@ QString QmlUiAuditTests::readSource(const QString &relativePath) const
         readExactFile(QStringLiteral("src/core/services/project/ProjectModelStore.cpp")),
         readExactFile(QStringLiteral("src/core/services/project/ProjectSnapshotStore.cpp")),
         readExactFile(QStringLiteral("src/core/services/project/ProjectIOService.cpp")),
+        readExactFile(QStringLiteral("src/core/services/project/ObjectPlacement.cpp")),
         readExactFile(QStringLiteral("src/core/services/project/Project3mfSidecars.cpp")),
         readExactFile(QStringLiteral("src/core/services/project/Project3mfPersistence.cpp")),
         readExactFile(QStringLiteral("src/core/services/project/ProjectEmbossService.cpp")),
@@ -2513,8 +2514,6 @@ void QmlUiAuditTests::prepareViewportContextMenuWorkflowIsCppOwned()
                && projectService.contains(QStringLiteral("handy_models")),
            "Handy-model actions must use deployed upstream resources through C++");
   QVERIFY2(menuComponent.contains(QStringLiteral("dropSelectedObjectsToBed"))
-               // 0632bae8: toggleSelectedObjectsAutoDrop removed (v5.11, no
-               // per-instance auto_drop on this baseline); drop stays.
                && menuComponent.contains(QStringLiteral("subdivideSelectedMesh"))
                && menuComponent.contains(QStringLiteral("convertSelectedObjectUnits"))
                && menuComponent.contains(QStringLiteral("copyContextProcessSettings"))
@@ -12445,6 +12444,7 @@ void QmlUiAuditTests::architectureBoundaryGuards()
       QStringLiteral("src/core/services/project/ProjectModelStore.cpp"),
       QStringLiteral("src/core/services/project/ProjectSnapshotStore.cpp"),
       QStringLiteral("src/core/services/project/ProjectIOService.cpp"),
+      QStringLiteral("src/core/services/project/ObjectPlacement.cpp"),
       QStringLiteral("src/core/services/project/Project3mfSidecars.cpp"),
       QStringLiteral("src/core/services/project/Project3mfPersistence.cpp"),
       QStringLiteral("src/core/services/project/ProjectEmbossService.cpp"),

@@ -197,9 +197,9 @@ CxDialog {
         { key: "Ctrl+Mouse wheel", desc: qsTr("Support/Color Painting: adjust pen radius") },
         { key: "Alt+Mouse wheel", desc: qsTr("Support/Color Painting: adjust section position") }
     ]
-    // Objects List: selection/edit actions bound via QML Shortcut{} in
-    // main.qml (upstream Objects List page, cpp:284-297).
+    // Object-list actions are handled by the tree or the shell shortcuts.
     readonly property var objectsShortcuts: [
+        { key: "D", desc: qsTranslate("PrepareContextMenus", "Auto Drop") },
         { key: "1-9", desc: qsTr("Set extruder number for the objects and parts") },
         { key: root.deleteKey, desc: qsTr("Delete selection") },
         { key: "Escape", desc: qsTr("Deselect all") },
@@ -211,10 +211,6 @@ CxDialog {
         { key: "Ctrl+Shift+P", desc: qsTr("Command palette") },
         { key: "Ctrl+Z", desc: qsTr("Undo") },
         { key: "Ctrl+Y", desc: qsTr("Redo") }
-        // U2: upstream also lists Space / mouse-click rename-in-object-list
-        // (KBShortcutsDialog.cpp:294-296) -- this port has no object-list
-        // panel yet (X6, 2026-10-10 dev plan §6c), so those rows are
-        // dropped until the panel lands with the rename flow.
     ]
     // Preview: slider navigation keys as implemented in
     // PreviewPage.handlePreviewKey (pin Shortcuts.cpp PREVIEW registry +

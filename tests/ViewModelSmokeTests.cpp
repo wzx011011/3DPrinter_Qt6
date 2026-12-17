@@ -10779,6 +10779,17 @@ void ViewModelSmokeTests::mirrorPivotsOnBoundingBoxCenterAndKeepsObjectOnBed()
                           .arg(fitUndone.x()).arg(fitUndone.y()).arg(fitUndone.z())
                           .arg(posBefore.x()).arg(posBefore.y()).arg(posBefore.z())
                           .arg(posUndone.x()).arg(posUndone.y()).arg(posUndone.z())));
+  const auto bottom = [&] { return project.rawModel()->objects[0]->get_instance_min_z(0); };
+  QVERIFY(project.setObjectPosition(0, posBefore.x(), posBefore.y() + 5.0f, posBefore.z()));
+  QVERIFY(qAbs(bottom() - 5.0) < 0.01);
+  editor.mirrorSelectedObjects(2);
+  QVERIFY(qAbs(bottom()) < 0.01);
+  editor.undo();
+  QVERIFY(qAbs(bottom() - 5.0) < 0.01);
+  QVERIFY(editor.toggleSelectionAutoDrop());
+  QVERIFY(!editor.selectionAutoDrop());
+  editor.mirrorSelectedObjects(2);
+  QVERIFY(qAbs(bottom() - 5.0) < 0.01);
 #else
   QSKIP("requires HAS_LIBSLIC3R");
 #endif
@@ -10834,15 +10845,10 @@ void ViewModelSmokeTests::prepareContextMenuActionsAreRealAndPlateScoped()
 
   QCOMPARE(editor.synchronizeViewportContext(0, importedObject, -1, 0, 1), 1);
   QVERIFY(editor.contextActionAvailable(QStringLiteral("drop")));
-  // 0632bae8 baseline: ModelInstance has no auto_drop member; the autoDrop
-  // context action and toggle were removed in v5.11 (ensure_on_bed drops
-  // unconditionally). Drop remains available.
   QVERIFY(editor.contextActionAvailable(QStringLiteral("subdivide")));
   QVERIFY(editor.contextActionAvailable(QStringLiteral("convertUnits")));
   QVERIFY(editor.contextActionAvailable(QStringLiteral("copyProcessSettings")));
 
-  // 0632bae8: objectAutoDrop() is a constant true (no per-instance toggle);
-  // the save/toggle/restore round-trip assertions were removed with the API.
   QVERIFY(project.setObjectPosition(importedObject, 0.0f, 50.0f, 0.0f));
   QVERIFY2(editor.dropSelectedObjectsToBed(), qPrintable(project.lastError()));
   QVERIFY(qAbs(project.rawModel()->objects[size_t(importedObject)]->get_instance_min_z(0)) < 1e-6);
@@ -10912,12 +10918,14 @@ void ViewModelSmokeTests::prepareContextMeshAndUnitActionsUseUpstreamModelOperat
   QVERIFY2(editor.subdivideSelectedMesh(), qPrintable(project.lastError()));
   QVERIFY(project.objectTriangleCount(0) > trianglesBefore);
 
-  // 0632bae8: autoDrop toggle API removed (v5.11); ensure_on_bed drops
-  // unconditionally. The drop path itself is still asserted below.
+  QVERIFY(editor.selectionAutoDrop());
+  QVERIFY(editor.toggleSelectionAutoDrop());
+  QVERIFY(!editor.selectionAutoDrop());
   QVERIFY(project.setObjectPosition(0, 0.0f, 50.0f, 0.0f));
   QVERIFY2(editor.dropSelectedObjectsToBed(), qPrintable(project.lastError()));
   QVERIFY(qAbs(project.rawModel()->objects[0]->get_instance_min_z(0)) < 1e-6);
 
+  QVERIFY(!project.objectAutoDrop(0)); // Manual drop leaves the preference unchanged.
   const double widthBefore = project.rawModel()->objects[0]->raw_mesh_bounding_box().size().x();
   QVERIFY2(editor.convertSelectedObjectUnits(1), qPrintable(project.lastError()));
   const double widthAfter = project.rawModel()->objects[0]->raw_mesh_bounding_box().size().x();
@@ -11244,38 +11252,101 @@ void ViewModelSmokeTests::selectedHintLocalRotationMirrorsSelectionRotation()
 
 void ViewModelSmokeTests::gizmoMoveDragCoalescesIntoSingleUndoCommand()
 {
+#ifdef HAS_LIBSLIC3R
+  struct MoveCase { bool autoDrop; float targetZ; };
+  for (const auto [autoDrop, targetZ] : {MoveCase{true, 0.0f}, MoveCase{false, 0.0f}, MoveCase{true, -7.0f}})
+  {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(editor.selectSourceObject(0));
+    const int sourceObject = editor.selectedSourceObjectIndex();
+    QCOMPARE(sourceObject, 0);
+
+    QVERIFY(editor.selectionAutoDrop());
+    if (!autoDrop)
+      QVERIFY(editor.toggleSelectionAutoDrop());
+    const int initial = undoManager.stack()->index();
+    const QVector3D startPos = project.objectPosition(sourceObject);
+    editor.setObjectPosX(startPos.x() + 1.0f);
+    QCOMPARE(undoManager.stack()->count(), initial + 1);
+
+    const auto bottom = [&project] {
+      return project.rawModel()->objects.at(0)->get_instance_min_z(0);
+    };
+    const QVector3D pos = project.objectPosition(sourceObject);
+    QVERIFY(project.setObjectPosition(sourceObject, pos.x(), pos.y() + targetZ - float(bottom()), pos.z()));
+    const QVector3D dragStartPos = project.objectPosition(sourceObject);
+    QVERIFY(qAbs(bottom() - targetZ) < 1e-5);
+    editor.beginGizmoMoveDrag();
+    editor.applyGizmoMoveDelta(10.0f, 0.0f, 0.0f);
+    editor.applyGizmoMoveDelta(0.0f, 5.0f, 0.0f);
+    const double beforeRelease = bottom();
+    QVERIFY(qAbs(beforeRelease - (targetZ + 5.0)) < 1e-5);
+    editor.endGizmoMoveDrag();
+    const bool snap = autoDrop && beforeRelease > Slic3r::SINKING_Z_THRESHOLD;
+    const QVector3D expectedPos = dragStartPos + QVector3D(10.0f, snap ? 0.0f : 5.0f, 0.0f);
+    const double expectedZ = snap ? 0.0 : beforeRelease;
+    QVERIFY(qAbs(bottom() - expectedZ) < 1e-5);
+
+    QCOMPARE(project.objectPosition(sourceObject), expectedPos);
+    QCOMPARE(undoManager.stack()->count(), initial + 2);
+    QVERIFY(undoManager.canUndo());
+
+    undoManager.undo();
+    QVERIFY(qAbs(bottom() - targetZ) < 1e-5);
+    QCOMPARE(project.objectPosition(sourceObject), dragStartPos);
+    QVERIFY(undoManager.canRedo());
+
+    undoManager.redo();
+    QVERIFY(qAbs(bottom() - expectedZ) < 1e-5);
+    QCOMPARE(project.objectPosition(sourceObject), expectedPos);
+    QCOMPARE(undoManager.stack()->count(), initial + 2);
+  }
+
+  // A part is shared by its hosts. One undo must recover their distinct
+  // offsets as well as the local transform, even when both land at Z=0.
   ProjectService project;
   SliceService slice(&project);
   EditorViewModel editor(&project, &slice);
-  UndoRedoManager undoManager;
-  editor.setUndoRedoManager(&undoManager);
-
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
   QVERIFY(editor.addPrimitiveToPlate(0));
   QVERIFY(editor.selectSourceObject(0));
-  const int sourceObject = editor.selectedSourceObjectIndex();
-  QCOMPARE(sourceObject, 0);
-
-  const QVector3D startPos = project.objectPosition(sourceObject);
-  editor.setObjectPosX(startPos.x() + 1.0f);
-  QCOMPARE(undoManager.stack()->count(), 1);
-  const QVector3D dragStartPos = project.objectPosition(sourceObject);
-
+  QVERIFY(editor.addSelectedInstance());
+  auto *object = project.rawModel()->objects.at(0);
+  QCOMPARE(object->instances.size(), size_t(2));
+  object->translate_instance(1, Slic3r::Vec3d(0, 0, 3));
+  editor.selectVolumeBySource(0, 0);
+  QVERIFY(editor.hasSingleVolumeSelection());
+  const auto original = project.volumePosition(0, 0);
+  const auto initial = undo.stack()->index();
+  const double a = object->get_instance_min_z(0);
+  const double b = object->get_instance_min_z(1);
+  QVERIFY(qAbs(a - b) > 1.0);
   editor.beginGizmoMoveDrag();
-  editor.applyGizmoMoveDelta(10.0f, 0.0f, 0.0f);
-  editor.applyGizmoMoveDelta(0.0f, 5.0f, 0.0f);
+  editor.applyGizmoMoveDelta(0, 5, 0);
   editor.endGizmoMoveDrag();
-
-  QCOMPARE(project.objectPosition(sourceObject), dragStartPos + QVector3D(10.0f, 5.0f, 0.0f));
-  QCOMPARE(undoManager.stack()->count(), 2);
-  QVERIFY(undoManager.canUndo());
-
-  undoManager.undo();
-  QCOMPARE(project.objectPosition(sourceObject), dragStartPos);
-  QVERIFY(undoManager.canRedo());
-
-  undoManager.redo();
-  QCOMPARE(project.objectPosition(sourceObject), dragStartPos + QVector3D(10.0f, 5.0f, 0.0f));
-  QCOMPARE(undoManager.stack()->count(), 2);
+  QCOMPARE(undo.stack()->index(), initial + 1);
+  const auto moved = project.volumePosition(0, 0);
+  QVERIFY(moved != original);
+  QVERIFY(qAbs(object->get_instance_min_z(0)) < 1e-5);
+  QVERIFY(qAbs(object->get_instance_min_z(1)) < 1e-5);
+  undo.undo();
+  QCOMPARE(project.volumePosition(0, 0), original);
+  QVERIFY(qAbs(object->get_instance_min_z(0) - a) < 1e-5);
+  QVERIFY(qAbs(object->get_instance_min_z(1) - b) < 1e-5);
+  undo.redo();
+  QCOMPARE(project.volumePosition(0, 0), moved);
+  QVERIFY(qAbs(object->get_instance_min_z(0)) < 1e-5);
+  QVERIFY(qAbs(object->get_instance_min_z(1)) < 1e-5);
+#else
+  QSKIP("Gizmo placement requires HAS_LIBSLIC3R");
+#endif
 }
 
 // Upstream GizmoObjectManipulation reset buttons: "reset relative" returns
@@ -11518,87 +11589,151 @@ void ViewModelSmokeTests::addRemoveSelectedInstanceChangesInstanceCount()
 
 void ViewModelSmokeTests::gizmoRotateDragCoalescesIntoSingleUndoCommand()
 {
-  ProjectService project;
-  SliceService slice(&project);
-  EditorViewModel editor(&project, &slice);
-  UndoRedoManager undoManager;
-  editor.setUndoRedoManager(&undoManager);
+#ifdef HAS_LIBSLIC3R
+  for (const bool sinking : {false, true})
+  {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
 
-  QVERIFY(editor.addPrimitiveToPlate(0));
-  QVERIFY(editor.selectSourceObject(0));
-  const int sourceObject = editor.selectedSourceObjectIndex();
-  QCOMPARE(sourceObject, 0);
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(editor.selectSourceObject(0));
+    const int sourceObject = editor.selectedSourceObjectIndex();
+    QCOMPARE(sourceObject, 0);
 
-  const QVector3D startRot = project.objectRotation(sourceObject);
-  editor.setObjectRotZ(startRot.z() + 5.0f);
-  QCOMPARE(undoManager.stack()->count(), 1);
-  const QVector3D dragStartRot = project.objectRotation(sourceObject);
-  const QVector3D expectedRot = project.composeAxisRotation(sourceObject, -1, 0.0f, -45.0f, 0.0f, 0);
+    QVERIFY(editor.selectionAutoDrop());
+    const QVector3D startRot = project.objectRotation(sourceObject);
+    editor.setObjectRotZ(startRot.z() + 5.0f);
+    QCOMPARE(undoManager.stack()->count(), 1);
+    const QVector3D dragStartRot = project.objectRotation(sourceObject);
+    const QVector3D expectedRot = project.composeAxisRotation(sourceObject, -1, 0.0f, -45.0f, 0.0f, 0);
 
-  editor.beginGizmoRotateDrag();
-  editor.applyGizmoRotateDelta(3, float(M_PI) / 6.0f);
-  editor.applyGizmoRotateDelta(3, float(M_PI) / 12.0f);
-  editor.endGizmoRotateDrag();
+    const auto bottom = [&project] {
+      return project.rawModel()->objects.at(0)->get_instance_min_z(0);
+    };
+    const QVector3D pos = project.objectPosition(sourceObject);
+    const float targetZ = sinking ? -7.0f : 0.0f;
+    QVERIFY(project.setObjectPosition(sourceObject, pos.x(), pos.y() + targetZ - float(bottom()), pos.z()));
+    const QVector3D dragStartPos = project.objectPosition(sourceObject);
+    QVERIFY(qAbs(bottom() - targetZ) < 1e-5);
+    editor.beginGizmoRotateDrag();
+    editor.applyGizmoRotateDelta(3, float(M_PI) / 6.0f);
+    editor.applyGizmoRotateDelta(3, float(M_PI) / 12.0f);
+    const double beforeRelease = bottom();
+    QVERIFY(beforeRelease < Slic3r::SINKING_Z_THRESHOLD);
+    editor.endGizmoRotateDrag();
+    const bool snap = !sinking;
+    const QVector3D expectedPos = dragStartPos + QVector3D(0.0f, snap ? -float(beforeRelease) : 0.0f, 0.0f);
+    QVERIFY((project.objectPosition(sourceObject) - expectedPos).length() < 1e-5f);
+    const double expectedZ = snap ? 0.0 : beforeRelease;
+    QVERIFY(qAbs(bottom() - expectedZ) < 1e-5);
 
-  // AXES-ROT: the depth ring (scene axis 3) rotates around World Y by -45 deg
-  // via exact SO(3) composition Ry(-45) * Rz(5).
-  const QVector3D actualRot = project.objectRotation(sourceObject);
-  QVERIFY(qAbs(actualRot.x() - expectedRot.x()) < 1e-4f);
-  QVERIFY(qAbs(actualRot.y() - expectedRot.y()) < 1e-4f);
-  QVERIFY(qAbs(actualRot.z() - expectedRot.z()) < 1e-4f);
-  QCOMPARE(undoManager.stack()->count(), 2);
-  QVERIFY(undoManager.canUndo());
+    // AXES-ROT: the depth ring (scene axis 3) rotates around World Y by -45 deg
+    // via exact SO(3) composition Ry(-45) * Rz(5).
+    const QVector3D actualRot = project.objectRotation(sourceObject);
+    QVERIFY(qAbs(actualRot.x() - expectedRot.x()) < 1e-4f);
+    QVERIFY(qAbs(actualRot.y() - expectedRot.y()) < 1e-4f);
+    QVERIFY(qAbs(actualRot.z() - expectedRot.z()) < 1e-4f);
+    QCOMPARE(undoManager.stack()->count(), 2);
+    QVERIFY(undoManager.canUndo());
 
-  undoManager.undo();
-  QCOMPARE(project.objectRotation(sourceObject), dragStartRot);
-  QVERIFY(undoManager.canRedo());
+    undoManager.undo();
+    QVERIFY(qAbs(bottom() - targetZ) < 1e-5);
+    QCOMPARE(project.objectPosition(sourceObject), dragStartPos);
+    QCOMPARE(project.objectRotation(sourceObject), dragStartRot);
+    QVERIFY(undoManager.canRedo());
 
-  undoManager.redo();
-  const QVector3D redoRot = project.objectRotation(sourceObject);
-  QVERIFY(qAbs(redoRot.x() - expectedRot.x()) < 1e-4f);
-  QVERIFY(qAbs(redoRot.y() - expectedRot.y()) < 1e-4f);
-  QVERIFY(qAbs(redoRot.z() - expectedRot.z()) < 1e-4f);
-  QCOMPARE(undoManager.stack()->count(), 2);
+    undoManager.redo();
+    QVERIFY(qAbs(bottom() - expectedZ) < 1e-5);
+    QVERIFY((project.objectPosition(sourceObject) - expectedPos).length() < 1e-5f);
+    const QVector3D redoRot = project.objectRotation(sourceObject);
+    QVERIFY(qAbs(redoRot.x() - expectedRot.x()) < 1e-4f);
+    QVERIFY(qAbs(redoRot.y() - expectedRot.y()) < 1e-4f);
+    QVERIFY(qAbs(redoRot.z() - expectedRot.z()) < 1e-4f);
+    QCOMPARE(undoManager.stack()->count(), 2);
+  }
+#else
+  QSKIP("Gizmo placement requires HAS_LIBSLIC3R");
+#endif
 }
 
 void ViewModelSmokeTests::gizmoScaleDragCoalescesIntoSingleUndoCommand()
 {
-  ProjectService project;
-  SliceService slice(&project);
-  EditorViewModel editor(&project, &slice);
-  UndoRedoManager undoManager;
-  editor.setUndoRedoManager(&undoManager);
+#ifdef HAS_LIBSLIC3R
+  struct ScaleCase { int axis; bool sinking; };
+  for (const auto [axis, sinking] : {ScaleCase{1, false}, ScaleCase{2, false}, ScaleCase{2, true}})
+  {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
 
-  QVERIFY(editor.addPrimitiveToPlate(0));
-  QVERIFY(editor.selectSourceObject(0));
-  editor.setUniformScale(false);
-  const int sourceObject = editor.selectedSourceObjectIndex();
-  QCOMPARE(sourceObject, 0);
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(editor.selectSourceObject(0));
+    editor.setUniformScale(false);
+    const int sourceObject = editor.selectedSourceObjectIndex();
+    QCOMPARE(sourceObject, 0);
 
-  const QVector3D startScale = project.objectScale(sourceObject);
-  editor.setObjectScaleX(startScale.x() * 1.1f);
-  QCOMPARE(undoManager.stack()->count(), 1);
-  const QVector3D dragStartScale = project.objectScale(sourceObject);
+    QVERIFY(editor.selectionAutoDrop());
+    const QVector3D startScale = project.objectScale(sourceObject);
+    editor.setObjectScaleX(startScale.x() * 1.1f);
+    QCOMPARE(undoManager.stack()->count(), 1);
+    const QVector3D dragStartScale = project.objectScale(sourceObject);
 
-  editor.beginGizmoScaleDrag();
-  editor.applyGizmoScaleFactor(1, 1.2f);
-  editor.applyGizmoScaleFactor(1, 1.25f);
-  editor.endGizmoScaleDrag();
+    const auto bottom = [&project] {
+      return project.rawModel()->objects.at(0)->get_instance_min_z(0);
+    };
+    // The primitive starts at Z=0. Put the instance pivot above the
+    // bottom so Z scaling really moves the bottom before release.
+    if (axis == 2) {
+      const QVector3D part = project.volumePosition(sourceObject, 0);
+      QVERIFY(project.setVolumePosition(sourceObject, 0, part.x(), part.y() - 5.0f, part.z()));
+    }
+    const QVector3D pos = project.objectPosition(sourceObject);
+    const float targetZ = sinking ? -7.0f : 0.0f;
+    QVERIFY(project.setObjectPosition(sourceObject, pos.x(), pos.y() + targetZ - float(bottom()), pos.z()));
+    const QVector3D dragStartPos = project.objectPosition(sourceObject);
+    QVERIFY(qAbs(bottom() - targetZ) < 1e-5);
+    editor.beginGizmoScaleDrag();
+    editor.applyGizmoScaleFactor(axis, 1.2f);
+    editor.applyGizmoScaleFactor(axis, 1.25f);
+    const double beforeRelease = bottom();
+    if (axis == 2)
+      QVERIFY(beforeRelease < Slic3r::SINKING_Z_THRESHOLD);
+    else
+      QVERIFY(qAbs(beforeRelease) < 1e-5);
+    editor.endGizmoScaleDrag();
+    const bool snap = !sinking;
+    const QVector3D expectedPos = dragStartPos + QVector3D(0.0f, snap ? -float(beforeRelease) : 0.0f, 0.0f);
+    QVERIFY((project.objectPosition(sourceObject) - expectedPos).length() < 1e-5f);
+    const double expectedZ = snap ? 0.0 : beforeRelease;
+    QVERIFY(qAbs(bottom() - expectedZ) < 1e-5);
 
-  const QVector3D expectedScale(dragStartScale.x() * 1.5f,
-                                dragStartScale.y(),
-                                dragStartScale.z());
-  QCOMPARE(project.objectScale(sourceObject), expectedScale);
-  QCOMPARE(undoManager.stack()->count(), 2);
-  QVERIFY(undoManager.canUndo());
+    const QVector3D expectedScale(dragStartScale.x() * (axis == 1 ? 1.5f : 1.0f),
+                                  dragStartScale.y(),
+                                  dragStartScale.z() * (axis == 2 ? 1.5f : 1.0f));
+    QCOMPARE(project.objectScale(sourceObject), expectedScale);
+    QCOMPARE(undoManager.stack()->count(), 2);
+    QVERIFY(undoManager.canUndo());
 
-  undoManager.undo();
-  QCOMPARE(project.objectScale(sourceObject), dragStartScale);
-  QVERIFY(undoManager.canRedo());
+    undoManager.undo();
+    QVERIFY(qAbs(bottom() - targetZ) < 1e-5);
+    QCOMPARE(project.objectPosition(sourceObject), dragStartPos);
+    QCOMPARE(project.objectScale(sourceObject), dragStartScale);
+    QVERIFY(undoManager.canRedo());
 
-  undoManager.redo();
-  QCOMPARE(project.objectScale(sourceObject), expectedScale);
-  QCOMPARE(undoManager.stack()->count(), 2);
+    undoManager.redo();
+    QVERIFY(qAbs(bottom() - expectedZ) < 1e-5);
+    QVERIFY((project.objectPosition(sourceObject) - expectedPos).length() < 1e-5f);
+    QCOMPARE(project.objectScale(sourceObject), expectedScale);
+    QCOMPARE(undoManager.stack()->count(), 2);
+  }
+#else
+  QSKIP("Gizmo placement requires HAS_LIBSLIC3R");
+#endif
 }
 
 void ViewModelSmokeTests::prepareWorkflowGatesExposeSourceTruthState()
@@ -24038,6 +24173,90 @@ void ViewModelSmokeTests::multiFileImportGroupingModes()
     QVERIFY2(qAbs(pb.x() - pa.x()) < 0.5f && qAbs(pb.z() - pa.z()) < 0.5f,
              "STL imports are centered per file (upstream libslic3r behavior)");
     QVERIFY2(qAbs(pa.y()) < 0.5f, "no-drop must keep authored Z (instance GL y ~ 0 for centered cube)");
+  }
+
+  // Selection::get_auto_drop returns false for a mixed selection. Enabling
+  // it lands the selected objects and records one undo step for the batch.
+  {
+    Stack s;
+    const QString fileC = writeCube(QStringLiteral("cube_c.stl"), 60.0f, -30.0f);
+    QVERIFY(!fileC.isEmpty());
+    QVERIFY(s.editor.addFilesToCurrentPlateGrouped({fileA, fileB, fileC}, false, false));
+    QCOMPARE(s.project.modelCount(), 3);
+    // Imported STLs can already touch the bed. Lift the two targets to
+    // distinct, deterministic heights before toggling the selection.
+    QVERIFY(s.project.setObjectPosition(0, 30.0f, 25.0f, -30.0f));
+    QVERIFY(s.project.setObjectPosition(1, 70.0f, 35.0f, -70.0f));
+    const auto bottom = [&s](int index) {
+      return s.project.rawModel()->objects.at(size_t(index))->get_instance_min_z(0);
+    };
+    const QVector3D beforeA = s.project.objectPosition(0);
+    const QVector3D beforeB = s.project.objectPosition(1);
+    const QVector3D beforeC = s.project.objectPosition(2);
+    const double bottomA = bottom(0);
+    const double bottomB = bottom(1);
+    QVERIFY(qAbs(bottomA) > 1.0);
+    QVERIFY(qAbs(bottomB) > 1.0);
+    QVERIFY(s.editor.selectSourceObject(0));
+    QVERIFY(!s.editor.selectionAutoDrop());
+    const int initial = s.undo.stack()->index();
+    QVERIFY(s.editor.toggleSelectionAutoDrop());
+    QCOMPARE(s.undo.stack()->index(), initial + 1);
+    QVERIFY(s.editor.selectionAutoDrop());
+    QVERIFY(s.project.objectAutoDrop(0));
+    QVERIFY(qAbs(bottom(0)) < 1e-6);
+    QVERIFY(!s.project.objectAutoDrop(1));
+    QCOMPARE(s.project.objectPosition(1), beforeB);
+    QCOMPARE(bottom(1), bottomB);
+
+    s.editor.toggleSourceObjectSelection(1);
+    QCOMPARE(s.editor.selectedSourceObjectIndices(), QVariantList({0, 1}));
+    QVERIFY(!s.editor.selectionAutoDrop());
+    QVERIFY(s.editor.toggleSelectionAutoDrop());
+    QCOMPARE(s.undo.stack()->index(), initial + 2);
+    QVERIFY(s.editor.selectionAutoDrop());
+    QVERIFY(s.project.objectAutoDrop(0));
+    QVERIFY(s.project.objectAutoDrop(1));
+    QVERIFY(qAbs(bottom(0)) < 1e-6);
+    QVERIFY(qAbs(bottom(1)) < 1e-6);
+    QVERIFY(!s.project.objectAutoDrop(2));
+    QCOMPARE(s.project.objectPosition(2), beforeC);
+
+    s.editor.undo();
+    QVERIFY(s.project.objectAutoDrop(0));
+    QVERIFY(qAbs(bottom(0)) < 1e-6);
+    QVERIFY(!s.project.objectAutoDrop(1));
+    QCOMPARE(s.project.objectPosition(1), beforeB);
+    QCOMPARE(bottom(1), bottomB);
+    s.editor.undo();
+    QVERIFY(!s.project.objectAutoDrop(0));
+    QCOMPARE(s.project.objectPosition(0), beforeA);
+    QCOMPARE(bottom(0), bottomA);
+    s.editor.redo();
+    QVERIFY(s.project.objectAutoDrop(0));
+    QVERIFY(qAbs(bottom(0)) < 1e-6);
+    QVERIFY(!s.project.objectAutoDrop(1));
+    QCOMPARE(s.project.objectPosition(1), beforeB);
+    QCOMPARE(bottom(1), bottomB);
+    s.editor.redo();
+    QVERIFY(s.project.objectAutoDrop(0));
+    QVERIFY(s.project.objectAutoDrop(1));
+    QVERIFY(qAbs(bottom(0)) < 1e-6);
+    QVERIFY(qAbs(bottom(1)) < 1e-6);
+    QVERIFY(!s.project.objectAutoDrop(2));
+    QCOMPARE(s.project.objectPosition(2), beforeC);
+
+    const QString saved = tempDir.filePath(QStringLiteral("auto-drop.3mf"));
+    QVERIFY2(s.project.saveProject(saved), qPrintable(s.project.lastError()));
+    ProjectService reopened;
+    QSignalSpy loaded(&reopened, &ProjectService::loadFinished);
+    QVERIFY(reopened.loadProject(saved));
+    QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 20000);
+    QVERIFY2(loaded.first().first().toBool(), qPrintable(reopened.lastError()));
+    QCOMPARE(reopened.modelCount(), 3);
+    QVERIFY(reopened.objectAutoDrop(0));
+    QVERIFY(reopened.objectAutoDrop(1));
+    QVERIFY(!reopened.objectAutoDrop(2));
   }
 
   // 2) Separate objects with auto-drop: each instance lands on the bed.
