@@ -11273,7 +11273,8 @@ void QmlUiAuditTests::viewMenuShortcutsAndImportSourceAudit()
       QStringLiteral("sequence: \"Ctrl+4\""), QStringLiteral("sequence: \"Ctrl+5\""),
       QStringLiteral("sequence: \"Ctrl+6\""), QStringLiteral("sequence: \"Ctrl+N\""),
       QStringLiteral("sequence: \"Ctrl+Shift+S\""), QStringLiteral("sequence: \"Ctrl+A\""),
-      QStringLiteral("sequence: \"Esc\""), QStringLiteral("sequence: \"Ctrl+P\""),
+      QStringLiteral("sequence: \"Esc\""),
+      QStringLiteral(R"(sequence: Qt.platform.os === "osx" ? "Ctrl+," : "Ctrl+P")"),
       QStringLiteral("sequence: \"Ctrl+D\""), QStringLiteral("sequence: \"Ctrl+G\"")};
   for (const QString &sequence : requiredSequences)
   {
@@ -11285,8 +11286,10 @@ void QmlUiAuditTests::viewMenuShortcutsAndImportSourceAudit()
            "VIEW-02: Ctrl+A must call selectAllVisibleObjects");
   QVERIFY2(mainQml.contains(QStringLiteral("clearObjectSelection()")),
            "VIEW-02: Esc must call clearObjectSelection");
-  QVERIFY2(mainQml.contains(QStringLiteral("preferencesDialog.open()")),
-           "VIEW-02: Ctrl+P must open Preferences (upstream KBShortcutsDialog.cpp:197)");
+  QVERIFY2(mainQml.contains(QStringLiteral("onActivated: preferencesDialog.open()")),
+           "VIEW-02: the platform shortcut must open Preferences (Shortcuts.cpp:164)");
+  QVERIFY2(kbDialog.contains(QStringLiteral(R"(key: Qt.platform.os === "osx" ? "⌘," : "Ctrl+P")")),
+           "VIEW-02: Preferences help must show Command+comma on macOS and Ctrl+P elsewhere");
   QVERIFY2(mainQml.contains(QStringLiteral("Backend.editorViewModel.clearWorkspace()")),
            "VIEW-02: delete-all confirm must run EditorViewModel::clearWorkspace");
   QVERIFY2(mainQml.contains(QStringLiteral("requestExportGcode3mf(")),

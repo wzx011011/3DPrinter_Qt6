@@ -9,6 +9,19 @@ Item {
     required property var setGizmoIfAvailable
     required property var confirmDeleteFn
 
+    // Shared by the window shortcut (including object tree focus) and
+    // canvas events. Active tool selections take priority over the object.
+    function handleDeleteKey() {
+        if (!root.editorVm)
+            return
+        if (root.viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoBrimEars)
+            root.editorVm.deleteSelectedBrimEarPoints()
+        else if (root.editorVm.advCutConnectors && root.editorVm.advancedCutSelectedConnectorCount > 0)
+            root.editorVm.deleteSelectedCutConnectors()
+        else if (root.editorVm.hasSelection)
+            root.confirmDeleteFn()
+    }
+
     function handleCanvasKey(event) {
         if (!root.editorVm)
             return
@@ -86,16 +99,7 @@ Item {
             break
         case Qt.Key_Delete:
         case Qt.Key_Backspace:
-            // AU-3 review: in BrimEars mode Delete removes selected ear
-            // points (upstream gizmo Delete action), not objects.
-            if (viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoBrimEars) {
-                root.editorVm.deleteSelectedBrimEarPoints()
-                event.accepted = true
-                break
-            }
-            // Phase 169 (XD-01): confirm before deleting selection (was
-            // firing immediately — Delete is too easy to hit accidentally).
-            root.confirmDeleteFn()
+            root.handleDeleteKey()
             event.accepted = true
             break
         case Qt.Key_Escape:

@@ -76,14 +76,13 @@ CxDialog {
         { key: "Ctrl+Shift+G", desc: qsTr("Print plate") },
         // Cut/Copy/Paste are PLATER|OBJECT_LIST context upstream
         // (Shortcuts.cpp:81-83): they live on the Prepare page below.
-        { key: "Ctrl+P", desc: qsTr("Preferences") },
+        { key: Qt.platform.os === "osx" ? "⌘," : "Ctrl+P", desc: qsTr("Preferences") },
         // Physical Control on macOS (Shortcuts.cpp:33-36, KeyChord.cpp:308-310).
         { key: Qt.platform.os === "osx" ? "⌃Tab" : "Ctrl+Tab", desc: qsTr("Switch to the next tab") },
         { key: Qt.platform.os === "osx" ? "⌃⇧Tab" : "Ctrl+Shift+Tab", desc: qsTr("Switch to the previous tab") },
         // PrintHostQueue (Shortcuts.cpp:72): the print-host upload queue
         // dialog (PrintHostQueueDialogHost).
         { key: "Ctrl+J", desc: qsTr("Print host upload queue") },
-        { key: "Del", desc: qsTr("Delete selected") },
         { key: "?", desc: qsTr("Show keyboard shortcuts list") },
         // Pin SpeedDial is GLOBAL (Shortcuts.cpp:184): Space opens the
         // action search from any page unless a control keeps Space or
@@ -96,7 +95,9 @@ CxDialog {
     // mouse-action mapping reflects the default navigation style
     // (RhiViewport.cpp:1755-1763: left drag orbits, middle drag pans, wheel
     // zooms); Shift+R and the 2-digit filament form are OWzx extensions.
+    readonly property string deleteKey: Qt.platform.os === "osx" ? "⌫ / ⌦" : "Delete"
     readonly property var prepareShortcuts: [
+        { key: root.deleteKey, desc: qsTr("Delete selected") },
         { key: "Left mouse button", desc: qsTr("Rotate View") },
         { key: "Middle mouse button", desc: qsTr("Pan View") },
         // U2: right-drag pans in this port (RhiViewport.cpp CAM-PARITY
@@ -200,7 +201,7 @@ CxDialog {
     // main.qml (upstream Objects List page, cpp:284-297).
     readonly property var objectsShortcuts: [
         { key: "1-9", desc: qsTr("Set extruder number for the objects and parts") },
-        { key: "Delete", desc: qsTr("Delete selection") },
+        { key: root.deleteKey, desc: qsTr("Delete selection") },
         { key: "Escape", desc: qsTr("Deselect all") },
         { key: "Ctrl+C", desc: qsTr("Copy selection") },
         { key: "Ctrl+V", desc: qsTr("Paste") },

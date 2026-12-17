@@ -60,6 +60,7 @@ Item {
     // to confirm before firing. See dialogs/ConfirmDialog.qml.
     ConfirmDialog {
         id: deleteConfirm
+        objectName: "prepareDeleteConfirm"
         dialogTitle: qsTr("删除选中")
         message: qsTr("确定要删除选中的对象吗？可通过撤销（Ctrl+Z）恢复。")
         confirmText: qsTr("删除")
@@ -336,6 +337,10 @@ Item {
     // (MainFrame/KBShortcutsDialog.cpp global list). A focused text field
     // never reaches here because it consumes character keys first, which
     // matches the upstream IsTextFocused gate.
+    function handleDeleteKey() {
+        keyboardHandler.handleDeleteKey()
+    }
+
     function handleCanvasKey(event) {
         keyboardHandler.handleCanvasKey(event)
     }

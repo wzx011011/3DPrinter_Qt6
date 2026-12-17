@@ -102,6 +102,12 @@
 
 namespace {
 
+#ifdef Q_OS_MACOS
+constexpr auto kPreferencesKey = Qt::Key_Comma;
+#else
+constexpr auto kPreferencesKey = Qt::Key_P;
+#endif
+
 constexpr int kViewportWidth = 1440;
 constexpr int kViewportHeight = 900;
 
@@ -410,7 +416,7 @@ private slots:
   void cutByContourPanelGatingAndReset();
   // 5.2 batch C (section 4.3 + D5/D6): the shell shortcut context routing in the
   // real main window -- GLOBAL chords reachable from every page
-  // (Ctrl+Tab/Ctrl+Shift+Tab cycles, Ctrl+P/Esc, Ctrl+J, Ctrl+R slice
+  // (Ctrl+Tab/Ctrl+Shift+Tab cycles, Preferences/Esc, Ctrl+J, Ctrl+R slice
   // gating), CANVAS chords Ctrl+0..7 gated to Prepare/Preview and routed
   // to the active viewport, PLATER chords (undo/redo/delete/cut/copy/
   // paste/clone/select-all) dead outside Prepare with a live selection,
@@ -8192,7 +8198,7 @@ void QmlInteractiveUiTests::sendToHostDialogDispatchesAndUploadsSlicedPlate()
 // (Shortcuts.cpp GLOBAL/PLATER/PREVIEW/CANVAS + ShortcutRegistry::match) and
 // wx delivers keys through the focused child, so:
 //   - GLOBAL chords act from any page (Ctrl+Tab/Ctrl+Shift+Tab page cycles,
-//     Ctrl+P preferences, Ctrl+J upload queue), with the slice chord gated
+//     Preferences, Ctrl+J upload queue), with the slice chord gated
 //     by sliceability;
 //   - CANVAS chords (Ctrl+0..7 camera presets) fire only while a canvas page
 //     (Prepare/Preview) owns the window and re-aim the ACTIVE viewport
@@ -8354,13 +8360,14 @@ void QmlInteractiveUiTests::shellShortcutContextRouting()
   QCOMPARE(backend_->property("currentPage").toInt(), tpDevice);
   setPageSetting(QStringLiteral("enable_multi_machine"), QVariant(false));
 
-  // -- 2. GLOBAL: Ctrl+P opens Preferences from any page and Esc closes it;
+  // -- 2. GLOBAL: The platform shortcut opens Preferences from any page and Esc closes it;
   // Ctrl+J opens the upload queue from any page. While a dialog holds the
   // Overlay, both chords stand down (popupHoldsFocus -- upstream modal
   // dialogs eat the frame accelerators), and neither re-opens nor steals.
-  QObject *prefsShortcut = shortcutFor(QStringLiteral("Ctrl+P"));
+  QObject *prefsShortcut = shortcutFor(
+      QKeySequence(Qt::ControlModifier | kPreferencesKey).toString(QKeySequence::PortableText));
   QObject *queueShortcut = shortcutFor(QStringLiteral("Ctrl+J"));
-  QVERIFY2(prefsShortcut != nullptr, "Ctrl+P shortcut must be registered");
+  QVERIFY2(prefsShortcut != nullptr, "Preferences shortcut must be registered");
   QVERIFY2(queueShortcut != nullptr, "Ctrl+J shortcut must be registered");
   QObject *prefsHost = window->findChild<QObject *>(QStringLiteral("preferencesDialogHost"));
   QVERIFY2(prefsHost != nullptr, "preferencesDialogHost must exist");
@@ -8369,24 +8376,26 @@ void QmlInteractiveUiTests::shellShortcutContextRouting()
   const auto hostDialogVisible = [&](QObject *host) {
     // CxDialogHost is a Loader (the dialog is `item`); the queue dialog is a
     // direct Popup child of the window (the host IS the dialog).
-    QObject *item = host->property("item").value<QObject *>();
-    if (!item)
-      item = host;
-    return item->property("visible").toBool();
+    QObject *item = host == prefsHost ? host->property("item").value<QObject *>() : host;
+    return item && item->property("visible").toBool();
   };
 
   for (int page : {tpHome, tpCalibration}) {
     selectTab(page);
     QVERIFY2(enabled(prefsShortcut) && enabled(queueShortcut),
              "the dialog chords are GLOBAL: enabled on every page");
-    fire(prefsShortcut);
+#ifdef Q_OS_MACOS
+    QTest::keyClick(window, Qt::Key_P, Qt::ControlModifier);
+    QVERIFY(!hostDialogVisible(prefsHost));
+#endif
+    QTest::keyClick(window, kPreferencesKey, Qt::ControlModifier);
     QTRY_VERIFY_WITH_TIMEOUT(hostDialogVisible(prefsHost), 5000);
     // The open dialog eats the accelerators: no double-open, no steal. The
     // singleton host (objectName lookup) plus the gate above is the whole
     // anti-double-open contract: a second chord cannot conjure a second
     // instance when the chord is disabled and the host is a Loader singleton.
     QVERIFY2(!enabled(prefsShortcut) && !enabled(queueShortcut),
-             "Ctrl+P/Ctrl+J must stand down while a dialog holds focus");
+             "Preferences and upload shortcuts must stand down while a dialog holds focus");
     QTest::keyPress(window, Qt::Key_Escape);
     QCoreApplication::processEvents();
     QTest::qWait(80);
@@ -8526,6 +8535,34 @@ void QmlInteractiveUiTests::shellShortcutContextRouting()
   editor->selectObject(0);
   QCoreApplication::processEvents();
   QCOMPARE(editor->property("selectedObjectCount").toInt(), 1);
+  // The window shortcut must yield to tool-local deletion and never
+  // bypass the Prepare page's confirmation for a regular selection.
+  auto *project = backend_->findChild<ProjectService *>();
+  QVERIFY(project);
+  const auto originalId = project->objectStableId(0);
+  const int previousGizmo = prepareViewport->gizmoMode();
+  prepareViewport->setGizmoMode(RhiViewport::GizmoBrimEars);
+  QVERIFY(project->appendObjectBrimPoint(0, 0.f, 0.f, -10.f, 3.f));
+  editor->selectAllBrimEarPoints();
+  QCOMPARE(project->objectBrimPointCount(0), 1);
+  QTest::keyClick(window, Qt::Key_Delete);
+  QCOMPARE(project->modelCount(), 1);
+  QCOMPARE(project->objectStableId(0), originalId);
+  QCOMPARE(project->objectBrimPointCount(0), 0);
+  prepareViewport->setGizmoMode(previousGizmo);
+  editor->selectObject(0);
+  auto *confirm = window->findChild<QObject *>("prepareDeleteConfirm");
+  QVERIFY(confirm);
+  for (auto key : {Qt::Key_Delete, Qt::Key_Backspace}) {
+    QTest::keyClick(window, key);
+    QTRY_VERIFY(confirm->property("visible").toBool());
+    QTRY_VERIFY(!enabled(shortcutFor(QStringLiteral("Delete"))));
+    QCOMPARE(project->modelCount(), 1);
+    QVERIFY(QMetaObject::invokeMethod(confirm, "reject"));
+    QTRY_VERIFY(!confirm->property("visible").toBool());
+    QCOMPARE(project->objectStableId(0), originalId);
+  }
+
   // A real transform edit pushes an undo step; undo leaves one redo pending.
   editor->applyRelativeMove(5.0f, 0.0f, 0.0f);
   QCoreApplication::processEvents();
@@ -8582,7 +8619,7 @@ void QmlInteractiveUiTests::shellShortcutContextRouting()
       bool decodable = false;
       for (const QString &known : QStringList{
                QStringLiteral("Ctrl+Y"), QStringLiteral("Ctrl+Shift+Z"),
-               nextSequence, prevSequence}) {
+               nextSequence, prevSequence, QStringLiteral("Delete")}) {
         if (shortcutMatches(o, known))
           decodable = true;
       }
@@ -8769,6 +8806,12 @@ void QmlInteractiveUiTests::shellShortcutContextRouting()
   QVERIFY(QMetaObject::invokeMethod(textField, "copy"));
   QCoreApplication::processEvents();
   QCOMPARE(editor->property("hasClipboardContent").toBool(), clipboardBefore);
+  QVERIFY(!enabled(shortcutFor(QStringLiteral("Delete"))));
+  const int objectsBeforeEdit = project->modelCount();
+  QTest::keyClick(window, Qt::Key_Backspace);
+  QCOMPARE(textField->property("text").toString(), QString());
+  QCOMPARE(project->modelCount(), objectsBeforeEdit);
+  QVERIFY(!confirm->property("visible").toBool());
   // Yield the focus back: the chords re-arm and object copy works.
   textField->setProperty("focus", false);
   prepareViewport->forceActiveFocus();
@@ -9555,7 +9598,7 @@ void QmlInteractiveUiTests::navigationPreferencesDriveSharedViewport()
   const auto find = [&](const char *name) {
     return namedVisualChild(window->contentItem(), QString::fromLatin1(name));
   };
-  QTest::keyClick(window, Qt::Key_P, Qt::ControlModifier);
+  QTest::keyClick(window, kPreferencesKey, Qt::ControlModifier);
   QTRY_VERIFY(find("preferenceCategory4") && find("preferenceCategory4")->isVisible());
   QVERIFY(clickItemCenter(window, find("preferenceCategory4")));
   auto *combo = find("cameraNavStyleCombo");
@@ -10101,7 +10144,7 @@ void QmlInteractiveUiTests::aiEntrySettingsAndKeyboardReturn()
   };
   auto *toggle = find("topbarAiToggle");
   QVERIFY(toggle && !toggle->isVisible());
-  QTest::keyClick(window, Qt::Key_P, Qt::ControlModifier);
+  QTest::keyClick(window, kPreferencesKey, Qt::ControlModifier);
   QTRY_VERIFY(find("preferenceCategory9") && find("preferenceCategory9")->isVisible());
   QVERIFY(clickItemCenter(window, find("preferenceCategory9")));
   QCOMPARE(settings->property("prefCategory").toInt(), 9);

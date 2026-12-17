@@ -916,7 +916,7 @@ ApplicationWindow {
 
     // Preferences dialog (2026-10-19): upstream hosts Preferences as a modal
     // dialog opened from the menu, not as a workflow tab. Opened via the
-    // topbar preferencesRequested signal, Ctrl+P, the command palette, and
+    // topbar preferencesRequested signal, platform shortcut, the command palette, and
     // Backend.showPreferencesDialog() (--open-dialog preferences).
     CxDialogHost {
         id: preferencesDialog
@@ -1113,11 +1113,13 @@ ApplicationWindow {
         }
     }
     Shortcut {
-        sequence: "Delete"
+        // On Mac the key marked Delete sends Backspace. Fn+Delete sends Delete.
+        sequences: Qt.platform.os === "osx" ? ["Backspace", "Delete"] : ["Delete"]
         enabled: Backend.currentPage === Backend.tp3DEditor
-                 && Backend.editorViewModel
-                 && Backend.editorViewModel.hasSelection
-        onActivated: Backend.editorViewModel.deleteSelection()
+                 && root.preparePage() && root.preparePage().visible
+                 && Backend.editorViewModel && Backend.editorViewModel.hasSelection
+                 && !root.popupHoldsFocus && !root.textEditHoldFocus
+        onActivated: root.preparePage().handleDeleteKey()
     }
     Shortcut {
         sequence: "Ctrl+I"
@@ -1217,11 +1219,8 @@ ApplicationWindow {
         onActivated: deleteAllConfirm.open()
     }
     Shortcut {
-        // Preferences (upstream Ctrl+P, KBShortcutsDialog.cpp:197 /
-        // MainFrame.cpp:2697). An open dialog eats the accelerator
-        // (popupHoldsFocus, upstream modal semantics): no re-open while the
-        // Preferences (or any other) dialog already holds the Overlay.
-        sequence: "Ctrl+P"
+        // Shortcuts.cpp:37,43,164. Qt maps Ctrl to Command on macOS.
+        sequence: Qt.platform.os === "osx" ? "Ctrl+," : "Ctrl+P"
         enabled: !root.popupHoldsFocus
         onActivated: preferencesDialog.open()
     }

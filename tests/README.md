@@ -704,3 +704,9 @@ macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过�
 - 上游 `Shortcuts.cpp:33–36、179–180` 在 Mac 用物理 Control，避免占用系统的 Command+Tab。`QmlInteractiveUiTests::shellShortcutContextRouting` 按平台核对注册序列，向当前离屏窗口发送 Tab 加 Qt Meta 以及 Tab 加 Qt Meta、Shift，确认从首页进入准备页再返回。核查其他平台仍注册 Qt Ctrl。离屏按键验证不覆盖 macOS 原生窗口焦点和系统快捷键拦截。
 
 首次合跑 `build/mac50verified-SugKUd` 暴露预设包导出用例继承满额通知的问题。复用画布测试的通知清理步骤，在导出前清空前序用例的消息，检查导出后仅有一条通知且含完整中文路径。定向复测 `build/mac50-oKiqpk` 与全量离屏复验 `build/mac50verified-fWe0m6` 通过，29/29 套、Qt Test 合计 1,390 项，零失败、零跳过，按本机规则排除 VisualRegressionTests。磁盘空间不足以重打包，MAC-48 的 DMG 不含本轮变更。
+
+### MAC-51 删除键与 MAC-52 偏好设置
+
+- 上游 `Shortcuts.cpp:38、84` 在 Mac 使用退格，`GLGizmoBrimEars.cpp:513` 优先处理耳点。修复前在 `shellShortcutContextRouting` 导入 Prusa.stl、放置并选中耳点，发送 Delete 后模型数从 1 降为 0，见 `build/mac52-LYveLX/ui.log`。窗口快捷键现与准备页键盘共用工具分派。保留正向 Delete，Mac 同时支持 ⌫。复测耳点清零、模型 ID 和数量不变，普通对象两种按键弹出确认并可取消，弹窗期间快捷键停用，编辑框退格清除所选文字。连接件优先路径与对象树尚未在安装版单独实发按键。
+- 按 `Shortcuts.cpp:37、43、164` 区分 Mac ⌘, 与其他平台 Ctrl+P。在首页和校准页发送 Qt Control + Comma，检查偏好设置实际弹窗，排除只检查加载器可见性的假阳性。Mac 上 ⌘P 不再打开偏好设置。
+- `build/mac52-M1ZanO` 定向按键和审计通过。`build/mac52verified-jm0OxM` 全量构建及离屏 CTest 29/29，通过 1,390 项、零失败、零跳过，排除 VisualRegressionTests。未重打 DMG，仍需原生键盘和安装版验收。
