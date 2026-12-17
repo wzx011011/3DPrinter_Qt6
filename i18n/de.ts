@@ -5460,6 +5460,18 @@ Zu hinzufügen Profile für mehr Drucker, gehen zu Drucker Auswahl</translation>
     <context>
         <name>EditorViewModel</name>
     <message>
+        <source>CAD Build Parametric</source>
+        <translation>Parametrisches CAD-Modell erstellen</translation>
+    </message>
+    <message>
+        <source>已更新参数化模型：%1</source>
+        <translation>Parametrisches Modell aktualisiert: %1</translation>
+    </message>
+    <message>
+        <source>已生成参数化模型：%1</source>
+        <translation>Parametrisches Modell erstellt: %1</translation>
+    </message>
+    <message>
         <source>Clear Color Paint</source>
         <translation>Farbmalerei löschen</translation>
     </message>
@@ -18491,6 +18503,10 @@ Note that saving wird overwrite der aktuell preset.</translation>
     </context>
     <context>
         <name>QObject</name>
+    <message>
+        <source>Update Parametric CAD</source>
+        <translation>Parametrisches CAD aktualisieren</translation>
+    </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/model/ConfigOptionModel.cpp" line="1251" />
             <source>兼容打印机</source>

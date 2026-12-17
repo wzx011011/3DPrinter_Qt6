@@ -5460,6 +5460,18 @@ Note: buse température, plateau température et max volumetric vitesse signific
     <context>
         <name>EditorViewModel</name>
     <message>
+        <source>CAD Build Parametric</source>
+        <translation>Créer un modèle CAO paramétrique</translation>
+    </message>
+    <message>
+        <source>已更新参数化模型：%1</source>
+        <translation>Modèle paramétrique mis à jour : %1</translation>
+    </message>
+    <message>
+        <source>已生成参数化模型：%1</source>
+        <translation>Modèle paramétrique généré : %1</translation>
+    </message>
+    <message>
         <source>Clear Color Paint</source>
         <translation>Effacer la peinture couleur</translation>
     </message>
@@ -18491,6 +18503,10 @@ Note that saving va overwrite le actuel preset.</translation>
     </context>
     <context>
         <name>QObject</name>
+    <message>
+        <source>Update Parametric CAD</source>
+        <translation>Mettre à jour la CAO paramétrique</translation>
+    </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/model/ConfigOptionModel.cpp" line="1251" />
             <source>兼容打印机</source>

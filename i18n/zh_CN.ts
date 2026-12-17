@@ -4644,6 +4644,18 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <context>
         <name>EditorViewModel</name>
     <message>
+        <source>CAD Build Parametric</source>
+        <translation>生成参数化 CAD 模型</translation>
+    </message>
+    <message>
+        <source>已更新参数化模型：%1</source>
+        <translation>已更新参数化模型：%1</translation>
+    </message>
+    <message>
+        <source>已生成参数化模型：%1</source>
+        <translation>已生成参数化模型：%1</translation>
+    </message>
+    <message>
         <source>Clear Color Paint</source>
         <translation>清除颜色绘制</translation>
     </message>
@@ -14701,6 +14713,10 @@ This permanently removes the plugin folder.</source>
     </context>
     <context>
         <name>QObject</name>
+    <message>
+        <source>Update Parametric CAD</source>
+        <translation>更新参数化 CAD 模型</translation>
+    </message>
         <message>
             <location filename="../src/core/model/ConfigOptionModel.cpp" line="+1221" />
             <source>兼容打印机</source>

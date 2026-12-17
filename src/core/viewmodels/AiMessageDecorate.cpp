@@ -19,7 +19,8 @@ bool isReadOnlyTool(const QString &name) {
   static const QSet<QString> kReadOnly = {
       QStringLiteral("get_app_state"),    QStringLiteral("get_scene"),
       QStringLiteral("get_plate_info"),   QStringLiteral("get_slice_status"),
-      QStringLiteral("get_object_info"), QStringLiteral("list_config_keys")};
+      QStringLiteral("get_object_info"),  QStringLiteral("list_config_keys"),
+      QStringLiteral("cad_get_parametric_info")};
   return kReadOnly.contains(name);
 }
 
@@ -50,6 +51,9 @@ QString toolLabel(const QString &name) {
       {QStringLiteral("redo"), QStringLiteral("重做")},
       {QStringLiteral("save_project"), QStringLiteral("保存项目")},
       {QStringLiteral("clear_project"), QStringLiteral("清空工作区")},
+      {QStringLiteral("cad_build_parametric"), QStringLiteral("参数化建模")},
+      {QStringLiteral("cad_update_params"), QStringLiteral("更新建模参数")},
+      {QStringLiteral("cad_get_parametric_info"), QStringLiteral("查看参数化信息")},
   };
   return kLabels.value(name, name);
 }
@@ -107,6 +111,19 @@ QString toolDetail(const QString &name, const QVariantMap &input) {
   }
   if (name == QLatin1String("switch_page"))
     return pageDisplayName(input);
+  if (name == QLatin1String("cad_build_parametric")) {
+    const QString modelName = input.value(QStringLiteral("name")).toString();
+    return modelName.isEmpty() ? QStringLiteral("build123d 脚本") : modelName;
+  }
+  if (name == QLatin1String("cad_update_params")) {
+    const QVariantMap params = input.value(QStringLiteral("params")).toMap();
+    if (!params.isEmpty()) {
+      QStringList parts;
+      for (auto it = params.cbegin(); it != params.cend() && parts.size() < 3; ++it)
+        parts.append(QStringLiteral("%1=%2").arg(it.key(), it.value().toString()));
+      return parts.join(QStringLiteral(", "));
+    }
+  }
   return {};
 }
 
@@ -135,6 +152,14 @@ QString friendlyResult(bool ok, const QString &summary) {
     return QStringLiteral("已应用：%1 = %2")
         .arg(obj.value(QLatin1String("key")).toString(),
              obj.value(QLatin1String("appliedValue")).toVariant().toString());
+  if (obj.contains(QLatin1String("cadId")) && obj.contains(QLatin1String("geometry"))) {
+    const QJsonObject geo = obj.value(QStringLiteral("geometry")).toObject();
+    const double volCm3 = geo.value(QStringLiteral("volumeCm3")).toDouble();
+    const bool wt = geo.value(QStringLiteral("watertight")).toBool();
+    return QStringLiteral("体积 %1 cm³ · %2")
+        .arg(QString::number(volCm3, 'f', 2),
+             wt ? QStringLiteral("水密") : QStringLiteral("需检查"));
+  }
   if (obj.contains(QLatin1String("path"))) {
     const QString path = obj.value(QLatin1String("path")).toString();
     if (!path.isEmpty())

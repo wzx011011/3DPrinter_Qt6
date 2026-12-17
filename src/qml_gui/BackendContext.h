@@ -164,6 +164,7 @@ class BackendContext : public QObject, public OWzx::AppToolUiProvider
   // AI assistant (OWzx-only, docs/ai-control.md): pure C++ NativeAiAgentRuntime
   // plus optional loopback MCP server for external clients.
   Q_PROPERTY(QObject *aiViewModel READ aiViewModel CONSTANT)
+  Q_PROPERTY(QObject *cadParametricService READ cadParametricService CONSTANT)
   Q_PROPERTY(bool aiControlActive READ aiControlActive NOTIFY stateChanged)
   // True when QtWebEngineQuick was enabled at build time (OWZX_ENABLE_WEBENGINE)
   // and not disabled at runtime via OWZX_DISABLE_WEBENGINE.
@@ -458,6 +459,7 @@ public:
 
   // AI assistant (OWzx-only, docs/ai-control.md)
   QObject *aiViewModel() const;
+  QObject *cadParametricService() const;
   bool aiControlActive() const { return aiControlActive_; }
   bool webEngineEnabled() const;
   /// (Re)applies the AI preferences: configures/starts the in-process native
@@ -1037,6 +1039,8 @@ private:
   PluginService *pluginService_ = nullptr;
 
   // AI assistant (OWzx-only, docs/ai-control.md)
+  /// CadParametricService: build123d/OpenCASCADE parametric CAD backend.
+  OWzx::CadParametricService *cadParametricService_ = nullptr;
   /// AppToolRegistry: whole-app tool surface over the VMs/services above.
   OWzx::AppToolRegistry *aiRegistry_ = nullptr;
   /// Loopback MCP server exposing the registry for external MCP clients.

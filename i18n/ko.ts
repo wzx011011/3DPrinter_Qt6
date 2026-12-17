@@ -5460,6 +5460,18 @@ Note: 노즐 온도, 베드 온도 및 최대 volumetric 속도 significantly af
     <context>
         <name>EditorViewModel</name>
     <message>
+        <source>CAD Build Parametric</source>
+        <translation>파라메트릭 CAD 모델 생성</translation>
+    </message>
+    <message>
+        <source>已更新参数化模型：%1</source>
+        <translation>파라메트릭 모델 업데이트됨: %1</translation>
+    </message>
+    <message>
+        <source>已生成参数化模型：%1</source>
+        <translation>파라메트릭 모델 생성됨: %1</translation>
+    </message>
+    <message>
         <source>Clear Color Paint</source>
         <translation>색상 페인팅 지우기</translation>
     </message>
@@ -18484,6 +18496,10 @@ Note that saving 합니다 overwrite  현재 preset.</translation>
     </context>
     <context>
         <name>QObject</name>
+    <message>
+        <source>Update Parametric CAD</source>
+        <translation>파라메트릭 CAD 업데이트</translation>
+    </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/model/ConfigOptionModel.cpp" line="1251" />
             <source>兼容打印机</source>

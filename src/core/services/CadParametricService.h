@@ -1,0 +1,284 @@
+#pragma once
+
+// CadParametricService — AI-driven parametric B-Rep modeling backend
+// (build123d + OpenCASCADE) for OWzx Slicer.
+//
+// Design constraints (see .codex/rules/core-architecture.md):
+//   - Lives in src/core/services; zero dependencies on src/qml_gui.
+//   - Executes AI/user build123d Python scripts strictly inside an isolated
+//     subprocess (scripts/cad/run_build123d_sandbox.py) with static AST
+//     allowlist validation, restricted builtins, and a hard timeout fuse.
+//   - Produces exact .step + watertight .stl artifacts, extracts PARAMS
+//     slider metadata, evaluates geometric checks (dimensions, volume,
+//     watertightness, bed fit), and tracks parametric records by stable
+//     object ID for fast local PARAMS recompute and undo/redo.
+//   - Reserves the 4-view offscreen render + multimodal inspection contract
+//     (ICadOffscreenViewProvider / CadQuadViewSnapshot) for VLM self-check.
+
+#include <QByteArray>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QList>
+#include <QObject>
+#include <QString>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QVariant>
+#include <QVariantList>
+#include <QVariantMap>
+#include <QVector3D>
+
+#include <atomic>
+#include <memory>
+#include <optional>
+
+class ProjectService;
+
+namespace OWzx {
+
+// ── Multimodal 4-view offscreen render inspection contract ───────────────────
+
+enum class CadViewAngle {
+  Isometric = 0,
+  Front = 1,
+  Top = 2,
+  Right = 3,
+};
+
+struct CadRenderedView {
+  QString viewName;   // "isometric" | "front" | "top" | "right"
+  QString label;      // human-facing view label
+  QByteArray pngBytes;
+  QString base64Png;
+  int width = 0;
+  int height = 0;
+
+  QJsonObject toMetadataJson() const;
+};
+
+struct CadQuadViewSnapshot {
+  bool available = false;
+  int objectIndex = -1;
+  quint64 stableId = 0;
+  QList<CadRenderedView> views;
+  QString unavailableReason;
+
+  QJsonObject toMetadataJson() const;
+  /// Anthropic Messages API content blocks: [{"type":"image","source":{...}}].
+  QJsonArray toAnthropicImageBlocks() const;
+  /// OpenAI Chat Completions content blocks: [{"type":"image_url","image_url":{...}}].
+  QJsonArray toOpenAiImageBlocks() const;
+};
+
+/// Abstract offscreen quad-view capture provider implemented by the UI/RHI
+/// layer (or left null / default-unavailable in headless mode).
+class ICadOffscreenViewProvider {
+ public:
+  virtual ~ICadOffscreenViewProvider() = default;
+  virtual CadQuadViewSnapshot captureObjectQuadViews(int objectIndex,
+                                                     int imageSizePx = 512) = 0;
+};
+
+// ── Parametric script schema, geometry check & build records ─────────────────
+
+struct CadParamDescriptor {
+  QString name;
+  QString type;  // "number" | "integer" | "boolean" | "string"
+  QVariant value;
+  QVariant minValue;
+  QVariant maxValue;
+  QVariant step;
+  QString unit;
+  QString label;
+  bool inferredBounds = false;
+
+  QJsonObject toJson() const;
+  QVariantMap toVariantMap() const;
+};
+
+struct CadGeometryCheck {
+  bool valid = false;
+  QVector3D bboxMinMm;
+  QVector3D bboxMaxMm;
+  QVector3D sizeMm;
+  double volumeMm3 = 0.0;
+  double volumeCm3 = 0.0;
+  double surfaceAreaMm2 = 0.0;
+  int solidCount = 0;
+  int shellCount = 0;
+  int triangleCount = 0;
+  int openEdges = 0;
+  int nonManifoldEdges = 0;
+  bool brepValid = false;
+  bool brepManifold = false;
+  bool meshWatertight = false;
+  bool watertight = false;
+  bool fitsBed = false;
+  QStringList exceedsBedAxes;
+  double bedWidthMm = 0.0;
+  double bedDepthMm = 0.0;
+  double bedHeightMm = 0.0;
+
+  QJsonObject toJson() const;
+  QVariantMap toVariantMap() const;
+};
+
+struct CadBuildResult {
+  bool ok = false;
+  QString cadId;
+  QString name;
+  QString errorType;  // syntax_error | security_violation | runtime_error | geometry_error | timeout | environment_error
+  QString error;
+  QString stderrOutput;
+  QString stdoutOutput;
+  int errorLine = 0;
+  QStringList securityViolations;
+  QString stepPath;
+  QString stlPath;
+  QString build123dVersion;
+  QVariantMap params;
+  QList<CadParamDescriptor> paramSchema;
+  CadGeometryCheck geometry;
+  int elapsedMs = 0;
+
+  QJsonObject toJson() const;
+};
+
+struct CadParametricRecord {
+  QString cadId;
+  quint64 stableId = 0;
+  int lastObjectIndex = -1;
+  QString name;
+  QString script;
+  QVariantMap params;
+  QList<CadParamDescriptor> paramSchema;
+  QString stepPath;
+  QString stlPath;
+  CadGeometryCheck geometry;
+  int revision = 1;
+
+  QJsonObject toJson(int resolvedObjectIndex = -1) const;
+  QVariantMap toVariantMap(int resolvedObjectIndex = -1) const;
+};
+
+// ── Service ──────────────────────────────────────────────────────────────────
+
+class CadParametricService final : public QObject {
+  Q_OBJECT
+  Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+  Q_PROPERTY(int recordCount READ recordCount NOTIFY recordsChanged)
+
+ public:
+  explicit CadParametricService(ProjectService *project = nullptr,
+                                QObject *parent = nullptr);
+  ~CadParametricService() override;
+
+  void setProjectService(ProjectService *project) { project_ = project; }
+  ProjectService *projectService() const { return project_; }
+
+  void setPythonExecutable(const QString &pythonPath);
+  QString pythonExecutable() const { return pythonExecutable_; }
+  QString resolvePythonExecutable() const;
+
+  void setRunnerScriptPath(const QString &scriptPath);
+  QString runnerScriptPath() const { return runnerScriptPath_; }
+  QString resolveRunnerScriptPath() const;
+
+  void setTimeoutMs(int timeoutMs);
+  int timeoutMs() const { return timeoutMs_; }
+
+  void setBedDimensions(double widthMm, double depthMm, double heightMm = 0.0);
+  double bedWidthMm() const { return bedWidthMm_; }
+  double bedDepthMm() const { return bedDepthMm_; }
+  double bedHeightMm() const { return bedHeightMm_; }
+
+  bool busy() const { return busy_; }
+  int recordCount() const { return records_.size(); }
+
+  /// Checks whether the sandbox runner script and a Python executable exist.
+  /// If probeImport is true, also checks that `import build123d` succeeds.
+  bool isEnvironmentAvailable(QString *reason = nullptr,
+                              bool probeImport = false) const;
+
+  /// Evaluates bed-fit flags on `geo` against the given bed extents (mm).
+  static void evaluateBedFit(CadGeometryCheck &geo, double bedWidthMm,
+                             double bedDepthMm, double bedHeightMm);
+
+  /// Executes `script` synchronously inside the sandboxed subprocess with a
+  /// timeout circuit breaker. Used by AppToolRegistry on the GUI thread and
+  /// headless tests.
+  CadBuildResult executeScript(const QString &script,
+                               const QString &modelName = {},
+                               const QVariantMap &paramOverrides = {},
+                               double stlTolerance = 0.005,
+                               double stlAngularTolerance = 0.1,
+                               bool checkOnly = false) const;
+
+  /// Registers a newly imported parametric CAD object and returns its cadId.
+  QString registerRecord(const CadBuildResult &buildResult,
+                         const QString &script, quint64 stableId,
+                         int objectIndex);
+
+  /// Updates an existing record after a local PARAMS rebuild.
+  bool updateRecordFromBuild(const QString &cadId,
+                             const CadBuildResult &buildResult,
+                             quint64 stableId, int objectIndex);
+
+  /// Restores an exact record snapshot (used by CadParametricUpdateCommand
+  /// undo/redo).
+  bool restoreRecordSnapshot(const QString &cadId,
+                             const CadParametricRecord &snapshot);
+
+  std::optional<CadParametricRecord> recordByCadId(const QString &cadId) const;
+  std::optional<CadParametricRecord> recordForObject(int objectIndex) const;
+  int resolveObjectIndex(const CadParametricRecord &record) const;
+  QList<CadParametricRecord> allRecords() const;
+  void clearRecords();
+
+  /// QML-friendly inspection helpers for future parameter-slider panels.
+  Q_INVOKABLE QVariantMap parametricInfoForObject(int objectIndex) const;
+  Q_INVOKABLE QVariantList parametricSchemaForObject(int objectIndex) const;
+
+  /// Non-blocking async parameter recompute for future UI slider drags.
+  /// Stale worker outcomes are discarded via a monotonic generation counter.
+  Q_INVOKABLE void requestAsyncParamUpdate(const QString &cadId,
+                                           const QVariantMap &newParams);
+  Q_INVOKABLE void cancelAsyncUpdate();
+
+ signals:
+  void busyChanged();
+  void recordsChanged();
+  void recordUpdated(const QString &cadId);
+  void asyncBuildCompleted(const QString &cadId,
+                           const OWzx::CadBuildResult &result);
+  void asyncBuildFailed(const QString &cadId, const QString &error);
+
+ private:
+  QString allocateRunDirectory() const;
+  static QVariantMap effectiveMergedParams(const QVariantMap &baseParams,
+                                           const QVariantMap &overrides,
+                                           QString *errorOut);
+
+  ProjectService *project_ = nullptr;
+  QString pythonExecutable_;
+  QString runnerScriptPath_;
+  int timeoutMs_ = 30000;
+  double bedWidthMm_ = 220.0;
+  double bedDepthMm_ = 220.0;
+  double bedHeightMm_ = 250.0;
+
+  std::unique_ptr<QTemporaryDir> workRootDir_;
+  mutable std::atomic<quint64> runSeq_{0};
+
+  QHash<QString, CadParametricRecord> records_;
+  QList<QString> recordOrder_;
+
+  bool busy_ = false;
+  std::atomic<quint64> asyncGeneration_{0};
+};
+
+}  // namespace OWzx
+
+Q_DECLARE_METATYPE(OWzx::CadBuildResult)
+Q_DECLARE_METATYPE(OWzx::CadQuadViewSnapshot)

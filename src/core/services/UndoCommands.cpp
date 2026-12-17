@@ -2,6 +2,7 @@
 #include <utility>
 #include "UndoCommands.h"
 #include "ProjectService.h"
+#include "CadParametricService.h"
 #include "core/viewmodels/EditorViewModel.h"
 
 #include <QDebug>
@@ -1427,4 +1428,81 @@ void BrimPointsCommand::redo()
 {
   if (m_service)
     m_service->setObjectBrimPoints(m_objectIndex, m_after);
+}
+
+// ── CadParametricUpdateCommand ──────────────────────────────────────────────
+
+CadParametricUpdateCommand::CadParametricUpdateCommand(
+    int objectIndex,
+    quint64 stableId,
+    const QString &cadId,
+    const QByteArray &beforeMesh,
+    const QByteArray &afterMesh,
+    const OWzx::CadParametricRecord &beforeRecord,
+    const OWzx::CadParametricRecord &afterRecord,
+    ProjectService *service,
+    EditorViewModel *viewModel,
+    OWzx::CadParametricService *cadService,
+    QUndoCommand *parent)
+    : QUndoCommand(QObject::tr("Update Parametric CAD"), parent),
+      m_objectIndex(objectIndex),
+      m_stableId(stableId),
+      m_cadId(cadId),
+      m_beforeMesh(beforeMesh),
+      m_afterMesh(afterMesh),
+      m_beforeRecord(std::make_shared<OWzx::CadParametricRecord>(beforeRecord)),
+      m_afterRecord(std::make_shared<OWzx::CadParametricRecord>(afterRecord)),
+      m_service(service),
+      m_viewModel(viewModel),
+      m_cadService(cadService)
+{
+}
+
+void CadParametricUpdateCommand::applyState(
+    const QByteArray &meshSnapshot,
+    const OWzx::CadParametricRecord &recordSnapshot)
+{
+  if (!m_service || meshSnapshot.isEmpty())
+    return;
+  int idx = -1;
+  if (m_stableId != 0)
+  {
+    const int n = m_service->modelCount();
+    for (int i = 0; i < n; ++i)
+    {
+      if (m_service->objectStableId(i) == m_stableId)
+      {
+        idx = i;
+        break;
+      }
+    }
+  }
+  if (idx < 0 || idx >= m_service->modelCount())
+    idx = m_objectIndex;
+  if (idx < 0 || idx >= m_service->modelCount())
+    return;
+
+  if (m_service->restoreObjectMeshSnapshot(idx, meshSnapshot))
+    m_service->dropObjectToBed(idx);
+  if (m_cadService && !m_cadId.isEmpty())
+    m_cadService->restoreRecordSnapshot(m_cadId, recordSnapshot);
+  if (m_viewModel)
+    m_viewModel->rebuildAndNotify();
+}
+
+void CadParametricUpdateCommand::undo()
+{
+  if (m_beforeRecord)
+    applyState(m_beforeMesh, *m_beforeRecord);
+}
+
+void CadParametricUpdateCommand::redo()
+{
+  if (!m_firstRedoDone)
+  {
+    m_firstRedoDone = true;
+    return;
+  }
+  if (m_afterRecord)
+    applyState(m_afterMesh, *m_afterRecord);
 }

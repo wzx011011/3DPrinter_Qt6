@@ -16,6 +16,10 @@
 class ProjectService;
 class EditorViewModel;
 namespace Slic3r { class TriangleMesh; class ModelVolume; }
+namespace OWzx {
+class CadParametricService;
+struct CadParametricRecord;
+}
 
 // Created when the background model reader commits. Geometry is retained
 // only while the import is undone, without a project-wide 3MF round trip.
@@ -839,4 +843,44 @@ private:
   QVariantList m_before;
   QVariantList m_after;
   ProjectService *m_service;
+};
+
+// ── CadParametricUpdateCommand ──────────────────────────────────────────────
+/// In-place mesh + parametric-record snapshot undo/redo for build123d PARAMS
+/// updates. Preserves the object's Slic3r::ObjectID (stableId), plate
+/// membership, and user transforms while rolling back both the STL mesh and
+/// the CadParametricService record state.
+class CadParametricUpdateCommand : public QUndoCommand
+{
+public:
+  CadParametricUpdateCommand(int objectIndex,
+                             quint64 stableId,
+                             const QString &cadId,
+                             const QByteArray &beforeMesh,
+                             const QByteArray &afterMesh,
+                             const OWzx::CadParametricRecord &beforeRecord,
+                             const OWzx::CadParametricRecord &afterRecord,
+                             ProjectService *service,
+                             EditorViewModel *viewModel,
+                             OWzx::CadParametricService *cadService,
+                             QUndoCommand *parent = nullptr);
+
+  void undo() override;
+  void redo() override;
+
+private:
+  void applyState(const QByteArray &meshSnapshot,
+                  const OWzx::CadParametricRecord &recordSnapshot);
+
+  int m_objectIndex;
+  quint64 m_stableId;
+  QString m_cadId;
+  QByteArray m_beforeMesh;
+  QByteArray m_afterMesh;
+  std::shared_ptr<const OWzx::CadParametricRecord> m_beforeRecord;
+  std::shared_ptr<const OWzx::CadParametricRecord> m_afterRecord;
+  bool m_firstRedoDone = false;
+  ProjectService *m_service;
+  EditorViewModel *m_viewModel;
+  OWzx::CadParametricService *m_cadService;
 };

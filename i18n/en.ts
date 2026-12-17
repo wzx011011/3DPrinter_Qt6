@@ -5440,6 +5440,18 @@ To add presets for more printers, go to Printer Selection</translation>
     <context>
         <name>EditorViewModel</name>
     <message>
+        <source>CAD Build Parametric</source>
+        <translation>Build Parametric CAD Model</translation>
+    </message>
+    <message>
+        <source>已更新参数化模型：%1</source>
+        <translation>Updated parametric model: %1</translation>
+    </message>
+    <message>
+        <source>已生成参数化模型：%1</source>
+        <translation>Generated parametric model: %1</translation>
+    </message>
+    <message>
         <source>Clear Color Paint</source>
         <translation>Clear Color Paint</translation>
     </message>
@@ -18404,6 +18416,10 @@ Note that saving will overwrite the current preset.</translation>
     </context>
     <context>
         <name>QObject</name>
+    <message>
+        <source>Update Parametric CAD</source>
+        <translation>Update Parametric CAD</translation>
+    </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/model/ConfigOptionModel.cpp" line="1251" />
             <source>兼容打印机</source>

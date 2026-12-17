@@ -5460,6 +5460,18 @@ Note: ノズル 温度, ベッド 温度 と 最大 volumetric 速度 significan
     <context>
         <name>EditorViewModel</name>
     <message>
+        <source>CAD Build Parametric</source>
+        <translation>パラメトリック CAD モデルを作成</translation>
+    </message>
+    <message>
+        <source>已更新参数化模型：%1</source>
+        <translation>パラメトリックモデルを更新しました: %1</translation>
+    </message>
+    <message>
+        <source>已生成参数化模型：%1</source>
+        <translation>パラメトリックモデルを生成しました: %1</translation>
+    </message>
+    <message>
         <source>Clear Color Paint</source>
         <translation>カラーペイントをクリア</translation>
     </message>
@@ -18484,6 +18496,10 @@ Note that saving します overwrite  現在 preset.</translation>
     </context>
     <context>
         <name>QObject</name>
+    <message>
+        <source>Update Parametric CAD</source>
+        <translation>パラメトリック CAD を更新</translation>
+    </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/model/ConfigOptionModel.cpp" line="1251" />
             <source>兼容打印机</source>

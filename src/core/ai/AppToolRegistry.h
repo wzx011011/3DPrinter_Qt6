@@ -28,6 +28,8 @@
 #include <functional>
 #include <vector>
 
+#include "core/services/CadParametricService.h"
+
 class ProjectService;
 class SliceService;
 class ConfigViewModel;
@@ -63,6 +65,19 @@ class AppToolUiProvider {
   virtual QVariantList notificationStack() const { return {}; }
   virtual void dismissNotificationById(int id) { Q_UNUSED(id); }
   virtual bool importDownloadedModel(const QString &path) { Q_UNUSED(path); return false; }
+
+  // Reserved 4-view offscreen RHI capture contract for multimodal VLM
+  // geometric self-inspection (isometric / front / top / right). Default
+  // returns unavailable honestly in headless / unimplemented hosts.
+  virtual CadQuadViewSnapshot captureCadQuadViews(int objectIndex,
+                                                    int imageSizePx = 512) {
+    Q_UNUSED(imageSizePx);
+    CadQuadViewSnapshot snap;
+    snap.objectIndex = objectIndex;
+    snap.unavailableReason = QStringLiteral(
+        "4-view offscreen RHI capture is not wired in this UI/headless context");
+    return snap;
+  }
 };
 
 struct AppToolResult {
@@ -110,7 +125,8 @@ class AppToolRegistry final {
                   ProjectViewModel *projectVm = nullptr,
                   CalibrationViewModel *calibration = nullptr,
                   HomeViewModel *home = nullptr,
-                  AmsMaterialsViewModel *ams = nullptr);
+                  AmsMaterialsViewModel *ams = nullptr,
+                  CadParametricService *cad = nullptr);
 
   /// MCP tools/list payload: [{name, description, inputSchema}].
   QJsonArray toolDefinitions() const;
@@ -138,6 +154,7 @@ class AppToolRegistry final {
   CalibrationViewModel *calibration_ = nullptr;
   HomeViewModel *home_ = nullptr;
   AmsMaterialsViewModel *ams_ = nullptr;
+  CadParametricService *cad_ = nullptr;
   std::vector<AppTool> tools_;
 };
 

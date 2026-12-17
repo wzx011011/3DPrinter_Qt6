@@ -27,6 +27,7 @@
 #include "core/ai/McpHttpServer.h"
 #include "core/ai/NativeAiAgentRuntime.h"
 #include "core/debug/CrashHandlerWin.h"
+#include "core/services/CadParametricService.h"
 #include "core/services/CalibrationService.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
@@ -140,6 +141,11 @@ class AppToolTests final : public QObject {
   void nativeAiRuntimeExecutesMultiTurnToolLoopInProcess();
   void nativeAiRuntimeGatesDestructiveToolsOnPermission();
   void nativeAiRuntimeCancelTurnAbortsCleanly();
+  // AI Parametric CAD (build123d + OpenCASCADE B-Rep) tests:
+  void cadToolsGracefulDegradationWhenUnconfigured();
+  void cadToolsRejectUnsafeScriptsAndReportErrors();
+  void cadToolsBuildUpdateUndoRoundTrip();
+  void cadQuadViewMultimodalContract();
 
  private:
   std::unique_ptr<PresetService> preset_;
@@ -148,6 +154,7 @@ class AppToolTests final : public QObject {
   std::unique_ptr<ConfigViewModel> config_;
   std::unique_ptr<EditorViewModel> editor_;
   std::unique_ptr<UndoRedoManager> undo_;
+  std::unique_ptr<OWzx::CadParametricService> cad_;
   std::unique_ptr<OWzx::AppToolRegistry> registry_;
 };
 
@@ -177,8 +184,11 @@ void AppToolTests::initTestCase() {
   // not undoable and the undo-tool assertions below would be vacuous.
   undo_ = std::make_unique<UndoRedoManager>();
   editor_->setUndoRedoManager(undo_.get());
+  cad_ = std::make_unique<OWzx::CadParametricService>(project_.get());
   registry_ = std::make_unique<OWzx::AppToolRegistry>(
-      project_.get(), slice_.get(), config_.get(), editor_.get());
+      project_.get(), slice_.get(), config_.get(), editor_.get(),
+      nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+      cad_.get());
 
   // Load one real model so the scene/config tools have live state.
   QSignalSpy loadSpy(project_.get(), &ProjectService::loadFinished);
@@ -190,6 +200,7 @@ void AppToolTests::initTestCase() {
 
 void AppToolTests::cleanupTestCase() {
   registry_.reset();
+  cad_.reset();
   editor_.reset();
   undo_.reset();
   config_.reset();
@@ -241,7 +252,8 @@ void AppToolTests::toolDefinitionsExposeSchemaForEveryTool() {
   for (const char *expected :
        {"get_app_state", "get_scene", "list_config_keys", "set_config_value",
         "slice_plate", "export_gcode", "switch_page", "undo", "clear_project",
-        "select_plate", "create_plate", "delete_plate", "move_objects_to_plate"}) {
+        "select_plate", "create_plate", "delete_plate", "move_objects_to_plate",
+        "cad_build_parametric", "cad_update_params", "cad_get_parametric_info"}) {
     QVERIFY2(registry_->hasTool(QString::fromLatin1(expected)),
              qPrintable(QStringLiteral("missing core tool: %1").arg(expected)));
   }
@@ -1264,6 +1276,291 @@ void AppToolTests::nativeAiRuntimeCancelTurnAbortsCleanly() {
   QVERIFY(!runtime.busy());
   QCOMPARE(doneSpy.size(), 1);
   QCOMPARE(doneSpy.first().at(0).toBool(), false);
+}
+
+void AppToolTests::cadToolsGracefulDegradationWhenUnconfigured() {
+  OWzx::AppToolRegistry bare(project_.get(), slice_.get(), config_.get(),
+                             editor_.get());
+  QVERIFY(bare.hasTool(QStringLiteral("cad_build_parametric")));
+  QVERIFY(bare.hasTool(QStringLiteral("cad_update_params")));
+  QVERIFY(bare.hasTool(QStringLiteral("cad_get_parametric_info")));
+
+  const OWzx::AppToolResult r1 = bare.execute(
+      QStringLiteral("cad_build_parametric"),
+      QJsonObject{{QStringLiteral("script"), QStringLiteral("PARAMS = {}\n")}});
+  QVERIFY(!r1.ok);
+  QVERIFY(r1.error.contains(QStringLiteral("unavailable")));
+
+  const OWzx::AppToolResult r2 = bare.execute(
+      QStringLiteral("cad_update_params"),
+      QJsonObject{{QStringLiteral("params"), QJsonObject{{QStringLiteral("w"), 10}}}});
+  QVERIFY(!r2.ok);
+  QVERIFY(r2.error.contains(QStringLiteral("unavailable")));
+
+  const OWzx::AppToolResult r3 = bare.execute(
+      QStringLiteral("cad_get_parametric_info"), {});
+  QVERIFY(!r3.ok);
+  QVERIFY(r3.error.contains(QStringLiteral("unavailable")));
+}
+
+void AppToolTests::cadToolsRejectUnsafeScriptsAndReportErrors() {
+  QString envReason;
+  if (!cad_->isEnvironmentAvailable(&envReason, /*probeImport=*/false)) {
+    QSKIP(qPrintable(QStringLiteral("Python sandbox interpreter missing: %1").arg(envReason)));
+  }
+
+  const int countBefore = project_->modelCount();
+
+  // 1. Forbidden imports & sandbox escape gadgets must be blocked by AST before exec.
+  const QString unsafeScript = QStringLiteral(
+      "import os\n"
+      "import subprocess\n"
+      "from build123d import *\n"
+      "x = open('/etc/passwd').read()\n"
+      "y = eval('1+1')\n"
+      "z = ().__class__.__bases__\n");
+  const OWzx::AppToolResult secRes = registry_->execute(
+      QStringLiteral("cad_build_parametric"),
+      QJsonObject{{QStringLiteral("script"), unsafeScript},
+                  {QStringLiteral("name"), QStringLiteral("UnsafePart")}});
+  QVERIFY2(!secRes.ok, "unsafe script must be rejected by AST sandbox");
+  QCOMPARE(secRes.data.value(QStringLiteral("errorType")).toString(),
+           QStringLiteral("security_violation"));
+  QVERIFY(!secRes.data.value(QStringLiteral("securityViolations")).toArray().isEmpty());
+  QCOMPARE(project_->modelCount(), countBefore);
+
+  // 2. Syntax error must return structured syntax_error + line number for AI self-repair.
+  const OWzx::AppToolResult synRes = registry_->execute(
+      QStringLiteral("cad_build_parametric"),
+      QJsonObject{{QStringLiteral("script"),
+                   QStringLiteral("from build123d import *\ndef bad(:\n  pass\n")}});
+  QVERIFY2(!synRes.ok, "syntax error script must fail");
+  QCOMPARE(synRes.data.value(QStringLiteral("errorType")).toString(),
+           QStringLiteral("syntax_error"));
+  QVERIFY(synRes.data.value(QStringLiteral("errorLine")).toInt() > 0);
+  QVERIFY(!synRes.data.value(QStringLiteral("stderr")).toString().isEmpty());
+  QCOMPARE(project_->modelCount(), countBefore);
+
+  // 3. Timeout circuit breaker must terminate infinite loops cleanly.
+  const int origTimeout = cad_->timeoutMs();
+  cad_->setTimeoutMs(300);
+  const OWzx::AppToolResult timeoutRes = registry_->execute(
+      QStringLiteral("cad_build_parametric"),
+      QJsonObject{{QStringLiteral("script"),
+                   QStringLiteral("from build123d import *\nwhile True:\n  pass\n")}});
+  cad_->setTimeoutMs(origTimeout);
+  QVERIFY2(!timeoutRes.ok, "infinite loop must hit timeout fuse");
+  QCOMPARE(timeoutRes.data.value(QStringLiteral("errorType")).toString(),
+           QStringLiteral("timeout"));
+  QCOMPARE(project_->modelCount(), countBefore);
+
+  // 4. Runtime / topology error (when build123d is present) must return runtime_error + stderr + line.
+  if (cad_->isEnvironmentAvailable(nullptr, /*probeImport=*/true)) {
+    const QString badTopo = QStringLiteral(
+        "from build123d import *\n"
+        "with BuildPart() as p:\n"
+        "    Box(10, 10, 10)\n"
+        "    fillet(p.edges(), radius=50.0)\n"
+        "RESULT = p.part\n");
+    const OWzx::AppToolResult topoRes = registry_->execute(
+        QStringLiteral("cad_build_parametric"),
+        QJsonObject{{QStringLiteral("script"), badTopo}});
+    QVERIFY2(!topoRes.ok, "impossible fillet radius must fail");
+    QCOMPARE(topoRes.data.value(QStringLiteral("errorType")).toString(),
+             QStringLiteral("runtime_error"));
+    QVERIFY(topoRes.data.value(QStringLiteral("errorLine")).toInt() > 0);
+    QVERIFY(!topoRes.data.value(QStringLiteral("stderr")).toString().isEmpty());
+    QCOMPARE(project_->modelCount(), countBefore);
+  }
+}
+
+void AppToolTests::cadToolsBuildUpdateUndoRoundTrip() {
+  QString envReason;
+  if (!cad_->isEnvironmentAvailable(&envReason, /*probeImport=*/true)) {
+    QSKIP(qPrintable(QStringLiteral("build123d not available in this environment: %1").arg(envReason)));
+  }
+
+  const int countBefore = project_->modelCount();
+  const QString bracketScript = QStringLiteral(
+      "from build123d import *\n"
+      "\n"
+      "PARAMS = {\n"
+      "    'arm_length': 50.0,    # min=20, max=150, step=1, unit=mm, label=Horizontal Arm\n"
+      "    'arm_height': 40.0,    # min=20, max=150, step=1, unit=mm, label=Vertical Arm\n"
+      "    'width': 25.0,         # min=10, max=100, step=1, unit=mm\n"
+      "    'thickness': 5.0,      # min=2, max=20, step=0.5, unit=mm\n"
+      "    'hole_diameter': 4.5,  # min=2, max=12, step=0.5, unit=mm\n"
+      "    'fillet_radius': 2.0,  # min=0.5, max=6, step=0.5, unit=mm\n"
+      "}\n"
+      "\n"
+      "with BuildPart() as part:\n"
+      "    Box(PARAMS['arm_length'], PARAMS['width'], PARAMS['thickness'], align=(Align.MIN, Align.CENTER, Align.MIN))\n"
+      "    Box(PARAMS['thickness'], PARAMS['width'], PARAMS['arm_height'], align=(Align.MIN, Align.CENTER, Align.MIN))\n"
+      "    fillet(part.edges().filter_by(Axis.Y), radius=PARAMS['fillet_radius'])\n"
+      "    with Locations((PARAMS['arm_length'] * 0.65, 0, PARAMS['thickness'])):\n"
+      "        Hole(radius=PARAMS['hole_diameter'] / 2.0)\n"
+      "    with BuildSketch(Plane.YZ.offset(PARAMS['thickness'])) as sk:\n"
+      "        with Locations((0, PARAMS['arm_height'] * 0.65)):\n"
+      "            Circle(radius=PARAMS['hole_diameter'] / 2.0)\n"
+      "    extrude(amount=-PARAMS['thickness'], mode=Mode.SUBTRACT)\n"
+      "\n"
+      "RESULT = part.part\n");
+
+  const OWzx::AppToolResult built = registry_->execute(
+      QStringLiteral("cad_build_parametric"),
+      QJsonObject{{QStringLiteral("script"), bracketScript},
+                  {QStringLiteral("name"), QStringLiteral("L型支架")}});
+  QVERIFY2(built.ok,
+           qPrintable(QStringLiteral("cad_build_parametric failed: %1\n%2")
+                          .arg(built.error, built.data.value(QStringLiteral("stderr")).toString())));
+
+  const QString cadId = built.data.value(QStringLiteral("cadId")).toString();
+  const int objIdx = built.data.value(QStringLiteral("objectIndex")).toInt(-1);
+  QVERIFY(!cadId.isEmpty());
+  QCOMPARE(project_->modelCount(), countBefore + 1);
+  QVERIFY(objIdx == countBefore);
+  QCOMPARE(project_->objectNames().value(objIdx), QStringLiteral("L型支架"));
+
+  const QString stepPath = built.data.value(QStringLiteral("stepPath")).toString();
+  const QString stlPath = built.data.value(QStringLiteral("stlPath")).toString();
+  QVERIFY2(QFileInfo::exists(stepPath) && QFileInfo(stepPath).size() > 100, "STEP must exist");
+  QVERIFY2(QFileInfo::exists(stlPath) && QFileInfo(stlPath).size() > 100, "STL must exist");
+
+  const QJsonObject geo = built.data.value(QStringLiteral("geometry")).toObject();
+  QCOMPARE(geo.value(QStringLiteral("watertight")).toBool(), true);
+  QCOMPARE(geo.value(QStringLiteral("brepValid")).toBool(), true);
+  QCOMPARE(geo.value(QStringLiteral("openEdges")).toInt(-1), 0);
+  QCOMPARE(geo.value(QStringLiteral("fitsBed")).toBool(), true);
+  QVERIFY(geo.value(QStringLiteral("volumeCm3")).toDouble() > 5.0);
+  const QJsonObject sizeMm = geo.value(QStringLiteral("sizeMm")).toObject();
+  QVERIFY(qAbs(sizeMm.value(QStringLiteral("x")).toDouble() - 50.0) < 0.05);
+  QVERIFY(qAbs(sizeMm.value(QStringLiteral("y")).toDouble() - 25.0) < 0.05);
+  QVERIFY(qAbs(sizeMm.value(QStringLiteral("z")).toDouble() - 40.0) < 0.05);
+
+  const QJsonArray schema = built.data.value(QStringLiteral("paramSchema")).toArray();
+  QCOMPARE(schema.size(), 6);
+  bool foundArmLengthSchema = false;
+  for (const QJsonValue &v : schema) {
+    const QJsonObject p = v.toObject();
+    if (p.value(QStringLiteral("name")).toString() == QLatin1String("arm_length")) {
+      foundArmLengthSchema = true;
+      QCOMPARE(p.value(QStringLiteral("min")).toDouble(), 20.0);
+      QCOMPARE(p.value(QStringLiteral("max")).toDouble(), 150.0);
+      QCOMPARE(p.value(QStringLiteral("unit")).toString(), QStringLiteral("mm"));
+    }
+  }
+  QVERIFY(foundArmLengthSchema);
+
+  // Headless visual inspection contract must honestly report unavailable with 4 expected views.
+  const QJsonObject vis = built.data.value(QStringLiteral("visualInspection")).toObject();
+  QCOMPARE(vis.value(QStringLiteral("available")).toBool(), false);
+  QCOMPARE(vis.value(QStringLiteral("expectedViews")).toArray().size(), 4);
+
+  // Inspect parametric info by cadId.
+  const OWzx::AppToolResult info = registry_->execute(
+      QStringLiteral("cad_get_parametric_info"),
+      QJsonObject{{QStringLiteral("cadId"), cadId}});
+  QVERIFY(info.ok);
+  QCOMPARE(info.data.value(QStringLiteral("presentInScene")).toBool(), true);
+  QCOMPARE(info.data.value(QStringLiteral("objectIndex")).toInt(), objIdx);
+
+  const quint64 stableIdBefore = project_->objectStableId(objIdx);
+  const float volBefore = project_->objectVolume(objIdx);
+
+  // Fast local PARAMS recompute (arm_length 50 -> 80) without touching script.
+  const OWzx::AppToolResult updated = registry_->execute(
+      QStringLiteral("cad_update_params"),
+      QJsonObject{{QStringLiteral("cadId"), cadId},
+                  {QStringLiteral("params"), QJsonObject{{QStringLiteral("arm_length"), 80.0}}}});
+  QVERIFY2(updated.ok,
+           qPrintable(QStringLiteral("cad_update_params failed: %1").arg(updated.error)));
+  QCOMPARE(project_->modelCount(), countBefore + 1);
+  QCOMPARE(project_->objectStableId(objIdx), stableIdBefore);
+  QCOMPARE(updated.data.value(QStringLiteral("revision")).toInt(), 2);
+  const QJsonObject updatedSize =
+      updated.data.value(QStringLiteral("geometry")).toObject()
+          .value(QStringLiteral("sizeMm")).toObject();
+  QVERIFY(qAbs(updatedSize.value(QStringLiteral("x")).toDouble() - 80.0) < 0.05);
+  const float volAfter = project_->objectVolume(objIdx);
+  QVERIFY2(volAfter > volBefore + 1000.0f,
+           "Mesh volume in ProjectService must increase after extending arm_length");
+
+  // Undo parameter update -> reverts both mesh volume and PARAMS record to revision 1.
+  QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
+  const OWzx::AppToolResult infoAfterUndo = registry_->execute(
+      QStringLiteral("cad_get_parametric_info"),
+      QJsonObject{{QStringLiteral("cadId"), cadId}});
+  QVERIFY(infoAfterUndo.ok);
+  QCOMPARE(infoAfterUndo.data.value(QStringLiteral("revision")).toInt(), 1);
+  QCOMPARE(infoAfterUndo.data.value(QStringLiteral("params")).toObject()
+               .value(QStringLiteral("arm_length")).toDouble(), 50.0);
+  QVERIFY(qAbs(project_->objectVolume(objIdx) - volBefore) < 50.0f);
+
+  // Redo parameter update -> restores revision 2 and extended volume.
+  QVERIFY(registry_->execute(QStringLiteral("redo"), {}).ok);
+  const OWzx::AppToolResult infoAfterRedo = registry_->execute(
+      QStringLiteral("cad_get_parametric_info"),
+      QJsonObject{{QStringLiteral("cadId"), cadId}});
+  QVERIFY(infoAfterRedo.ok);
+  QCOMPARE(infoAfterRedo.data.value(QStringLiteral("revision")).toInt(), 2);
+  QVERIFY(qAbs(project_->objectVolume(objIdx) - volAfter) < 50.0f);
+
+  // Undo twice -> undoes update + undoes initial CAD model import cleanly.
+  QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
+  QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
+  QCOMPARE(project_->modelCount(), countBefore);
+  const OWzx::AppToolResult infoAfterDeleteUndo = registry_->execute(
+      QStringLiteral("cad_get_parametric_info"),
+      QJsonObject{{QStringLiteral("cadId"), cadId}});
+  QVERIFY(infoAfterDeleteUndo.ok);
+  QCOMPARE(infoAfterDeleteUndo.data.value(QStringLiteral("presentInScene")).toBool(), false);
+
+  // Bed-fit check: a 300mm wide part on a 220x220mm bed must report fitsBed=false and exceedsBedAxes=["x"].
+  cad_->setBedDimensions(220.0, 220.0, 250.0);
+  const OWzx::CadBuildResult oversized = cad_->executeScript(
+      QStringLiteral("from build123d import *\nPARAMS = {'w': 300.0}\nRESULT = Box(PARAMS['w'], 20.0, 10.0)\n"),
+      QStringLiteral("OversizedBar"));
+  QVERIFY(oversized.ok);
+  QVERIFY(!oversized.geometry.fitsBed);
+  QVERIFY(oversized.geometry.exceedsBedAxes.contains(QStringLiteral("x")));
+}
+
+void AppToolTests::cadQuadViewMultimodalContract() {
+  OWzx::CadQuadViewSnapshot snap;
+  snap.available = true;
+  snap.objectIndex = 0;
+  snap.stableId = 42;
+  const QByteArray dummyPng("PNG_BYTES");
+  for (const char *name : {"isometric", "front", "top", "right"}) {
+    OWzx::CadRenderedView view;
+    view.viewName = QString::fromLatin1(name);
+    view.label = view.viewName;
+    view.pngBytes = dummyPng;
+    view.base64Png = QString::fromLatin1(dummyPng.toBase64());
+    view.width = 512;
+    view.height = 512;
+    snap.views.append(view);
+  }
+
+  const QJsonObject meta = snap.toMetadataJson();
+  QCOMPARE(meta.value(QStringLiteral("available")).toBool(), true);
+  QCOMPARE(meta.value(QStringLiteral("views")).toArray().size(), 4);
+
+  const QJsonArray anthropicBlocks = snap.toAnthropicImageBlocks();
+  QCOMPARE(anthropicBlocks.size(), 4);
+  QCOMPARE(anthropicBlocks.first().toObject().value(QStringLiteral("type")).toString(),
+           QStringLiteral("image"));
+  QCOMPARE(anthropicBlocks.first().toObject().value(QStringLiteral("source")).toObject()
+               .value(QStringLiteral("media_type")).toString(),
+           QStringLiteral("image/png"));
+
+  const QJsonArray openAiBlocks = snap.toOpenAiImageBlocks();
+  QCOMPARE(openAiBlocks.size(), 4);
+  QCOMPARE(openAiBlocks.first().toObject().value(QStringLiteral("type")).toString(),
+           QStringLiteral("image_url"));
+  QVERIFY(openAiBlocks.first().toObject().value(QStringLiteral("image_url")).toObject()
+              .value(QStringLiteral("url")).toString()
+              .startsWith(QStringLiteral("data:image/png;base64,")));
 }
 
 QTEST_MAIN(AppToolTests)

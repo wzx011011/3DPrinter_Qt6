@@ -43,6 +43,10 @@
 
 class ProjectService;
 class SceneSnapshotCommand;
+namespace OWzx {
+class CadParametricService;
+struct CadBuildResult;
+}
 class UndoRedoManager;
 class ConfigViewModel;
 class SceneTreeModel;
@@ -1489,6 +1493,15 @@ public:
   /// "Import" undo entry; bad files are skipped and reported in statusText.
   Q_INVOKABLE bool addFilesToCurrentPlateGrouped(const QStringList &filePaths, bool singleObject,
                                                  bool autoDrop);
+  /// Parametric CAD import & in-place rebuild (build123d MVP). Keeps
+  /// SceneSnapshotCommand / CadParametricUpdateCommand undo parity, mesh cache
+  /// refresh, and slice invalidation inside the ViewModel.
+  int importCadParametricModel(const QString &stlPath, const QString &displayName,
+                               int plateIndex = -1);
+  bool applyCadParametricMeshUpdate(int objectIndex, const QString &stlPath,
+                                    const QString &cadId,
+                                    OWzx::CadParametricService *cadService,
+                                    const OWzx::CadBuildResult &buildResult);
   Q_INVOKABLE bool addHandyModelToContextPlate(const QString &modelId);
   Q_INVOKABLE bool addHandyModelToCurrentPlate(const QString &modelId);
   Q_INVOKABLE bool replaceAllOnContextPlate(const QStringList &filePaths);

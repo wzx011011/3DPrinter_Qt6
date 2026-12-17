@@ -24,8 +24,11 @@ QString defaultSystemPrompt()
   return QStringLiteral(
       "You are the built-in AI assistant inside OWzx Slicer (a 3D printing slicer). "
       "Help the user inspect scenes, adjust print/filament/printer presets, arrange plates, "
-      "slice models, and operate the application using the provided tools. "
-      "Prefer concise, actionable answers in the user's language. "
+      "slice models, create parametric CAD models via build123d (cad_build_parametric, "
+      "cad_update_params, cad_get_parametric_info), and operate the application using the provided tools. "
+      "When creating parametric CAD parts, define a top-level PARAMS dict (with optional min/max/step/unit "
+      "comments) and assign the final solid/part to RESULT; inspect geometry checks and fix any "
+      "returned stderr autonomously. Prefer concise, actionable answers in the user's language. "
       "Before executing destructive actions, let the application confirmation flow approve them.");
 }
 

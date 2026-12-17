@@ -542,6 +542,8 @@ endif()
     # McpHttpServer serves optional external MCP clients on 127.0.0.1;
     # AiViewModel drives the pure native QtQuick ChatSidebar.
     target_sources(owzx_app_core PRIVATE
+        src/core/services/CadParametricService.h
+        src/core/services/CadParametricService.cpp
         src/core/ai/AppToolRegistry.h
         src/core/ai/AppToolRegistry.cpp
         src/core/ai/McpHttpServer.h
@@ -550,6 +552,9 @@ endif()
         src/core/ai/NativeAiAgentRuntime.cpp
         src/core/viewmodels/AiViewModel.h
         src/core/viewmodels/AiViewModel.cpp
+    )
+    set_source_files_properties(src/core/services/CadParametricService.cpp PROPERTIES
+        COMPILE_DEFINITIONS "OWZX_CAD_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\""
     )
     if(APPLE)
         # macOS ships libcurl as an SDK tbd (linked via -lcurl); the static
@@ -1629,6 +1634,13 @@ if(BUILD_TESTING)
             COMMAND ${Python3_EXECUTABLE} -m unittest
                 tests.param_regression.test_gcode_compare
                 tests.param_regression.test_param_regression_runner
+                -v
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        )
+        add_test(
+            NAME CadSandboxTests
+            COMMAND ${Python3_EXECUTABLE} -m unittest
+                tests.cad.test_build123d_sandbox
                 -v
             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
         )

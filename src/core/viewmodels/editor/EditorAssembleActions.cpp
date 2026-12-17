@@ -12,6 +12,7 @@
 // by Plater::set_selected_visible does not restore hiddenness).
 
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
+#include "core/services/CadParametricService.h"
 
 // Resolves the target volumes of the assemble visibility action: the volume
 // selection when present, else every volume of each selected source object --
@@ -99,6 +100,99 @@ void EditorViewModel::setSelectedAssembleVisible(bool visible)
   }
   if (changed)
     emit assembleVisibilityChanged();
+}
+
+int EditorViewModel::importCadParametricModel(const QString &stlPath,
+                                              const QString &displayName,
+                                              int plateIndex)
+{
+  if (!projectService_ || stlPath.isEmpty())
+    return -1;
+  const int plate = plateIndex >= 0 ? plateIndex : currentPlateIndex();
+  if (plate < 0 || plate >= plateCount() || !projectService_->setCurrentPlateIndex(plate))
+    return -1;
+
+  auto *cmd = m_undoManager
+      ? new SceneSnapshotCommand(tr("CAD Build Parametric"), projectService_)
+      : nullptr;
+  const OWzx::EditorInternal::SyncBusyScope busy(this, &EditorViewModel::m_importing);
+  const int countBefore = projectService_->modelCount();
+  if (!projectService_->addFilesToPlate(plate, {stlPath})
+      || projectService_->modelCount() <= countBefore)
+  {
+    delete cmd;
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return -1;
+  }
+
+  const int newIdx = projectService_->modelCount() - 1;
+  const QString trimmedName = displayName.trimmed();
+  if (!trimmedName.isEmpty())
+    projectService_->renameObject(newIdx, trimmedName);
+  projectService_->dropObjectToBed(newIdx);
+
+  if (cmd)
+  {
+    cmd->setAfterState();
+    m_undoManager->push(cmd);
+  }
+
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  invalidateSliceResultsForPlate(plate);
+  selectSourceObject(newIdx);
+  statusText_ = tr("已生成参数化模型：%1")
+                    .arg(trimmedName.isEmpty()
+                             ? projectService_->objectNames().value(newIdx)
+                             : trimmedName);
+  emit stateChanged();
+  return newIdx;
+}
+
+bool EditorViewModel::applyCadParametricMeshUpdate(
+    int objectIndex, const QString &stlPath, const QString &cadId,
+    OWzx::CadParametricService *cadService,
+    const OWzx::CadBuildResult &buildResult)
+{
+  if (!projectService_ || !cadService || objectIndex < 0
+      || objectIndex >= projectService_->modelCount())
+    return false;
+
+  const auto beforeRecordOpt = cadService->recordByCadId(cadId);
+  if (!beforeRecordOpt.has_value())
+    return false;
+  const OWzx::CadParametricRecord beforeRecord = *beforeRecordOpt;
+  const QByteArray beforeMesh = projectService_->captureObjectMeshSnapshot(objectIndex);
+  const quint64 stableId = projectService_->objectStableId(objectIndex);
+
+  if (!projectService_->replaceVolume(objectIndex, 0, stlPath))
+  {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+  projectService_->dropObjectToBed(objectIndex);
+
+  if (!cadService->updateRecordFromBuild(cadId, buildResult, stableId, objectIndex))
+    return false;
+
+  const auto afterRecordOpt = cadService->recordByCadId(cadId);
+  const QByteArray afterMesh = projectService_->captureObjectMeshSnapshot(objectIndex);
+  if (m_undoManager && !beforeMesh.isEmpty() && !afterMesh.isEmpty()
+      && afterRecordOpt.has_value())
+  {
+    m_undoManager->push(new CadParametricUpdateCommand(
+        objectIndex, stableId, cadId, beforeMesh, afterMesh,
+        beforeRecord, *afterRecordOpt, projectService_, this, cadService));
+  }
+
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  invalidateSliceResultsForCurrentPlate();
+  statusText_ = tr("已更新参数化模型：%1").arg(beforeRecord.name);
+  emit stateChanged();
+  return true;
 }
 
 // Scene-revision hook: a topology rebuild invalidates the render-only set the

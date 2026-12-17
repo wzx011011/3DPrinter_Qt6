@@ -63,6 +63,7 @@ quint64 BackendContext::presetsFingerprintOf() const
 #include "core/ai/AppToolRegistry.h"
 #include "core/ai/McpHttpServer.h"
 #include "core/ai/NativeAiAgentRuntime.h"
+#include "core/services/CadParametricService.h"
 
 #include <QByteArray>
 #include <QGuiApplication>
@@ -538,13 +539,17 @@ BackendContext::BackendContext(QObject *parent)
   // app actions as JSON-Schema tools; NativeAiAgentRuntime runs the LLM +
   // tool-calling loop in-process over HTTP/2 SSE; McpHttpServer remains
   // available on 127.0.0.1 for external MCP clients (Claude Code / Cursor).
-  aiRegistry_ = new OWzx::AppToolRegistry(projectService_, sliceService_,
-                                          configViewModel_, editorViewModel_,
-                                          this,
-                                          monitorViewModel_, previewViewModel_,
-                                          settingsViewModel_, projectViewModel_,
-                                          calibrationViewModel_, homeViewModel_,
-                                          amsMaterialsViewModel_);
+  cadParametricService_ = new OWzx::CadParametricService(projectService_, this);
+  connect(cadParametricService_, &OWzx::CadParametricService::asyncBuildCompleted, this,
+          [this](const QString &cadId, const OWzx::CadBuildResult &res) {
+            if (const auto rec = cadParametricService_->recordByCadId(cadId))
+              if (const int idx = cadParametricService_->resolveObjectIndex(*rec); idx >= 0)
+                editorViewModel_->applyCadParametricMeshUpdate(idx, res.stlPath, cadId, cadParametricService_, res);
+          });
+  aiRegistry_ = new OWzx::AppToolRegistry(
+      projectService_, sliceService_, configViewModel_, editorViewModel_, this,
+      monitorViewModel_, previewViewModel_, settingsViewModel_, projectViewModel_,
+      calibrationViewModel_, homeViewModel_, amsMaterialsViewModel_, cadParametricService_);
   aiMcp_ = new OWzx::McpHttpServer(aiRegistry_, this);
   aiRuntime_ = new OWzx::NativeAiAgentRuntime(aiRegistry_, this);
   aiViewModel_ = new AiViewModel(aiRuntime_, this);
@@ -1124,6 +1129,7 @@ QObject *BackendContext::sceneRenderStore() const { return sceneRenderStore_; }
 QObject *BackendContext::sliceService() const { return sliceService_; }
 
 QObject *BackendContext::aiViewModel() const { return aiViewModel_; }
+QObject *BackendContext::cadParametricService() const { return cadParametricService_; }
 
 bool BackendContext::webEngineEnabled() const
 {
