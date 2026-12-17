@@ -3849,10 +3849,14 @@ void QmlInteractiveUiTests::prepareWindowFileDrops()
   const QString svg = files.filePath(QStringLiteral("图案 #50%.svg"));
   QVERIFY(writeTextFile(svg, QStringLiteral(
       "<svg xmlns='http://www.w3.org/2000/svg' width='20mm' height='20mm' viewBox='0 0 20 20'><path d='M0 0 L20 0 L20 20 L0 20 Z' fill='#000000'/></svg>")));
-  const auto point = view->mapFromScene(center);
-  const QPointF bed = view->screenToBedPoint(point.x(), point.y());
+  const QPointF emptyBedLocal = view->projectWorldToScreen(25.f, 0.f, -25.f);
+  QVERIFY(view->boundingRect().contains(emptyBedLocal));
+  const QPoint emptyBedScene = view->mapToScene(emptyBedLocal).toPoint();
+  const QPointF emptyBedDropped = view->mapFromScene(emptyBedScene);
+  QVERIFY(!view->pickSurfaceAt(emptyBedDropped.x(), emptyBedDropped.y()).value("valid").toBool());
+  const QPointF bed = view->screenToBedPoint(emptyBedDropped.x(), emptyBedDropped.y());
   QVERIFY(qIsFinite(bed.x()) && qIsFinite(bed.y()));
-  dropFiles(window, center, {svg});
+  dropFiles(window, emptyBedScene, {svg});
   const auto verifyPlacement = [&] {
     QTRY_COMPARE(editor->modelCount(), expected + 1);
     const auto *project = editor->projectService_;
@@ -3877,19 +3881,21 @@ void QmlInteractiveUiTests::prepareWindowFileDrops()
   QCOMPARE(editor->selectedSourceObjectIndex(), expected);
   const auto broken = files.filePath(QStringLiteral("broken.svg"));
   QVERIFY(writeTextFile(broken, QStringLiteral("<svg/>")));
-  dropFiles(window, center, {broken});
+  dropFiles(window, emptyBedScene, {broken});
   QVERIFY(!editor->statusText().isEmpty());
   QTRY_VERIFY(hasWarning(editor->statusText()));
   QCOMPARE(editor->modelCount(), expected + 1);
   QCOMPARE(editor->selectedSourceObjectIndex(), expected);
   QVERIFY2(scriptErrors.messages().isEmpty(), qPrintable(scriptErrors.messages().join(QStringLiteral("; "))));
-  // A parallel ray cannot hit the bed. Still create a separate object,
-  // even with another model selected (no implicit emboss on selection).
+  // A parallel ray missing all objects cannot hit the bed. Still create a
+  // separate object, even with another model selected (no implicit emboss).
   view->setOrthographicCamera(true);
   view->selectView(QStringLiteral("front"));
-  const auto side = view->screenToBedPoint(point.x(), point.y());
+  const QPointF emptySkyLocal(24.0, 24.0);
+  QVERIFY(!view->pickSurfaceAt(emptySkyLocal.x(), emptySkyLocal.y()).value("valid").toBool());
+  const auto side = view->screenToBedPoint(emptySkyLocal.x(), emptySkyLocal.y());
   QVERIFY(qIsNaN(side.x()) && qIsNaN(side.y()));
-  dropFiles(window, center, {svg});
+  dropFiles(window, view->mapToScene(emptySkyLocal).toPoint(), {svg});
   QTRY_COMPARE(editor->modelCount(), expected + 2);
   QCOMPARE(editor->projectService_->objectVolumeCount(expected), 1);
   QCOMPARE(editor->projectService_->objectVolumeCount(expected + 1), 1);
@@ -3898,6 +3904,126 @@ void QmlInteractiveUiTests::prepareWindowFileDrops()
   QVERIFY(qAbs(-offset.z() - editor->bedDepth() / 2) < 0.01);
   QVERIFY2(scriptErrors.messages().isEmpty(), qPrintable(scriptErrors.messages().join(QStringLiteral("; "))));
   dismissInheritedNotifications();
+
+  // MAC-73: dropping an SVG onto an existing model surface attaches it as a
+  // new part volume on the hit object, oriented along the hit face normal,
+  // even when another object is selected or nothing is selected.
+  const QString block = fixturePath(QStringLiteral("tests/test_models/Block20XY.stl"));
+  QVERIFY(QFileInfo::exists(block));
+  const int cubeIdx = editor->modelCount();
+  dropFiles(window, topbar, {block});
+  QTRY_COMPARE_WITH_TIMEOUT(editor->modelCount(), cubeIdx + 1, 30000);
+  QTRY_VERIFY(!editor->loading());
+  QCOMPARE(editor->projectService_->objectVolumeCount(cubeIdx), 1);
+  // Hit the second instance. Both share the new part but have distinct origins.
+  auto *host = editor->projectService_;
+  QVERIFY(host->setInstancePosition(cubeIdx, 0, 45.f, 0.f, -40.f));
+  QCOMPARE(host->addObjectInstance(cubeIdx), 1);
+  QVERIFY(host->setInstancePosition(cubeIdx, 1, 180.f, 0.f, -40.f));
+  const auto firstOrigin = host->instancePosition(cubeIdx, 0);
+  const auto secondOrigin = host->instancePosition(cubeIdx, 1);
+  editor->rebuildAndNotify();
+  QCoreApplication::processEvents();
+  const auto cubeBox = host->instanceWorldBoundingBox(cubeIdx, 1);
+  QCOMPARE(cubeBox.size(), 6);
+  const double hitWorldX = (cubeBox.value("minX").toDouble() + cubeBox.value("maxX").toDouble()) / 2.0 + 3.0;
+  const double hitWorldY = (cubeBox.value("minY").toDouble() + cubeBox.value("maxY").toDouble()) / 2.0 + 2.0;
+  const double frontZ = cubeBox.value("maxZ").toDouble();
+  const QPointF cubeFaceLocal = view->projectWorldToScreen(float(hitWorldX), float(hitWorldY), float(frontZ));
+  QVERIFY2(view->boundingRect().contains(cubeFaceLocal),
+           qPrintable(QStringLiteral("projected cube face %1,%2 outside viewport").arg(cubeFaceLocal.x()).arg(cubeFaceLocal.y())));
+  const QPoint cubeFaceScene = view->mapToScene(cubeFaceLocal).toPoint();
+  const QPointF cubeFaceDropped = view->mapFromScene(cubeFaceScene);
+  QTRY_COMPARE(view->pickSurfaceAt(cubeFaceDropped.x(), cubeFaceDropped.y()).value("sourceObjectIndex").toInt(), cubeIdx);
+  const auto surfaceHit = view->pickSurfaceAt(cubeFaceDropped.x(), cubeFaceDropped.y());
+  QVERIFY(surfaceHit.value("valid").toBool());
+  QCOMPARE(surfaceHit.value("instanceIndex").toInt(), 1);
+  const QVector3D hitNormal = surfaceHit.value("normal").value<QVector3D>();
+  QVERIFY2(qAbs(hitNormal.x()) < 1e-3f && qAbs(hitNormal.y() + 1.f) < 1e-3f && qAbs(hitNormal.z()) < 1e-3f,
+           qPrintable(QStringLiteral("expected front normal (0,-1,0), got (%1,%2,%3)")
+                          .arg(hitNormal.x()).arg(hitNormal.y()).arg(hitNormal.z())));
+  editor->clearObjectSelection();
+  QCOMPARE(editor->selectedSourceObjectIndex(), -1);
+  QVERIFY(host->setPlateLocked(0, true));
+  dropFiles(window, cubeFaceScene, {svg});
+  QTRY_VERIFY(hasWarning(editor->statusText()));
+  QCOMPARE(host->objectVolumeCount(cubeIdx), 1);
+  QCOMPARE(editor->modelCount(), cubeIdx + 1);
+  QVERIFY(host->setPlateLocked(0, false));
+  dismissInheritedNotifications();
+  dropFiles(window, cubeFaceScene, {svg});
+  const auto verifySurfaceEmboss = [&] {
+    QCOMPARE(editor->modelCount(), cubeIdx + 1);
+    QTRY_COMPARE(host->objectVolumeCount(cubeIdx), 2);
+    QCOMPARE(host->instancePosition(cubeIdx, 0), firstOrigin);
+    QCOMPARE(host->instancePosition(cubeIdx, 1), secondOrigin);
+    const auto volBox = host->instanceWorldBoundingBox(cubeIdx, 1, 1);
+    const auto otherBox = host->instanceWorldBoundingBox(cubeIdx, 0, 1);
+    QCOMPARE(otherBox.size(), 6);
+    QVERIFY(qAbs(volBox.value("minX").toDouble() - otherBox.value("minX").toDouble() - 135.) < 0.01);
+    QCOMPARE(volBox.size(), 6);
+    const double volCx = (volBox.value("minX").toDouble() + volBox.value("maxX").toDouble()) / 2.0;
+    const double volCy = (volBox.value("minY").toDouble() + volBox.value("maxY").toDouble()) / 2.0;
+    QVERIFY2(qAbs(volCx - hitWorldX) < 0.5,
+             qPrintable(QStringLiteral("expected surface X %1 got %2").arg(hitWorldX).arg(volCx)));
+    QVERIFY2(qAbs(volCy - hitWorldY) < 0.5,
+             qPrintable(QStringLiteral("expected surface Y %1 got %2").arg(hitWorldY).arg(volCy)));
+    QVERIFY2(volBox.value("maxZ").toDouble() > frontZ + 0.5,
+             qPrintable(QStringLiteral("expected SVG to protrude past frontZ=%1, maxZ=%2")
+                            .arg(frontZ).arg(volBox.value("maxZ").toDouble())));
+    QVERIFY2(volBox.value("minZ").toDouble() >= frontZ - 0.1,
+             qPrintable(QStringLiteral("expected SVG base near frontZ=%1, minZ=%2")
+                            .arg(frontZ).arg(volBox.value("minZ").toDouble())));
+  };
+  verifySurfaceEmboss();
+  if (QTest::currentTestFailed()) return;
+  editor->undo();
+  QTRY_COMPARE(host->objectVolumeCount(cubeIdx), 1);
+  QCOMPARE(host->instancePosition(cubeIdx, 0), firstOrigin);
+  QCOMPARE(host->instancePosition(cubeIdx, 1), secondOrigin);
+  QCOMPARE(editor->modelCount(), cubeIdx + 1);
+  editor->redo();
+  verifySurfaceEmboss();
+  if (QTest::currentTestFailed()) return;
+  dismissInheritedNotifications();
+  QVERIFY(editor->selectSourceObject(expected));
+  dropFiles(window, cubeFaceScene, {broken});
+  QTRY_VERIFY(hasWarning(editor->statusText()));
+  QCOMPARE(editor->modelCount(), cubeIdx + 1);
+  QCOMPARE(editor->projectService_->objectVolumeCount(cubeIdx), 2);
+  QCOMPARE(editor->selectedSourceObjectIndex(), expected);
+  QVERIFY2(scriptErrors.messages().isEmpty(), qPrintable(scriptErrors.messages().join(QStringLiteral("; "))));
+  dismissInheritedNotifications();
+  if (qEnvironmentVariableIntValue("OWZX_UI_NATIVE_METAL") == 1) {
+    view->selectView(QStringLiteral("iso"));
+    QVERIFY(!grabRenderedFrame(window, QStringLiteral("svg_surface_redo.png")).isNull());
+  }
+  // 3MF may re-center the host mesh. Compare the part to its host face
+  // instead of relying on an instance's absolute bed position after reopen.
+  const auto saved = files.filePath(QStringLiteral("surface.3mf"));
+  QVERIFY2(host->saveProject(saved), qPrintable(host->lastError()));
+  ProjectService reopened;
+  QSignalSpy loaded(&reopened, &ProjectService::loadFinished);
+  QVERIFY(reopened.loadProject(saved));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 30000);
+  QVERIFY2(loaded.first().first().toBool(), qPrintable(reopened.lastError()));
+  QCOMPARE(reopened.objectVolumeCount(cubeIdx), 2);
+  QCOMPARE(reopened.objectVolumeType(cubeIdx, 1), int(ProjectVolumeType::SvgEmboss));
+  const auto solid = reopened.instanceWorldBoundingBox(cubeIdx, 0, 0);
+  const auto part = reopened.instanceWorldBoundingBox(cubeIdx, 0, 1);
+  QCOMPARE(solid.size(), 6);
+  QCOMPARE(part.size(), 6);
+  for (const auto &key : part.keys()) {
+    const auto target = host->instanceWorldBoundingBox(cubeIdx, 1, 1);
+    QVERIFY2(qAbs((part[key].toDouble() - solid[key].toDouble())
+                  - (target[key].toDouble() - cubeBox[key].toDouble())) < 0.01, qPrintable(key));
+  }
+  const auto &shape = reopened.rawModel()->objects.at(cubeIdx)->volumes.at(1)->emboss_shape;
+  QVERIFY(shape.has_value());
+  QVERIFY2(qAbs(shape->projection.depth - (part["maxZ"].toDouble() - part["minZ"].toDouble())) < 0.01,
+           qPrintable(QStringLiteral("3MF SVG depth %1, geometric depth %2")
+                          .arg(shape->projection.depth).arg(part["maxZ"].toDouble() - part["minZ"].toDouble())));
+
 }
 
 void QmlInteractiveUiTests::topbarImportDialogChainDecodesUrls()

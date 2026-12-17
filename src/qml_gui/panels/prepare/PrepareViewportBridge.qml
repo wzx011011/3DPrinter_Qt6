@@ -31,6 +31,13 @@ Item {
                     }
                     function placeDroppedSvg(path, x, y) {
                         const point = root.viewport3d.mapFromItem(null, x, y)
+                        const hit = root.viewport3d.pickSurfaceAt(point.x, point.y)
+                        if (hit && hit.valid) {
+                            if (!root.editorVm.placeSvgOnSurface(path, hit.sourceObjectIndex, hit.instanceIndex,
+                                                                 hit.position, hit.normal))
+                                Backend.postNotification(root.editorVm.statusText, "SVG", 2)
+                            return
+                        }
                         const bed = root.viewport3d.screenToBedPoint(point.x, point.y)
                         if (root.editorVm.placeSvgAtBedPoint(path, bed.x, bed.y) < 0)
                             Backend.postNotification(root.editorVm.statusText, "SVG", 2)

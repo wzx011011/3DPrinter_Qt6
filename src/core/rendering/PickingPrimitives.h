@@ -18,6 +18,17 @@ inline bool isFiniteVec(const QVector3D &v)
   return std::isfinite(v.x()) && std::isfinite(v.y()) && std::isfinite(v.z());
 }
 
+// Orient the picked facet toward the incoming ray, including mirrored parts.
+inline QVector3D facingNormal(const PrepareSceneData::ModelVertex &a,
+                              const PrepareSceneData::ModelVertex &b,
+                              const PrepareSceneData::ModelVertex &c,
+                              const QVector3D &direction)
+{
+  const auto n = QVector3D::crossProduct(QVector3D(b.x - a.x, b.y - a.y, b.z - a.z),
+                                        QVector3D(c.x - a.x, c.y - a.y, c.z - a.z)).normalized();
+  return QVector3D::dotProduct(n, direction) > 0.f ? -n : n;
+}
+
 inline bool isFiniteBounds(const PrepareSceneData::ModelBounds &bounds)
 {
   return std::isfinite(bounds.minX) && std::isfinite(bounds.minY) && std::isfinite(bounds.minZ)

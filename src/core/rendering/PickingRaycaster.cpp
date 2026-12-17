@@ -1018,6 +1018,10 @@ ObjectPicking::Hit PickingRaycaster::pick(
             bestHit.instanceIndex = batch.instanceIndex;
             bestHit.distance = tTriangle;
             bestHit.position = rayOrigin + direction * tTriangle;
+            const auto &va = vertexBase[int(ia)];
+            const auto &vb = vertexBase[int(ib)];
+            const auto &vc = vertexBase[int(ic)];
+            bestHit.normal = PickingPrimitives::facingNormal(va, vb, vc, direction);
           }
         }
         continue;
@@ -1041,6 +1045,10 @@ ObjectPicking::Hit PickingRaycaster::pick(
           bestHit.instanceIndex = batch.instanceIndex;
           bestHit.distance = tTriangle;
           bestHit.position = rayOrigin + direction * tTriangle;
+          const auto &va = vertexBase[vertexIndex];
+          const auto &vb = vertexBase[vertexIndex + 1];
+          const auto &vc = vertexBase[vertexIndex + 2];
+          bestHit.normal = PickingPrimitives::facingNormal(va, vb, vc, direction);
         }
       }
       continue;
@@ -1217,7 +1225,8 @@ bool PickingRaycaster::pickPositions(const QVector3D &localOrigin,
                                      const std::vector<float> &positions,
                                      const std::vector<quint32> &indices,
                                      float maxLocalT,
-                                     float &outLocalT) const
+                                     float &outLocalT,
+                                     QVector3D *outLocalNormal) const
 {
   if (!isValid() || positions.empty() || indices.size() < 3)
     return false;
@@ -1228,6 +1237,7 @@ bool PickingRaycaster::pickPositions(const QVector3D &localOrigin,
 
   const QVector3D direction = localDirection.normalized();
   float bestT = maxLocalT;
+  int bestCornerStart = -1;
   bool found = false;
 
   const Node &root = m_nodes.front();
@@ -1265,6 +1275,7 @@ bool PickingRaycaster::pickPositions(const QVector3D &localOrigin,
           continue;
         if (tTriangle < bestT) {
           bestT = tTriangle;
+          bestCornerStart = cornerStart;
           found = true;
         }
       }
@@ -1300,7 +1311,18 @@ bool PickingRaycaster::pickPositions(const QVector3D &localOrigin,
     }
   }
 
-  if (found)
+  if (found) {
     outLocalT = bestT;
+    if (outLocalNormal) {
+      const size_t ia = size_t(indexBase[bestCornerStart]) * 3;
+      const size_t ib = size_t(indexBase[bestCornerStart + 1]) * 3;
+      const size_t ic = size_t(indexBase[bestCornerStart + 2]) * 3;
+      const QVector3D va(posBase[ia], posBase[ia + 1], posBase[ia + 2]);
+      const QVector3D vb(posBase[ib], posBase[ib + 1], posBase[ib + 2]);
+      const QVector3D vc(posBase[ic], posBase[ic + 1], posBase[ic + 2]);
+      QVector3D n = QVector3D::crossProduct(vb - va, vc - va);
+      *outLocalNormal = (n.lengthSquared() > 1e-12f) ? n.normalized() : QVector3D();
+    }
+  }
   return found;
 }

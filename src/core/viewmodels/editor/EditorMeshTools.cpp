@@ -1927,12 +1927,7 @@ bool EditorViewModel::importSVG()
   return ok;
 }
 
-// Phase 240 (GIZ-06): SVG drop workbench (minimal port of upstream
-// GLGizmoSVG). A dropped .svg creates a NEW object placed at the bed point
-// (QML resolved the drop position via the viewport's screen->bed
-// intersection; upstream drops at the exact ray hit -- documented delta).
-// Undo: one AddObjectCommand (create + SVG volume). Returns the new object
-// index or -1.
+// An SVG dropped outside model geometry creates a separate bed object.
 int EditorViewModel::placeSvgAtBedPoint(const QString &svgPath, float bedX, float bedY)
 {
   if (!projectService_ || svgPath.isEmpty())
@@ -1959,30 +1954,38 @@ int EditorViewModel::placeSvgAtBedPoint(const QString &svgPath, float bedX, floa
   return newIdx;
 }
 
-void EditorViewModel::flipCutPlane()
+bool EditorViewModel::placeSvgOnSurface(const QString &svgPath,
+                                        int objectIndex,
+                                        int instanceIndex,
+                                        const QVector3D &slicerPos,
+                                        const QVector3D &slicerNormal)
 {
-  // Upstream GLGizmoCut3D::flip_cut_plane (GLGizmoCut.cpp:2602-2617): the
-  // plane frame takes a LOCAL half-turn (m_rotation_m *= rotation_transform(
-  // PI * UnitX)) -- the plane POSITION is invariant, the normal (and the
-  // local Y tangent) invert, so keep_upper/keep_lower classify the opposite
-  // halves. The former "negate cutPosition" semantics MOVED the plane to
-  // the mirrored side, which upstream never does (and which double-locks
-  // the interlock after a groove cut, since the plane would no longer sit
-  // on the model's cross-section).
-  m_cutPlaneFlipped = !m_cutPlaneFlipped;
-  // Contour selection (upstream flip tail: m_part_selection.turn_over_
-  //_selection(); T&G mode resets the contours): the plane geometry is
-  // invariant, so the physical parts survive -- only the selected-side
-  // flags turn over. A stale/invalid selection rebuilds lazily against the
-  // flipped frame instead.
-  if (m_cutContourSelection && m_cutContourSelection->valid()
-      && cutContourStateCurrent(primarySelectedSourceIndex(this),
-                                /*ignorePlaneFlip=*/true))
-  {
-    m_cutContourSelection->turnOverSelection();
-    m_cutContourFrameFlipped = m_cutPlaneFlipped;
-    rebuildCutContourOverlay();
+  if (!projectService_ || svgPath.isEmpty() || objectIndex < 0 || instanceIndex < 0)
+    return false;
+
+  auto cmd = std::make_unique<AddVolumeCommand>(
+      objectIndex, 1 /* svg */, QFileInfo(svgPath).completeBaseName(), projectService_, this);
+  const bool ok = projectService_->addSvgVolumeOnSurface(
+      objectIndex, instanceIndex, svgPath, m_svgDepthModifier, slicerPos, slicerNormal);
+  if (!ok) {
+    statusText_ = projectService_->lastError().isEmpty()
+        ? tr("SVG import failed")
+        : projectService_->lastError();
+    emit stateChanged();
+    return false;
   }
-  emit cutToolChanged();
+  if (m_undoManager)
+    m_undoManager->push(cmd.release());
+  for (int plate = 0; plate < projectService_->plateCount(); ++plate)
+    if (projectService_->plateObjectIndices(plate).contains(objectIndex))
+      invalidateSliceResultsForPlate(plate);
+  m_selectedSourceIndices.clear();
+  m_selectedSourceIndices.insert(objectIndex);
+  m_primarySelectedSourceIndex = objectIndex;
+  m_svgFilePath = svgPath;
+  statusText_ = tr("SVG placed on surface");
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
   emit stateChanged();
+  return true;
 }

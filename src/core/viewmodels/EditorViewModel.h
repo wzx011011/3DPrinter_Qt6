@@ -1191,14 +1191,16 @@ public:
   /// selected object; without one it is imported as a new object on the
   /// current plate (Model::read_from_file -> load_svg), undoable.
   Q_INVOKABLE bool importSvgFile(const QString &filePath);
-  /// Phase 240 (GIZ-06): SVG drop workbench completion (minimal port of the
-  /// upstream GLGizmoSVG workbench). A dropped .svg creates a NEW object
-  /// whose SVG volume is placed at the given bed point (the QML side
-  /// resolves the drop position to a bed-plane point via the viewport; the
-  /// upstream exact ray-hit placement is approximated by the bed-plane
-  /// intersection). Move/rotate then go through the existing transform
-  /// panel / gizmos. Returns the new object index (>=0) or -1.
+  /// When no model surface is hit, add an independent SVG at the bed point.
   Q_INVOKABLE int placeSvgAtBedPoint(const QString &svgPath, float bedX, float bedY);
+  // Upstream GLGizmoSVG / EmbossJob::start_create_volume_on_surface_job:
+  // attach a dropped SVG as a new part volume on the hit object's surface,
+  // oriented along the hit face normal, with undo/redo via AddVolumeCommand.
+  Q_INVOKABLE bool placeSvgOnSurface(const QString &svgPath,
+                                     int objectIndex,
+                                     int instanceIndex,
+                                     const QVector3D &slicerPos,
+                                     const QVector3D &slicerNormal);
 
   void setObjectPosX(float v);
   void setObjectPosY(float v);

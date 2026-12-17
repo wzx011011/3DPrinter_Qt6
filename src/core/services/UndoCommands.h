@@ -14,7 +14,7 @@
 
 class ProjectService;
 class EditorViewModel;
-namespace Slic3r { class TriangleMesh; }
+namespace Slic3r { class TriangleMesh; class ModelVolume; }
 
 // Created when the background model reader commits. Geometry is retained
 // only while the import is undone, without a project-wide 3MF round trip.
@@ -572,7 +572,8 @@ private:
   int m_objectIndex;
   int m_operationType;  ///< 0=text, 1=svg, 2=emboss
   QString m_param;       ///< text string, SVG volume name, or emboss text
-  QByteArray m_svgSnapshot;
+  std::shared_ptr<Slic3r::ModelVolume> m_detachedSvg;
+  quint64 m_svgHostId = 0;
   int m_volumeCountBefore;
   ProjectService *m_service;
   EditorViewModel *m_viewModel;

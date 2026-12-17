@@ -25,6 +25,7 @@ public:
     int volumeIndex = -1;
     int instanceIndex = -1;
     QVector3D position;
+    QVector3D normal;
     float distance = -1.0f;
 
     bool isValid() const

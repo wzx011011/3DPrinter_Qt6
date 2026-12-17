@@ -48,6 +48,7 @@ ObjectPicking::Hit pickImpl(const QVector3D &rayOrigin,
         bestHit.instanceIndex = batch.instanceIndex;
         bestHit.distance = tTriangle;
         bestHit.position = rayOrigin + direction * tTriangle;
+        bestHit.normal = PickingPrimitives::facingNormal(a, b, c, direction);
       }
     });
   }

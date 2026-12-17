@@ -135,6 +135,7 @@ ObjectPicking::Hit SceneSnapshot::pick(
         bestHit.volumeIndex = batch.volumeIndex;
         bestHit.instanceIndex = batch.instanceIndex;
         bestHit.distance = approxWorldT;
+        bestHit.normal = {};
         bestHit.position = rayOrigin + worldDir * approxWorldT;
       }
       continue;
@@ -161,9 +162,10 @@ ObjectPicking::Hit SceneSnapshot::pick(
       continue;
 
     float localHitT = 0.0f;
+    QVector3D localNormal;
     if (!bvh->pickPositions(localOrigin, localDir,
                             batch.chunk->positions, batch.chunk->indices,
-                            maxLocalT, localHitT))
+                            maxLocalT, localHitT, &localNormal))
       continue;
 
     const float worldT = localHitT / localDirLen;
@@ -174,6 +176,11 @@ ObjectPicking::Hit SceneSnapshot::pick(
       bestHit.instanceIndex = batch.instanceIndex;
       bestHit.distance = worldT;
       bestHit.position = rayOrigin + worldDir * worldT;
+      // Normals use the inverse transpose, including for nonuniform scale.
+      auto worldNormal = invWorld.transposed().mapVector(localNormal).normalized();
+      if (QVector3D::dotProduct(worldNormal, worldDir) > 0.f)
+        worldNormal = -worldNormal;
+      bestHit.normal = worldNormal;
     }
   }
 

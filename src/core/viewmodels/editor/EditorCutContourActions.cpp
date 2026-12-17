@@ -234,3 +234,31 @@ void EditorViewModel::rebuildCutContourOverlay()
   if (!verts.empty())
     std::memcpy(out + 4, verts.data(), verts.size() * sizeof(GizmoVertex));
 }
+
+void EditorViewModel::flipCutPlane()
+{
+  // Upstream GLGizmoCut3D::flip_cut_plane (GLGizmoCut.cpp:2602-2617): the
+  // plane frame takes a LOCAL half-turn (m_rotation_m *= rotation_transform(
+  // PI * UnitX)) -- the plane POSITION is invariant, the normal (and the
+  // local Y tangent) invert, so keep_upper/keep_lower classify the opposite
+  // halves. The former "negate cutPosition" semantics MOVED the plane to
+  // the mirrored side, which upstream never does (and which double-locks
+  // the interlock after a groove cut, since the plane would no longer sit
+  // on the model's cross-section).
+  m_cutPlaneFlipped = !m_cutPlaneFlipped;
+  // Contour selection (upstream flip tail: m_part_selection.turn_over_
+  //_selection(); T&G mode resets the contours): the plane geometry is
+  // invariant, so the physical parts survive -- only the selected-side
+  // flags turn over. A stale/invalid selection rebuilds lazily against the
+  // flipped frame instead.
+  if (m_cutContourSelection && m_cutContourSelection->valid()
+      && cutContourStateCurrent(primarySelectedSourceIndex(this),
+                                /*ignorePlaneFlip=*/true))
+  {
+    m_cutContourSelection->turnOverSelection();
+    m_cutContourFrameFlipped = m_cutPlaneFlipped;
+    rebuildCutContourOverlay();
+  }
+  emit cutToolChanged();
+  emit stateChanged();
+}

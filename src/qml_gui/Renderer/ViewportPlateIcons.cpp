@@ -849,6 +849,44 @@ int RhiViewport::pickSourceObjectAt(const QPointF &position, bool allowAabbFallb
   return pickSnapshotRay(rayOrigin, rayDirection, allowAabbFallback).sourceObjectIndex;
 }
 
+QVariantMap RhiViewport::pickSurfaceAt(qreal screenX, qreal screenY) const
+{
+  if (width() <= 1.0 || height() <= 1.0)
+    return {};
+
+  const auto snap = currentSceneSnapshot();
+  if (!snap || snap->isEmpty())
+    return {};
+
+  const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
+  const float aspect = float(viewSize.width()) / float(viewSize.height());
+  const auto [rayOrigin, rayDirection] = GizmoMath::computeRay(
+      float(screenX), float(screenY), viewSize,
+      m_camera.projMatrix(aspect), m_camera.viewMatrix());
+
+  const auto hit = pickSnapshotRay(rayOrigin, rayDirection, /*allowAabbFallback=*/false);
+  if (!hit.isValid() || hit.normal.lengthSquared() <= 1e-6f)
+    return {};
+
+  const QVector3D unshifted = hit.position - snap->plateShift;
+  const QVector3D slicerPos(unshifted.x(), -unshifted.z(), unshifted.y());
+  const QVector3D slicerNormal =
+      QVector3D(hit.normal.x(), -hit.normal.z(), hit.normal.y()).normalized();
+  if (!std::isfinite(slicerPos.x()) || !std::isfinite(slicerPos.y()) || !std::isfinite(slicerPos.z())
+      || !std::isfinite(slicerNormal.x()) || !std::isfinite(slicerNormal.y())
+      || !std::isfinite(slicerNormal.z()) || slicerNormal.lengthSquared() <= 1e-6f)
+    return {};
+
+  return {
+      {QStringLiteral("valid"), true},
+      {QStringLiteral("sourceObjectIndex"), hit.sourceObjectIndex},
+      {QStringLiteral("instanceIndex"), hit.instanceIndex},
+      {QStringLiteral("volumeIndex"), hit.volumeIndex},
+      {QStringLiteral("position"), slicerPos},
+      {QStringLiteral("normal"), slicerNormal},
+  };
+}
+
 ViewportContextHit RhiViewport::classifyContextAt(const QPointF &position)
 {
   ViewportContextHit result;

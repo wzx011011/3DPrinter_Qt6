@@ -930,6 +930,12 @@ void AddVolumeCommand::undo()
   if (!m_service)
     return;
 
+  if (m_operationType == 1) {
+    if (m_service->undoObjectId(m_objectIndex) == m_svgHostId
+        && m_service->takeAddedSvg(m_objectIndex, m_volumeCountBefore, m_detachedSvg) && m_viewModel)
+      QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
+    return;
+  }
   // Remove the last added volume (the one we added in this command)
   // We look for volumes beyond m_volumeCountBefore
   int currentCount = m_service->objectVolumeCount(m_objectIndex);
@@ -1008,7 +1014,7 @@ void AddVolumeCommand::redo()
   if (!m_firstRedoDone)
   {
     if (m_operationType == 1 && m_service)
-      m_svgSnapshot = m_service->captureVolumeMeshSnapshot(m_objectIndex, m_volumeCountBefore);
+      m_svgHostId = m_service->undoObjectId(m_objectIndex);
     m_firstRedoDone = true;
     return;
   }
@@ -1023,8 +1029,9 @@ void AddVolumeCommand::redo()
   case 1: // svg
     // Redo preserves the imported geometry and depth even if the original
     // file has since moved or changed.
-    m_service->restoreVolumeSnapshot(m_objectIndex, m_volumeCountBefore, m_svgSnapshot,
-                                     m_param, int(ProjectVolumeType::SvgEmboss));
+    if (m_service->undoObjectId(m_objectIndex) != m_svgHostId
+        || !m_service->restoreAddedSvg(m_objectIndex, m_volumeCountBefore, m_detachedSvg))
+      return;
     break;
   case 2: // emboss (same as text for volume add)
     m_service->addTextVolume(m_objectIndex, m_param);

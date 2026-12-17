@@ -143,6 +143,7 @@ namespace
     const float tolerance = 1e-4f * std::max(1.0f, brute.distance);
     QVERIFY(std::abs(fast.distance - brute.distance) <= tolerance);
     QVERIFY((fast.position - brute.position).length() <= 1e-3f);
+    QVERIFY((fast.normal - brute.normal).length() <= 1e-4f);
   }
 
   // Deterministic LCG scene: `batchCount` overlapping boxes of ~`trisPerBox`
@@ -916,6 +917,8 @@ void ObjectPickingTests::sceneSnapshotZeroCopyPickingMatchesBruteForceAcrossTran
     if (brute.isValid()) {
       QVERIFY(std::abs(zeroCopy.distance - brute.distance) <= 1e-3f);
       QVERIFY((zeroCopy.position - brute.position).length() <= 1e-3f);
+      QVERIFY((zeroCopy.normal - brute.normal).length() <= 1e-4f);
+      QVERIFY(qAbs(zeroCopy.normal.length() - 1.f) < 1e-4f);
     }
   }
 

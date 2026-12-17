@@ -56,7 +56,8 @@ class PickingRaycaster final
                      const std::vector<float> &positions,
                      const std::vector<quint32> &indices,
                      float maxLocalT,
-                     float &outLocalT) const;
+                     float &outLocalT,
+                     QVector3D *outLocalNormal = nullptr) const;
 
   bool isValid() const { return m_triangleCount > 0 && !m_nodes.empty(); }
   int triangleCount() const { return m_triangleCount; }

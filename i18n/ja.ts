@@ -5587,6 +5587,10 @@ Note: ノズル 温度, ベッド 温度 と 最大 volumetric 速度 significan
             <translation>SVG placed オン ベッド</translation>
         </message>
         <message>
+            <source>SVG placed on surface</source>
+            <translation>SVG を表面に配置しました</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/editor/EditorMultiNozzleSurface.cpp" line="444" />
             <source>混合</source>
             <translation>Hybrid</translation>
@@ -17834,6 +17838,30 @@ Note that saving します overwrite  現在 preset.</translation>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectEmbossService.cpp" line="530" />
             <source>添加 SVG 失败：对象索引无效</source>
             <translation>追加 SVG 失敗: 無効 オブジェクト インデックス</translation>
+        </message>
+        <message>
+            <source>加载或保存中，无法添加 SVG</source>
+            <translation>読み込み中または保存中は SVG を追加できません。</translation>
+        </message>
+        <message>
+            <source>当前盘已锁定或不可打印，无法添加 SVG</source>
+            <translation>現在のプレートはロックされているか印刷できないため、SVG を追加できません。</translation>
+        </message>
+        <message>
+            <source>添加 SVG 失败：实例变换不可逆</source>
+            <translation>インスタンスの逆変換ができないため、SVG を追加できません。</translation>
+        </message>
+        <message>
+            <source>添加 SVG 失败：实例索引无效</source>
+            <translation>インスタンスのインデックスが無効なため、SVG を追加できません。</translation>
+        </message>
+        <message>
+            <source>添加 SVG 失败：表面法线无效</source>
+            <translation>表面の法線が無効なため、SVG を追加できません。</translation>
+        </message>
+        <message>
+            <source>添加 SVG 失败：表面落点无效</source>
+            <translation>表面上の配置位置が無効なため、SVG を追加できません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectEmbossService.cpp" line="537" />

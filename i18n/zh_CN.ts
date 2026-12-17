@@ -4704,6 +4704,10 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
             <translation>SVG 已放置到平台</translation>
         </message>
         <message>
+            <source>SVG placed on surface</source>
+            <translation>SVG 已放置到表面</translation>
+        </message>
+        <message>
             <location line="+16" />
             <source>Cut requires exactly one selected object</source>
             <translation>切割需要选择恰好一个对象</translation>
@@ -14026,6 +14030,30 @@ This permanently removes the plugin folder.</source>
             <location line="+164" />
             <source>添加 SVG 失败：对象索引无效</source>
             <translation type="unfinished" />
+        </message>
+        <message>
+            <source>加载或保存中，无法添加 SVG</source>
+            <translation>加载或保存中，无法添加 SVG</translation>
+        </message>
+        <message>
+            <source>当前盘已锁定或不可打印，无法添加 SVG</source>
+            <translation>当前盘已锁定或不可打印，无法添加 SVG</translation>
+        </message>
+        <message>
+            <source>添加 SVG 失败：实例变换不可逆</source>
+            <translation>添加 SVG 失败：实例变换不可逆</translation>
+        </message>
+        <message>
+            <source>添加 SVG 失败：实例索引无效</source>
+            <translation>添加 SVG 失败：实例索引无效</translation>
+        </message>
+        <message>
+            <source>添加 SVG 失败：表面法线无效</source>
+            <translation>添加 SVG 失败：表面法线无效</translation>
+        </message>
+        <message>
+            <source>添加 SVG 失败：表面落点无效</source>
+            <translation>添加 SVG 失败：表面落点无效</translation>
         </message>
         <message>
             <location line="+7" />

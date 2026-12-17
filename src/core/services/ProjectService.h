@@ -90,6 +90,7 @@ struct indexed_triangle_set;
 namespace Slic3r
 {
   class Model;
+  class ModelVolume;
   class TriangleMesh;
   class TriangleSelector;
 }
@@ -758,6 +759,12 @@ public:
   /// Phase 158 (EMBO-F02): depthModifier scales the imported mesh's Z extent
   /// (1.0 = no change, 2.0 = double depth). Default 1.0 preserves backward compat.
   int addSvgObjectAtBedPoint(const QString &path, float depthModifier, const QPointF &bed);
+  bool addSvgVolumeOnSurface(int objectIndex,
+                             int instanceIndex,
+                             const QString &svgFilePath,
+                             float depthModifier,
+                             const QVector3D &slicerPos,
+                             const QVector3D &slicerNormal);
   Q_INVOKABLE bool addSvgVolume(int objectIndex, const QString &svgFilePath, float depthModifier = 1.0f);
   /// 简化对象网格（对齐上游 GLGizmoSimplify → its_quadric_edge_collapse）
   /// wantedCount: 目标三角面数 (0=不限制), maxError: 最大误差 (0=不限制)
@@ -1698,6 +1705,9 @@ signals:
 
 private:
   friend class ModelImportCommand;
+  friend class AddVolumeCommand;
+  bool takeAddedSvg(int objectIndex, int volumeIndex, std::shared_ptr<Slic3r::ModelVolume> &part);
+  bool restoreAddedSvg(int objectIndex, int volumeIndex, std::shared_ptr<Slic3r::ModelVolume> &part);
   struct CalibrationImport {
     QString source;
     quint64 fingerprint;

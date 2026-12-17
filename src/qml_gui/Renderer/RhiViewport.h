@@ -1063,6 +1063,11 @@ public:
   // SVG drop flow to place the dropped SVG at the drop point (upstream
   // GLGizmoSVG workbench, minimal port).
   Q_INVOKABLE QPointF screenToBedPoint(qreal screenX, qreal screenY) const;
+  // Exact triangle raycast against the active plate's models (no AABB
+  // fallback). Returns {valid, sourceObjectIndex, instanceIndex, volumeIndex,
+  // position, normal} in Slic3r world coordinates (with plateShift removed),
+  // or an empty map when the ray misses every model.
+  Q_INVOKABLE QVariantMap pickSurfaceAt(qreal screenX, qreal screenY) const;
   // G-04: variant 0 = main capture, 1 = picking (per-object flat colors).
   Q_INVOKABLE void requestThumbnailCapture(int plateIndex, int size = 128,
                                            int variant = 0);

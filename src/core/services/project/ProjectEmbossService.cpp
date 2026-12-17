@@ -5,6 +5,7 @@
 // style `#undef emit` (it writes `emit projectChanged()` throughout), so the
 // TBB-touching headers are included BEFORE any Qt-bearing header instead.
 #include <libslic3r/Point.hpp>                          // Transform3f/Eigen aliases
+#include <libslic3r/Emboss.hpp>                         // Emboss::create_transformation_onto_surface
 #include <libslic3r/CSGMesh/ModelToCSGMesh.hpp>        // X3: model_to_csgmesh
 #include <libslic3r/CSGMesh/PerformCSGMeshBooleans.hpp> // X3: mcut CSG union
 
@@ -526,7 +527,11 @@ void ProjectService::cancelEmbossVolume()
 namespace {
 // Read the complete SVG before changing the project. A failed drop must
 // never publish an empty object or remove an existing selection.
-bool attachSvg(Slic3r::ModelObject &object, const QString &path, float depthModifier, QString &error)
+bool attachSvg(Slic3r::ModelObject &object,
+               const QString &path,
+               float depthModifier,
+               QString &error,
+               const Slic3r::Transform3d *surfaceTransform = nullptr)
 {
   const QFileInfo file(path);
   if (!file.isFile()) {
@@ -539,15 +544,32 @@ bool attachSvg(Slic3r::ModelObject &object, const QString &path, float depthModi
       // Keep all filled contours in one editable ProjectVolumeType::SvgEmboss.
       auto mesh = svgModel.objects.front()->raw_mesh();
       if (!mesh.empty()) {
-        auto *volume = object.add_volume(std::move(mesh));
+        if (surfaceTransform != nullptr) {
+          // Upstream EmbossJob.cpp:94,974: center in X/Y and seat slightly
+          // below Z=0 (SAFE_SURFACE_OFFSET = 0.015 mm) so the embossed volume
+          // protrudes cleanly along +Z (mapped to the hit face normal).
+          const auto bb = mesh.transformed_bounding_box(Slic3r::Transform3d::Identity());
+          const auto center = bb.center();
+          mesh.translate(float(-center.x()), float(-center.y()), float(-bb.min.z()));
+          if (depthModifier > 0.f && std::abs(depthModifier - 1.f) > 1e-4f)
+            mesh.scale(Slic3r::Vec3f(1.f, 1.f, depthModifier));
+          mesh.translate(0.f, 0.f, -0.015f);
+        }
+        auto *volume = object.add_volume(
+            std::move(mesh),
+            Slic3r::ModelVolumeType::MODEL_PART,
+            /*modify_to_center_geometry=*/surfaceTransform == nullptr);
         volume->name = file.completeBaseName().toStdString();
-        volume->set_type(Slic3r::ModelVolumeType::MODEL_PART);
-        if (depthModifier > 0.f && std::abs(depthModifier - 1.f) > 1e-4f) {
+        if (surfaceTransform != nullptr) {
+          volume->set_transformation(*surfaceTransform);
+          object.invalidate_bounding_box();
+        } else if (depthModifier > 0.f && std::abs(depthModifier - 1.f) > 1e-4f) {
           auto transform = volume->get_transformation();
           auto scale = transform.get_scaling_factor();
           scale.z() *= depthModifier;
           transform.set_scaling_factor(scale);
           volume->set_transformation(transform);
+          object.invalidate_bounding_box();
         }
         volume->emboss_shape.emplace();
         error.clear();
@@ -570,6 +592,107 @@ bool ProjectService::addSvgVolume(int objectIndex, const QString &svgFilePath, f
     return false;
   }
   if (!attachSvg(*model_->objects[size_t(objectIndex)], svgFilePath, depthModifier, lastError_))
+    return false;
+  emit projectChanged();
+  return true;
+}
+
+// Undoing an append must preserve the original coordinate frame. The ordinary
+// ModelObject::delete_volume folds a sole survivor's transform into all instances.
+bool ProjectService::takeAddedSvg(int objectIndex, int volumeIndex,
+                                  std::shared_ptr<Slic3r::ModelVolume> &part)
+{
+  if (part || volumeIndex < 1 || objectVolumeCount(objectIndex) != volumeIndex + 1)
+    return false;
+  auto *object = model_->objects[size_t(objectIndex)];
+  if (!object->volumes.back()->emboss_shape)
+    return false;
+  auto *volume = object->volumes.back();
+  object->volumes.pop_back();
+  part.reset(volume);
+  object->invalidate_bounding_box();
+  Slic3r::save_object_mesh(*object);
+  emit projectChanged();
+  return true;
+}
+
+bool ProjectService::restoreAddedSvg(int objectIndex, int volumeIndex,
+                                     std::shared_ptr<Slic3r::ModelVolume> &part)
+{
+  if (!part || volumeIndex < 1 || objectVolumeCount(objectIndex) != volumeIndex)
+    return false;
+  auto *object = model_->objects[size_t(objectIndex)];
+  // Rebind the parent after other commands may have reconstructed it.
+  // ModelVolume copies share their immutable mesh and convex hull.
+  object->add_volume(*part);
+  part.reset();
+  object->invalidate_bounding_box();
+  emit projectChanged();
+  return true;
+}
+
+bool ProjectService::addSvgVolumeOnSurface(int objectIndex,
+                                           int instanceIndex,
+                                           const QString &svgFilePath,
+                                           float depthModifier,
+                                           const QVector3D &slicerPos,
+                                           const QVector3D &slicerNormal)
+{
+  if (loading_ || saving_) {
+    lastError_ = tr("加载或保存中，无法添加 SVG");
+    return false;
+  }
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)]) {
+    lastError_ = tr("添加 SVG 失败：对象索引无效");
+    return false;
+  }
+  auto *object = model_->objects[size_t(objectIndex)];
+  if (instanceIndex < 0 || size_t(instanceIndex) >= object->instances.size()
+      || !object->instances[size_t(instanceIndex)]) {
+    lastError_ = tr("添加 SVG 失败：实例索引无效");
+    return false;
+  }
+  // All instances share the edited volume, including those on other plates.
+  if (m_plateList) {
+    for (int i = 0; i < int(object->instances.size()); ++i) {
+      const int index = m_plateList->findInstanceBelongs(objectIndex, i);
+      const auto *plate = index >= 0 ? m_plateList->plate(index) : nullptr;
+      if (plate && (plate->isLocked() || !plate->isPrintable())) {
+        lastError_ = tr("当前盘已锁定或不可打印，无法添加 SVG");
+        return false;
+      }
+    }
+  }
+  if (!std::isfinite(slicerPos.x()) || !std::isfinite(slicerPos.y()) || !std::isfinite(slicerPos.z())
+      || !std::isfinite(slicerNormal.x()) || !std::isfinite(slicerNormal.y())
+      || !std::isfinite(slicerNormal.z())) {
+    lastError_ = tr("添加 SVG 失败：表面落点无效");
+    return false;
+  }
+  Slic3r::Vec3d normal(slicerNormal.x(), slicerNormal.y(), slicerNormal.z());
+  const double nLen = normal.norm();
+  if (!(nLen > 1e-6)) {
+    lastError_ = tr("添加 SVG 失败：表面法线无效");
+    return false;
+  }
+  normal /= nLen;
+  const Slic3r::Vec3d position(slicerPos.x(), slicerPos.y(), slicerPos.z());
+
+  // Upstream EmbossJob.cpp:1605-1607, in the hit instance's local frame.
+  // Guard normal == +UnitZ where Emboss::create_transformation_onto_surface
+  // normalizes a zero cross product.
+  const Slic3r::Transform3d surfaceTr = (normal.z() >= 1.0 - 1e-6)
+      ? Slic3r::Transform3d(Eigen::Translation3d(position))
+      : Slic3r::Emboss::create_transformation_onto_surface(position, normal);
+  const Slic3r::Transform3d volumeTr =
+      object->instances[size_t(instanceIndex)]->get_matrix().inverse() * surfaceTr;
+  if (!volumeTr.matrix().allFinite()) {
+    lastError_ = tr("添加 SVG 失败：实例变换不可逆");
+    return false;
+  }
+
+  if (!attachSvg(*object, svgFilePath, depthModifier, lastError_, &volumeTr))
     return false;
   emit projectChanged();
   return true;

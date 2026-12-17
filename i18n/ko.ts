@@ -5587,6 +5587,10 @@ Note: 노즐 온도, 베드 온도 및 최대 volumetric 속도 significantly af
             <translation>SVG placed 켜기 베드</translation>
         </message>
         <message>
+            <source>SVG placed on surface</source>
+            <translation>표면에 SVG를 배치했습니다</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/editor/EditorMultiNozzleSurface.cpp" line="444" />
             <source>混合</source>
             <translation>Hybrid</translation>
@@ -17834,6 +17838,30 @@ Note that saving 합니다 overwrite  현재 preset.</translation>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectEmbossService.cpp" line="530" />
             <source>添加 SVG 失败：对象索引无效</source>
             <translation>추가 SVG 실패: 잘못된 개체 인덱스</translation>
+        </message>
+        <message>
+            <source>加载或保存中，无法添加 SVG</source>
+            <translation>불러오거나 저장하는 동안에는 SVG를 추가할 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>当前盘已锁定或不可打印，无法添加 SVG</source>
+            <translation>현재 플레이트가 잠겨 있거나 출력할 수 없는 상태여서 SVG를 추가할 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>添加 SVG 失败：实例变换不可逆</source>
+            <translation>인스턴스의 역변환이 불가능하여 SVG를 추가할 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>添加 SVG 失败：实例索引无效</source>
+            <translation>인스턴스 인덱스가 유효하지 않아 SVG를 추가할 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>添加 SVG 失败：表面法线无效</source>
+            <translation>표면 법선이 유효하지 않아 SVG를 추가할 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>添加 SVG 失败：表面落点无效</source>
+            <translation>표면의 배치 지점이 유효하지 않아 SVG를 추가할 수 없습니다.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectEmbossService.cpp" line="537" />

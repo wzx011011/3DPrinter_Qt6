@@ -5587,6 +5587,10 @@ Note: buse température, plateau température et max volumetric vitesse signific
             <translation>SVG placed sur plateau</translation>
         </message>
         <message>
+            <source>SVG placed on surface</source>
+            <translation>SVG placé sur la surface</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/editor/EditorMultiNozzleSurface.cpp" line="444" />
             <source>混合</source>
             <translation>Hybrid</translation>
@@ -17841,6 +17845,30 @@ Note that saving va overwrite le actuel preset.</translation>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectEmbossService.cpp" line="530" />
             <source>添加 SVG 失败：对象索引无效</source>
             <translation>Ajouter SVG échec: invalide objet index</translation>
+        </message>
+        <message>
+            <source>加载或保存中，无法添加 SVG</source>
+            <translation>Impossible d’ajouter un SVG pendant le chargement ou l’enregistrement.</translation>
+        </message>
+        <message>
+            <source>当前盘已锁定或不可打印，无法添加 SVG</source>
+            <translation>Impossible d’ajouter un SVG. Le plateau actuel est verrouillé ou ne permet pas l’impression.</translation>
+        </message>
+        <message>
+            <source>添加 SVG 失败：实例变换不可逆</source>
+            <translation>Impossible d’ajouter le SVG. La transformation de l’instance n’est pas inversible.</translation>
+        </message>
+        <message>
+            <source>添加 SVG 失败：实例索引无效</source>
+            <translation>Impossible d’ajouter le SVG. L’indice de l’instance est invalide.</translation>
+        </message>
+        <message>
+            <source>添加 SVG 失败：表面法线无效</source>
+            <translation>Impossible d’ajouter le SVG. La normale à la surface est invalide.</translation>
+        </message>
+        <message>
+            <source>添加 SVG 失败：表面落点无效</source>
+            <translation>Impossible d’ajouter le SVG. Le point de placement sur la surface est invalide.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectEmbossService.cpp" line="537" />

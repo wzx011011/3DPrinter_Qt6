@@ -887,3 +887,10 @@ Metal 首轮右键菜单定位失败，单项复跑通过。测试补充检查�
 按[交互验证边界](#交互验证边界)复跑 `topbarImportDialogChainDecodesUrls` 和 `prepareWindowFileDrops`，见 `build/mac72ui-7bw6DD/ui.log`。前者预置中文 STL 的 URL，异步导入后用窗口鼠标事件点击顶栏撤销和重做，模型数回到 0，重做恢复原名称并切换按钮可用状态。未操作系统文件选择器。
 
 `build/mac72gate-YmdUOW` 记录本批 Mac 构建、离屏 CTest 29/29（255.46 秒），QtTest 1396 通过，0 失败、0 跳过。与 `build/mac71gate-SKypdr` 各三轮 PerfBench 中位数对比，200 万面加载 51 → 49 ms、展开 9 → 10 ms，拾取一致。40 万面切片 482 → 478 ms、预览解析 33 → 34 ms，均为 250 层。两组加载首轮均超过 100 ms。该测量不覆盖撤销操作延迟或 Metal 呈现。
+
+### MAC-73 SVG 拖到模型表面
+
+- 对照上游 `Plater.cpp:7832`、`GLGizmoSVG.cpp:258` 与 `EmbossJob.cpp:601,1543,1605–1607`。修复前 `QmlInteractiveUiTests::prepareWindowFileDrops` 在正交前视图下把 SVG 拖到 `Block20XY.stl` 偏心正面时，新建了第 6 个独立对象而非附加部件。
+- 为 `ObjectPicking::Hit`、`ObjectPicking::pick`、`PickingRaycaster` 和 `SceneSnapshot::pick` 补齐朝向射线的几何面法线，在 `RhiViewport::pickSurfaceAt` 禁用包围盒兜底并扣除 `plateShift` 后转为切片世界坐标；`ProjectService::addSvgVolumeOnSurface` 在命中实例局部系中应用上游表面变换（含 `normal == +UnitZ` 奇点守卫）、`modify_to_center_geometry=false` 与 0.015 mm 表面嵌入，并校验全部实例所在盘未锁定且可打印；`AddVolumeCommand` 改用 `takeAddedSvg`/`restoreAddedSvg` 保留宿主坐标系并避免撤销回单体积时把变换折入实例。`EditorViewModel::flipCutPlane` 移入 `EditorCutContourActions.cpp` 以保持单文件行数边界。
+- `QmlInteractiveUiTests::prepareWindowFileDrops` 离屏验证：空床落点与撤销重做、正交前视图空射线居中新建、无选择状态下拖至 `Block20XY.stl` 偏心正面（命中法线 `(0,-1,0)`）使对象数不变、体积数 1→2、沿法线凸出且撤销重做后包围盒一致，以及损坏 SVG 警告且不破坏现有选择与对象。
+- `build/mac73gate` 记录全量构建、离屏 CTest 29/29（283.74 秒），QtTest 1,396 通过、0 失败、0 跳过；六语 `i18n_audit.py --strict` 各覆盖 3,856 条源串、零缺失零未完成；三轮同机 `PerfBench` 中位数为 200 万面加载 53 ms（112/53/53）、展开 9 ms、拾取三轮一致，40 万面切片 510 ms（508/510/510）、预览解析 34 ms、250 层。Metal 真实窗口与安装包留待本批集中验收。

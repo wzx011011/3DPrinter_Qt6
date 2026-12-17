@@ -677,10 +677,12 @@ bool ProjectService::restoreVolumeSnapshot(int objectIndex, int volumeIndex,
     // 快照里带真实的 ModelVolumeType（0..4）；volType 仅作越界兜底
     const int effectiveType = (snapType >= 0 && snapType <= 4) ? snapType : volType;
     auto *vol = obj->add_volume(Slic3r::TriangleMesh(std::move(restored)),
-                                static_cast<Slic3r::ModelVolumeType>(effectiveType));
+                                static_cast<Slic3r::ModelVolumeType>(effectiveType),
+                                /*modify_to_center_geometry=*/false);
     if (!vol)
       return false;
     vol->set_transformation(trafo);
+    obj->invalidate_bounding_box();
     vol->name = volName.toStdString();
     if (volType == int(ProjectVolumeType::SvgEmboss))
       vol->emboss_shape.emplace();
