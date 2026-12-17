@@ -3944,6 +3944,9 @@ void QmlInteractiveUiTests::prepareWindowFileDrops()
                           .arg(hitNormal.x()).arg(hitNormal.y()).arg(hitNormal.z())));
   editor->clearObjectSelection();
   QCOMPARE(editor->selectedSourceObjectIndex(), -1);
+  const float initialDepth = editor->svgDepthModifier();
+  const auto restoreDepth = qScopeGuard([&] { editor->setSvgDepthModifier(initialDepth); });
+  editor->setSvgDepthModifier(0.35f);
   QVERIFY(host->setPlateLocked(0, true));
   dropFiles(window, cubeFaceScene, {svg});
   QTRY_VERIFY(hasWarning(editor->statusText()));
@@ -4013,11 +4016,13 @@ void QmlInteractiveUiTests::prepareWindowFileDrops()
   const auto part = reopened.instanceWorldBoundingBox(cubeIdx, 0, 1);
   QCOMPARE(solid.size(), 6);
   QCOMPARE(part.size(), 6);
+  const auto target = host->instanceWorldBoundingBox(cubeIdx, 1, 1);
+  QCOMPARE(target.size(), 6);
   for (const auto &key : part.keys()) {
-    const auto target = host->instanceWorldBoundingBox(cubeIdx, 1, 1);
     QVERIFY2(qAbs((part[key].toDouble() - solid[key].toDouble())
                   - (target[key].toDouble() - cubeBox[key].toDouble())) < 0.01, qPrintable(key));
   }
+  QVERIFY(qAbs(part["maxZ"].toDouble() - part["minZ"].toDouble() - 3.5) < 0.01);
   const auto &shape = reopened.rawModel()->objects.at(cubeIdx)->volumes.at(1)->emboss_shape;
   QVERIFY(shape.has_value());
   QVERIFY2(qAbs(shape->projection.depth - (part["maxZ"].toDouble() - part["minZ"].toDouble())) < 0.01,

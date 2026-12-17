@@ -571,7 +571,10 @@ bool attachSvg(Slic3r::ModelObject &object,
           volume->set_transformation(transform);
           object.invalidate_bounding_box();
         }
-        volume->emboss_shape.emplace();
+        // 3MF stores projection depth in local coordinates. Surface placement
+        // bakes depth into the mesh, while bed placement keeps scale on the volume.
+        auto &shape = volume->emboss_shape.emplace();
+        shape.projection.depth = volume->mesh().bounding_box().size().z();
         error.clear();
         return true;
       }
@@ -682,7 +685,7 @@ bool ProjectService::addSvgVolumeOnSurface(int objectIndex,
   // Upstream EmbossJob.cpp:1605-1607, in the hit instance's local frame.
   // Guard normal == +UnitZ where Emboss::create_transformation_onto_surface
   // normalizes a zero cross product.
-  const Slic3r::Transform3d surfaceTr = (normal.z() >= 1.0 - 1e-6)
+  const Slic3r::Transform3d surfaceTr = (normal.z() == 1.0)
       ? Slic3r::Transform3d(Eigen::Translation3d(position))
       : Slic3r::Emboss::create_transformation_onto_surface(position, normal);
   const Slic3r::Transform3d volumeTr =
