@@ -1072,15 +1072,15 @@ ApplicationWindow {
                  && !root.navigationHoldsFocus
         onActivated: { const p = root.preparePage(); if (p) p.redoFromTopbar() }
     }
-    // Ctrl+Tab / Ctrl+Shift+Tab (upstream Shortcuts.cpp:177-178 TabNext /
-    // TabPrevious, "Switch to the next/previous tab"): cycle the top-level
-    // pages through the guarded requestSelectTab in the MainFrame tab order.
+    // Shortcuts.cpp:33-36,179-180 uses physical Control for TabNext and
+    // TabPrevious. Qt maps it to Meta on macOS, where Command+Tab switches
+    // applications. Cycle pages via requestSelectTab in MainFrame tab order.
     // Skips the unmapped debug slot; pages that map to no route keep their
     // current upstream-equivalent no-op. The cycle list and the
     // enable_multi_machine gate are shared by both directions (the hidden
     // multi-device tab must not be reachable through either cycle).
     Shortcut {
-        sequences: ["Ctrl+Tab"]
+        sequences: [Qt.platform.os === "osx" ? "Meta+Tab" : "Ctrl+Tab"]
         onActivated: {
             var order = [Backend.tpHome, Backend.tp3DEditor, Backend.tpPreview,
                          Backend.tpDevice, Backend.tpMultiDevice, Backend.tpProject,
@@ -1096,10 +1096,10 @@ ApplicationWindow {
         }
     }
     Shortcut {
-        // TabPrevious (upstream Shortcuts.cpp:178): the same cycle walked in
+        // TabPrevious (upstream Shortcuts.cpp:180): the same cycle walked in
         // reverse. The -1 step stays in range through the +order.length term,
         // mirroring the forward wrap.
-        sequences: ["Ctrl+Shift+Tab"]
+        sequences: [Qt.platform.os === "osx" ? "Meta+Shift+Tab" : "Ctrl+Shift+Tab"]
         onActivated: {
             var order = [Backend.tpHome, Backend.tp3DEditor, Backend.tpPreview,
                          Backend.tpDevice, Backend.tpMultiDevice, Backend.tpProject,

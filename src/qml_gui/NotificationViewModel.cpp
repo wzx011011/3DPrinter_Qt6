@@ -227,67 +227,55 @@ void BackendContext::archiveNotification(const NotificationEntry &entry)
 
 void BackendContext::retireNotificationType(int type)
 {
-  bool removed = false;
-  for (int i = m_activeNotifications.size() - 1; i >= 0; --i)
-  {
-    if (m_activeNotifications[i].type != type)
-      continue;
-    const NotificationEntry retired = m_activeNotifications.takeAt(i);
-    archiveNotification(retired);
-    removed = true;
-  }
-  if (removed)
-    showNextNotification(); // pumps the overflow queue + syncs/emits
+  // Remove queued progress before freeing a visible slot. A completed or
+  // cancelled job must never be promoted back into the active stack.
+  const auto retire = [this, type](auto &entries) {
+    bool removed = false;
+    for (auto i = entries.size(); i > 0; --i)
+    {
+      if (entries.at(i - 1).type != type)
+        continue;
+      archiveNotification(entries.takeAt(i - 1));
+      removed = true;
+    }
+    return removed;
+  };
+  const bool queued = retire(m_notificationQueue);
+  if (retire(m_activeNotifications))
+    showNextNotification();
+  else if (queued)
+    emit errorChanged(); // pendingNotificationCount changed
 }
 
 void BackendContext::pushNotificationEntry(NotificationEntry entry, bool dedupByTypeOnly)
 {
-  // Duplicate compression (upstream activate_existing, NotificationManager.
-  // cpp:2643-2675): a matching live entry is UPDATED in place instead of a
-  // second toast stacking on top. Progress-family types (slicing progress /
-  // export ongoing / arrange ongoing / hint) dedup on type alone because
-  // their message text changes on every tick; everything else dedups on
-  // type + message + title (the upstream multiple-types rule: "multiple of
-  // one type allowed, but must have different text").
-  for (int i = 0; i < m_activeNotifications.size(); ++i)
-  {
-    NotificationEntry &live = m_activeNotifications[i];
-    const bool sameType = (live.type == entry.type);
-    const bool sameText = (live.message == entry.message && live.title == entry.title);
-    if (!sameType || (!dedupByTypeOnly && !sameText))
-      continue;
-    // Escalation counter (upstream UpdatedItemsInfoNotification counter
-    // pattern, NotificationManager.hpp:818): repeated identical posts bump
-    // the xN badge instead of spamming the stack.
-    if (sameText || dedupByTypeOnly)
-      live.repeatCount += 1;
-    live.hintIndex = entry.hintIndex;
-    live.hintHasPrev = entry.hintHasPrev;
-    live.hintHasNext = entry.hintHasNext;
-    live.message = entry.message;
-    live.title = entry.title;
-    live.severity = entry.severity;
-    live.persistent = entry.persistent;
-    live.hasProgress = entry.hasProgress;
-    live.cancellable = entry.cancellable;
-    live.progressValue = entry.progressValue;
-    live.progressMin = entry.progressMin;
-    live.progressMax = entry.progressMax;
-    live.requiresConfirm = entry.requiresConfirm;
-    live.showExportButton = entry.showExportButton;
-    live.showPreviewButton = entry.showPreviewButton;
-    live.hypertext = entry.hypertext;
-    live.timestamp = entry.timestamp;
-    syncCurrentNotificationFromStack();
-    emit errorChanged();
-    return;
-  }
+  // Like NotificationManager::activate_existing, match against every live
+  // notification. A queued entry retains both its ID and its FIFO position.
+  const auto update = [&entry, dedupByTypeOnly](auto &entries) {
+    for (auto &live : entries)
+    {
+      if (live.type != entry.type || (!dedupByTypeOnly &&
+          (live.message != entry.message || live.title != entry.title)))
+        continue;
+      entry.id = live.id;
+      entry.repeatCount = live.repeatCount;
+      entry.repeatCount += 1;
+      live = std::move(entry);
+      return true;
+    }
+    return false;
+  };
 
-  entry.id = m_nextNotificationId++;
-  if (m_activeNotifications.size() < kMaxVisibleNotifications)
-    m_activeNotifications.append(entry);
-  else
-    m_notificationQueue.enqueue(entry);
+  if (!update(m_activeNotifications))
+  {
+    if (update(m_notificationQueue))
+      return; // No visible fields or counts changed.
+    entry.id = m_nextNotificationId++;
+    if (m_activeNotifications.size() < kMaxVisibleNotifications)
+      m_activeNotifications.append(std::move(entry));
+    else
+      m_notificationQueue.enqueue(std::move(entry));
+  }
 
   // Importance ordering (upstream sort_notifications, NotificationManager.
   // cpp:2633-2639): stable sort so equal-importance entries keep insertion
@@ -622,7 +610,11 @@ void BackendContext::postSlicingProgress(int percent, const QString &stage)
 void BackendContext::postSlicingComplete()
 {
   if (!m_notificationsEnabled)
+  {
+    // Notifications may have been disabled while the slice was running.
+    retireNotificationType(NotiTypeSlicingProgress);
     return;
+  }
 
   NotificationEntry entry;
   entry.type = NotiTypeSlicingProgress;

@@ -77,9 +77,9 @@ CxDialog {
         // Cut/Copy/Paste are PLATER|OBJECT_LIST context upstream
         // (Shortcuts.cpp:81-83): they live on the Prepare page below.
         { key: "Ctrl+P", desc: qsTr("Preferences") },
-        { key: "Ctrl+Tab", desc: qsTr("Switch to the next tab") },
-        // TabPrevious (Shortcuts.cpp:178): the same cycle in reverse.
-        { key: "Ctrl+Shift+Tab", desc: qsTr("Switch to the previous tab") },
+        // Physical Control on macOS (Shortcuts.cpp:33-36, KeyChord.cpp:308-310).
+        { key: Qt.platform.os === "osx" ? "⌃Tab" : "Ctrl+Tab", desc: qsTr("Switch to the next tab") },
+        { key: Qt.platform.os === "osx" ? "⌃⇧Tab" : "Ctrl+Shift+Tab", desc: qsTr("Switch to the previous tab") },
         // PrintHostQueue (Shortcuts.cpp:72): the print-host upload queue
         // dialog (PrintHostQueueDialogHost).
         { key: "Ctrl+J", desc: qsTr("Print host upload queue") },

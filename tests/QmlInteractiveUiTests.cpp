@@ -435,6 +435,7 @@ private:
   QImage grabRenderedFrame(QQuickWindow *window, const QString &optionalShotName = QString(),
                            const QRect &crop = QRect());
   void verifyDialogHeaderClearance(QObject *dialogObj, const QString &label);
+  void dismissInheritedNotifications();
 
   BackendContext *backend_ = nullptr;
   std::unique_ptr<QTemporaryDir> tempDir_;
@@ -4156,7 +4157,9 @@ void QmlInteractiveUiTests::ad1ConvertedDialogsDecodeThroughBackend()
     QVERIFY2(dialog != nullptr, "the export folder dialog must expose its objectName");
     QObject *notifications = backend_->property("notificationViewModel").value<QObject *>();
     QVERIFY(notifications != nullptr);
-    const int stackBefore = notifications->property("notificationStack").toList().size();
+    // This engine also handled earlier imports. Their notifications can
+    // fill every visible slot and defer the export feedback until dismissal.
+    dismissInheritedNotifications();
     const QUrl folderPick = QUrl::fromLocalFile(bundleDir);
     // The real chain opens the CxDialog first; the folder picker hangs off
     // its chrome. The QtQuick FolderDialog writes its default folder back
@@ -4179,7 +4182,7 @@ void QmlInteractiveUiTests::ad1ConvertedDialogsDecodeThroughBackend()
     // outcome notification embeds the same decoded path.
     QTRY_VERIFY_WITH_TIMEOUT(
         QFileInfo::exists(QDir(bundleDir).filePath(QStringLiteral("index.json"))), 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(notifications->property("notificationStack").toList().size() > stackBefore,
+    QTRY_VERIFY_WITH_TIMEOUT(notifications->property("notificationStack").toList().size() == 1,
                              5000);
     const QVariantList stack = notifications->property("notificationStack").toList();
     bool sawDecodedPath = false;
@@ -8311,12 +8314,24 @@ void QmlInteractiveUiTests::shellShortcutContextRouting()
   const QList<int> cycle = {tpHome, tp3DEditor, tpPreview, tpDevice,
                             tpProject, tpCalibration};
 
-  QObject *tabNext = shortcutFor(QStringLiteral("Ctrl+Tab"));
-  QObject *tabPrev = shortcutFor(QStringLiteral("Ctrl+Shift+Tab"));
+#ifdef Q_OS_MACOS
+  const auto tabModifier = Qt::MetaModifier; // physical Control
+#else
+  const auto tabModifier = Qt::ControlModifier;
+#endif
+  const auto nextSequence = QKeySequence(tabModifier | Qt::Key_Tab).toString(QKeySequence::PortableText);
+  const auto prevSequence = QKeySequence(tabModifier | Qt::ShiftModifier | Qt::Key_Tab).toString(QKeySequence::PortableText);
+  QObject *tabNext = shortcutFor(nextSequence);
+  QObject *tabPrev = shortcutFor(prevSequence);
   QVERIFY2(tabNext != nullptr, "Ctrl+Tab (TabNext) shortcut must be registered");
   QVERIFY2(tabPrev != nullptr,
            "Ctrl+Shift+Tab (TabPrevious) shortcut must be registered");
   QVERIFY(enabled(tabNext) && enabled(tabPrev));
+  selectTab(tpHome);
+  QTest::keyClick(window, Qt::Key_Tab, tabModifier);
+  QTRY_COMPARE(backend_->property("currentPage").toInt(), tp3DEditor);
+  QTest::keyClick(window, Qt::Key_Tab, tabModifier | Qt::ShiftModifier);
+  QTRY_COMPARE(backend_->property("currentPage").toInt(), tpHome);
   for (int page : cycle) {
     selectTab(page);
     const int idx = cycle.indexOf(page);
@@ -8567,7 +8582,7 @@ void QmlInteractiveUiTests::shellShortcutContextRouting()
       bool decodable = false;
       for (const QString &known : QStringList{
                QStringLiteral("Ctrl+Y"), QStringLiteral("Ctrl+Shift+Z"),
-               QStringLiteral("Ctrl+Tab"), QStringLiteral("Ctrl+Shift+Tab")}) {
+               nextSequence, prevSequence}) {
         if (shortcutMatches(o, known))
           decodable = true;
       }
@@ -8921,16 +8936,21 @@ bool samePatch(const QColor &a, const QColor &b)
 }
 } // namespace
 
-void QmlInteractiveUiTests::paintClippingViewport()
+void QmlInteractiveUiTests::dismissInheritedNotifications()
 {
-  // The engine survives earlier windows. Their stacked notifications have
-  // hover-enabled MouseAreas that can cover the front-view pick until the
-  // queue drains. Start with a clean canvas before opening this window.
   const int inherited = backend_->visibleNotificationCount() + backend_->pendingNotificationCount();
   for (int i = 0; i < inherited; ++i)
     backend_->dismissNotification();
   QCOMPARE(backend_->visibleNotificationCount(), 0);
   QCOMPARE(backend_->pendingNotificationCount(), 0);
+}
+
+void QmlInteractiveUiTests::paintClippingViewport()
+{
+  // The engine survives earlier windows. Their stacked notifications have
+  // hover-enabled MouseAreas that can cover the front-view pick until the
+  // queue drains. Start with a clean canvas before opening this window.
+  dismissInheritedNotifications();
 
   // Exercise both shader bundles, including on the software scene graph.
   for (const auto *name : {"rhi_viewport.vert", "model_p3.frag", "model_instanced.frag"}) {

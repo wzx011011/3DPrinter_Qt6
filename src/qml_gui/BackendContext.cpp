@@ -599,9 +599,7 @@ BackendContext::BackendContext(QObject *parent)
             // (success / failure / user cancel). Success surfaces through the
             // editor refresh below, failure/cancel through the postError.
             retireNotificationType(NotiTypeProgressBar);
-            if (success)
-              clearError();
-            else
+            if (!success)
               postError(message.isEmpty() ? tr("导入失败") : message, NotiWarning);
             // Phase 236 (DLG-03): after a successful load/drop, re-run the
             // outside-bed detection (upstream shows the outside-bed prompt on

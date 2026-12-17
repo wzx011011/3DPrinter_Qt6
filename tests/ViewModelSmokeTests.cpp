@@ -18468,6 +18468,49 @@ void ViewModelSmokeTests::notificationStackOrdersCompressesAndDismissesById()
   // (e) Legacy single-toast getters keep "last post wins" semantics.
   QVERIFY2(ctx.lastErrorMessage() == QStringLiteral("info-one"),
            "NOTI-01: lastErrorMessage must track the newest visible entry");
+
+  // A queued progress update stays in its original position and reaches the
+  // screen only in its final state, even when more notifications arrive.
+  for (int i = 1; i < 6; ++i)
+    ctx.postNotification(QStringLiteral("busy-%1").arg(i), {}, NotiInfo);
+  QCOMPARE(ctx.notificationStack().size(), 6);
+  ctx.postSlicingProgress(10);
+  ctx.postNotification("later", {}, NotiInfo);
+  ctx.postSlicingProgress(75);
+  ctx.postNotification("later", {}, NotiInfo);
+  ctx.postSlicingComplete();
+  QCOMPARE(ctx.pendingNotificationCount(), 2);
+  ctx.dismissNotification();
+  QCOMPARE(ctx.pendingNotificationCount(), 1);
+  QCOMPARE(ctx.lastErrorMessage(), BackendContext::tr("切片已完成，可以预览或导出 G-code"));
+  QVERIFY(!ctx.currentNotificationHasProgress());
+  ctx.dismissNotification();
+  QCOMPARE(ctx.lastErrorMessage(), QStringLiteral("later"));
+  QCOMPARE(ctx.pendingNotificationCount(), 0);
+
+  // Successful import must retire only its queued progress indicator.
+  const auto beforeImport = ctx.notificationStack();
+  ctx.postImportProgress(35);
+  QCOMPARE(ctx.pendingNotificationCount(), 1);
+  auto *project = ctx.findChild<ProjectService *>();
+  QVERIFY(project);
+  emit project->loadFinished(true, {});
+  QCOMPARE(ctx.pendingNotificationCount(), 0);
+  QCOMPARE(ctx.notificationStack(), beforeImport);
+
+  ctx.postSlicingProgress(45);
+  ctx.setNotificationsEnabled(false);
+  ctx.postSlicingComplete();
+  QCOMPARE(ctx.pendingNotificationCount(), 0);
+  ctx.setNotificationsEnabled(true);
+  auto *slice = qobject_cast<SliceService *>(ctx.sliceService());
+  QVERIFY(slice);
+  ctx.postSlicingProgress(20);
+  emit slice->sliceFailed("failed-job");
+  QCOMPARE(ctx.pendingNotificationCount(), 1);
+  ctx.dismissNotification();
+  QCOMPARE(ctx.lastErrorMessage(), QStringLiteral("failed-job"));
+  QVERIFY(!ctx.currentNotificationHasProgress());
 }
 
 #ifdef HAS_LIBSLIC3R

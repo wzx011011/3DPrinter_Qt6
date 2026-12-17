@@ -697,3 +697,10 @@ macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过�
 首次合跑 `build/mac48final-Rc1UHY` 为 28/29。图元尺寸复选框和打印主机模拟响应的测试仍查找英文，图元流程提前退出后多条窗口用例报告空引用。改用各自 Qt 上下文的翻译文本后，三项组合复测及 `build/mac48verified-09SfYa` 全量离屏复验通过。29/29 套，Qt Test 汇总 1,390 项通过，零失败、零跳过。按本机规则排除 VisualRegressionTests。
 
 同机 PerfBench 各三轮，以上一批 `build/mac45verified-kDOCF4` 对照 `build/mac48final-Rc1UHY`，200 万面加载、40 万面切片与预览解析中位数由 50、482、34 ms 变为 48、485、35 ms。该批临时签名 DMG 的 SHA-256 为 `5944b7f8353737a676341902e08abdcb4259395bb5eafc217d2a7c6a806ce0c9`。隔离副本检查 283 个 arm64 文件，工程往返及 CLI 导出 248,476 字节通过。复验仅更改测试，镜像摘要复核一致。本候选的真实 Metal、安装版 GUI 及系统保存框流程仍待复验。
+
+### MAC-49 通知队列与 MAC-50 主标签切换
+
+- 上游 `NotificationManager.cpp:2238–2245、3294` 遍历所有活动通知关闭或更新同类消息。Qt 版同时显示六条，满额后也应保留每条待显示通知的原始顺序和身份。`ViewModelSmokeTests::notificationStackOrdersCompressesAndDismissesById` 在满额时交替发送进度和普通重复消息，检查第一条弹出的是切片完成，接着才是普通消息。另覆盖导入成功保留其他通知、切片中关闭通知、排队时收到切片失败。这里直接向服务发送结束信号，取消与失败共用清理路径，未单独触发真实切片取消。
+- 上游 `Shortcuts.cpp:33–36、179–180` 在 Mac 用物理 Control，避免占用系统的 Command+Tab。`QmlInteractiveUiTests::shellShortcutContextRouting` 按平台核对注册序列，向当前离屏窗口发送 Tab 加 Qt Meta 以及 Tab 加 Qt Meta、Shift，确认从首页进入准备页再返回。核查其他平台仍注册 Qt Ctrl。离屏按键验证不覆盖 macOS 原生窗口焦点和系统快捷键拦截。
+
+首次合跑 `build/mac50verified-SugKUd` 暴露预设包导出用例继承满额通知的问题。复用画布测试的通知清理步骤，在导出前清空前序用例的消息，检查导出后仅有一条通知且含完整中文路径。定向复测 `build/mac50-oKiqpk` 与全量离屏复验 `build/mac50verified-fWe0m6` 通过，29/29 套、Qt Test 合计 1,390 项，零失败、零跳过，按本机规则排除 VisualRegressionTests。磁盘空间不足以重打包，MAC-48 的 DMG 不含本轮变更。

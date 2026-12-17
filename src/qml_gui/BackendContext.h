@@ -1144,10 +1144,9 @@ private:
   int m_unreadHistoryCount = 0;
   void showNextNotification();
   /// Phase 240 (NOTI-01): single push path for every post* helper. Performs
-  /// duplicate compression (activate_existing semantics), importance
-  /// ordering (sort_notifications semantics), overflow queueing, and the
-  /// legacy current/lastError* sync. Emits errorChanged (+historyChanged
-  /// when a duplicate escalated entry refreshes the history side data).
+  /// duplicate compression across visible and queued entries. Queued
+  /// updates retain FIFO position. Visible changes and queue size changes
+  /// notify errorChanged, while archival notifies historyChanged.
   void pushNotificationEntry(NotificationEntry entry, bool dedupByTypeOnly);
   /// Phase 240 (NOTI-01): upstream NotificationLevel ordering
   /// (NotificationManager.hpp:158-180) projected onto the Qt NotiLevel enum:
@@ -1162,8 +1161,8 @@ private:
   /// Phase 240 (NOTI-01): move one entry into the history ring (cap 100,
   /// same as before) + unread counter.
   void archiveNotification(const NotificationEntry &entry);
-  /// U3: retire every live entry of one notification type (archived like a
-  /// manual dismiss, then the overflow queue is pumped). The terminal
+  /// U3: retire visible and queued entries of one notification type
+  /// (archived like a manual dismiss before filling a free slot). The terminal
   /// signals of the background services call this for their progress
   /// entries -- sliceFailed/exportFinished/exportFailed/loadFinished --
   /// because a persistent progress toast is otherwise only replaced by the
