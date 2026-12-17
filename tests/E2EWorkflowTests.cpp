@@ -3028,8 +3028,9 @@ void E2EWorkflowTests::test_local_import_slice_preview_export_workflow()
   QVERIFY2(QFileInfo(allExportPath).size() == QFileInfo(generatedOutput).size(),
            "all-plate export should match the generated G-code byte size");
 
-  if (QFileInfo::exists(generatedOutput))
-    QFile::remove(generatedOutput);
+  slice.clearResults();
+  QTRY_VERIFY(!QFileInfo::exists(generatedOutput));
+  QVERIFY(QFileInfo::exists(allExportPath));
 }
 
 void E2EWorkflowTests::test_preview_receives_gcode_data()
@@ -4081,10 +4082,11 @@ void E2EWorkflowTests::test_previous_gcode_reuse_marks_reused_result_and_refresh
   E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("reuse seed slice"), finishedSpy, failedSpy);
 
   const int plateIndex = editor.currentPlateIndex();
-  const QString generatedOutput = slice.outputPath();
-  QVERIFY2(!generatedOutput.isEmpty(), "seed slice should expose a G-code output path");
-  QVERIFY2(QFileInfo::exists(generatedOutput),
-           qPrintable(QStringLiteral("seed G-code should exist: %1").arg(generatedOutput)));
+  QTemporaryDir saved;
+  QVERIFY(saved.isValid());
+  const QString generatedOutput = saved.filePath(QStringLiteral("previous.gcode"));
+  QVERIFY(QFile::copy(slice.outputPath(), generatedOutput));
+  QVERIFY(QFileInfo::exists(generatedOutput));
 
   slice.clearResults();
   QVERIFY2(slice.outputPath().isEmpty(), "clearResults should remove the active generated output path");
@@ -4114,8 +4116,8 @@ void E2EWorkflowTests::test_previous_gcode_reuse_marks_reused_result_and_refresh
   QVERIFY2(preview.moveCount() > 0, "Preview should parse moves from reused G-code");
   QVERIFY2(preview.layerCount() > 0, "Preview should parse layers from reused G-code");
 
-  if (QFileInfo::exists(generatedOutput))
-    QFile::remove(generatedOutput);
+  slice.clearResults();
+  QVERIFY(QFileInfo::exists(generatedOutput));
 }
 
 void E2EWorkflowTests::test_preview_rebuilds_on_active_result_switch_without_slice_finished()

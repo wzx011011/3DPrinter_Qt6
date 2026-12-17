@@ -30,6 +30,8 @@ struct GCodeProcessorResult;
 namespace OWzx
 {
 
+class SliceOutput;
+
 // Canonical move-kind classification aligned with upstream GCodeProcessor::EMoveType
 // and PreviewViewModel::MoveKind.
 enum PreviewMoveKind : int
@@ -290,6 +292,8 @@ bool isSameZ(float a, float b);
 struct PreviewRenderPackage
 {
   QString sourceGcodePath;
+  // Retain internally generated files for lazy source scans. External files stay unowned.
+  std::shared_ptr<const SliceOutput> outputOwner;
   quint64 resultId = 0;
   int plateResultKey = -1;
 

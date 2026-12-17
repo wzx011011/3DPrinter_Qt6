@@ -26,6 +26,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QTemporaryDir>
 #include <QMetaObject>
 #include <QMutex>
 #include <QMutexLocker>
@@ -45,6 +46,40 @@
 
 namespace OWzx
 {
+// One private directory per request keeps plates of the same batch
+// together. A user export placed beside a result must survive cleanup.
+struct SliceWorkspace
+{
+  QTemporaryDir dir{QDir::temp().filePath(QStringLiteral("OWzx-slice-XXXXXX"))};
+
+  ~SliceWorkspace()
+  {
+    dir.setAutoRemove(false);
+    if (dir.isValid())
+      QDir().rmdir(dir.path()); // empty directories only
+  }
+};
+
+// Keep each plate file independently until the last reader drops it.
+// Only the writer can construct this owner, never a path supplied by a user.
+class SliceOutput final
+{
+public:
+  SliceOutput(const std::shared_ptr<SliceWorkspace> &workspace, const QString &fileName)
+      : workspace_(workspace), path_(workspace->dir.filePath(fileName)) {}
+
+  const QString &path() const { return path_; }
+
+  ~SliceOutput()
+  {
+    QFile::remove(path_);
+  }
+
+private:
+  const std::shared_ptr<SliceWorkspace> workspace_;
+  const QString path_;
+};
+
 struct SlicePlateJobOutput
 {
   int targetResultKey = -1;
@@ -98,7 +133,7 @@ struct SlicePlateJobInput
   Slic3r::Vec3d plateOrigin = Slic3r::Vec3d::Zero();
   QString targetPlateLabel;
   QString outputStem;
-  QString outputDir;
+  std::shared_ptr<OWzx::SliceWorkspace> workspace;
   std::unique_ptr<Slic3r::Model> modelForSlice;
   std::shared_ptr<PersistentSlice> persistentSlot;
   bool reusedPersistentPrint = false;
@@ -409,7 +444,11 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
                                  .arg(job.outputStem)
                                  .arg(job.targetResultKey >= 0 ? job.targetResultKey : 0)
                                  .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz")));
-    const QString targetPath = QDir(job.outputDir).filePath(fileName);
+    auto output = std::make_shared<OWzx::SliceOutput>(job.workspace, fileName);
+    // GCode.cpp stages the engine write next to the target before rename.
+    const auto discardPartial = qScopeGuard([&] {
+      QFile::remove(output->path() + QStringLiteral(".tmp"));
+    });
     // Batch 4A (gcode thumbnails): the callback backs the engine's thumbnail
     // writer with the plate's rendered thumbnail. The engine drives the whole
     // pipeline itself: it parses `thumbnails` from the resolved config
@@ -425,8 +464,11 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
           return OWzx::SliceArtifactExtractor::thumbnailsFromImage(
               plateThumb, params.sizes);
         };
-    const std::string generated = print.export_gcode(targetPath.toStdString(), processorResult.get(), thumbnailCb);
+    const std::string generated = print.export_gcode(output->path().toStdString(), processorResult.get(), thumbnailCb);
     result.outputPath = QString::fromStdString(generated);
+    if (result.outputPath != output->path())
+      throw std::runtime_error("Unexpected slice output path");
+    result.outputOwner = output;
 
     const OWzx::SliceResultSummary summary =
         OWzx::SliceArtifactExtractor::extractResultSummary(print, *processorResult);
@@ -628,6 +670,17 @@ QString SliceService::resultPlateLabel() const
   return name.isEmpty() ? QObject::tr("Plate %1").arg(index + 1) : name;
 }
 
+std::shared_ptr<const OWzx::SliceOutput> SliceService::retainOutput(const QString &path) const
+{
+  if (!path.isEmpty()) {
+    for (const auto &result : plateResults_) {
+      if (result.outputOwner && (result.outputPath == path || QFileInfo(result.outputPath) == QFileInfo(path)))
+        return result.outputOwner;
+    }
+  }
+  return {};
+}
+
 QString SliceService::outputPath() const
 {
   const auto *result = activeResult();
@@ -699,6 +752,7 @@ void SliceService::resetResults(bool preservePrints)
   progress_ = 0;
   sliceState_ = State::Idle;
   statusLabel_ = QStringLiteral("Waiting to slice");
+  lastSliceOutcome_ = {};
   plateResults_.clear();
   previewCache_.clear();
   if (!preservePrints)
@@ -892,14 +946,10 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
   const QString loadCachedDataDirSnapshot = m_loadCachedDataDir;
   const OWzx::PreviewPackOptions packOptionsSnapshot = preferredPackOptions_;
   const bool buildPreviewPackage = buildPreviewPackageEnabled_;
-  if (!sliceWorkspace_) {
-    auto workspace = std::make_unique<QTemporaryDir>(
-        QDir::temp().filePath(QStringLiteral("OWzx-slice-XXXXXX")));
-    if (!workspace->isValid()) {
-      failSliceStart(workspace->errorString());
-      return;
-    }
-    sliceWorkspace_ = std::move(workspace);
+  const auto workspace = std::make_shared<OWzx::SliceWorkspace>();
+  if (!workspace->dir.isValid()) {
+    failSliceStart(workspace->dir.errorString());
+    return;
   }
   auto jobs = std::make_shared<std::vector<SlicePlateJobInput>>();
   jobs->reserve(size_t(pendingPlates.size()));
@@ -916,7 +966,7 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
     else
       job.targetPlateLabel = QObject::tr("Plate %1").arg(plateIndex + 1);
     job.outputStem = outputStem;
-    job.outputDir = sliceWorkspace_->path();
+    job.workspace = workspace;
     job.packOptions = packOptionsSnapshot;
     job.buildPreviewPackage = buildPreviewPackage;
     job.calibMode = calibSnapshot.mode;
@@ -1023,7 +1073,10 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
     outcomePromise = std::make_shared<QPromise<SliceOutcome>>();
     outcomePromise->setProgressRange(0, 100);
     outcomePromise->start();
+    lastOutcomeKey_ = jobs->front().targetResultKey;
     lastSliceOutcome_ = outcomePromise->future();
+  } else {
+    lastSliceOutcome_ = {};
   }
   calibConfig_ = {};
   initSlic3rPathsOnGuiThread();
@@ -1077,8 +1130,10 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
               SliceOutcome outcome;
               outcome.cancelled = token->cancelled.load();
               outcome.errorText = out->errorText;
-              if (outcome.ok())
+              if (outcome.ok()) {
                 outcome.outputPath = out->result.outputPath;
+                outcome.outputOwner = out->result.outputOwner;
+              }
               outcome.plateIndex = job.targetPlateIndex;
               outcome.plateLabel = job.targetPlateLabel;
               outcome.generation = request->generation;
@@ -1111,6 +1166,7 @@ void SliceService::storePlateResult(int plateIndex, OWzx::SlicePlateJobOutput &o
   }
   out.result.resultId = ++processorResultId_;
   if (out.previewPackage) {
+    out.previewPackage->outputOwner = out.result.outputOwner;
     out.previewPackage->resultId = out.result.resultId;
     out.previewPackage->plateResultKey = key;
     previewCache_.insert(out.result.outputPath, key, out.previewPackage);
@@ -1318,6 +1374,7 @@ void SliceService::cancelSlice()
     return;
 
   activeRequest_->cancel();
+  lastSliceOutcome_ = {};
   statusLabel_ = QObject::tr("Cancelling slice");
   emit progressChanged();
   emit stateChanged();
@@ -1345,6 +1402,8 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
   auto &metadata = out->result;
   if (previous && previous->outputPath == localPath)
     metadata = *previous;
+  metadata.outputOwner = retainOutput(localPath);
+  lastSliceOutcome_ = {};
   metadata.source = int(ResultSource::PreviousGCode);
   metadata.outputPath = localPath;
 
@@ -1599,6 +1658,7 @@ bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, 
 
     OWzx::GCodePlateExportJob job;
     job.sourceAbs = it->outputPath;
+    job.outputOwner = it->outputOwner;
     job.targetAbs = dir.filePath(
         OWzx::GCodeExportService::ensureGcodeSuffix(QStringLiteral("%1_plate%2").arg(stem).arg(plateIndex + 1)));
     // Batch 4A (post_process): per-plate scripts + SLIC3R_* env ride the job
@@ -1781,6 +1841,8 @@ bool SliceService::exportSourceToPath(const QString &sourcePath, const QString &
   if (exportActive_)
     return failExport(QObject::tr("A G-code export is already in progress"));
 
+  // exportStarted can synchronously invalidate the plate.
+  const auto outputOwner = retainOutput(sourcePath);
   activeExportCancelFlag_ = std::make_shared<std::atomic_bool>(false);
   exportActive_ = true;
   const quint64 generation = ++exportGeneration_;
@@ -1791,7 +1853,7 @@ bool SliceService::exportSourceToPath(const QString &sourcePath, const QString &
   emit exportStarted(statusLabel_);
 
   exportCopyFuture_ = QtConcurrent::run([receiver, cancelFlag, sourceAbs, targetAbs, displayName, totalBytes, generation,
-                                         sliceInfo]() {
+                                         sliceInfo, outputOwner]() {
     const auto onProgress = [receiver](int percent) {
       if (!receiver)
         return;
@@ -1804,7 +1866,10 @@ bool SliceService::exportSourceToPath(const QString &sourcePath, const QString &
       }, Qt::QueuedConnection);
     };
 
-    OWzx::GCodePlateExportJob job{sourceAbs, targetAbs, {}, {}};
+    OWzx::GCodePlateExportJob job;
+    job.sourceAbs = sourceAbs;
+    job.targetAbs = targetAbs;
+    job.outputOwner = outputOwner;
     if (sliceInfo) {
       job.postProcessScripts = sliceInfo->postProcessScripts;
       job.postProcessEnv = sliceInfo->postProcessEnv;
@@ -2054,6 +2119,8 @@ void SliceService::removePlateResult(int plateIndex)
 
 void SliceService::invalidatePlateKey(int key)
 {
+  if (key == lastOutcomeKey_)
+    lastSliceOutcome_ = {};
   if (activeRequest_) {
     if (const auto token = activeRequest_->plates.value(key))
       token->cancel();

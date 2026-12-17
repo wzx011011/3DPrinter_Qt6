@@ -7,6 +7,7 @@
 #include <QNetworkReply>
 #include <atomic>
 #include <memory>
+#include <utility>
 
 namespace OWzx
 {
@@ -99,13 +100,11 @@ void PrintHostUploadQueue::startNext()
   m_activeId = record.id;
   m_activeClient = client;
   record.state = JobState::Progress;
-  emit jobsChanged();
-
   const int jobId = record.id;
-  const bool switchTab = record.job.upload.switchToDeviceTab;
-  // The callbacks may fire after the queue died (the abort in the dtor
-  // completes asynchronously): every entry re-checks the liveness flag
-  // before touching members.
+  const auto upload = record.job.upload;
+  const bool switchTab = upload.switchToDeviceTab;
+  // Move the source from the history row into the callbacks for both network
+  // stages. Aborts can finish after queue destruction, so check liveness first.
   const std::shared_ptr<std::atomic_bool> alive = m_alive;
   const auto indexOfJob = [this, jobId]() -> int {
     for (int i = 0; i < m_jobs.size(); ++i)
@@ -167,9 +166,11 @@ void PrintHostUploadQueue::startNext()
         settle(index, JobState::Cancelled, QString());
         startNext();
       },
+      std::move(record.job.sourceOutput),
   };
 
-  m_activeHandle = client->upload(m_nam, record.job.upload, callbacks);
+  emit jobsChanged();
+  m_activeHandle = client->upload(m_nam, upload, callbacks);
   // A cancel that raced ahead of the handle creation routes through the
   // already-cancelled flag; abort it now so the session ends.
   if (m_activeHandle && recordById(jobId)
@@ -208,6 +209,7 @@ void PrintHostUploadQueue::settle(int index, JobState state, const QString &erro
   if (index < 0 || index >= m_jobs.size())
     return;
   Record &record = m_jobs[index];
+  record.job.sourceOutput.reset(); // Cancelled before dispatch or unsupported host.
   record.state = state;
   record.error = error;
   if (state == JobState::Error)

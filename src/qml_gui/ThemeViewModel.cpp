@@ -714,6 +714,11 @@ int BackendContext::printHostEnqueue(const QVariantMap &jobSpec)
                                     .arg(job.upload.sourcePath));
     return -1;
   }
+  if (sliceService_) {
+    job.sourceOutput = sliceService_->retainOutput(job.upload.sourcePath);
+    if (job.sourceOutput)
+      job.upload.removeSource = false; // The slice output owns its private file.
+  }
   return printHostQueue()->enqueue(job);
 }
 

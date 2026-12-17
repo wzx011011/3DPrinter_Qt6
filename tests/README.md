@@ -718,3 +718,12 @@ macOS 27.0 验收记录在 `build/mac40final-JHcPSy`。原生全量构建通过�
 本机三轮 PerfBench 中位数对照 `build/mac48final-Rc1UHY`，200 万面加载 48 → 49 ms，40 万面切片 485 → 503 ms，预览解析 35 → 35 ms。新临时签名 DMG 的 SHA-256 为 `391efe8de2057c90f9693389aa0ed3e2d1c86d83218fca5473c1d03c61ef23ef`。含 MAC-49 至 MAC-52。隔离副本核验 283 个 arm64 文件、3MF 工程往返和 248,476 字节 G-code。安装版首启、原生保存框与 Metal 仍需在同版复验。
 
 本轮构建、签名、安装、基准及测试日志位于 `build/mac53final-ibP948`。全量离屏 CTest 29/29，Qt Test 合计通过 1,390 项，零失败、零跳过，按本机规则排除 VisualRegressionTests。
+
+### MAC-54 切片临时文件
+
+原先每次切片按时间戳生成文件，服务销毁前目录持续累积。现在由写入者创建每盘的文件所有权，最后一个读者释放时只删除该内部文件，批次目录仅在空时移除。引擎暂存路径依据上游 GCode.cpp 的写入和改名流程。外部 G-code 不接管。初版每盘分目录导致同批目录断言失败（`build/mac54-7cjvPJ/plate.log`），保留断言并改为同批共享目录。
+
+- PartPlateTests 复用真实切片，覆盖取消、重切、已完成的 future 持有旧文件、冷复用、单盘及多盘导出开始时清空结果。另存至同一目录的文件仍可读。
+- ViewModelSmokeTests 的 gcode3mfAllPlatesArchiveAndFailureSemantics 在打包线程启动前清空两盘，解压后逐字节核对两份 G-code，并检查源文件回收。E2EWorkflowTests 验证另存副本清空后可重载、预览且继续保留。
+- 本机 `build/mac54final-t29LHu` 全量构建与离屏 CTest 29/29，328.11 秒，按本机规则排除 VisualRegressionTests，Qt Test 1,390 项通过，零失败、零跳过。同机三轮 PerfBench 中位数对照 MAC-53，200 万面加载 49 → 51 ms，40 万面切片 503 → 482 ms，预览解析 35 → 34 ms。
+- 临时签名 DMG SHA-256 为 `96a9e679e49cda1f7d113f632f4f672618c9256e2d6e6e7c093e32ecc0ff2aa5`。隔离安装验证 283 个 arm64 文件、工程往返和 248,476 字节 G-code。未实测设备上传、进程异常退出清理或本版原生窗口与 Metal。旧目录保持原状。

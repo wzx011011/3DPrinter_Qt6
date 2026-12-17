@@ -688,12 +688,13 @@ private:
   // scrubs reuse the previous legend instead of re-scanning every segment.
   void refreshLegend(int mode, float minV, float maxV);
   quint64 legendCacheKey(int mode, float minV, float maxV) const;
+  std::shared_ptr<OWzx::PreviewRenderPackage> buildFilePackage(
+      const QString &path, QPointF plateOrigin = {}) const;
   bool applyPreviewPackage(
       const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg,
       const std::shared_ptr<const OWzx::PreviewSourceIndex> &cachedSourceIndex = {},
       const QString &overrideEstimatedTime = {});
-  void startAsyncSourceIndex(const QString &filePath,
-                             std::vector<quint32> directMoveLineIndex);
+  void startAsyncSourceIndex(const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg);
   void cancelPendingSourceIndex();
   OWzx::PreviewPackOptions currentPackOptions(bool fullColor = false) const;
   void syncPreferredPackOptionsToService();

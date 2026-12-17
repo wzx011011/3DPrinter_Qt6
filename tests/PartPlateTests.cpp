@@ -1856,8 +1856,6 @@ class SliceRegressionFiles {
   }
 
   ~SliceRegressionFiles() {
-    for (const QString &path : sliceOutputs_)
-      QFile::remove(path);
     QCoreApplication::setApplicationName(previousApp_);
     QCoreApplication::setOrganizationName(previousOrg_);
   }
@@ -1865,8 +1863,6 @@ class SliceRegressionFiles {
   QString filePath(const QString &name) const { return directory_.filePath(name); }
 
   void prepare(ProjectService &project, SliceService &slice) {
-    QObject::connect(&slice, &SliceService::plateSliceCompleted, &slice,
-                     [this](int, const QString &path) { sliceOutputs_.insert(path); });
     QVERIFY(directory_.isValid());
     const QString source = filePath(QFileInfo(directory_.path()).fileName() + QStringLiteral(".stl"));
     Slic3r::TriangleMesh block(Slic3r::its_make_cube(12., 12., 4.));
@@ -1888,7 +1884,6 @@ class SliceRegressionFiles {
   const QString previousApp_ = QCoreApplication::applicationName();
   const QString previousOrg_ = QCoreApplication::organizationName();
   QTemporaryDir directory_;
-  QSet<QString> sliceOutputs_;
 };
 
 void verifyActiveGCodeExport(SliceService &slice, const QString &target) {
@@ -2057,7 +2052,9 @@ void PartPlateTests::onlyCurrentSliceDeliversValidationWarning() {
   QVERIFY(warnings.isEmpty());
   QVERIFY(finished.isEmpty());
   QVERIFY(!slice.hasPlateResult(0));
-  QFile::remove(first.result().outputPath);
+  const QString stalePath = first.result().outputPath;
+  QVERIFY(first.result().outputOwner);
+  QVERIFY(QFileInfo::exists(stalePath));
 
   slice.startSlicePlate(0);
   QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 60000);
@@ -2065,6 +2062,19 @@ void PartPlateTests::onlyCurrentSliceDeliversValidationWarning() {
   QCOMPARE(warnings.count(), 1);
   QVERIFY(warnings.first().first().toString().contains(QStringLiteral("jerk"), Qt::CaseInsensitive));
   QVERIFY(slice.hasPlateResult(0));
+  QVERIFY(QFileInfo::exists(stalePath));
+  first = {};
+  QTRY_VERIFY(!QFileInfo::exists(stalePath));
+
+  // A direct handler may clear the project before the copy worker starts.
+  const QString sourcePath = slice.outputPath();
+  const auto sibling = QFileInfo(sourcePath).dir().filePath(QStringLiteral("saved.gcode"));
+  connect(&slice, &SliceService::exportStarted, &slice, &SliceService::clearResults);
+  verifyActiveGCodeExport(slice, sibling);
+  QTRY_VERIFY(!QFileInfo::exists(sourcePath));
+  QVERIFY(QFileInfo::exists(sibling));
+  QVERIFY(QFile::remove(sibling));
+  QVERIFY(QDir().rmdir(QFileInfo(sibling).absolutePath()));
 }
 
 void PartPlateTests::resetDrainsInFlightSliceAndReuse() {
@@ -2085,6 +2095,8 @@ void PartPlateTests::resetDrainsInFlightSliceAndReuse() {
   QCOMPARE(finished.count(), 1);
   const QString path = slice.outputPath();
   QVERIFY(QFileInfo::exists(path));
+  const QString external = files.filePath(QStringLiteral("external.gcode"));
+  QVERIFY(QFile::copy(path, external));
   const auto info = slice.plateSliceInfo(0);
   QVERIFY(info);
   const auto weight = slice.plateExtruderWeightLabel(0, 0);
@@ -2095,6 +2107,8 @@ void PartPlateTests::resetDrainsInFlightSliceAndReuse() {
   QCOMPARE(slice.plateExtruderWeightLabel(0, 0), weight);
   QCOMPARE(slice.plateResultSource(0), int(SliceService::ResultSource::PreviousGCode));
   QVERIFY(preview.previewReady());
+  auto reader = slice.retainOutput(path);
+  QVERIFY(reader);
   finished.clear();
   plateDone.clear();
 
@@ -2119,6 +2133,14 @@ void PartPlateTests::resetDrainsInFlightSliceAndReuse() {
     QVERIFY(!preview.previewReady());
   }
   QVERIFY(QFileInfo::exists(path));
+  reader.reset();
+  QTRY_VERIFY(!QFileInfo::exists(path));
+
+  QVERIFY(slice.loadGCodeFromPrevious(external));
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 60000);
+  QCOMPARE(slice.outputPath(), external);
+  slice.clearResults();
+  QVERIFY(QFileInfo::exists(external));
 }
 
 void PartPlateTests::sliceAllPreservesActiveCachedResult() {
@@ -2180,6 +2202,8 @@ void PartPlateTests::sliceAllPreservesActiveCachedResult() {
   if (QTest::currentTestFailed())
     return;
 
+  auto reader = slice.retainOutput(otherPath);
+  QVERIFY(reader);
   QVERIFY(project.setPlatePrintSequence(1, 2));
   slice.removePlateResult(1);
   batchDone.clear();
@@ -2197,6 +2221,19 @@ void PartPlateTests::sliceAllPreservesActiveCachedResult() {
   QCOMPARE(slice.estimatedTimeLabel(), estimatedTime);
   QVERIFY(preview.previewReady());
   QCOMPARE(preview.moveCount(), moves);
+  const QString replacement = slice.plateOutputPath(1);
+  QVERIFY(replacement != otherPath);
+  QVERIFY(QFileInfo::exists(otherPath));
+  reader.reset();
+  QTRY_VERIFY(!QFileInfo::exists(otherPath));
+  QVERIFY(QFileInfo::exists(replacement));
+  QSignalSpy exported(&slice, &SliceService::exportFinished);
+  connect(&slice, &SliceService::exportStarted, &slice, &SliceService::clearResults);
+  QVERIFY(slice.exportAllPlateGCodeToDirectory(files.filePath("."), QStringLiteral("retained")));
+  QTRY_COMPARE_WITH_TIMEOUT(exported.count(), 2, 20000);
+  for (const auto &event : exported)
+    QVERIFY(QFileInfo(event.first().toString()).size() > 0);
+  QTRY_VERIFY(!QFileInfo::exists(replacement) && !QFileInfo::exists(currentPath));
 }
 #endif
 

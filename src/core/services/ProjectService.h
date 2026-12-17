@@ -26,6 +26,7 @@ class MultipartPrompt;
 class StepMeshPrompt;
 namespace OWzx
 {
+class SliceOutput;
 struct SceneSnapshot;
 struct ArrangeJob;
 struct ArrangeOutcome;
@@ -1480,6 +1481,11 @@ public:
   Q_INVOKABLE bool exportGcode3mfAsync(int plateIndex, const QString &destPath,
                                        const QMap<int, QString> &gcodeByPlate,
                                        const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate = {});
+  // Temporary slice inputs must survive edits and project changes during packing.
+  bool exportGcode3mfAsync(int plateIndex, const QString &destPath,
+                           const QMap<int, QString> &gcodeByPlate,
+                           const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate,
+                           std::vector<std::shared_ptr<const OWzx::SliceOutput>> outputs);
 private:
   bool importFilesToPlate(int plateIndex, const QStringList &filePaths, bool updateSource);
   bool loadImportModels(const QStringList &filePaths, bool failFast,

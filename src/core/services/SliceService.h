@@ -10,7 +10,6 @@
 #include <QVector>
 #include <QPointF>
 #include <QFuture>
-#include <QTemporaryDir>
 #include <map>
 #include <memory>
 #include <atomic>
@@ -33,6 +32,7 @@ namespace OWzx
 {
 struct PlateSliceExportInfo;
 struct SlicePlateJobOutput;
+class SliceOutput;
 }
 
 // P15.11: the static clearance packer exposes Slic3r::Polygons by reference;
@@ -188,6 +188,7 @@ struct PlateSliceResult {
   /// shared_ptr so the QtConcurrent export worker can read it without locks.
   /// Null for mock slices (no real GCodeProcessorResult).
   std::shared_ptr<const OWzx::PlateSliceExportInfo> sliceInfo;
+  std::shared_ptr<const OWzx::SliceOutput> outputOwner;
 };
 
 
@@ -244,6 +245,7 @@ struct SliceOutcome
   /// Slice generation captured at start time (review P1-3): lets a consumer
   /// drop an outcome that outlived a project reset.
   quint64 generation = 0;
+  std::shared_ptr<const OWzx::SliceOutput> outputOwner;
   bool ok() const { return errorText.isEmpty() && !cancelled; }
 };
 
@@ -374,6 +376,8 @@ public:
   bool slicing() const;
   QString statusLabel() const;
   QString outputPath() const;
+  /// Acquire before dispatching a path-only reader. Imported files have no owner.
+  std::shared_ptr<const OWzx::SliceOutput> retainOutput(const QString &path) const;
   QString estimatedTimeLabel() const;
   QString resultWeightLabel() const;
   QString resultPlateLabel() const;
@@ -590,9 +594,6 @@ signals:
 
 private:
   ProjectService *projectService_ = nullptr;
-  // Jobs share this private directory through preview/export. The destructor
-  // waits for all writers and readers before the directory is reclaimed.
-  std::unique_ptr<QTemporaryDir> sliceWorkspace_;
   /// PLATE-PRINT-LIFECYCLE (batch 2): GUI-thread-exclusive container of IDLE
   /// persistent slots keyed by the plate's stable printIndex. A slot being
   /// processed by a slice worker is NOT in this map (single-ownership
@@ -616,6 +617,7 @@ private:
   quint64 sliceGeneration_ = 0;
   QVector<QFuture<void>> sliceFutures_;
   QFuture<SliceOutcome> lastSliceOutcome_;
+  int lastOutcomeKey_ = -1;
   /// Phase 239 (ENGN-03): cancel flag for the QtConcurrent export worker
   /// (exportSourceToPath / exportAllPlateGCodeToDirectory). Null when idle.
   std::shared_ptr<std::atomic_bool> activeExportCancelFlag_;

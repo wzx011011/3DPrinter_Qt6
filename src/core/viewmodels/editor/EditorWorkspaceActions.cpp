@@ -1,6 +1,7 @@
 #include "core/services/MultipartPrompt.h"
 #include <QDir>
 #include <QStandardPaths>
+#include <utility>
 #include "core/util/LocalPath.h"
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 
@@ -234,8 +235,12 @@ bool EditorViewModel::dispatchGcode3mfExport(int plateIndex, const QString &targ
   // the same slice-result stats at export time).
   const QMap<int, OWzx::PlateSliceExportInfo> sliceInfoByPlate =
       sliceService_->plateSliceInfos();
+  std::vector<std::shared_ptr<const OWzx::SliceOutput>> outputs;
+  for (const auto &path : std::as_const(gcodeByPlate))
+    if (auto output = sliceService_->retainOutput(path))
+      outputs.push_back(std::move(output));
   if (!projectService_->exportGcode3mfAsync(plateIndex, localPath, gcodeByPlate,
-                                            sliceInfoByPlate))
+                                            sliceInfoByPlate, std::move(outputs)))
   {
     statusText_ = projectService_->lastError();
     emit stateChanged();

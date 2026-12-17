@@ -394,6 +394,14 @@ bool ProjectService::exportGcode3mfAsync(int plateIndex, const QString &destPath
                                          const QMap<int, QString> &gcodeByPlate,
                                          const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate)
 {
+  return exportGcode3mfAsync(plateIndex, destPath, gcodeByPlate, sliceInfoByPlate, {});
+}
+
+bool ProjectService::exportGcode3mfAsync(int plateIndex, const QString &destPath,
+                                         const QMap<int, QString> &gcodeByPlate,
+                                         const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate,
+                                         std::vector<std::shared_ptr<const OWzx::SliceOutput>> outputs)
+{
   if (m_exportingGcode3mf || m_exportingProject3mf)
   {
     lastError_ = tr("3MF export already in progress");
@@ -413,7 +421,8 @@ bool ProjectService::exportGcode3mfAsync(int plateIndex, const QString &destPath
   emit gcode3mfExportingChanged();
 
   const QPointer<ProjectService> receiver(this);
-  (void)QtConcurrent::run([receiver, payload, destPath, cancel, sliceInfoByPlate]() {
+  (void)QtConcurrent::run([receiver, payload, destPath, cancel, sliceInfoByPlate,
+                           outputs = std::move(outputs)]() mutable {
     QString errText;
     bool ok = false;
     try
@@ -430,6 +439,8 @@ bool ProjectService::exportGcode3mfAsync(int plateIndex, const QString &destPath
       ok = false;
       errText = ProjectService::tr("3MF 保存异常");
     }
+    // The packer and any post-processing copies are finished with the inputs.
+    outputs.clear();
     if (!ok && cancel->load())
     {
       errText = ProjectService::tr("Sliced-file export cancelled");

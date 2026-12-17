@@ -23190,6 +23190,27 @@ void ViewModelSmokeTests::gcode3mfAllPlatesArchiveAndFailureSemantics()
     QVERIFY2(!QFileInfo::exists(cancelDest + QStringLiteral(".tmp")),
              "cancelled export must clean its temp staging file");
   }
+
+  // Invalidate both results before the asynchronous archive writer starts.
+  plate1File.close();
+  QFile plate2File(plate2Gcode);
+  QVERIFY(plate2File.open(QIODevice::ReadOnly));
+  const QByteArray plate2Bytes = plate2File.readAll();
+  plate2File.close();
+  QVERIFY(!plate2Bytes.isEmpty());
+  const QString retainedDest = tempDir.filePath(QStringLiteral("retained.gcode.3mf"));
+  connect(&project, &ProjectService::gcode3mfExportingChanged,
+          &slice, &SliceService::clearResults, Qt::SingleShotConnection);
+  QVERIFY(editor.requestExportGcode3mfAll(retainedDest));
+  QVERIFY(!slice.hasPlateResult(0) && !slice.hasPlateResult(1));
+  QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 60000);
+  QVERIFY(finishedSpy.takeFirst().at(0).toBool());
+  mz_zip_zero_struct(&archive);
+  QVERIFY(Slic3r::open_zip_reader(&archive, QDir::toNativeSeparators(retainedDest).toStdString()));
+  QCOMPARE(entryBytes("Metadata/plate_1.gcode"), plate1Bytes);
+  QCOMPARE(entryBytes("Metadata/plate_2.gcode"), plate2Bytes);
+  Slic3r::close_zip_reader(&archive);
+  QTRY_VERIFY(!QFileInfo::exists(plate1Gcode) && !QFileInfo::exists(plate2Gcode));
 #else
   QSKIP("All-plates G-code 3MF requires HAS_LIBSLIC3R");
 #endif

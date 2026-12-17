@@ -39,6 +39,7 @@ class QHttpMultiPart;
 
 namespace OWzx
 {
+class SliceOutput;
 
 // ── Shared value types ─────────────────────────────────────────────────────
 
@@ -77,6 +78,8 @@ struct PrintHostJob
   PrintHostType hostType = PrintHostType::OctoPrint;
   PrintHostConfig config;
   PrintHostUploadRequest upload;
+  // Only populated when borrowing a file owned by the slicer.
+  std::shared_ptr<const SliceOutput> sourceOutput;
 };
 
 // Callback bundle for an upload session (upstream ProgressFn / completion /
@@ -87,6 +90,8 @@ struct PrintHostUploadCallbacks
   std::function<void()> onFinished;            // HTTP-level success
   std::function<void(const QString &error)> onError;
   std::function<void()> onCancelled;
+  // Shared with the pre-test and multipart replies until the last reader exits.
+  std::shared_ptr<const SliceOutput> sourceOutput = {};
 };
 
 // ── Upload session handle ──────────────────────────────────────────────────

@@ -22,6 +22,8 @@ struct GCodeExportCopyOutcome
   qint64 finalBytes = 0;
 };
 
+class SliceOutput;
+
 struct GCodePlateExportJob
 {
   QString sourceAbs;
@@ -32,6 +34,7 @@ struct GCodePlateExportJob
   QStringList postProcessScripts;
   QHash<QString, QString> postProcessEnv;
   bool replaceExisting = true;
+  std::shared_ptr<const SliceOutput> outputOwner;
 };
 
 struct GCodeBatchExportOutcome

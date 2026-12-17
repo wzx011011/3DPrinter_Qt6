@@ -638,13 +638,23 @@ bool PreviewViewModel::packageIsPreviewable(const std::shared_ptr<const OWzx::Pr
   return pkg->extrudeMoveCount > 0 || pkg->travelMoveCount > 0;
 }
 
+std::shared_ptr<OWzx::PreviewRenderPackage> PreviewViewModel::buildFilePackage(
+    const QString &path, QPointF plateOrigin) const
+{
+  auto owner = sliceService_ ? sliceService_->retainOutput(path) : nullptr;
+  auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(path, currentPackOptions(true), plateOrigin);
+  if (pkg)
+    pkg->outputOwner = std::move(owner);
+  return pkg;
+}
+
 std::shared_ptr<const OWzx::PreviewRenderPackage> PreviewViewModel::prepareExternalGcode(const QString &filePath)
 {
   const QFileInfo info(filePath);
   if (!info.exists() || !info.isFile())
     return nullptr;
   ++gcodeTextParseCount_;
-  auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(info.absoluteFilePath(), currentPackOptions(true));
+  auto pkg = buildFilePackage(info.absoluteFilePath());
   if (!pkg)
     return nullptr;
   qInfo("[PreviewViewModel] prepared external file=%s bytes=%lld layers=%d moves=%d",
@@ -686,7 +696,7 @@ bool PreviewViewModel::loadGCodeForPreview(const QString &filePath)
   QElapsedTimer parseTimer;
   if (perfDiag)
     parseTimer.start();
-  auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(absPath, currentPackOptions(true));
+  auto pkg = buildFilePackage(absPath);
   if (perfDiag)
     qInfo("[PREVIEW_FF] parse_ms=%lld", static_cast<long long>(parseTimer.elapsed()));
   if (!pkg)
@@ -723,6 +733,8 @@ bool PreviewViewModel::loadFromProcessorResult(const Slic3r::GCodeProcessorResul
     return false;
   }
 
+  if (sliceService_)
+    pkg->outputOwner = sliceService_->retainOutput(gcodePath);
   if (sliceService_ && !gcodePath.isEmpty() && gcodePath == sliceService_->outputPath()) {
     const int plate = sliceService_->resultPlateIndex();
     pkg->plateResultKey = projectService_ ? projectService_->platePrintIndex(plate) : plate;
@@ -813,8 +825,7 @@ void PreviewViewModel::syncPreviewWithActiveResult()
     plateOrigin = QPointF(origin.x(), origin.y());
   }
   ++gcodeTextParseCount_;
-  auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(absPath, currentPackOptions(true),
-                                                             plateOrigin);
+  auto pkg = buildFilePackage(absPath, plateOrigin);
   if (!pkg)
   {
     lastLoadedPath_.clear();
@@ -943,7 +954,7 @@ bool PreviewViewModel::applyPreviewPackage(
   // carry a scanned source index. Once finished, the index is attached back to
   // PlatePreviewCache so subsequent plate switches perform zero file I/O.
   if (!activeSourceIndex_ && !pkg->sourceGcodePath.isEmpty())
-    startAsyncSourceIndex(pkg->sourceGcodePath, pkg->directMoveLineIndex);
+    startAsyncSourceIndex(pkg);
 
   // Batch 4A (rail polish): emit whenever the tick set CHANGED, not only
   // when it is non-empty. The old non-empty-only guard left a plate switch
@@ -965,8 +976,7 @@ void PreviewViewModel::cancelPendingSourceIndex()
   }
 }
 
-void PreviewViewModel::startAsyncSourceIndex(const QString &filePath,
-                                             std::vector<quint32> directMoveLineIndex)
+void PreviewViewModel::startAsyncSourceIndex(const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg)
 {
   cancelPendingSourceIndex();
   const quint64 generation = sourceIndexGeneration_;
@@ -975,11 +985,17 @@ void PreviewViewModel::startAsyncSourceIndex(const QString &filePath,
 
   const QPointer<PreviewViewModel> self(this);
   const QPointer<SliceService> sliceSvc(sliceService_);
-  const std::weak_ptr<const OWzx::PreviewRenderPackage> package = activePackage_;
+  const std::weak_ptr<const OWzx::PreviewRenderPackage> package = pkg;
 
   sourceIndexFuture_ = QtConcurrent::run(
-      [self, sliceSvc, package, filePath, directMoveLineIndex = std::move(directMoveLineIndex),
-       cancelFlag, generation]() {
+      [self, sliceSvc, package, filePath = pkg->sourceGcodePath,
+       directMoveLineIndex = pkg->directMoveLineIndex, cancelFlag, generation]() {
+        auto source = package.lock();
+        if (!source || cancelFlag->load(std::memory_order_acquire))
+          return;
+        // Keep only the file alive during I/O, never the evicted geometry or queued callback.
+        const auto outputOwner = source->outputOwner;
+        source.reset();
         auto sourceIndex = OWzx::PreviewGeometryBuilder::buildSourceIndex(
             filePath, directMoveLineIndex, cancelFlag);
         if (!sourceIndex || (cancelFlag && cancelFlag->load(std::memory_order_acquire)))
