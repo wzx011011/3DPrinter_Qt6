@@ -180,3 +180,24 @@ OWZX_UI_NATIVE_METAL=1 OWZX_UI_SHOTS_DIR="$PWD/build/paint-frames" \
 | [docs/ai-control.md](docs/ai-control.md) | 原生 C++ AI 引擎、125 个 MCP 工具与本地 HTTP 服务 |
 | [docs/services-status.md](docs/services-status.md) · [docs/依赖与协议边界审计.md](docs/依赖与协议边界审计.md) | 真实/Mock 服务状态与外部协议边界审计 |
 | [docs/LAN打印机接入.md](docs/LAN打印机接入.md) · [docs/创想云模型库接入.md](docs/创想云模型库接入.md) | 局域网 Moonraker 与创想云接入文档 |
+
+---
+
+## License & Acknowledgments · 开源许可与致谢
+
+OWzx Slicer 整体以 **GNU Affero General Public License v3.0 (AGPL-3.0)** 开源发布，完整许可正文见根目录 [LICENSE](LICENSE)。分发本软件或其修改版二进制安装包时，请遵循 AGPL-3.0 条款并提供对应源码与许可声明。
+
+OWzx Slicer is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE) for full terms.
+
+### 主要上游与第三方组件声明 · Upstream & Third-Party Components
+
+| 组件 / Component | 许可证 / License | 用途与来源 / Role & Source |
+|---|---|---|
+| **OrcaSlicer** (`v2.5.3`, pin `40c05129`) | AGPL-3.0 | 切片引擎（`libslic3r`）、工程格式与预设基线（承接自 Bambu Studio / PrusaSlicer / Slic3r），见 `third_party/OrcaSlicer/LICENSE.txt` |
+| **Creality Print** | AGPL-3.0 | 局域网设备发现与创想云协议适配参考（见 [docs/依赖与协议边界审计.md](docs/依赖与协议边界审计.md)） |
+| **Qt 6** | LGPL-3.0 / GPL-3.0 | 桌面跨平台界面、QML、RHI/Metal 图形抽象层与网络运行时 |
+| **OpenCASCADE (OCCT)** | LGPL-2.1 (with OCCT exception) | STEP 工业 CAD 模型导入与三角化 |
+| **CGAL** | GPL-3.0 | 3D 网格布尔运算与几何修复 |
+| **OpenVDB** | MPL-2.0 | 抽壳与体素几何处理 |
+| **meshoptimizer** | MIT | 网格顶点缓存与索引优化，见 `vendor/meshoptimizer/LICENSE.md` |
+| **FFmpeg** | LGPL-2.1 / GPL | 摄像头视频流解码 |
