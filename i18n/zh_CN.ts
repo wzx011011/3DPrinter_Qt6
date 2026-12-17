@@ -10087,7 +10087,35 @@ This permanently removes the plugin folder.</source>
             <source>Keep painted feature after mesh change</source>
             <translation>网格更改后保留涂绘特征</translation>
         </message>
-    </context>
+        <message>
+        <source>AI 自主建模将通过隔离的 build123d (OpenCASCADE B-Rep) 沙箱生成水密 STL 与精确 STEP，并附带实时调参滑块与四视图自检。</source>
+        <translation>AI 自主建模将通过隔离的 build123d (OpenCASCADE B-Rep) 沙箱生成水密 STL 与精确 STEP，并附带实时调参滑块与四视图自检。</translation>
+    </message>
+    <message>
+        <source>Python 沙箱就绪</source>
+        <translation>Python 沙箱就绪</translation>
+    </message>
+    <message>
+        <source>build123d %1 就绪</source>
+        <translation>build123d %1 就绪</translation>
+    </message>
+    <message>
+        <source>参数化 CAD 引擎</source>
+        <translation>参数化 CAD 引擎</translation>
+    </message>
+    <message>
+        <source>安装命令：%1</source>
+        <translation>安装命令：%1</translation>
+    </message>
+    <message>
+        <source>未检测到 build123d 环境</source>
+        <translation>未检测到 build123d 环境</translation>
+    </message>
+    <message>
+        <source>检测环境</source>
+        <translation>检测环境</translation>
+    </message>
+</context>
     <context>
         <name>PrepareContextMenus</name>
         <message>
@@ -19558,4 +19586,67 @@ Orca将自动限制加速度，以确保不超过打印机的速度限制。
             <translation>擦拭</translation>
         </message>
     </context>
+<context>
+    <name>CadParametricCard</name>
+    <message>
+        <source>STEP CAD 文件 (*.step *.stp)</source>
+        <translation>STEP CAD 文件 (*.step *.stp)</translation>
+    </message>
+    <message>
+        <source>参数化 CAD 模型</source>
+        <translation>参数化 CAD 模型</translation>
+    </message>
+    <message>
+        <source>四视图自检</source>
+        <translation>四视图自检</translation>
+    </message>
+    <message>
+        <source>导出 STEP</source>
+        <translation>导出 STEP</translation>
+    </message>
+    <message>
+        <source>导出 STEP 失败</source>
+        <translation>导出 STEP 失败</translation>
+    </message>
+    <message>
+        <source>导出精确 STEP 模型</source>
+        <translation>导出精确 STEP 模型</translation>
+    </message>
+    <message>
+        <source>已导出 STEP 文件</source>
+        <translation>已导出 STEP 文件</translation>
+    </message>
+    <message>
+        <source>收起</source>
+        <translation>收起</translation>
+    </message>
+    <message>
+        <source>正在本地重算 B-Rep 几何...</source>
+        <translation>正在本地重算 B-Rep 几何...</translation>
+    </message>
+    <message>
+        <source>水密有效</source>
+        <translation>水密有效</translation>
+    </message>
+    <message>
+        <source>调参</source>
+        <translation>调参</translation>
+    </message>
+    <message>
+        <source>超出热床</source>
+        <translation>超出热床</translation>
+    </message>
+    <message>
+        <source>重置</source>
+        <translation>重置</translation>
+    </message>
+    <message>
+        <source>隐藏四视图</source>
+        <translation>隐藏四视图</translation>
+    </message>
+    <message>
+        <source>需检查流形</source>
+        <translation>需检查流形</translation>
+    </message>
+</context>
 </TS>

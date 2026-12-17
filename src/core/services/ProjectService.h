@@ -1458,6 +1458,12 @@ public:
 
   /// 清空当前项目（新建项目/重置场景）
   Q_INVOKABLE void clearProject();
+  void setParametricCadPersistence(std::function<QByteArray()> serializer,
+                                   std::function<void(const QByteArray &)> deserializer)
+  {
+    m_parametricCadSerializer = std::move(serializer);
+    m_parametricCadDeserializer = std::move(deserializer);
+  }
   /// Phase 237 (VIEW-06): world-space (GL coords: x=sx, y=sz, z=sy) union
   /// bounding box of the given objects across all their instances. Returns
   /// an empty map when libslic3r is unavailable or no object resolves.
@@ -1933,4 +1939,6 @@ private:
   int m_globalFilamentMapMode = 0;
   bool m_globalFilamentMapIsBbl = false;
   bool m_globalFilamentMapKnown = false;
+  std::function<QByteArray()> m_parametricCadSerializer;
+  std::function<void(const QByteArray &)> m_parametricCadDeserializer;
 };

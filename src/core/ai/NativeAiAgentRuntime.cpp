@@ -653,7 +653,21 @@ QJsonArray NativeAiAgentRuntime::buildOpenAiTools() const
 QJsonArray NativeAiAgentRuntime::buildAnthropicMessages() const
 {
   QJsonArray msgs;
-  for (const ConversationTurn &turn : m_history) {
+  int lastVisualTurn = -1;
+  for (int i = m_history.size() - 1; i >= 0; --i) {
+    if (m_history[i].role == QLatin1String("tool_results")) {
+      for (const auto &res : m_history[i].toolResults) {
+        if (!res.imageAttachments.isEmpty()) {
+          lastVisualTurn = i;
+          break;
+        }
+      }
+      if (lastVisualTurn >= 0)
+        break;
+    }
+  }
+  for (int turnIdx = 0; turnIdx < m_history.size(); ++turnIdx) {
+    const ConversationTurn &turn = m_history[turnIdx];
     if (turn.role == QLatin1String("user")) {
       QJsonObject msg;
       msg.insert(QStringLiteral("role"), QStringLiteral("user"));
@@ -685,7 +699,31 @@ QJsonArray NativeAiAgentRuntime::buildAnthropicMessages() const
         QJsonObject rb;
         rb.insert(QStringLiteral("type"), QStringLiteral("tool_result"));
         rb.insert(QStringLiteral("tool_use_id"), res.toolCallId);
-        rb.insert(QStringLiteral("content"), res.contentJson);
+        if (turnIdx == lastVisualTurn && !res.imageAttachments.isEmpty()) {
+          QJsonArray contentBlocks;
+          QJsonObject txt;
+          txt.insert(QStringLiteral("type"), QStringLiteral("text"));
+          txt.insert(QStringLiteral("text"), res.contentJson);
+          contentBlocks.append(txt);
+          for (const auto &img : res.imageAttachments) {
+            QJsonObject src;
+            src.insert(QStringLiteral("type"), QStringLiteral("base64"));
+            src.insert(QStringLiteral("media_type"), QStringLiteral("image/png"));
+            src.insert(QStringLiteral("data"), img.base64Png);
+            QJsonObject ib;
+            ib.insert(QStringLiteral("type"), QStringLiteral("image"));
+            ib.insert(QStringLiteral("source"), src);
+            contentBlocks.append(ib);
+          }
+          QJsonObject hint;
+          hint.insert(QStringLiteral("type"), QStringLiteral("text"));
+          hint.insert(QStringLiteral("text"),
+                      QStringLiteral("Inspect these 4 rendered views (isometric, front, top, right) of the generated CAD part for proportion, disconnected features, or printability issues; call cad_update_params or rebuild if fixes are needed."));
+          contentBlocks.append(hint);
+          rb.insert(QStringLiteral("content"), contentBlocks);
+        } else {
+          rb.insert(QStringLiteral("content"), res.contentJson);
+        }
         if (res.isError)
           rb.insert(QStringLiteral("is_error"), true);
         blocks.append(rb);
@@ -708,7 +746,21 @@ QJsonArray NativeAiAgentRuntime::buildOpenAiMessages() const
     sys.insert(QStringLiteral("content"), effectiveSystemPrompt());
     msgs.append(sys);
   }
-  for (const ConversationTurn &turn : m_history) {
+  int lastVisualTurn = -1;
+  for (int i = m_history.size() - 1; i >= 0; --i) {
+    if (m_history[i].role == QLatin1String("tool_results")) {
+      for (const auto &res : m_history[i].toolResults) {
+        if (!res.imageAttachments.isEmpty()) {
+          lastVisualTurn = i;
+          break;
+        }
+      }
+      if (lastVisualTurn >= 0)
+        break;
+    }
+  }
+  for (int turnIdx = 0; turnIdx < m_history.size(); ++turnIdx) {
+    const ConversationTurn &turn = m_history[turnIdx];
     if (turn.role == QLatin1String("user")) {
       QJsonObject msg;
       msg.insert(QStringLiteral("role"), QStringLiteral("user"));
@@ -738,12 +790,35 @@ QJsonArray NativeAiAgentRuntime::buildOpenAiMessages() const
       }
       msgs.append(msg);
     } else if (turn.role == QLatin1String("tool_results")) {
+      QJsonArray visionParts;
       for (const auto &res : turn.toolResults) {
         QJsonObject msg;
         msg.insert(QStringLiteral("role"), QStringLiteral("tool"));
         msg.insert(QStringLiteral("tool_call_id"), res.toolCallId);
         msg.insert(QStringLiteral("content"), res.contentJson);
         msgs.append(msg);
+        if (turnIdx == lastVisualTurn && !res.imageAttachments.isEmpty()) {
+          for (const auto &img : res.imageAttachments) {
+            QJsonObject urlObj;
+            urlObj.insert(QStringLiteral("url"),
+                          QStringLiteral("data:image/png;base64,") + img.base64Png);
+            QJsonObject part;
+            part.insert(QStringLiteral("type"), QStringLiteral("image_url"));
+            part.insert(QStringLiteral("image_url"), urlObj);
+            visionParts.append(part);
+          }
+        }
+      }
+      if (!visionParts.isEmpty()) {
+        QJsonObject promptPart;
+        promptPart.insert(QStringLiteral("type"), QStringLiteral("text"));
+        promptPart.insert(QStringLiteral("text"),
+                          QStringLiteral("4 rendered CAD views (isometric, front, top, right) for visual self-check. Inspect proportions, features, and printability; call cad_update_params or rebuild if needed."));
+        visionParts.prepend(promptPart);
+        QJsonObject vmsg;
+        vmsg.insert(QStringLiteral("role"), QStringLiteral("user"));
+        vmsg.insert(QStringLiteral("content"), visionParts);
+        msgs.append(vmsg);
       }
     }
   }
@@ -987,6 +1062,8 @@ void NativeAiAgentRuntime::executeToolAndAdvance(const ParsedToolCall &call, boo
     outcome.contentJson = QString::fromUtf8(
         QJsonDocument(res.toJson()).toJson(QJsonDocument::Compact));
     outcome.isError = !res.ok;
+    for (const auto &att : res.imageAttachments)
+      outcome.imageAttachments.append(ConversationTurn::VisualAttachment{att.label, att.base64Png});
     displayResult = outcome.contentJson;
   }
 

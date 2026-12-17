@@ -11833,7 +11833,35 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
             <source>右键拖动</source>
             <translation>Ziehen mit rechter Maustaste</translation>
         </message>
-    </context>
+        <message>
+        <source>AI 自主建模将通过隔离的 build123d (OpenCASCADE B-Rep) 沙箱生成水密 STL 与精确 STEP，并附带实时调参滑块与四视图自检。</source>
+        <translation>KI-gestützte autonome Modellierung läuft in einer isolierten build123d-Sandbox (OpenCASCADE B-Rep) und erzeugt wasserdichte STL- und exakte STEP-Modelle mit Live-Parametern und 4-Ansichten-Prüfung.</translation>
+    </message>
+    <message>
+        <source>Python 沙箱就绪</source>
+        <translation>Python-Sandbox bereit</translation>
+    </message>
+    <message>
+        <source>build123d %1 就绪</source>
+        <translation>build123d %1 bereit</translation>
+    </message>
+    <message>
+        <source>参数化 CAD 引擎</source>
+        <translation>Parametrische CAD-Engine</translation>
+    </message>
+    <message>
+        <source>安装命令：%1</source>
+        <translation>Installationsbefehl: %1</translation>
+    </message>
+    <message>
+        <source>未检测到 build123d 环境</source>
+        <translation>build123d-Umgebung nicht erkannt</translation>
+    </message>
+    <message>
+        <source>检测环境</source>
+        <translation>Prüfen</translation>
+    </message>
+</context>
     <context>
         <name>PrepareContextMenus</name>
         <message>
@@ -25179,4 +25207,67 @@ Sie können den Wert von machine_max_acceleration_travel in der Konfiguration Ih
             <translation>Reinigen</translation>
         </message>
     </context>
+<context>
+    <name>CadParametricCard</name>
+    <message>
+        <source>STEP CAD 文件 (*.step *.stp)</source>
+        <translation>STEP-CAD-Dateien (*.step *.stp)</translation>
+    </message>
+    <message>
+        <source>参数化 CAD 模型</source>
+        <translation>Parametrisches CAD-Modell</translation>
+    </message>
+    <message>
+        <source>四视图自检</source>
+        <translation>4-Ansichten-Prüfung</translation>
+    </message>
+    <message>
+        <source>导出 STEP</source>
+        <translation>STEP exportieren</translation>
+    </message>
+    <message>
+        <source>导出 STEP 失败</source>
+        <translation>STEP-Export fehlgeschlagen</translation>
+    </message>
+    <message>
+        <source>导出精确 STEP 模型</source>
+        <translation>Exaktes STEP-Modell exportieren</translation>
+    </message>
+    <message>
+        <source>已导出 STEP 文件</source>
+        <translation>STEP-Datei exportiert</translation>
+    </message>
+    <message>
+        <source>收起</source>
+        <translation>Einklappen</translation>
+    </message>
+    <message>
+        <source>正在本地重算 B-Rep 几何...</source>
+        <translation>B-Rep-Geometrie wird lokal neu berechnet...</translation>
+    </message>
+    <message>
+        <source>水密有效</source>
+        <translation>Wasserdicht</translation>
+    </message>
+    <message>
+        <source>调参</source>
+        <translation>Parameter</translation>
+    </message>
+    <message>
+        <source>超出热床</source>
+        <translation>Über Druckbett</translation>
+    </message>
+    <message>
+        <source>重置</source>
+        <translation>Zurücksetzen</translation>
+    </message>
+    <message>
+        <source>隐藏四视图</source>
+        <translation>4 Ansichten ausblenden</translation>
+    </message>
+    <message>
+        <source>需检查流形</source>
+        <translation>Mannigfaltigkeit prüfen</translation>
+    </message>
+</context>
 </TS>

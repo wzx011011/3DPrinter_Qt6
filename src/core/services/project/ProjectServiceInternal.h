@@ -88,6 +88,7 @@ struct ProjectSavePayload
   Slic3r::Model *modelCopy = nullptr;
   QTemporaryDir embedDir;
   QByteArray sidecarBytes;
+  QByteArray parametricCadBytes;
 
   void cleanup()
   {
@@ -149,6 +150,7 @@ bool extractBedGeometryFrom3mf(const QString &archivePath,
 QVariantMap readProjectPresetSelection(const QString &archivePath);
 void applyOwzxPlateSettings(OWzx::PartPlate &plate, const OwzxPlateFilamentState &state);
 OwzxPlateFilamentStates readOwzxPlateFilamentStates(const QString &archivePath);
+QByteArray readOwzxParametricCadBytes(const QString &archivePath);
 QVariantList readProjectEmbeddedPresets(const QString &archivePath);
 Slic3r::PlateDataPtrs buildPlateDataList(const OWzx::PartPlateList *plateList);
 QByteArray buildOwzxPlateFilamentStateBytes(const OWzx::PartPlateList *plateList);

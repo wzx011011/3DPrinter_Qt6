@@ -81,9 +81,15 @@ class AppToolUiProvider {
 };
 
 struct AppToolResult {
+  struct ImageAttachment {
+    QString label;
+    QString base64Png;
+  };
+
   bool ok = true;
   QJsonObject data;
   QString error;
+  QList<ImageAttachment> imageAttachments;
 
   static AppToolResult success(QJsonObject data = {}) {
     AppToolResult r;

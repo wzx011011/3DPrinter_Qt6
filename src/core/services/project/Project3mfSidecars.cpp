@@ -342,6 +342,8 @@ QVariantMap readProjectPresetSelection(const QString &archivePath)
 }
 
 static constexpr const char *kOwzxPlateStateEntry = "Metadata/owzx_plate_state.json";
+static constexpr const char *kOwzxParametricCadEntry = "Metadata/owzx_parametric_cad.json";
+static constexpr mz_uint64 kMaxParametricCadBytes = 4 * 1024 * 1024;
 static constexpr int kMaxPlateStateBytes = 1024 * 1024;
 
 // Only process options that cannot carry scripts, paths or preset identities.
@@ -490,6 +492,29 @@ OwzxPlateFilamentStates readOwzxPlateFilamentStates(const QString &archivePath)
   return states;
 }
 
+QByteArray readOwzxParametricCadBytes(const QString &archivePath)
+{
+  if (archivePath.isEmpty())
+    return {};
+  mz_zip_archive archive;
+  mz_zip_zero_struct(&archive);
+  if (!Slic3r::open_zip_reader(&archive, QDir::toNativeSeparators(archivePath).toStdString()))
+    return {};
+  const auto closeArchive = qScopeGuard([&] { Slic3r::close_zip_reader(&archive); });
+  const int entryIndex = mz_zip_reader_locate_file(&archive, kOwzxParametricCadEntry, nullptr, 0);
+  if (entryIndex < 0)
+    return {};
+  mz_zip_archive_file_stat stat;
+  if (!mz_zip_reader_file_stat(&archive, static_cast<mz_uint>(entryIndex), &stat) ||
+      stat.m_uncomp_size == 0 || stat.m_uncomp_size > kMaxParametricCadBytes)
+    return {};
+  QByteArray payload(static_cast<int>(stat.m_uncomp_size), Qt::Uninitialized);
+  if (!mz_zip_reader_extract_to_mem(&archive, static_cast<mz_uint>(entryIndex),
+                                    payload.data(), payload.size(), 0))
+    return {};
+  return payload;
+}
+
 // G-13: in-project embedded presets saved by upstream-compatible writers
 // (Metadata/{process,filament,machine}_settings_N.config, JSON dumped from a
 // DynamicPrintConfig). Qt6 reads them with mz directly -- Model::read_from_file
@@ -582,10 +607,12 @@ QVariantList readProjectEmbeddedPresets(const QString &archivePath)
 // our lossless per-plate mapping before publication. Never unlink the old
 // archive or expose a project without its nozzle assignments.
 static bool publishProjectArchive(const QString &staged, const QString &destination,
-                                  const QByteArray &payload, const std::atomic_bool *cancel)
+                                  const QByteArray &payload, const QByteArray &parametricCadBytes,
+                                  const std::atomic_bool *cancel)
 {
   // Never publish a sidecar larger than our reader can restore.
   if (payload.size() > kMaxPlateStateBytes) return false;
+  if (static_cast<mz_uint64>(parametricCadBytes.size()) > kMaxParametricCadBytes) return false;
   mz_zip_archive source{};
   if (!Slic3r::open_zip_reader(&source, QDir::toNativeSeparators(staged).toStdString()))
     return false;
@@ -607,17 +634,25 @@ static bool publishProjectArchive(const QString &staged, const QString &destinat
     return false;
   const auto closeWriter = qScopeGuard([&] { mz_zip_writer_end(&target); });
   const int previousState = mz_zip_reader_locate_file(&source, kOwzxPlateStateEntry, nullptr, 0);
+  const int previousCad = mz_zip_reader_locate_file(&source, kOwzxParametricCadEntry, nullptr, 0);
   const mz_uint count = mz_zip_reader_get_num_files(&source);
   for (mz_uint index = 0; index < count; ++index)
   {
     if (cancel && cancel->load())
       return false;
-    if (int(index) != previousState && !mz_zip_writer_add_from_zip_reader(&target, &source, index))
+    if (int(index) != previousState && int(index) != previousCad &&
+        !mz_zip_writer_add_from_zip_reader(&target, &source, index))
       return false;
   }
-  return mz_zip_writer_add_mem(&target, kOwzxPlateStateEntry, payload.constData(),
-                               size_t(payload.size()), MZ_DEFAULT_COMPRESSION)
-      && mz_zip_writer_finalize_archive(&target)
+  if (!payload.isEmpty() &&
+      !mz_zip_writer_add_mem(&target, kOwzxPlateStateEntry, payload.constData(),
+                             size_t(payload.size()), MZ_DEFAULT_COMPRESSION))
+    return false;
+  if (!parametricCadBytes.isEmpty() &&
+      !mz_zip_writer_add_mem(&target, kOwzxParametricCadEntry, parametricCadBytes.constData(),
+                             size_t(parametricCadBytes.size()), MZ_DEFAULT_COMPRESSION))
+    return false;
+  return mz_zip_writer_finalize_archive(&target)
       && !(cancel && cancel->load()) && output.commit();
 }
 
@@ -1248,7 +1283,7 @@ bool runStoreBbs3mf(ProjectSavePayload &payload, QString &errText, const std::at
   payload.params.path = staged.toStdString();
   if (!storeArchive(payload, errText))
     return false;
-  if (payload.sidecarBytes.isEmpty()) {
+  if (payload.sidecarBytes.isEmpty() && payload.parametricCadBytes.isEmpty()) {
     // Sliced archives have no OWzx sidecar. Keep the engine's .tmp path
     // private and publish the finished ZIP on the same filesystem.
     if (cancel && cancel->load())
@@ -1259,7 +1294,7 @@ bool runStoreBbs3mf(ProjectSavePayload &payload, QString &errText, const std::at
       errText = QString::fromStdString(ec.message());
     return !ec;
   }
-  if (!publishProjectArchive(staged, destination, payload.sidecarBytes, cancel)) {
+  if (!publishProjectArchive(staged, destination, payload.sidecarBytes, payload.parametricCadBytes, cancel)) {
     errText = ProjectService::tr("Unable to write OWzx plate state");
     return false;
   }

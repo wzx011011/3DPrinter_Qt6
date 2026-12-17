@@ -1268,6 +1268,67 @@ CxDialog {
                         color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                     }
+
+                    // Parametric CAD (build123d) engine status
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 500
+                        height: 1
+                        color: Theme.borderSubtle
+                    }
+
+                    RowLayout {
+                        id: cadEnvRow
+                        spacing: 16
+                        property var cadStatus: Backend && Backend.cadParametricService
+                                                ? Backend.cadParametricService.environmentStatus(false)
+                                                : ({})
+                        Text {
+                            text: qsTr("参数化 CAD 引擎")
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontSizeMD
+                            Layout.preferredWidth: 180
+                        }
+                        RowLayout {
+                            spacing: 8
+                            Rectangle {
+                                width: 8; height: 8; radius: 4
+                                color: cadEnvRow.cadStatus.available ? Theme.statusSuccess : Theme.statusWarning
+                            }
+                            Text {
+                                objectName: "cadEnvStatusLabel"
+                                text: {
+                                    if (cadEnvRow.cadStatus.available) {
+                                        const ver = String(cadEnvRow.cadStatus.build123dVersion || "")
+                                        return ver.length > 0
+                                               ? qsTr("build123d %1 就绪").arg(ver)
+                                               : qsTr("Python 沙箱就绪")
+                                    }
+                                    return qsTr("未检测到 build123d 环境")
+                                }
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSizeSM
+                            }
+                            CxButton {
+                                objectName: "cadEnvRefreshButton"
+                                text: qsTr("检测环境")
+                                cxStyle: CxButton.Style.Secondary
+                                compact: true
+                                onClicked: {
+                                    if (Backend && Backend.cadParametricService)
+                                        cadEnvRow.cadStatus = Backend.cadParametricService.environmentStatus(true)
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: cadEnvRow.cadStatus.available
+                              ? qsTr("AI 自主建模将通过隔离的 build123d (OpenCASCADE B-Rep) 沙箱生成水密 STL 与精确 STEP，并附带实时调参滑块与四视图自检。")
+                              : qsTr("安装命令：%1").arg(String(cadEnvRow.cadStatus.installCommand || "uv venv ~/.cache/owzx-cad-venv && uv pip install build123d"))
+                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
+                        Layout.preferredWidth: 500
+                    }
                 }
 
                     }

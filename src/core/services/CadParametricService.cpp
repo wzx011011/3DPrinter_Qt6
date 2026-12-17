@@ -1,6 +1,9 @@
 #include "core/services/CadParametricService.h"
+#include "core/services/CadQuadViewRenderer.h"
 
 #include "core/services/ProjectService.h"
+
+#include <QUrl>
 
 #include <QCoreApplication>
 #include <QDir>
@@ -470,14 +473,42 @@ QVariantMap CadParametricRecord::toVariantMap(int resolvedObjectIndex) const {
 
 CadParametricService::CadParametricService(ProjectService *project,
                                            QObject *parent)
-    : QObject(parent), project_(project) {
+    : QObject(parent) {
   qRegisterMetaType<OWzx::CadBuildResult>("OWzx::CadBuildResult");
   qRegisterMetaType<OWzx::CadQuadViewSnapshot>("OWzx::CadQuadViewSnapshot");
   workRootDir_ = std::make_unique<QTemporaryDir>(
       QDir::temp().filePath(QStringLiteral("owzx_cad_XXXXXX")));
+  setProjectService(project);
+}
+
+void CadParametricService::setProjectService(ProjectService *project) {
+  if (project_ == project)
+    return;
+  if (projectDestroyedConn_)
+    disconnect(projectDestroyedConn_);
+  if (project_)
+    project_->setParametricCadPersistence({}, {});
+  project_ = project;
+  if (project_) {
+    QPointer<CadParametricService> self(this);
+    projectDestroyedConn_ = connect(project_, &QObject::destroyed, this,
+                                    [this]() { project_ = nullptr; });
+    project_->setParametricCadPersistence(
+        [self]() -> QByteArray {
+          return self ? self->serializeRecordsToJson() : QByteArray{};
+        },
+        [self](const QByteArray &bytes) {
+          if (self)
+            self->restoreRecordsFromJson(bytes);
+        });
+  }
 }
 
 CadParametricService::~CadParametricService() {
+  if (projectDestroyedConn_)
+    disconnect(projectDestroyedConn_);
+  if (project_)
+    project_->setParametricCadPersistence({}, {});
   cancelAsyncUpdate();
   workRootDir_.reset();
 }
@@ -674,6 +705,7 @@ QString CadParametricService::registerRecord(const CadBuildResult &buildResult,
   rec.lastObjectIndex = objectIndex;
   rec.name = buildResult.name;
   rec.script = script;
+  rec.initialParams = buildResult.params;
   rec.params = buildResult.params;
   rec.paramSchema = buildResult.paramSchema;
   rec.stepPath = buildResult.stepPath;
@@ -683,6 +715,16 @@ QString CadParametricService::registerRecord(const CadBuildResult &buildResult,
 
   records_.insert(rec.cadId, rec);
   recordOrder_.append(rec.cadId);
+  if (!rec.stlPath.isEmpty() && QFileInfo::exists(rec.stlPath)) {
+    const CadQuadViewSnapshot snap =
+        renderStlQuadViews(rec.stlPath, objectIndex, stableId, 320);
+    if (snap.available)
+      quadViewCache_.insert(rec.cadId, snap);
+  }
+  if (!lastError_.isEmpty()) {
+    lastError_.clear();
+    emit lastErrorChanged();
+  }
   emit recordsChanged();
   return rec.cadId;
 }
@@ -704,6 +746,16 @@ bool CadParametricService::updateRecordFromBuild(
   rec.stlPath = buildResult.stlPath;
   rec.geometry = buildResult.geometry;
   rec.revision += 1;
+  if (!rec.stlPath.isEmpty() && QFileInfo::exists(rec.stlPath)) {
+    const CadQuadViewSnapshot snap =
+        renderStlQuadViews(rec.stlPath, rec.lastObjectIndex, rec.stableId, 320);
+    if (snap.available)
+      quadViewCache_.insert(cadId, snap);
+  }
+  if (!lastError_.isEmpty()) {
+    lastError_.clear();
+    emit lastErrorChanged();
+  }
   emit recordUpdated(cadId);
   emit recordsChanged();
   return true;
@@ -790,10 +842,15 @@ QList<CadParametricRecord> CadParametricService::allRecords() const {
 }
 
 void CadParametricService::clearRecords() {
-  if (records_.isEmpty())
+  if (records_.isEmpty() && quadViewCache_.isEmpty())
     return;
   records_.clear();
   recordOrder_.clear();
+  quadViewCache_.clear();
+  if (!lastError_.isEmpty()) {
+    lastError_.clear();
+    emit lastErrorChanged();
+  }
   emit recordsChanged();
 }
 
@@ -801,7 +858,10 @@ QVariantMap CadParametricService::parametricInfoForObject(int objectIndex) const
   const auto rec = recordForObject(objectIndex);
   if (!rec.has_value())
     return {};
-  return rec->toVariantMap(objectIndex);
+  QVariantMap map = rec->toVariantMap(objectIndex);
+  map.insert(QStringLiteral("hasStep"), !rec->stepPath.isEmpty() && QFileInfo::exists(rec->stepPath));
+  map.insert(QStringLiteral("quadViews"), quadViewDataUris(rec->cadId));
+  return map;
 }
 
 QVariantList CadParametricService::parametricSchemaForObject(int objectIndex) const {
@@ -812,6 +872,232 @@ QVariantList CadParametricService::parametricSchemaForObject(int objectIndex) co
   for (const CadParamDescriptor &p : rec->paramSchema)
     out.append(p.toVariantMap());
   return out;
+}
+
+QVariantMap CadParametricService::activeRecordInfo(int selectedObjectIndex) const {
+  if (selectedObjectIndex >= 0) {
+    if (const auto rec = recordForObject(selectedObjectIndex)) {
+      QVariantMap map = rec->toVariantMap(selectedObjectIndex);
+      map.insert(QStringLiteral("hasStep"), !rec->stepPath.isEmpty() && QFileInfo::exists(rec->stepPath));
+      map.insert(QStringLiteral("quadViews"), quadViewDataUris(rec->cadId));
+      return map;
+    }
+  }
+  for (auto it = recordOrder_.crbegin(); it != recordOrder_.crend(); ++it) {
+    const auto recIt = records_.constFind(*it);
+    if (recIt == records_.constEnd())
+      continue;
+    const CadParametricRecord &rec = recIt.value();
+    const int idx = resolveObjectIndex(rec);
+    if (project_ && idx < 0)
+      continue;
+    QVariantMap map = rec.toVariantMap(idx);
+    map.insert(QStringLiteral("hasStep"), !rec.stepPath.isEmpty() && QFileInfo::exists(rec.stepPath));
+    map.insert(QStringLiteral("quadViews"), quadViewDataUris(rec.cadId));
+    return map;
+  }
+  return {};
+}
+
+void CadParametricService::cacheQuadViewSnapshot(
+    const QString &cadId, const CadQuadViewSnapshot &snapshot) {
+  if (cadId.isEmpty() || !snapshot.available)
+    return;
+  quadViewCache_.insert(cadId, snapshot);
+  emit recordUpdated(cadId);
+}
+
+std::optional<CadQuadViewSnapshot> CadParametricService::cachedQuadViewSnapshot(
+    const QString &cadId) const {
+  const auto it = quadViewCache_.constFind(cadId);
+  if (it == quadViewCache_.constEnd())
+    return std::nullopt;
+  return it.value();
+}
+
+QVariantList CadParametricService::quadViewDataUris(const QString &cadId) const {
+  QVariantList out;
+  const auto it = quadViewCache_.constFind(cadId);
+  if (it == quadViewCache_.constEnd() || !it.value().available)
+    return out;
+  for (const CadRenderedView &v : it.value().views) {
+    QVariantMap item;
+    item.insert(QStringLiteral("view"), v.viewName);
+    item.insert(QStringLiteral("label"), v.label);
+    item.insert(QStringLiteral("width"), v.width);
+    item.insert(QStringLiteral("height"), v.height);
+    item.insert(QStringLiteral("dataUri"),
+                QStringLiteral("data:image/png;base64,") + v.base64Png);
+    out.append(item);
+  }
+  return out;
+}
+
+QVariantMap CadParametricService::environmentStatus(bool probeImport) const {
+  QVariantMap out;
+  const QString py = resolvePythonExecutable();
+  const QString runner = resolveRunnerScriptPath();
+  QString reason;
+  const bool ok = isEnvironmentAvailable(&reason, probeImport);
+  QString version;
+  if (ok && probeImport && !py.isEmpty()) {
+    QProcess p;
+    p.setProgram(py);
+    p.setArguments({QStringLiteral("-c"),
+                    QStringLiteral("import build123d; print(getattr(build123d, '__version__', 'installed'))")});
+    p.start();
+    if (p.waitForStarted(2000) && p.waitForFinished(5000) && p.exitCode() == 0)
+      version = QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+  }
+  out.insert(QStringLiteral("available"), ok);
+  out.insert(QStringLiteral("pythonPath"), py);
+  out.insert(QStringLiteral("runnerPath"), runner);
+  out.insert(QStringLiteral("build123dVersion"), version);
+  out.insert(QStringLiteral("reason"), reason);
+  out.insert(QStringLiteral("installCommand"),
+             QStringLiteral("uv venv ~/.cache/owzx-cad-venv --python 3.12 && uv pip install --python ~/.cache/owzx-cad-venv/bin/python build123d"));
+  return out;
+}
+
+bool CadParametricService::exportStepToPath(const QString &cadId,
+                                            const QString &destPath) const {
+  const auto rec = recordByCadId(cadId);
+  if (!rec.has_value() || rec->stepPath.isEmpty() || !QFileInfo::exists(rec->stepPath))
+    return false;
+  QString target = destPath.trimmed();
+  if (target.startsWith(QStringLiteral("file://")))
+    target = QUrl(target).toLocalFile();
+  if (target.isEmpty())
+    return false;
+  if (!target.endsWith(QStringLiteral(".step"), Qt::CaseInsensitive) &&
+      !target.endsWith(QStringLiteral(".stp"), Qt::CaseInsensitive)) {
+    target += QStringLiteral(".step");
+  }
+  if (QFileInfo::exists(target))
+    QFile::remove(target);
+  return QFile::copy(rec->stepPath, target);
+}
+
+void CadParametricService::resetParamsToInitial(const QString &cadId) {
+  const auto rec = recordByCadId(cadId);
+  if (!rec.has_value() || rec->initialParams.isEmpty())
+    return;
+  requestAsyncParamUpdate(cadId, rec->initialParams);
+}
+
+QByteArray CadParametricService::serializeRecordsToJson() const {
+  QJsonArray arr;
+  for (const QString &id : recordOrder_) {
+    const auto it = records_.constFind(id);
+    if (it == records_.constEnd())
+      continue;
+    const CadParametricRecord &rec = it.value();
+    const int idx = resolveObjectIndex(rec);
+    if (project_ && idx < 0)
+      continue;  // Skip deleted objects when saving 3MF.
+    QJsonObject obj;
+    obj.insert(QStringLiteral("cadId"), rec.cadId);
+    obj.insert(QStringLiteral("name"), rec.name);
+    obj.insert(QStringLiteral("objectIndex"), idx);
+    obj.insert(QStringLiteral("script"), rec.script);
+    obj.insert(QStringLiteral("initialParams"), QJsonObject::fromVariantMap(rec.initialParams));
+    obj.insert(QStringLiteral("params"), QJsonObject::fromVariantMap(rec.params));
+    QJsonArray schema;
+    for (const CadParamDescriptor &d : rec.paramSchema)
+      schema.append(d.toJson());
+    obj.insert(QStringLiteral("paramSchema"), schema);
+    obj.insert(QStringLiteral("geometry"), rec.geometry.toJson());
+    obj.insert(QStringLiteral("revision"), rec.revision);
+    arr.append(obj);
+  }
+  if (arr.isEmpty())
+    return {};
+  QJsonObject root;
+  root.insert(QStringLiteral("version"), 1);
+  root.insert(QStringLiteral("records"), arr);
+  return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+int CadParametricService::restoreRecordsFromJson(const QByteArray &jsonBytes) {
+  clearRecords();
+  if (jsonBytes.trimmed().isEmpty())
+    return 0;
+  QJsonParseError err;
+  const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
+  if (err.error != QJsonParseError::NoError || !doc.isObject())
+    return 0;
+  const QJsonArray arr = doc.object().value(QStringLiteral("records")).toArray();
+  int restored = 0;
+  for (const QJsonValue &val : arr) {
+    const QJsonObject obj = val.toObject();
+    CadParametricRecord rec;
+    rec.cadId = obj.value(QStringLiteral("cadId")).toString();
+    rec.name = obj.value(QStringLiteral("name")).toString();
+    rec.script = obj.value(QStringLiteral("script")).toString();
+    if (rec.cadId.isEmpty() || rec.script.isEmpty())
+      continue;
+    rec.lastObjectIndex = obj.value(QStringLiteral("objectIndex")).toInt(-1);
+    rec.params = obj.value(QStringLiteral("params")).toObject().toVariantMap();
+    rec.initialParams = obj.value(QStringLiteral("initialParams")).toObject().toVariantMap();
+    if (rec.initialParams.isEmpty())
+      rec.initialParams = rec.params;
+    rec.revision = std::max(1, obj.value(QStringLiteral("revision")).toInt(1));
+
+    const QJsonArray schemaArr = obj.value(QStringLiteral("paramSchema")).toArray();
+    for (const QJsonValue &sv : schemaArr) {
+      const QJsonObject so = sv.toObject();
+      CadParamDescriptor d;
+      d.name = so.value(QStringLiteral("name")).toString();
+      d.type = so.value(QStringLiteral("type")).toString(QStringLiteral("number"));
+      d.value = so.value(QStringLiteral("value")).toVariant();
+      if (so.contains(QStringLiteral("min"))) d.minValue = so.value(QStringLiteral("min")).toVariant();
+      if (so.contains(QStringLiteral("max"))) d.maxValue = so.value(QStringLiteral("max")).toVariant();
+      if (so.contains(QStringLiteral("step"))) d.step = so.value(QStringLiteral("step")).toVariant();
+      d.unit = so.value(QStringLiteral("unit")).toString();
+      d.label = so.value(QStringLiteral("label")).toString(d.name);
+      d.inferredBounds = so.value(QStringLiteral("inferredBounds")).toBool();
+      if (!d.name.isEmpty())
+        rec.paramSchema.append(d);
+    }
+
+    const QJsonObject go = obj.value(QStringLiteral("geometry")).toObject();
+    rec.geometry.valid = go.value(QStringLiteral("valid")).toBool();
+    const QJsonArray sz = go.value(QStringLiteral("sizeMm")).toArray();
+    if (sz.size() == 3)
+      rec.geometry.sizeMm = QVector3D(float(sz[0].toDouble()), float(sz[1].toDouble()), float(sz[2].toDouble()));
+    rec.geometry.volumeMm3 = go.value(QStringLiteral("volumeMm3")).toDouble();
+    rec.geometry.volumeCm3 = go.value(QStringLiteral("volumeCm3")).toDouble();
+    rec.geometry.triangleCount = go.value(QStringLiteral("triangleCount")).toInt();
+    rec.geometry.watertight = go.value(QStringLiteral("watertight")).toBool();
+    rec.geometry.fitsBed = go.value(QStringLiteral("fitsBed")).toBool();
+
+    if (project_) {
+      int matchedIdx = -1;
+      const QStringList names = project_->objectNames();
+      if (rec.lastObjectIndex >= 0 && rec.lastObjectIndex < names.size() &&
+          names.at(rec.lastObjectIndex) == rec.name) {
+        matchedIdx = rec.lastObjectIndex;
+      } else {
+        for (int i = 0; i < names.size(); ++i) {
+          if (names.at(i) == rec.name) {
+            matchedIdx = i;
+            break;
+          }
+        }
+      }
+      if (matchedIdx >= 0) {
+        rec.lastObjectIndex = matchedIdx;
+        rec.stableId = project_->objectStableId(matchedIdx);
+      }
+    }
+
+    records_.insert(rec.cadId, rec);
+    recordOrder_.append(rec.cadId);
+    ++restored;
+  }
+  if (restored > 0)
+    emit recordsChanged();
+  return restored;
 }
 
 QVariantMap CadParametricService::effectiveMergedParams(
@@ -884,10 +1170,17 @@ void CadParametricService::requestAsyncParamUpdate(
             self->busy_ = false;
             emit self->busyChanged();
           }
-          if (result.ok)
+          if (result.ok) {
+            if (!self->lastError_.isEmpty()) {
+              self->lastError_.clear();
+              emit self->lastErrorChanged();
+            }
             emit self->asyncBuildCompleted(cadId, result);
-          else
+          } else {
+            self->lastError_ = result.error;
+            emit self->lastErrorChanged();
             emit self->asyncBuildFailed(cadId, result.error);
+          }
         },
         Qt::QueuedConnection);
   });

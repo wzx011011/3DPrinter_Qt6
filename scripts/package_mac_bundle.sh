@@ -60,8 +60,9 @@ for rel in profiles textures info handy_models; do
   cp -R "$UPSTREAM/$rel" "$RES/"
 done
 [ -s "$RES/info/nozzle_info.json" ] || fail "Engine metadata missing"
-mkdir -p "$RES/data"
+mkdir -p "$RES/data" "$RES/scripts/cad"
 cp "$ROOT/src/qml_gui/data/hints.json" "$RES/data/"
+cp "$ROOT/scripts/cad/run_build123d_sandbox.py" "$RES/scripts/cad/"
 
 python3 "$ROOT/scripts/verify_mac_bundle.py" --repair --runtime-cache "$BUILD/mac-runtime-cache" --qt-libs "$QT_LIBS" "$APP"
 

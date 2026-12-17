@@ -10,6 +10,7 @@
 #include <QVector3D>
 
 #include "core/services/CadParametricService.h"
+#include "core/services/CadQuadViewRenderer.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
 #include "core/util/LocalPath.h"
@@ -2904,19 +2905,33 @@ void AppToolRegistry::buildTools() {
       }});
 
   // ── AI Parametric CAD (build123d + OpenCASCADE B-Rep) ─────────────────────
-  auto buildVisualInspection = [this](int objectIndex, quint64 stableId) -> QJsonObject {
-    if (ui_) {
-      CadQuadViewSnapshot snap = ui_->captureCadQuadViews(objectIndex);
-      if (snap.stableId == 0)
-        snap.stableId = stableId;
-      return snap.toMetadataJson();
-    }
+  auto buildVisualInspection = [this](int objectIndex, quint64 stableId,
+                                      const QString &cadId = {},
+                                      QList<AppToolResult::ImageAttachment> *attachmentsOut = nullptr) -> QJsonObject {
     CadQuadViewSnapshot snap;
-    snap.available = false;
-    snap.objectIndex = objectIndex;
-    snap.stableId = stableId;
-    snap.unavailableReason = QStringLiteral(
-        "Headless mode: UI/RHI offscreen 4-view capture provider unavailable");
+    if (ui_) {
+      snap = ui_->captureCadQuadViews(objectIndex);
+    }
+    if (!snap.available && cad_ && !cadId.isEmpty()) {
+      if (const auto cached = cad_->cachedQuadViewSnapshot(cadId))
+        snap = *cached;
+    }
+    if (!snap.available && cad_) {
+      CadMeshQuadViewProvider provider(cad_);
+      snap = provider.captureObjectQuadViews(objectIndex, 320);
+      if (snap.available && !cadId.isEmpty())
+        cad_->cacheQuadViewSnapshot(cadId, snap);
+    }
+    if (snap.stableId == 0)
+      snap.stableId = stableId;
+    if (snap.available && attachmentsOut) {
+      attachmentsOut->clear();
+      for (const CadRenderedView &v : snap.views) {
+        if (!v.base64Png.isEmpty()) {
+          attachmentsOut->append(AppToolResult::ImageAttachment{v.label, v.base64Png});
+        }
+      }
+    }
     return snap.toMetadataJson();
   };
 
@@ -3002,9 +3017,11 @@ void AppToolRegistry::buildTools() {
         out.insert(QStringLiteral("revision"), 1);
         out.insert(QStringLiteral("objectCountAfter"), project_->modelCount());
         out.insert(QStringLiteral("undoable"), true);
+        AppToolResult res = AppToolResult::success(out);
         out.insert(QStringLiteral("visualInspection"),
-                   buildVisualInspection(newIdx, stableId));
-        return AppToolResult::success(out);
+                   buildVisualInspection(newIdx, stableId, cadId, &res.imageAttachments));
+        res.data = out;
+        return res;
       }});
 
   tools_.push_back(AppTool{
@@ -3099,9 +3116,11 @@ void AppToolRegistry::buildTools() {
         out.insert(QStringLiteral("stableId"), QString::number(stableId));
         out.insert(QStringLiteral("revision"), updatedOpt.has_value() ? updatedOpt->revision : rec.revision + 1);
         out.insert(QStringLiteral("undoable"), true);
+        AppToolResult res = AppToolResult::success(out);
         out.insert(QStringLiteral("visualInspection"),
-                   buildVisualInspection(objIdx, stableId));
-        return AppToolResult::success(out);
+                   buildVisualInspection(objIdx, stableId, rec.cadId, &res.imageAttachments));
+        res.data = out;
+        return res;
       }});
 
   tools_.push_back(AppTool{

@@ -537,6 +537,14 @@ Rectangle {
             }
         }
 
+        // ── Interactive Parametric CAD Card (auto-shown for build123d parts) ─
+        CadParametricCard {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spacingMD
+            Layout.rightMargin: Theme.spacingMD
+            Layout.bottomMargin: visible ? Theme.spacingSM : 0
+        }
+
         // ── Bottom composer ──────────────────────────────────────────────────
         Rectangle {
             Layout.fillWidth: true

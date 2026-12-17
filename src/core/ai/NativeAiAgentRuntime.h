@@ -191,12 +191,18 @@ private:
     QString role; // "user" | "assistant" | "tool_results"
     QString text;
     QList<ParsedToolCall> toolCalls;
+    struct VisualAttachment
+    {
+      QString label;
+      QString base64Png;
+    };
     struct ToolOutcome
     {
       QString toolCallId;
       QString toolName;
       QString contentJson;
       bool isError = false;
+      QList<VisualAttachment> imageAttachments;
     };
     QList<ToolOutcome> toolResults;
   };

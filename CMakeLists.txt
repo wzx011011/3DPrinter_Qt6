@@ -544,6 +544,8 @@ endif()
     target_sources(owzx_app_core PRIVATE
         src/core/services/CadParametricService.h
         src/core/services/CadParametricService.cpp
+        src/core/services/CadQuadViewRenderer.h
+        src/core/services/CadQuadViewRenderer.cpp
         src/core/ai/AppToolRegistry.h
         src/core/ai/AppToolRegistry.cpp
         src/core/ai/McpHttpServer.h

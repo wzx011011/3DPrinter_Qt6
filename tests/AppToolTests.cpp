@@ -1453,8 +1453,29 @@ void AppToolTests::cadToolsBuildUpdateUndoRoundTrip() {
 
   // Headless visual inspection contract must honestly report unavailable with 4 expected views.
   const QJsonObject vis = built.data.value(QStringLiteral("visualInspection")).toObject();
-  QCOMPARE(vis.value(QStringLiteral("available")).toBool(), false);
-  QCOMPARE(vis.value(QStringLiteral("expectedViews")).toArray().size(), 4);
+  QCOMPARE(vis.value(QStringLiteral("available")).toBool(), true);
+  QCOMPARE(vis.value(QStringLiteral("views")).toArray().size(), 4);
+  QCOMPARE(built.imageAttachments.size(), 4);
+  for (const auto &att : built.imageAttachments) {
+    const QByteArray png = QByteArray::fromBase64(att.base64Png.toLatin1());
+    QVERIFY2(png.size() > 256, "Rendered quad-view PNG must be non-empty");
+    QCOMPARE(png.left(4), QByteArray("\x89PNG", 4));
+  }
+  const QVariantList uris = cad_->quadViewDataUris(cadId);
+  QCOMPARE(uris.size(), 4);
+  QVERIFY(uris.first().toMap().value(QStringLiteral("dataUri")).toString()
+              .startsWith(QStringLiteral("data:image/png;base64,")));
+
+  // Serialization round-trip (used by 3MF Metadata/owzx_parametric_cad.json persistence).
+  const QByteArray serialized = cad_->serializeRecordsToJson();
+  QVERIFY2(!serialized.isEmpty(), "Serialized parametric CAD JSON must not be empty");
+  const int restoredCount = cad_->restoreRecordsFromJson(serialized);
+  QCOMPARE(restoredCount, 1);
+  const auto restoredRec = cad_->recordByCadId(cadId);
+  QVERIFY(restoredRec.has_value());
+  QCOMPARE(restoredRec->name, QStringLiteral("L型支架"));
+  QCOMPARE(restoredRec->params.value(QStringLiteral("arm_length")).toDouble(), 50.0);
+  QCOMPARE(cad_->resolveObjectIndex(*restoredRec), objIdx);
 
   // Inspect parametric info by cadId.
   const OWzx::AppToolResult info = registry_->execute(

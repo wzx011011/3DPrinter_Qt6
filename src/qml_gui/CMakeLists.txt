@@ -81,6 +81,7 @@ qt_add_qml_module(owzx_qml
         panels/MixedFilamentSection.qml
         panels/DockableSidebar.qml
         panels/ChatSidebar.qml
+        panels/CadParametricCard.qml
         panels/ObjectListPanel.qml
         panels/prepare/PreparePlateDialogs.qml
         panels/prepare/PrepareMultiNozzleMappingSection.qml

@@ -436,8 +436,11 @@ bool ProjectService::capture3mfPayload(const QString &path, ProjectSavePayload &
     lastError_ = tr("3MF 保存失败");
     return false;
   }
-  if (includePlateState)
+  if (includePlateState) {
     payload.sidecarBytes = buildOwzxPlateFilamentStateBytes(m_plateList.get());
+    if (m_parametricCadSerializer)
+      payload.parametricCadBytes = m_parametricCadSerializer();
+  }
   return true;
 }
 
@@ -1096,6 +1099,8 @@ bool ProjectService::loadProject(const QString &filePath)
 
       const OwzxPlateFilamentStates persistedFilamentStates =
           readOwzxPlateFilamentStates(localPath);
+      const QByteArray loadedParametricCadBytes =
+          readOwzxParametricCadBytes(localPath);
       if (ok && !plateDataList.empty())
       {
         loadedPlateCount = int(plateDataList.size());
@@ -1342,7 +1347,7 @@ bool ProjectService::loadProject(const QString &filePath)
         }
       }
 
-      QMetaObject::invokeMethod(receiver, [receiver, loadedModel, ok, canceled, errorText, loadedProjectName, loadedProjectVersion, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedConfigMap, embeddedPayload, persistedFilamentStates, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, pendingImexModes, pendingImexHeadMaps, loadedBedWidthMm, loadedBedDepthMm, loadedBedHeightMm, loadedBedExcludeArea]() {
+      QMetaObject::invokeMethod(receiver, [receiver, loadedModel, ok, canceled, errorText, loadedProjectName, loadedProjectVersion, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedConfigMap, embeddedPayload, persistedFilamentStates, loadedParametricCadBytes, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, pendingImexModes, pendingImexHeadMaps, loadedBedWidthMm, loadedBedDepthMm, loadedBedHeightMm, loadedBedExcludeArea]() {
         if (!receiver) { delete loadedModel; return; }
 
         // Publish worker-local plate state only on the GUI thread. This also
@@ -1563,6 +1568,8 @@ bool ProjectService::loadProject(const QString &filePath)
           // membership from the restored instance offsets only (no object
           // moves, no empty-plate recycling).
           receiver->rebuildPlateMembership(/*exceptLocked=*/true);
+          if (receiver->m_parametricCadDeserializer)
+            receiver->m_parametricCadDeserializer(loadedParametricCadBytes);
 
           // Phase 97 fix (THUMBRT-01): restore persisted thumbnails AFTER
           // arrangeObjects. arrangeObjects -> rebuildPlatesAfterArrangement

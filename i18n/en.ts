@@ -11870,7 +11870,35 @@ This discards this preset's overrides and uses the global configuration.</transl
             <source>右键拖动</source>
             <translation>Right mouse drag</translation>
         </message>
-    </context>
+        <message>
+        <source>AI 自主建模将通过隔离的 build123d (OpenCASCADE B-Rep) 沙箱生成水密 STL 与精确 STEP，并附带实时调参滑块与四视图自检。</source>
+        <translation>AI autonomous modeling runs in an isolated build123d (OpenCASCADE B-Rep) sandbox to generate watertight STL and exact STEP models with live parameter sliders and 4-view inspection.</translation>
+    </message>
+    <message>
+        <source>Python 沙箱就绪</source>
+        <translation>Python Sandbox Ready</translation>
+    </message>
+    <message>
+        <source>build123d %1 就绪</source>
+        <translation>build123d %1 Ready</translation>
+    </message>
+    <message>
+        <source>参数化 CAD 引擎</source>
+        <translation>Parametric CAD Engine</translation>
+    </message>
+    <message>
+        <source>安装命令：%1</source>
+        <translation>Install command: %1</translation>
+    </message>
+    <message>
+        <source>未检测到 build123d 环境</source>
+        <translation>build123d environment not detected</translation>
+    </message>
+    <message>
+        <source>检测环境</source>
+        <translation>Check Env</translation>
+    </message>
+</context>
     <context>
         <name>PrepareContextMenus</name>
         <message>
@@ -25098,4 +25126,67 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
             <translation>Wipe</translation>
         </message>
     </context>
+<context>
+    <name>CadParametricCard</name>
+    <message>
+        <source>STEP CAD 文件 (*.step *.stp)</source>
+        <translation>STEP CAD Files (*.step *.stp)</translation>
+    </message>
+    <message>
+        <source>参数化 CAD 模型</source>
+        <translation>Parametric CAD Model</translation>
+    </message>
+    <message>
+        <source>四视图自检</source>
+        <translation>4-View Check</translation>
+    </message>
+    <message>
+        <source>导出 STEP</source>
+        <translation>Export STEP</translation>
+    </message>
+    <message>
+        <source>导出 STEP 失败</source>
+        <translation>Failed to export STEP</translation>
+    </message>
+    <message>
+        <source>导出精确 STEP 模型</source>
+        <translation>Export Exact STEP Model</translation>
+    </message>
+    <message>
+        <source>已导出 STEP 文件</source>
+        <translation>STEP file exported</translation>
+    </message>
+    <message>
+        <source>收起</source>
+        <translation>Collapse</translation>
+    </message>
+    <message>
+        <source>正在本地重算 B-Rep 几何...</source>
+        <translation>Recomputing B-Rep geometry locally...</translation>
+    </message>
+    <message>
+        <source>水密有效</source>
+        <translation>Watertight</translation>
+    </message>
+    <message>
+        <source>调参</source>
+        <translation>Params</translation>
+    </message>
+    <message>
+        <source>超出热床</source>
+        <translation>Exceeds Bed</translation>
+    </message>
+    <message>
+        <source>重置</source>
+        <translation>Reset</translation>
+    </message>
+    <message>
+        <source>隐藏四视图</source>
+        <translation>Hide 4 Views</translation>
+    </message>
+    <message>
+        <source>需检查流形</source>
+        <translation>Check Manifold</translation>
+    </message>
+</context>
 </TS>

@@ -21,6 +21,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -151,6 +152,7 @@ struct CadParametricRecord {
   int lastObjectIndex = -1;
   QString name;
   QString script;
+  QVariantMap initialParams;
   QVariantMap params;
   QList<CadParamDescriptor> paramSchema;
   QString stepPath;
@@ -168,13 +170,14 @@ class CadParametricService final : public QObject {
   Q_OBJECT
   Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
   Q_PROPERTY(int recordCount READ recordCount NOTIFY recordsChanged)
+  Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
 
  public:
   explicit CadParametricService(ProjectService *project = nullptr,
                                 QObject *parent = nullptr);
   ~CadParametricService() override;
 
-  void setProjectService(ProjectService *project) { project_ = project; }
+  void setProjectService(ProjectService *project);
   ProjectService *projectService() const { return project_; }
 
   void setPythonExecutable(const QString &pythonPath);
@@ -195,6 +198,7 @@ class CadParametricService final : public QObject {
 
   bool busy() const { return busy_; }
   int recordCount() const { return records_.size(); }
+  QString lastError() const { return lastError_; }
 
   /// Checks whether the sandbox runner script and a Python executable exist.
   /// If probeImport is true, also checks that `import build123d` succeeds.
@@ -236,11 +240,27 @@ class CadParametricService final : public QObject {
   QList<CadParametricRecord> allRecords() const;
   void clearRecords();
 
-  /// QML-friendly inspection helpers for future parameter-slider panels.
+  /// QML-friendly inspection helpers for parameter-slider panels.
   Q_INVOKABLE QVariantMap parametricInfoForObject(int objectIndex) const;
   Q_INVOKABLE QVariantList parametricSchemaForObject(int objectIndex) const;
+  Q_INVOKABLE QVariantMap activeRecordInfo(int selectedObjectIndex = -1) const;
+  Q_INVOKABLE QVariantList quadViewDataUris(const QString &cadId) const;
+  Q_INVOKABLE QVariantMap environmentStatus(bool probeImport = false) const;
+  Q_INVOKABLE bool exportStepToPath(const QString &cadId,
+                                    const QString &destPath) const;
+  Q_INVOKABLE void resetParamsToInitial(const QString &cadId);
 
-  /// Non-blocking async parameter recompute for future UI slider drags.
+  /// Caches a 4-view snapshot for a cadId so QML cards and tools share it.
+  void cacheQuadViewSnapshot(const QString &cadId,
+                             const CadQuadViewSnapshot &snapshot);
+  std::optional<CadQuadViewSnapshot> cachedQuadViewSnapshot(
+      const QString &cadId) const;
+
+  /// Lossless JSON persistence for 3MF project round-trip.
+  QByteArray serializeRecordsToJson() const;
+  int restoreRecordsFromJson(const QByteArray &jsonBytes);
+
+  /// Non-blocking async parameter recompute for UI slider drags.
   /// Stale worker outcomes are discarded via a monotonic generation counter.
   Q_INVOKABLE void requestAsyncParamUpdate(const QString &cadId,
                                            const QVariantMap &newParams);
@@ -250,6 +270,7 @@ class CadParametricService final : public QObject {
   void busyChanged();
   void recordsChanged();
   void recordUpdated(const QString &cadId);
+  void lastErrorChanged();
   void asyncBuildCompleted(const QString &cadId,
                            const OWzx::CadBuildResult &result);
   void asyncBuildFailed(const QString &cadId, const QString &error);
@@ -261,6 +282,7 @@ class CadParametricService final : public QObject {
                                            QString *errorOut);
 
   ProjectService *project_ = nullptr;
+  QMetaObject::Connection projectDestroyedConn_;
   QString pythonExecutable_;
   QString runnerScriptPath_;
   int timeoutMs_ = 30000;
@@ -273,8 +295,10 @@ class CadParametricService final : public QObject {
 
   QHash<QString, CadParametricRecord> records_;
   QList<QString> recordOrder_;
+  QHash<QString, CadQuadViewSnapshot> quadViewCache_;
 
   bool busy_ = false;
+  QString lastError_;
   std::atomic<quint64> asyncGeneration_{0};
 };
 

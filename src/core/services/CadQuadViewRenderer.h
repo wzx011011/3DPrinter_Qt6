@@ -1,0 +1,35 @@
+#pragma once
+
+// CadQuadViewRenderer — deterministic offscreen 4-view (isometric / front /
+// top / right) shaded CAD mesh renderer for multimodal VLM self-inspection
+// and QML parametric preview cards.
+//
+// Design constraints:
+//   - Lives in src/core/services; zero dependencies on src/qml_gui or GPU/RHI.
+//   - Works identically in offscreen tests, headless CLI, and live GUI without
+//     blocking or stalling the Metal/QtQuick render thread.
+
+#include "core/services/CadParametricService.h"
+
+namespace OWzx {
+
+/// Renders 4 shaded orthographic/isometric PNG views from an STL file on disk.
+CadQuadViewSnapshot renderStlQuadViews(const QString &stlPath,
+                                       int objectIndex = -1,
+                                       quint64 stableId = 0,
+                                       int imageSizePx = 384);
+
+/// ICadOffscreenViewProvider implementation backed by CadParametricService's
+/// generated watertight STL artifact + deterministic CPU z-buffer shading.
+class CadMeshQuadViewProvider final : public ICadOffscreenViewProvider {
+ public:
+  explicit CadMeshQuadViewProvider(CadParametricService *cad) : cad_(cad) {}
+
+  CadQuadViewSnapshot captureObjectQuadViews(int objectIndex,
+                                             int imageSizePx = 384) override;
+
+ private:
+  CadParametricService *cad_ = nullptr;
+};
+
+}  // namespace OWzx

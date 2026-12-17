@@ -11826,7 +11826,35 @@ This permanently removes the plugin folder.</source>
             <source>右键拖动</source>
             <translation>右ボタンでドラッグ</translation>
         </message>
-    </context>
+        <message>
+        <source>AI 自主建模将通过隔离的 build123d (OpenCASCADE B-Rep) 沙箱生成水密 STL 与精确 STEP，并附带实时调参滑块与四视图自检。</source>
+        <translation>AI 自律モデリングは隔離された build123d (OpenCASCADE B-Rep) サンドボックスで水密 STL と高精度 STEP を生成し、リアルタイム調整スライダーと4視点検査を提供します。</translation>
+    </message>
+    <message>
+        <source>Python 沙箱就绪</source>
+        <translation>Python サンドボックス準備完了</translation>
+    </message>
+    <message>
+        <source>build123d %1 就绪</source>
+        <translation>build123d %1 準備完了</translation>
+    </message>
+    <message>
+        <source>参数化 CAD 引擎</source>
+        <translation>パラメトリック CAD エンジン</translation>
+    </message>
+    <message>
+        <source>安装命令：%1</source>
+        <translation>インストールコマンド: %1</translation>
+    </message>
+    <message>
+        <source>未检测到 build123d 环境</source>
+        <translation>build123d 環境が見つかりません</translation>
+    </message>
+    <message>
+        <source>检测环境</source>
+        <translation>環境を確認</translation>
+    </message>
+</context>
     <context>
         <name>PrepareContextMenus</name>
         <message>
@@ -25179,4 +25207,67 @@ Orcaはプリンターの能力を超えないよう、移動加速度を自動�
             <translation>拭き上げ</translation>
         </message>
     </context>
+<context>
+    <name>CadParametricCard</name>
+    <message>
+        <source>STEP CAD 文件 (*.step *.stp)</source>
+        <translation>STEP CAD ファイル (*.step *.stp)</translation>
+    </message>
+    <message>
+        <source>参数化 CAD 模型</source>
+        <translation>パラメトリック CAD モデル</translation>
+    </message>
+    <message>
+        <source>四视图自检</source>
+        <translation>4視点チェック</translation>
+    </message>
+    <message>
+        <source>导出 STEP</source>
+        <translation>STEP 出力</translation>
+    </message>
+    <message>
+        <source>导出 STEP 失败</source>
+        <translation>STEP の出力に失敗しました</translation>
+    </message>
+    <message>
+        <source>导出精确 STEP 模型</source>
+        <translation>高精度 STEP モデルを出力</translation>
+    </message>
+    <message>
+        <source>已导出 STEP 文件</source>
+        <translation>STEP ファイルを出力しました</translation>
+    </message>
+    <message>
+        <source>收起</source>
+        <translation>折りたたむ</translation>
+    </message>
+    <message>
+        <source>正在本地重算 B-Rep 几何...</source>
+        <translation>B-Rep ジオメトリをローカル再計算中...</translation>
+    </message>
+    <message>
+        <source>水密有效</source>
+        <translation>水密有効</translation>
+    </message>
+    <message>
+        <source>调参</source>
+        <translation>パラメータ</translation>
+    </message>
+    <message>
+        <source>超出热床</source>
+        <translation>ベッド範囲外</translation>
+    </message>
+    <message>
+        <source>重置</source>
+        <translation>リセット</translation>
+    </message>
+    <message>
+        <source>隐藏四视图</source>
+        <translation>4視点を隠す</translation>
+    </message>
+    <message>
+        <source>需检查流形</source>
+        <translation>多様体を確認</translation>
+    </message>
+</context>
 </TS>
