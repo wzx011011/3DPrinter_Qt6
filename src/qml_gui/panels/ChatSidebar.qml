@@ -2,11 +2,17 @@ import QtQuick
 pragma ComponentBehavior: Bound
 import QtQuick.Controls
 import QtQuick.Layouts
+import Qt.labs.qmlmodels
 import OWzx
 
-// ChatSidebar.qml -- Pure native QtQuick AI assistant sidebar.
-// Binds directly to Backend.aiViewModel (backed by OWzx::NativeAiAgentRuntime)
-// with zero embedded browser or external Python process dependencies.
+// ChatSidebar.qml -- Pure native QtQuick AI assistant sidebar bound to
+// Backend.aiViewModel (OWzx::NativeAiAgentRuntime): zero embedded browser,
+// zero external Python. Transcript rows go through a DelegateChooser keyed
+// on the model's "kind" role, so each row instantiates ONLY the matching
+// panels/chat/*.qml card (formerly six hidden card subtrees per row).
+// The per-card streaming invariants (240-char thinking preview, 200-char
+// draft preview, PlainText-while-streaming, visible-only animations) live
+// in those components now.
 Rectangle {
     id: root
 
@@ -278,21 +284,18 @@ Rectangle {
                 visible: !root.needsApiKey && root.messageCount > 0
                 clip: true
                 spacing: Theme.spacingMD
-                // 长会话（200+ 行）保守复用窗口：只保留一屏出头的离屏委托，
-                // 避免数百个重型 TextEdit 常驻内存。
+                // 长会话（200+ 行）保守复用窗口：只留一屏出头的离屏委托。
                 cacheBuffer: 400
-                // QAbstractListModel（AiViewModel::messageModel）：流式 token
-                // 只对末行 dataChanged，委托原地更新——不再像 QVariantList 那样
-                // 逐 token 重置模型、重建全部委托并把视图甩回顶部。
+                // QAbstractListModel：流式 token 只对末行 dataChanged，委托
+                // 原地更新，绝不逐 token 重置模型重建全部委托。
                 model: root.aiVm ? root.aiVm.messageModel : null
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
                 // ── flicker-free sticky bottom ─────────────────────────────
-                // 吸底跟随：内容增高（新行插入 / 流式文本变长 / markdown
-                // 重排抖动）时只在吸附状态下平移 contentY，绝不做模型重置或
-                // 连发 positionViewAtEnd；用户上滑（距底 >24px）即解除吸附，
-                // 回到底部 24px 内或发送消息时重新吸附。pinning 屏蔽自身
-                // contentY 赋值造成的回环判定。
+                // 内容增高时只在吸附状态下平移 contentY（绝不做模型重置或
+                // 连发 positionViewAtEnd）；上滑距底 >24px 解除吸附，回到
+                // 底部 24px 内或发送时重新吸附。pinning 屏蔽自身 contentY
+                // 赋值的回环判定。
                 property bool stickToBottom: true
                 property bool pinning: false
 
@@ -312,573 +315,62 @@ Rectangle {
                     stickToBottom = contentY >= contentHeight - height - Theme.spacingXXL
                 }
 
-                delegate: Item {
-                    id: msgRow
-                    required property int index
-                    // 热路径（kind/text/streaming/thinking/drafting）用扁平角色
-                    // 直绑；其余字段走整行 entry 映射（toolOk 缺省保持
-                    // undefined 语义）。
-                    required property var entry
-                    required property string kind
-                    required property string text
-                    required property bool streaming
-                    required property bool collapsed
-                    required property real durationMs
-                    required property bool drafting
-                    required property int draftBytes
-                    required property string draftPreview
-                    required property string stageText
-                    readonly property string entryKind: String(kind)
-                    readonly property string entryText: String(text)
-                    readonly property bool entryStreaming: Boolean(streaming)
+                // ── kind-keyed exact delegation ────────────────────────────
+                // 只实例化与行 kind 匹配的那一张卡；未知 kind 保持旧行为
+                // （零高度空行）。
+                delegate: DelegateChooser {
+                    role: "kind"
 
-                    width: messageView.width - Theme.spacingSM
-                    height: entryLoader.implicitHeight
+                    DelegateChoice {
+                        roleValue: "user"
+                        delegate: AiMessageBubble {}
+                    }
 
-                    ColumnLayout {
-                        id: entryLoader
-                        width: parent.width
-                        spacing: Theme.spacingXS
+                    DelegateChoice {
+                        roleValue: "assistant"
+                        delegate: AiMessageBubble {}
+                    }
 
-                        // User message bubble
-                        Rectangle {
-                            visible: msgRow.entryKind === "user"
-                            Layout.alignment: Qt.AlignRight
-                            Layout.maximumWidth: parent.width * 0.88
-                            implicitWidth: Math.min(parent.width * 0.88,
-                                                    userText.implicitWidth + Theme.spacingLG * 2)
-                            implicitHeight: userText.implicitHeight + Theme.spacingMD * 2
-                            radius: Theme.radiusLG
-                            color: Theme.accentSubtle
-                            border.width: 1
-                            border.color: Theme.accent
+                    DelegateChoice {
+                        roleValue: "error"
+                        delegate: AiMessageBubble {}
+                    }
 
-                            TextEdit {
-                                id: userText
-                                anchors.fill: parent
-                                anchors.margins: Theme.spacingMD
-                                readOnly: true
-                                selectByMouse: true
-                                // 只在 user 行上持有文本：其余 kind 的委托里该
-                                // TextEdit 保持空串，0 排版开销（流式 token 风暴
-                                // 不再触发隐藏控件的整段字形整形）。
-                                text: msgRow.entryKind === "user" ? msgRow.entryText : ""
-                                color: Theme.textPrimary
-                                font.pixelSize: Theme.fontSizeMD
-                                wrapMode: TextEdit.Wrap
-                            }
-                        }
+                    DelegateChoice {
+                        roleValue: "thinking"
+                        delegate: AiThinkingCard { aiVm: root.aiVm }
+                    }
 
-                        // Assistant message card (Markdown + streaming badge)
-                        Rectangle {
-                            visible: msgRow.entryKind === "assistant"
-                            Layout.fillWidth: true
-                            implicitHeight: assistantCol.implicitHeight + Theme.spacingMD * 2
-                            radius: Theme.radiusLG
-                            color: Theme.bgCard
-                            border.width: 1
-                            border.color: msgRow.entryStreaming ? Theme.accent : Theme.borderSubtle
+                    DelegateChoice {
+                        roleValue: "tool"
+                        delegate: AiToolCard {}
+                    }
 
-                            ColumnLayout {
-                                id: assistantCol
-                                anchors.fill: parent
-                                anchors.margins: Theme.spacingMD
-                                spacing: Theme.spacingXS
+                    DelegateChoice {
+                        roleValue: "permission"
+                        delegate: AiPermissionCard { aiVm: root.aiVm }
+                    }
 
-                                TextEdit {
-                                    id: assistantText
-                                    objectName: "aiAssistantText_" + msgRow.index
-                                    Layout.fillWidth: true
-                                    readOnly: true
-                                    selectByMouse: true
-                                    // 流式期间用纯文本（零 Markdown 重解析、
-                                    // O(N²) 整段重排消失），结束的一瞬切回
-                                    // Markdown 渲染完整排版。
-                                    textFormat: msgRow.entryStreaming ? TextEdit.PlainText
-                                                                      : TextEdit.MarkdownText
-                                    // 只在 assistant 行上持有文本。
-                                    text: msgRow.entryKind === "assistant" ? msgRow.entryText : ""
-                                    color: Theme.textPrimary
-                                    font.pixelSize: Theme.fontSizeMD
-                                    wrapMode: TextEdit.Wrap
-                                }
-
-                                Text {
-                                    visible: msgRow.entryKind === "assistant" && msgRow.entryStreaming
-                                    text: qsTr("正在生成回复...")
-                                    color: Theme.accent
-                                    font.pixelSize: Theme.fontSizeXS
-                                }
-                            }
-                        }
-
-                        // Streaming thinking / reasoning card（可折叠思考卡）
-                        // 生成中：内嵌实时滚动预览；结束：自动折叠为“已思考
-                        // X.Xs”一行，点击头部可展开完整推理文本。
-                        Rectangle {
-                            id: thinkingCard
-                            objectName: "aiThinkingCard_" + msgRow.index
-                            readonly property string headerLabel: msgRow.entryKind !== "thinking" ? ""
-                                : (msgRow.entryStreaming
-                                ? qsTr("正在思考...")
-                                : (msgRow.durationMs >= 100
-                                   ? qsTr("已思考 %1s").arg((msgRow.durationMs / 1000).toFixed(1))
-                                   : qsTr("思考过程")))
-
-                            visible: msgRow.entryKind === "thinking"
-                            Layout.fillWidth: true
-                            implicitHeight: thinkingCol.implicitHeight + Theme.spacingSM * 2
-                            radius: Theme.radiusMD
-                            color: Theme.bgInset
-                            border.width: 1
-                            border.color: msgRow.entryStreaming ? Theme.accent : Theme.borderSubtle
-
-                            ColumnLayout {
-                                id: thinkingCol
-                                anchors.fill: parent
-                                anchors.margins: Theme.spacingSM
-                                spacing: Theme.spacingXS
-
-                                Item {
-                                    objectName: "aiThinkingToggle_" + msgRow.index
-                                    Layout.fillWidth: true
-                                    implicitHeight: thinkingLabel.implicitHeight
-
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        spacing: Theme.spacingSM
-
-                                        Rectangle {
-                                            id: thinkingStatusDot
-                                            width: Theme.spacingSM
-                                            height: Theme.spacingSM
-                                            radius: width / 2
-                                            color: msgRow.entryStreaming ? Theme.accent : Theme.borderSubtle
-                                            // 呼吸动画只在本行确实是 thinking 且
-                                            // 仍在流式时运行：长会话里隐藏委托的
-                                            // 无限动画是常驻空闲 CPU 来源。
-                                            SequentialAnimation on opacity {
-                                                running: msgRow.entryKind === "thinking" && msgRow.entryStreaming
-                                                loops: Animation.Infinite
-                                                NumberAnimation { to: 0.3; duration: 700; easing.type: Easing.InOutSine }
-                                                NumberAnimation { to: 1.0; duration: 700; easing.type: Easing.InOutSine }
-                                                onRunningChanged: if (!running) thinkingStatusDot.opacity = 1.0
-                                            }
-                                        }
-
-                                        Text {
-                                            id: thinkingLabel
-                                            Layout.fillWidth: true
-                                            Layout.minimumWidth: 0
-                                            text: thinkingCard.headerLabel
-                                            color: msgRow.entryStreaming ? Theme.textSecondary : Theme.textTertiary
-                                            font.pixelSize: Theme.fontSizeXS
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Text {
-                                            text: msgRow.collapsed ? "▸" : "▾"
-                                            color: Theme.textTertiary
-                                            font.pixelSize: Theme.fontSizeSM
-                                        }
-                                    }
-
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        enabled: !msgRow.entryStreaming
-                                        onClicked: if (root.aiVm) root.aiVm.toggleEntryExpanded(msgRow.index)
-                                    }
-                                }
-
-                                // 生成中：只保留尾部实时预览（≤72px、底对齐、
-                                // 不滚动不抖动）。严格 O(1)：纯 Text 元素，只取
-                                // 尾部 240 字符、最多 4 行，流式 token 永不重排
-                                // 整段推理文本。
-                                Text {
-                                    id: thinkingPreview
-                                    objectName: "aiThinkingPreview_" + msgRow.index
-                                    visible: msgRow.entryKind === "thinking" && msgRow.entryStreaming
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: Math.min(72, implicitHeight)
-                                    textFormat: Text.PlainText
-                                    text: (msgRow.entryKind === "thinking" && msgRow.entryStreaming)
-                                          ? msgRow.entryText.slice(-240) : ""
-                                    maximumLineCount: 4
-                                    elide: Text.ElideRight
-                                    color: Theme.textSecondary
-                                    font.pixelSize: Theme.fontSizeXS
-                                    wrapMode: Text.Wrap
-                                    verticalAlignment: Text.AlignBottom
-                                    clip: true
-                                }
-
-                                // 已结束且展开：完整可读推理文本。流式或折叠期间
-                                // 保持空串，0 排版开销。
-                                TextEdit {
-                                    id: thinkingFullText
-                                    objectName: "aiThinkingFull_" + msgRow.index
-                                    visible: msgRow.entryKind === "thinking"
-                                             && !msgRow.entryStreaming && !msgRow.collapsed
-                                    Layout.fillWidth: true
-                                    readOnly: true
-                                    selectByMouse: true
-                                    text: (msgRow.entryKind === "thinking"
-                                           && !msgRow.entryStreaming && !msgRow.collapsed)
-                                          ? msgRow.entryText : ""
-                                    color: Theme.textSecondary
-                                    font.pixelSize: Theme.fontSizeXS
-                                    wrapMode: TextEdit.Wrap
-                                }
-                            }
-                        }
-
-                        // Tool execution card (collapsible details) — three
-                        // live states: drafting (args streaming in), running,
-                        // finished (with duration).
-                        Rectangle {
-                            id: toolCard
-                            objectName: "aiToolCard_" + msgRow.index
-                            property bool expanded: false
-                            property bool previewExpanded: false
-                            // 派生字段全部先按 kind 短路：非 tool 行上这些绑定
-                            // 恒为空/false，流式 dataChanged 不做任何字符串工作。
-                            readonly property bool isToolRow: msgRow.entryKind === "tool"
-                            readonly property bool isDrafting: isToolRow && msgRow.drafting
-                            readonly property bool hasFinished: isToolRow && msgRow.entry.toolOk !== undefined
-                            readonly property bool toolSucceeded: Boolean(msgRow.entry.toolOk)
-                            readonly property string labelText: isToolRow
-                                ? String(msgRow.entry.toolLabel || msgRow.entry.toolName || "") : ""
-                            readonly property string detailText: isToolRow
-                                ? String(msgRow.entry.toolDetail || "") : ""
-                            readonly property string resultText: isToolRow
-                                ? String(msgRow.entry.toolResult || msgRow.entry.toolSummary || "") : ""
-                            readonly property string statusBadge: !isToolRow ? "" : (toolCard.isDrafting
-                                ? (msgRow.draftBytes > 0
-                                   ? qsTr("生成中 · %1 KB").arg((msgRow.draftBytes / 1024).toFixed(1))
-                                   : qsTr("生成中..."))
-                                : (!toolCard.hasFinished
-                                   ? qsTr("执行中")
-                                   : (!toolCard.toolSucceeded
-                                      ? qsTr("失败")
-                                      : (msgRow.durationMs >= 100
-                                         ? qsTr("完成 · %1s").arg((msgRow.durationMs / 1000).toFixed(1))
-                                         : qsTr("完成")))))
-                            readonly property color statusColor: !isToolRow ? Theme.borderSubtle : (toolCard.isDrafting
-                                ? Theme.accent
-                                : (!toolCard.hasFinished
-                                   ? Theme.statusWarning
-                                   : (toolCard.toolSucceeded ? Theme.statusSuccess : Theme.statusError)))
-
-                            visible: msgRow.entryKind === "tool"
-                            Layout.fillWidth: true
-                            implicitHeight: toolCol.implicitHeight + Theme.spacingSM * 2
-                            radius: Theme.radiusMD
-                            color: Theme.bgInset
-                            border.width: 1
-                            border.color: toolCard.isDrafting
-                                          ? Theme.accent
-                                          : (toolCard.hasFinished
-                                             ? (toolCard.toolSucceeded ? Theme.borderSubtle : Theme.statusError)
-                                             : Theme.statusWarning)
-
-                            ColumnLayout {
-                                id: toolCol
-                                anchors.fill: parent
-                                anchors.margins: Theme.spacingSM
-                                spacing: Theme.spacingXS
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spacingSM
-
-                                    Rectangle {
-                                        id: toolStatusDot
-                                        width: Theme.spacingSM
-                                        height: Theme.spacingSM
-                                        radius: Theme.radiusXS
-                                        color: toolCard.statusColor
-                                        SequentialAnimation on opacity {
-                                            running: toolCard.isDrafting
-                                            loops: Animation.Infinite
-                                            NumberAnimation { to: 0.3; duration: 700; easing.type: Easing.InOutSine }
-                                            NumberAnimation { to: 1.0; duration: 700; easing.type: Easing.InOutSine }
-                                            onRunningChanged: if (!running) toolStatusDot.opacity = 1.0
-                                        }
-                                    }
-
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: toolCard.labelText
-                                        color: Theme.textPrimary
-                                        font.pixelSize: Theme.fontSizeSM
-                                        font.bold: true
-                                        elide: Text.ElideRight
-                                    }
-
-                                    Text {
-                                        text: toolCard.statusBadge
-                                        color: toolCard.statusColor
-                                        font.pixelSize: Theme.fontSizeXS
-                                    }
-
-                                    CxButton {
-                                        visible: toolCard.isDrafting && msgRow.draftPreview.length > 0
-                                        text: toolCard.previewExpanded ? qsTr("收起") : qsTr("预览")
-                                        cxStyle: CxButton.Style.Chip
-                                        compact: true
-                                        onClicked: toolCard.previewExpanded = !toolCard.previewExpanded
-                                    }
-
-                                    CxButton {
-                                        visible: toolCard.resultText.length > 0
-                                        text: toolCard.expanded ? qsTr("收起") : qsTr("详情")
-                                        cxStyle: CxButton.Style.Chip
-                                        compact: true
-                                        onClicked: toolCard.expanded = !toolCard.expanded
-                                    }
-                                }
-
-                                Text {
-                                    visible: toolCard.detailText.length > 0
-                                    Layout.fillWidth: true
-                                    text: toolCard.detailText
-                                    color: Theme.textSecondary
-                                    font.pixelSize: Theme.fontSizeXS
-                                    wrapMode: Text.Wrap
-                                }
-
-                                // 执行中阶段行（CAD 沙盒构建 / 四视图渲染等）。
-                                Text {
-                                    visible: !toolCard.isDrafting && !toolCard.hasFinished
-                                             && msgRow.stageText.length > 0
-                                    Layout.fillWidth: true
-                                    text: msgRow.stageText
-                                    color: Theme.statusWarning
-                                    font.pixelSize: Theme.fontSizeXS
-                                    wrapMode: Text.Wrap
-                                }
-
-                                // 生成中：参数 JSON 尾部实时预览（等宽两行）。
-                                // 只在展开预览时持有尾部 ≤200 字符，其余状态
-                                // 空串零开销。
-                                Text {
-                                    visible: toolCard.isDrafting && toolCard.previewExpanded
-                                             && msgRow.draftPreview.length > 0
-                                    Layout.fillWidth: true
-                                    text: (toolCard.isDrafting && toolCard.previewExpanded
-                                           && msgRow.draftPreview.length > 0)
-                                          ? msgRow.draftPreview.slice(-200) : ""
-                                    color: Theme.textTertiary
-                                    font.pixelSize: Theme.fontSizeXS
-                                    font.family: Theme.fontMono
-                                    maximumLineCount: 2
-                                    wrapMode: Text.Wrap
-                                    elide: Text.ElideRight
-                                }
-
-                                Text {
-                                    visible: toolCard.expanded && toolCard.resultText.length > 0
-                                    Layout.fillWidth: true
-                                    text: toolCard.resultText
-                                    color: Theme.textTertiary
-                                    font.pixelSize: Theme.fontSizeXS
-                                    font.family: Theme.fontMono
-                                    wrapMode: Text.Wrap
-                                }
-                            }
-                        }
-
-                        // Destructive-action permission confirmation card
-                        Rectangle {
-                            id: permCard
-                            // 全部派生字段按 kind 短路（同 toolCard）。
-                            readonly property bool isPermRow: msgRow.entryKind === "permission"
-                            readonly property int callId: isPermRow ? Number(msgRow.entry.callId || 0) : 0
-                            readonly property bool isPending: isPermRow && Boolean(msgRow.entry.pending)
-                            readonly property bool isGranted: Boolean(msgRow.entry.granted)
-                            readonly property string labelText: isPermRow
-                                ? String(msgRow.entry.toolLabel || msgRow.entry.toolName || "") : ""
-                            readonly property string detailText: isPermRow
-                                ? String(msgRow.entry.toolDetail || "") : ""
-                            readonly property string riskMessage: isPermRow
-                                ? String(msgRow.entry.riskText || qsTr("此操作会修改或清除当前状态，请确认是否继续。")) : ""
-
-                            visible: msgRow.entryKind === "permission"
-                            Layout.fillWidth: true
-                            implicitHeight: permCol.implicitHeight + Theme.spacingMD * 2
-                            radius: Theme.radiusMD
-                            color: Theme.bgWarningSubtle
-                            border.width: 1
-                            border.color: Theme.statusWarning
-
-                            ColumnLayout {
-                                id: permCol
-                                anchors.fill: parent
-                                anchors.margins: Theme.spacingMD
-                                spacing: Theme.spacingSM
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: qsTr("需要确认：") + permCard.labelText
-                                    color: Theme.textPrimary
-                                    font.pixelSize: Theme.fontSizeMD
-                                    font.bold: true
-                                    wrapMode: Text.Wrap
-                                }
-
-                                Text {
-                                    visible: permCard.detailText.length > 0
-                                    Layout.fillWidth: true
-                                    text: permCard.detailText
-                                    color: Theme.textSecondary
-                                    font.pixelSize: Theme.fontSizeSM
-                                    wrapMode: Text.Wrap
-                                }
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: permCard.riskMessage
-                                    color: Theme.textSecondary
-                                    font.pixelSize: Theme.fontSizeSM
-                                    wrapMode: Text.Wrap
-                                }
-
-                                RowLayout {
-                                    visible: permCard.isPending
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spacingSM
-
-                                    CxButton {
-                                        text: qsTr("允许执行")
-                                        cxStyle: CxButton.Style.Danger
-                                        compact: true
-                                        onClicked: if (root.aiVm) root.aiVm.answerPermission(permCard.callId, true)
-                                    }
-
-                                    CxButton {
-                                        text: qsTr("拒绝")
-                                        cxStyle: CxButton.Style.Secondary
-                                        compact: true
-                                        onClicked: if (root.aiVm) root.aiVm.answerPermission(permCard.callId, false)
-                                    }
-
-                                    Item { Layout.fillWidth: true }
-                                }
-
-                                Text {
-                                    visible: !permCard.isPending
-                                    text: permCard.isGranted ? qsTr("已允许执行") : qsTr("已拒绝该操作")
-                                    color: permCard.isGranted ? Theme.statusSuccess : Theme.statusError
-                                    font.pixelSize: Theme.fontSizeSM
-                                    font.bold: true
-                                }
-                            }
-                        }
-
-                        // Error banner card
-                        Rectangle {
-                            visible: msgRow.entryKind === "error"
-                            Layout.fillWidth: true
-                            implicitHeight: errorText.implicitHeight + Theme.spacingMD * 2
-                            radius: Theme.radiusMD
-                            color: Theme.bgErrorSubtle
-                            border.width: 1
-                            border.color: Theme.statusError
-
-                            Text {
-                                id: errorText
-                                anchors.fill: parent
-                                anchors.margins: Theme.spacingMD
-                                text: msgRow.entryKind === "error" ? msgRow.entryText : ""
-                                color: Theme.statusError
-                                font.pixelSize: Theme.fontSizeSM
-                                wrapMode: Text.Wrap
-                            }
-                        }
+                    DelegateChoice {
+                        // Unknown kind: zero-height row (all former cards were
+                        // hidden on such rows, so nothing changes visually).
+                        delegate: Item { implicitHeight: 0 }
                     }
                 }
             }
         }
 
         // ── Live activity bar（底部实时活动条）─────────────────────────────
-        // 发送即刻出现：呼吸陶土指示点 + 当前阶段文案 + 计时 + 紧凑停止。
-        Rectangle {
-            id: activityBar
-            objectName: "aiLiveActivityBar"
-            readonly property real busyStartedAtMs: root.busyStartedAtMs
-            property string elapsedText: "0.0s"
-
-            visible: root.isBusy && !root.needsApiKey
+        AiLiveActivityBar {
+            id: liveActivityBar
+            aiVm: root.aiVm
+            isBusy: root.isBusy
+            needsApiKey: root.needsApiKey
+            busyStartedAtMs: root.busyStartedAtMs
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spacingMD
             Layout.rightMargin: Theme.spacingMD
-            Layout.bottomMargin: visible ? Theme.spacingSM : 0
-            implicitHeight: activityRow.implicitHeight + Theme.spacingSM * 2
-            radius: Theme.radiusMD
-            color: Theme.bgInset
-            border.width: 1
-            border.color: Theme.borderSubtle
-
-            Timer {
-                running: root.isBusy && activityBar.visible
-                interval: 200
-                repeat: true
-                triggeredOnStart: true
-                onTriggered: {
-                    if (activityBar.busyStartedAtMs > 0)
-                        activityBar.elapsedText =
-                            ((Date.now() - activityBar.busyStartedAtMs) / 1000).toFixed(1) + "s"
-                }
-            }
-
-            RowLayout {
-                id: activityRow
-                anchors.fill: parent
-                anchors.margins: Theme.spacingSM
-                anchors.leftMargin: Theme.spacingMD
-                anchors.rightMargin: Theme.spacingSM
-                spacing: Theme.spacingSM
-
-                Rectangle {
-                    id: activityStatusDot
-                    width: Theme.spacingSM
-                    height: Theme.spacingSM
-                    radius: width / 2
-                    color: Theme.accent
-                    SequentialAnimation on opacity {
-                        running: activityBar.visible
-                        loops: Animation.Infinite
-                        NumberAnimation { to: 0.3; duration: 700; easing.type: Easing.InOutSine }
-                        NumberAnimation { to: 1.0; duration: 700; easing.type: Easing.InOutSine }
-                        onRunningChanged: if (!running) activityStatusDot.opacity = 1.0
-                    }
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    text: (root.aiVm && String(root.aiVm.activityText || "").length > 0)
-                          ? root.aiVm.activityText : qsTr("处理中...")
-                    color: Theme.textSecondary
-                    font.pixelSize: Theme.fontSizeSM
-                    elide: Text.ElideRight
-                }
-
-                Text {
-                    text: activityBar.elapsedText
-                    color: Theme.textTertiary
-                    font.pixelSize: Theme.fontSizeXS
-                    font.family: Theme.fontMono
-                }
-
-                CxButton {
-                    objectName: "aiLiveActivityStopButton"
-                    text: qsTr("停止")
-                    cxStyle: CxButton.Style.Danger
-                    compact: true
-                    onClicked: if (root.aiVm) root.aiVm.cancelTurn()
-                }
-            }
+            Layout.bottomMargin: liveActivityBar.visible ? Theme.spacingSM : 0
         }
 
         // ── Interactive Parametric CAD Card (auto-shown for build123d parts) ─
@@ -983,11 +475,10 @@ Rectangle {
     }
 
     // ── 左缘拖拽调宽手柄 ──────────────────────────────────────────────────
-    // 拖拽数学：手柄骑在被调宽的面板左缘上，锚点布局在 polish 阶段生效，
-    // 直接累加局部 mouse.x 会把已应用的重排回读进增量（甚至冻结或发散）。
-    // 这里逐事件用 mapToItem 实测手柄在窗口场景坐标里的漂移量补偿局部
-    // 读数：dragDelta = 应用宽度增量 − 手柄局部 x 增量，无论锚点是否滞后
-    // 一帧都严格等于鼠标在窗口坐标里的净位移。左拖增宽、右拖减窄。
+    // 锚点布局在 polish 阶段生效，直接累加局部 mouse.x 会把已应用的重排
+    // 回读进增量。逐事件用 mapToItem 实测手柄在窗口场景坐标的漂移量补偿
+    // 局部读数：dragDelta = 应用宽度增量 − 手柄局部 x 增量，无论锚点是否
+    // 滞后一帧都严格等于鼠标净位移。左拖增宽、右拖减窄。
     Item {
         id: resizeHandle
         objectName: "aiChatResizeHandle"

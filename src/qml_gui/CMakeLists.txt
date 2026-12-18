@@ -83,6 +83,14 @@ qt_add_qml_module(owzx_qml
         panels/MixedFilamentSection.qml
         panels/DockableSidebar.qml
         panels/ChatSidebar.qml
+        # AI chat transcript cards: ChatSidebar delegates each row through a
+        # DelegateChooser on the "kind" role, instantiating exactly one of
+        # these per row (formerly six hidden card subtrees per row).
+        panels/chat/AiMessageBubble.qml
+        panels/chat/AiThinkingCard.qml
+        panels/chat/AiToolCard.qml
+        panels/chat/AiPermissionCard.qml
+        panels/chat/AiLiveActivityBar.qml
         panels/CadBuildTimelineBar.qml
         panels/CadParametricCard.qml
         panels/ObjectListPanel.qml
