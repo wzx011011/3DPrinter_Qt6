@@ -80,9 +80,13 @@ CxDialog {
     }
 
     // Current-plate thumbnail as a data URL; re-evaluated when thumbTick
-    // changes (onOpened / printSliceReady).
+    // changes (onOpened / printSliceReady) AND when any plate's thumbnail
+    // capture lands (MP-THUMB: plateThumbnailRevision is the reactive
+    // carrier -- the invokable itself has no property dependency).
     readonly property string thumbSource: {
       if (root.thumbTick < 0 || !root.editorVm)
+        return ""
+      if (root.editorVm.plateThumbnailRevision < 0)
         return ""
       const data = root.editorVm.plateThumbnailBase64(root.editorVm.currentPlateIndex)
       if (!data || data.length === 0)

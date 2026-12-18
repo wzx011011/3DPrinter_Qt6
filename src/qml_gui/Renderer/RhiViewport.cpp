@@ -1651,19 +1651,103 @@ void RhiViewport::clearCinematicCamera()
   emit navigatorLabelsChanged();
 }
 
+bool RhiViewport::thumbnailQueueContains(const QList<ThumbnailRequest> &queue,
+                                         const ThumbnailRequest &request)
+{
+  // Full (plateIndex, variant, size) triple: the picking cascade re-requests
+  // the SAME plate with variant=1, so variant must stay part of the key.
+  for (const ThumbnailRequest &queued : queue) {
+    if (queued.plateIndex == request.plateIndex
+        && queued.variant == request.variant
+        && queued.size == request.size) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void RhiViewport::pruneThumbnailQueue(QList<ThumbnailRequest> &queue,
+                                      int plateCount)
+{
+  // MP-THUMB: a plate delete shifts every higher index down; a queued
+  // request for a now-out-of-range plate must be dropped at drain time (the
+  // in-range survivors still capture the CURRENT live content of their
+  // plate, which is exactly the mismatch-free contract the plate list
+  // needs).
+  const int valid = plateCount > 0 ? plateCount : 0;
+  for (qsizetype i = queue.size() - 1; i >= 0; --i) {
+    if (queue.at(i).plateIndex < 0 || queue.at(i).plateIndex >= valid)
+      queue.removeAt(i);
+  }
+}
+
+QMatrix4x4 RhiViewport::thumbnailCameraMvpForPlate(const CameraController &base,
+                                                   int plateIndex,
+                                                   int plateCount,
+                                                   float bedWidth,
+                                                   float bedDepth,
+                                                   float bedOriginX,
+                                                   float bedOriginY,
+                                                   int bedShapeType,
+                                                   float bedDiameter)
+{
+  // MP-THUMB layer 2: the capture camera must aim at the CAPTURED plate's
+  // grid cell, not wherever the live viewport camera happens to look (the
+  // old code mirrored the on-screen MVP, so every non-current plate's
+  // thumbnail framed the current plate / came out blank or neighbor-shifted).
+  // One layout source: PrepareSceneData::plateGridOffset (the same helper
+  // BedGridPass and rebuildBedGeometry bake), one center formula: the
+  // scene-frame plate center fitPlate() uses.
+  CameraController camera = base;
+  const int count = plateCount > 0 ? plateCount : 1;
+  const int index = qBound(0, plateIndex, count - 1);
+  // Full-grid scene extent (RhiViewport::updateSceneExtent contract, same
+  // rect plateGridBounds() derives) so the far-plate targets validate in
+  // clampTarget instead of clamping into the default 220mm box on a copied
+  // camera. Computed from plateGridOffset itself -- never from a hand-rolled
+  // stride.
+  const int columns = PrepareSceneData::computePlateColumns(count);
+  const float cellW = bedShapeType == 1 ? qMax(1.f, bedDiameter) : qMax(1.f, bedWidth);
+  const float cellD = bedShapeType == 1 ? qMax(1.f, bedDiameter) : qMax(1.f, bedDepth);
+  auto centerOf = [&, count](int plate) {
+    float dx = 0.0f;
+    float dz = 0.0f;
+    PrepareSceneData::plateGridOffset(plate, count, bedWidth, bedDepth, dx, dz);
+    return QVector3D(bedOriginX + bedWidth * 0.5f + dx, 0.f,
+                     -(bedOriginY + bedDepth * 0.5f) + dz);
+  };
+  const QVector3D first = centerOf(0);
+  const QRectF grid(QPointF(first.x() - cellW * 0.5f, first.z() - cellD * 0.5f),
+                    QPointF(centerOf(columns - 1).x() + cellW * 0.5f,
+                            centerOf(count - 1).z() + cellD * 0.5f));
+  camera.setSceneExtent(float(grid.width()), float(grid.height()), 120.0f,
+                        float(grid.top()), float(grid.left()));
+  const QVector3D center = centerOf(index);
+  camera.viewPlateOver(center);
+  const float fitRadius = bedShapeType == 1
+      ? bedDiameter * 0.5f
+      : std::hypot(bedWidth, bedDepth) * 0.5f;
+  camera.fitView(center.x(), center.y(), center.z(), fitRadius);
+  return camera.fullProjection(1.0f) * camera.viewMatrix();
+}
+
 void RhiViewport::requestThumbnailCapture(int plateIndex, int size, int variant)
 {
   // Phase 95 (THUMBCAP-01/03): real QRhi texture readback dispatch. The
   // previous solid-color stub (flat dark PNG fabricated on the GUI thread) is
-  // removed. This sets the capture-request fields and schedules a render so
-  // synchronize() copies the request to the renderer, which performs the
-  // offscreen render + async readback inside render() and delivers the QImage
-  // back via deliverThumbnail (queued). Mirrors the requestFitView/
-  // requestViewPreset pattern (set state + update()).
-  m_thumbnailPlateIndex = plateIndex;
-  m_thumbnailSize = qMax(32, size);
-  m_thumbnailVariant = variant;
-  m_thumbnailRequestPending = true;
+  // removed. MP-THUMB: this ENQUEUES a deduplicated request and schedules a
+  // render; synchronize() drains one request per frame into the renderer,
+  // which performs the offscreen render + async readback inside render() and
+  // delivers the QImage back via deliverThumbnail (queued). The former
+  // single scalar slot overwrote itself when a multi-plate sweep queued
+  // plates 0..N-1 in one tick, silently dropping every plate but the last.
+  ThumbnailRequest request;
+  request.plateIndex = plateIndex;
+  request.size = qMax(32, size);
+  request.variant = variant;
+  if (thumbnailQueueContains(m_thumbnailQueue, request))
+    return;  // already scheduled — one capture covers the whole pending batch
+  m_thumbnailQueue.append(request);
   update();  // schedule synchronize()+render() on the render thread
 }
 

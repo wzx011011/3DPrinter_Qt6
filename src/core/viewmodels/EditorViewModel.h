@@ -401,6 +401,9 @@ public:
   QVariantList plateIconStates() const;
   QVariantList plateRailModel() const;
   QString currentPlateThumbnailBase64() const;
+  // MP-THUMB: reactive revision getter (see the Q_PROPERTY near
+  // plateThumbnailBase64).
+  int plateThumbnailRevision() const { return m_plateThumbnailRevision; }
   QVariantList meshBatchSourceObjectIndices() const;
   QVariantList meshBatchVolumeIndices() const;
   QVariantList meshBatchInstanceIndices() const;
@@ -2103,6 +2106,15 @@ public:
   // Phase 98 (THUMBVERIFY-01): persisted-thumbnail accessor for QML. Empty
   // when no thumbnail is cached (plate-card renders nothing, not a mock).
   Q_INVOKABLE QString plateThumbnailBase64(int plateIndex) const;
+  // ── MP-THUMB (multi-plate plate-list fix): reactive thumbnail revision ──
+  // plateThumbnailBase64() above is a Q_INVOKABLE with ZERO QML property
+  // dependency, so a plate card bound to it never re-evaluates when that
+  // plate's async capture lands (the 7-plate left list showed stale/empty
+  // cards forever). This monotonic revision bumps on EVERY thumbnail cache
+  // write (main + picking variants); QML bindings reference the property to
+  // re-query the invokable the instant any plate's capture completes.
+  Q_PROPERTY(int plateThumbnailRevision READ plateThumbnailRevision
+             NOTIFY plateThumbnailsChanged)
   /// Phase 156 (CLOS-03): runtime thumbnail WRITE proxy — forwards to
   /// ProjectService::setPlateThumbnailFromBase64. QML calls this from the
   /// per-plate capture handler so non-current plates get real thumbnails.
@@ -3017,6 +3029,11 @@ signals:
   void transformChanged();
   void selectionChanged();
   void plateChanged();
+  /// MP-THUMB: any plate's thumbnail cache changed (main or picking variant
+  /// write landed, or the cache was cleared). The reactive carrier for the
+  /// plateThumbnailRevision Q_PROPERTY -- plate-card bindings read the
+  /// revision to re-query the plateThumbnailBase64 invokable live.
+  void plateThumbnailsChanged();
   /// The current-plate switch -- deliberately narrower than plateChanged so
   /// the per-switch GL-thumbnail re-request (PreparePage
   /// onCurrentPlateIndexChanged) does not fire on every plate-scoped edit.
@@ -3329,6 +3346,11 @@ private:
 
   ProjectService *projectService_ = nullptr;
   SliceService *sliceService_ = nullptr;
+  // MP-THUMB: monotonic plate-thumbnail revision (plateThumbnailRevision
+  // Q_PROPERTY). Bumped on every successful thumbnail cache write so QML
+  // plate-card bindings referencing the property re-query the
+  // plateThumbnailBase64 invokable live.
+  int m_plateThumbnailRevision = 0;
   OWzx::CadParametricService *m_cadParametricService = nullptr;
   QList<QMetaObject::Connection> m_cadConnections;
   ConfigViewModel *configViewModel_ = nullptr;

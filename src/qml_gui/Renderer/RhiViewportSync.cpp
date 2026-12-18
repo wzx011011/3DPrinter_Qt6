@@ -1011,24 +1011,44 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     m_prepareScene.markDirty(PrepareSceneData::DirtyPreviewSegment);
   }
 
-  // Phase 95 (THUMBCAP-03): mirror the thumbnail capture request from the item
-  // (GUI thread) to the renderer. Mirrors the m_fitRequestCount/m_viewPreset
-  // pattern: requestThumbnailCapture sets the flag + plateIndex/size + update()
-  // on the GUI thread; synchronize() copies them here and clears the item-side
-  // flag so the request does not re-fire every frame. The request is now
-  // "owned" by the renderer until the readback completes.
-  if (viewport->m_thumbnailRequestPending) {
+  // Phase 95 (THUMBCAP-03) + MP-THUMB: mirror ONE queued thumbnail capture
+  // request per synchronize from the item (GUI thread) to the renderer, and
+  // only while the renderer is idle (no capture armed, no readback in
+  // flight). Mirrors the m_fitRequestCount/m_viewPreset pattern: the item
+  // keeps the FIFO queue, the renderer keeps a single active request. The
+  // former single-slot copy overwrote itself when a multi-plate sweep queued
+  // plates 0..N-1 in one tick, silently capturing only the last plate.
+  RhiViewport::pruneThumbnailQueue(viewport->m_thumbnailQueue,
+                                   viewport->m_plateCount);
+  if (!viewport->m_thumbnailQueue.isEmpty()
+      && !m_thumbnailRequestPending && !m_thumbnailReadbackInFlight) {
+    const RhiViewport::ThumbnailRequest request =
+        viewport->m_thumbnailQueue.takeFirst();
     m_thumbnailRequestPending = true;
-    m_thumbnailPlateIndex = viewport->m_thumbnailPlateIndex;
-    m_thumbnailVariant = viewport->m_thumbnailVariant;
-    m_thumbnailSize = viewport->m_thumbnailSize;
-    viewport->m_thumbnailRequestPending = false;
+    m_thumbnailPlateIndex = request.plateIndex;
+    m_thumbnailVariant = request.variant;
+    m_thumbnailSize = request.size;
+    // MP-THUMB layer 2: the capture camera must frame the CAPTURED plate's
+    // grid cell (upstream select_plate_view + zoom_to_box), not the live
+    // viewport pose — with 7 plates the live pose looks at the current
+    // plate, so every non-current capture came out blank / neighbor-shifted.
+    // A plate thumbnail has a square canvas with no preview overlays.
+    m_thumbnailCameraMvp = RhiViewport::thumbnailCameraMvpForPlate(
+        viewport->m_camera, request.plateIndex, viewport->m_plateCount,
+        viewport->m_bedWidth, viewport->m_bedDepth, viewport->m_bedOriginX,
+        viewport->m_bedOriginY, viewport->m_bedShapeType,
+        viewport->m_bedDiameter);
+    m_thumbnailCameraMvpValid = true;
+  } else if (m_thumbnailRequestPending && !m_thumbnailCameraMvpValid) {
+    // A capture armed by an earlier frame but not yet rendered (e.g. the RT
+    // build failed once): give it a plate-framed MVP for its own plate too.
+    m_thumbnailCameraMvp = RhiViewport::thumbnailCameraMvpForPlate(
+        viewport->m_camera, m_thumbnailPlateIndex, viewport->m_plateCount,
+        viewport->m_bedWidth, viewport->m_bedDepth, viewport->m_bedOriginX,
+        viewport->m_bedOriginY, viewport->m_bedShapeType,
+        viewport->m_bedDiameter);
+    m_thumbnailCameraMvpValid = true;
   }
-  // Copy the camera state while synchronize() owns the GUI-to-render handoff.
-  // render() must never call cameraMvp() on the GUI-owned item.
-  // A plate thumbnail has a square canvas with no preview overlays.
-  m_thumbnailCameraMvp = viewport->m_camera.fullProjection(1.0f) * m_cameraView;
-  m_thumbnailCameraMvpValid = true;
 
   // Cache the item pointer only for queued GUI-thread delivery. It is never
   // dereferenced for render-side state.

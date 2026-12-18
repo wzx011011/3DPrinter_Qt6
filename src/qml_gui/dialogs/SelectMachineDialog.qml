@@ -154,11 +154,21 @@ CxDialog {
                                 id: thumbImage
                                 anchors.fill: parent
                                 anchors.margins: Theme.spacingXXS
+                                // MP-THUMB: plateThumbnailBase64() is an
+                                // invokable with no property dependency, so
+                                // both bindings reference
+                                // plateThumbnailRevision to re-evaluate when
+                                // a capture lands while the dialog is open.
+                                readonly property string thumbData:
+                                    root.editorVm === null
+                                    || root.editorVm.plateThumbnailRevision < 0
+                                    ? ""
+                                    : root.thumbnailSource(
+                                          root.editorVm.plateThumbnailBase64(
+                                              root.editorVm.currentPlateIndex))
                                 visible: root.editorVm !== null
-                                         && root.thumbnailSource(root.editorVm.plateThumbnailBase64(root.editorVm.currentPlateIndex)) !== ""
-                                source: visible ? root.thumbnailSource(
-                                                      root.editorVm.plateThumbnailBase64(root.editorVm.currentPlateIndex))
-                                                : ""
+                                         && thumbData !== ""
+                                source: visible ? thumbData : ""
                                 fillMode: Image.PreserveAspectFit
                             }
                             // 无缩略图时的占位（上游 ThumbnailPanel 空态）

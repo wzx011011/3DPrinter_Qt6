@@ -398,12 +398,22 @@ Item {
                     readonly property bool isCurrent:
                         root.editorVm
                         && root.editorVm.currentPlateIndex === plateIndex
-                    readonly property string plateThumbBase64:
-                        root.editorVm
-                        ? (isCurrent
-                           ? root.editorVm.currentPlateThumbnailBase64
-                           : root.editorVm.plateThumbnailBase64(plateIndex))
-                        : ""
+                    // MP-THUMB: plateThumbnailBase64() is a Q_INVOKABLE with
+                    // zero QML property dependency — the binding must
+                    // reference plateThumbnailRevision so EVERY non-current
+                    // card re-queries the instant its async capture lands
+                    // (the 7-plate left list used to freeze on stale/empty
+                    // thumbnails forever).
+                    readonly property string plateThumbBase64: {
+                        if (!root.editorVm)
+                            return ""
+                        const revision = root.editorVm.plateThumbnailRevision
+                        if (revision < 0)
+                            return ""
+                        return isCurrent
+                            ? root.editorVm.currentPlateThumbnailBase64
+                            : root.editorVm.plateThumbnailBase64(plateIndex)
+                    }
 
                     width: 112
                     height: 112

@@ -1077,6 +1077,51 @@ public:
   // G-04: variant 0 = main capture, 1 = picking (per-object flat colors).
   Q_INVOKABLE void requestThumbnailCapture(int plateIndex, int size = 128,
                                            int variant = 0);
+  // ── MP-THUMB (multi-plate plate-list fix): deduplicated FIFO capture
+  // queue ──
+  // PreparePage::captureMissingPlateThumbnails() loops ALL plates and calls
+  // requestThumbnailCapture in one tick; the former single scalar pending
+  // slot was overwritten 6 times and silently dropped plates 0..N-2 (the
+  // user-visible "7 plates, broken left list thumbnails" report). Requests
+  // now queue (deduped on the full (plateIndex, variant, size) key) and
+  // RhiViewportSync::synchronize() drains exactly one per frame while the
+  // renderer is idle (no capture armed, no readback in flight).
+  struct ThumbnailRequest
+  {
+    int plateIndex = 0;
+    int size = 128;
+    int variant = 0;
+  };
+  // Pure dedupe seam (unit-testable without an RHI device): true when an
+  // equal request is already queued.
+  static bool thumbnailQueueContains(const QList<ThumbnailRequest> &queue,
+                                     const ThumbnailRequest &request);
+  // Pure prune seam: drops queued requests whose plateIndex falls outside
+  // [0, plateCount) so a plate deletion can never let a stale index capture
+  // (and persist into) the wrong plate after the list shifts.
+  static void pruneThumbnailQueue(QList<ThumbnailRequest> &queue,
+                                  int plateCount);
+  // Pure plate-framed capture camera (upstream select_plate_view +
+  // zoom_to_box, PartPlate.cpp:6057-6065): copies `base` (ortho preference +
+  // scene extent), re-aims topfront at plate `plateIndex`'s grid cell
+  // (PrepareSceneData::plateGridOffset — the SAME layout BedGridPass and the
+  // bed geometry bake) and fits the bed footprint like fitPlate. Returns the
+  // square-aspect full projection * view product the thumbnail pass uploads.
+  // Static so PartPlateTests can lock the 7-plate framing without an RHI
+  // device.
+  static QMatrix4x4 thumbnailCameraMvpForPlate(const CameraController &base,
+                                               int plateIndex, int plateCount,
+                                               float bedWidth, float bedDepth,
+                                               float bedOriginX,
+                                               float bedOriginY,
+                                               int bedShapeType,
+                                               float bedDiameter);
+  // Test/render-side drain probe: the queued requests not yet handed to the
+  // renderer (FIFO order).
+  const QList<ThumbnailRequest> &pendingThumbnailRequests() const
+  {
+    return m_thumbnailQueue;
+  }
   // Phase 95 (THUMBCAP-03): GUI-thread delivery slot the renderer targets via
   // a queued QMetaObject::invokeMethod. Encodes the captured QImage to the
   // base64 PNG m_lastThumbnailData format and emits thumbnailCaptured(), so
@@ -1717,14 +1762,13 @@ private:
   QVariantList m_extrudersColors;
   int m_fitRequestCount = 0;
   int m_viewPreset = 3;
-  // Phase 95 (THUMBCAP-03): item-side capture-request fields set by
-  // requestThumbnailCapture (GUI thread). synchronize() copies them to the
-  // renderer and clears m_thumbnailRequestPending (mirrors the
-  // m_cameraDirty=false consumption pattern at RhiViewportRenderer.cpp:95).
-  bool m_thumbnailRequestPending = false;
-  int m_thumbnailPlateIndex = 0;
-  int m_thumbnailSize = 128;
-  int m_thumbnailVariant = 0;  // G-04: 0=main, 1=picking
+  // Phase 95 (THUMBCAP-03): item-side capture-request queue filled by
+  // requestThumbnailCapture (GUI thread). synchronize() drains ONE request
+  // per frame into the renderer (only while no capture is armed and no
+  // readback is in flight), preserving the FIFO order the multi-plate sweep
+  // relies on. Replaces the former single scalar slot that silently dropped
+  // plates 0..N-2 when a whole plate list was queued in one tick.
+  QList<ThumbnailRequest> m_thumbnailQueue;
   // The GUI fits the same immutable snapshot that synchronize() will read.
   std::shared_ptr<const OWzx::PreviewPayloadSnapshot> m_previewSnapshot;
   quint64 m_previewFitGeometryRevision = 0;

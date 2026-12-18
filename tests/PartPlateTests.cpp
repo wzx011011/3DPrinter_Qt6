@@ -15,17 +15,23 @@
 #include <QDir>
 #include <QDateTime>
 #include <QTemporaryDir>
+#include <QBuffer>
 #include <QFile>
 #include <QFileInfo>
 #include <QColor>
 #include <QSet>
 #include <QSignalSpy>
+#include <cmath>
 #include <cstring>
 
 #include "core/model/PartPlate.h"
 #include "core/model/PartPlateList.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
+// MP-THUMB: the real capture queue + plate-framed camera seams live on the
+// renderer item (same construction pattern ViewportContextMenuTests uses --
+// owzx_app_core compiles RhiViewport.cpp, so no GPU is needed).
+#include "qml_gui/Renderer/RhiViewport.h"
 
 #ifdef HAS_LIBSLIC3R
 #include "core/viewmodels/PreviewViewModel.h"
@@ -215,6 +221,27 @@ class PartPlateTests final : public QObject {
   void thumbnailSaveReloadRoundTrip() { QSKIP("Requires HAS_LIBSLIC3R"); }
   void thumbnailMultiPlateSaveReloadRoundTrip() { QSKIP("Requires HAS_LIBSLIC3R"); }
   void multiInstanceMembershipSaveReloadRoundTrip() { QSKIP("Requires HAS_LIBSLIC3R"); }
+#endif
+
+  // ── MP-THUMB (multi-plate plate-list thumbnail fix, 2026-12-18) ──────────
+  // Real user report: "7 plates, the left plate-list thumbnails are broken".
+  // (a) RhiViewport deduplicated FIFO capture queue: a 7-plate sweep queues
+  //     plates 0..6 in ONE tick (the former single scalar slot was
+  //     overwritten 6 times and captured only the last plate), duplicate
+  //     requests dedupe on (plateIndex, variant, size), and a plate-count
+  //     shrink prunes stale indices. Real item + pure seams -- no GPU.
+  void multiPlateThumbnailQueueDedupesAndPrunes();
+  // (b) plate-framed capture camera: the offscreen thumbnail MVP must center
+  //     EACH of the 7 grid plates (PrepareSceneData::plateGridOffset layout,
+  //     shared with BedGridPass / the bed geometry), keep the bed footprint
+  //     inside the square frame, and push neighbor plate centers off-frame.
+  void thumbnailCameraFramesEveryPlateCenter();
+#ifdef HAS_LIBSLIC3R
+  // (c) EditorViewModel.plateThumbnailRevision: bumps + NOTIFYs on every
+  //     successful thumbnail cache write (main + picking variants) so the
+  //     invokable-bound plate cards re-evaluate live. Failed writes must not
+  //     bump.
+  void plateThumbnailRevisionReactivity();
 #endif
 
   // ── FMAP-01/03 tests (v3.2 Phase 31) ────────────────────────────────────
@@ -2375,6 +2402,257 @@ void PartPlateTests::setLockedKeepsThumbnailCache() {
   QCOMPARE(plate.thumbnail(), thumb);
 }
 
+// ── MP-THUMB (a): 7-plate capture queue ────────────────────────────────────
+// Locks the deduplicated FIFO contract that replaced the single scalar
+// pending slot. The user report captured plate 6 only: a one-tick sweep of
+// plates 0..6 overwrote the slot six times. The queue must keep every
+// request in order, dedupe repeats, let the variant=1 picking cascade ride
+// alongside the main variant, and prune indices that fell out of range when
+// the plate count shrank.
+void PartPlateTests::multiPlateThumbnailQueueDedupesAndPrunes()
+{
+  RhiViewport viewport;
+  viewport.setPlateCount(7);
+  QCOMPARE(viewport.pendingThumbnailRequests().size(), 0);
+
+  // The exact PreparePage::captureMissingPlateThumbnails() sweep: all seven
+  // requestThumbnailCapture calls land in ONE tick before any synchronize
+  // can drain.
+  for (int i = 0; i < 7; ++i)
+    viewport.requestThumbnailCapture(i, 128, 0);
+  const QList<RhiViewport::ThumbnailRequest> queued =
+      viewport.pendingThumbnailRequests();
+  QCOMPARE(queued.size(), 7);
+  for (int i = 0; i < 7; ++i) {
+    QCOMPARE(queued.at(i).plateIndex, i);
+    QCOMPARE(queued.at(i).size, 128);
+    QCOMPARE(queued.at(i).variant, 0);
+  }
+
+  // The session scheduler re-runs on every plateChanged (each capture write
+  // emits it): repeats of still-pending requests must dedupe, not pile up.
+  for (int i = 0; i < 7; ++i)
+    viewport.requestThumbnailCapture(i, 128, 0);
+  QCOMPARE(viewport.pendingThumbnailRequests().size(), 7);
+
+  // The G-04 picking cascade re-requests the SAME plate with variant=1: a
+  // different key, so it must queue alongside the pending main variant.
+  viewport.requestThumbnailCapture(3, 128, 1);
+  QCOMPARE(viewport.pendingThumbnailRequests().size(), 8);
+  QCOMPARE(viewport.pendingThumbnailRequests().constLast().plateIndex, 3);
+  QCOMPARE(viewport.pendingThumbnailRequests().constLast().variant, 1);
+
+  // Static dedupe key truth table: variant AND size participate.
+  RhiViewport::ThumbnailRequest probe{2, 128, 0};
+  QCOMPARE(RhiViewport::thumbnailQueueContains(queued, probe), true);
+  probe.size = 256;
+  QCOMPARE(RhiViewport::thumbnailQueueContains(queued, probe), false);
+  probe = RhiViewport::ThumbnailRequest{2, 128, 1};
+  QCOMPARE(RhiViewport::thumbnailQueueContains(queued, probe), false);
+  probe = RhiViewport::ThumbnailRequest{-1, 128, 0};
+  QCOMPARE(RhiViewport::thumbnailQueueContains(queued, probe), false);
+
+  // Plate-count shrink (delete plate): out-of-range indices are stale and
+  // must prune; survivors keep FIFO order. count 7 -> 5 drops plates 5, 6.
+  QList<RhiViewport::ThumbnailRequest> shrinking;
+  for (int i = 0; i < 7; ++i)
+    shrinking.append(RhiViewport::ThumbnailRequest{i, 128, 0});
+  RhiViewport::pruneThumbnailQueue(shrinking, 7);
+  QCOMPARE(shrinking.size(), 7);
+  RhiViewport::pruneThumbnailQueue(shrinking, 5);
+  QCOMPARE(shrinking.size(), 5);
+  for (int i = 0; i < 5; ++i)
+    QCOMPARE(shrinking.at(i).plateIndex, i);
+  // Junk indices (negative, >= count) prune too.
+  shrinking.append(RhiViewport::ThumbnailRequest{-1, 128, 0});
+  shrinking.append(RhiViewport::ThumbnailRequest{9, 128, 0});
+  RhiViewport::pruneThumbnailQueue(shrinking, 5);
+  QCOMPARE(shrinking.size(), 5);
+  // Degenerate counts prune everything (no plates -> nothing capturable).
+  RhiViewport::pruneThumbnailQueue(shrinking, 0);
+  QCOMPARE(shrinking.size(), 0);
+}
+
+// ── MP-THUMB (b): plate-framed capture camera ──────────────────────────────
+// The offscreen thumbnail pass renders the WHOLE multi-plate scene (every
+// plate's bed + objects live in the shared buffers), so the ONLY thing that
+// separates a good plate-N thumbnail from garbage is the camera aiming at
+// plate N's grid cell. Locks: for every plate of a 7-plate grid the capture
+// MVP (a) centers the plate exactly, (b) keeps the bed footprint inside the
+// square frame, (c) pushes the neighbor plate centers off-frame (no
+// neighbor-bleed), and (d) equals a plain per-plate framing regardless of
+// where the live camera happens to look (the old live-mirror defect).
+void PartPlateTests::thumbnailCameraFramesEveryPlateCenter()
+{
+  const float bedW = 220.0f;
+  const float bedD = 220.0f;
+  const int count = 7;
+  QCOMPARE(PrepareSceneData::computePlateColumns(count), 3);
+
+  CameraController liveCamera;
+  // Park the live camera somewhere completely different from every plate
+  // center (the on-screen pose): the old implementation mirrored this pose
+  // into every thumbnail, so non-current plates framed wrong.
+  liveCamera.resetToDefault();
+
+  QVector3D centers[7];
+  for (int p = 0; p < count; ++p) {
+    float offX = 0.0f;
+    float offZ = 0.0f;
+    PrepareSceneData::plateGridOffset(p, count, bedW, bedD, offX, offZ);
+    centers[p] = QVector3D(bedW * 0.5f + offX, 0.f,
+                           -(bedD * 0.5f) + offZ);
+    const QMatrix4x4 mvp = RhiViewport::thumbnailCameraMvpForPlate(
+        liveCamera, p, count, bedW, bedD, 0.0f, 0.0f, /*rect bed=*/0,
+        bedW);
+    const QVector4D centerClip = mvp * QVector4D(centers[p], 1.0f);
+    QVERIFY2(!qFuzzyIsNull(centerClip.w()),
+             qPrintable(QStringLiteral("plate %1: degenerate clip w").arg(p)));
+    const float ndcX = centerClip.x() / centerClip.w();
+    const float ndcY = centerClip.y() / centerClip.w();
+    QVERIFY2(std::abs(ndcX) < 1e-3 && std::abs(ndcY) < 1e-3,
+             qPrintable(QStringLiteral("plate %1 center not framed: ndc=(%2, %3)")
+                            .arg(p).arg(ndcX, 0, 'f', 4).arg(ndcY, 0, 'f', 4)));
+
+    // Bed footprint corners stay inside the square frame (crisp mini-bed,
+    // nothing cropped).
+    const float halfW = bedW * 0.5f;
+    const float halfD = bedD * 0.5f;
+    const QVector3D corners[4] = {
+        QVector3D(centers[p].x() - halfW, 0.f, centers[p].z() - halfD),
+        QVector3D(centers[p].x() + halfW, 0.f, centers[p].z() - halfD),
+        QVector3D(centers[p].x() - halfW, 0.f, centers[p].z() + halfD),
+        QVector3D(centers[p].x() + halfW, 0.f, centers[p].z() + halfD),
+    };
+    for (int c = 0; c < 4; ++c) {
+      const QVector4D clip = mvp * QVector4D(corners[c], 1.0f);
+      QVERIFY2(!qFuzzyIsNull(clip.w()),
+               qPrintable(QStringLiteral("plate %1 corner %2: degenerate w").arg(p).arg(c)));
+      const float cx = clip.x() / clip.w();
+      const float cy = clip.y() / clip.w();
+      QVERIFY2(std::abs(cx) <= 1.0f && std::abs(cy) <= 1.0f,
+               qPrintable(QStringLiteral("plate %1 corner %2 cropped: ndc=(%3, %4)")
+                              .arg(p).arg(c).arg(cx, 0, 'f', 4).arg(cy, 0, 'f', 4)));
+    }
+  }
+
+  // Neighbor-bleed guard: a neighbor plate's CENTER must project off the
+  // square frame (the fit radius hugs the captured bed; a neighbor bed
+  // visible in-frame would shift the captured plate off-center). Same-row
+  // neighbors are 1.2x bed-size away on X; the row neighbor is 1.2x away on
+  // Z. Check the immediate +X neighbor of plate 0 and the row neighbor of
+  // plate 0 (grid col 3 => row stride).
+  const auto projectNdc = [](const QMatrix4x4 &mvp,
+                             const QVector3D &world) {
+    const QVector4D clip = mvp * QVector4D(world, 1.0f);
+    return qFuzzyIsNull(clip.w())
+        ? QVector2D(999.0f, 999.0f)
+        : QVector2D(clip.x() / clip.w(), clip.y() / clip.w());
+  };
+  const QMatrix4x4 plate0 = RhiViewport::thumbnailCameraMvpForPlate(
+      liveCamera, 0, count, bedW, bedD, 0.0f, 0.0f, 0, bedW);
+  const float strideX = centers[1].x() - centers[0].x();
+  const QVector2D rightNeighbor = projectNdc(
+      plate0, centers[0] + QVector3D(strideX, 0.f, 0.f));
+  QVERIFY2(std::abs(rightNeighbor.x()) > 1.0f || std::abs(rightNeighbor.y()) > 1.0f,
+           qPrintable(QStringLiteral("right neighbor center inside frame: ndc=(%1, %2)")
+                          .arg(rightNeighbor.x(), 0, 'f', 4)
+                          .arg(rightNeighbor.y(), 0, 'f', 4)));
+  // Row neighbor: plate 0 and plate 3 share no row (cols=3): plates 0/1/2
+  // are row 0, plate 3 starts row 1.
+  const float strideZ = centers[3].z() - centers[0].z();
+  QVERIFY2(strideZ != 0.0f, "7-plate grid must place plate 3 on another row");
+  const QVector2D rowNeighbor = projectNdc(
+      plate0, centers[0] + QVector3D(0.f, 0.f, strideZ));
+  QVERIFY2(std::abs(rowNeighbor.x()) > 1.0f || std::abs(rowNeighbor.y()) > 1.0f,
+           qPrintable(QStringLiteral("row neighbor center inside frame: ndc=(%1, %2)")
+                          .arg(rowNeighbor.x(), 0, 'f', 4)
+                          .arg(rowNeighbor.y(), 0, 'f', 4)));
+
+  // The framing is per-plate deterministic: the same MVP must come out no
+  // matter where the live camera looks (the old code mirrored the live pose).
+  CameraController rotated = liveCamera;
+  rotated.orbit(73.0f, -18.0f);
+  const QMatrix4x4 fromRotated = RhiViewport::thumbnailCameraMvpForPlate(
+      rotated, 4, count, bedW, bedD, 0.0f, 0.0f, 0, bedW);
+  const QMatrix4x4 fromLive = RhiViewport::thumbnailCameraMvpForPlate(
+      liveCamera, 4, count, bedW, bedD, 0.0f, 0.0f, 0, bedW);
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c)
+      QVERIFY2(std::abs(fromRotated(r, c) - fromLive(r, c)) < 1e-4f,
+               qPrintable(QStringLiteral("live camera pose leaked into the thumbnail MVP at (%1,%2)")
+                              .arg(r).arg(c)));
+}
+
+// ── MP-THUMB (c): reactive thumbnail revision ──────────────────────────────
+// plateThumbnailBase64() is a Q_INVOKABLE with zero QML property dependency:
+// before the revision property existed, a plate card bound to it never
+// re-evaluated when that plate's async capture landed (the 7-plate left list
+// froze on stale/empty thumbnails). Locks the revision carrier: exactly one
+// bump + plateThumbnailsChanged emission per successful cache write (main
+// AND picking variants), no bump on failed writes.
+#ifdef HAS_LIBSLIC3R
+void PartPlateTests::plateThumbnailRevisionReactivity()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  QCOMPARE(editor.property("plateThumbnailRevision").toInt(), 0);
+
+  // A tiny valid PNG -- the same payload shape the capture delivery route
+  // passes through setPlateThumbnailFromBase64 (RhiViewport::deliverThumbnail
+  // -> thumbnailCapturedForPlate -> the PreparePage handler -> here).
+  QImage pixel(4, 4, QImage::Format_RGBA8888);
+  pixel.fill(QColor(200, 30, 40, 255));
+  QByteArray png;
+  QBuffer pngBuffer(&png);
+  QVERIFY(pngBuffer.open(QIODevice::WriteOnly));
+  QVERIFY(pixel.save(&pngBuffer, "PNG"));
+  QVERIFY(!png.isEmpty());
+  const QString base64 = QString::fromLatin1(png.toBase64());
+
+  // Grow to the user-report 7-plate scene (no mesh needed: plate ops are
+  // list-level). Spies attach AFTER the loop so the plateChanged fan-out of
+  // addPlate (projectChanged -> topology cluster) does not pollute the
+  // per-write counts asserted below.
+  while (editor.property("plateCount").toInt() < 7)
+    QVERIFY(editor.addPlate());
+  QCOMPARE(editor.property("plateCount").toInt(), 7);
+
+  QSignalSpy revisionSpy(&editor, &EditorViewModel::plateThumbnailsChanged);
+  QVERIFY(revisionSpy.isValid());
+  QSignalSpy plateSpy(&editor, &EditorViewModel::plateChanged);
+  QVERIFY(plateSpy.isValid());
+
+  QVERIFY(editor.setPlateThumbnailFromBase64(3, base64));
+  QCOMPARE(editor.property("plateThumbnailRevision").toInt(), 1);
+  QCOMPARE(revisionSpy.count(), 1);
+  QCOMPARE(plateSpy.count(), 1);
+  QVERIFY2(!editor.plateThumbnailBase64(3).isEmpty(),
+           "the write must land on exactly the addressed plate");
+  QVERIFY2(editor.plateThumbnailBase64(2).isEmpty(),
+           "sibling plates must stay empty (no index mismatch)");
+
+  // The G-04 picking-variant write bumps the revision too (variant=1 rides
+  // the same reactive carrier so cards re-query; it does NOT touch the main
+  // thumbnail family).
+  QVERIFY(editor.setPlatePickThumbnailFromBase64(5, base64));
+  QCOMPARE(editor.property("plateThumbnailRevision").toInt(), 2);
+  QCOMPARE(revisionSpy.count(), 2);
+  QCOMPARE(plateSpy.count(), 2);
+  QVERIFY2(editor.plateThumbnailBase64(5).isEmpty(),
+           "the picking write must not populate the main thumbnail cache");
+
+  // Failed writes must not bump: empty payload, junk base64, out-of-range
+  // plate.
+  QVERIFY(!editor.setPlateThumbnailFromBase64(0, QString()));
+  QVERIFY(!editor.setPlateThumbnailFromBase64(99, base64));
+  QVERIFY(!editor.setPlatePickThumbnailFromBase64(-1, base64));
+  QCOMPARE(editor.property("plateThumbnailRevision").toInt(), 2);
+  QCOMPARE(revisionSpy.count(), 2);
+  QCOMPARE(plateSpy.count(), 2);
+}
+#endif
 
 #ifdef HAS_LIBSLIC3R
 void PartPlateTests::thumbnailRoundTrip() {

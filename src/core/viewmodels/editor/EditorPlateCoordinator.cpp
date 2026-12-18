@@ -916,11 +916,17 @@ bool EditorViewModel::setPlateThumbnailFromBase64(int plateIndex, const QString 
   // cluster emission -- the property-ized currentPlateThumbnailBase64 /
   // plateIconStates bindings re-evaluate off this plateChanged (this is what
   // replaced PreparePage's dialog.closed/Connections compensation layers).
+  // MP-THUMB: the write also bumps plateThumbnailRevision (the reactive
+  // carrier the invokable-bound plate cards need -- plateThumbnailBase64()
+  // has no QML property dependency of its own).
   if (!projectService_)
     return false;
   const bool ok = projectService_->setPlateThumbnailFromBase64(plateIndex, base64);
-  if (ok)
+  if (ok) {
+    ++m_plateThumbnailRevision;
+    emit plateThumbnailsChanged();
     emitPlateClusterChanged();
+  }
   return ok;
 }
 
@@ -928,12 +934,17 @@ bool EditorViewModel::setPlatePickThumbnailFromBase64(int plateIndex, const QStr
 {
   // G-04 picking-cache variant -- existed only on ProjectService before S1;
   // PreparePage's variant=1 capture handler called this name on editorVm and
-  // got a runtime TypeError on every delivery.
+  // got a runtime TypeError on every delivery. MP-THUMB: bumps
+  // plateThumbnailRevision like the main variant (the picking write changes
+  // the thumbnail family a save persists, so cards re-query too).
   if (!projectService_)
     return false;
   const bool ok = projectService_->setPlatePickThumbnailFromBase64(plateIndex, base64);
-  if (ok)
+  if (ok) {
+    ++m_plateThumbnailRevision;
+    emit plateThumbnailsChanged();
     emitPlateClusterChanged();
+  }
   return ok;
 }
 
