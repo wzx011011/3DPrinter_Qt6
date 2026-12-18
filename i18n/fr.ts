@@ -20020,7 +20020,203 @@ Remarque : une FlashAir avec un firmware 2.00.02 ou ultérieur et la fonction de
             <source>Sending task to %1...</source>
             <translation>Sending tâche à %1...</translation>
         </message>
-    </context>
+            <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Authentication credentials are waiting for approval. Please approve access via the dialog box on the printer's screen.</source>
+            <translation>Les identifiants d'authentification attendent une approbation. Veuillez approuver l'accès via la boîte de dialogue sur l'écran de l'imprimante.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>CC2 device not detected</source>
+            <translation>Appareil CC2 non détecté.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>CC2 upload failed</source>
+            <translation>Échec du téléversement CC2.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Connected to Flashforge local API successfully.</source>
+            <translation>Connexion à l'API locale Flashforge réussie.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Connected to SimplyPrint successfully!</source>
+            <translation>Connexion à SimplyPrint réussie !</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Connection to 3DPrinterOS cloud works correctly.</source>
+            <translation>La connexion au cloud 3DPrinterOS fonctionne correctement.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Connection to ElegooLink is working correctly.</source>
+            <translation>La connexion à ElegooLink fonctionne correctement.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Connection to UltiMaker works correctly.</source>
+            <translation>La connexion à UltiMaker fonctionne correctement.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Could not connect to ElegooLink: %1</source>
+            <translation>Impossible de se connecter à ElegooLink : %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Could not connect to Flashforge local API: %1</source>
+            <translation>Impossible de se connecter à l'API locale Flashforge : %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Could not connect to Flashforge via serial: %1</source>
+            <translation>Impossible de se connecter à Flashforge via le port série : %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Could not connect to SimplyPrint: %1</source>
+            <translation>Impossible de se connecter à SimplyPrint : %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Could not connect to UltiMaker: %1</source>
+            <translation>Impossible de se connecter à UltiMaker : %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>ElegooLink not detected</source>
+            <translation>ElegooLink non détecté.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Error code not found</source>
+            <translation>Code d'erreur introuvable.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Error code: %1</source>
+            <translation>Code d'erreur : %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Error code: %1
+</source>
+            <translation>Code d'erreur : %1
+</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Error during file upload</source>
+            <translation>Erreur lors du téléversement du fichier.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Error parsing response</source>
+            <translation>Erreur lors de l'analyse de la réponse.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Error session check: %1
+
+</source>
+            <translation>Erreur de vérification de session : %1
+
+</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Error: No authentication credentials found!</source>
+            <translation>Erreur : aucun identifiant d'authentification trouvé !</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Failed to calculate file checksum.</source>
+            <translation>Échec du calcul de la somme de contrôle du fichier.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Flashforge local API error %1: %2</source>
+            <translation>Erreur d'API locale Flashforge %1 : %2</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Flashforge returned an invalid JSON response.</source>
+            <translation>Flashforge a renvoyé une réponse JSON invalide.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Invalid authentication credentials</source>
+            <translation>Identifiants d'authentification invalides</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Missing printer serial number in response</source>
+            <translation>Numéro de série de l'imprimante manquant dans la réponse.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Printer returned an error</source>
+            <translation>L'imprimante a renvoyé une erreur.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Request failed</source>
+            <translation>Échec de la requête.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Serial connection to Flashforge is working correctly.</source>
+            <translation>La connexion série à Flashforge fonctionne correctement.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>SimplyPrint account not linked. Go to Connect options to set it up.</source>
+            <translation>Le compte SimplyPrint n'est pas lié. Configurez-le dans les options de connexion.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Start print timeout</source>
+            <translation>Délai dépassé lors du démarrage de l'impression.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>The file does not match the printer, please check and try again.</source>
+            <translation>Le fichier ne correspond pas à l'imprimante, veuillez vérifier et réessayer.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>The file is corrupted, please check and try again.</source>
+            <translation>Le fichier est corrompu, veuillez vérifier et réessayer.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>The file is empty or could not be read.</source>
+            <translation>Le fichier est vide ou n'a pas pu être lu.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>The file is lost, please check and try again.</source>
+            <translation>Le fichier est perdu, veuillez vérifier et réessayer.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>The printer is busy, please check the device page for the file and try to start printing again.</source>
+            <translation>L'imprimante est occupée, veuillez vérifier le fichier sur la page de l'appareil et réessayer de lancer l'impression.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Transmission abnormality, please check and try again.</source>
+            <translation>Anomalie de transmission, veuillez vérifier et réessayer.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Unknown error</source>
+            <translation>Erreur inconnue.</translation>
+        </message>
+</context>
     <context>
         <name>RecenterDialog</name>
         <message>

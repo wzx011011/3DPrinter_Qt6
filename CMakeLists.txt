@@ -290,6 +290,10 @@ endif()
         src/core/services/PrintHost/DuetHostClient.h
         src/core/services/PrintHost/LanRestPrintHostClients.cpp
         src/core/services/PrintHost/LanRestPrintHostClients.h
+        # 5.2 Print Host batch D: the remaining five clients (UltiMaker,
+        # Flashforge, ElegooLink, SimplyPrint, 3DPrinterOS) -> 17/17 parity.
+        src/core/services/PrintHost/BatchDPrintHostClients.cpp
+        src/core/services/PrintHost/BatchDPrintHostClients.h
         src/core/services/PrintHost/PrintHostUploadQueue.cpp
         src/core/services/PrintHost/PrintHostUploadQueue.h
         src/core/services/CalibrationResultBatch.cpp

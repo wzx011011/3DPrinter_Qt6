@@ -8,6 +8,7 @@
 #include "core/services/PrintHost/PrusaLinkHostClient.h"
 #include "core/services/PrintHost/DuetHostClient.h"
 #include "core/services/PrintHost/LanRestPrintHostClients.h"
+#include "core/services/PrintHost/BatchDPrintHostClients.h"
 
 #include <QFile>
 #include <QHttpMultiPart>
@@ -481,8 +482,20 @@ std::shared_ptr<PrintHostClient> createPrintHostClient(PrintHostType type,
     return std::make_unique<Esp3dHostClient>(config);
   case PrintHostType::FlashAir:
     return std::make_unique<FlashAirHostClient>(config);
+  // 5.2 batch D: the remaining five clients close the 17/17 parity.
+  case PrintHostType::UltiMaker:
+    return std::make_unique<UltiMakerHostClient>(config);
+  case PrintHostType::Flashforge:
+    return std::make_unique<FlashforgeHostClient>(config);
+  case PrintHostType::SimplyPrint:
+    return std::make_unique<SimplyPrintHostClient>(config);
+  case PrintHostType::ElegooLink:
+    return std::make_unique<ElegooLinkHostClient>(config);
+  case PrintHostType::ThreeDPrinterOS:
+    return std::make_unique<ThreeDPrinterOSHostClient>(config);
   default:
-    // D1: every other host stays an honest not-implemented row.
+    // All 17 upstream hosts carry real clients now; the fallback stays for
+    // a stray cast (same contract as capabilities()).
     return nullptr;
   }
 }

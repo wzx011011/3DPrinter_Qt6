@@ -19945,7 +19945,203 @@ Note: FlashAir with firmware 2.00.02 or newer and activated upload function is r
             <source>Sending task to %1...</source>
             <translation>Sending タスク へ %1...</translation>
         </message>
-    </context>
+            <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Authentication credentials are waiting for approval. Please approve access via the dialog box on the printer's screen.</source>
+            <translation>認証情報が承認待ちです。プリンターの画面上のダイアログでアクセスを承認してください。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>CC2 device not detected</source>
+            <translation>CC2 デバイスが検出されません。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>CC2 upload failed</source>
+            <translation>CC2 のアップロードに失敗しました。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Connected to Flashforge local API successfully.</source>
+            <translation>Flashforge ローカル API に接続しました。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Connected to SimplyPrint successfully!</source>
+            <translation>SimplyPrint に接続しました！</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Connection to 3DPrinterOS cloud works correctly.</source>
+            <translation>3DPrinterOS クラウドへの接続は正常に動作しています。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Connection to ElegooLink is working correctly.</source>
+            <translation>ElegooLink への接続は正常に動作しています。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Connection to UltiMaker works correctly.</source>
+            <translation>UltiMaker への接続は正常に動作しています。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Could not connect to ElegooLink: %1</source>
+            <translation>ElegooLink に接続できませんでした: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Could not connect to Flashforge local API: %1</source>
+            <translation>Flashforge ローカル API に接続できませんでした: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Could not connect to Flashforge via serial: %1</source>
+            <translation>シリアルで Flashforge に接続できませんでした: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Could not connect to SimplyPrint: %1</source>
+            <translation>SimplyPrint に接続できませんでした: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Could not connect to UltiMaker: %1</source>
+            <translation>UltiMaker に接続できませんでした: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>ElegooLink not detected</source>
+            <translation>ElegooLink が検出されません。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Error code not found</source>
+            <translation>エラーコードが見つかりません。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Error code: %1</source>
+            <translation>エラーコード: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Error code: %1
+</source>
+            <translation>エラーコード: %1
+</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Error during file upload</source>
+            <translation>ファイルのアップロード中にエラーが発生しました。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Error parsing response</source>
+            <translation>レスポンスの解析エラーです。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Error session check: %1
+
+</source>
+            <translation>セッション確認エラー: %1
+
+</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Error: No authentication credentials found!</source>
+            <translation>エラー：認証情報が見つかりません！</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Failed to calculate file checksum.</source>
+            <translation>ファイルのチェックサムの計算に失敗しました。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Flashforge local API error %1: %2</source>
+            <translation>Flashforge ローカル API エラー %1: %2</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Flashforge returned an invalid JSON response.</source>
+            <translation>Flashforge が無効な JSON レスポンスを返しました。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Invalid authentication credentials</source>
+            <translation>認証情報が無効です</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Missing printer serial number in response</source>
+            <translation>レスポンスにプリンターのシリアル番号がありません。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Printer returned an error</source>
+            <translation>プリンターがエラーを返しました。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Request failed</source>
+            <translation>リクエストに失敗しました。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Serial connection to Flashforge is working correctly.</source>
+            <translation>Flashforge とのシリアル接続は正常に動作しています。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>SimplyPrint account not linked. Go to Connect options to set it up.</source>
+            <translation>SimplyPrint アカウントがリンクされていません。接続オプションから設定してください。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Start print timeout</source>
+            <translation>印刷開始がタイムアウトしました。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>The file does not match the printer, please check and try again.</source>
+            <translation>ファイルがプリンターと一致しません。確認して再試行してください。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>The file is corrupted, please check and try again.</source>
+            <translation>ファイルが破損しています。確認して再試行してください。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>The file is empty or could not be read.</source>
+            <translation>ファイルが空か、読み取れませんでした。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>The file is lost, please check and try again.</source>
+            <translation>ファイルが見つかりません。確認して再試行してください。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>The printer is busy, please check the device page for the file and try to start printing again.</source>
+            <translation>プリンターがビジー状態です。デバイスページでファイルを確認し、再度印刷を開始してください。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Transmission abnormality, please check and try again.</source>
+            <translation>転送に異常があります。確認して再試行してください。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/BatchDPrintHostClients.cpp" />
+            <source>Unknown error</source>
+            <translation>不明なエラーです。</translation>
+        </message>
+</context>
     <context>
         <name>RecenterDialog</name>
         <message>

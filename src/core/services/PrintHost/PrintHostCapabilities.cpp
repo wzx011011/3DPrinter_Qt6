@@ -100,6 +100,9 @@ QVector<PrintHostCapabilities> buildTable()
       false, false, false, false,
       PostActionStartPrint, PrintHostAuthKind::BasicDigest, "",
       false, true, true, true);
+  // 5.2 batch D: the real async client landed (BatchDPrintHostClients,
+  // the digest auth + system-variant test + print_job/machine-file upload).
+  table.back().implemented = true;
   // FlashAir: FlashAir.hpp:27-29, empty post actions.
   row(PrintHostType::FlashAir, "flashair", "FlashAir",
       false, false, false, false,
@@ -159,6 +162,9 @@ QVector<PrintHostCapabilities> buildTable()
       true, false, false, false,
       PostActionStartPrint, PrintHostAuthKind::ApiKeyHeader, "",
       false, false, false, false);
+  // 5.2 batch D: the real async client landed (BatchDPrintHostClients, the
+  // local-API detail/uploadGcode pair + the 8899 serial console).
+  table.back().implemented = true;
   // SimplyPrint: SimplyPrint.hpp:59-72 cloud + login, :70 QueuePrint,
   // Bearer (SimplyPrint.cpp:114); dialog :653-692 pins the panel URL,
   // hides webui + apikey, disables cafile.
@@ -167,12 +173,18 @@ QVector<PrintHostCapabilities> buildTable()
       PostActionQueuePrint, PrintHostAuthKind::Bearer,
       "https://simplyprint.io/panel",
       true, true, true, false);
+  // 5.2 batch D: the real async client landed (BatchDPrintHostClients, the
+  // TokenInfo test + the TempUpload/ChunkReceive import flow).
+  table.back().implemented = true;
   // ElegooLink: ElegooLink.hpp:34-36 (StartPrint for the non-CC2 default,
   // ElegooLink.cpp:412-419).
   row(PrintHostType::ElegooLink, "elegoolink", "Elegoo Link",
       false, false, false, false,
       PostActionStartPrint, PrintHostAuthKind::ApiKeyHeader, "",
       false, false, false, false);
+  // 5.2 batch D: the real async client landed (BatchDPrintHostClients, the
+  // OctoPrint/SDCP/CC2 probe trio + the chunked uploads + the 3030 start).
+  table.back().implemented = true;
   // 3DPrinterOS: 3DPrinterOS.hpp:35-39 cloud + login, :42 default host,
   // token login (Bearer family); dialog :690-698 hides webui + apikey.
   row(PrintHostType::ThreeDPrinterOS, "3dprinteros", "3DPrinterOS",
@@ -180,6 +192,9 @@ QVector<PrintHostCapabilities> buildTable()
       PostActionNone, PrintHostAuthKind::Bearer,
       "https://cloud.3dprinteros.com",
       true, false, true, false);
+  // 5.2 batch D: the real async client landed (BatchDPrintHostClients, the
+  // check_session test + the upload/file_update chain + quickprint).
+  table.back().implemented = true;
   // Moonraker: Moonraker.hpp:46-48, optional X-Api-Key
   // (Moonraker.cpp:53-58).
   row(PrintHostType::Moonraker, "moonraker", "Moonraker (Klipper)",
