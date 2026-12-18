@@ -36,6 +36,8 @@ class QNetworkReply;
 class QNetworkRequest;
 class QSslConfiguration;
 class QHttpMultiPart;
+class QFile;
+class QIODevice;
 
 namespace OWzx
 {
@@ -80,6 +82,16 @@ struct PrintHostJob
   PrintHostUploadRequest upload;
   // Only populated when borrowing a file owned by the slicer.
   std::shared_ptr<const SliceOutput> sourceOutput;
+};
+
+// Raw-body upload verbs (the upstream Http::post / Http::put split: Duet
+// DSF machine/file and the PrusaLink upload-by-put path are PUTs, the Duet
+// rr_upload / MKS /upload paths are POSTs -- both stream the file content
+// as the request body, not as a multipart form).
+enum class PrintHostBodyVerb
+{
+  Post,
+  Put,
 };
 
 // Callback bundle for an upload session (upstream ProgressFn / completion /
@@ -145,6 +157,67 @@ int printHostErrCodeFromBody(const QByteArray &body);
 // surfaced, never silently ignored.
 bool applyPrintHostCaFile(QNetworkRequest *request, const QString &caFile,
                           QString *caError = nullptr);
+
+// ── Multi-stage upload session routing ─────────────────────────────────────
+
+// Terminal-once routing for upload sessions with MORE than two async stages
+// (Moonraker's JSON start-print, Duet's connect/upload/start/disconnect,
+// the MKS TCP console, the CrealityPrint WebSocket start, the FlashAir
+// prepare/dir/upload chain). Exactly one of fireFinished / fireError /
+// fireCancelled ever runs; every fire deleteLater()s the handle first, so
+// later stages must check isSettled() before touching it. Sessions are
+// shared_ptr-held: the lambdas of all stages keep the router alive.
+class PrintHostUploadSession
+{
+public:
+  PrintHostUploadSession(PrintHostUploadHandle *handle,
+                         const PrintHostUploadCallbacks &callbacks)
+      : m_handle(handle)
+      , m_callbacks(callbacks)
+      , m_settled(std::make_shared<bool>(false))
+  {}
+
+  bool isSettled() const { return *m_settled; }
+
+  void fireCancelled()
+  {
+    if (!settle())
+      return;
+    if (m_callbacks.onCancelled)
+      m_callbacks.onCancelled();
+  }
+
+  void fireError(const QString &error)
+  {
+    if (!settle())
+      return;
+    if (m_callbacks.onError)
+      m_callbacks.onError(error);
+  }
+
+  void fireFinished()
+  {
+    if (!settle())
+      return;
+    if (m_callbacks.onFinished)
+      m_callbacks.onFinished();
+  }
+
+private:
+  bool settle()
+  {
+    if (*m_settled)
+      return false;
+    *m_settled = true;
+    if (m_handle)
+      m_handle->deleteLater();
+    return true;
+  }
+
+  PrintHostUploadHandle *m_handle;
+  PrintHostUploadCallbacks m_callbacks;
+  std::shared_ptr<bool> m_settled;
+};
 
 // ── Client interface + factory ─────────────────────────────────────────────
 
@@ -214,10 +287,64 @@ protected:
   // on_complete wiring): deduplicated integer progress, cancel routing
   // (aborted reply -> onCancelled, never finished/error), HTTP >= 400 ->
   // onError(formatPrintHostError), 2xx -> onFinished exactly once.
+  // `extraRequestHeaders` rides the POST request before the auth headers
+  // (PrusaConnect's Accept-Language).
   void requestPostMultiPart(QNetworkAccessManager *nam, const QUrl &url,
                             QHttpMultiPart *multiPart,
                             PrintHostUploadHandle *handle,
-                            const PrintHostUploadCallbacks &callbacks) const;
+                            const PrintHostUploadCallbacks &callbacks,
+                            const QList<std::pair<QByteArray, QByteArray>> &extraRequestHeaders
+                            = {}) const;
+
+  // The multipart stage for hosts whose upload REPLY drives a follow-up
+  // stage (Moonraker reads item.path / print_started / print_queued and
+  // then may POST printer/print/start): on a 2xx answer NO terminal fires;
+  // instead `onCompleted2xx` receives the status and reply body and the
+  // caller owns the remaining session (it must eventually fire exactly one
+  // terminal, including onCancelled when the handle was cancelled before
+  // the continuation ran). Cancel / transport / HTTP failures still route
+  // through the shared terminal wiring.
+  void requestPostMultiPartWithReply(
+      QNetworkAccessManager *nam, const QUrl &url, QHttpMultiPart *multiPart,
+      PrintHostUploadHandle *handle, const PrintHostUploadCallbacks &callbacks,
+      const std::function<void(unsigned status, const QByteArray &body)> &onCompleted2xx,
+      const QList<std::pair<QByteArray, QByteArray>> &extraRequestHeaders = {}) const;
+
+  // Shared raw-body upload stage (Duet rr_upload / DSF machine|file, the
+  // MKS /upload POST, the PrusaLink upload-by-put PUT): streams `body`
+  // (re-parented to the reply, which deletes it) with the same progress /
+  // cancel / error routing as the multipart stage. The per-host success
+  // interpretation rides `interpret`: it receives the final (status, body)
+  // of a completed 2xx answer and returns an EMPTY string for success or
+  // the composed error text (the upstream on_complete err-code checks --
+  // get_err_code_from_body, the DSF 201 gate). Transport and HTTP >= 400
+  // failures format through formatPrintHostError before reaching interpret,
+  // exactly like the upstream on_error. `onCompleted2xx` (when set) takes
+  // over the session on success -- no terminal fires; the caller owns the
+  // remaining stages (Duet's start-print + disconnect) and must eventually
+  // fire exactly one terminal.
+  void requestSendBody(QNetworkAccessManager *nam, const QUrl &url,
+                       PrintHostBodyVerb verb, QIODevice *body,
+                       const QList<std::pair<QByteArray, QByteArray>> &extraHeaders,
+                       PrintHostUploadHandle *handle,
+                       const PrintHostUploadCallbacks &callbacks,
+                       const std::function<QString(unsigned status,
+                                                   const QByteArray &body)> &interpret,
+                       const std::function<void(unsigned status,
+                                                const QByteArray &body)> &onCompleted2xx
+                       = {}) const;
+
+  // The upstream pre-test stage shared by the batch-C clients: runTest bound
+  // to the session handle (a cancel during the probe aborts it), then the
+  // cancel / failure / source-open checks (OctoPrint.cpp:418-422 shape).
+  // Hands the OPENED source file to `stageTwo`; the stage owns it from
+  // there (the network helpers re-parent it, failure paths delete it).
+  // Fires at most one session terminal.
+  void runUploadPretest(QNetworkAccessManager *nam,
+                        const PrintHostUploadRequest &req,
+                        PrintHostUploadHandle *handle,
+                        const std::shared_ptr<PrintHostUploadSession> &session,
+                        const std::function<void(QFile *sourceFile)> &stageTwo) const;
 
   PrintHostConfig m_config;
 };

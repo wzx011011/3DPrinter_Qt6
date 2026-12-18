@@ -66,6 +66,9 @@ QVector<PrintHostCapabilities> buildTable()
       true, false, false, false,
       PostActionStartPrint, PrintHostAuthKind::BasicDigest, "",
       false, false, false, true);
+  // 5.2 batch C: the real async client landed (PrusaLinkHostClient, POST +
+  // upload-by-put PUT with the digest/X-Api-Key auth split).
+  table.back().implemented = true;
   // PrusaConnect: PrusaLink-derived (OctoPrint.hpp:107-119), :114
   // StartPrint|QueuePrint, default address :639-645.
   row(PrintHostType::PrusaConnect, "prusaconnect", "PrusaConnect",
@@ -73,6 +76,9 @@ QVector<PrintHostCapabilities> buildTable()
       PostActionStartPrint | PostActionQueuePrint,
       PrintHostAuthKind::ApiKeyHeader, "https://connect.prusa3d.com",
       false, false, false, false);
+  // 5.2 batch C: the real async client landed (PrusaConnectHostClient,
+  // to_print/to_queue form fields).
+  table.back().implemented = true;
   // OctoPrint: OctoPrint.hpp:32-34, X-Api-Key (OctoPrint.cpp:510).
   row(PrintHostType::OctoPrint, "octoprint", "Octo/Klipper",
       true, false, false, false,
@@ -86,6 +92,8 @@ QVector<PrintHostCapabilities> buildTable()
       PostActionStartPrint | PostActionStartSimulation,
       PrintHostAuthKind::ApiKeyHeader, "",
       false, false, false, false);
+  // 5.2 batch C: the real async client landed (DuetHostClient, RRF + DSF).
+  table.back().implemented = true;
   // UltiMaker: Ultimaker.hpp:33-35; dialog branch :710-725 hides apikey +
   // cafile, shows user/password (auth_digest, Ultimaker.cpp:123).
   row(PrintHostType::UltiMaker, "ultimaker", "UltiMaker",
@@ -97,11 +105,15 @@ QVector<PrintHostCapabilities> buildTable()
       false, false, false, false,
       PostActionNone, PrintHostAuthKind::ApiKeyHeader, "",
       false, false, false, false);
+  // 5.2 batch C: the real async client landed (LanRestPrintHostClients).
+  table.back().implemented = true;
   // AstroBox: AstroBox.hpp:30-32, X-Api-Key (AstroBox.cpp:156).
   row(PrintHostType::AstroBox, "astrobox", "AstroBox",
       true, false, false, false,
       PostActionStartPrint, PrintHostAuthKind::ApiKeyHeader, "",
       false, false, false, false);
+  // 5.2 batch C: the real async client landed (LanRestPrintHostClients).
+  table.back().implemented = true;
   // Repetier: Repetier.hpp:29-32 multiple printers, X-Api-Key
   // (Repetier.cpp:187).
   row(PrintHostType::Repetier, "repetier", "Repetier",
@@ -115,17 +127,25 @@ QVector<PrintHostCapabilities> buildTable()
       false, false, false, false,
       PostActionStartPrint, PrintHostAuthKind::ApiKeyHeader, "",
       false, false, false, false);
+  // 5.2 batch C: the real async client landed (LanRestPrintHostClients,
+  // /upload POST + the port-8080 TCP console).
+  table.back().implemented = true;
   // ESP3D: ESP3D.hpp:25-27.
   row(PrintHostType::ESP3D, "esp3d", "ESP3D",
       false, false, false, false,
       PostActionStartPrint, PrintHostAuthKind::ApiKeyHeader, "",
       false, false, false, false);
+  // 5.2 batch C: the real async client landed (LanRestPrintHostClients).
+  table.back().implemented = true;
   // CrealityPrint: CrealityPrint.hpp:36-38 browse, Bearer
   // (CrealityPrint.cpp:81).
   row(PrintHostType::CrealityPrint, "crealityprint", "CrealityPrint",
       true, false, false, false,
       PostActionStartPrint, PrintHostAuthKind::Bearer, "",
       false, false, false, false);
+  // 5.2 batch C: the real async client landed (LanRestPrintHostClients,
+  // /info + /upload + the port-9999 WebSocket start).
+  table.back().implemented = true;
   // Obico: Obico.hpp:24-26 cloud, :637 multi-printer, Bearer
   // (Obico.cpp:54), default address :646-652.
   row(PrintHostType::Obico, "obico", "Obico",
@@ -166,6 +186,8 @@ QVector<PrintHostCapabilities> buildTable()
       false, false, false, false,
       PostActionStartPrint, PrintHostAuthKind::ApiKeyHeader, "",
       false, false, false, false);
+  // 5.2 batch C: the real async client landed (MoonrakerHostClient).
+  table.back().implemented = true;
   return table;
 }
 

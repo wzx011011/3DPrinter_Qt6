@@ -36,11 +36,18 @@
 #include "core/services/PrintHost/OctoPrintHostClient.h"
 #include "core/services/PrintHost/RepetierHostClient.h"
 #include "core/services/PrintHost/ObicoHostClient.h"
+#include "core/services/PrintHost/MoonrakerHostClient.h"
+#include "core/services/PrintHost/PrusaLinkHostClient.h"
+#include "core/services/PrintHost/DuetHostClient.h"
+#include "core/services/PrintHost/LanRestPrintHostClients.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
 #include "core/viewmodels/ConfigViewModel.h"
 
+#include <QCryptographicHash>
 #include <QEventLoop>
+#include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QSslCertificate>
 #include <QSslConfiguration>
 #include <QTimer>
@@ -145,6 +152,308 @@ private slots:
   void obicoUploadPrinterIdFromPort();
   void uploadQueueStatesAndRemoveSource();
   void applyPrintHostCaFileLoadsCertificate();
+  // 5.2 Print Host batch C: the LAN/REST clients over the loopback stubs.
+  void moonrakerTestUploadAndJsonStartPrint();
+  void prusaLinkPostPutAndAuthModes();
+  void prusaConnectToPrintToQueueFields();
+  void duetRrfDsfAndSimulationFlows();
+  void astroBoxTestAndUploadMultipart();
+  void crealityPrintProbeUploadAndWebsocketStart();
+  void mksUploadConsoleStartAndCancel();
+  void esp3dUploadAndCommandStart();
+  void flashAirPrepareDirUploadSequence();
+};
+
+// ── Batch-C loopback stub helpers (local to this TU so the shared
+// PrintHostStubServer.h stays untouched) ────────────────────────────────────
+
+// Like StubHttpServer, but routes match by "METHOD pathPrefix" -- the Duet /
+// MKS / FlashAir queries carry per-run timestamps and encoded temp paths,
+// so exact route keys cannot be precomputed. Unmatched requests answer 404
+// (a routing regression fails loudly, unlike the permissive default of the
+// shared stub). An optional digest challenge mode emulates the PrusaLink
+// HTTP-digest handshake (OctoPrint.cpp:597).
+class PrefixHttpServer : public QObject
+{
+public:
+  struct Response
+  {
+    int status = 200;
+    QByteArray body;
+  };
+
+  QHash<QString, Response> routes; // "METHOD pathPrefix" -> response
+  QStringList silentPaths;         // prefix-matched, never answered
+  QStringList requestPaths;
+  QList<QByteArray> requestHeads;
+  QList<QByteArray> requestBodies;
+  bool digestAuth = false; // 401 + Digest challenge until Authorization seen
+  bool sawAuthorization = false;
+
+private:
+  QSet<QTcpSocket *> recorded_;
+public:
+
+  bool start()
+  {
+    if (!server_.listen(QHostAddress::LocalHost))
+      return false;
+    connect(&server_, &QTcpServer::newConnection, this, [this]() {
+      QTcpSocket *socket = server_.nextPendingConnection();
+      connect(socket, &QTcpSocket::readyRead, socket, [this, socket]() {
+        buffer_[socket] += socket->readAll();
+        consume(socket);
+      });
+      connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
+    });
+    return true;
+  }
+
+  QString baseUrl() const
+  {
+    return QStringLiteral("http://127.0.0.1:%1").arg(server_.serverPort());
+  }
+
+private:
+  void consume(QTcpSocket *socket)
+  {
+    const QByteArray &buf = buffer_[socket];
+    const int headEnd = buf.indexOf("\r\n\r\n");
+    if (headEnd < 0)
+      return;
+    const QByteArray head = buf.left(headEnd + 4);
+    int contentLength = 0;
+    for (const QByteArray &line : head.split('\n')) {
+      if (line.toLower().startsWith("content-length:"))
+        contentLength = line.mid(15).trimmed().toInt();
+    }
+    if (buf.mid(headEnd + 4).size() < contentLength)
+      return; // wait for the remaining body chunks
+
+    const QString requestLine = QString::fromLatin1(head.split('\n').value(0)).trimmed();
+    const QString path = requestLine.section(' ', 1, 1);
+    const QString method = requestLine.section(' ', 0, 0);
+    if (!recorded_.contains(socket)) {
+      // Record once per request: chunked uploads re-enter consume() while
+      // the body streams in (the silent routes never clear the buffer).
+      recorded_.insert(socket);
+      requestPaths.push_back(path);
+      requestHeads.push_back(head);
+      requestBodies.push_back(buf.mid(headEnd + 4));
+      if (head.contains("Authorization:"))
+        sawAuthorization = true;
+    }
+
+    QByteArray out;
+    if (digestAuth && !head.contains("Authorization:")) {
+      // A fresh nonce per challenge; Qt's QAuthenticator computes the
+      // RFC2617 response for the retry.
+      const QString nonce = QString::fromLatin1(
+          QCryptographicHash::hash(
+              QByteArray::number(QRandomGenerator::global()->generate()), QCryptographicHash::Md5)
+              .toHex());
+      out = "HTTP/1.1 401 Unauthorized\r\n"
+            "WWW-Authenticate: Digest realm=\"wzx-test\", qop=\"auth\", "
+            "nonce=\"" + nonce.toLatin1() + "\", opaque=\"deadbeef\"\r\n"
+            "Content-Length: 0\r\nConnection: close\r\n\r\n";
+      socket->write(out);
+      socket->disconnectFromHost();
+      buffer_.remove(socket);
+      return;
+    }
+
+    for (const QString &candidate : silentPaths)
+      if (path.startsWith(candidate))
+        return; // keep pending: the caller drives the cancel
+
+    const QString prefix = method + QLatin1Char(' ') + path;
+    Response response{404, QByteArray("no such route")};
+    for (auto it = routes.constBegin(); it != routes.constEnd(); ++it) {
+      if (prefix.startsWith(it.key())) {
+        response = it.value();
+        break;
+      }
+    }
+    out = "HTTP/1.1 " + QByteArray::number(response.status) + " OK\r\n"
+          "Content-Type: application/json\r\n"
+          "Content-Length: " + QByteArray::number(response.body.size()) + "\r\n"
+          "Connection: close\r\n\r\n" + response.body;
+    socket->write(out);
+    socket->disconnectFromHost();
+    buffer_.remove(socket);
+  }
+
+  QTcpServer server_;
+  QHash<QTcpSocket *, QByteArray> buffer_;
+};
+
+// The MKS telnet-like console (TCPConsole done string "ok"): echoes "ok"
+// for every received command line and records them.
+class MksConsoleServer : public QObject
+{
+public:
+  QStringList commands;
+
+  bool start()
+  {
+    if (!server_.listen(QHostAddress::LocalHost))
+      return false;
+    connect(&server_, &QTcpServer::newConnection, this, [this]() {
+      QTcpSocket *socket = server_.nextPendingConnection();
+      sockets_.push_back(socket);
+      connect(socket, &QTcpSocket::readyRead, socket, [this, socket]() {
+        buffer_[socket] += socket->readAll();
+        int newline;
+        while ((newline = buffer_[socket].indexOf('\n')) >= 0) {
+          commands.push_back(QString::fromUtf8(buffer_[socket].left(newline)));
+          buffer_[socket].remove(0, newline + 1);
+          socket->write("ok\n");
+        }
+      });
+      connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
+    });
+    return true;
+  }
+
+  quint16 port() const { return server_.serverPort(); }
+
+private:
+  QTcpServer server_;
+  QList<QTcpSocket *> sockets_;
+  QHash<QTcpSocket *, QByteArray> buffer_;
+};
+
+// The CrealityPrint WebSocket peer (port 9999 upstream): completes the
+// RFC6455 handshake, records client frames, sends text frames.
+class WsServer : public QObject
+{
+public:
+  QStringList received;
+
+  bool start()
+  {
+    if (!server_.listen(QHostAddress::LocalHost))
+      return false;
+    connect(&server_, &QTcpServer::newConnection, this, [this]() {
+      QTcpSocket *socket = server_.nextPendingConnection();
+      connect(socket, &QTcpSocket::readyRead, socket, [this, socket]() {
+        QByteArray &buf = buffer_[socket];
+        buf += socket->readAll();
+        if (!handshaken_.value(socket, false)) {
+          const int headEnd = buf.indexOf("\r\n\r\n");
+          if (headEnd < 0)
+            return;
+          const QByteArray head = buf.left(headEnd);
+          const int keyAt = head.indexOf("Sec-WebSocket-Key: ");
+          if (keyAt < 0)
+            return;
+          const int keyEnd = head.indexOf("\r\n", keyAt);
+          const QByteArray key = head.mid(keyAt + int(strlen("Sec-WebSocket-Key: ")),
+                                          keyEnd - keyAt - int(strlen("Sec-WebSocket-Key: ")));
+          const QByteArray accept =
+              QCryptographicHash::hash(
+                  key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11", QCryptographicHash::Sha1)
+                  .toBase64();
+          socket->write("HTTP/1.1 101 Switching Protocols\r\n"
+                        "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                        "Sec-WebSocket-Accept: " + accept + "\r\n\r\n");
+          buf.remove(0, headEnd + 4);
+          handshaken_[socket] = true;
+        }
+        consumeFrames(socket);
+      });
+      connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
+    });
+    return true;
+  }
+
+  quint16 port() const { return server_.serverPort(); }
+
+  void sendText(QTcpSocket *socket, const QString &text)
+  {
+    const QByteArray payload = text.toUtf8();
+    QByteArray frame;
+    frame += char(0x81); // FIN + text
+    if (payload.size() < 126) {
+      frame += char(payload.size());
+    } else {
+      frame += char(126);
+      const quint16 len = quint16(payload.size());
+      frame += char(len >> 8);
+      frame += char(len & 0xFF);
+    }
+    frame += payload;
+    socket->write(frame);
+  }
+
+  QTcpSocket *lastSocket() const { return sockets_.isEmpty() ? nullptr : sockets_.last(); }
+
+private:
+  void consumeFrames(QTcpSocket *socket)
+  {
+    QByteArray &buf = buffer_[socket];
+    for (;;) {
+      if (buf.size() < 2)
+        return;
+      const quint8 byte0 = quint8(buf.at(0));
+      const quint8 byte1 = quint8(buf.at(1));
+      const bool masked = (byte1 & 0x80) != 0;
+      int length = byte1 & 0x7F;
+      int offset = 2;
+      if (length == 126) {
+        if (buf.size() < 4)
+          return;
+        length = (quint8(buf.at(2)) << 8) | quint8(buf.at(3));
+        offset = 4;
+      }
+      QByteArray mask;
+      if (masked) {
+        if (buf.size() < offset + 4)
+          return;
+        mask = buf.mid(offset, 4);
+        offset += 4;
+      }
+      if (buf.size() < offset + length)
+        return;
+      QByteArray payload = buf.mid(offset, length);
+      if (masked)
+        for (int i = 0; i < payload.size(); ++i)
+          payload[i] = char(payload.at(i) ^ mask.at(i % 4));
+      buf.remove(0, offset + length);
+      if ((byte0 & 0x0F) == 0x1 && !payload.isEmpty())
+        received.push_back(QString::fromUtf8(payload));
+    }
+  }
+
+  QTcpServer server_;
+  QList<QTcpSocket *> sockets_;
+  QHash<QTcpSocket *, bool> handshaken_;
+  QHash<QTcpSocket *, QByteArray> buffer_;
+};
+
+// The MKS client with the loopback console port (upstream hardcodes 8080;
+// the protected seam keeps production behavior and lets the test bind a
+// random port).
+class TestMksHostClient final : public MksHostClient
+{
+public:
+  using MksHostClient::MksHostClient;
+  QString consolePortValue;
+
+protected:
+  QString consolePort() const override { return consolePortValue; }
+};
+
+// The CrealityPrint client with the loopback WebSocket port (upstream
+// hardcodes 9999, WsSettings :68).
+class TestCrealityPrintHostClient final : public CrealityPrintHostClient
+{
+public:
+  using CrealityPrintHostClient::CrealityPrintHostClient;
+  QString wsPortValue = QStringLiteral("9999");
+
+protected:
+  QString webSocketPort() const override { return wsPortValue; }
 };
 
 // makeHostUrl / formatPrintHostError / printHostErrCodeFromBody against the
@@ -189,10 +498,16 @@ void PrintHostServiceTests::printHostCapabilitiesMatchUpstreamVirtuals()
     QCOMPARE(caps.caDisabled, expected.caDisabled);
     QCOMPARE(caps.apiKeyHidden, expected.apiKeyHidden);
     QCOMPARE(caps.userPasswordSupported, expected.userPasswordSupported);
-    // D1 batch B: exactly OctoPrint / Repetier / Obico have real clients;
-    // the other 14 rows stay honest not-implemented rows.
-    const bool shouldImplement = type == PrintHostType::OctoPrint
-        || type == PrintHostType::Repetier || type == PrintHostType::Obico;
+    // D1 batch B + batch C: exactly the 12 hosts with real async clients
+    // are implemented; SimplyPrint / ThreeDPrinterOS / Flashforge /
+    // ElegooLink / UltiMaker stay honest not-implemented rows.
+    const bool shouldImplement =
+        type == PrintHostType::OctoPrint || type == PrintHostType::Repetier
+        || type == PrintHostType::Obico || type == PrintHostType::Moonraker
+        || type == PrintHostType::PrusaLink || type == PrintHostType::PrusaConnect
+        || type == PrintHostType::Duet || type == PrintHostType::AstroBox
+        || type == PrintHostType::CrealityPrint || type == PrintHostType::MKS
+        || type == PrintHostType::ESP3D || type == PrintHostType::FlashAir;
     QCOMPARE(caps.implemented, shouldImplement);
     // Round-trip: config string -> enum -> config string.
     QCOMPARE(configValueForHostType(type), QString::fromLatin1(expected.configValue));
@@ -208,6 +523,13 @@ void PrintHostServiceTests::printHostCapabilitiesMatchUpstreamVirtuals()
     }
   }
   QCOMPARE(multiCount, 2);
+
+  // The batch-C rollout: exactly 12 of the 17 rows carry a real client.
+  int implementedCount = 0;
+  for (const PrintHostCapabilities &caps : table)
+    if (caps.implemented)
+      ++implementedCount;
+  QCOMPARE(implementedCount, 12);
 
   // Unknown config strings coerce to the engine default htOctoPrint
   // (PrintConfig.cpp:5800).
@@ -1120,6 +1442,1510 @@ void PrintHostServiceTests::applyPrintHostCaFileLoadsCertificate()
   QVERIFY(!applyPrintHostCaFile(&plain, tempDir.filePath(QStringLiteral("missing.pem")),
                                 &missingError));
   QVERIFY2(!missingError.isEmpty(), "the CA failure must surface a message");
+}
+
+// ── Batch-C client tests: real loopback exchanges against the upstream
+// request/response shapes ───────────────────────────────────────────────────
+
+void PrintHostServiceTests::moonrakerTestUploadAndJsonStartPrint()
+{
+  StubHttpServer stub;
+  QVERIFY(stub.start());
+  const QString url = stub.baseUrl();
+  stub.routes.insert(QStringLiteral("GET /server/info"),
+                     StubHttpServer::Response{200, QByteArray("{\"result\": {\"klippy_state\": \"ready\"}}")});
+  stub.routes.insert(QStringLiteral("POST /server/files/upload"),
+                     StubHttpServer::Response{201,
+                                              QByteArray("{\"item\": {\"path\": \"gcodes/job.gcode\"}, \"print_started\": false, \"print_queued\": false}")});
+  stub.routes.insert(QStringLiteral("POST /printer/print/start"),
+                     StubHttpServer::Response{200, QByteArray("{}")});
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString source = tempDir.filePath(QStringLiteral("job.gcode"));
+  QFile sourceFile(source);
+  QVERIFY(sourceFile.open(QIODevice::WriteOnly));
+  sourceFile.write(QByteArray(2048, 'm'));
+  sourceFile.close();
+
+  QNetworkAccessManager nam;
+
+  // The test: result.klippy_state present -> healthy (Moonraker.cpp:63-99);
+  // the optional X-Api-Key rides the probe (:53-59).
+  {
+    OWzx::PrintHostConfig config;
+    config.url = url;
+    config.apiKey = QStringLiteral("mk-key");
+    MoonrakerHostClient client(config);
+    PrintHostTestOutcome outcome;
+    QEventLoop loop;
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+    client.test(&nam, [&](const PrintHostTestOutcome &o) {
+      outcome = o;
+      loop.quit();
+    });
+    loop.exec();
+    QVERIFY(outcome.ok);
+    QCOMPARE(outcome.message, QStringLiteral("Connection to Moonraker is working correctly."));
+    const int idx = stub.requestPaths.indexOf(QStringLiteral("/server/info"));
+    QVERIFY2(stub.requestHeads.at(idx).contains("X-Api-Key: mk-key"),
+             "the probe carries the optional api key");
+  }
+  // A non-Moonraker envelope fails with the mis-selected-host hint (:91-99).
+  {
+    stub.routes[QStringLiteral("GET /server/info")] =
+        StubHttpServer::Response{200, QByteArray("{\"result\": {\"status\": \"ok\"}}")};
+    OWzx::PrintHostConfig config;
+    config.url = url;
+    MoonrakerHostClient client(config);
+    PrintHostTestOutcome outcome;
+    QEventLoop loop;
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+    client.test(&nam, [&](const PrintHostTestOutcome &o) {
+      outcome = o;
+      loop.quit();
+    });
+    loop.exec();
+    QVERIFY(!outcome.ok);
+    QVERIFY2(outcome.message.contains(
+                 QStringLiteral("doesn't look like Moonraker")),
+             qPrintable(outcome.message));
+  }
+
+  // StartPrint upload: root/plateindex/print form fields, then the JSON
+  // start POST carrying the confirmed item.path (:214-334).
+  {
+    stub.routes[QStringLiteral("GET /server/info")] =
+        StubHttpServer::Response{200, QByteArray("{\"result\": {\"klippy_state\": \"ready\"}}")};
+    OWzx::PrintHostConfig config;
+    config.url = url;
+    config.apiKey = QStringLiteral("mk-key");
+    MoonrakerHostClient client(config);
+    OWzx::PrintHostUploadRequest req;
+    req.sourcePath = source;
+    req.uploadPath = QDir::temp().filePath(QStringLiteral("up/job.gcode"));
+    req.postAction = PostActionStartPrint;
+    req.use3mf = true;
+    req.plateIndex = 2;
+    QEventLoop loop;
+    bool finished = false;
+    QString errorText;
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    QPointer<PrintHostUploadHandle> handle =
+        client.upload(&nam, req,
+                      PrintHostUploadCallbacks{
+                          [](int) {},
+                          [&] {
+                            finished = true;
+                            loop.quit();
+                          },
+                          [&](const QString &e) {
+                            errorText = e;
+                            loop.quit();
+                          },
+                          [] {}});
+    loop.exec();
+    QVERIFY2(finished, qPrintable(errorText));
+    // Stage order: /server/info -> /server/files/upload -> the JSON start
+    // POST with the item.path Moonraker confirmed (:283-293, :326-332).
+    const int infoIdx = stub.requestPaths.indexOf(QStringLiteral("/server/info"));
+    const int uploadIdx =
+        stub.requestPaths.indexOf(QStringLiteral("/server/files/upload"));
+    const int startIdx =
+        stub.requestPaths.indexOf(QStringLiteral("/printer/print/start"));
+    QVERIFY(infoIdx >= 0 && uploadIdx > infoIdx && startIdx > uploadIdx);
+    const QByteArray body = stub.requestBodies.at(uploadIdx);
+    QCOMPARE(multiPartFieldValue(body, "root"), QByteArray("gcodes"));
+    QCOMPARE(multiPartFieldValue(body, "print"), QByteArray("true"));
+    QCOMPARE(multiPartFieldValue(body, "plateindex"), QByteArray("2"));
+    QVERIFY2(multiPartHasFilePart(body, "file", QStringLiteral("job.gcode")),
+             "the file part must be named 'file'");
+    QVERIFY2(stub.requestHeads.at(startIdx).contains("Content-Type: application/json"),
+             "the start POST is the JSON command (:195)");
+    QCOMPARE(stub.requestBodies.at(startIdx),
+             QByteArray("{\"filename\":\"gcodes/job.gcode\"}"));
+  }
+  // print_started=true means Moonraker owns the print: NO start POST
+  // (:216-225).
+  {
+    stub.requestPaths.clear();
+    stub.requestHeads.clear();
+    stub.requestBodies.clear();
+    stub.routes[QStringLiteral("POST /server/files/upload")] =
+        StubHttpServer::Response{201,
+                                 QByteArray("{\"item\": {\"path\": \"job.gcode\"}, \"print_started\": true}")};
+    OWzx::PrintHostConfig config;
+    config.url = url;
+    MoonrakerHostClient client(config);
+    OWzx::PrintHostUploadRequest req;
+    req.sourcePath = source;
+    req.uploadPath = source;
+    req.postAction = PostActionStartPrint;
+    QEventLoop loop;
+    bool finished = false;
+    QString errorText;
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    QPointer<PrintHostUploadHandle> handle =
+        client.upload(&nam, req,
+                      PrintHostUploadCallbacks{
+                          [](int) {},
+                          [&] {
+                            finished = true;
+                            loop.quit();
+                          },
+                          [&](const QString &e) {
+                            errorText = e;
+                            loop.quit();
+                          },
+                          [] {}});
+    loop.exec();
+    QVERIFY2(finished, qPrintable(errorText));
+    QCOMPARE(stub.requestPaths.count(QStringLiteral("/printer/print/start")), 0);
+  }
+  // Plain upload (no action): print=false, no start POST (:266).
+  {
+    stub.requestPaths.clear();
+    stub.requestHeads.clear();
+    stub.requestBodies.clear();
+    stub.routes[QStringLiteral("POST /server/files/upload")] =
+        StubHttpServer::Response{201,
+                                 QByteArray("{\"item\": {\"path\": \"job.gcode\"}}")};
+    OWzx::PrintHostConfig config;
+    config.url = url;
+    MoonrakerHostClient client(config);
+    OWzx::PrintHostUploadRequest req;
+    req.sourcePath = source;
+    req.uploadPath = source;
+    QEventLoop loop;
+    bool finished = false;
+    QString errorText;
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    QPointer<PrintHostUploadHandle> handle =
+        client.upload(&nam, req,
+                      PrintHostUploadCallbacks{
+                          [](int) {},
+                          [&] {
+                            finished = true;
+                            loop.quit();
+                          },
+                          [&](const QString &e) {
+                            errorText = e;
+                            loop.quit();
+                          },
+                          [] {}});
+    loop.exec();
+    QVERIFY2(finished, qPrintable(errorText));
+    const int uploadIdx =
+        stub.requestPaths.indexOf(QStringLiteral("/server/files/upload"));
+    QCOMPARE(multiPartFieldValue(stub.requestBodies.at(uploadIdx), "print"),
+             QByteArray("false"));
+    QCOMPARE(stub.requestPaths.count(QStringLiteral("/printer/print/start")), 0);
+  }
+  // HTTP failure propagates through format_error (Moonraker.cpp:303-308).
+  {
+    stub.routes[QStringLiteral("POST /server/files/upload")] =
+        StubHttpServer::Response{500, QByteArray("moonraker on fire")};
+    OWzx::PrintHostConfig config;
+    config.url = url;
+    MoonrakerHostClient client(config);
+    OWzx::PrintHostUploadRequest req;
+    req.sourcePath = source;
+    req.uploadPath = source;
+    QEventLoop loop;
+    bool finished = false;
+    QString errorText;
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    QPointer<PrintHostUploadHandle> handle =
+        client.upload(&nam, req,
+                      PrintHostUploadCallbacks{
+                          [](int) {},
+                          [&] {
+                            finished = true;
+                            loop.quit();
+                          },
+                          [&](const QString &e) {
+                            errorText = e;
+                            loop.quit();
+                          },
+                          [] {}});
+    loop.exec();
+    QVERIFY(!finished);
+    QVERIFY2(errorText.contains(QStringLiteral("HTTP 500: moonraker on fire")),
+             qPrintable(errorText));
+  }
+}
+
+void PrintHostServiceTests::prusaLinkPostPutAndAuthModes()
+{
+  // POST mode (upload-by-put absent -> false, OctoPrint.cpp:836-844) with
+  // the X-Api-Key auth (:594).
+  {
+    StubHttpServer stub;
+    QVERIFY(stub.start());
+    stub.routes.insert(
+        QStringLiteral("GET /api/version"),
+        StubHttpServer::Response{200, QByteArray("{\"api\": \"0.1\", \"text\": \"PrusaLink 0.7\"}")});
+    stub.routes.insert(QStringLiteral("POST /api/files/local"),
+                       StubHttpServer::Response{201, QByteArray("{}")});
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString source = tempDir.filePath(QStringLiteral("job.gcode"));
+    QFile sourceFile(source);
+    QVERIFY(sourceFile.open(QIODevice::WriteOnly));
+    sourceFile.write(QByteArray(512, 'p'));
+    sourceFile.close();
+    QNetworkAccessManager nam;
+    OWzx::PrintHostConfig config;
+    config.url = stub.baseUrl();
+    config.apiKey = QStringLiteral("pl-key");
+    PrusaLinkHostClient client(config);
+    PrintHostTestOutcome outcome;
+    QEventLoop loop;
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+    client.test(&nam, [&](const PrintHostTestOutcome &o) {
+      outcome = o;
+      loop.quit();
+    });
+    loop.exec();
+    QVERIFY2(outcome.ok, qPrintable(outcome.message));
+    QCOMPARE(outcome.message, QStringLiteral("Connection to PrusaLink is working correctly."));
+    const int versionIdx = stub.requestPaths.indexOf(QStringLiteral("/api/version"));
+    QVERIFY2(stub.requestHeads.at(versionIdx).contains("X-Api-Key: pl-key"),
+             "the probe carries the api key");
+
+    OWzx::PrintHostUploadRequest req;
+    req.sourcePath = source;
+    req.uploadPath = QDir::temp().filePath(QStringLiteral("up/job.gcode"));
+    req.postAction = PostActionStartPrint;
+    QEventLoop uploadLoop;
+    bool finished = false;
+    QString errorText;
+    QTimer::singleShot(10000, &uploadLoop, &QEventLoop::quit);
+    QPointer<PrintHostUploadHandle> handle =
+        client.upload(&nam, req,
+                      PrintHostUploadCallbacks{
+                          [](int) {},
+                          [&] {
+                            finished = true;
+                            uploadLoop.quit();
+                          },
+                          [&](const QString &e) {
+                            errorText = e;
+                            uploadLoop.quit();
+                          },
+                          [] {}});
+    uploadLoop.exec();
+    QVERIFY2(finished, qPrintable(errorText));
+    const int uploadIdx =
+        stub.requestPaths.indexOf(QStringLiteral("/api/files/local"));
+    QVERIFY2(stub.requestHeads.at(uploadIdx).contains("X-Api-Key: pl-key"),
+             "the POST carries the api key");
+    const QByteArray body = stub.requestBodies.at(uploadIdx);
+    QCOMPARE(multiPartFieldValue(body, "print"), QByteArray("true"));
+    QVERIFY2(multiPartHasFilePart(body, "file", QStringLiteral("job.gcode")),
+             "the file part must be named 'file'");
+
+    // A mismatched text fails through the PrusaLink failed message
+    // (:828-834, fallback subject "OctoPrint" :668).
+    stub.routes[QStringLiteral("GET /api/version")] =
+        StubHttpServer::Response{200, QByteArray("{\"api\": \"0.1\", \"text\": \"Klipper\"}")};
+    PrintHostTestOutcome mismatch;
+    QEventLoop mismatchLoop;
+    QTimer::singleShot(5000, &mismatchLoop, &QEventLoop::quit);
+    client.test(&nam, [&](const PrintHostTestOutcome &o) {
+      mismatch = o;
+      mismatchLoop.quit();
+    });
+    mismatchLoop.exec();
+    QVERIFY(!mismatch.ok);
+    QVERIFY2(mismatch.message.contains(
+                 QStringLiteral("Mismatched type of print host: Klipper")),
+             qPrintable(mismatch.message));
+    QVERIFY2(mismatch.message.contains(QStringLiteral("Could not connect to PrusaLink")),
+             qPrintable(mismatch.message));
+  }
+  // PUT mode (capabilities.upload-by-put=true, :836-844) with the raw body
+  // and the Print-After-Upload / Overwrite / text-x.gcode headers
+  // (:1050-1056).
+  {
+    PrefixHttpServer stub;
+    QVERIFY(stub.start());
+    stub.routes.insert(
+        QStringLiteral("GET /api/version"),
+        PrefixHttpServer::Response{200,
+                                   QByteArray("{\"api\": \"0.1\", \"text\": \"PrusaLink 0.7\", \"capabilities\": {\"upload-by-put\": true}}")});
+    stub.routes.insert(QStringLiteral("PUT /api/v1/files/local/"),
+                       PrefixHttpServer::Response{201, QByteArray("{}")});
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString source = tempDir.filePath(QStringLiteral("job.gcode"));
+    QFile sourceFile(source);
+    QVERIFY(sourceFile.open(QIODevice::WriteOnly));
+    sourceFile.write("PRUSA-PUT-BODY");
+    sourceFile.close();
+    QNetworkAccessManager nam;
+    OWzx::PrintHostConfig config;
+    config.url = stub.baseUrl();
+    config.apiKey = QStringLiteral("pl-key");
+    PrusaLinkHostClient client(config);
+    OWzx::PrintHostUploadRequest req;
+    req.sourcePath = source;
+    req.uploadPath = QDir::temp().filePath(QStringLiteral("up/job.gcode"));
+    req.postAction = PostActionStartPrint;
+    QEventLoop loop;
+    bool finished = false;
+    QString errorText;
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    QPointer<PrintHostUploadHandle> handle =
+        client.upload(&nam, req,
+                      PrintHostUploadCallbacks{
+                          [](int) {},
+                          [&] {
+                            finished = true;
+                            loop.quit();
+                          },
+                          [&](const QString &e) {
+                            errorText = e;
+                            loop.quit();
+                          },
+                          [] {}});
+    loop.exec();
+    QVERIFY2(finished, qPrintable(errorText));
+    int found = -1;
+    for (int i = 0; i < stub.requestPaths.size(); ++i) {
+      if (stub.requestPaths.at(i).startsWith(QStringLiteral("/api/v1/files/local/"))) {
+        found = i;
+        break;
+      }
+    }
+    QVERIFY2(found >= 0, "the PUT must target api/v1/files/local");
+    QVERIFY2(stub.requestPaths.at(found).endsWith(QStringLiteral("/up/job.gcode")),
+             qPrintable(stub.requestPaths.at(found)));
+    QCOMPARE(stub.requestBodies.at(found), QByteArray("PRUSA-PUT-BODY"));
+    QVERIFY2(stub.requestHeads.at(found).contains("Overwrite: ?1"),
+             "the PUT carries Overwrite: ?1");
+    QVERIFY2(stub.requestHeads.at(found).contains("Print-After-Upload: ?1"),
+             "StartPrint rides Print-After-Upload: ?1");
+    QVERIFY2(stub.requestHeads.at(found).contains("Content-Type: text/x.gcode"),
+             "the PUT body is the raw gcode stream");
+  }
+  // Digest mode (user+password -> auth_digest, :597): the NAM answers the
+  // 401 challenge with the computed RFC2617 response and NO X-Api-Key.
+  {
+    PrefixHttpServer stub;
+    QVERIFY(stub.start());
+    stub.digestAuth = true;
+    stub.routes.insert(
+        QStringLiteral("GET /api/version"),
+        PrefixHttpServer::Response{200, QByteArray("{\"api\": \"0.1\", \"text\": \"PrusaLink 0.7\"}")});
+    stub.routes.insert(QStringLiteral("POST /api/files/local"),
+                       PrefixHttpServer::Response{201, QByteArray("{}")});
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString source = tempDir.filePath(QStringLiteral("job.gcode"));
+    QFile sourceFile(source);
+    QVERIFY(sourceFile.open(QIODevice::WriteOnly));
+    sourceFile.write(QByteArray(64, 'd'));
+    sourceFile.close();
+    QNetworkAccessManager nam;
+    OWzx::PrintHostConfig config;
+    config.url = stub.baseUrl();
+    config.user = QStringLiteral("maker");
+    config.password = QStringLiteral("secret");
+    PrusaLinkHostClient client(config);
+    OWzx::PrintHostUploadRequest req;
+    req.sourcePath = source;
+    req.uploadPath = source;
+    QEventLoop loop;
+    bool finished = false;
+    QString errorText;
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    QPointer<PrintHostUploadHandle> handle =
+        client.upload(&nam, req,
+                      PrintHostUploadCallbacks{
+                          [](int) {},
+                          [&] {
+                            finished = true;
+                            loop.quit();
+                          },
+                          [&](const QString &e) {
+                            errorText = e;
+                            loop.quit();
+                          },
+                          [] {}});
+    loop.exec();
+    QVERIFY2(finished, qPrintable(errorText));
+    QVERIFY2(stub.sawAuthorization,
+             "the digest handshake must produce an Authorization header");
+    for (const QByteArray &head : stub.requestHeads)
+      QVERIFY2(!head.contains("X-Api-Key"),
+               "digest mode must not leak the api key header");
+  }
+}
+
+void PrintHostServiceTests::prusaConnectToPrintToQueueFields()
+{
+  StubHttpServer stub;
+  QVERIFY(stub.start());
+  stub.routes.insert(QStringLiteral("GET /api/version"),
+                     StubHttpServer::Response{200, QByteArray("{\"api\": \"0.1\", \"text\": \"PrusaLink 0.7\"}")});
+  stub.routes.insert(QStringLiteral("POST /api/files/local"),
+                     StubHttpServer::Response{200, QByteArray("{}")});
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString source = tempDir.filePath(QStringLiteral("job.gcode"));
+  QFile sourceFile(source);
+  QVERIFY(sourceFile.open(QIODevice::WriteOnly));
+  sourceFile.write(QByteArray(128, 'c'));
+  sourceFile.close();
+
+  QNetworkAccessManager nam;
+  OWzx::PrintHostConfig config;
+  config.url = stub.baseUrl();
+  config.apiKey = QStringLiteral("pc-key");
+  PrusaConnectHostClient client(config);
+
+  // The test answers with the PrusaConnect messages (:1167-1175).
+  PrintHostTestOutcome outcome;
+  QEventLoop loop;
+  QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+  client.test(&nam, [&](const PrintHostTestOutcome &o) {
+    outcome = o;
+    loop.quit();
+  });
+  loop.exec();
+  QVERIFY2(outcome.ok, qPrintable(outcome.message));
+  QCOMPARE(outcome.message, QStringLiteral("Connection to Prusa Connect is working correctly."));
+
+  // StartPrint -> to_print=True, NO "print" field, Accept-Language header
+  // (:1152-1165).
+  OWzx::PrintHostUploadRequest req;
+  req.sourcePath = source;
+  req.uploadPath = source;
+  req.postAction = PostActionStartPrint;
+  QEventLoop loop2;
+  bool finished = false;
+  QString errorText;
+  QTimer::singleShot(10000, &loop2, &QEventLoop::quit);
+  QPointer<PrintHostUploadHandle> handle =
+      client.upload(&nam, req,
+                    PrintHostUploadCallbacks{
+                        [](int) {},
+                        [&] {
+                          finished = true;
+                          loop2.quit();
+                        },
+                        [&](const QString &e) {
+                          errorText = e;
+                          loop2.quit();
+                        },
+                        [] {}});
+  loop2.exec();
+  QVERIFY2(finished, qPrintable(errorText));
+  int uploadIdx = stub.requestPaths.indexOf(QStringLiteral("/api/files/local"));
+  QByteArray body = stub.requestBodies.at(uploadIdx);
+  QCOMPARE(multiPartFieldValue(body, "to_print"), QByteArray("True"));
+  QVERIFY(multiPartFieldValue(body, "to_queue").isEmpty());
+  QVERIFY(multiPartFieldValue(body, "print").isEmpty());
+  QVERIFY2(stub.requestHeads.at(uploadIdx).contains("Accept-Language:"),
+           "the upload carries the language hint (:1154-1157)");
+  QVERIFY2(stub.requestHeads.at(uploadIdx).contains("X-Api-Key: pc-key"),
+           "the PrusaConnect POST carries the api key");
+
+  // QueuePrint -> to_queue=True instead (:1161-1163).
+  stub.requestPaths.clear();
+  stub.requestHeads.clear();
+  stub.requestBodies.clear();
+  OWzx::PrintHostUploadRequest queueReq;
+  queueReq.sourcePath = source;
+  queueReq.uploadPath = source;
+  queueReq.postAction = PostActionQueuePrint;
+  QEventLoop loop3;
+  finished = false;
+  QTimer::singleShot(10000, &loop3, &QEventLoop::quit);
+  handle =
+      client.upload(&nam, queueReq,
+                    PrintHostUploadCallbacks{
+                        [](int) {},
+                        [&] {
+                          finished = true;
+                          loop3.quit();
+                        },
+                        [&](const QString &e) {
+                          errorText = e;
+                          loop3.quit();
+                        },
+                        [] {}});
+  loop3.exec();
+  QVERIFY2(finished, qPrintable(errorText));
+  uploadIdx = stub.requestPaths.indexOf(QStringLiteral("/api/files/local"));
+  body = stub.requestBodies.at(uploadIdx);
+  QCOMPARE(multiPartFieldValue(body, "to_queue"), QByteArray("True"));
+  QVERIFY(multiPartFieldValue(body, "to_print").isEmpty());
+}
+
+void PrintHostServiceTests::duetRrfDsfAndSimulationFlows()
+{
+  // RRF: rr_connect -> rr_upload (raw body) -> rr_gcode M32 -> rr_disconnect
+  // (Duet.cpp:54-119, :236-272, :164-179).
+  {
+    PrefixHttpServer stub;
+    QVERIFY(stub.start());
+    stub.routes.insert(QStringLiteral("GET /rr_connect?password=reprap"),
+                       PrefixHttpServer::Response{200, QByteArray("{\"err\":0}")});
+    stub.routes.insert(QStringLiteral("GET /rr_upload?name=0%3A%2Fgcodes%2F"),
+                       PrefixHttpServer::Response{200, QByteArray("{\"err\":0}")});
+    stub.routes.insert(QStringLiteral("GET /rr_gcode?gcode=M32"),
+                       PrefixHttpServer::Response{200, QByteArray("{}")});
+    stub.routes.insert(QStringLiteral("GET /rr_disconnect"),
+                       PrefixHttpServer::Response{200, QByteArray("{}")});
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString source = tempDir.filePath(QStringLiteral("job.gcode"));
+    QFile sourceFile(source);
+    QVERIFY(sourceFile.open(QIODevice::WriteOnly));
+    sourceFile.write("DUET-RRF-BODY");
+    sourceFile.close();
+    QNetworkAccessManager nam;
+    OWzx::PrintHostConfig config;
+    config.url = stub.baseUrl();
+    DuetHostClient client(config);
+    OWzx::PrintHostUploadRequest req;
+    req.sourcePath = source;
+    req.uploadPath = QDir::temp().filePath(QStringLiteral("up/job.gcode"));
+    req.postAction = PostActionStartPrint;
+    QEventLoop loop;
+    bool finished = false;
+    QString errorText;
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    QPointer<PrintHostUploadHandle> handle =
+        client.upload(&nam, req,
+                      PrintHostUploadCallbacks{
+                          [](int) {},
+                          [&] {
+                            finished = true;
+                            loop.quit();
+                          },
+                          [&](const QString &e) {
+                            errorText = e;
+                            loop.quit();
+                          },
+                          [] {}});
+    loop.exec();
+    QVERIFY2(finished, qPrintable(errorText));
+    // Stage order: connect -> upload -> M32 start -> disconnect.
+    int uploadIdx = -1;
+    int gcodeIdx = -1;
+    for (int i = 0; i < stub.requestPaths.size(); ++i) {
+      if (stub.requestPaths.at(i).startsWith(QStringLiteral("/rr_upload?name=")))
+        uploadIdx = i;
+      else if (stub.requestPaths.at(i).startsWith(QStringLiteral("/rr_gcode?gcode=M32")))
+        gcodeIdx = i;
+    }
+    QVERIFY2(uploadIdx >= 0, "the RRF upload must hit rr_upload");
+    QVERIFY2(gcodeIdx > uploadIdx, "the M32 start must follow the upload");
+    QVERIFY2(stub.requestBodies.at(uploadIdx) == QByteArray("DUET-RRF-BODY"),
+             "the rr_upload body is the raw file content (:76)");
+    // The M32 gcode query names the target path (:246-250).
+    QVERIFY2(stub.requestPaths.at(gcodeIdx).contains(
+                 QStringLiteral("%220%3A%2Fgcodes%2F")),
+             qPrintable(stub.requestPaths.at(gcodeIdx)));
+    // The disconnect is fire-and-forget after the start (:164-179).
+    QTRY_VERIFY_WITH_TIMEOUT(stub.requestPaths.contains(QStringLiteral("/rr_disconnect")),
+                             5000);
+  }
+  // StartSimulation -> the M37 P"..." command (:93-99, :246-250).
+  {
+    PrefixHttpServer stub;
+    QVERIFY(stub.start());
+    stub.routes.insert(QStringLiteral("GET /rr_connect?password=reprap"),
+                       PrefixHttpServer::Response{200, QByteArray("{\"err\":0}")});
+    stub.routes.insert(QStringLiteral("GET /rr_upload?name=0%3A%2Fgcodes%2F"),
+                       PrefixHttpServer::Response{200, QByteArray("{\"err\":0}")});
+    stub.routes.insert(QStringLiteral("GET /rr_gcode?gcode=M37"),
+                       PrefixHttpServer::Response{200, QByteArray("{}")});
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString source = tempDir.filePath(QStringLiteral("sim.gcode"));
+    QFile sourceFile(source);
+    QVERIFY(sourceFile.open(QIODevice::WriteOnly));
+    sourceFile.write(QByteArray(64, 's'));
+    sourceFile.close();
+    QNetworkAccessManager nam;
+    OWzx::PrintHostConfig config;
+    config.url = stub.baseUrl();
+    DuetHostClient client(config);
+    OWzx::PrintHostUploadRequest req;
+    req.sourcePath = source;
+    req.uploadPath = source;
+    req.postAction = PostActionStartSimulation;
+    QEventLoop loop;
+    bool finished = false;
+    QString errorText;
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    QPointer<PrintHostUploadHandle> handle =
+        client.upload(&nam, req,
+                      PrintHostUploadCallbacks{
+                          [](int) {},
+                          [&] {
+                            finished = true;
+                            loop.quit();
+                          },
+                          [&](const QString &e) {
+                            errorText = e;
+                            loop.quit();
+                          },
+                          [] {}});
+    loop.exec();
+    QVERIFY2(finished, qPrintable(errorText));
+    bool sawM37 = false;
+    for (const QString &path : stub.requestPaths)
+      if (path.startsWith(QStringLiteral("/rr_gcode?gcode=M37")))
+        sawM37 = true;
+    QVERIFY2(sawM37, "the simulation rides the M37 command");
+  }
+  // Wrong password: the dedicated connect failure text (:147-149).
+  {
+    PrefixHttpServer stub;
+    QVERIFY(stub.start());
+    stub.routes.insert(QStringLiteral("GET /rr_connect?password=badpass"),
+                       PrefixHttpServer::Response{200, QByteArray("{\"err\":1}")});
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString source = tempDir.filePath(QStringLiteral("job.gcode"));
+    QFile sourceFile(source);
+    QVERIFY(sourceFile.open(QIODevice::WriteOnly));
+    sourceFile.write(QByteArray(32, 'w'));
+    sourceFile.close();
+    QNetworkAccessManager nam;
+    OWzx::PrintHostConfig config;
+    config.url = stub.baseUrl();
+    config.password = QStringLiteral("badpass");
+    DuetHostClient client(config);
+    PrintHostTestOutcome outcome;
+    QEventLoop loop;
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+    client.test(&nam, [&](const PrintHostTestOutcome &o) {
+      outcome = o;
+      loop.quit();
+    });
+    loop.exec();
+    QVERIFY(!outcome.ok);
+    QVERIFY2(outcome.message.contains(QStringLiteral("Wrong password")),
+             qPrintable(outcome.message));
+    QVERIFY2(outcome.message.contains(QStringLiteral("Could not connect to Duet")),
+             qPrintable(outcome.message));
+  }
+  // DSF fallback: rr_connect fails -> /machine/status -> the PUT upload and
+  // the machine/code POST (:127-138, :181-195, :236-260).
+  {
+    PrefixHttpServer stub;
+    QVERIFY(stub.start());
+    stub.routes.insert(QStringLiteral("GET /machine/status"),
+                       PrefixHttpServer::Response{200, QByteArray("{}")});
+    stub.routes.insert(QStringLiteral("PUT /machine/file/gcodes/"),
+                       PrefixHttpServer::Response{201, QByteArray("{}")});
+    stub.routes.insert(QStringLiteral("POST /machine/code"),
+                       PrefixHttpServer::Response{200, QByteArray("{}")});
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString source = tempDir.filePath(QStringLiteral("dsf.gcode"));
+    QFile sourceFile(source);
+    QVERIFY(sourceFile.open(QIODevice::WriteOnly));
+    sourceFile.write("DUET-DSF-BODY");
+    sourceFile.close();
+    QNetworkAccessManager nam;
+    OWzx::PrintHostConfig config;
+    config.url = stub.baseUrl();
+    DuetHostClient client(config);
+    OWzx::PrintHostUploadRequest req;
+    req.sourcePath = source;
+    req.uploadPath = QDir::temp().filePath(QStringLiteral("up/dsf.gcode"));
+    req.postAction = PostActionStartPrint;
+    QEventLoop loop;
+    bool finished = false;
+    QString errorText;
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    QPointer<PrintHostUploadHandle> handle =
+        client.upload(&nam, req,
+                      PrintHostUploadCallbacks{
+                          [](int) {},
+                          [&] {
+                            finished = true;
+                            loop.quit();
+                          },
+                          [&](const QString &e) {
+                            errorText = e;
+                            loop.quit();
+                          },
+                          [] {}});
+    loop.exec();
+    QVERIFY2(finished, qPrintable(errorText));
+    int putIdx = -1;
+    int codeIdx = -1;
+    for (int i = 0; i < stub.requestPaths.size(); ++i) {
+      if (stub.requestPaths.at(i).startsWith(QStringLiteral("/machine/file/gcodes/")))
+        putIdx = i;
+      else if (stub.requestPaths.at(i).startsWith(QStringLiteral("/machine/code")))
+        codeIdx = i;
+    }
+    QVERIFY2(putIdx >= 0, "the DSF upload must PUT machine/file/gcodes");
+    QVERIFY2(codeIdx > putIdx, "the machine/code start must follow the PUT");
+    QCOMPARE(stub.requestBodies.at(putIdx), QByteArray("DUET-DSF-BODY"));
+    QVERIFY2(stub.requestBodies.at(codeIdx).contains("M32"),
+             "the DSF start posts the M32 command");
+  }
+  // A cancel during the raw-body upload routes to onCancelled, never
+  // finished/error.
+  {
+    PrefixHttpServer stub;
+    QVERIFY(stub.start());
+    stub.routes.insert(QStringLiteral("GET /rr_connect?password=reprap"),
+                       PrefixHttpServer::Response{200, QByteArray("{\"err\":0}")});
+    stub.silentPaths.push_back(QStringLiteral("/rr_upload"));
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString source = tempDir.filePath(QStringLiteral("big.gcode"));
+    QFile sourceFile(source);
+    QVERIFY(sourceFile.open(QIODevice::WriteOnly));
+    sourceFile.write(QByteArray(4 * 1024 * 1024, 'b'));
+    sourceFile.close();
+    QNetworkAccessManager nam;
+    OWzx::PrintHostConfig config;
+    config.url = stub.baseUrl();
+    DuetHostClient client(config);
+    OWzx::PrintHostUploadRequest req;
+    req.sourcePath = source;
+    req.uploadPath = source;
+    QPointer<PrintHostUploadHandle> handle;
+    QEventLoop loop;
+    bool finished = false;
+    bool errored = false;
+    bool cancelled = false;
+    auto progressCb = [&](int percent) {
+      if (percent >= 1 && !cancelled) {
+        cancelled = true;
+        if (handle)
+          handle->cancel();
+      }
+    };
+    QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+    handle = client.upload(&nam, req,
+                           PrintHostUploadCallbacks{
+                               progressCb,
+                               [&] {
+                                 finished = true;
+                                 loop.quit();
+                               },
+                               [&](const QString &) {
+                                 errored = true;
+                                 loop.quit();
+                               },
+                               [&] { loop.quit(); }});
+    loop.exec();
+    QVERIFY2(cancelled, "the upload must reach progress before the cancel");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(handle.isNull());
+    QVERIFY2(!finished, "a cancelled upload must never report finished");
+    QVERIFY2(!errored, "a cancelled upload must never report an error");
+  }
+}
+
+void PrintHostServiceTests::astroBoxTestAndUploadMultipart()
+{
+  StubHttpServer stub;
+  QVERIFY(stub.start());
+  stub.routes.insert(QStringLiteral("GET /api/version"),
+                     StubHttpServer::Response{200, QByteArray("{\"api\": \"1.0\", \"text\": \"AstroBox 1.1.0\"}")});
+  stub.routes.insert(QStringLiteral("POST /api/files/local"),
+                     StubHttpServer::Response{201, QByteArray("{}")});
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString source = tempDir.filePath(QStringLiteral("job.gcode"));
+  QFile sourceFile(source);
+  QVERIFY(sourceFile.open(QIODevice::WriteOnly));
+  sourceFile.write(QByteArray(256, 'a'));
+  sourceFile.close();
+
+  QNetworkAccessManager nam;
+  OWzx::PrintHostConfig config;
+  config.url = stub.baseUrl();
+  config.apiKey = QStringLiteral("ab-key");
+  AstroBoxHostClient client(config);
+
+  // The test: AstroBox text + the Note suffix (:85-96, :149-152).
+  PrintHostTestOutcome outcome;
+  QEventLoop loop;
+  QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+  client.test(&nam, [&](const PrintHostTestOutcome &o) {
+    outcome = o;
+    loop.quit();
+  });
+  loop.exec();
+  QVERIFY2(outcome.ok, qPrintable(outcome.message));
+  QCOMPARE(outcome.message, QStringLiteral("Connection to AstroBox is working correctly."));
+
+  OWzx::PrintHostUploadRequest req;
+  req.sourcePath = source;
+  req.uploadPath = QDir::temp().filePath(QStringLiteral("up/job.gcode"));
+  req.postAction = PostActionStartPrint;
+  QEventLoop loop2;
+  bool finished = false;
+  QString errorText;
+  QTimer::singleShot(10000, &loop2, &QEventLoop::quit);
+  QPointer<PrintHostUploadHandle> handle =
+      client.upload(&nam, req,
+                    PrintHostUploadCallbacks{
+                        [](int) {},
+                        [&] {
+                          finished = true;
+                          loop2.quit();
+                        },
+                        [&](const QString &e) {
+                          errorText = e;
+                          loop2.quit();
+                        },
+                        [] {}});
+  loop2.exec();
+  QVERIFY2(finished, qPrintable(errorText));
+  const int idx = stub.requestPaths.indexOf(QStringLiteral("/api/files/local"));
+  QVERIFY2(stub.requestHeads.at(idx).contains("X-Api-Key: ab-key"),
+           "the upload carries the X-Api-Key (:154-161)");
+  const QByteArray body = stub.requestBodies.at(idx);
+  QCOMPARE(multiPartFieldValue(body, "print"), QByteArray("true"));
+  QVERIFY2(multiPartHasFilePart(body, "file", QStringLiteral("job.gcode")),
+           "the file part must be named 'file'");
+
+  // A mismatched text carries the Note suffix (:90-96).
+  stub.routes[QStringLiteral("GET /api/version")] =
+      StubHttpServer::Response{200, QByteArray("{\"api\": \"1.0\", \"text\": \"Repetier\"}")};
+  PrintHostTestOutcome mismatch;
+  QEventLoop loop3;
+  QTimer::singleShot(5000, &loop3, &QEventLoop::quit);
+  client.test(&nam, [&](const PrintHostTestOutcome &o) {
+    mismatch = o;
+    loop3.quit();
+  });
+  loop3.exec();
+  QVERIFY(!mismatch.ok);
+  QVERIFY2(mismatch.message.contains(
+               QStringLiteral("Note: AstroBox version 1.1.0 or higher is required.")),
+           qPrintable(mismatch.message));
+}
+
+void PrintHostServiceTests::crealityPrintProbeUploadAndWebsocketStart()
+{
+  StubHttpServer stub;
+  QVERIFY(stub.start());
+  WsServer ws;
+  QVERIFY(ws.start());
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString source = tempDir.filePath(QStringLiteral("job.gco"));
+  QFile sourceFile(source);
+  QVERIFY(sourceFile.open(QIODevice::WriteOnly));
+  sourceFile.write(QByteArray(256, 'k'));
+  sourceFile.close();
+
+  QNetworkAccessManager nam;
+
+  // Multi-color-capable model (K1 is in both tables): the upload drops the
+  // path field (:166-172) and the start command carries enableSelfTest
+  // (:663-668).
+  {
+    OWzx::PrintHostConfig config;
+    config.url = stub.baseUrl();
+    config.apiKey = QStringLiteral("cp-key");
+    TestCrealityPrintHostClient client(config);
+    client.wsPortValue = QString::number(ws.port());
+
+    PrintHostTestOutcome outcome;
+    QEventLoop loop;
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+    client.test(&nam, [&](const PrintHostTestOutcome &o) {
+      outcome = o;
+      loop.quit();
+    });
+    loop.exec();
+    QVERIFY2(outcome.ok, qPrintable(outcome.message));
+    QCOMPARE(outcome.message, QStringLiteral("Connected to CrealityPrint successfully!"));
+    const int infoIdx = stub.requestPaths.indexOf(QStringLiteral("/info"));
+    QVERIFY2(stub.requestHeads.at(infoIdx).contains("Authorization: Bearer cp-key"),
+             "the probe carries the Bearer token (:81-87)");
+
+    OWzx::PrintHostUploadRequest req;
+    req.sourcePath = source;
+    req.uploadPath = QStringLiteral("job.gco"); // bare name -> /upload/job.gco
+    req.postAction = PostActionStartPrint;
+    QEventLoop loop2;
+    bool finished = false;
+    QString errorText;
+    QTimer::singleShot(15000, &loop2, &QEventLoop::quit);
+    QPointer<PrintHostUploadHandle> handle =
+        client.upload(&nam, req,
+                      PrintHostUploadCallbacks{
+                          [](int) {},
+                          [&] {
+                            finished = true;
+                            loop2.quit();
+                          },
+                          [&](const QString &e) {
+                            errorText = e;
+                            loop2.quit();
+                          },
+                          [] {}});
+    loop2.exec();
+    QVERIFY2(finished, qPrintable(errorText));
+    const int uploadIdx = stub.requestPaths.indexOf(QStringLiteral("/upload/job.gco"));
+    QVERIFY2(uploadIdx >= 0, "the upload must hit the /upload endpoint");
+    QVERIFY2(stub.requestHeads.at(uploadIdx).contains("Authorization: Bearer cp-key"),
+             "the upload carries the Bearer token");
+    QVERIFY(multiPartFieldValue(stub.requestBodies.at(uploadIdx), "path").isEmpty());
+    QVERIFY2(multiPartHasFilePart(stub.requestBodies.at(uploadIdx), "file",
+                                  QStringLiteral("job.gco")),
+             "the file part carries the safe name");
+
+    // The WebSocket chain: the reqGcodeFile query, a heartbeat ack, the
+    // K1-style list reply, then the start command with the LISTED path.
+    QTRY_VERIFY_WITH_TIMEOUT(!ws.received.isEmpty(), 5000);
+    QVERIFY2(ws.received.first().contains(QStringLiteral("reqGcodeFile")),
+             qPrintable(ws.received.join(QLatin1Char(';'))));
+    ws.sendText(ws.lastSocket(), QStringLiteral("{\"heart_beat\": 1}"));
+    QTRY_VERIFY_WITH_TIMEOUT(ws.received.contains(QStringLiteral("ok")), 5000);
+    ws.sendText(ws.lastSocket(),
+                QStringLiteral("{\"retGcodeFileInfo\": {\"fileInfo\": "
+                               "\"/mnt/UDISK/printer_data/gcodes:job.gco:123;\"}}"));
+    auto scanForStart = [&ws]() {
+      for (const QString &msg : ws.received)
+        if (msg.contains(QLatin1String("opGcodeFile")))
+          return msg;
+      return QString();
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(!scanForStart().isEmpty(), 5000);
+    const QString startCommand = scanForStart();
+    QVERIFY2(startCommand.contains(
+                 QStringLiteral("printprt:/mnt/UDISK/printer_data/gcodes/job.gco")),
+             qPrintable(startCommand));
+    QVERIFY2(startCommand.contains(QStringLiteral("enableSelfTest")),
+             "the K1 model adds enableSelfTest (:664-666)");
+    // Any post-command reply completes the best-effort read (:697-705).
+    ws.sendText(ws.lastSocket(), QStringLiteral("{\"status\": \"ok\"}"));
+  }
+
+  // Single-color path: no model -> the path field returns and the start
+  // falls back to /mnt/UDISK when the printer lists nothing (:681-686).
+  {
+    stub.routes[QStringLiteral("GET /info")] =
+        StubHttpServer::Response{200, QByteArray("{}")};
+    OWzx::PrintHostConfig config;
+    config.url = stub.baseUrl();
+    config.apiKey = QStringLiteral("cp-key");
+    TestCrealityPrintHostClient client(config);
+    client.wsPortValue = QString::number(ws.port());
+    OWzx::PrintHostUploadRequest req;
+    req.sourcePath = source;
+    req.uploadPath = QStringLiteral("job.gco"); // bare name -> empty parent
+    req.postAction = PostActionStartPrint;
+    QEventLoop loop;
+    bool finished = false;
+    QString errorText;
+    QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+    QPointer<PrintHostUploadHandle> handle =
+        client.upload(&nam, req,
+                      PrintHostUploadCallbacks{
+                          [](int) {},
+                          [&] {
+                            finished = true;
+                            loop.quit();
+                          },
+                          [&](const QString &e) {
+                            errorText = e;
+                            loop.quit();
+                          },
+                          [] {}});
+    loop.exec();
+    QVERIFY2(finished, qPrintable(errorText));
+    const int uploadIdx = stub.requestPaths.indexOf(QStringLiteral("/upload/job.gco"));
+    QCOMPARE(multiPartFieldValue(stub.requestBodies.at(uploadIdx), "path"),
+             QByteArray("")); // the parent of a bare filename is empty
+    // The printer answers with an EMPTY list: the re-ask loop (:404-435)
+    // exhausts the files_reply deadline and the start falls back to
+    // /mnt/UDISK (:681-686), without enableSelfTest (single color).
+    auto scanForStart = [&ws](bool withSelfTest) {
+      for (const QString &msg : ws.received) {
+        if (!msg.contains(QLatin1String("opGcodeFile")))
+          continue;
+        if (msg.contains(QLatin1String("enableSelfTest")) != withSelfTest)
+          continue;
+        return msg;
+      }
+      return QString();
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(!scanForStart(false).isEmpty(), 8000);
+    const QString startCommand = scanForStart(false);
+    QVERIFY2(startCommand.contains(
+                 QStringLiteral("printprt:/mnt/UDISK/printer_data/gcodes/job.gco")),
+             qPrintable(startCommand));
+  }
+}
+
+void PrintHostServiceTests::mksUploadConsoleStartAndCancel()
+{
+  MksConsoleServer console;
+  QVERIFY(console.start());
+  PrefixHttpServer http;
+  QVERIFY(http.start());
+  http.routes.insert(QStringLiteral("POST /upload?X-Filename="),
+                     PrefixHttpServer::Response{200, QByteArray("{\"err\":0}")});
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString source = tempDir.filePath(QStringLiteral("mks.gco"));
+  QFile sourceFile(source);
+  QVERIFY(sourceFile.open(QIODevice::WriteOnly));
+  sourceFile.write("MKS-RAW-BODY");
+  sourceFile.close();
+
+  QNetworkAccessManager nam;
+  OWzx::PrintHostConfig config;
+  config.url = http.baseUrl();
+  TestMksHostClient client(config);
+  client.consolePortValue = QString::number(console.port());
+
+  // test(): the M105 console probe (:39-50).
+  PrintHostTestOutcome outcome;
+  QEventLoop loop0;
+  QTimer::singleShot(8000, &loop0, &QEventLoop::quit);
+  client.test(&nam, [&](const PrintHostTestOutcome &o) {
+    outcome = o;
+    loop0.quit();
+  });
+  loop0.exec();
+  QVERIFY2(outcome.ok, qPrintable(outcome.message));
+  QCOMPARE(outcome.message, QStringLiteral("Connection to MKS is working correctly."));
+  QCOMPARE(console.commands, (QStringList{QStringLiteral("M105")}));
+
+  // StartPrint upload: raw body POST, then the delayed M23 + M24 console
+  // sequence (:64-139).
+  OWzx::PrintHostUploadRequest req;
+  req.sourcePath = source;
+  req.uploadPath = QStringLiteral("/gcodes/mks.gco");
+  req.postAction = PostActionStartPrint;
+  QEventLoop loop;
+  bool finished = false;
+  QString errorText;
+  QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+  QPointer<PrintHostUploadHandle> handle =
+      client.upload(&nam, req,
+                    PrintHostUploadCallbacks{
+                        [](int) {},
+                        [&] {
+                          finished = true;
+                          loop.quit();
+                        },
+                        [&](const QString &e) {
+                          errorText = e;
+                          loop.quit();
+                        },
+                        [] {}});
+  loop.exec();
+  QVERIFY2(finished, qPrintable(errorText));
+  int uploadIdx = -1;
+  for (int i = 0; i < http.requestPaths.size(); ++i) {
+    if (http.requestPaths.at(i).startsWith(QStringLiteral("/upload?X-Filename="))) {
+      uploadIdx = i;
+      break;
+    }
+  }
+  QVERIFY2(uploadIdx >= 0, "the upload must hit /upload");
+  QVERIFY2(http.requestPaths.at(uploadIdx).contains(
+               QStringLiteral("X-Filename=%2Fgcodes%2Fmks.gco")),
+           qPrintable(http.requestPaths.at(uploadIdx)));
+  QCOMPARE(http.requestBodies.at(uploadIdx), QByteArray("MKS-RAW-BODY"));
+  QVERIFY2(!http.requestHeads.at(uploadIdx).contains("X-Api-Key"),
+           "MKS sends no auth headers");
+  QTRY_COMPARE_WITH_TIMEOUT(console.commands.size(), 3, 8000);
+  QCOMPARE(console.commands.at(1), QStringLiteral("M23 /gcodes/mks.gco"));
+  QCOMPARE(console.commands.at(2), QStringLiteral("M24"));
+
+  // The body err-code gate (:81-86): a non-zero err is the bare unknown
+  // error and the console stays silent.
+  const int consoleCountBefore = console.commands.size();
+  http.routes[QStringLiteral("POST /upload?X-Filename=")] =
+      PrefixHttpServer::Response{200, QByteArray("{\"err\":7}")};
+  OWzx::PrintHostUploadRequest errReq;
+  errReq.sourcePath = source;
+  errReq.uploadPath = QStringLiteral("/gcodes/mks.gco");
+  QEventLoop loop2;
+  bool finished2 = false;
+  QString errorText2;
+  QTimer::singleShot(10000, &loop2, &QEventLoop::quit);
+  handle =
+      client.upload(&nam, errReq,
+                    PrintHostUploadCallbacks{
+                        [](int) {},
+                        [&] {
+                          finished2 = true;
+                          loop2.quit();
+                        },
+                        [&](const QString &e) {
+                          errorText2 = e;
+                          loop2.quit();
+                        },
+                        [] {}});
+  loop2.exec();
+  QVERIFY(!finished2);
+  QCOMPARE(errorText2, QStringLiteral("Unknown error occurred"));
+  QCOMPARE(console.commands.size(), consoleCountBefore);
+
+  // A cancel during the raw-body upload routes to onCancelled.
+  http.routes[QStringLiteral("POST /upload?X-Filename=")] =
+      PrefixHttpServer::Response{200, QByteArray("{\"err\":0}")};
+  http.silentPaths.push_back(QStringLiteral("/upload"));
+  const QString bigSource = tempDir.filePath(QStringLiteral("big.gcode"));
+  QFile bigFile(bigSource);
+  QVERIFY(bigFile.open(QIODevice::WriteOnly));
+  bigFile.write(QByteArray(4 * 1024 * 1024, 'b'));
+  bigFile.close();
+  OWzx::PrintHostUploadRequest cancelReq;
+  cancelReq.sourcePath = bigSource;
+  cancelReq.uploadPath = bigSource;
+  QPointer<PrintHostUploadHandle> cancelHandle;
+  QEventLoop loop3;
+  bool finished3 = false;
+  bool errored3 = false;
+  bool cancelled3 = false;
+  auto progressCb = [&](int percent) {
+    if (percent >= 1 && !cancelled3) {
+      cancelled3 = true;
+      if (cancelHandle)
+        cancelHandle->cancel();
+    }
+  };
+  QTimer::singleShot(15000, &loop3, &QEventLoop::quit);
+  cancelHandle = client.upload(&nam, cancelReq,
+                               PrintHostUploadCallbacks{
+                                   progressCb,
+                                   [&] {
+                                     finished3 = true;
+                                     loop3.quit();
+                                   },
+                                   [&](const QString &) {
+                                     errored3 = true;
+                                     loop3.quit();
+                                   },
+                                   [&] { loop3.quit(); }});
+  loop3.exec();
+  QVERIFY2(cancelled3, "the upload must reach progress before the cancel");
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  QVERIFY(cancelHandle.isNull());
+  QVERIFY2(!finished3, "a cancelled upload must never report finished");
+  QVERIFY2(!errored3, "a cancelled upload must never report an error");
+}
+
+void PrintHostServiceTests::esp3dUploadAndCommandStart()
+{
+  StubHttpServer stub;
+  QVERIFY(stub.start());
+  stub.routes.insert(QStringLiteral("GET /command?plain=M105"),
+                     StubHttpServer::Response{200, QByteArray("ok")});
+  stub.routes.insert(QStringLiteral("POST /upload_serial"),
+                     StubHttpServer::Response{200, QByteArray("{}")});
+  stub.routes.insert(QStringLiteral("GET /command?plain=M23%20abcdefgh.gco"),
+                     StubHttpServer::Response{200, QByteArray("ok")});
+  stub.routes.insert(QStringLiteral("GET /command?plain=M24"),
+                     StubHttpServer::Response{200, QByteArray("ok")});
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  // get_short_name (:145-162): stem[:8] + "." + ext[:3].
+  const QString source = tempDir.filePath(QStringLiteral("abcdefgh12.gcode"));
+  QFile sourceFile(source);
+  QVERIFY(sourceFile.open(QIODevice::WriteOnly));
+  sourceFile.write("ESP3D-BODY");
+  sourceFile.close();
+
+  QNetworkAccessManager nam;
+  OWzx::PrintHostConfig config;
+  config.url = stub.baseUrl();
+  Esp3dHostClient client(config);
+
+  // test(): the M105 probe (:35-51).
+  PrintHostTestOutcome outcome;
+  QEventLoop loop0;
+  QTimer::singleShot(5000, &loop0, &QEventLoop::quit);
+  client.test(&nam, [&](const PrintHostTestOutcome &o) {
+    outcome = o;
+    loop0.quit();
+  });
+  loop0.exec();
+  QVERIFY2(outcome.ok, qPrintable(outcome.message));
+  QCOMPARE(outcome.message, QStringLiteral("Connection to ESP3D is working correctly."));
+
+  // StartPrint upload -> the delayed M23 + M24 commands (:60-142).
+  OWzx::PrintHostUploadRequest req;
+  req.sourcePath = source;
+  req.uploadPath = source;
+  req.postAction = PostActionStartPrint;
+  QEventLoop loop;
+  bool finished = false;
+  QString errorText;
+  QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+  QPointer<PrintHostUploadHandle> handle =
+      client.upload(&nam, req,
+                    PrintHostUploadCallbacks{
+                        [](int) {},
+                        [&] {
+                          finished = true;
+                          loop.quit();
+                        },
+                        [&](const QString &e) {
+                          errorText = e;
+                          loop.quit();
+                        },
+                        [] {}});
+  loop.exec();
+  QVERIFY2(finished, qPrintable(errorText));
+  const int uploadIdx = stub.requestPaths.indexOf(QStringLiteral("/upload_serial"));
+  const int m23Idx =
+      stub.requestPaths.indexOf(QStringLiteral("/command?plain=M23%20abcdefgh.gco"));
+  const int m24Idx = stub.requestPaths.indexOf(QStringLiteral("/command?plain=M24"));
+  QVERIFY2(uploadIdx >= 0 && m23Idx > uploadIdx && m24Idx > m23Idx,
+           "the M23/M24 sequence must follow the upload");
+  QVERIFY2(multiPartHasFilePart(stub.requestBodies.at(uploadIdx), "file",
+                                QStringLiteral("abcdefgh.gco")),
+           "the file part carries the 8.3 short name");
+  QVERIFY2(stub.requestHeads.at(uploadIdx).contains("Connection: keep-alive"),
+           "the upload sets keep-alive (:66)");
+  QVERIFY2(!stub.requestHeads.at(uploadIdx).contains("X-Api-Key"),
+           "ESP3D sends no auth headers");
+  QVERIFY2(multiPartFieldValue(stub.requestBodies.at(uploadIdx), "file")
+               == QByteArray("ESP3D-BODY"),
+           "the upload body is the file content");
+
+  // A plain upload (no action) sends no M23/M24 (:70-76).
+  stub.requestPaths.clear();
+  stub.requestHeads.clear();
+  stub.requestBodies.clear();
+  OWzx::PrintHostUploadRequest plainReq;
+  plainReq.sourcePath = source;
+  plainReq.uploadPath = source;
+  QEventLoop loop2;
+  bool finished2 = false;
+  QTimer::singleShot(10000, &loop2, &QEventLoop::quit);
+  handle =
+      client.upload(&nam, plainReq,
+                    PrintHostUploadCallbacks{
+                        [](int) {},
+                        [&] {
+                          finished2 = true;
+                          loop2.quit();
+                        },
+                        [&](const QString &e) {
+                          errorText = e;
+                          loop2.quit();
+                        },
+                        [] {}});
+  loop2.exec();
+  QVERIFY2(finished2, qPrintable(errorText));
+  QVERIFY(!stub.requestPaths.contains(QStringLiteral("/command?plain=M24")));
+
+  // The M23 failure surfaces through the failed message (:117-121).
+  stub.routes[QStringLiteral("GET /command?plain=M23%20abcdefgh.gco")] =
+      StubHttpServer::Response{500, QByteArray("busy")};
+  OWzx::PrintHostUploadRequest failReq;
+  failReq.sourcePath = source;
+  failReq.uploadPath = source;
+  failReq.postAction = PostActionStartPrint;
+  QEventLoop loop3;
+  bool finished3 = false;
+  QString errorText3;
+  QTimer::singleShot(15000, &loop3, &QEventLoop::quit);
+  handle =
+      client.upload(&nam, failReq,
+                    PrintHostUploadCallbacks{
+                        [](int) {},
+                        [&] {
+                          finished3 = true;
+                          loop3.quit();
+                        },
+                        [&](const QString &e) {
+                          errorText3 = e;
+                          loop3.quit();
+                        },
+                        [] {}});
+  loop3.exec();
+  QVERIFY(!finished3);
+  QVERIFY2(!errorText3.isEmpty(), "the M23 failure must surface");
+  QVERIFY2(errorText3.contains(QStringLiteral("HTTP 500")), qPrintable(errorText3));
+}
+
+void PrintHostServiceTests::flashAirPrepareDirUploadSequence()
+{
+  PrefixHttpServer stub;
+  QVERIFY(stub.start());
+  stub.routes.insert(QStringLiteral("GET /command.cgi?op=118"),
+                     PrefixHttpServer::Response{200, QByteArray("1")});
+  stub.routes.insert(QStringLiteral("GET /upload.cgi?WRITEPROTECT=ON&FTIME=0x"),
+                     PrefixHttpServer::Response{200, QByteArray("SUCCESS")});
+  stub.routes.insert(QStringLiteral("GET /upload.cgi?UPDIR="),
+                     PrefixHttpServer::Response{200, QByteArray("SUCCESS")});
+  stub.routes.insert(QStringLiteral("POST /upload.cgi"),
+                     PrefixHttpServer::Response{200, QByteArray("SUCCESS")});
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString source = tempDir.filePath(QStringLiteral("job.gcode"));
+  QFile sourceFile(source);
+  QVERIFY(sourceFile.open(QIODevice::WriteOnly));
+  sourceFile.write(QByteArray(128, 'f'));
+  sourceFile.close();
+
+  QNetworkAccessManager nam;
+  OWzx::PrintHostConfig config;
+  config.url = stub.baseUrl();
+  FlashAirHostClient client(config);
+
+  // The test: op=118 answering "1" (:33-62).
+  PrintHostTestOutcome outcome;
+  QEventLoop loop0;
+  QTimer::singleShot(5000, &loop0, &QEventLoop::quit);
+  client.test(&nam, [&](const PrintHostTestOutcome &o) {
+    outcome = o;
+    loop0.quit();
+  });
+  loop0.exec();
+  QVERIFY2(outcome.ok, qPrintable(outcome.message));
+  QCOMPARE(outcome.message,
+           QStringLiteral("Connection to FlashAir is working correctly and upload is enabled."));
+
+  // The upload: prepare -> dir select -> POST, all SUCCESS-gated
+  // (:77-176).
+  OWzx::PrintHostUploadRequest req;
+  req.sourcePath = source;
+  req.uploadPath = QDir::temp().filePath(QStringLiteral("fa/job.gcode"));
+  QEventLoop loop;
+  bool finished = false;
+  QString errorText;
+  QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+  QPointer<PrintHostUploadHandle> handle =
+      client.upload(&nam, req,
+                    PrintHostUploadCallbacks{
+                        [](int) {},
+                        [&] {
+                          finished = true;
+                          loop.quit();
+                        },
+                        [&](const QString &e) {
+                          errorText = e;
+                          loop.quit();
+                        },
+                        [] {}});
+  loop.exec();
+  QVERIFY2(finished, qPrintable(errorText));
+  int prepareIdx = -1;
+  int dirIdx = -1;
+  int postIdx = -1;
+  for (int i = 0; i < stub.requestPaths.size(); ++i) {
+    const QString &path = stub.requestPaths.at(i);
+    if (path.startsWith(QStringLiteral("/upload.cgi?WRITEPROTECT=ON&FTIME=0x")))
+      prepareIdx = i;
+    else if (path.startsWith(QStringLiteral("/upload.cgi?UPDIR=")))
+      dirIdx = i;
+    else if (path.startsWith(QStringLiteral("/upload.cgi")) && stub.requestHeads.at(i).contains("POST"))
+      postIdx = i;
+  }
+  QVERIFY2(prepareIdx >= 0 && dirIdx > prepareIdx && postIdx > dirIdx,
+           "the prepare/dir/upload stage order must hold (:108-159)");
+  const QString preparePath = stub.requestPaths.at(prepareIdx);
+  QVERIFY2(preparePath.contains(QRegularExpression(
+               QStringLiteral("FTIME=0x[0-9a-f]+$"))),
+           qPrintable(preparePath));
+  QVERIFY2(stub.requestPaths.at(dirIdx).endsWith(QStringLiteral("/fa")),
+           qPrintable(stub.requestPaths.at(dirIdx)));
+  QVERIFY2(multiPartHasFilePart(stub.requestBodies.at(postIdx), "file",
+                                QStringLiteral("job.gcode")),
+           "the upload carries the file part");
+
+  // A root upload (bare filename) selects "/" (:91-95).
+  stub.requestPaths.clear();
+  stub.requestHeads.clear();
+  stub.requestBodies.clear();
+  OWzx::PrintHostUploadRequest rootReq;
+  rootReq.sourcePath = source;
+  rootReq.uploadPath = QStringLiteral("job.gcode");
+  QEventLoop loop2;
+  bool finished2 = false;
+  QTimer::singleShot(10000, &loop2, &QEventLoop::quit);
+  handle =
+      client.upload(&nam, rootReq,
+                    PrintHostUploadCallbacks{
+                        [](int) {},
+                        [&] {
+                          finished2 = true;
+                          loop2.quit();
+                        },
+                        [&](const QString &e) {
+                          errorText = e;
+                          loop2.quit();
+                        },
+                        [] {}});
+  loop2.exec();
+  QVERIFY2(finished2, qPrintable(errorText));
+  bool sawRootDir = false;
+  for (const QString &path : stub.requestPaths)
+    if (path.startsWith(QStringLiteral("/upload.cgi?UPDIR=/")))
+      sawRootDir = true;
+  QVERIFY2(sawRootDir, qPrintable(stub.requestPaths.join(QLatin1Char(';'))));
+
+  // The upload-disabled test answer (:54-57).
+  stub.routes[QStringLiteral("GET /command.cgi?op=118")] =
+      PrefixHttpServer::Response{200, QByteArray("0")};
+  PrintHostTestOutcome disabled;
+  QEventLoop loop3;
+  QTimer::singleShot(5000, &loop3, &QEventLoop::quit);
+  client.test(&nam, [&](const PrintHostTestOutcome &o) {
+    disabled = o;
+    loop3.quit();
+  });
+  loop3.exec();
+  QVERIFY(!disabled.ok);
+  QVERIFY2(disabled.message.contains(QStringLiteral("Upload not enabled on FlashAir card.")),
+           qPrintable(disabled.message));
+
+  // A SUCCESS-less prepare stage fails with the bare unknown error and no
+  // dir select follows (:115-124).
+  stub.routes[QStringLiteral("GET /command.cgi?op=118")] =
+      PrefixHttpServer::Response{200, QByteArray("1")};
+  stub.routes[QStringLiteral("GET /upload.cgi?WRITEPROTECT=ON&FTIME=0x")] =
+      PrefixHttpServer::Response{200, QByteArray("WRONG")};
+  const int dirCountBefore = stub.requestPaths.size();
+  OWzx::PrintHostUploadRequest failReq;
+  failReq.sourcePath = source;
+  failReq.uploadPath = QStringLiteral("job.gcode");
+  QEventLoop loop4;
+  bool finished4 = false;
+  QString errorText4;
+  QTimer::singleShot(10000, &loop4, &QEventLoop::quit);
+  handle =
+      client.upload(&nam, failReq,
+                    PrintHostUploadCallbacks{
+                        [](int) {},
+                        [&] {
+                          finished4 = true;
+                          loop4.quit();
+                        },
+                        [&](const QString &e) {
+                          errorText4 = e;
+                          loop4.quit();
+                        },
+                        [] {}});
+  loop4.exec();
+  QVERIFY(!finished4);
+  QCOMPARE(errorText4, QStringLiteral("Unknown error occurred"));
+  QCOMPARE(stub.requestPaths.size(), dirCountBefore);
 }
 
 QTEST_MAIN(PrintHostServiceTests)

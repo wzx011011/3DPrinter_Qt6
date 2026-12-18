@@ -279,6 +279,17 @@ endif()
         src/core/services/PrintHost/RepetierHostClient.h
         src/core/services/PrintHost/ObicoHostClient.cpp
         src/core/services/PrintHost/ObicoHostClient.h
+        # 5.2 Print Host batch C: the upstream-matched LAN/REST clients
+        # (Moonraker, PrusaLink/PrusaConnect, Duet, AstroBox, CrealityPrint,
+        # MKS, ESP3D, FlashAir).
+        src/core/services/PrintHost/MoonrakerHostClient.cpp
+        src/core/services/PrintHost/MoonrakerHostClient.h
+        src/core/services/PrintHost/PrusaLinkHostClient.cpp
+        src/core/services/PrintHost/PrusaLinkHostClient.h
+        src/core/services/PrintHost/DuetHostClient.cpp
+        src/core/services/PrintHost/DuetHostClient.h
+        src/core/services/PrintHost/LanRestPrintHostClients.cpp
+        src/core/services/PrintHost/LanRestPrintHostClients.h
         src/core/services/PrintHost/PrintHostUploadQueue.cpp
         src/core/services/PrintHost/PrintHostUploadQueue.h
         src/core/services/CalibrationResultBatch.cpp
