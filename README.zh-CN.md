@@ -143,7 +143,7 @@ flowchart LR
 <a id="快速开始构建与运行"></a>
 ## 快速开始：构建与运行
 
-唯一构建目录是 `build/`。不要创建其他构建目录或手拼 CMake 命令——规则与平台门禁见 [`.codex/rules/build-rules.md`](.codex/rules/build-rules.md)。
+唯一构建目录是 `build/`。不要创建其他构建目录或手拼 CMake 命令——下方命令就是规范的 configure / build / test 调用。
 
 ### macOS（Apple Silicon）
 

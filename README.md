@@ -143,7 +143,7 @@ Key structural rules, enforced by guard tests at the release gate: `src/core` ne
 <a id="quick-start-build--run"></a>
 ## Quick Start: Build & Run
 
-The only build directory is `build/`. Do not create alternate build directories or hand-rolled CMake commands — the rules and platform gates live in [`.codex/rules/build-rules.md`](.codex/rules/build-rules.md).
+The only build directory is `build/`. Do not create alternate build directories or hand-rolled CMake commands — the commands below are the canonical configure / build / test invocations.
 
 ### macOS (Apple Silicon)
 
