@@ -49,7 +49,6 @@
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickItem>
-#include <QQuickLoader>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <rhi/qshader.h>
@@ -9552,11 +9551,12 @@ void QmlInteractiveUiTests::viewportToolbarClearsTopbarAndAiSidebar()
   // below the 70px chrome with width 360); find it by its source url, not by
   // climbing parents (the shell Rectangle wraps it and spans the window).
   const auto findChatOverlay = [&]() -> QQuickItem * {
-    const auto loaders = window->findChildren<QQuickLoader *>();
-    for (QQuickLoader *loader : loaders)
-      if (loader->source().toString().endsWith(QLatin1String("ChatSidebar.qml"))
-          && loader->item() != nullptr && loader->isVisible())
-        return loader;
+    const auto items = window->findChildren<QQuickItem *>();
+    for (QQuickItem *candidate : items)
+      if (candidate->property("source").toUrl().toString().endsWith(QLatin1String("ChatSidebar.qml"))
+          && candidate->property("item").value<QObject *>() != nullptr
+          && candidate->isVisible())
+        return candidate;
     return nullptr;
   };
   QQuickItem *chatPanel = nullptr;

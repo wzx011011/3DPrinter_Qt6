@@ -20,14 +20,8 @@
 #if defined(HAS_LIBSLIC3R)
 #include <libslic3r/PrintConfig.hpp>
 #include <libslic3r/TriangleMesh.hpp>
-#include <libslic3r/Format/stl.hpp>
+#include <libslic3r/Format/STL.hpp>
 #include <miniz.h>
-#include "core/services/project/MeshBounds.h"
-#include "core/services/OrcaPresetReader.h"
-#include "core/services/OrcaPresetWriter.h"
-#include "core/services/PresetService.h"
-#include "core/services/ProjectService.h"
-#include "core/services/SliceService.h"
 #if defined(__APPLE__) || defined(_WIN32)
 #include <libslic3r/OpenVDBUtils.hpp>
 #endif
@@ -47,6 +41,14 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QVariantMap>
+#if defined(HAS_LIBSLIC3R)
+#include "core/services/project/MeshBounds.h"
+#include "core/services/OrcaPresetReader.h"
+#include "core/services/OrcaPresetWriter.h"
+#include "core/services/PresetService.h"
+#include "core/services/ProjectService.h"
+#include "core/services/SliceService.h"
+#endif
 
 #include <cerrno>
 #ifdef Q_OS_WIN
@@ -1564,8 +1566,8 @@ void ServiceSeamTests::orcaBundleRoundTripSurvivesZipSchemaAndValues()
     QCOMPARE(manifest.value(QStringLiteral("printer_config")).toArray(),
              QJsonArray{QStringLiteral("printer/OWzx Audit Machine.json")});
     QCOMPARE(manifest.value(QStringLiteral("filament_config")).toArray(),
-             QJsonArray{QStringLiteral("filament/OWzx Audit PLA Base.json"),
-                        QStringLiteral("filament/OWzx Audit PLA.json")});
+             (QJsonArray{QStringLiteral("filament/OWzx Audit PLA Base.json"),
+                         QStringLiteral("filament/OWzx Audit PLA.json")}));
     QCOMPARE(manifest.value(QStringLiteral("process_config")).toArray(),
              QJsonArray{QStringLiteral("process/OWzx 0.20 Audit.json")});
 
@@ -1578,8 +1580,8 @@ void ServiceSeamTests::orcaBundleRoundTripSurvivesZipSchemaAndValues()
     QCOMPARE(machineJson.value(QStringLiteral("from")).toString(), QStringLiteral("User"));
     QCOMPARE(machineJson.value(QStringLiteral("version")).toString(), QStringLiteral("2.4.0"));
     QCOMPARE(machineJson.value(QStringLiteral("printable_area")).toVariant().toStringList(),
-             QStringList{QStringLiteral("0x0"), QStringLiteral("220x0"),
-                         QStringLiteral("220x220"), QStringLiteral("0x220")});
+             (QStringList{QStringLiteral("0x0"), QStringLiteral("220x0"),
+                          QStringLiteral("220x220"), QStringLiteral("0x220")}));
     // A root preset carries no parent link (absent or empty either way).
     QVERIFY(machineJson.value(QStringLiteral("inherits")).toString().isEmpty());
     const QJsonObject childJson = QJsonDocument::fromJson(
@@ -1610,8 +1612,8 @@ void ServiceSeamTests::orcaBundleRoundTripSurvivesZipSchemaAndValues()
     const auto machine = byName.value(QStringLiteral("OWzx Audit Machine"));
     QCOMPARE(machine.category, PresetService::PrinterCat);
     QCOMPARE(machine.values.value(QStringLiteral("printable_area")).toStringList(),
-             QStringList{QStringLiteral("0x0"), QStringLiteral("220x0"),
-                         QStringLiteral("220x220"), QStringLiteral("0x220")});
+             (QStringList{QStringLiteral("0x0"), QStringLiteral("220x0"),
+                          QStringLiteral("220x220"), QStringLiteral("0x220")}));
     QCOMPARE(machine.values.value(QStringLiteral("printable_height")).toDouble(), 250.0);
     QCOMPARE(machine.values.value(QStringLiteral("nozzle_diameter")).toStringList(),
              QStringList{QStringLiteral("0.4")});
@@ -1620,7 +1622,8 @@ void ServiceSeamTests::orcaBundleRoundTripSurvivesZipSchemaAndValues()
 
     const auto base = byName.value(QStringLiteral("OWzx Audit PLA Base"));
     QCOMPARE(base.category, PresetService::FilamentCat);
-    QCOMPARE(base.values.value(QStringLiteral("nozzle_temperature")).toInt(), 220);
+    QCOMPARE(base.values.value(QStringLiteral("nozzle_temperature")).toStringList(),
+             QStringList{QStringLiteral("220")});
     QCOMPARE(base.values.value(QStringLiteral("filament_type")).toString(), QStringLiteral("PLA"));
     QCOMPARE(base.values.value(QStringLiteral("filament_colour")).toStringList(),
              QStringList{QStringLiteral("#00AA44")});
@@ -1629,7 +1632,8 @@ void ServiceSeamTests::orcaBundleRoundTripSurvivesZipSchemaAndValues()
     QCOMPARE(child.category, PresetService::FilamentCat);
     // The bundle-qualified parent resolves back to the bare in-bundle name.
     QCOMPARE(child.parent, QStringLiteral("OWzx Audit PLA Base"));
-    QCOMPARE(child.values.value(QStringLiteral("nozzle_temperature")).toInt(), 205);
+    QCOMPARE(child.values.value(QStringLiteral("nozzle_temperature")).toStringList(),
+             QStringList{QStringLiteral("205")});
     QCOMPARE(child.values.value(QStringLiteral("filament_colour")).toStringList(),
              QStringList{QStringLiteral("#FF8800")});
 
@@ -1715,8 +1719,8 @@ void ServiceSeamTests::orcaImportStripsPostProcessScripts()
         if (record.category == PresetService::PrinterCat) {
             QCOMPARE(record.name, QStringLiteral("Third Party Printer"));
             QCOMPARE(record.values.value(QStringLiteral("printable_area")).toStringList(),
-                     QStringList{QStringLiteral("0x0"), QStringLiteral("220x0"),
-                                 QStringLiteral("220x220"), QStringLiteral("0x220")});
+                     (QStringList{QStringLiteral("0x0"), QStringLiteral("220x0"),
+                                  QStringLiteral("220x220"), QStringLiteral("0x220")}));
         } else if (record.category == PresetService::FilamentCat) {
             QCOMPARE(record.name, QStringLiteral("Third Party PLA"));
             QCOMPARE(record.values.value(QStringLiteral("filament_type")).toString(),
