@@ -104,6 +104,10 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
     : QObject(parent), service_(service) {
   connect(&messageModel_, &AiMessageListModel::countChanged,
           this, &AiViewModel::messageCountChanged);
+  // Streaming coalescing clock: ~20 Hz ceiling on large-row token patches.
+  deltaFlushTimer_.setSingleShot(true);
+  deltaFlushTimer_.setInterval(50);
+  connect(&deltaFlushTimer_, &QTimer::timeout, this, &AiViewModel::flushPendingDeltas);
   if (!service_)
     return;
 
@@ -127,23 +131,24 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
             if (delta.isEmpty())
               return;
             // Visible reply text means the thinking phase is over: fold the
-            // reasoning card before the answer bubble starts.
+            // reasoning card before the answer bubble starts. The finalize
+            // helper flushes coalesced buffers first, so buffered tokens land
+            // on their rows before any state flips.
             finalizeStreamingThinking();
             const int last = messageModel_.count() - 1;
             if (last >= 0) {
               QVariantMap entry = messageModel_.entryAt(last);
               if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("assistant")
                   && entry.value(QStringLiteral("streaming")).toBool()) {
-                // Per-token update: dataChanged on the existing row ONLY. A
-                // reset/insert here would rebuild every ListView delegate
+                // dataChanged on the existing row ONLY -- never a
+                // reset/insert, which would rebuild every ListView delegate
                 // and fling the chat view back to the top on each token.
-                entry.insert(QStringLiteral("text"),
-                             entry.value(QStringLiteral("text")).toString() + delta);
-                patchEntry(last, entry,
-                           {AiMessageListModel::EntryRole, AiMessageListModel::TextRole});
+                streamDeltaIntoRow(last, entry, delta, /*thinking=*/false);
                 return;
               }
             }
+            // First token of the turn: create the streaming bubble instantly
+            // (0 ms time-to-first-token).
             QVariantMap entry;
             entry.insert(QStringLiteral("kind"), QStringLiteral("assistant"));
             entry.insert(QStringLiteral("streaming"), true);
@@ -163,15 +168,11 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
               QVariantMap entry = messageModel_.entryAt(last);
               if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("thinking")
                   && entry.value(QStringLiteral("streaming")).toBool()) {
-                QString text = entry.value(QStringLiteral("text")).toString() + delta;
-                if (text.size() > kMaxThinkingChars)
-                  text = text.right(kMaxThinkingChars);
-                entry.insert(QStringLiteral("text"), text);
-                patchEntry(last, entry,
-                           {AiMessageListModel::EntryRole, AiMessageListModel::TextRole});
+                streamDeltaIntoRow(last, entry, delta, /*thinking=*/true);
                 return;
               }
             }
+            // First token of a reasoning phase: open the card instantly.
             QVariantMap entry;
             entry.insert(QStringLiteral("kind"), QStringLiteral("thinking"));
             entry.insert(QStringLiteral("streaming"), true);
@@ -184,6 +185,9 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
 
   connect(service_, &OWzx::NativeAiAgentRuntime::assistantTextChanged, this,
           [this](const QString &text) {
+            // Authoritative full text supersedes any buffered tokens; land
+            // them first so nothing races ahead of the replacement.
+            flushPendingDeltas();
             const int last = messageModel_.count() - 1;
             if (last >= 0) {
               QVariantMap entry = messageModel_.entryAt(last);
@@ -226,8 +230,10 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
             appendEntry(entry);
           });
 
-  // Draft progress: throttled upstream; update the existing card's byte
-  // counter and preview tail via dataChanged only (no messagesChanged churn).
+  // Draft progress: throttled upstream, and coalesced here on top so an
+  // extreme partial-JSON flood still only reaches QML at ~20 Hz. The first
+  // event of a card applies synchronously (instant KB counter); later events
+  // keep only the newest absolute payload via the shared flush timer.
   connect(service_, &OWzx::NativeAiAgentRuntime::toolDraftProgress, this,
           [this](const QString &id, const QString &name, int bytes, const QString &preview) {
             Q_UNUSED(name);
@@ -236,11 +242,19 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
               if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("tool")
                   && entry.value(QStringLiteral("id")).toString() == id
                   && entry.value(QStringLiteral("drafting")).toBool()) {
-                entry.insert(QStringLiteral("draftBytes"), bytes);
-                entry.insert(QStringLiteral("draftPreview"), preview);
-                patchEntry(i, entry,
-                           {AiMessageListModel::EntryRole, AiMessageListModel::DraftBytesRole,
-                            AiMessageListModel::DraftPreviewRole});
+                if (entry.value(QStringLiteral("draftBytes")).toInt() == 0) {
+                  entry.insert(QStringLiteral("draftBytes"), bytes);
+                  entry.insert(QStringLiteral("draftPreview"), preview);
+                  patchEntry(i, entry,
+                             {AiMessageListModel::EntryRole, AiMessageListModel::DraftBytesRole,
+                              AiMessageListModel::DraftPreviewRole});
+                } else {
+                  pendingDraftId_ = id;
+                  pendingDraftBytes_ = bytes;
+                  pendingDraftPreview_ = preview;
+                  if (!deltaFlushTimer_.isActive())
+                    deltaFlushTimer_.start();
+                }
                 return;
               }
             }
@@ -366,6 +380,9 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
           });
 
   connect(service_, &OWzx::NativeAiAgentRuntime::conversationReset, this, [this] {
+    // Land (or drop) any buffered tokens before the wipe so they can never
+    // leak into the next turn's rows.
+    flushPendingDeltas();
     messageModel_.resetEntries({});
     emit messagesChanged();
   });
@@ -419,11 +436,13 @@ bool AiViewModel::sendMessage(const QString &text) {
 }
 
 void AiViewModel::cancelTurn() {
+  flushPendingDeltas();
   if (service_)
     service_->cancelTurn();
 }
 
 void AiViewModel::clearHistory() {
+  flushPendingDeltas();
   if (service_)
     service_->resetConversation();
 }
@@ -453,6 +472,8 @@ void AiViewModel::appendEntry(const QVariantMap &entry) {
 }
 
 void AiViewModel::finalizeStreamingBubble() {
+  // Buffered tokens land on the still-streaming row before the flag flips.
+  flushPendingDeltas();
   const int last = messageModel_.count() - 1;
   if (last < 0)
     return;
@@ -466,6 +487,8 @@ void AiViewModel::finalizeStreamingBubble() {
 }
 
 void AiViewModel::finalizeStreamingThinking() {
+  // Buffered tokens land on the still-streaming row before the flag flips.
+  flushPendingDeltas();
   // The active streaming thinking row is always the newest "thinking" row;
   // collapse it to a quiet "thought for Xs" line at every turn boundary.
   for (int i = messageModel_.count() - 1; i >= 0; --i) {
@@ -526,4 +549,82 @@ bool AiViewModel::patchEntry(int row, const QVariantMap &entry, const QList<int>
   if (!changedRoles.contains(AiMessageListModel::EntryRole))
     changedRoles.append(AiMessageListModel::EntryRole);
   return messageModel_.updateEntry(row, entry, changedRoles);
+}
+
+void AiViewModel::streamDeltaIntoRow(int row, const QVariantMap &entry,
+                                     const QString &delta, bool thinking) {
+  QString text = entry.value(QStringLiteral("text")).toString();
+  if (text.size() < kDeltaSyncFlushChars) {
+    // Small row: shaping a short string is negligible, so keep the per-token
+    // update contract (pinned by unit tests) and instant token latency.
+    text += delta;
+    if (thinking && text.size() > kMaxThinkingChars)
+      text = text.right(kMaxThinkingChars);
+    QVariantMap patched = entry;
+    patched.insert(QStringLiteral("text"), text);
+    patchEntry(row, patched,
+               {AiMessageListModel::EntryRole, AiMessageListModel::TextRole});
+    return;
+  }
+  // Large row: buffer and coalesce to a ~20 Hz dataChanged ceiling. Applying
+  // every token synchronously made CoreText/HarfBuzz re-shape a multi-KB CJK
+  // document hundreds of times per second (the 100%-CPU streaming freeze).
+  if (thinking)
+    pendingThinkingDelta_ += delta;
+  else
+    pendingAssistantDelta_ += delta;
+  if (!deltaFlushTimer_.isActive())
+    deltaFlushTimer_.start();
+}
+
+void AiViewModel::applyDeltaToStreamingRow(const QString &kind, const QString &delta) {
+  const int last = messageModel_.count() - 1;
+  if (last < 0)
+    return;
+  QVariantMap entry = messageModel_.entryAt(last);
+  if (entry.value(QStringLiteral("kind")).toString() != kind
+      || !entry.value(QStringLiteral("streaming")).toBool())
+    return; // row finalized / wiped meanwhile: drop the buffered tail
+  QString text = entry.value(QStringLiteral("text")).toString() + delta;
+  if (kind == QLatin1String("thinking") && text.size() > kMaxThinkingChars)
+    text = text.right(kMaxThinkingChars);
+  entry.insert(QStringLiteral("text"), text);
+  patchEntry(last, entry,
+             {AiMessageListModel::EntryRole, AiMessageListModel::TextRole});
+}
+
+void AiViewModel::flushPendingDeltas() {
+  if (deltaFlushTimer_.isActive())
+    deltaFlushTimer_.stop();
+  if (!pendingThinkingDelta_.isEmpty()) {
+    const QString delta = std::move(pendingThinkingDelta_);
+    pendingThinkingDelta_.clear();
+    applyDeltaToStreamingRow(QStringLiteral("thinking"), delta);
+  }
+  if (!pendingAssistantDelta_.isEmpty()) {
+    const QString delta = std::move(pendingAssistantDelta_);
+    pendingAssistantDelta_.clear();
+    applyDeltaToStreamingRow(QStringLiteral("assistant"), delta);
+  }
+  if (pendingDraftBytes_ >= 0) {
+    const QString id = std::move(pendingDraftId_);
+    const int bytes = pendingDraftBytes_;
+    const QString preview = std::move(pendingDraftPreview_);
+    pendingDraftBytes_ = -1;
+    pendingDraftId_.clear();
+    pendingDraftPreview_.clear();
+    for (int i = messageModel_.count() - 1; i >= 0; --i) {
+      QVariantMap entry = messageModel_.entryAt(i);
+      if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("tool")
+          && entry.value(QStringLiteral("id")).toString() == id
+          && entry.value(QStringLiteral("drafting")).toBool()) {
+        entry.insert(QStringLiteral("draftBytes"), bytes);
+        entry.insert(QStringLiteral("draftPreview"), preview);
+        patchEntry(i, entry,
+                   {AiMessageListModel::EntryRole, AiMessageListModel::DraftBytesRole,
+                    AiMessageListModel::DraftPreviewRole});
+        break;
+      }
+    }
+  }
 }

@@ -278,6 +278,9 @@ Rectangle {
                 visible: !root.needsApiKey && root.messageCount > 0
                 clip: true
                 spacing: Theme.spacingMD
+                // 长会话（200+ 行）保守复用窗口：只保留一屏出头的离屏委托，
+                // 避免数百个重型 TextEdit 常驻内存。
+                cacheBuffer: 400
                 // QAbstractListModel（AiViewModel::messageModel）：流式 token
                 // 只对末行 dataChanged，委托原地更新——不再像 QVariantList 那样
                 // 逐 token 重置模型、重建全部委托并把视图甩回顶部。
@@ -356,7 +359,10 @@ Rectangle {
                                 anchors.margins: Theme.spacingMD
                                 readOnly: true
                                 selectByMouse: true
-                                text: msgRow.entryText
+                                // 只在 user 行上持有文本：其余 kind 的委托里该
+                                // TextEdit 保持空串，0 排版开销（流式 token 风暴
+                                // 不再触发隐藏控件的整段字形整形）。
+                                text: msgRow.entryKind === "user" ? msgRow.entryText : ""
                                 color: Theme.textPrimary
                                 font.pixelSize: Theme.fontSizeMD
                                 wrapMode: TextEdit.Wrap
@@ -380,18 +386,25 @@ Rectangle {
                                 spacing: Theme.spacingXS
 
                                 TextEdit {
+                                    id: assistantText
+                                    objectName: "aiAssistantText_" + msgRow.index
                                     Layout.fillWidth: true
                                     readOnly: true
                                     selectByMouse: true
-                                    textFormat: TextEdit.MarkdownText
-                                    text: msgRow.entryText
+                                    // 流式期间用纯文本（零 Markdown 重解析、
+                                    // O(N²) 整段重排消失），结束的一瞬切回
+                                    // Markdown 渲染完整排版。
+                                    textFormat: msgRow.entryStreaming ? TextEdit.PlainText
+                                                                      : TextEdit.MarkdownText
+                                    // 只在 assistant 行上持有文本。
+                                    text: msgRow.entryKind === "assistant" ? msgRow.entryText : ""
                                     color: Theme.textPrimary
                                     font.pixelSize: Theme.fontSizeMD
                                     wrapMode: TextEdit.Wrap
                                 }
 
                                 Text {
-                                    visible: msgRow.entryStreaming
+                                    visible: msgRow.entryKind === "assistant" && msgRow.entryStreaming
                                     text: qsTr("正在生成回复...")
                                     color: Theme.accent
                                     font.pixelSize: Theme.fontSizeXS
@@ -405,11 +418,12 @@ Rectangle {
                         Rectangle {
                             id: thinkingCard
                             objectName: "aiThinkingCard_" + msgRow.index
-                            readonly property string headerLabel: msgRow.entryStreaming
+                            readonly property string headerLabel: msgRow.entryKind !== "thinking" ? ""
+                                : (msgRow.entryStreaming
                                 ? qsTr("正在思考...")
                                 : (msgRow.durationMs >= 100
                                    ? qsTr("已思考 %1s").arg((msgRow.durationMs / 1000).toFixed(1))
-                                   : qsTr("思考过程"))
+                                   : qsTr("思考过程")))
 
                             visible: msgRow.entryKind === "thinking"
                             Layout.fillWidth: true
@@ -440,8 +454,11 @@ Rectangle {
                                             height: Theme.spacingSM
                                             radius: width / 2
                                             color: msgRow.entryStreaming ? Theme.accent : Theme.borderSubtle
+                                            // 呼吸动画只在本行确实是 thinking 且
+                                            // 仍在流式时运行：长会话里隐藏委托的
+                                            // 无限动画是常驻空闲 CPU 来源。
                                             SequentialAnimation on opacity {
-                                                running: msgRow.entryStreaming
+                                                running: msgRow.entryKind === "thinking" && msgRow.entryStreaming
                                                 loops: Animation.Infinite
                                                 NumberAnimation { to: 0.3; duration: 700; easing.type: Easing.InOutSine }
                                                 NumberAnimation { to: 1.0; duration: 700; easing.type: Easing.InOutSine }
@@ -474,27 +491,40 @@ Rectangle {
                                 }
 
                                 // 生成中：只保留尾部实时预览（≤72px、底对齐、
-                                // 不滚动不抖动）。
-                                TextEdit {
-                                    visible: msgRow.entryStreaming
+                                // 不滚动不抖动）。严格 O(1)：纯 Text 元素，只取
+                                // 尾部 240 字符、最多 4 行，流式 token 永不重排
+                                // 整段推理文本。
+                                Text {
+                                    id: thinkingPreview
+                                    objectName: "aiThinkingPreview_" + msgRow.index
+                                    visible: msgRow.entryKind === "thinking" && msgRow.entryStreaming
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: Math.min(72, implicitHeight)
-                                    readOnly: true
-                                    text: msgRow.entryText
+                                    textFormat: Text.PlainText
+                                    text: (msgRow.entryKind === "thinking" && msgRow.entryStreaming)
+                                          ? msgRow.entryText.slice(-240) : ""
+                                    maximumLineCount: 4
+                                    elide: Text.ElideRight
                                     color: Theme.textSecondary
                                     font.pixelSize: Theme.fontSizeXS
-                                    wrapMode: TextEdit.Wrap
-                                    verticalAlignment: TextEdit.AlignBottom
+                                    wrapMode: Text.Wrap
+                                    verticalAlignment: Text.AlignBottom
                                     clip: true
                                 }
 
-                                // 已结束且展开：完整可读推理文本。
+                                // 已结束且展开：完整可读推理文本。流式或折叠期间
+                                // 保持空串，0 排版开销。
                                 TextEdit {
-                                    visible: !msgRow.entryStreaming && !msgRow.collapsed
+                                    id: thinkingFullText
+                                    objectName: "aiThinkingFull_" + msgRow.index
+                                    visible: msgRow.entryKind === "thinking"
+                                             && !msgRow.entryStreaming && !msgRow.collapsed
                                     Layout.fillWidth: true
                                     readOnly: true
                                     selectByMouse: true
-                                    text: msgRow.entryText
+                                    text: (msgRow.entryKind === "thinking"
+                                           && !msgRow.entryStreaming && !msgRow.collapsed)
+                                          ? msgRow.entryText : ""
                                     color: Theme.textSecondary
                                     font.pixelSize: Theme.fontSizeXS
                                     wrapMode: TextEdit.Wrap
@@ -510,13 +540,19 @@ Rectangle {
                             objectName: "aiToolCard_" + msgRow.index
                             property bool expanded: false
                             property bool previewExpanded: false
-                            readonly property bool isDrafting: msgRow.drafting
-                            readonly property bool hasFinished: msgRow.entry.toolOk !== undefined
+                            // 派生字段全部先按 kind 短路：非 tool 行上这些绑定
+                            // 恒为空/false，流式 dataChanged 不做任何字符串工作。
+                            readonly property bool isToolRow: msgRow.entryKind === "tool"
+                            readonly property bool isDrafting: isToolRow && msgRow.drafting
+                            readonly property bool hasFinished: isToolRow && msgRow.entry.toolOk !== undefined
                             readonly property bool toolSucceeded: Boolean(msgRow.entry.toolOk)
-                            readonly property string labelText: String(msgRow.entry.toolLabel || msgRow.entry.toolName || "")
-                            readonly property string detailText: String(msgRow.entry.toolDetail || "")
-                            readonly property string resultText: String(msgRow.entry.toolResult || msgRow.entry.toolSummary || "")
-                            readonly property string statusBadge: toolCard.isDrafting
+                            readonly property string labelText: isToolRow
+                                ? String(msgRow.entry.toolLabel || msgRow.entry.toolName || "") : ""
+                            readonly property string detailText: isToolRow
+                                ? String(msgRow.entry.toolDetail || "") : ""
+                            readonly property string resultText: isToolRow
+                                ? String(msgRow.entry.toolResult || msgRow.entry.toolSummary || "") : ""
+                            readonly property string statusBadge: !isToolRow ? "" : (toolCard.isDrafting
                                 ? (msgRow.draftBytes > 0
                                    ? qsTr("生成中 · %1 KB").arg((msgRow.draftBytes / 1024).toFixed(1))
                                    : qsTr("生成中..."))
@@ -526,12 +562,12 @@ Rectangle {
                                       ? qsTr("失败")
                                       : (msgRow.durationMs >= 100
                                          ? qsTr("完成 · %1s").arg((msgRow.durationMs / 1000).toFixed(1))
-                                         : qsTr("完成"))))
-                            readonly property color statusColor: toolCard.isDrafting
+                                         : qsTr("完成")))))
+                            readonly property color statusColor: !isToolRow ? Theme.borderSubtle : (toolCard.isDrafting
                                 ? Theme.accent
                                 : (!toolCard.hasFinished
                                    ? Theme.statusWarning
-                                   : (toolCard.toolSucceeded ? Theme.statusSuccess : Theme.statusError))
+                                   : (toolCard.toolSucceeded ? Theme.statusSuccess : Theme.statusError)))
 
                             visible: msgRow.entryKind === "tool"
                             Layout.fillWidth: true
@@ -623,11 +659,15 @@ Rectangle {
                                 }
 
                                 // 生成中：参数 JSON 尾部实时预览（等宽两行）。
+                                // 只在展开预览时持有尾部 ≤200 字符，其余状态
+                                // 空串零开销。
                                 Text {
                                     visible: toolCard.isDrafting && toolCard.previewExpanded
                                              && msgRow.draftPreview.length > 0
                                     Layout.fillWidth: true
-                                    text: msgRow.draftPreview
+                                    text: (toolCard.isDrafting && toolCard.previewExpanded
+                                           && msgRow.draftPreview.length > 0)
+                                          ? msgRow.draftPreview.slice(-200) : ""
                                     color: Theme.textTertiary
                                     font.pixelSize: Theme.fontSizeXS
                                     font.family: Theme.fontMono
@@ -651,12 +691,17 @@ Rectangle {
                         // Destructive-action permission confirmation card
                         Rectangle {
                             id: permCard
-                            readonly property int callId: Number(msgRow.entry.callId || 0)
-                            readonly property bool isPending: Boolean(msgRow.entry.pending)
+                            // 全部派生字段按 kind 短路（同 toolCard）。
+                            readonly property bool isPermRow: msgRow.entryKind === "permission"
+                            readonly property int callId: isPermRow ? Number(msgRow.entry.callId || 0) : 0
+                            readonly property bool isPending: isPermRow && Boolean(msgRow.entry.pending)
                             readonly property bool isGranted: Boolean(msgRow.entry.granted)
-                            readonly property string labelText: String(msgRow.entry.toolLabel || msgRow.entry.toolName || "")
-                            readonly property string detailText: String(msgRow.entry.toolDetail || "")
-                            readonly property string riskMessage: String(msgRow.entry.riskText || qsTr("此操作会修改或清除当前状态，请确认是否继续。"))
+                            readonly property string labelText: isPermRow
+                                ? String(msgRow.entry.toolLabel || msgRow.entry.toolName || "") : ""
+                            readonly property string detailText: isPermRow
+                                ? String(msgRow.entry.toolDetail || "") : ""
+                            readonly property string riskMessage: isPermRow
+                                ? String(msgRow.entry.riskText || qsTr("此操作会修改或清除当前状态，请确认是否继续。")) : ""
 
                             visible: msgRow.entryKind === "permission"
                             Layout.fillWidth: true
@@ -744,7 +789,7 @@ Rectangle {
                                 id: errorText
                                 anchors.fill: parent
                                 anchors.margins: Theme.spacingMD
-                                text: msgRow.entryText
+                                text: msgRow.entryKind === "error" ? msgRow.entryText : ""
                                 color: Theme.statusError
                                 font.pixelSize: Theme.fontSizeSM
                                 wrapMode: Text.Wrap

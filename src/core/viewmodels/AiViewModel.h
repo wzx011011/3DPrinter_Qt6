@@ -32,11 +32,28 @@
 // tests/API compatibility and is composed from the same model rows -- single
 // source of truth, no mirror.
 //
+// Streaming rate contract (100%-CPU main-thread freeze fix): a flood of SSE
+// tokens must never translate into a flood of QML glyph-shaping passes.
+//   - A row whose text is still tiny (< kDeltaSyncFlushChars) takes each
+//     token synchronously: shaping a short string is negligible and the first
+//     tokens stay instant. Tests pin this per-token contract.
+//   - Once a streaming row's text is large, further tokens coalesce into a
+//     pending buffer flushed by a 50 ms single-shot timer (~20 Hz ceiling) or
+//     at the next turn boundary -- whichever comes first. Flushing is
+//     lossless: buffers always land on their still-streaming row before any
+//     boundary finalizes it, and stale buffers whose row vanished (reset /
+//     history clear) are dropped. messagesChanged is never emitted for token
+//     traffic -- row patches only.
+//   - toolDraftProgress coalesces the same way (newest absolute payload
+//     wins); the first progress event of a card is applied synchronously so
+//     the KB counter appears instantly.
+//
 // QML only renders this state; all logic lives here and in the services.
 
 #include <QAbstractListModel>
 #include <QJsonObject>
 #include <QObject>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -164,12 +181,33 @@ class AiViewModel final : public QObject {
   void settleStreamingRows();
   // Writes entry back to row and emits dataChanged(EntryRole + roles).
   bool patchEntry(int row, const QVariantMap &entry, const QList<int> &roles);
+  // Routes one streaming token into the streaming row at `row`: synchronous
+  // patch while the row is small, buffered coalescing once it is large.
+  void streamDeltaIntoRow(int row, const QVariantMap &entry, const QString &delta,
+                          bool thinking);
+  // Lands every pending coalesced buffer on its still-streaming row
+  // (dataChanged only, never messagesChanged). Called by the 50 ms flush
+  // timer and at the top of every turn boundary, so buffered tokens always
+  // arrive before a boundary finalizes the row. Buffers whose target row has
+  // vanished (reset / history clear / authoritative replacement) are dropped.
+  void flushPendingDeltas();
+  void applyDeltaToStreamingRow(const QString &kind, const QString &delta);
 
   // In-memory cap on a live thinking row's text so huge reasoning traces
   // never slow QML TextEdit layout (the newest tail is what the UI shows).
   static constexpr int kMaxThinkingChars = 16 * 1024;
+  // Rows shorter than this flush per token (cheap shaping, instant first
+  // tokens -- and the per-token contract pinned by unit tests); longer rows
+  // coalesce through the 50 ms timer.
+  static constexpr int kDeltaSyncFlushChars = 64;
 
   OWzx::NativeAiAgentRuntime *service_ = nullptr;
   AiMessageListModel messageModel_;
   bool enabled_ = false;
+  QTimer deltaFlushTimer_;
+  QString pendingThinkingDelta_;
+  QString pendingAssistantDelta_;
+  QString pendingDraftId_;
+  int pendingDraftBytes_ = -1; // < 0: no draft progress pending
+  QString pendingDraftPreview_;
 };

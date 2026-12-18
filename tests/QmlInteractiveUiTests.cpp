@@ -454,6 +454,20 @@ private slots:
   // tool card upgrades draft -> executed as ONE card without resetting the
   // pinned scroll position; zero QML errors.
   void aiLiveActivityThinkingAndDraftCardsFlow();
+  // AI streaming coalescing (window level): a 250-event thinking burst lands
+  // through the 50 ms flush timer with dataChanged far below the event count,
+  // the streaming preview stays O(1) (<=240-char plain-text tail, 4-line cap,
+  // full TextEdit empty while streaming), and the assistant bubble renders
+  // plain text mid-stream and flips to Markdown only at finalize; zero QML
+  // errors.
+  void aiStreamingCoalescingStagedBurst();
+  // AI extreme-load stress (model level): 2000 thinking + 500 tool-draft
+  // progress + 1000 assistant SSE events flood the viewmodel inside one
+  // synchronous turn; coalescing keeps dataChanged/messagesChanged far below
+  // the event count, final texts stay lossless (thinking cap respected), the
+  // tool card upgrades once with exact byte totals, and the GUI thread
+  // finishes the whole flood in well under a second.
+  void aiStreamingExtremeFloodStress();
   // OWZX_UI_NATIVE_METAL=1 adds Cocoa/Metal pixel assertions to this flow.
   void paintClippingViewport();
   void cadModelingTimelineAndProviderPresets();
@@ -9982,6 +9996,418 @@ void QmlInteractiveUiTests::aiLiveActivityThinkingAndDraftCardsFlow()
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+}
+
+void QmlInteractiveUiTests::aiStreamingCoalescingStagedBurst()
+{
+  dismissInheritedNotifications();
+  QmlScriptErrorCapture scriptErrors;
+
+  auto *settings = backend_->settingsViewModel();
+  auto *aiVm = backend_->aiViewModel();
+  auto *aiRuntime = backend_->findChild<OWzx::NativeAiAgentRuntime *>();
+  QVERIFY(settings && aiVm && aiRuntime);
+
+  const auto prevEnabled = settings->property("aiEnabled");
+  const auto prevUrl = settings->property("aiBaseUrl");
+  const auto prevModel = settings->property("aiModel");
+  const auto prevKey = settings->property("aiApiKey");
+  const auto prevDirtyChoice = backend_->dirtyProjectChoice();
+
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  const auto cleanup = qScopeGuard([&] {
+    aiRuntime->setRequestSenderForTest({});
+    QMetaObject::invokeMethod(aiVm, "clearHistory");
+    backend_->setDirtyProjectChoice(2);
+    backend_->topbarNewProject();
+    backend_->setDirtyProjectChoice(prevDirtyChoice);
+    window->setProperty("aiChatOpen", false);
+    settings->setProperty("aiEnabled", prevEnabled);
+    settings->setProperty("aiBaseUrl", prevUrl);
+    settings->setProperty("aiModel", prevModel);
+    settings->setProperty("aiApiKey", prevKey);
+    releaseMainWindow(window);
+  });
+
+  const auto find = [&](const QString &name) {
+    return namedVisualChild(window->contentItem(), name);
+  };
+
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  settings->setProperty("aiEnabled", true);
+  settings->setProperty("aiBaseUrl", QStringLiteral("http://127.0.0.1:8080/v1/messages"));
+  settings->setProperty("aiModel", QStringLiteral("glm-5.3-flash"));
+  QMetaObject::invokeMethod(aiVm, "clearHistory");
+  window->setProperty("aiChatOpen", true);
+  QTRY_VERIFY_WITH_TIMEOUT(window->property("aiChatOpen").toBool(), 5000);
+  QTRY_VERIFY_WITH_TIMEOUT(find(QStringLiteral("aiChatCloseButton")) != nullptr, 5000);
+
+  // Stage 1 floods one 10 KB thinking trace as 250 SSE events in a single
+  // chunk; the viewmodel must coalesce it to a handful of dataChanged and
+  // finish the buffered tail via its 50 ms flush timer.
+  const QString thinkingUnit = QStringLiteral("思考链");
+  const QString thinkingDelta = thinkingUnit.repeated(10); // 30 chars per event
+  QString thinkingStream =
+      "event: content_block_start\n"
+      "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n";
+  for (int i = 0; i < 250; ++i) {
+    thinkingStream += QStringLiteral(
+                          "event: content_block_delta\n"
+                          "data: {\"type\":\"content_block_delta\",\"index\":0,"
+                          "\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"%1\"}}\n\n")
+                          .arg(thinkingDelta);
+  }
+  const QByteArray thinkingChunk = thinkingStream.toUtf8();
+  const QString expectedThinking = thinkingUnit.repeated(2500);
+  const QString answerUnit = QStringLiteral("答复流畅推进");
+
+  int round = 0;
+  auto *runtimeForTimers = aiRuntime;
+  aiRuntime->setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+          -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        const int cur = ++round;
+        QByteArray chunk;
+        bool finishAfter = false;
+        if (cur == 1) {
+          chunk = thinkingChunk;
+        } else if (cur == 2) {
+          chunk = "event: content_block_start\n"
+                  "data: {\"type\":\"content_block_start\",\"index\":1,"
+                  "\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_burst\","
+                  "\"name\":\"get_app_state\",\"input\":{}}}\n\n"
+                  "event: content_block_delta\n"
+                  "data: {\"type\":\"content_block_delta\",\"index\":1,"
+                  "\"delta\":{\"type\":\"input_json_delta\","
+                  "\"partial_json\":\"{\\\"detail\\\":true}\"}}\n\n"
+                  "event: message_delta\n"
+                  "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n";
+          finishAfter = true;
+        } else if (cur == 3) {
+          chunk = "event: content_block_start\n"
+                  "data: {\"type\":\"content_block_start\",\"index\":0,"
+                  "\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+                  "event: content_block_delta\n"
+                  "data: {\"type\":\"content_block_delta\",\"index\":0,"
+                  "\"delta\":{\"type\":\"text_delta\",\"text\":\"回答\"}}\n\n";
+        } else {
+          chunk = "event: content_block_delta\n"
+                  "data: {\"type\":\"content_block_delta\",\"index\":0,"
+                  "\"delta\":{\"type\":\"text_delta\",\"text\":\"已生成\"}}\n\n"
+                  "event: message_delta\n"
+                  "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n";
+          finishAfter = true;
+        }
+        // Stage 1 early (40 ms); later stages spaced past the mid-stream
+        // assertion window so the flush-timer observation cannot race them.
+        const int delay = cur == 1 ? 40 : 200 + 40 * cur;
+        QTimer::singleShot(delay, runtimeForTimers, [onChunk, onFinished, chunk, finishAfter]() {
+          onChunk(chunk);
+          if (finishAfter)
+            onFinished(200, {});
+        });
+        return {};
+      });
+
+  auto *model = aiVm->property("messageModel").value<QAbstractListModel *>();
+  QVERIFY(model != nullptr);
+  QSignalSpy resetSpy(model, &QAbstractListModel::modelReset);
+  QSignalSpy insertSpy(model, &QAbstractListModel::rowsInserted);
+  QSignalSpy changedSpy(model, &QAbstractListModel::dataChanged);
+  QSignalSpy messagesSpy(aiVm, SIGNAL(messagesChanged()));
+
+  bool ok = false;
+  QVERIFY(QMetaObject::invokeMethod(aiVm, "sendMessage", Q_RETURN_ARG(bool, ok),
+                                    Q_ARG(QString, QStringLiteral("突发流量测试"))));
+  QVERIFY(ok);
+
+  const auto textAt = [&](int row) {
+    return model->index(row, 0).data(Qt::UserRole + 3).toString(); // TextRole
+  };
+  const auto entryAt = [&](int row) {
+    return model->index(row, 0).data(Qt::UserRole + 1).toMap(); // EntryRole
+  };
+  int thinkingRow = -1;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      [&]() {
+        for (int i = 0; i < model->rowCount(); ++i)
+          if (entryAt(i).value(QStringLiteral("kind")).toString() == QLatin1String("thinking"))
+            thinkingRow = i;
+        return thinkingRow >= 0 && textAt(thinkingRow).size() == expectedThinking.size();
+      }(),
+      5000);
+  QCOMPARE(textAt(thinkingRow), expectedThinking); // lossless through the timer flush
+  QVERIFY(entryAt(thinkingRow).value(QStringLiteral("streaming")).toBool());
+  // Strict coalescing: 250 flood events -> a handful of dataChanged, no
+  // resets, and no per-token messagesChanged churn.
+  QVERIFY2(changedSpy.size() <= 15,
+           qPrintable(QStringLiteral("thinking burst must coalesce, got %1 dataChanged")
+                          .arg(changedSpy.size())));
+  QCOMPARE(insertSpy.size(), 2); // user bubble + thinking row
+  QCOMPARE(resetSpy.size(), 0);
+  QVERIFY2(messagesSpy.size() <= 4,
+           qPrintable(QStringLiteral("streaming must not churn messagesChanged: %1")
+                          .arg(messagesSpy.size())));
+
+  // Streaming thinking card stays O(1): full TextEdit empty, preview is the
+  // plain-text 240-char tail with a 4-line cap.
+  const auto textFormatKey = [](QQuickItem *item) -> QString {
+    const QMetaEnum e = item->metaObject()->enumerator(
+        item->metaObject()->indexOfEnumerator("TextFormat"));
+    return QString::fromLatin1(e.valueToKey(item->property("textFormat").toInt()));
+  };
+  auto *thinkingFull = find(QStringLiteral("aiThinkingFull_%1").arg(thinkingRow));
+  QVERIFY(thinkingFull != nullptr);
+  QCOMPARE(thinkingFull->property("text").toString(), QString());
+  auto *thinkingPreview = find(QStringLiteral("aiThinkingPreview_%1").arg(thinkingRow));
+  QVERIFY(thinkingPreview != nullptr);
+  QCOMPARE(thinkingPreview->property("text").toString().size(), 240);
+  QCOMPARE(thinkingPreview->property("text").toString(), expectedThinking.right(240));
+  QCOMPARE(thinkingPreview->property("maximumLineCount").toInt(), 4);
+  QCOMPARE(textFormatKey(thinkingPreview), QStringLiteral("PlainText"));
+
+  // Turn completes: one upgraded tool card, collapsed thinking, and the
+  // assistant bubble finalized into Markdown.
+  QTRY_VERIFY_WITH_TIMEOUT(!aiVm->property("busy").toBool(), 10000);
+  int toolRows = 0;
+  int assistantRow = -1;
+  for (int i = 0; i < model->rowCount(); ++i) {
+    const QVariantMap entry = entryAt(i);
+    const QString kind = entry.value(QStringLiteral("kind")).toString();
+    if (kind == QLatin1String("tool")) {
+      ++toolRows;
+      QCOMPARE(entry.value(QStringLiteral("toolOk")).toBool(), true);
+      QVERIFY(!entry.value(QStringLiteral("drafting")).toBool());
+    } else if (kind == QLatin1String("assistant")) {
+      assistantRow = i;
+    }
+  }
+  QCOMPARE(toolRows, 1);
+  QVERIFY(assistantRow >= 0);
+  QCOMPARE(entryAt(assistantRow).value(QStringLiteral("text")).toString(),
+           QStringLiteral("回答已生成"));
+  QVERIFY(!entryAt(assistantRow).value(QStringLiteral("streaming")).toBool());
+  QVERIFY(entryAt(thinkingRow).value(QStringLiteral("collapsed")).toBool());
+  auto *assistantText = find(QStringLiteral("aiAssistantText_%1").arg(assistantRow));
+  QVERIFY(assistantText != nullptr);
+  QCOMPARE(textFormatKey(assistantText), QStringLiteral("MarkdownText"));
+  QCOMPARE(assistantText->property("text").toString(), QStringLiteral("回答已生成"));
+  QCOMPARE(resetSpy.size(), 0);
+  QCOMPARE(insertSpy.size(), 4); // user + thinking + draft card + assistant
+  QVERIFY2(changedSpy.size() <= 25,
+           qPrintable(QStringLiteral("whole burst turn must coalesce, got %1 dataChanged")
+                          .arg(changedSpy.size())));
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+}
+
+void QmlInteractiveUiTests::aiStreamingExtremeFloodStress()
+{
+  dismissInheritedNotifications();
+
+  auto *settings = backend_->settingsViewModel();
+  auto *aiVm = backend_->aiViewModel();
+  auto *aiRuntime = backend_->findChild<OWzx::NativeAiAgentRuntime *>();
+  QVERIFY(settings && aiVm && aiRuntime);
+
+  const auto prevEnabled = settings->property("aiEnabled");
+  const auto prevUrl = settings->property("aiBaseUrl");
+  const auto prevModel = settings->property("aiModel");
+  const auto prevKey = settings->property("aiApiKey");
+  const auto prevDirtyChoice = backend_->dirtyProjectChoice();
+
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  const auto cleanup = qScopeGuard([&] {
+    aiRuntime->setRequestSenderForTest({});
+    QMetaObject::invokeMethod(aiVm, "clearHistory");
+    backend_->setDirtyProjectChoice(2);
+    backend_->topbarNewProject();
+    backend_->setDirtyProjectChoice(prevDirtyChoice);
+    settings->setProperty("aiEnabled", prevEnabled);
+    settings->setProperty("aiBaseUrl", prevUrl);
+    settings->setProperty("aiModel", prevModel);
+    settings->setProperty("aiApiKey", prevKey);
+    releaseMainWindow(window);
+  });
+
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  settings->setProperty("aiEnabled", true);
+  settings->setProperty("aiBaseUrl", QStringLiteral("http://127.0.0.1:8080/v1/messages"));
+  settings->setProperty("aiModel", QStringLiteral("glm-5.3-flash"));
+  QTRY_VERIFY_WITH_TIMEOUT(aiVm->property("available").toBool(), 10000);
+  // Deterministic empty transcript: flush the runtimeReady banner first, then
+  // attach the spies.
+  QMetaObject::invokeMethod(aiVm, "clearHistory");
+  QTRY_VERIFY_WITH_TIMEOUT(
+      aiVm->property("messageModel").value<QAbstractListModel *>()->rowCount() == 0, 5000);
+
+  auto *model = aiVm->property("messageModel").value<QAbstractListModel *>();
+  QVERIFY(model != nullptr);
+  QSignalSpy resetSpy(model, &QAbstractListModel::modelReset);
+  QSignalSpy insertSpy(model, &QAbstractListModel::rowsInserted);
+  QSignalSpy changedSpy(model, &QAbstractListModel::dataChanged);
+  QSignalSpy messagesSpy(aiVm, SIGNAL(messagesChanged()));
+  QSignalSpy thinkingSpy(aiRuntime, &OWzx::NativeAiAgentRuntime::thinkingDelta);
+  QSignalSpy draftSpy(aiRuntime, &OWzx::NativeAiAgentRuntime::toolDraftProgress);
+  QSignalSpy answerSpy(aiRuntime, &OWzx::NativeAiAgentRuntime::assistantDelta);
+
+  // Round 1: 2000 thinking deltas (12 KB trace), then a 128 KB tool-argument
+  // draft delivered as 500 parser-threshold partials, then stop_reason
+  // tool_use. Round 2: 1000 assistant deltas (12 KB answer) + end_turn.
+  constexpr int kThinkingEvents = 2000;
+  constexpr int kDraftPartials = 500;
+  constexpr int kAnswerEvents = 1000;
+  constexpr int kPartialBytes = 256;
+  const QString thinkingUnit = QStringLiteral("思考链");
+  const QString thinkingDelta = thinkingUnit.repeated(2); // 6 chars per event
+  const QString answerUnit = QStringLiteral("答复推进");
+  const QString answerDelta = answerUnit.repeated(3); // 12 chars per event
+  const QString argHead = QStringLiteral("{\"note\":\"");
+  const QString argTail = QStringLiteral("\"}");
+  const int argXTotal = kDraftPartials * kPartialBytes - argHead.size() - argTail.size();
+  const QString argRaw = argHead + QString(argXTotal, QLatin1Char('x')) + argTail;
+
+  const auto inputJsonDeltaEvent = [](const QString &rawPartial) {
+    // Escape the raw partial for embedding inside a JSON string literal.
+    QByteArray escaped;
+    const QByteArray utf8 = rawPartial.toUtf8();
+    escaped.reserve(utf8.size() + 8);
+    for (char c : utf8) {
+      if (c == '"' || c == '\\')
+        escaped += '\\';
+      escaped += c;
+    }
+    return QByteArray("event: content_block_delta\n"
+                      "data: {\"type\":\"content_block_delta\",\"index\":1,"
+                      "\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"")
+        + escaped + "\"}}\n\n";
+  };
+
+  QByteArray round1;
+  round1 += "event: content_block_start\n"
+            "data: {\"type\":\"content_block_start\",\"index\":0,"
+            "\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n";
+  for (int i = 0; i < kThinkingEvents; ++i) {
+    round1 += "event: content_block_delta\n"
+              "data: {\"type\":\"content_block_delta\",\"index\":0,"
+              "\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\""
+        + thinkingDelta.toUtf8() + "\"}}\n\n";
+  }
+  round1 += "event: content_block_start\n"
+            "data: {\"type\":\"content_block_start\",\"index\":1,"
+            "\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_flood\","
+            "\"name\":\"get_app_state\",\"input\":{}}}\n\n";
+  int xFed = 0;
+  for (int i = 0; i < kDraftPartials; ++i) {
+    QString raw;
+    if (i == 0) {
+      raw = argHead + QString(kPartialBytes - argHead.size(), QLatin1Char('x'));
+    } else if (i == kDraftPartials - 1) {
+      raw = QString(argXTotal - xFed, QLatin1Char('x')) + argTail;
+    } else {
+      raw = QString(kPartialBytes, QLatin1Char('x'));
+    }
+    xFed += raw.size();
+    round1 += inputJsonDeltaEvent(raw);
+  }
+  round1 += "event: message_delta\n"
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n";
+
+  QByteArray round2;
+  round2 += "event: content_block_start\n"
+            "data: {\"type\":\"content_block_start\",\"index\":0,"
+            "\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
+  for (int i = 0; i < kAnswerEvents; ++i) {
+    round2 += "event: content_block_delta\n"
+              "data: {\"type\":\"content_block_delta\",\"index\":0,"
+              "\"delta\":{\"type\":\"text_delta\",\"text\":\""
+        + answerDelta.toUtf8() + "\"}}\n\n";
+  }
+  round2 += "event: message_delta\n"
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n";
+
+  int round = 0;
+  aiRuntime->setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+          -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        const int cur = ++round;
+        onChunk(cur == 1 ? round1 : round2);
+        onFinished(200, {});
+        return {};
+      });
+
+  QElapsedTimer wall;
+  wall.start();
+  bool ok = false;
+  QVERIFY(QMetaObject::invokeMethod(aiVm, "sendMessage", Q_RETURN_ARG(bool, ok),
+                                    Q_ARG(QString, QStringLiteral("极端压力测试"))));
+  QVERIFY(ok);
+  const qint64 elapsedMs = wall.elapsed();
+  QVERIFY2(elapsedMs < 2000,
+           qPrintable(QStringLiteral("3500-event flood took %1 ms on the GUI thread")
+                          .arg(elapsedMs)));
+
+  // Every flood event reached the viewmodel...
+  QCOMPARE(thinkingSpy.size(), kThinkingEvents);
+  QCOMPARE(draftSpy.size(), kDraftPartials);
+  QCOMPARE(answerSpy.size(), kAnswerEvents);
+  // ...and the parser's tail preview stays capped at 240 chars, exact bytes.
+  QCOMPARE(draftSpy.last().at(2).toInt(), kDraftPartials * kPartialBytes);
+  QCOMPARE(draftSpy.last().at(3).toString(), argRaw.right(240));
+  // ...yet coalescing kept the QML-side churn far below the event count.
+  QVERIFY2(changedSpy.size() <= 60,
+           qPrintable(QStringLiteral("flood must coalesce: %1 dataChanged for %2 events")
+                          .arg(changedSpy.size())
+                          .arg(kThinkingEvents + kDraftPartials + kAnswerEvents)));
+  QVERIFY2(messagesSpy.size() <= 12,
+           qPrintable(QStringLiteral("flood must not churn messagesChanged: %1")
+                          .arg(messagesSpy.size())));
+  QCOMPARE(resetSpy.size(), 0);
+  QCOMPARE(insertSpy.size(), 4); // user + thinking + draft card + assistant
+  QVERIFY(!aiVm->property("busy").toBool());
+
+  // Lossless finals: exact 12 KB thinking trace (under the 16 KB cap), exact
+  // 12 KB answer, single upgraded tool card with the exact byte total.
+  const QString expectedThinking = thinkingUnit.repeated(kThinkingEvents * 2);
+  const QString expectedAnswer = answerUnit.repeated(kAnswerEvents * 3);
+  int thinkingRows = 0;
+  int toolRows = 0;
+  int assistantRows = 0;
+  for (int i = 0; i < model->rowCount(); ++i) {
+    const QVariantMap entry = model->index(i, 0).data(Qt::UserRole + 1).toMap(); // EntryRole
+    const QString kind = entry.value(QStringLiteral("kind")).toString();
+    if (kind == QLatin1String("thinking")) {
+      ++thinkingRows;
+      QCOMPARE(entry.value(QStringLiteral("text")).toString(), expectedThinking);
+      QVERIFY(entry.value(QStringLiteral("collapsed")).toBool());
+      QVERIFY(!entry.value(QStringLiteral("streaming")).toBool());
+    } else if (kind == QLatin1String("tool")) {
+      ++toolRows;
+      QCOMPARE(entry.value(QStringLiteral("draftBytes")).toInt(),
+               kDraftPartials * kPartialBytes);
+      QVERIFY(entry.value(QStringLiteral("toolOk")).toBool());
+      QVERIFY(!entry.value(QStringLiteral("drafting")).toBool());
+    } else if (kind == QLatin1String("assistant")) {
+      ++assistantRows;
+      QCOMPARE(entry.value(QStringLiteral("text")).toString(), expectedAnswer);
+      QVERIFY(!entry.value(QStringLiteral("streaming")).toBool());
+    }
+  }
+  QCOMPARE(thinkingRows, 1);
+  QCOMPARE(toolRows, 1);
+  QCOMPARE(assistantRows, 1);
 }
 
 namespace {
