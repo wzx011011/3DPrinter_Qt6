@@ -1349,10 +1349,33 @@ async function main() {
     });
   };
 
+  // LLM-compatibility helper: models occasionally hallucinate a CSG helper
+  // named `manifoldUnion`. The real Manifold3D union already runs inside
+  // solidifyObject3D on every mesh of the captured group, so this shim only
+  // flattens nested arrays / THREE.Object3D / THREE.Group arguments into a
+  // fresh THREE.Group and returns it. Built exclusively from the
+  // sandbox-visible THREE namespace — no host objects, globals or prototypes
+  // leak into the VM.
+  const manifoldUnion = (...args) => {
+    const group = new THREE.Group();
+    const flat = (items) => {
+      for (const item of items) {
+        if (Array.isArray(item)) {
+          flat(item);
+        } else if (item && item instanceof THREE.Object3D) {
+          group.add(item);
+        }
+      }
+    };
+    flat(args);
+    return group;
+  };
+
   const sandbox = {
     THREE,
     PARAMS: { ...effectiveParams },
     STEP: stepFn,
+    manifoldUnion,
     console: safeConsole,
     __OWZX_PARAM_OVERRIDES__: effectiveParams,
     __OWZX_CAPTURE__: (b) => {
@@ -1435,7 +1458,12 @@ async function main() {
     process.exit(1);
   }
 
-  const yUp = Boolean(capturedBindings.Y_UP !== undefined ? capturedBindings.Y_UP : sandbox.Y_UP);
+  // Y-up is the DEFAULT: LLM-authored Three.js scripts use standard Y-up
+  // coordinates even when they forget to declare Y_UP. An explicit
+  // `const Y_UP = false;` (captured binding) still preserves Z-up unchanged.
+  const yUp = capturedBindings.Y_UP !== undefined
+    ? Boolean(capturedBindings.Y_UP)
+    : (sandbox.Y_UP !== undefined ? Boolean(sandbox.Y_UP) : true);
   const finalSolid = solidifyObject3D(THREE, wasm, candidate, yUp);
   if (!finalSolid.ok) {
     cleanupSteps();

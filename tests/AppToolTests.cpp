@@ -1031,104 +1031,145 @@ void AppToolTests::anthropicSseParserCapturesThinkingBlocks() {
 }
 
 void AppToolTests::anthropicMultiTurnReplaysThinkingBlocksInHistory() {
-  OWzx::NativeAiAgentRuntime runtime(registry_.get());
-  OWzx::NativeAiAgentRuntime::Config cfg;
-  cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
-  cfg.apiKey = QStringLiteral("test-key");
-  cfg.model = QStringLiteral("glm-5.3-flash");
-  runtime.configure(cfg);
-  QVERIFY(runtime.start());
+  // Canned 3-round Anthropic SSE conversation: turn 1 = thinking + tool_use,
+  // turn 2 = thinking + text after tool results, turn 3 = plain text. The
+  // SAME payloads run against three model families; only the runtime's
+  // thinking-mode payload policy may differ between them.
+  const auto runConversation = [this](const QString &model, QList<QByteArray> *bodiesOut) -> void {
+    OWzx::NativeAiAgentRuntime runtime(registry_.get());
+    OWzx::NativeAiAgentRuntime::Config cfg;
+    cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+    cfg.apiKey = QStringLiteral("test-key");
+    cfg.model = model;
+    runtime.configure(cfg);
+    QVERIFY(runtime.start());
 
-  int round = 0;
-  QList<QByteArray> bodies;
-  runtime.setRequestSenderForTest(
-      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
-          const QByteArray &body,
-          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
-          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
-          -> OWzx::NativeAiAgentRuntime::AbortCallback {
-        bodies.append(body);
-        const int cur = ++round;
-        if (cur == 1) {
-          // First turn: thinking, then a tool call (the CAD-build pattern).
-          onChunk("event: content_block_start\n"
-                  "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n"
-                  "event: content_block_delta\n"
-                  "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"先查状态再回答\"}}\n\n"
-                  "event: content_block_delta\n"
-                  "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sigZ-ABC\"}}\n\n"
-                  "event: content_block_start\n"
-                  "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_glm1\",\"name\":\"get_app_state\",\"input\":{}}}\n\n"
-                  "event: message_delta\n"
-                  "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n");
-        } else if (cur == 2) {
-          // Second model step: thinking plus the final answer.
-          onChunk("event: content_block_start\n"
-                  "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n"
-                  "event: content_block_delta\n"
-                  "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"工具结果正常\"}}\n\n"
-                  "event: content_block_delta\n"
-                  "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sigZ-DEF\"}}\n\n"
-                  "event: content_block_start\n"
-                  "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
-                  "event: content_block_delta\n"
-                  "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"状态良好\"}}\n\n"
-                  "event: message_delta\n"
-                  "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n");
-        } else {
-          // Follow-up question (the failing scenario): plain text answer.
-          onChunk("event: content_block_start\n"
-                  "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"可以\"}}\n\n"
-                  "event: message_delta\n"
-                  "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n");
-        }
-        onFinished(200, {});
-        return {};
-      });
+    int round = 0;
+    QList<QByteArray> &bodies = *bodiesOut;
+    runtime.setRequestSenderForTest(
+        [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+            const QByteArray &body,
+            OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+            OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+            -> OWzx::NativeAiAgentRuntime::AbortCallback {
+          bodies.append(body);
+          const int cur = ++round;
+          if (cur == 1) {
+            // First turn: thinking, then a tool call (the CAD-build pattern).
+            onChunk("event: content_block_start\n"
+                    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n"
+                    "event: content_block_delta\n"
+                    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"先查状态再回答\"}}\n\n"
+                    "event: content_block_delta\n"
+                    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sigZ-ABC\"}}\n\n"
+                    "event: content_block_start\n"
+                    "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_glm1\",\"name\":\"get_app_state\",\"input\":{}}}\n\n"
+                    "event: message_delta\n"
+                    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n");
+          } else if (cur == 2) {
+            // Second model step: thinking plus the final answer.
+            onChunk("event: content_block_start\n"
+                    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n"
+                    "event: content_block_delta\n"
+                    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"工具结果正常\"}}\n\n"
+                    "event: content_block_delta\n"
+                    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sigZ-DEF\"}}\n\n"
+                    "event: content_block_start\n"
+                    "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+                    "event: content_block_delta\n"
+                    "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"状态良好\"}}\n\n"
+                    "event: message_delta\n"
+                    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n");
+          } else {
+            // Follow-up question (the failing scenario): plain text answer.
+            onChunk("event: content_block_start\n"
+                    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"可以\"}}\n\n"
+                    "event: message_delta\n"
+                    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n");
+          }
+          onFinished(200, {});
+          return {};
+        });
 
-  QSignalSpy done(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
-  QSignalSpy errors(&runtime, &OWzx::NativeAiAgentRuntime::chatError);
+    QSignalSpy done(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+    QSignalSpy errors(&runtime, &OWzx::NativeAiAgentRuntime::chatError);
 
-  QVERIFY(runtime.sendMessage(QStringLiteral("查看当前状态")));
-  QCOMPARE(round, 2);
-  QCOMPARE(done.size(), 1);
-  QVERIFY(!done.takeFirst().first().toBool());
-  QVERIFY(errors.isEmpty());
+    QVERIFY(runtime.sendMessage(QStringLiteral("查看当前状态")));
+    QCOMPARE(round, 2);
+    QCOMPARE(done.size(), 1);
+    QVERIFY(!done.takeFirst().first().toBool());
+    QVERIFY(errors.isEmpty());
 
-  // The second request must replay turn-1 thinking (with signature) ahead of
-  // its tool_use block, alongside the thinking config and tool_result.
-  const QByteArray body2 = bodies.at(1);
-  QVERIFY2(body2.contains("sigZ-ABC"),
-           "multi-turn request must replay the prior thinking block");
-  QVERIFY2(body2.contains("先查状态再回答"),
-           "replayed thinking must keep the reasoning text");
-  QVERIFY(body2.contains("\"budget_tokens\""));
-  QVERIFY(body2.contains("\"tool_result\""));
-  QVERIFY2(body2.indexOf("sigZ-ABC") < body2.indexOf("\"tool_use\""),
-           "thinking blocks must precede tool_use in the assistant message");
+    // Follow-up user turn (the reported failure scenario in production).
+    QVERIFY(runtime.sendMessage(QStringLiteral("能不能用相同的方法生成一个功夫熊猫")));
+    QCOMPARE(round, 3);
+    QCOMPARE(done.size(), 1);
+    QVERIFY(!done.takeFirst().first().toBool());
+    QVERIFY(errors.isEmpty());
+  };
 
-  // Follow-up user turn (the reported failure): history thinking is replayed.
-  QVERIFY(runtime.sendMessage(QStringLiteral("能不能用相同的方法生成一个功夫熊猫")));
-  QCOMPARE(round, 3);
-  QCOMPARE(done.size(), 1);
-  QVERIFY(!done.takeFirst().first().toBool());
-  QVERIFY(errors.isEmpty());
-  const QByteArray body3 = bodies.at(2);
-  QVERIFY2(body3.contains("sigZ-ABC") && body3.contains("sigZ-DEF"),
-           "follow-up turn must still replay both prior thinking blocks");
+  // (a) Anthropic extended-thinking model: capped budget_tokens on every
+  // request, plus full thinking-block replay ahead of text/tool_use blocks.
+  {
+    QList<QByteArray> bodies;
+    runConversation(QStringLiteral("claude-sonnet-4-20250514"), &bodies);
+    const QByteArray body1 = bodies.at(0);
+    QVERIFY(body1.contains("\"budget_tokens\""));
+    QVERIFY(body1.contains("\"type\":\"enabled\""));
+    // The second request must replay turn-1 thinking (with signature) ahead
+    // of its tool_use block, alongside the thinking config and tool_result.
+    const QByteArray body2 = bodies.at(1);
+    QVERIFY2(body2.contains("sigZ-ABC"),
+             "multi-turn request must replay the prior thinking block");
+    QVERIFY2(body2.contains("先查状态再回答"),
+             "replayed thinking must keep the reasoning text");
+    QVERIFY(body2.contains("\"budget_tokens\""));
+    QVERIFY(body2.contains("\"tool_result\""));
+    QVERIFY2(body2.indexOf("sigZ-ABC") < body2.indexOf("\"tool_use\""),
+             "thinking blocks must precede tool_use in the assistant message");
+    const QByteArray body3 = bodies.at(2);
+    QVERIFY2(body3.contains("sigZ-ABC") && body3.contains("sigZ-DEF"),
+             "follow-up turn must still replay both prior thinking blocks");
+    QVERIFY(body3.contains("\"budget_tokens\""));
+  }
 
-  // With extended thinking disabled for the model, no thinking blocks may be
-  // sent back to the endpoint.
-  cfg.model = QStringLiteral("text-only-model");
-  runtime.configure(cfg);
-  QVERIFY(runtime.sendMessage(QStringLiteral("换个模型再问一次")));
-  QCOMPARE(round, 4);
-  const QByteArray body4 = bodies.at(3);
-  QVERIFY2(!body4.contains("sigZ-"), "non-thinking models must not replay thinking blocks");
-  QVERIFY(!body4.contains("budget_tokens"));
-  QCOMPARE(done.size(), 1);
-  QVERIFY(!done.takeFirst().first().toBool());
-  QVERIFY(errors.isEmpty());
+  // (b) Zhipu GLM reasoning model: its Anthropic proxy ignores budget_tokens
+  // and unbounded thinking burns the whole max_tokens before any tool call,
+  // so the runtime must send an explicit {"type":"disabled"} (no budget) and
+  // must NOT replay captured thinking blocks back to the endpoint.
+  {
+    QList<QByteArray> bodies;
+    runConversation(QStringLiteral("glm-5.3-flash"), &bodies);
+    const QByteArray body1 = bodies.at(0);
+    QVERIFY2(body1.contains("\"thinking\":{\"type\":\"disabled\"}"),
+             "GLM requests must explicitly disable thinking");
+    QVERIFY(!body1.contains("budget_tokens"));
+    const QByteArray body2 = bodies.at(1);
+    QVERIFY2(!body2.contains("sigZ-"),
+             "GLM must not replay thinking blocks while thinking is disabled");
+    QVERIFY(!body2.contains("budget_tokens"));
+    QVERIFY(body2.contains("\"tool_result\""));
+    const QByteArray body3 = bodies.at(2);
+    QVERIFY(!body3.contains("sigZ-"));
+    QVERIFY(!body3.contains("budget_tokens"));
+    QVERIFY(body3.contains("\"thinking\":{\"type\":\"disabled\"}"));
+  }
+
+  // (c) Plain non-thinking model: no "thinking" key, no budget, no replay.
+  {
+    QList<QByteArray> bodies;
+    runConversation(QStringLiteral("text-only-model"), &bodies);
+    const QByteArray body1 = bodies.at(0);
+    QVERIFY2(!body1.contains("\"thinking\""),
+             "plain models must not receive a thinking config");
+    QVERIFY(!body1.contains("budget_tokens"));
+    QVERIFY(!body1.contains("sigZ-"));
+    const QByteArray body2 = bodies.at(1);
+    QVERIFY(!body2.contains("\"thinking\""));
+    QVERIFY(!body2.contains("budget_tokens"));
+    QVERIFY2(!body2.contains("sigZ-"),
+             "non-thinking models must not replay thinking blocks");
+  }
 }
 
 void AppToolTests::anthropicThinkingOnlyTruncationSurfacesStopReason() {

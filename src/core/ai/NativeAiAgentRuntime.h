@@ -176,9 +176,13 @@ private:
   // parsers so thinking/text/tool-draft signals behave identically.
   SseStreamCallbacks streamCallbacksForToken(quint64 token);
   QByteArray buildRequestPayload(AiApiProtocol proto) const;
-  // GLM reasoning models always emit thinking blocks; extended thinking is
-  // enabled for them and their thinking blocks must be replayed in history.
-  bool thinkingEnabledForModel() const;
+  // Per-model thinking policy for Anthropic-protocol requests. Enabled =
+  // send thinking:{type:enabled, budget_tokens:2048} and replay prior
+  // thinking blocks; Disabled = send thinking:{type:disabled} (no budget)
+  // and never replay thinking blocks; Omit = no "thinking" key and no
+  // replay. See thinkingModeForModel() for the per-family mapping.
+  enum class ThinkingMode { Omit, Disabled, Enabled };
+  ThinkingMode thinkingModeForModel() const;
   QJsonArray buildAnthropicTools() const;
   QJsonArray buildOpenAiTools() const;
   QJsonArray buildAnthropicMessages() const;

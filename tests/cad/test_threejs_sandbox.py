@@ -33,7 +33,10 @@ HAS_THREEJS_SANDBOX = _threejs_packages_ready()
 
 # Stylized parametric Mecha Robot composed of 19 overlapping Three.js primitives
 # (boxes, cylinders, spheres, cones, torus, icosahedron, and mirrored limbs).
+# Authored in Z-up coordinates (Z = height): Y_UP must stay EXPLICITLY false,
+# because an undeclared Y_UP now defaults to true in the runner.
 MECHA_SCRIPT = """
+const Y_UP = false;
 const PARAMS = {
   torso_width: 34.0,   // min=24, max=60, step=1, unit=mm, label=Torso Width
   torso_height: 36.0,  // min=24, max=60, step=1, unit=mm, label=Torso Height
@@ -291,6 +294,84 @@ const RESULT = g;
             self.assertAlmostEqual(geo["sizeMm"]["z"], 40.0, places=1)
             self.assertAlmostEqual(geo["sizeMm"]["x"], 24.0, places=0)
             self.assertAlmostEqual(geo["bboxMinMm"][2], 0.0, places=3)
+
+    @unittest.skipUnless(HAS_THREEJS_SANDBOX, "three / manifold-3d not installed in ~/.cache/owzx-threejs-sandbox")
+    def test_yup_defaults_to_true_when_undeclared(self) -> None:
+        # Regression: an LLM script with NO Y_UP declaration is standard Y-up
+        # Three.js. The runner must default to Y-up and export the part
+        # upright: a cylinder authored tall along Y (height 40, diameter 10)
+        # exports with sizeMm.z ~= 40 and its base grounded on Z=0.
+        undeclared_yup_script = """
+const PARAMS = { radius: 5, height: 40 }; // min=2, max=10, step=0.5, unit=mm, label=Radius
+const g = new THREE.Group();
+const body = new THREE.Mesh(new THREE.CylinderGeometry(PARAMS.radius, PARAMS.radius, PARAMS.height, 24));
+body.position.set(0, PARAMS.height / 2, 0); // Y-up: Y is the height axis
+g.add(body);
+const RESULT = g;
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            res = run_runner(undeclared_yup_script, tmp, ["--name", "DefaultYUpCylinder"])
+            self.assertTrue(res["ok"], res)
+            geo = res["geometry"]
+            self.assertTrue(geo["watertight"], geo)
+            self.assertEqual(geo["openEdges"], 0, geo)
+            self.assertEqual(geo["nonManifoldEdges"], 0, geo)
+            self.assertAlmostEqual(geo["sizeMm"]["z"], 40.0, places=1, msg=res)
+            self.assertAlmostEqual(geo["sizeMm"]["x"], 10.0, places=0, msg=res)
+            self.assertAlmostEqual(geo["sizeMm"]["y"], 10.0, places=0, msg=res)
+            self.assertAlmostEqual(geo["bboxMinMm"][2], 0.0, places=3, msg=res)
+
+    @unittest.skipUnless(HAS_THREEJS_SANDBOX, "three / manifold-3d not installed in ~/.cache/owzx-threejs-sandbox")
+    def test_yup_false_preserves_zup_coordinates(self) -> None:
+        # An explicit `const Y_UP = false;` must keep Z-up coordinates
+        # unchanged: the same Y-tall cylinder now exports tall along Y
+        # (sizeMm.y ~= 40, sizeMm.z ~= 10 after grounding).
+        zup_script = """
+const Y_UP = false;
+const PARAMS = { radius: 5, height: 40 }; // min=2, max=10, step=0.5, unit=mm, label=Radius
+const g = new THREE.Group();
+const body = new THREE.Mesh(new THREE.CylinderGeometry(PARAMS.radius, PARAMS.radius, PARAMS.height, 24));
+body.position.set(0, PARAMS.height / 2, 0);
+g.add(body);
+const RESULT = g;
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            res = run_runner(zup_script, tmp, ["--name", "ExplicitZUpCylinder"])
+            self.assertTrue(res["ok"], res)
+            geo = res["geometry"]
+            self.assertTrue(geo["watertight"], geo)
+            self.assertEqual(geo["openEdges"], 0, geo)
+            self.assertAlmostEqual(geo["sizeMm"]["y"], 40.0, places=1, msg=res)
+            self.assertAlmostEqual(geo["sizeMm"]["x"], 10.0, places=0, msg=res)
+            self.assertAlmostEqual(geo["sizeMm"]["z"], 10.0, places=0, msg=res)
+            self.assertAlmostEqual(geo["bboxMinMm"][2], 0.0, places=3, msg=res)
+
+    @unittest.skipUnless(HAS_THREEJS_SANDBOX, "three / manifold-3d not installed in ~/.cache/owzx-threejs-sandbox")
+    def test_manifold_union_compat_helper_with_lowercase_result(self) -> None:
+        # LLMs hallucinate a `manifoldUnion(parts)` CSG helper and sometimes
+        # assign the result to lowercase `result`. The sandbox injects a
+        # compatibility shim that flattens arrays / Object3D arguments into a
+        # fresh THREE.Group (real Manifold3D union runs downstream), so the
+        # script must still produce one watertight, grounded solid.
+        compat_script = """
+const PARAMS = { w: 10, h: 20 }; // min=5, max=40, step=1, unit=mm, label=宽度
+const base = new THREE.Mesh(new THREE.BoxGeometry(PARAMS.w, PARAMS.w, PARAMS.w));
+const riser = new THREE.Mesh(new THREE.BoxGeometry(PARAMS.w, PARAMS.h, PARAMS.w));
+riser.position.set(0, PARAMS.h / 2, 0); // overlaps base: base spans y=-5..5, riser y=0..20
+const parts = [base, riser];
+const result = manifoldUnion(parts);
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            res = run_runner(compat_script, tmp, ["--name", "ManifoldUnionCompat"])
+            self.assertTrue(res["ok"], res)
+            geo = res["geometry"]
+            self.assertTrue(geo["watertight"], geo)
+            self.assertEqual(geo["openEdges"], 0, geo)
+            self.assertEqual(geo["nonManifoldEdges"], 0, geo)
+            self.assertEqual(geo["solidCount"], 1, geo)
+            # Default Y-up: base z=-5..5, riser z=0..20 -> union height 25.
+            self.assertAlmostEqual(geo["sizeMm"]["z"], 25.0, places=1, msg=res)
+            self.assertAlmostEqual(geo["bboxMinMm"][2], 0.0, places=3, msg=res)
 
 
 if __name__ == "__main__":

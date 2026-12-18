@@ -302,11 +302,24 @@ void NativeAiAgentRuntime::trimHistory()
   }
 }
 
-bool NativeAiAgentRuntime::thinkingEnabledForModel() const
+NativeAiAgentRuntime::ThinkingMode NativeAiAgentRuntime::thinkingModeForModel() const
 {
   const QString lowerModel = m_config.model.toLower();
-  return lowerModel.contains(QLatin1String("glm-5"))
-      || lowerModel.contains(QLatin1String("glm-4.5"));
+  // Zhipu GLM reasoning models on the Anthropic-compatible endpoint: their
+  // proxy IGNORES thinking.budget_tokens (an enabled+budget request burned
+  // 29k chars / 92 s of thinking -> stop_reason=max_tokens with zero tool
+  // calls), and omitting the key still defaults glm-5* to thinking ON.
+  // Explicitly disabling thinking is the only reliable fast path.
+  if (lowerModel.contains(QLatin1String("glm-5"))
+      || lowerModel.contains(QLatin1String("glm-4.5")))
+    return ThinkingMode::Disabled;
+  // Anthropic extended-thinking models keep the capped budget + replay.
+  if (lowerModel.contains(QLatin1String("claude-3-7"))
+      || lowerModel.contains(QLatin1String("claude-sonnet-4"))
+      || lowerModel.contains(QLatin1String("claude-opus-4")))
+    return ThinkingMode::Enabled;
+  // Plain models: neither a thinking config nor thinking-block replay.
+  return ThinkingMode::Omit;
 }
 
 QJsonArray NativeAiAgentRuntime::buildAnthropicTools() const
@@ -409,9 +422,10 @@ QJsonArray NativeAiAgentRuntime::buildAnthropicMessages() const
     } else if (turn.role == QLatin1String("assistant")) {
       QJsonArray blocks;
       // Extended thinking requires replaying each assistant turn's thinking
-      // blocks (with signature) before its text and tool_use blocks; dropping
-      // them makes the next multi-turn request invalid on GLM endpoints.
-      if (thinkingEnabledForModel()) {
+      // blocks (with signature) before its text and tool_use blocks — but
+      // only while thinking is Enabled: providers reject or ignore thinking
+      // blocks when thinking is disabled, and plain models never emitted any.
+      if (thinkingModeForModel() == ThinkingMode::Enabled) {
         for (const QJsonValue &block : std::as_const(turn.thinkingBlocks))
           blocks.append(block);
       }
@@ -578,13 +592,28 @@ QByteArray NativeAiAgentRuntime::buildRequestPayload(AiApiProtocol proto) const
 
   if (proto == AiApiProtocol::Anthropic) {
     root.insert(QStringLiteral("max_tokens"), 16384);
-    if (thinkingEnabledForModel()) {
-      // Cap extended thinking budget on GLM reasoning models so CAD tool calls
-      // stay fast (~25-40s) instead of exhausting max_tokens inside thinking.
+    switch (thinkingModeForModel()) {
+    case ThinkingMode::Enabled: {
+      // Cap extended thinking budget so CAD tool calls stay fast (~25-40s)
+      // instead of exhausting max_tokens inside thinking.
       QJsonObject thinking;
       thinking.insert(QStringLiteral("type"), QStringLiteral("enabled"));
       thinking.insert(QStringLiteral("budget_tokens"), 2048);
       root.insert(QStringLiteral("thinking"), thinking);
+      break;
+    }
+    case ThinkingMode::Disabled: {
+      // Zhipu's Anthropic proxy ignores budget_tokens, so the only way to
+      // keep GLM reasoning models from burning the whole max_tokens inside
+      // thinking is an explicit disabled flag (never send a budget here).
+      QJsonObject thinking;
+      thinking.insert(QStringLiteral("type"), QStringLiteral("disabled"));
+      root.insert(QStringLiteral("thinking"), thinking);
+      break;
+    }
+    case ThinkingMode::Omit:
+      // Plain models: no "thinking" key at all.
+      break;
     }
     root.insert(QStringLiteral("system"), effectiveSystemPrompt());
     root.insert(QStringLiteral("messages"), buildAnthropicMessages());
