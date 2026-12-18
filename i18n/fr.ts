@@ -9379,6 +9379,46 @@ Deleting il va break those components et mark le mélangé rows comme invalid. C
         <source>设备后端</source>
         <translation>Backend d'appareils</translation>
     </message>
+    <message>
+        <source>内置浏览器组件不可用，无法在应用内打开打印机 WebUI</source>
+        <translation>Le composant de navigateur intégré est indisponible ; la WebUI de l'imprimante ne peut pas être ouverte dans l'application.</translation>
+    </message>
+    <message>
+        <source>刷新</source>
+        <translation>Recharger</translation>
+    </message>
+    <message>
+        <source>后退</source>
+        <translation>Précédent</translation>
+    </message>
+    <message>
+        <source>在外部浏览器中打开</source>
+        <translation>Ouvrir dans le navigateur externe</translation>
+    </message>
+    <message>
+        <source>地址无效 — 仅支持 http:// 或 https://</source>
+        <translation>Adresse non valide — seuls http:// ou https:// sont pris en charge</translation>
+    </message>
+    <message>
+        <source>当前设备没有可用的 WebUI 地址</source>
+        <translation>Aucune adresse WebUI disponible pour cet appareil</translation>
+    </message>
+    <message>
+        <source>打印机 WebUI 地址（http:// 或 https://）</source>
+        <translation>Adresse WebUI de l'imprimante (http:// ou https://)</translation>
+    </message>
+    <message>
+        <source>控制台</source>
+        <translation>Console</translation>
+    </message>
+    <message>
+        <source>请先选择一台局域网设备</source>
+        <translation>Sélectionnez d'abord un appareil LAN</translation>
+    </message>
+    <message>
+        <source>默认</source>
+        <translation>Par défaut</translation>
+    </message>
 </context>
     <context>
         <name>MoveSlider</name>
@@ -25973,6 +26013,13 @@ Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configurat
     <message>
         <source>project_file start requires a device-side url</source>
         <translation>Le démarrage project_file nécessite une URL côté appareil</translation>
+    </message>
+</context>
+<context>
+    <name>MonitorWebUiPanel</name>
+    <message>
+        <source>页面加载失败</source>
+        <translation>Échec du chargement de la page</translation>
     </message>
 </context>
 </TS>

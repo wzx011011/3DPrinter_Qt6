@@ -159,6 +159,12 @@ qt_add_qml_module(owzx_qml
         dialogs/CrealityLoginDialog.qml
         dialogs/CloudDownloadDialog.qml
         panels/ModelLibraryPanel.qml
+        # feature/monitor-embedded-webui (AJ): embedded printer WebUI console
+        # (Fluidd / Mainsail / Moonraker / OctoPrint). QtWebEngine import lives
+        # HERE and only here on the device page — MonitorPage reaches it via a
+        # source-URL Loader, so WebEngine-less builds / offscreen tests never
+        # parse this file.
+        panels/MonitorWebUiPanel.qml
         dialogs/ConfigWizardDialog.qml
         dialogs/BedShapeDialog.qml
         dialogs/EditGCodeDialog.qml

@@ -9399,6 +9399,46 @@ Deleting it will break those components and mark the mixed rows as invalid. Cont
         <source>设备后端</source>
         <translation>Device backend</translation>
     </message>
+    <message>
+        <source>内置浏览器组件不可用，无法在应用内打开打印机 WebUI</source>
+        <translation>The embedded browser component is unavailable; the printer WebUI cannot be opened in-app.</translation>
+    </message>
+    <message>
+        <source>刷新</source>
+        <translation>Reload</translation>
+    </message>
+    <message>
+        <source>后退</source>
+        <translation>Back</translation>
+    </message>
+    <message>
+        <source>在外部浏览器中打开</source>
+        <translation>Open in external browser</translation>
+    </message>
+    <message>
+        <source>地址无效 — 仅支持 http:// 或 https://</source>
+        <translation>Invalid address — only http:// or https:// is supported</translation>
+    </message>
+    <message>
+        <source>当前设备没有可用的 WebUI 地址</source>
+        <translation>No WebUI address available for this device</translation>
+    </message>
+    <message>
+        <source>打印机 WebUI 地址（http:// 或 https://）</source>
+        <translation>Printer WebUI address (http:// or https://)</translation>
+    </message>
+    <message>
+        <source>控制台</source>
+        <translation>Console</translation>
+    </message>
+    <message>
+        <source>请先选择一台局域网设备</source>
+        <translation>Select a LAN device first</translation>
+    </message>
+    <message>
+        <source>默认</source>
+        <translation>Default</translation>
+    </message>
 </context>
     <context>
         <name>MoveSlider</name>
@@ -25892,6 +25932,13 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
     <message>
         <source>project_file start requires a device-side url</source>
         <translation>project_file start requires a device-side url</translation>
+    </message>
+</context>
+<context>
+    <name>MonitorWebUiPanel</name>
+    <message>
+        <source>页面加载失败</source>
+        <translation>Failed to load page</translation>
     </message>
 </context>
 </TS>

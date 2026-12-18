@@ -28,6 +28,81 @@ Item {
     // ("New Group1" per the ref); a real group model arrives later.
     property bool groupExpanded: true
 
+    // ── feature/monitor-embedded-webui (AJ): WebUI 控制台 ────────────────
+    // Embedded printer WebUI (Fluidd / Mainsail / Moonraker / OctoPrint /
+    // Creality …) for the selected LAN device. The URL is derived from
+    // selectedDeviceIp and strictly scheme-gated to http(s):// (everything
+    // else — file:, javascript:, … — is rejected by sanitizeWebUiUrl). The
+    // QtWebEngine view itself lives in panels/MonitorWebUiPanel.qml and is
+    // reached only through a source-URL Loader (the ModelLibraryPanel
+    // pattern): this file never imports QtWebEngine, so a build without the
+    // module (OWZX_ENABLE_WEBENGINE=OFF), a run with OWZX_DISABLE_WEBENGINE=1,
+    // or an absent/invalid URL merely collapses that one Loader into the
+    // honest fallback card — offscreen CTest never loads Chromium.
+
+    // Strict URL gate: returns the URL only when it is (or cleanly becomes)
+    // a http(s):// address with a host; "" for everything else. Bare
+    // host[:port][/path] (the hand-typed case: 192.168.1.50,
+    // 192.168.1.50:4408) is completed to http://; any other explicit scheme
+    // is rejected outright.
+    function sanitizeWebUiUrl(raw) {
+        var s = String(raw || "").trim()
+        if (s === "")
+            return ""
+        var candidate = s
+        if (!/^https?:\/\//i.test(candidate)) {
+            // Any other explicit scheme (file:, javascript:, data:, ftp:)
+            // never passes; only a bare authority is completed to http.
+            if (/^[a-zA-Z][a-zA-Z0-9+.\-]*:/.test(candidate))
+                return ""
+            candidate = "http://" + candidate
+        }
+        var m = /^https?:\/\/([^\/?#]+)(?:[\/?#].*)?$/i.exec(candidate)
+        if (!m)
+            return ""
+        // authority = host[:port]: no userinfo (@), no whitespace.
+        var authority = m[1]
+        if (authority === "" || /[\s@\\]/.test(authority)
+                || authority.charAt(0) === ":")
+            return ""
+        // Port / IPv6 validation: a plain host[:port] needs a numeric port;
+        // a bracketed IPv6 host ([::1], [::1]:7125) carries its own shape.
+        if (authority.charAt(0) === "[") {
+            if (!/^\[[^\[\]]*\](?::\d{1,5})?$/.test(authority))
+                return ""
+        } else {
+            var colon = authority.lastIndexOf(":")
+            if (colon !== -1
+                    && !/^\d{1,5}$/.test(authority.substring(colon + 1)))
+                return ""
+        }
+        return candidate
+    }
+
+    // Default console URL from the selected device ("" without an IP).
+    readonly property string deviceWebUiUrl:
+        root.monitorVm ? root.sanitizeWebUiUrl(root.monitorVm.selectedDeviceIp)
+                       : ""
+
+    // Address-bar draft; "" = follow the device default. Mid-typing the
+    // draft may be an invalid URL — the console area reacts to the
+    // validated webUiUrl below, while the field keeps showing the raw draft.
+    property string webUiAddressDraft: ""
+
+    // Effective console URL ("" = nothing valid → fallback card).
+    readonly property string webUiUrl: {
+        var draft = root.webUiAddressDraft.trim()
+        return draft === "" ? root.deviceWebUiUrl
+                            : root.sanitizeWebUiUrl(draft)
+    }
+    readonly property bool webUiUrlValid: root.webUiUrl !== ""
+
+    Connections {
+        target: root.monitorVm
+        // Device switch resets the console to the new device's default URL.
+        function onSelectedDeviceChanged() { root.webUiAddressDraft = "" }
+    }
+
     // monitor-7: filtered indices reordered locally by the column headers.
     // Re-evaluates when the filtered count changes; per-device refreshes do
     // not re-sort, so rows do not jump while a print progresses.
@@ -1202,13 +1277,17 @@ Item {
                             // Update(Firmware) / Assistant(HMS) (Monitor.cpp:188-199);
                             // the camera tab stays until monitor-3 is adjudicated,
                             // "更新" slots before HMS to preserve the upstream
-                            // Update-before-HMS order.
+                            // Update-before-HMS order. feature/monitor-embedded-
+                            // webui (AJ) appends the local-only 控制台 (WebUI)
+                            // tab — no upstream analog (upstream embeds no
+                            // device WebUI; see Tab 5 below).
                             model: [
                                 qsTr("状态"),
                                 qsTr("SD 卡"),
                                 qsTr("视频"),
                                 qsTr("更新"),
-                                qsTr("HMS")
+                                qsTr("HMS"),
+                                qsTr("控制台")
                             ]
 
                             delegate: Rectangle {
@@ -2730,6 +2809,231 @@ Item {
                             onClicked: {
                                 for (var i = 0; i < root.monitorVm.selectedHmsCount; ++i)
                                     root.monitorVm.markHmsRead(i)
+                            }
+                        }
+                    }
+
+                    // Tab 5: WebUI 控制台 (feature/monitor-embedded-webui, AJ).
+                    // Embedded printer WebUI for the selected LAN device. The
+                    // QtWebEngine view lives in panels/MonitorWebUiPanel.qml
+                    // and is reached ONLY through this source-URL Loader (the
+                    // ModelLibraryPanel pattern): tab not selected, WebEngine
+                    // disabled/unavailable or URL invalid ⇒ the Loader stays
+                    // inactive, Chromium is never loaded (offscreen CTest
+                    // included), and the fallback card below states it.
+                    Item {
+                        id: webUiTab
+                        objectName: "monitorWebUiTab"
+                        anchors.fill: parent
+                        visible: tabBar.currentIndex === 5
+
+                        // Typed accessor (the panel is an OWzx module type, so
+                        // qmlcachegen/qmllint resolve its members) — lets the
+                        // chrome below drive panel API without Loader.item
+                        // dynamic lookups.
+                        readonly property MonitorWebUiPanel webUiPanel:
+                            webUiLoader.status === Loader.Ready
+                                ? webUiLoader.item as MonitorWebUiPanel : null
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            spacing: Theme.spacingSM
+
+                            // ── Console chrome: 后退 / 刷新 / address bar / 默认 / 外部浏览器 ──
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spacingSM
+
+                                CxButton {
+                                    compact: true
+                                    text: qsTr("后退")
+                                    cxStyle: CxButton.Style.Secondary
+                                    enabled: webUiTab.webUiPanel !== null
+                                             && webUiTab.webUiPanel.canGoBack
+                                    onClicked: if (webUiTab.webUiPanel)
+                                                   webUiTab.webUiPanel.goBackPage()
+                                }
+                                CxButton {
+                                    compact: true
+                                    text: qsTr("刷新")
+                                    cxStyle: CxButton.Style.Secondary
+                                    onClicked: if (webUiTab.webUiPanel)
+                                                   webUiTab.webUiPanel.reloadPage()
+                                }
+
+                                // Editable address bar. It mirrors the console
+                                // state (the raw draft while editing, else the
+                                // effective URL — the device default
+                                // http://<ip> or the last committed edit:
+                                // :4408 Creality Fluidd, :7125 Moonraker,
+                                // :5000 OctoPrint …). The mirror runs through
+                                // a Binding paused while the field has focus —
+                                // user typing writes `text` imperatively and
+                                // would otherwise break a declarative binding,
+                                // leaving the bar stale after 默认/device
+                                // switches.
+                                TextField {
+                                    id: webUiAddressField
+                                    objectName: "monitorWebUiAddressField"
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: Theme.controlHeightSM
+                                    placeholderText: qsTr("打印机 WebUI 地址（http:// 或 https://）")
+                                    color: root.webUiAddressDraft === ""
+                                           || root.webUiUrlValid
+                                           ? Theme.textPrimary : Theme.statusError
+                                    selectByMouse: true
+                                    font.pixelSize: Theme.fontSizeMD
+                                    background: Rectangle {
+                                        radius: Theme.radiusMD
+                                        color: Theme.bgPanel
+                                        border.width: 1
+                                        border.color: webUiAddressField.activeFocus
+                                                      ? Theme.accent : Theme.borderSubtle
+                                    }
+                                    onTextEdited: root.webUiAddressDraft = text
+                                    onAccepted: {
+                                        root.webUiAddressDraft = text
+                                        if (webUiTab.webUiPanel)
+                                            webUiTab.webUiPanel.reloadPage()
+                                    }
+
+                                    Binding {
+                                        target: webUiAddressField
+                                        property: "text"
+                                        value: root.webUiAddressDraft !== ""
+                                               ? root.webUiAddressDraft
+                                               : root.webUiUrl
+                                        when: !webUiAddressField.activeFocus
+                                    }
+                                }
+
+                                // Escape hatch from a mid-edit draft back to
+                                // the device default URL.
+                                CxButton {
+                                    compact: true
+                                    visible: root.webUiAddressDraft !== ""
+                                    text: qsTr("默认")
+                                    cxStyle: CxButton.Style.Secondary
+                                    onClicked: root.webUiAddressDraft = ""
+                                }
+
+                                CxButton {
+                                    compact: true
+                                    text: qsTr("在外部浏览器中打开")
+                                    enabled: root.webUiUrlValid
+                                    cxStyle: CxButton.Style.Secondary
+                                    onClicked: Qt.openUrlExternally(root.webUiUrl)
+                                }
+                            }
+
+                            // ── Console body ──
+                            Item {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+
+                                Loader {
+                                    id: webUiLoader
+                                    objectName: "monitorWebUiLoader"
+                                    anchors.fill: parent
+                                    // The exact ModelLibraryPanel gate: only the
+                                    // explicit tab selection + a real WebEngine +
+                                    // a validated http(s):// URL reach Chromium.
+                                    // Deactivating destroys the view, so leaving
+                                    // the tab unloads the page — Chromium lives
+                                    // strictly on demand.
+                                    active: tabBar.currentIndex === 5
+                                            && Backend.webEngineEnabled
+                                            && root.webUiUrlValid
+                                            && root.monitorVm !== null
+                                    source: Qt.resolvedUrl(
+                                                "../panels/MonitorWebUiPanel.qml")
+                                    onStatusChanged: {
+                                        if (status === Loader.Error)
+                                            console.warn(
+                                                "[MonitorPage] WebUI console:"
+                                                + " QtWebEngine view unavailable"
+                                                + " (runtime import failed)")
+                                    }
+                                    onLoaded: webUiTab.webUiPanel.targetUrl
+                                              = root.webUiUrl
+                                }
+
+                                // targetUrl stays declaratively coupled to the
+                                // effective URL (address-bar edits, device
+                                // switches); the panel navigates on change.
+                                // Stringly target/property — no dynamic member
+                                // access, no binding when the item is gone.
+                                Binding {
+                                    target: webUiLoader.item
+                                    property: "targetUrl"
+                                    value: root.webUiUrl
+                                    when: webUiLoader.status === Loader.Ready
+                                }
+
+                                // ── Honest fallback card: no valid URL, no
+                                // WebEngine (build flag / env / runtime import
+                                // failure ⇒ Loader.Error) — never a fake page.
+                                ColumnLayout {
+                                    anchors.centerIn: parent
+                                    width: Math.min(parent.width - 48, 460)
+                                    spacing: Theme.spacingMD
+                                    visible: !root.webUiUrlValid
+                                             || !Backend.webEngineEnabled
+                                             || webUiLoader.status === Loader.Error
+
+                                    Image {
+                                        Layout.alignment: Qt.AlignHCenter
+                                        width: 48; height: 48
+                                        source: "qrc:/qml/assets/icons/box.svg"
+                                        fillMode: Image.PreserveAspectFit
+                                        smooth: true
+                                        opacity: 0.5
+                                    }
+
+                                    Text {
+                                        Layout.alignment: Qt.AlignHCenter
+                                        Layout.maximumWidth: parent.width
+                                        // Honest state text: which precondition failed.
+                                        text: {
+                                            if (!Backend.webEngineEnabled
+                                                    || webUiLoader.status === Loader.Error)
+                                                return qsTr("内置浏览器组件不可用，无法在应用内打开打印机 WebUI")
+                                            if (root.monitorVm !== null
+                                                    && root.monitorVm.selectedDeviceName === "")
+                                                return qsTr("请先选择一台局域网设备")
+                                            if (root.webUiAddressDraft.trim() !== "")
+                                                return qsTr("地址无效 — 仅支持 http:// 或 https://")
+                                            return qsTr("当前设备没有可用的 WebUI 地址")
+                                        }
+                                        color: Theme.textSecondary
+                                        font.pixelSize: Theme.fontSizeLG
+                                        font.bold: true
+                                        horizontalAlignment: Text.AlignHCenter
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    // The URL stays copyable when only the
+                                    // embedded view is unavailable.
+                                    Text {
+                                        Layout.alignment: Qt.AlignHCenter
+                                        Layout.maximumWidth: parent.width
+                                        visible: root.webUiUrlValid
+                                        text: root.webUiUrl
+                                        color: Theme.textTertiary
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: Theme.fontSizeSM
+                                        horizontalAlignment: Text.AlignHCenter
+                                        wrapMode: Text.WrapAnywhere
+                                    }
+
+                                    CxButton {
+                                        Layout.alignment: Qt.AlignHCenter
+                                        enabled: root.webUiUrlValid
+                                        text: qsTr("在外部浏览器中打开")
+                                        cxStyle: CxButton.Style.Primary
+                                        onClicked: Qt.openUrlExternally(root.webUiUrl)
+                                    }
+                                }
                             }
                         }
                     }

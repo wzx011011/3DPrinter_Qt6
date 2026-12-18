@@ -162,6 +162,12 @@ private slots:
   // across repeated cycles, never leak the shared beginUnsavedDialog gate,
   // and always reopen afterwards.
   void settingsDialogsLifecycleOpenCloseReopen();
+  // feature/monitor-embedded-webui (AJ): the MonitorPage WebUI 控制台 tab —
+  // instantiates cleanly with zero QML warnings, the QtWebEngine view stays
+  // lazy (Loader inactive, no Chromium) until the tab is selected with a
+  // valid http(s):// URL, and the page's scheme gate rejects every
+  // non-http(s) URL.
+  void monitorWebUiConsole();
   void cleanup();
   void cleanupTestCase();
 
@@ -1604,6 +1610,104 @@ void QmlSmokeTests::settingsDialogsLifecycleOpenCloseReopen()
 
   failOnUnexpectedQmlMessages(messagesBefore,
                               "settingsDialogsLifecycleOpenCloseReopen");
+}
+
+void QmlSmokeTests::monitorWebUiConsole()
+{
+  // Same instantiation route as pagesInstantiate's MonitorPage row, plus
+  // the feature/monitor-embedded-webui (AJ) console contract:
+  //   1. the page instantiates with zero QML messages (the 控制台 tab is a
+  //      plain Item — no QtWebEngine import on this file),
+  //   2. the console Loader exists and stays INACTIVE on a fresh page (tab
+  //      not selected + no valid URL), so Chromium is never touched offscreen,
+  //   3. sanitizeWebUiUrl only lets http(s):// with a host through,
+  //   4. the effective URL follows the address-bar draft and falls back to
+  //      the device default when the draft is cleared.
+  const qsizetype messagesBefore = m_qmlMessages.size();
+
+  QQmlComponent component(engine_, QUrl("qrc:/qml/OWzx/pages/MonitorPage.qml"));
+  QVERIFY2(!component.isError(),
+           qPrintable(QStringLiteral("MonitorPage failed to compile: %1")
+                          .arg(component.errorString())));
+
+  std::unique_ptr<QObject> page(component.createWithInitialProperties(
+      QVariantMap{{"monitorVm",
+                   QVariant::fromValue(backendProperty("monitorViewModel"))}}));
+  QVERIFY2(page,
+           qPrintable(QStringLiteral("MonitorPage failed to instantiate: %1")
+                          .arg(component.errorString())));
+
+  auto *webUiTab = page->findChild<QObject *>(QStringLiteral("monitorWebUiTab"));
+  QVERIFY2(webUiTab,
+           "MonitorPage must carry the monitorWebUiTab console tab (Tab 5)");
+  QCOMPARE(webUiTab->property("visible").toBool(), false);
+
+  auto *loader = page->findChild<QObject *>(QStringLiteral("monitorWebUiLoader"));
+  QVERIFY2(loader, "the console WebEngine Loader must exist");
+  QCOMPARE(loader->property("active").toBool(), false);
+  QVERIFY2(page->findChild<QObject *>(QStringLiteral("monitorWebUiAddressField")),
+           "the editable console address bar must exist");
+
+  // Scheme gate: strict http(s)-only. Bare host[:port][/path] completes to
+  // http://; every other explicit scheme (and authority-less/whitespace
+  // hosts) is rejected outright.
+  auto sanitize = [](QObject *pageObj, const QString &raw) {
+    QVariant out;
+    QMetaObject::invokeMethod(pageObj, "sanitizeWebUiUrl",
+                              Q_RETURN_ARG(QVariant, out), Q_ARG(QVariant, raw));
+    return out.toString();
+  };
+  QCOMPARE(sanitize(page.get(), QStringLiteral("192.168.1.50")),
+           QStringLiteral("http://192.168.1.50"));
+  QCOMPARE(sanitize(page.get(), QStringLiteral("192.168.1.50:4408")),
+           QStringLiteral("http://192.168.1.50:4408"));
+  QCOMPARE(sanitize(page.get(), QStringLiteral("printer.local/fluidd")),
+           QStringLiteral("http://printer.local/fluidd"));
+  QCOMPARE(sanitize(page.get(), QStringLiteral("http://192.168.1.50/fluidd")),
+           QStringLiteral("http://192.168.1.50/fluidd"));
+  QCOMPARE(sanitize(page.get(), QStringLiteral("https://192.168.1.50:7125")),
+           QStringLiteral("https://192.168.1.50:7125"));
+  QCOMPARE(sanitize(page.get(), QStringLiteral("[::1]:5000")),
+           QStringLiteral("http://[::1]:5000"));
+  QCOMPARE(sanitize(page.get(), QStringLiteral("[::1]")),
+           QStringLiteral("http://[::1]"));
+  // Non-http(s) schemes — the XSS/file-read gate.
+  QCOMPARE(sanitize(page.get(), QStringLiteral("javascript:alert(1)")),
+           QString());
+  QCOMPARE(sanitize(page.get(), QStringLiteral("file:///etc/passwd")),
+           QString());
+  QCOMPARE(sanitize(page.get(), QStringLiteral("data:text/html,hi")),
+           QString());
+  QCOMPARE(sanitize(page.get(), QStringLiteral("ftp://192.168.1.50")),
+           QString());
+  // Malformed http(s) forms.
+  QCOMPARE(sanitize(page.get(), QStringLiteral("http://")), QString());
+  QCOMPARE(sanitize(page.get(), QStringLiteral("http://bad host")), QString());
+  QCOMPARE(sanitize(page.get(), QStringLiteral("http://user@host")), QString());
+  QCOMPARE(sanitize(page.get(), QStringLiteral("http://host:notaport")),
+           QString());
+  QCOMPARE(sanitize(page.get(), QStringLiteral("http://[::1]:")),
+           QString());
+  QCOMPARE(sanitize(page.get(), QString()), QString());
+
+  // Draft flow: a valid committed edit drives the effective URL; an invalid
+  // draft invalidates it (fallback card state, no silent fallback to a stale
+  // URL); clearing returns to the device default. The test backend has no
+  // devices, so the default is empty (nothing valid) here.
+  page->setProperty("webUiAddressDraft", QStringLiteral("192.168.1.50:4408"));
+  QCOMPARE(page->property("webUiUrl").toString(),
+           QStringLiteral("http://192.168.1.50:4408"));
+  QCOMPARE(page->property("webUiUrlValid").toBool(), true);
+
+  page->setProperty("webUiAddressDraft", QStringLiteral("javascript:x"));
+  QCOMPARE(page->property("webUiUrl").toString(), QString());
+  QCOMPARE(page->property("webUiUrlValid").toBool(), false);
+
+  page->setProperty("webUiAddressDraft", QString());
+  QCOMPARE(page->property("webUiUrl").toString(), QString());
+  QCOMPARE(page->property("webUiUrlValid").toBool(), false);
+
+  failOnUnexpectedQmlMessages(messagesBefore, "monitorWebUiConsole");
 }
 
 int main(int argc, char *argv[])

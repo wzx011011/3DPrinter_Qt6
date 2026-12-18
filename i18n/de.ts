@@ -9379,6 +9379,46 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <source>设备后端</source>
         <translation>Geräte-Backend</translation>
     </message>
+    <message>
+        <source>内置浏览器组件不可用，无法在应用内打开打印机 WebUI</source>
+        <translation>Die integrierte Browserkomponente ist nicht verfügbar; die Drucker-WebUI kann nicht in der App geöffnet werden.</translation>
+    </message>
+    <message>
+        <source>刷新</source>
+        <translation>Neu laden</translation>
+    </message>
+    <message>
+        <source>后退</source>
+        <translation>Zurück</translation>
+    </message>
+    <message>
+        <source>在外部浏览器中打开</source>
+        <translation>Im externen Browser öffnen</translation>
+    </message>
+    <message>
+        <source>地址无效 — 仅支持 http:// 或 https://</source>
+        <translation>Ungültige Adresse — nur http:// oder https:// wird unterstützt</translation>
+    </message>
+    <message>
+        <source>当前设备没有可用的 WebUI 地址</source>
+        <translation>Für dieses Gerät ist keine WebUI-Adresse verfügbar</translation>
+    </message>
+    <message>
+        <source>打印机 WebUI 地址（http:// 或 https://）</source>
+        <translation>WebUI-Adresse des Druckers (http:// oder https://)</translation>
+    </message>
+    <message>
+        <source>控制台</source>
+        <translation>Konsole</translation>
+    </message>
+    <message>
+        <source>请先选择一台局域网设备</source>
+        <translation>Bitte zuerst ein LAN-Gerät auswählen</translation>
+    </message>
+    <message>
+        <source>默认</source>
+        <translation>Standard</translation>
+    </message>
 </context>
     <context>
         <name>MoveSlider</name>
@@ -25973,6 +26013,13 @@ Sie können den Wert von machine_max_acceleration_travel in der Konfiguration Ih
     <message>
         <source>project_file start requires a device-side url</source>
         <translation>project_file-Start erfordert eine geräteseitige URL</translation>
+    </message>
+</context>
+<context>
+    <name>MonitorWebUiPanel</name>
+    <message>
+        <source>页面加载失败</source>
+        <translation>Seite konnte nicht geladen werden</translation>
     </message>
 </context>
 </TS>

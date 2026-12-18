@@ -9379,6 +9379,46 @@ Deleting それ します break those components と mark  混合 rows として
         <source>设备后端</source>
         <translation>デバイスバックエンド</translation>
     </message>
+    <message>
+        <source>内置浏览器组件不可用，无法在应用内打开打印机 WebUI</source>
+        <translation>内蔵ブラウザコンポーネントが利用できないため、プリンターの WebUI をアプリ内で開けません。</translation>
+    </message>
+    <message>
+        <source>刷新</source>
+        <translation>再読み込み</translation>
+    </message>
+    <message>
+        <source>后退</source>
+        <translation>戻る</translation>
+    </message>
+    <message>
+        <source>在外部浏览器中打开</source>
+        <translation>外部ブラウザで開く</translation>
+    </message>
+    <message>
+        <source>地址无效 — 仅支持 http:// 或 https://</source>
+        <translation>アドレスが無効です — http:// または https:// のみ対応しています</translation>
+    </message>
+    <message>
+        <source>当前设备没有可用的 WebUI 地址</source>
+        <translation>このデバイスに利用可能な WebUI アドレスがありません</translation>
+    </message>
+    <message>
+        <source>打印机 WebUI 地址（http:// 或 https://）</source>
+        <translation>プリンター WebUI アドレス（http:// または https://）</translation>
+    </message>
+    <message>
+        <source>控制台</source>
+        <translation>コンソール</translation>
+    </message>
+    <message>
+        <source>请先选择一台局域网设备</source>
+        <translation>先に LAN デバイスを選択してください</translation>
+    </message>
+    <message>
+        <source>默认</source>
+        <translation>デフォルト</translation>
+    </message>
 </context>
     <context>
         <name>MoveSlider</name>
@@ -25973,6 +26013,13 @@ Orcaはプリンターの能力を超えないよう、移動加速度を自動�
     <message>
         <source>project_file start requires a device-side url</source>
         <translation>project_file 開始にはデバイス側 URL が必要です</translation>
+    </message>
+</context>
+<context>
+    <name>MonitorWebUiPanel</name>
+    <message>
+        <source>页面加载失败</source>
+        <translation>ページの読み込みに失敗しました</translation>
     </message>
 </context>
 </TS>

@@ -9379,6 +9379,46 @@ Deleting 그것 합니다 break those components 및 mark  혼합 rows 으로 in
         <source>设备后端</source>
         <translation>장치 백엔드</translation>
     </message>
+    <message>
+        <source>内置浏览器组件不可用，无法在应用内打开打印机 WebUI</source>
+        <translation>내장 브라우저 구성 요소를 사용할 수 없어 프린터 WebUI를 앱 내에서 열 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>刷新</source>
+        <translation>새로 고침</translation>
+    </message>
+    <message>
+        <source>后退</source>
+        <translation>뒤로</translation>
+    </message>
+    <message>
+        <source>在外部浏览器中打开</source>
+        <translation>외부 브라우저에서 열기</translation>
+    </message>
+    <message>
+        <source>地址无效 — 仅支持 http:// 或 https://</source>
+        <translation>잘못된 주소 — http:// 또는 https://만 지원됩니다</translation>
+    </message>
+    <message>
+        <source>当前设备没有可用的 WebUI 地址</source>
+        <translation>이 장치에 사용 가능한 WebUI 주소가 없습니다</translation>
+    </message>
+    <message>
+        <source>打印机 WebUI 地址（http:// 或 https://）</source>
+        <translation>프린터 WebUI 주소(http:// 또는 https://)</translation>
+    </message>
+    <message>
+        <source>控制台</source>
+        <translation>콘솔</translation>
+    </message>
+    <message>
+        <source>请先选择一台局域网设备</source>
+        <translation>먼저 LAN 장치를 선택하세요</translation>
+    </message>
+    <message>
+        <source>默认</source>
+        <translation>기본값</translation>
+    </message>
 </context>
     <context>
         <name>MoveSlider</name>
@@ -25973,6 +26013,13 @@ Orca는 이동 가속 속도를 자동으로 제한하여 프린터의 성능을
     <message>
         <source>project_file start requires a device-side url</source>
         <translation>project_file 시작에는 장치 측 URL이 필요합니다</translation>
+    </message>
+</context>
+<context>
+    <name>MonitorWebUiPanel</name>
+    <message>
+        <source>页面加载失败</source>
+        <translation>페이지를 불러오지 못했습니다</translation>
     </message>
 </context>
 </TS>

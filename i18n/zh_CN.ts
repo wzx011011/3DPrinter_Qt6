@@ -7997,6 +7997,46 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <source>设备后端</source>
         <translation>设备后端</translation>
     </message>
+    <message>
+        <source>内置浏览器组件不可用，无法在应用内打开打印机 WebUI</source>
+        <translation>内置浏览器组件不可用，无法在应用内打开打印机 WebUI</translation>
+    </message>
+    <message>
+        <source>刷新</source>
+        <translation>刷新</translation>
+    </message>
+    <message>
+        <source>后退</source>
+        <translation>后退</translation>
+    </message>
+    <message>
+        <source>在外部浏览器中打开</source>
+        <translation>在外部浏览器中打开</translation>
+    </message>
+    <message>
+        <source>地址无效 — 仅支持 http:// 或 https://</source>
+        <translation>地址无效 — 仅支持 http:// 或 https://</translation>
+    </message>
+    <message>
+        <source>当前设备没有可用的 WebUI 地址</source>
+        <translation>当前设备没有可用的 WebUI 地址</translation>
+    </message>
+    <message>
+        <source>打印机 WebUI 地址（http:// 或 https://）</source>
+        <translation>打印机 WebUI 地址（http:// 或 https://）</translation>
+    </message>
+    <message>
+        <source>控制台</source>
+        <translation>控制台</translation>
+    </message>
+    <message>
+        <source>请先选择一台局域网设备</source>
+        <translation>请先选择一台局域网设备</translation>
+    </message>
+    <message>
+        <source>默认</source>
+        <translation>默认</translation>
+    </message>
 </context>
     <context>
         <name>MoveSlider</name>
@@ -20327,6 +20367,13 @@ Orca将自动限制加速度，以确保不超过打印机的速度限制。
     <message>
         <source>project_file start requires a device-side url</source>
         <translation>启动打印需要设备端文件路径 URL</translation>
+    </message>
+</context>
+<context>
+    <name>MonitorWebUiPanel</name>
+    <message>
+        <source>页面加载失败</source>
+        <translation>页面加载失败</translation>
     </message>
 </context>
 </TS>
