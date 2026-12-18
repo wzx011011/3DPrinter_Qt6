@@ -10,6 +10,15 @@ Item {
     required property var editorVm
     required property var viewport3d
 
+    // §6 topbar/viewport-toolbar audit (2026-12-18): width of the opaque
+    // right-side overlay (the AI chat sidebar, main.qml anchors.right z:50)
+    // that covers the viewport's right edge below the 70px topbar. The
+    // floating strip must fit AND center inside the remaining visible area:
+    // centered on the raw viewport it ran under the panel and its right-end
+    // buttons (Measure/Emboss/Brim ears) were unclickable whenever chat was
+    // open, at every window width.
+    property real rightOverlayWidth: 0
+
     // 2026-10-09 upstream re-alignment: the viewport carries ONE floating,
     // content-width strip pinned top-center, holding the upstream main
     // toolbar and the gizmo row that continues right after it. Upstream
@@ -181,10 +190,14 @@ Item {
         // GLCanvas3D::_check_and_update_toolbar_icon_scale fits the whole
         // row to the available canvas. Scale hit targets with the artwork.
         transformOrigin: Item.Top
-        scale: Math.min(1, Math.max(0, root.width - 16) / width)
+        scale: Math.min(1, Math.max(0, root.width - 16 - root.rightOverlayWidth) / width)
         anchors.top: parent.top
         anchors.topMargin: 8
         anchors.horizontalCenter: parent.horizontalCenter
+        // Scale shrinks symmetrically around the item center, so shifting the
+        // anchor center left by half the overlay lands the strip exactly in
+        // the visible area's center (viewport minus the chat panel).
+        anchors.horizontalCenterOffset: -root.rightOverlayWidth / 2
         width: stripRow.implicitWidth + 16
         height: root.viewportToolbarHeight
         radius: Theme.radiusXL

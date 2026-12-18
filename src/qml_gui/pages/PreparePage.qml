@@ -594,6 +594,10 @@ Item {
                     z: 100
                     editorVm: root.editorVm
                     viewport3d: root.viewport3d
+                    // §6 audit: the strip clears the AI chat overlay instead
+                    // of running under it (rightOverlayWidth flows main →
+                    // Plater → this page for exactly this class of chrome).
+                    rightOverlayWidth: root.rightOverlayWidth
                     onAddModelRequested: fileDialogs.openFile()
                     onSliceRequested: if (root.editorVm) root.editorVm.requestSlice()
                     // vp-3: variable layer height toolbar entry.

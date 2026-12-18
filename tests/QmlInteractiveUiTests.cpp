@@ -49,6 +49,7 @@
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickItem>
+#include <QQuickLoader>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <rhi/qshader.h>
@@ -437,6 +438,12 @@ private slots:
   // Connections lands in editorVm (hover kind/position update, two-click
   // readout), measureHoverLeft clears, zero QML errors.
   void measureViewportSignalChainRealWindow();
+  // §6 topbar/viewport-toolbar audit (window level): with the AI chat
+  // sidebar open, the floating prepare toolbar must stay inside its
+  // viewport, below the 70px topbar, and clear of the opaque right chat
+  // overlay at 1440x900 and at the 1100x720 minimum; chat closed, it still
+  // fits and reaches scale 1 at 1920 width.
+  void viewportToolbarClearsTopbarAndAiSidebar();
   // OWZX_UI_NATIVE_METAL=1 adds Cocoa/Metal pixel assertions to this flow.
   void paintClippingViewport();
   void cadModelingTimelineAndProviderPresets();
@@ -9509,6 +9516,97 @@ void QmlInteractiveUiTests::measureViewportSignalChainRealWindow()
   QCoreApplication::processEvents();
   QTest::qWait(60);
   QCoreApplication::processEvents();
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  releaseMainWindow(window);
+}
+
+void QmlInteractiveUiTests::viewportToolbarClearsTopbarAndAiSidebar()
+{
+  dismissInheritedNotifications();
+  QmlScriptErrorCapture scriptErrors;
+  auto *settings = backend_->settingsViewModel();
+  QVERIFY(settings != nullptr);
+  const auto prevEnabled = settings->property("aiEnabled");
+  const auto cleanup = qScopeGuard([&] {
+    settings->setProperty("aiEnabled", prevEnabled);
+  });
+
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  // Enter Prepare so the deferred Plater (and its GLToolbars strip) exists.
+  backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+  QQuickItem *strip = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (strip = window->findChild<QQuickItem *>(QStringLiteral("prepareActionToolbar"))) != nullptr,
+      30000);
+  QVERIFY(strip && strip->parentItem());
+
+  // Open the AI chat overlay the way the shell does (aiControlActive gates
+  // the entry, the window property flips it open like the topbar toggle).
+  settings->setProperty("aiEnabled", true);
+  window->setProperty("aiChatOpen", true);
+  QTRY_VERIFY_WITH_TIMEOUT(window->property("aiChatOpen").toBool(), 5000);
+  // The overlay is the ChatSidebar Loader itself (main.qml anchors it right
+  // below the 70px chrome with width 360); find it by its source url, not by
+  // climbing parents (the shell Rectangle wraps it and spans the window).
+  const auto findChatOverlay = [&]() -> QQuickItem * {
+    const auto loaders = window->findChildren<QQuickLoader *>();
+    for (QQuickLoader *loader : loaders)
+      if (loader->source().toString().endsWith(QLatin1String("ChatSidebar.qml"))
+          && loader->item() != nullptr && loader->isVisible())
+        return loader;
+    return nullptr;
+  };
+  QQuickItem *chatPanel = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT((chatPanel = findChatOverlay()) != nullptr, 10000);
+  QVERIFY2(chatPanel != nullptr, "the AI chat overlay loader must load");
+
+  constexpr int kChromeHeight = 70; // main.qml prepareChromeHeight
+  const auto assertClear = [&](int width, int height, bool chatOpen) {
+    window->resize(width, height);
+    QCoreApplication::processEvents();
+    QTest::qWait(80);
+    QCoreApplication::processEvents();
+    const QRectF stripWin =
+        strip->mapRectToItem(window->contentItem(), strip->boundingRect());
+    QVERIFY2(stripWin.width() > 0,
+             qPrintable(QStringLiteral("strip vanished at %1x%2").arg(width).arg(height)));
+    // Closing the chat unloads the Loader item, so the overlay probe runs
+    // only while the panel is alive.
+    if (chatOpen) {
+      const QRectF chatWin =
+          chatPanel->mapRectToItem(window->contentItem(), chatPanel->boundingRect());
+      QVERIFY2(!stripWin.intersects(chatWin),
+               qPrintable(QStringLiteral("viewport toolbar %1,%2+%3x%4 overlaps the AI chat "
+                                        "overlay %5,%6+%7x%8 at %9x%10")
+                              .arg(stripWin.x()).arg(stripWin.y()).arg(stripWin.width())
+                              .arg(stripWin.height()).arg(chatWin.x()).arg(chatWin.y())
+                              .arg(chatWin.width()).arg(chatWin.height())
+                              .arg(width).arg(height)));
+    }
+    QVERIFY2(stripWin.top() >= kChromeHeight - 1,
+             qPrintable(QStringLiteral("viewport toolbar top %1 climbs into the topbar at %2x%3")
+                            .arg(stripWin.top()).arg(width).arg(height)));
+    const QRectF local = strip->mapRectToItem(strip->parentItem(), strip->boundingRect());
+    QVERIFY2(strip->parentItem()->boundingRect().contains(local),
+             qPrintable(QStringLiteral("strip escapes its viewport at %1x%2").arg(width)
+                            .arg(height)));
+  };
+
+  assertClear(1440, 900, true);
+  assertClear(1100, 720, true); // the shell minimum
+
+  // Chat closed: no overlay remains, the strip centers in the full viewport
+  // (the Loader unloads the chat item, so the overlay probe stays off).
+  window->setProperty("aiChatOpen", false);
+  QTRY_VERIFY_WITH_TIMEOUT(!window->property("aiChatOpen").toBool(), 5000);
+  assertClear(1440, 900, false);
+  assertClear(1920, 900, false);
+  QCOMPARE(strip->scale(), 1.0);
+
+  settings->setProperty("aiEnabled", prevEnabled);
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
