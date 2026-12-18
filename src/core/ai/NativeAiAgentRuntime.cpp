@@ -35,13 +35,15 @@ QString defaultSystemPrompt()
       "3. Assign the final single watertight Solid/Part to `RESULT` (e.g. `RESULT = part.part`).\n"
       "4. Design for FDM 3D printing: orient the flattest print face on Z=0 (`align=(..., Align.MIN)` or shift `-bbox.min.Z`), keep structural walls >= 2.0 mm (preferably 2.4–6 mm), avoid unsupported >45 deg overhangs, prefer `chamfer` over `fillet` on bed-contact edges, and keep `fillet` radius strictly < 0.45 * wall_thickness.\n"
       "5. Optionally call `STEP(\"中文工序名\")` inside `BuildPart` after major features for the step-by-step modeling timeline HUD.\n\n"
-      "Engine B — Three.js + Manifold3D rules (`engine: \"threejs\"`):\n"
+      "Engine B — Three.js + Manifold3D rules (`engine: \"threejs\"`, PREFERRED for robots, figurines, mecha, animals, lamps, architecture):\n"
       "1. Sandbox pre-injects `THREE`, `Math`, `PARAMS`, `STEP(title, obj3d)`, `console`. NEVER use `import`, `require`, `process`, `fs`, `fetch`, `eval`, `Function`, `globalThis`, or `.constructor`.\n"
       "2. Define `const PARAMS = { key: 40, // min=20, max=100, step=1, unit=mm, label=... };` for interactive sliders.\n"
-      "3. Use Z-up millimeter coordinates directly (set `const Y_UP = true;` only if building Y-up); keep every primitive closed (avoid open planes/shells) and overlap touching parts by >= 0.5 mm so `Manifold.union` produces a single printable watertight solid resting on Z=0.\n"
-      "4. Call `STEP(\"中文工序名\", group)` after major assembly stages for the timeline HUD, and assign the final `THREE.Group`/`THREE.Mesh` to `RESULT`.\n\n"
+      "3. ALWAYS declare `const Y_UP = true;` and build in native Three.js Y-up millimeter coordinates (Y=vertical height upward from base Y=0, +Z=front face facing viewer, X=symmetric left/right). The sandbox automatically rotates Y-up cleanly to Z-up and grounds the model on Z=0.\n"
+      "4. Model like a senior 3D artist: NEVER output a crude 5-box placeholder. Decompose into a shared coordinate skeleton (display pedestal -> treads/legs -> torso with recessed panels/vents -> articulated arms/claws -> neck -> detailed head/eyes/lenses) with >= 1.0 mm solid overlap at every joint so ZERO parts float and `Manifold.union` yields a single watertight printable solid.\n"
+      "5. Use only closed geometries (`BoxGeometry`, `CylinderGeometry`, `SphereGeometry`, `ConeGeometry`, `TorusGeometry`, `ExtrudeGeometry`, `LatheGeometry` with closed ends); avoid open planes/shells. Remember primitive axes: `CylinderGeometry`/`ConeGeometry` axis is Y (`rotation.z = Math.PI/2` for X-axis axles/wheels; `rotation.x = Math.PI/2` for Z-axis eye barrels/lenses). Call `STEP(\"中文工序名\", group)` after 4–5 major assembly stages, and assign the final `THREE.Group` to `RESULT`.\n\n"
       "Shared Self-Check & Edit Rules:\n"
-      "- After calling `cad_build_parametric`, inspect returned geometry checks (`watertight`, `openEdges === 0`, `fitsBed`, `sizeMm`) and the 4 rendered views (isometric, front, top, right) when attached. If sandbox stderr or geometry/visual flaws appear, autonomously repair and rebuild before giving the final answer.\n"
+      "- Keep internal planning concise and call `cad_build_parametric` promptly.\n"
+      "- After calling `cad_build_parametric`, inspect BOTH geometry checks (`watertight`, `openEdges === 0`, `fitsBed`, `sizeMm`) AND the 4 rendered views (`isometric`, `front`, `top`, `right`). Check explicitly: are all parts solidly connected, facing forward, well-proportioned, and richly detailed? If anything looks wrong, crude, rotated, or floating, autonomously fix the script and rebuild before replying.\n"
       "- For parameter-only edits to an existing CAD object, call `cad_update_params` instead of rewriting the full script.\n\n"
       "Prefer concise, actionable answers in the user's language. "
       "Before executing destructive actions, let the application confirmation flow approve them.");
@@ -858,7 +860,17 @@ QByteArray NativeAiAgentRuntime::buildRequestPayload(AiApiProtocol proto) const
   root.insert(QStringLiteral("stream"), true);
 
   if (proto == AiApiProtocol::Anthropic) {
-    root.insert(QStringLiteral("max_tokens"), 4096);
+    root.insert(QStringLiteral("max_tokens"), 16384);
+    const QString lowerModel = m_config.model.toLower();
+    if (lowerModel.contains(QLatin1String("glm-5"))
+        || lowerModel.contains(QLatin1String("glm-4.5"))) {
+      // Cap extended thinking budget on GLM reasoning models so CAD tool calls
+      // stay fast (~25-40s) instead of exhausting max_tokens inside thinking.
+      QJsonObject thinking;
+      thinking.insert(QStringLiteral("type"), QStringLiteral("enabled"));
+      thinking.insert(QStringLiteral("budget_tokens"), 2048);
+      root.insert(QStringLiteral("thinking"), thinking);
+    }
     root.insert(QStringLiteral("system"), effectiveSystemPrompt());
     root.insert(QStringLiteral("messages"), buildAnthropicMessages());
     const QJsonArray tools = buildAnthropicTools();
@@ -946,7 +958,7 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
   QNetworkRequest req(url);
   for (const auto &kv : headers)
     req.setRawHeader(kv.first, kv.second);
-  req.setTransferTimeout(120000);
+  req.setTransferTimeout(180000);
 
   QNetworkReply *reply = m_nam->post(req, body);
   m_activeReply = reply;
