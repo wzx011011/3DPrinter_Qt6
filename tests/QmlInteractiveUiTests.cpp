@@ -443,6 +443,11 @@ private slots:
   // overlay at 1440x900 and at the 1100x720 minimum; chat closed, it still
   // fits and reaches scale 1 at 1920 width.
   void viewportToolbarClearsTopbarAndAiSidebar();
+  // AI drawer resize (window level): dragging the ChatSidebar left-edge
+  // 'aiChatResizeHandle' widens the loader past 360, clamps at the window
+  // bound and at 320, double-click resets to 360, and the floating prepare
+  // toolbar stays clear of the widened overlay throughout; zero QML errors.
+  void aiChatDrawerResizeHandleClampsAndKeepsToolbarClear();
   // OWZX_UI_NATIVE_METAL=1 adds Cocoa/Metal pixel assertions to this flow.
   void paintClippingViewport();
   void cadModelingTimelineAndProviderPresets();
@@ -9607,6 +9612,137 @@ void QmlInteractiveUiTests::viewportToolbarClearsTopbarAndAiSidebar()
   QCOMPARE(strip->scale(), 1.0);
 
   settings->setProperty("aiEnabled", prevEnabled);
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  releaseMainWindow(window);
+}
+
+void QmlInteractiveUiTests::aiChatDrawerResizeHandleClampsAndKeepsToolbarClear()
+{
+  dismissInheritedNotifications();
+  QmlScriptErrorCapture scriptErrors;
+  auto *settings = backend_->settingsViewModel();
+  QVERIFY(settings != nullptr);
+  const auto prevEnabled = settings->property("aiEnabled");
+  const auto cleanup = qScopeGuard([&] {
+    settings->setProperty("aiEnabled", prevEnabled);
+  });
+
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  // Enter Prepare so the floating viewport toolbar strip exists.
+  backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+  QQuickItem *strip = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (strip = window->findChild<QQuickItem *>(QStringLiteral("prepareActionToolbar"))) != nullptr,
+      30000);
+  QVERIFY(strip && strip->parentItem());
+
+  settings->setProperty("aiEnabled", true);
+  window->setProperty("aiChatOpen", true);
+  QTRY_VERIFY_WITH_TIMEOUT(window->property("aiChatOpen").toBool(), 5000);
+
+  // The overlay is the ChatSidebar Loader itself (main.qml anchors it right
+  // below the 70px chrome); width follows root.aiChatWidth clamped per window.
+  const auto findChatLoader = [&]() -> QQuickLoader * {
+    const auto loaders = window->findChildren<QQuickLoader *>();
+    for (QQuickLoader *loader : loaders)
+      if (loader->source().toString().endsWith(QLatin1String("ChatSidebar.qml"))
+          && loader->item() != nullptr && loader->isVisible())
+        return loader;
+    return nullptr;
+  };
+  QQuickLoader *chatPanel = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT((chatPanel = findChatLoader()) != nullptr, 10000);
+  const auto loaderWidth = [&]() -> qreal {
+    return chatPanel->width();
+  };
+  QCOMPARE(loaderWidth(), 360.0); // default drawer width
+
+  QQuickItem *handle = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (handle = window->findChild<QQuickItem *>(QStringLiteral("aiChatResizeHandle"))) != nullptr,
+      5000);
+  QVERIFY(handle && handle->isVisible());
+
+  // Strip-vs-overlay intersection probe (same contract as
+  // viewportToolbarClearsTopbarAndAiSidebar), evaluated at whatever the
+  // drawer width currently is.
+  const auto assertToolbarClear = [&](const char *phase) {
+    QCoreApplication::processEvents();
+    QTest::qWait(80);
+    QCoreApplication::processEvents();
+    const QRectF stripWin =
+        strip->mapRectToItem(window->contentItem(), strip->boundingRect());
+    QVERIFY2(stripWin.width() > 0, phase);
+    QVERIFY2(strip->parentItem()->boundingRect().contains(
+                 strip->mapRectToItem(strip->parentItem(), strip->boundingRect())),
+             phase);
+    const QRectF chatWin =
+        chatPanel->mapRectToItem(window->contentItem(), chatPanel->boundingRect());
+    QVERIFY2(chatWin.width() >= 320,
+             qPrintable(QStringLiteral("%1: chat overlay narrowed to %2")
+                            .arg(phase).arg(chatWin.width())));
+    QVERIFY2(!stripWin.intersects(chatWin),
+             qPrintable(QStringLiteral("%1: viewport toolbar %2,%3+%4x%5 overlaps the widened "
+                                      "AI chat overlay %6,%7+%8x%9")
+                            .arg(phase)
+                            .arg(stripWin.x()).arg(stripWin.y()).arg(stripWin.width())
+                            .arg(stripWin.height())
+                            .arg(chatWin.x()).arg(chatWin.y()).arg(chatWin.width())
+                            .arg(chatWin.height())));
+  };
+
+  // Real drag on the left-edge handle: press at its center, move left in
+  // steps, release. Each step lets the shell apply the width so the handle
+  // rides its moving edge exactly like under a user's pointer.
+  const auto dragHandle = [&](qreal dx, int steps) {
+    const QPointF center = handle->mapToScene(
+        QPointF(handle->width() * 0.5, handle->height() * 0.5));
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+    QCoreApplication::processEvents();
+    for (int step = 1; step <= steps; ++step) {
+      QTest::mouseMove(window,
+                       QPointF(center.x() + dx * step / steps, center.y()).toPoint());
+      QCoreApplication::processEvents();
+      QTest::qWait(40);
+    }
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier,
+                        QPointF(center.x() + dx, center.y()).toPoint());
+    QCoreApplication::processEvents();
+    QTest::qWait(60);
+  };
+
+  // Drag left 120 px in 6 steps: the drawer widens to exactly 480.
+  dragHandle(-120, 6);
+  QTRY_VERIFY_WITH_TIMEOUT(loaderWidth() > 400, 5000);
+  QCOMPARE(loaderWidth(), 480.0);
+  assertToolbarClear("widened 480");
+
+  // Drag far past the window bound: clamps at max(360, min(780, 55% width))
+  // -- 780 on the 1440px harness viewport.
+  dragHandle(-1200, 6);
+  QTRY_VERIFY_WITH_TIMEOUT(loaderWidth() > 480, 5000);
+  QCOMPARE(loaderWidth(),
+           qreal(qMax(360, qMin(780, qRound(window->width() * 0.55)))));
+  assertToolbarClear("max clamp");
+
+  // Drag right well past the minimum: clamps at 320.
+  dragHandle(1200, 6);
+  QTRY_VERIFY_WITH_TIMEOUT(loaderWidth() < 400, 5000);
+  QCOMPARE(loaderWidth(), 320.0);
+  assertToolbarClear("min clamp");
+
+  // Double-click resets the drawer to 360.
+  const QPointF center = handle->mapToScene(
+      QPointF(handle->width() * 0.5, handle->height() * 0.5));
+  QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+  QCoreApplication::processEvents();
+  QTest::qWait(80);
+  QCOMPARE(loaderWidth(), 360.0);
+  assertToolbarClear("reset 360");
+
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));

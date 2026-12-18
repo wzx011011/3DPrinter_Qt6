@@ -4,16 +4,100 @@
 
 #include "AiMessageDecorate.h"
 
+AiMessageListModel::AiMessageListModel(QObject *parent) : QAbstractListModel(parent) {}
+
+int AiMessageListModel::rowCount(const QModelIndex &parent) const {
+  return parent.isValid() ? 0 : entries_.size();
+}
+
+QVariant AiMessageListModel::data(const QModelIndex &index, int role) const {
+  if (!index.isValid() || index.row() < 0 || index.row() >= entries_.size())
+    return {};
+  const QVariantMap &entry = entries_.at(index.row());
+  switch (role) {
+    case EntryRole: return entry;
+    case KindRole: return entry.value(QStringLiteral("kind"));
+    case TextRole: return entry.value(QStringLiteral("text"));
+    case StreamingRole: return entry.value(QStringLiteral("streaming"));
+    case ToolNameRole: return entry.value(QStringLiteral("toolName"));
+    case ToolLabelRole: return entry.value(QStringLiteral("toolLabel"));
+    case ToolDetailRole: return entry.value(QStringLiteral("toolDetail"));
+    case ToolResultRole: return entry.value(QStringLiteral("toolResult"));
+    case ToolOkRole: return entry.value(QStringLiteral("toolOk"));
+    case RiskTextRole: return entry.value(QStringLiteral("riskText"));
+    case ReadOnlyRole: return entry.value(QStringLiteral("readOnly"));
+    case CallIdRole: return entry.value(QStringLiteral("callId"));
+    case PendingRole: return entry.value(QStringLiteral("pending"));
+    case GrantedRole: return entry.value(QStringLiteral("granted"));
+    default: return {};
+  }
+}
+
+QHash<int, QByteArray> AiMessageListModel::roleNames() const {
+  return {
+      {EntryRole, "entry"},
+      {KindRole, "kind"},
+      {TextRole, "text"},
+      {StreamingRole, "streaming"},
+      {ToolNameRole, "toolName"},
+      {ToolLabelRole, "toolLabel"},
+      {ToolDetailRole, "toolDetail"},
+      {ToolResultRole, "toolResult"},
+      {ToolOkRole, "toolOk"},
+      {RiskTextRole, "riskText"},
+      {ReadOnlyRole, "readOnly"},
+      {CallIdRole, "callId"},
+      {PendingRole, "pending"},
+      {GrantedRole, "granted"},
+  };
+}
+
+QVariantMap AiMessageListModel::entryAt(int row) const {
+  return (row >= 0 && row < entries_.size()) ? entries_.at(row) : QVariantMap();
+}
+
+void AiMessageListModel::resetEntries(const QList<QVariantMap> &entries) {
+  beginResetModel();
+  entries_ = entries;
+  endResetModel();
+  emit countChanged();
+}
+
+void AiMessageListModel::appendEntry(QVariantMap entry) {
+  const int row = entries_.size();
+  beginInsertRows(QModelIndex(), row, row);
+  entries_.append(std::move(entry));
+  endInsertRows();
+  emit countChanged();
+  while (entries_.size() > kMaxEntries) {
+    beginRemoveRows(QModelIndex(), 0, 0);
+    entries_.removeFirst();
+    endRemoveRows();
+  }
+}
+
+bool AiMessageListModel::updateEntry(int row, const QVariantMap &entry,
+                                     const QList<int> &roles) {
+  if (row < 0 || row >= entries_.size())
+    return false;
+  entries_[row] = entry;
+  const QModelIndex modelIndex = index(row);
+  emit dataChanged(modelIndex, modelIndex, roles);
+  return true;
+}
+
 AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
     : QObject(parent), service_(service) {
+  connect(&messageModel_, &AiMessageListModel::countChanged,
+          this, &AiViewModel::messageCountChanged);
   if (!service_)
     return;
 
   connect(service_, &OWzx::NativeAiAgentRuntime::runtimeReady, this,
           [this](const QString &version) {
             // Avoid stacking duplicate ready banners on settings re-apply.
-            if (!messages_.isEmpty()) {
-              emit messagesChanged();
+            if (messageModel_.count() > 0) {
+              emit statusChanged();
               return;
             }
             QVariantMap entry;
@@ -28,14 +112,18 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
           [this](const QString &delta) {
             if (delta.isEmpty())
               return;
-            if (!messages_.isEmpty()) {
-              QVariantMap last = messages_.last().toMap();
-              if (last.value(QStringLiteral("kind")).toString() == QLatin1String("assistant")
-                  && last.value(QStringLiteral("streaming")).toBool()) {
-                last.insert(QStringLiteral("text"),
-                            last.value(QStringLiteral("text")).toString() + delta);
-                messages_[messages_.size() - 1] = last;
-                emit messagesChanged();
+            const int last = messageModel_.count() - 1;
+            if (last >= 0) {
+              QVariantMap entry = messageModel_.entryAt(last);
+              if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("assistant")
+                  && entry.value(QStringLiteral("streaming")).toBool()) {
+                // Per-token update: dataChanged on the existing row ONLY. A
+                // reset/insert here would rebuild every ListView delegate
+                // and fling the chat view back to the top on each token.
+                entry.insert(QStringLiteral("text"),
+                             entry.value(QStringLiteral("text")).toString() + delta);
+                patchEntry(last, entry,
+                           {AiMessageListModel::EntryRole, AiMessageListModel::TextRole});
                 return;
               }
             }
@@ -48,13 +136,17 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
 
   connect(service_, &OWzx::NativeAiAgentRuntime::assistantTextChanged, this,
           [this](const QString &text) {
-            if (!messages_.isEmpty()) {
-              QVariantMap last = messages_.last().toMap();
-              if (last.value(QStringLiteral("kind")).toString() == QLatin1String("assistant")
-                  && last.value(QStringLiteral("streaming")).toBool()) {
-                last.insert(QStringLiteral("text"), text);
-                last.insert(QStringLiteral("streaming"), false);
-                messages_[messages_.size() - 1] = last;
+            const int last = messageModel_.count() - 1;
+            if (last >= 0) {
+              QVariantMap entry = messageModel_.entryAt(last);
+              if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("assistant")
+                  && entry.value(QStringLiteral("streaming")).toBool()) {
+                entry.insert(QStringLiteral("text"), text);
+                entry.insert(QStringLiteral("streaming"), false);
+                patchEntry(last, entry,
+                           {AiMessageListModel::EntryRole, AiMessageListModel::TextRole,
+                            AiMessageListModel::StreamingRole});
+                // Once-per-turn boundary: refresh the compat QVariantList.
                 emit messagesChanged();
                 return;
               }
@@ -78,15 +170,17 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
 
   connect(service_, &OWzx::NativeAiAgentRuntime::toolUseFinished, this,
           [this](const QString &id, bool ok, const QString &summary) {
-            for (int i = messages_.size() - 1; i >= 0; --i) {
-              QVariantMap entry = messages_.at(i).toMap();
+            for (int i = messageModel_.count() - 1; i >= 0; --i) {
+              QVariantMap entry = messageModel_.entryAt(i);
               if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("tool")
                   && entry.value(QStringLiteral("id")).toString() == id) {
                 entry.insert(QStringLiteral("toolOk"), ok);
                 entry.insert(QStringLiteral("toolSummary"), summary.left(200));
                 entry.insert(QStringLiteral("toolResult"),
                              OWzx::AiMessageDecorate::friendlyResult(ok, summary));
-                messages_[i] = entry;
+                patchEntry(i, entry,
+                           {AiMessageListModel::EntryRole, AiMessageListModel::ToolOkRole,
+                            AiMessageListModel::ToolResultRole});
                 break;
               }
             }
@@ -128,14 +222,20 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
           });
 
   connect(service_, &OWzx::NativeAiAgentRuntime::conversationReset, this, [this] {
-    messages_.clear();
+    messageModel_.resetEntries({});
     emit messagesChanged();
   });
-  connect(service_, &OWzx::NativeAiAgentRuntime::stateChanged, this,
-          &AiViewModel::messagesChanged);
+  connect(service_, &OWzx::NativeAiAgentRuntime::stateChanged,
+          this, &AiViewModel::statusChanged);
 }
 
-QVariantList AiViewModel::messages() const { return messages_; }
+QVariantList AiViewModel::messages() const {
+  QVariantList out;
+  out.reserve(messageModel_.count());
+  for (int i = 0; i < messageModel_.count(); ++i)
+    out.append(messageModel_.entryAt(i));
+  return out;
+}
 
 QVariantList AiViewModel::suggestionPrompts() const {
   return QVariantList{
@@ -156,7 +256,7 @@ void AiViewModel::setEnabled(bool enabled) {
   if (enabled_ == enabled)
     return;
   enabled_ = enabled;
-  emit messagesChanged();
+  emit statusChanged();
 }
 
 bool AiViewModel::sendMessage(const QString &text) {
@@ -181,14 +281,16 @@ void AiViewModel::clearHistory() {
 }
 
 void AiViewModel::answerPermission(int callId, bool allow) {
-  for (int i = messages_.size() - 1; i >= 0; --i) {
-    QVariantMap entry = messages_.at(i).toMap();
+  for (int i = messageModel_.count() - 1; i >= 0; --i) {
+    QVariantMap entry = messageModel_.entryAt(i);
     if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("permission")
         && entry.value(QStringLiteral("callId")).toInt() == callId
         && entry.value(QStringLiteral("pending")).toBool()) {
       entry.insert(QStringLiteral("pending"), false);
       entry.insert(QStringLiteral("granted"), allow);
-      messages_[i] = entry;
+      patchEntry(i, entry,
+                 {AiMessageListModel::EntryRole, AiMessageListModel::PendingRole,
+                  AiMessageListModel::GrantedRole});
       break;
     }
   }
@@ -198,19 +300,26 @@ void AiViewModel::answerPermission(int callId, bool allow) {
 }
 
 void AiViewModel::appendEntry(const QVariantMap &entry) {
-  messages_.append(entry);
-  while (messages_.size() > 200)
-    messages_.removeFirst();
+  messageModel_.appendEntry(entry);
   emit messagesChanged();
 }
 
 void AiViewModel::finalizeStreamingBubble() {
-  if (messages_.isEmpty())
+  const int last = messageModel_.count() - 1;
+  if (last < 0)
     return;
-  QVariantMap last = messages_.last().toMap();
-  if (last.value(QStringLiteral("kind")).toString() == QLatin1String("assistant")
-      && last.value(QStringLiteral("streaming")).toBool()) {
-    last.insert(QStringLiteral("streaming"), false);
-    messages_[messages_.size() - 1] = last;
+  QVariantMap entry = messageModel_.entryAt(last);
+  if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("assistant")
+      && entry.value(QStringLiteral("streaming")).toBool()) {
+    entry.insert(QStringLiteral("streaming"), false);
+    patchEntry(last, entry,
+               {AiMessageListModel::EntryRole, AiMessageListModel::StreamingRole});
   }
+}
+
+bool AiViewModel::patchEntry(int row, const QVariantMap &entry, const QList<int> &roles) {
+  QList<int> changedRoles = roles;
+  if (!changedRoles.contains(AiMessageListModel::EntryRole))
+    changedRoles.append(AiMessageListModel::EntryRole);
+  return messageModel_.updateEntry(row, entry, changedRoles);
 }

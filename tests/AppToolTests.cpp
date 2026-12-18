@@ -140,6 +140,11 @@ class AppToolTests final : public QObject {
   void nativeAiRuntimeAcceptsChunkedJson_data();
   void nativeAiRuntimeAcceptsChunkedJson();
   void nativeAiRuntimeExecutesMultiTurnToolLoopInProcess();
+  // AiMessageListModel contract: streaming deltas are dataChanged-only
+  // in-place row updates (never reset/insert), and finalize clears the
+  // streaming flag through dataChanged -- the ChatSidebar ListView relies on
+  // this to stay pinned without rebuilding delegates per token.
+  void aiMessageModelStreamsDeltasInPlaceWithoutReset();
   void nativeAiRuntimeGatesDestructiveToolsOnPermission();
   void nativeAiRuntimeCancelTurnAbortsCleanly();
   // AI Parametric CAD (build123d + OpenCASCADE B-Rep) tests:
@@ -1178,6 +1183,133 @@ void AppToolTests::nativeAiRuntimeExecutesMultiTurnToolLoopInProcess() {
     }
   }
   QCOMPARE(assistantBubblesWithFinalText, 1);
+}
+
+void AppToolTests::aiMessageModelStreamsDeltasInPlaceWithoutReset() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("glm-test");
+  runtime.configure(cfg);
+  QCOMPARE(runtime.resolvedProtocol(), OWzx::AiApiProtocol::Anthropic);
+  QVERIFY(runtime.start());
+  AiViewModel vm(&runtime);
+  vm.setEnabled(true);
+
+  QAbstractListModel *model = vm.messageModel();
+  QVERIFY(model != nullptr);
+  QCOMPARE(vm.messageCount(), 0);
+  QCOMPARE(model->rowCount(), 0);
+
+  QSignalSpy resetSpy(model, &QAbstractListModel::modelReset);
+  QSignalSpy insertSpy(model, &QAbstractListModel::rowsInserted);
+  QSignalSpy changedSpy(model, &QAbstractListModel::dataChanged);
+
+  runtime.setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+          -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        const auto textDelta = [](const char *text) {
+          return QStringLiteral(
+                     "event: content_block_delta\n"
+                     "data: {\"type\":\"content_block_delta\",\"index\":0,"
+                     "\"delta\":{\"type\":\"text_delta\",\"text\":\"%1\"}}\n\n")
+              .arg(QString::fromUtf8(text))
+              .toUtf8();
+        };
+        onChunk("event: content_block_start\n"
+                "data: {\"type\":\"content_block_start\",\"index\":0,"
+                "\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n");
+        onChunk(textDelta("第一段"));
+        // First token appends the streaming assistant row (user bubble + 1).
+        QCOMPARE(model->rowCount(), 2);
+        QCOMPARE(vm.messageCount(), 2);
+        QCOMPARE(insertSpy.size(), 2);
+        QCOMPARE(resetSpy.size(), 0);
+        QCOMPARE(changedSpy.size(), 0);
+
+        // Subsequent tokens must be dataChanged-only: rowCount preserved,
+        // no rowsInserted, no modelReset.
+        onChunk(textDelta("第二段"));
+        QCOMPARE(model->rowCount(), 2);
+        QCOMPARE(vm.messageCount(), 2);
+        QCOMPARE(resetSpy.size(), 0);
+        QCOMPARE(insertSpy.size(), 2);
+        QCOMPARE(changedSpy.size(), 1);
+        {
+          const auto args = changedSpy.last();
+          QCOMPARE(qvariant_cast<QModelIndex>(args.at(0)).row(), 1);
+          QCOMPARE(qvariant_cast<QModelIndex>(args.at(1)).row(), 1);
+          const auto roles = args.at(2).value<QList<int>>();
+          QVERIFY(roles.contains(AiMessageListModel::TextRole));
+          QVERIFY(roles.contains(AiMessageListModel::EntryRole));
+        }
+        // The mid-stream text is already readable through the entry role.
+        const QVariantMap mid = model->index(1, 0).data(AiMessageListModel::EntryRole).toMap();
+        QCOMPARE(mid.value(QStringLiteral("text")).toString(), QStringLiteral("第一段第二段"));
+        QVERIFY(mid.value(QStringLiteral("streaming")).toBool());
+
+        onChunk(textDelta("第三段"));
+        QCOMPARE(model->rowCount(), 2);
+        QCOMPARE(changedSpy.size(), 2);
+
+        onFinished(200, {});
+        return {};
+      });
+
+  QVERIFY(vm.sendMessage(QStringLiteral("查看状态")));
+
+  // finalizeStreamingBubble cleared the streaming flag via dataChanged (the
+  // assistantTextChanged boundary), still without reset or insert.
+  QCOMPARE(resetSpy.size(), 0);
+  QCOMPARE(insertSpy.size(), 2);
+  QCOMPARE(changedSpy.size(), 3);
+  QCOMPARE(model->rowCount(), 2);
+  QCOMPARE(vm.messageCount(), 2);
+  {
+    const auto args = changedSpy.last();
+    QCOMPARE(qvariant_cast<QModelIndex>(args.at(0)).row(), 1);
+    QCOMPARE(qvariant_cast<QModelIndex>(args.at(1)).row(), 1);
+    const auto roles = args.at(2).value<QList<int>>();
+    QVERIFY(roles.contains(AiMessageListModel::StreamingRole));
+    QVERIFY(roles.contains(AiMessageListModel::TextRole));
+  }
+  const QModelIndex assistantRow = model->index(1, 0);
+  QCOMPARE(assistantRow.data(AiMessageListModel::KindRole).toString(), QStringLiteral("assistant"));
+  QCOMPARE(assistantRow.data(AiMessageListModel::TextRole).toString(),
+           QStringLiteral("第一段第二段第三段"));
+  QCOMPARE(assistantRow.data(AiMessageListModel::StreamingRole).toBool(), false);
+  const QVariantMap finalized = assistantRow.data(AiMessageListModel::EntryRole).toMap();
+  QVERIFY(!finalized.value(QStringLiteral("streaming")).toBool());
+
+  // The compat QVariantList property stays in sync with the model rows.
+  QCOMPARE(vm.messages().size(), 2);
+  QCOMPARE(vm.messages().last().toMap().value(QStringLiteral("text")).toString(),
+           QStringLiteral("第一段第二段第三段"));
+
+  // finalizeStreamingBubble via the tool boundary (toolUseStarted arrives
+  // while a fresh bubble streams): clears streaming through dataChanged,
+  // still no reset.
+  const int rowsBefore = model->rowCount();
+  emit runtime.assistantDelta(QStringLiteral("调用工具前"));
+  QCOMPARE(model->rowCount(), rowsBefore + 1);
+  QCOMPARE(insertSpy.size(), 3);
+  QVERIFY(model->index(rowsBefore, 0).data(AiMessageListModel::StreamingRole).toBool());
+  const int changedBefore = changedSpy.size();
+  emit runtime.toolUseStarted(QStringLiteral("tu_1"), QStringLiteral("get_app_state"), {});
+  QCOMPARE(resetSpy.size(), 0);
+  QCOMPARE(changedSpy.size(), changedBefore + 1);
+  // The finalize was dataChanged; only the new tool card row was inserted.
+  QCOMPARE(insertSpy.size(), 4);
+  {
+    const auto args = changedSpy.last();
+    QCOMPARE(qvariant_cast<QModelIndex>(args.at(0)).row(), rowsBefore);
+    QVERIFY(args.at(2).value<QList<int>>().contains(AiMessageListModel::StreamingRole));
+  }
+  QVERIFY(!model->index(rowsBefore, 0).data(AiMessageListModel::StreamingRole).toBool());
 }
 
 void AppToolTests::nativeAiRuntimeGatesDestructiveToolsOnPermission() {

@@ -29,6 +29,14 @@ ApplicationWindow {
     readonly property int resizeMargin: 6
     // AI 助手聊天侧栏开关（OWzx-only，docs/ai-control.md）
     property bool aiChatOpen: false
+    // 聊天侧栏宽度（左缘手柄可拖拽调节，双击复位 360）。钳制下限 320，
+    // 上限 max(360, min(780, 55% 窗宽))——窗口变窄时自动收窄。aiChatPanelLoader
+    // 的 width 绑定做最终钳制，rightOverlayWidth（GLToolbars/CadBuildTimelineBar
+    // 防遮挡）直接跟随 Loader 宽度，无需额外联动。
+    property real aiChatWidth: 360
+    function clampAiChatWidth(w) {
+        return Math.max(320, Math.min(w, Math.max(360, Math.min(780, Math.round(root.width * 0.55)))))
+    }
     readonly property bool aiEntryEnabled: !!(Backend && Backend.aiControlActive)
     onAiEntryEnabledChanged: {
         if (!aiEntryEnabled)
@@ -1853,8 +1861,9 @@ ApplicationWindow {
         }
 
         // ── AI 助手聊天侧栏（OWzx-only，docs/ai-control.md）──────────────────
-        // 右缘常驻窄条（仅 AI 启用时可见）+ 360px 覆盖式面板；状态与动作全部
-        // 走 Backend.aiViewModel（AiViewModel），此处纯呈现。
+        // 右缘常驻窄条（仅 AI 启用时可见）+ 左缘可拖拽调宽的覆盖式面板
+        // （默认 360，钳制 [320, max(360, min(780, 55% 窗宽))]）；状态与动作
+        // 全部走 Backend.aiViewModel（AiViewModel），此处纯呈现。
         Rectangle {
             id: aiChatEdgeTab
             objectName: "aiChatEdgeTab"
@@ -1885,7 +1894,8 @@ ApplicationWindow {
         }
 
         // Native QtQuick AI chat sidebar (lazy-loaded on first open; zero
-        // WebEngine/Chromium or Python sidecar overhead).
+        // WebEngine/Chromium or Python sidecar overhead). Width follows the
+        // draggable left-edge handle (clampAiChatWidth), clamped per-window.
         Loader {
             id: aiChatPanelLoader
             active: root.aiEntryEnabled && root.aiChatOpen
@@ -1894,13 +1904,14 @@ ApplicationWindow {
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             anchors.topMargin: root.prepareChromeHeight
-            width: 360
+            width: Math.round(Math.max(320, Math.min(root.aiChatWidth, Math.max(360, Math.min(780, root.width * 0.55)))))
             z: 50
 
             source: Qt.resolvedUrl("panels/ChatSidebar.qml")
             onLoaded: {
                 item.focusAssistant()
                 item.closed.connect(root.closeAiChat)
+                item.widthChangeRequested.connect(function (w) { root.aiChatWidth = root.clampAiChatWidth(w) })
                 item.openAiPreferencesRequested.connect(function () {
                     if (Backend && Backend.settingsViewModel)
                         Backend.settingsViewModel.setPrefCategory(9)

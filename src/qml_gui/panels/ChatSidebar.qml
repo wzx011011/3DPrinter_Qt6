@@ -11,7 +11,7 @@ Rectangle {
     id: root
 
     readonly property var aiVm: Backend ? Backend.aiViewModel : null
-    readonly property var messageList: aiVm ? aiVm.messages : []
+    readonly property int messageCount: aiVm ? aiVm.messageCount : 0
     readonly property bool isBusy: aiVm ? Boolean(aiVm.busy) : false
     readonly property bool isAvailable: aiVm ? Boolean(aiVm.available) : false
     readonly property bool isEnabled: aiVm ? Boolean(aiVm.enabled) : false
@@ -28,6 +28,8 @@ Rectangle {
 
     signal closed()
     signal openAiPreferencesRequested()
+    // Left-edge resize handle -> main.qml clamps and applies to the Loader.
+    signal widthChangeRequested(real newWidth)
 
     color: Theme.bgPanel
     border.width: 1
@@ -39,18 +41,13 @@ Rectangle {
         const trimmed = String(rawText || "").trim()
         if (trimmed.length === 0)
             return
-        if (root.aiVm.sendMessage(trimmed))
+        if (root.aiVm.sendMessage(trimmed)) {
             composerInput.text = ""
-    }
-
-    function scrollToLatest() {
-        if (messageView.count > 0)
-            Qt.callLater(function () { messageView.positionViewAtEnd() })
-    }
-
-    Connections {
-        target: root.aiVm
-        function onMessagesChanged() { root.scrollToLatest() }
+            // Sending re-arms sticky-bottom so the user bubble + streaming
+            // answer stay in view even after the user had scrolled up.
+            messageView.stickToBottom = true
+            Qt.callLater(function () { messageView.pinToBottom() })
+        }
     }
 
     ColumnLayout {
@@ -108,7 +105,7 @@ Rectangle {
                     text: qsTr("清空")
                     cxStyle: CxButton.Style.Chip
                     compact: true
-                    enabled: root.messageList.length > 0 && !root.isBusy
+                    enabled: root.messageCount > 0 && !root.isBusy
                     onClicked: if (root.aiVm) root.aiVm.clearHistory()
                 }
 
@@ -140,7 +137,7 @@ Rectangle {
             Flickable {
                 anchors.fill: parent
                 anchors.margins: Theme.spacingLG
-                visible: root.needsApiKey || root.messageList.length === 0
+                visible: root.needsApiKey || root.messageCount === 0
                 contentHeight: emptyColumn.implicitHeight
                 clip: true
 
@@ -259,18 +256,52 @@ Rectangle {
                 anchors.rightMargin: Theme.spacingMD
                 anchors.topMargin: Theme.spacingMD
                 anchors.bottomMargin: Theme.spacingMD
-                visible: !root.needsApiKey && root.messageList.length > 0
+                visible: !root.needsApiKey && root.messageCount > 0
                 clip: true
                 spacing: Theme.spacingMD
-                model: root.messageList
+                // QAbstractListModel（AiViewModel::messageModel）：流式 token
+                // 只对末行 dataChanged，委托原地更新——不再像 QVariantList 那样
+                // 逐 token 重置模型、重建全部委托并把视图甩回顶部。
+                model: root.aiVm ? root.aiVm.messageModel : null
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                // ── flicker-free sticky bottom ─────────────────────────────
+                // 吸底跟随：内容增高（新行插入 / 流式文本变长 / markdown
+                // 重排抖动）时只在吸附状态下平移 contentY，绝不做模型重置或
+                // 连发 positionViewAtEnd；用户上滑（距底 >24px）即解除吸附，
+                // 回到底部 24px 内或发送消息时重新吸附。pinning 屏蔽自身
+                // contentY 赋值造成的回环判定。
+                property bool stickToBottom: true
+                property bool pinning: false
+
+                function pinToBottom() {
+                    if (!stickToBottom)
+                        return
+                    pinning = true
+                    contentY = Math.max(0, contentHeight - height)
+                    pinning = false
+                }
+
+                onContentHeightChanged: pinToBottom()
+                onHeightChanged: pinToBottom()
+                onContentYChanged: {
+                    if (pinning)
+                        return
+                    stickToBottom = contentY >= contentHeight - height - Theme.spacingXXL
+                }
 
                 delegate: Item {
                     id: msgRow
-                    required property var modelData
-                    readonly property string entryKind: String(modelData.kind || "")
-                    readonly property string entryText: String(modelData.text || "")
-                    readonly property bool entryStreaming: Boolean(modelData.streaming)
+                    required property int index
+                    // 热路径（kind/text/streaming）用扁平角色直绑；其余字段
+                    // 走整行 entry 映射（toolOk 缺省保持 undefined 语义）。
+                    required property var entry
+                    required property string kind
+                    required property string text
+                    required property bool streaming
+                    readonly property string entryKind: String(kind)
+                    readonly property string entryText: String(text)
+                    readonly property bool entryStreaming: Boolean(streaming)
 
                     width: messageView.width - Theme.spacingSM
                     height: entryLoader.implicitHeight
@@ -346,11 +377,11 @@ Rectangle {
                         Rectangle {
                             id: toolCard
                             property bool expanded: false
-                            readonly property bool hasFinished: msgRow.modelData.toolOk !== undefined
-                            readonly property bool toolSucceeded: Boolean(msgRow.modelData.toolOk)
-                            readonly property string labelText: String(msgRow.modelData.toolLabel || msgRow.modelData.toolName || "")
-                            readonly property string detailText: String(msgRow.modelData.toolDetail || "")
-                            readonly property string resultText: String(msgRow.modelData.toolResult || msgRow.modelData.toolSummary || "")
+                            readonly property bool hasFinished: msgRow.entry.toolOk !== undefined
+                            readonly property bool toolSucceeded: Boolean(msgRow.entry.toolOk)
+                            readonly property string labelText: String(msgRow.entry.toolLabel || msgRow.entry.toolName || "")
+                            readonly property string detailText: String(msgRow.entry.toolDetail || "")
+                            readonly property string resultText: String(msgRow.entry.toolResult || msgRow.entry.toolSummary || "")
 
                             visible: msgRow.entryKind === "tool"
                             Layout.fillWidth: true
@@ -433,12 +464,12 @@ Rectangle {
                         // Destructive-action permission confirmation card
                         Rectangle {
                             id: permCard
-                            readonly property int callId: Number(msgRow.modelData.callId || 0)
-                            readonly property bool isPending: Boolean(msgRow.modelData.pending)
-                            readonly property bool isGranted: Boolean(msgRow.modelData.granted)
-                            readonly property string labelText: String(msgRow.modelData.toolLabel || msgRow.modelData.toolName || "")
-                            readonly property string detailText: String(msgRow.modelData.toolDetail || "")
-                            readonly property string riskMessage: String(msgRow.modelData.riskText || qsTr("此操作会修改或清除当前状态，请确认是否继续。"))
+                            readonly property int callId: Number(msgRow.entry.callId || 0)
+                            readonly property bool isPending: Boolean(msgRow.entry.pending)
+                            readonly property bool isGranted: Boolean(msgRow.entry.granted)
+                            readonly property string labelText: String(msgRow.entry.toolLabel || msgRow.entry.toolName || "")
+                            readonly property string detailText: String(msgRow.entry.toolDetail || "")
+                            readonly property string riskMessage: String(msgRow.entry.riskText || qsTr("此操作会修改或清除当前状态，请确认是否继续。"))
 
                             visible: msgRow.entryKind === "permission"
                             Layout.fillWidth: true
@@ -635,6 +666,74 @@ Rectangle {
                     }
                 }
             }
+        }
+    }
+
+    // ── 左缘拖拽调宽手柄 ──────────────────────────────────────────────────
+    // 拖拽数学：手柄骑在被调宽的面板左缘上，锚点布局在 polish 阶段生效，
+    // 直接累加局部 mouse.x 会把已应用的重排回读进增量（甚至冻结或发散）。
+    // 这里逐事件用 mapToItem 实测手柄在窗口场景坐标里的漂移量补偿局部
+    // 读数：dragDelta = 应用宽度增量 − 手柄局部 x 增量，无论锚点是否滞后
+    // 一帧都严格等于鼠标在窗口坐标里的净位移。左拖增宽、右拖减窄。
+    Item {
+        id: resizeHandle
+        objectName: "aiChatResizeHandle"
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: 8
+        z: 20
+
+        // Subtle terracotta accent line, hover/drag affordance only.
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+            anchors.topMargin: Theme.spacingXXL
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: Theme.spacingXXL
+            width: 2
+            radius: Theme.radiusSM
+            color: Theme.accent
+            opacity: resizeMa.pressed ? 0.9 : (resizeMa.containsMouse ? 0.5 : 0)
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+        }
+
+        // Small centered drag grip pill.
+        Rectangle {
+            anchors.centerIn: parent
+            width: Theme.spacingMD
+            height: 3
+            radius: Theme.radiusSM
+            color: Theme.accent
+            opacity: resizeMa.pressed ? 1 : (resizeMa.containsMouse ? 0.75 : 0)
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+        }
+
+        MouseArea {
+            id: resizeMa
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton
+            cursorShape: Qt.SplitHCursor
+
+            property real lastLocalX: 0
+            property real lastEdgeSceneX: 0
+
+            onPressed: (mouse) => {
+                lastLocalX = mouse.x
+                lastEdgeSceneX = resizeHandle.mapToItem(null, 0, 0).x
+            }
+            onPositionChanged: (mouse) => {
+                if (!pressed)
+                    return
+                const edgeSceneX = resizeHandle.mapToItem(null, 0, 0).x
+                const dragDelta = (lastEdgeSceneX - edgeSceneX) - (mouse.x - lastLocalX)
+                lastLocalX = mouse.x
+                lastEdgeSceneX = edgeSceneX
+                if (dragDelta !== 0)
+                    root.widthChangeRequested(root.width + dragDelta)
+            }
+            onDoubleClicked: root.widthChangeRequested(360)
         }
     }
 }
