@@ -1,9 +1,12 @@
+#include "core/services/BambuLanClient.h"
 #include "core/services/LanDeviceProbe.h"
 #include "core/services/MdnsDiscovery.h"
+#include "core/services/SsdpDiscovery.h"
 
 #include <QEventLoop>
 #include <QHostAddress>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -383,6 +386,228 @@ private slots:
     QCOMPARE(plain.wssPort, 0);
     // Malformed JSON is rejected, never ok.
     QVERIFY(!LanDeviceProbe::parseInfoBody("{broken", true, "x").ok);
+  }
+
+  // ── Bambu LAN-Only (Worker AL): device/<serial>/report 遥测解析 ──────
+  void bambuLanTelemetryParsing()
+  {
+    using owzx::BambuLanClient;
+    using owzx::BambuLanTelemetry;
+
+    // 全量 report 帧（键名取自公开 Bambu LAN 协议的 print 对象）
+    const QByteArray full = R"({"print":{
+        "gcode_state":"RUNNING","mc_percent":42.5,"mc_remaining_time":87,
+        "layer_num":12,"total_layer_num":200,
+        "nozzle_temper":220.3,"nozzle_target_temper":220.0,
+        "bed_temper":55.1,"bed_target_temper":55.0,"chamber_temper":31.5,
+        "subtask_name":"Benchy.gcode.3mf","gcode_file":"/data/metadata/plate_1.gcode",
+        "hms":[{"code":"HMS_0300_0100_0002","attr":"0300_0100_0002"},
+               {"code":"HMS_0700_2000_0003"}]
+    }})";
+    const BambuLanTelemetry t = BambuLanClient::parseReport(full);
+    QCOMPARE(t.state, BambuLanTelemetry::PrintState::Running);
+    QCOMPARE(t.gcodeState, QStringLiteral("RUNNING"));
+    QCOMPARE(t.mcPercent, 42.5);
+    QCOMPARE(t.mcRemainingTimeMin, 87);
+    QCOMPARE(t.layerNum, 12);
+    QCOMPARE(t.totalLayerNum, 200);
+    QCOMPARE(t.nozzleTemper, 220.3);
+    QCOMPARE(t.nozzleTargetTemper, 220.0);
+    QCOMPARE(t.bedTemper, 55.1);
+    QCOMPARE(t.bedTargetTemper, 55.0);
+    QCOMPARE(t.chamberTemper, 31.5);
+    QCOMPARE(t.subtaskName, QStringLiteral("Benchy.gcode.3mf"));
+    QCOMPARE(t.gcodeFile, QStringLiteral("/data/metadata/plate_1.gcode"));
+    QCOMPARE(t.hms.size(), 2);
+    QVERIFY(t.hms.first().numeric);
+    QCOMPARE(t.hms.first().code, 0x030001000002ULL);
+    QCOMPARE(t.hms.first().codeHex, QStringLiteral("HMS_0300_0100_0002"));
+    QCOMPARE(t.hms.first().attr, QStringLiteral("0300_0100_0002"));
+    QCOMPARE(t.hms.at(1).code, 0x070020000003ULL);
+    QVERIFY(t.hms.at(1).attr.isEmpty()); // 诚实：attr 缺席就不编
+
+    // delta 帧：仅更新部分字段，缺席字段必须保留上一帧
+    const QByteArray delta =
+        R"({"print":{"gcode_state":"FINISH","mc_percent":100,"mc_remaining_time":0}})";
+    const BambuLanTelemetry d = BambuLanClient::parseReport(delta, t);
+    QCOMPARE(d.state, BambuLanTelemetry::PrintState::Finished);
+    QCOMPARE(d.mcPercent, 100.0);
+    QCOMPARE(d.mcRemainingTimeMin, 0);
+    QCOMPARE(d.layerNum, 12); // 缺席 → 保留
+    QCOMPARE(d.totalLayerNum, 200);
+    QCOMPARE(d.nozzleTemper, 220.3);
+    QCOMPARE(d.nozzleTargetTemper, 220.0);
+    QCOMPARE(d.bedTemper, 55.1);
+    QCOMPARE(d.bedTargetTemper, 55.0);
+    QCOMPARE(d.chamberTemper, 31.5);
+    QCOMPARE(d.subtaskName, QStringLiteral("Benchy.gcode.3mf"));
+    QCOMPARE(d.gcodeFile, QStringLiteral("/data/metadata/plate_1.gcode"));
+    QCOMPARE(d.hms.size(), 2); // 缺席 hms → 保留上一帧错误列表
+
+    // 坏包：原样返回 previous，绝不污染
+    const BambuLanTelemetry bad = BambuLanClient::parseReport("{broken", t);
+    QCOMPARE(bad.state, t.state);
+    QCOMPARE(bad.mcPercent, t.mcPercent);
+    QCOMPARE(bad.subtaskName, t.subtaskName);
+
+    // 顶层无 "print" 包裹的裸 delta 也接受（容错），且其余字段保留
+    const BambuLanTelemetry bare =
+        BambuLanClient::parseReport(R"({"mc_percent":7,"layer_num":13})", t);
+    QCOMPARE(bare.mcPercent, 7.0);
+    QCOMPARE(bare.layerNum, 13);
+    QCOMPARE(bare.state, BambuLanTelemetry::PrintState::Running);
+    QCOMPARE(bare.bedTemper, 55.1);
+
+    // gcode_state 全谱 + 未知值诚实归 Unknown
+    QCOMPARE(BambuLanClient::parsePrintState(QStringLiteral("IDLE")),
+             BambuLanTelemetry::PrintState::Idle);
+    QCOMPARE(BambuLanClient::parsePrintState(QStringLiteral("PAUSE")),
+             BambuLanTelemetry::PrintState::Paused);
+    QCOMPARE(BambuLanClient::parsePrintState(QStringLiteral("FAILED")),
+             BambuLanTelemetry::PrintState::Failed);
+    QCOMPARE(BambuLanClient::parsePrintState(QStringLiteral("PREPARE")),
+             BambuLanTelemetry::PrintState::Prepare);
+    QCOMPARE(BambuLanClient::parsePrintState(QStringLiteral("SLICING")),
+             BambuLanTelemetry::PrintState::Unknown);
+  }
+
+  // ── Bambu LAN-Only (Worker AL): 命令 payload 精确结构 ────────────────
+  void bambuLanCommandPayloads()
+  {
+    using owzx::BambuLanClient;
+
+    // topic 契约
+    QCOMPARE(BambuLanClient::reportTopic(QStringLiteral("00M09A361800123")),
+             QStringLiteral("device/00M09A361800123/report"));
+    QCOMPARE(BambuLanClient::requestTopic(QStringLiteral("00M09A361800123")),
+             QStringLiteral("device/00M09A361800123/request"));
+
+    // pushall（契约固定形态）
+    {
+      const QJsonObject o = QJsonDocument::fromJson(BambuLanClient::buildPushAllPayload()).object();
+      QCOMPARE(o.size(), 1);
+      const QJsonObject pushing = o.value(QLatin1String("pushing")).toObject();
+      QCOMPARE(pushing.value(QLatin1String("command")).toString(), QStringLiteral("pushall"));
+      QCOMPARE(pushing.value(QLatin1String("sequence_id")).toString(), QStringLiteral("0"));
+    }
+
+    // pause / resume / stop：{"print":{"sequence_id":"…","command":"…"}}
+    // 注意：QtTest 失败宏内嵌裸 return，不能放进带返回值的 lambda —— 这里只解析。
+    const auto printCommand = [](const QByteArray &payload) -> QJsonObject {
+      return QJsonDocument::fromJson(payload)
+          .object()
+          .value(QLatin1String("print"))
+          .toObject();
+    };
+    {
+      const QJsonObject p = printCommand(BambuLanClient::buildPausePayload(7));
+      QCOMPARE(p.size(), 2);
+      QCOMPARE(p.value(QLatin1String("command")).toString(), QStringLiteral("pause"));
+      QCOMPARE(p.value(QLatin1String("sequence_id")).toString(), QStringLiteral("7"));
+    }
+    {
+      const QJsonObject p = printCommand(BambuLanClient::buildResumePayload(8));
+      QCOMPARE(p.size(), 2);
+      QCOMPARE(p.value(QLatin1String("command")).toString(), QStringLiteral("resume"));
+      QCOMPARE(p.value(QLatin1String("sequence_id")).toString(), QStringLiteral("8"));
+    }
+    {
+      const QJsonObject p = printCommand(BambuLanClient::buildStopPayload(9));
+      QCOMPARE(p.size(), 2);
+      QCOMPARE(p.value(QLatin1String("command")).toString(), QStringLiteral("stop"));
+      QCOMPARE(p.value(QLatin1String("sequence_id")).toString(), QStringLiteral("9"));
+    }
+
+    // project_file 启动打印（全字段 + 布尔原样）
+    {
+      owzx::BambuProjectFileOptions opt;
+      opt.url = QStringLiteral("ftp:///cache/Benchy.gcode");
+      opt.subtaskName = QStringLiteral("Benchy");
+      opt.param = QStringLiteral("Metadata/plate_1.gcode");
+      opt.bedLeveling = true;
+      opt.flowCali = false;
+      opt.timelapse = true;
+      opt.useAms = true;
+      const QJsonObject p =
+          printCommand(BambuLanClient::buildProjectFilePayload(42, opt));
+      QCOMPARE(p.size(), 9);
+      QCOMPARE(p.value(QLatin1String("command")).toString(), QStringLiteral("project_file"));
+      QCOMPARE(p.value(QLatin1String("sequence_id")).toString(), QStringLiteral("42"));
+      QCOMPARE(p.value(QLatin1String("param")).toString(),
+               QStringLiteral("Metadata/plate_1.gcode"));
+      QCOMPARE(p.value(QLatin1String("subtask_name")).toString(), QStringLiteral("Benchy"));
+      QCOMPARE(p.value(QLatin1String("url")).toString(),
+               QStringLiteral("ftp:///cache/Benchy.gcode"));
+      QCOMPARE(p.value(QLatin1String("bed_leveling")).toBool(), true);
+      QCOMPARE(p.value(QLatin1String("flow_cali")).toBool(), false);
+      QCOMPARE(p.value(QLatin1String("timelapse")).toBool(), true);
+      QCOMPARE(p.value(QLatin1String("use_ams")).toBool(), true);
+    }
+
+    // ledctrl 舱灯：{"system":{...,"led_node":"chamber_light","led_mode":"on"|"off"}}
+    {
+      const QJsonObject o =
+          QJsonDocument::fromJson(BambuLanClient::buildChamberLightPayload(5, true)).object();
+      QCOMPARE(o.size(), 1);
+      const QJsonObject system = o.value(QLatin1String("system")).toObject();
+      QCOMPARE(system.size(), 4);
+      QCOMPARE(system.value(QLatin1String("command")).toString(), QStringLiteral("ledctrl"));
+      QCOMPARE(system.value(QLatin1String("led_node")).toString(),
+               QStringLiteral("chamber_light"));
+      QCOMPARE(system.value(QLatin1String("led_mode")).toString(), QStringLiteral("on"));
+      QCOMPARE(system.value(QLatin1String("sequence_id")).toString(), QStringLiteral("5"));
+
+      const QJsonObject off =
+          QJsonDocument::fromJson(BambuLanClient::buildChamberLightPayload(6, false))
+              .object()
+              .value(QLatin1String("system"))
+              .toObject();
+      QCOMPARE(off.value(QLatin1String("led_mode")).toString(), QStringLiteral("off"));
+    }
+
+    // print_speed：param 为字符串档位 "1".."4"；越界诚实拒绝（空 payload）
+    for (int level = 1; level <= 4; ++level)
+    {
+      const QJsonObject p =
+          printCommand(BambuLanClient::buildPrintSpeedPayload(10 + level, level));
+      QCOMPARE(p.size(), 3);
+      QCOMPARE(p.value(QLatin1String("command")).toString(), QStringLiteral("print_speed"));
+      QCOMPARE(p.value(QLatin1String("param")).toString(), QString::number(level));
+      QCOMPARE(p.value(QLatin1String("sequence_id")).toString(),
+               QString::number(10 + level));
+    }
+    QVERIFY(BambuLanClient::buildPrintSpeedPayload(1, 0).isEmpty());
+    QVERIFY(BambuLanClient::buildPrintSpeedPayload(1, 5).isEmpty());
+    QVERIFY(BambuLanClient::buildPrintSpeedPayload(1, -1).isEmpty());
+  }
+
+  // ── Bambu LAN-Only (Worker AL): SSDP 响应解析 ────────────────────────
+  void bambuLanSsdpDiscoveryRecord()
+  {
+    const QByteArray datagram =
+        "HTTP/1.1 200 OK\r\n"
+        "ST: urn:bambu:device:3dprinter:1\r\n"
+        "USN: uuid:P1S1234567890::urn:bambu:device:3dprinter:1\r\n"
+        "Location: http://192.168.1.141:80/info\r\n"
+        "Server: Bambu Lab\r\n"
+        "\r\n";
+    const owzx::DiscoveredDevice dev = owzx::SsdpDiscovery::parseResponseDatagram(
+        datagram, QHostAddress(QStringLiteral("10.0.0.8")));
+    QVERIFY(dev.isBambu);
+    QCOMPARE(dev.serial, QStringLiteral("P1S1234567890"));
+    QCOMPARE(dev.ip, QStringLiteral("192.168.1.141")); // Location 覆盖 sender
+    QCOMPARE(dev.port, 8883);                          // Bambu 默认 TLS 端口
+    QCOMPARE(dev.name, QStringLiteral("Bambu Lab"));
+    QCOMPARE(dev.model, QStringLiteral("3D Printer"));
+
+    // 非 Bambu（Creality ST）不误标；无 Location 时 ip = sender
+    const QByteArray creality =
+        "HTTP/1.1 200 OK\r\nST: urn:creality:device:3dprinter:1\r\n\r\n";
+    const owzx::DiscoveredDevice other = owzx::SsdpDiscovery::parseResponseDatagram(
+        creality, QHostAddress(QStringLiteral("192.168.1.9")));
+    QVERIFY(!other.isBambu);
+    QCOMPARE(other.ip, QStringLiteral("192.168.1.9"));
+    QCOMPARE(other.port, 1883);
   }
 };
 

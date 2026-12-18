@@ -519,6 +519,13 @@ endif()
         src/core/services/SsdpDiscovery.h
         src/core/services/SsdpDiscovery.cpp
     )
+    # Bambu LAN-Only 开放协议客户端（Worker AL）：SSDP 发现 + MQTTS 8883
+    # 遥测/控制 + FTPS 990 上传，复用 SsdpDiscovery/MqttClient/FtpUploader。
+    # 零闭源 bambu_networking、零云登录（LAN-Only 开发者模式）。
+    target_sources(owzx_app_core PRIVATE
+        src/core/services/BambuLanClient.h
+        src/core/services/BambuLanClient.cpp
+    )
     # v2.6 CAM-01: 摄像头视频流（FFmpeg RTSP 解码）
     target_sources(owzx_app_core PRIVATE
         src/core/services/CameraStream.h
