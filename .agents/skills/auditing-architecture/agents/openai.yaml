@@ -1,4 +1,0 @@
-interface:
-  display_name: "OWzx 架构审计"
-  short_description: "沿状态、线程和数据流查找 Qt 与切片引擎之间的结构性风险"
-  default_prompt: "使用 $auditing-architecture 审查多盘异步切片从失效到结果发布的数据流。"

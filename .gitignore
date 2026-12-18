@@ -132,3 +132,12 @@ build-asan/
 # macOS 本地构建目录（Apple Silicon 移植，Ninja/Release）
 build-mac/
 !docs/performance-comparison.md
+
+# Local-only AI agent workflow & internal reference assets (kept locally, excluded from public GitHub)
+.agents/
+.codex/
+.zcode/
+AGENTS.md
+orca.yaml
+shotScreen/
+Testing/

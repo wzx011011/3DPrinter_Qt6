@@ -1,4 +1,0 @@
-interface:
-  display_name: "OWzx 性能对标"
-  short_description: "核实工作负载和切片输出是否可比，再评估同机性能与回退"
-  default_prompt: "使用 $benchmarking-performance 检查现有 OWzx 和 OrcaSlicer 基准数据能否支撑公开结论。"
