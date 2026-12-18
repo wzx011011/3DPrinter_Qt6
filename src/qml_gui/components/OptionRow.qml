@@ -433,6 +433,23 @@ Item {
                         font.bold: root.oDirty || root.searchText !== ""
                         elide: Text.ElideRight
                         verticalAlignment: Text.AlignVCenter
+                        // Same optical ink centering as CxCheckBox's label:
+                        // the row's checkbox square is geometrically centered,
+                        // but the rendered CJK/Latin ink rides high in the
+                        // line box (±~2px by string content and font stack),
+                        // which reads as the label sitting off the box.
+                        // One-sided padding shifts the AlignVCenter region by
+                        // half the added padding; the shift reads only font
+                        // layout outputs, so there is no binding loop.
+                        TextInkMetrics { id: labelInkProbe }
+                        readonly property real inkShift: {
+                            if (root.oLabel.length === 0)
+                                return 0
+                            const m = labelInkProbe.measure(font, root.oLabel)
+                            return m.lineHeight / 2 - m.lineAscent + m.inkAbove
+                        }
+                        topPadding: inkShift > 0 ? 2 * inkShift : 0
+                        bottomPadding: inkShift < 0 ? -2 * inkShift : 0
                     }
                 }
             }

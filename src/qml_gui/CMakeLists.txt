@@ -64,6 +64,8 @@ qt_add_qml_module(owzx_qml
         ThemeViewModel.h
         ThemeViewModel.cpp
         UiSettingsStore.h
+        TextInkMetrics.h
+        TextInkMetrics.cpp
     QML_FILES
         main.qml
         BBLTopbar.qml

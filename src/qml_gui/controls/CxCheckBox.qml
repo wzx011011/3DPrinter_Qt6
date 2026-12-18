@@ -47,10 +47,16 @@ T.CheckBox {
         opacity: root.enabled ? 1.0 : 0.45
 
         // check_on/check_half rect 15x15 rx1.5; check_off rect 14x14 rx1 with
-        // 1px stroke (box-local coordinates in the 18px bitmaps).
+        // 1px stroke (box-local coordinates in the 18px bitmaps). The 15px
+        // box inside the 18px cell centers at 1.5 logical px; snap to the
+        // device-pixel grid so the 1px stroke never straddles a pixel edge
+        // (exact center is already on-grid at 2x Retina).
         Rectangle {
             id: box
-            anchors.centerIn: parent
+            x: Math.round(((parent.width - width) / 2) * Screen.devicePixelRatio)
+               / Screen.devicePixelRatio
+            y: Math.round(((parent.height - height) / 2) * Screen.devicePixelRatio)
+               / Screen.devicePixelRatio
             width: 15
             height: 15
             radius: root.checked || root.partial ? 1.5 : 1
@@ -98,13 +104,34 @@ T.CheckBox {
                      ? root.indicator.width + root.spacing : 0
         rightPadding: root.hasText && root.indicator && root.mirrored
                       ? root.indicator.width + root.spacing : 0
-        topPadding: 0
-        bottomPadding: 0
         text: root.text
         color: root.enabled ? Theme.textPrimary : Theme.textDisabled
         font: root.font
         elide: Text.ElideRight
         horizontalAlignment: Text.AlignLeft
         verticalAlignment: Text.AlignVCenter
+
+        // Optical vertical centering (ctl-7 pixel audit): AlignVCenter centers
+        // the laid-out LINE BOX, but the rendered INK of the actual label sits
+        // above that center — on macOS 12px HarmonyOS Sans SC the CJK ink
+        // measures ~1.9px high, and the skew direction/magnitude changes with
+        // string content (fullwidth punctuation) and font stack (PingFang SC,
+        // Microsoft YaHei all differ). TextInkMetrics shapes the label with
+        // the same engine Quick lays out with and reports the ink center
+        // measured against the laid-out baseline, so
+        //   shift = lineHeight/2 - lineAscent + inkAbove
+        // puts the ink exactly on the geometric center (verified pixel-exact
+        // on Retina). Applied via asymmetric padding: one-sided padding
+        // shifts the AlignVCenter region by half the added amount. The
+        // binding reads only font+text layout outputs (never this Text's own
+        // geometry), so there is no binding loop.
+        TextInkMetrics { id: inkProbe }
+
+        readonly property var inkData: root.hasText
+            ? inkProbe.measure(root.font, root.text) : null
+        readonly property real inkShift: inkData
+            ? (inkData.lineHeight / 2 - inkData.lineAscent + inkData.inkAbove) : 0
+        topPadding: inkShift > 0 ? 2 * inkShift : 0
+        bottomPadding: inkShift < 0 ? -2 * inkShift : 0
     }
 }

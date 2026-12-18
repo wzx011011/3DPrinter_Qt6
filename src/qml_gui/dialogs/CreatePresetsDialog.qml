@@ -994,6 +994,19 @@ CxDialog {
                                     color: Theme.textPrimary
                                     wrapMode: Text.Wrap
                                     verticalAlignment: Text.AlignVCenter
+                                    // Same optical ink centering as the
+                                    // CxCheckBox label (this override exists
+                                    // only for wrapMode); keeps the ink on
+                                    // the indicator center (ctl-7 pixel pass).
+                                    TextInkMetrics { id: printerCheckInkProbe }
+                                    readonly property real inkShift: {
+                                        if (printerCheck.text.length === 0)
+                                            return 0
+                                        const m = printerCheckInkProbe.measure(printerCheck.font, printerCheck.text)
+                                        return m.lineHeight / 2 - m.lineAscent + m.inkAbove
+                                    }
+                                    topPadding: inkShift > 0 ? 2 * inkShift : 0
+                                    bottomPadding: inkShift < 0 ? -2 * inkShift : 0
                                 }
                                 checked: Object.prototype.hasOwnProperty.call(root.pickedTemplates, templateCell.printer)
                                 onToggled: root.pickTemplate(templateCell.printer, templateCell.needsPicker

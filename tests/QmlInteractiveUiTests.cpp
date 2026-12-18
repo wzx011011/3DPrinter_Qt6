@@ -12746,24 +12746,73 @@ void QmlInteractiveUiTests::multiModelLeftClickSelectionAndCheckboxAlignment()
   // 4) CxCheckBox alignment contract: zero horizontal platform padding,
   //    symmetric vertical padding, indicator & text centers aligned within 1px
   //    at both default and compact constrained heights, and compact empty-text width.
+  //    Worker M pixel pass: the probe also hosts a fontSizeLG row and real
+  //    OptionRow instances (bool + override) so the rendered-ink scan below
+  //    covers the control, the sidebar row layout and the label-vs-checkbox
+  //    pairing, not just the item geometry.
   QQmlComponent checkProbe(engine_);
   checkProbe.setData(R"(
     import QtQuick
     import QtQuick.Layouts
     import OWzx
     Rectangle {
-      width: 440; height: 220; color: Theme.bgPanel
+      width: 440; height: 500; color: Theme.bgPanel
+      readonly property var probeOptionModel: ({
+        setValue: function() {},
+        setOverrideChecked: function() {}
+      })
       ColumnLayout {
         anchors.fill: parent; anchors.margins: 16; spacing: 8
         CxCheckBox { id: c1; objectName: "probeCb1"; text: "克隆后自动排版"; checked: true }
         CxCheckBox { id: c2; objectName: "probeCb2"; text: "Auto-Drop（自动落底）"; checked: false }
         CxCheckBox { id: c3; objectName: "probeCb3"; text: "切割面放置"; checked: true; height: 22; Layout.preferredHeight: 22 }
+        CxCheckBox { id: c7; objectName: "probeCb14"; text: "按喷嘴直径自动缩放"; checked: false; font.pixelSize: Theme.fontSizeLG }
         RowLayout {
           spacing: 12
           CxCheckBox { id: c4; objectName: "probeCb4"; text: "翻转"; checked: true }
           CxCheckBox { id: c5; objectName: "probeCb5"; text: "切割为零件"; checked: false }
           Text { objectName: "probeRefText"; text: "对照文字"; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeMD }
           CxCheckBox { id: c6; objectName: "probeCbEmpty"; text: ""; checked: true }
+        }
+        Column {
+          objectName: "probeOptionRowHost"
+          Layout.fillWidth: true
+          spacing: 4
+          OptionRow {
+            objectName: "probeOptionBoolRow"
+            width: 400
+            height: totalHeight
+            optionModel: probeOptionModel
+            optIdx: 0
+            rowIndex: 0
+            compact: true
+            compactLabelWidth: 210
+            compactFieldWidth: 119
+            compactEnumWidth: 190
+            oType: "bool"
+            oKey: "support_material"
+            oLabel: "生成支撑结构"
+            oVal: true
+            oEnabled: true
+          }
+          OptionRow {
+            objectName: "probeOptionOverrideRow"
+            width: 400
+            height: totalHeight
+            optionModel: probeOptionModel
+            optIdx: 1
+            rowIndex: 1
+            compact: true
+            compactLabelWidth: 210
+            compactFieldWidth: 119
+            compactEnumWidth: 190
+            oType: "double"
+            oKey: "layer_height"
+            oLabel: "层高"
+            oVal: 0.2
+            oOverride: 1
+            oOverrideEnabled: true
+          }
         }
       }
     }
@@ -12776,16 +12825,24 @@ void QmlInteractiveUiTests::multiModelLeftClickSelectionAndCheckboxAlignment()
   QCoreApplication::processEvents();
   QTest::qWait(50);
 
-  for (const char *name : {"probeCb1", "probeCb2", "probeCb3", "probeCb4", "probeCb5"}) {
+  for (const char *name : {"probeCb1", "probeCb2", "probeCb3", "probeCb4", "probeCb5", "probeCb14"}) {
     auto *cb = probeItem->findChild<QQuickItem *>(QString::fromLatin1(name));
     QVERIFY(cb != nullptr);
     auto *ind = cb->property("indicator").value<QQuickItem *>();
     auto *cnt = cb->property("contentItem").value<QQuickItem *>();
     QVERIFY(ind != nullptr);
     QVERIFY(cnt != nullptr);
+    // Horizontal padding stays zero (the original macOS platform-default bug
+    // injected asymmetric 6px side padding). Vertical padding is deliberately
+    // asymmetric by up to the optical ink shift (worker-M pixel pass) — bound
+    // it instead of requiring exact symmetry; the empty-text control still
+    // pins exact 2/2 symmetry below.
     QCOMPARE(cb->property("leftPadding").toReal(), 0.0);
     QCOMPARE(cb->property("rightPadding").toReal(), 0.0);
-    QCOMPARE(cb->property("topPadding").toReal(), cb->property("bottomPadding").toReal());
+    QVERIFY2(qAbs(cb->property("topPadding").toReal() - cb->property("bottomPadding").toReal()) <= 2.0,
+             qPrintable(QStringLiteral("%1 vertical padding asymmetry %2 exceeds the optical-shift bound")
+                            .arg(QString::fromLatin1(name))
+                            .arg(cb->property("topPadding").toReal() - cb->property("bottomPadding").toReal())));
     const qreal indCenterY = ind->y() + ind->height() * 0.5;
     const qreal cntCenterY = cnt->y() + cnt->height() * 0.5;
     QVERIFY2(qAbs(indCenterY - cntCenterY) <= 1.0,
@@ -12799,14 +12856,266 @@ void QmlInteractiveUiTests::multiModelLeftClickSelectionAndCheckboxAlignment()
   auto *cbEmpty = probeItem->findChild<QQuickItem *>(QStringLiteral("probeCbEmpty"));
   QVERIFY(cbEmpty != nullptr);
   QCOMPARE(cbEmpty->implicitWidth(), 18.0);
+  QCOMPARE(cbEmpty->property("topPadding").toReal(), cbEmpty->property("bottomPadding").toReal());
 
-  const QString shotOut = qEnvironmentVariable("OWZX_CHECKBOX_SHOT_OUT");
-  if (!shotOut.isEmpty()) {
-    const QImage shot = window->grabWindow();
-    if (!shot.isNull()) {
-      const qreal dpr = window->devicePixelRatio();
-      shot.copy(0, 0, int(440 * dpr), int(220 * dpr)).save(shotOut);
+  // 4b) Rendered-ink alignment: grab the composited window and scan the actual
+  //     ink rows of the indicator square vs the label text. The geometric
+  //     item-center check above passes even when the glyphs ride high in the
+  //     line box (macOS CoreText lays 12px HarmonyOS CJK ink ~1.9px above the
+  //     line-box center), which is exactly what the user saw. Tolerance is
+  //     1.0 logical px (2 device rows at Retina).
+  const auto windowItem = window->contentItem();
+  struct InkSpan {
+    qreal top = -1.0;
+    qreal bottom = -1.0;
+    bool ok() const { return top >= 0.0; }
+    qreal center() const { return (top + bottom) * 0.5; }
+  };
+  const auto scanInk = [](const QImage &shot, const QRectF &logicalRect,
+                          const QColor &bg) -> InkSpan {
+    InkSpan span;
+    if (shot.isNull())
+      return span;
+    const qreal dpr = shot.devicePixelRatio();
+    const int x0 = qBound(0, qRound(logicalRect.left() * dpr), shot.width() - 1);
+    const int x1 = qBound(0, qRound(logicalRect.right() * dpr), shot.width() - 1);
+    const int yLo = qBound(0, qRound(logicalRect.top() * dpr) - int(2 * dpr), shot.height() - 1);
+    const int yHi = qBound(0, qRound(logicalRect.bottom() * dpr) + int(2 * dpr), shot.height() - 1);
+    for (int y = yLo; y <= yHi; ++y) {
+      bool ink = false;
+      for (int x = x0; x <= x1 && !ink; ++x) {
+        const QColor c = shot.pixelColor(x, y);
+        ink = qAbs(c.red() - bg.red()) > 28 || qAbs(c.green() - bg.green()) > 28
+              || qAbs(c.blue() - bg.blue()) > 28;
+      }
+      if (ink) {
+        if (!span.ok())
+          span.top = y / dpr;
+        span.bottom = y / dpr;
+      }
     }
+    return span;
+  };
+  const auto assertCheckboxInkCentered = [&](QQuickWindow *win, const QImage &shot,
+                                             QQuickItem *cb, const QString &tag) {
+    QVERIFY2(shot.isNull() == false, "grabWindow must produce an image for the ink scan");
+    auto *ind = cb->property("indicator").value<QQuickItem *>();
+    QVERIFY2(ind != nullptr, qPrintable(tag + QStringLiteral(" must expose an indicator")));
+    const QRectF indRect = ind->mapToItem(win->contentItem(),
+                                          QRectF(0, 0, ind->width(), ind->height()));
+    // Background sample: the indicator's own corner sits outside the 15px
+    // box (1.5px inset), so it is always plain row background.
+    const qreal dpr = shot.devicePixelRatio();
+    const QColor bg = shot.pixelColor(int((indRect.left() + 1.0) * dpr),
+                                      int((indRect.top() + 1.0) * dpr));
+    const QPointF textTopLeft = cb->mapToItem(win->contentItem(),
+                                              QPointF(ind->width() + 4.0, 0.0));
+    const QRectF textRect(textTopLeft,
+                          QSizeF(qMax<qreal>(0.0, cb->width() - ind->width() - 6.0),
+                                 cb->height()));
+    const InkSpan box = scanInk(shot, indRect, bg);
+    const InkSpan text = scanInk(shot, textRect, bg);
+    QVERIFY2(box.ok(), qPrintable(tag + QStringLiteral(": no indicator ink found in the shot")));
+    QVERIFY2(text.ok(), qPrintable(tag + QStringLiteral(": no label ink found in the shot")));
+    QVERIFY2(qAbs(text.center() - box.center()) <= 1.0,
+             qPrintable(QStringLiteral("%1: rendered ink centers differ by %2px (box=%3..%4, text=%5..%6)")
+                            .arg(tag)
+                            .arg(text.center() - box.center(), 0, 'f', 2)
+                            .arg(box.top, 0, 'f', 1).arg(box.bottom, 0, 'f', 1)
+                            .arg(text.top, 0, 'f', 1).arg(text.bottom, 0, 'f', 1)));
+  };
+  {
+    const QImage probeShot = window->grabWindow();
+    for (const char *name : {"probeCb1", "probeCb2", "probeCb3", "probeCb4", "probeCb5", "probeCb14"}) {
+      auto *cb = probeItem->findChild<QQuickItem *>(QString::fromLatin1(name));
+      QVERIFY(cb != nullptr);
+      assertCheckboxInkCentered(window, probeShot, cb, QString::fromLatin1(name));
+    }
+
+    // 4c) Real OptionRow layouts: the bool-row checkbox (textless, box vs the
+    //     row label) and the override checkbox inside the label column must
+    //     ink-center against the label text too.
+    auto *boolRow = probeItem->findChild<QQuickItem *>(QStringLiteral("probeOptionBoolRow"));
+    auto *overrideRow = probeItem->findChild<QQuickItem *>(QStringLiteral("probeOptionOverrideRow"));
+    QVERIFY2(boolRow != nullptr && overrideRow != nullptr,
+             "OptionRow probes must instantiate");
+    const auto findDescendant = [](QQuickItem *rootItem, const QString &text,
+                                   bool wantCheckBox) -> QQuickItem * {
+      QList<QQuickItem *> all;
+      const std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+        all.append(item);
+        for (QQuickItem *child : item->childItems())
+          walk(child);
+      };
+      walk(rootItem);
+      for (QQuickItem *it : all) {
+        if (!it->isVisible())
+          continue;
+        const bool isCheckBox = std::strstr(it->metaObject()->className(), "heckBox") != nullptr;
+        const bool isText = std::strstr(it->metaObject()->className(), "Text") != nullptr;
+        if ((wantCheckBox && isCheckBox) || (!wantCheckBox && isText && !text.isEmpty()))
+          if (it->property("text").toString() == text)
+            return it;
+      }
+      return nullptr;
+    };
+    // The bool/override clusters load through asynchronous Loaders.
+    QTRY_VERIFY_WITH_TIMEOUT(findDescendant(boolRow, QString(), true) != nullptr, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(findDescendant(overrideRow, QString(), true) != nullptr, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(findDescendant(boolRow, QStringLiteral("生成支撑结构"), false) != nullptr, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(findDescendant(overrideRow, QStringLiteral("层高"), false) != nullptr, 5000);
+    {
+      const QImage rowShot = window->grabWindow();
+      auto *rowBox = findDescendant(boolRow, QString(), true);
+      auto *rowLabel = findDescendant(boolRow, QStringLiteral("生成支撑结构"), false);
+      auto *overrideBox = findDescendant(overrideRow, QString(), true);
+      auto *overrideLabel = findDescendant(overrideRow, QStringLiteral("层高"), false);
+      QVERIFY(rowBox != nullptr && rowLabel != nullptr);
+      QVERIFY(overrideBox != nullptr && overrideLabel != nullptr);
+      // Label text vs its row's checkbox box: same ink scan from the label's
+      // own bounds, paired against the checkbox indicator.
+      const auto assertPair = [&](QQuickItem *box, QQuickItem *label, const QString &tag) {
+        auto *ind = box->property("indicator").value<QQuickItem *>();
+        QVERIFY2(ind != nullptr, qPrintable(tag + QStringLiteral(" must expose an indicator")));
+        const QRectF indRect = ind->mapToItem(windowItem,
+                                              QRectF(0, 0, ind->width(), ind->height()));
+        const qreal dpr2 = rowShot.devicePixelRatio();
+        const QColor bg = rowShot.pixelColor(int((indRect.left() + 1.0) * dpr2),
+                                             int((indRect.top() + 1.0) * dpr2));
+        const InkSpan boxInk = scanInk(rowShot, indRect, bg);
+        const InkSpan labelInk = scanInk(rowShot,
+                                         label->mapToItem(windowItem,
+                                                          QRectF(0, 0, label->width(), label->height())),
+                                         bg);
+        QVERIFY2(boxInk.ok() && labelInk.ok(), qPrintable(tag + QStringLiteral(": ink not found")));
+        QVERIFY2(qAbs(labelInk.center() - boxInk.center()) <= 1.0,
+                 qPrintable(QStringLiteral("%1: label ink vs checkbox ink differ by %2px")
+                                .arg(tag).arg(labelInk.center() - boxInk.center(), 0, 'f', 2)));
+      };
+      assertPair(rowBox, rowLabel, QStringLiteral("probeOptionBoolRow.labelPair"));
+      assertPair(overrideBox, overrideLabel, QStringLiteral("probeOptionOverrideRow.labelPair"));
+    }
+
+    const QString shotOut = qEnvironmentVariable("OWZX_CHECKBOX_SHOT_OUT");
+    if (!shotOut.isEmpty() && !probeShot.isNull()) {
+      const qreal dpr = window->devicePixelRatio();
+      probeShot.copy(0, 0, qMin(probeShot.width(), int(440 * dpr)),
+                     qMin(probeShot.height(), int(500 * dpr))).save(shotOut);
+    }
+  }
+
+  // 4d) Real CloneDialog flow: the auto-arrange checkbox renders inside the
+  //     dialog shell's ColumnLayout; its ink must center against the box the
+  //     same way the probe controls do.
+  probeItem->setVisible(false);
+  QVERIFY(QMetaObject::invokeMethod(editor, "requestCloneDialog"));
+  QCoreApplication::processEvents();
+  QObject *cloneDialog = window->findChild<QObject *>(QStringLiteral("cloneDialog"));
+  QVERIFY2(cloneDialog != nullptr, "requestCloneDialog must open the real CloneDialog");
+  QTRY_VERIFY_WITH_TIMEOUT(cloneDialog->property("visible").toBool(), 3000);
+  {
+    QList<QQuickItem *> all;
+    const std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+      all.append(item);
+      for (QQuickItem *child : item->childItems())
+        walk(child);
+    };
+    walk(windowItem);
+    QQuickItem *autoArrange = nullptr;
+    QQuickItem *cancelButton = nullptr;
+    for (QQuickItem *it : all) {
+      if (!it->isVisible())
+        continue;
+      const QString text = it->property("text").toString();
+      if (autoArrange == nullptr && text == QStringLiteral("克隆后自动排版")
+          && std::strstr(it->metaObject()->className(), "heckBox") != nullptr)
+        autoArrange = it;
+      if (cancelButton == nullptr && text == QStringLiteral("取消")
+          && std::strstr(it->metaObject()->className(), "Button") != nullptr)
+        cancelButton = it;
+    }
+    QVERIFY2(autoArrange != nullptr, "CloneDialog auto-arrange checkbox must be visible");
+    const QImage dialogShot = window->grabWindow();
+    assertCheckboxInkCentered(window, dialogShot, autoArrange, QStringLiteral("cloneDialog.autoArrange"));
+    QVERIFY2(cancelButton != nullptr, "CloneDialog cancel button must be visible");
+    const QPointF c = cancelButton->mapToScene(QPointF(cancelButton->width() * 0.5,
+                                                       cancelButton->height() * 0.5));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+    QCoreApplication::processEvents();
+  }
+  QTRY_VERIFY_WITH_TIMEOUT(!cloneDialog->property("visible").toBool(), 3000);
+  probeItem->setVisible(true);
+
+  // 4e) Real PrepareCutPanels surface: the After-cut group (planar mode) and
+  //     the cut-to-parts row render their checkbox labels inside the gizmo
+  //     panel layout; assert their rendered ink centering as well.
+  {
+    const char *cutHarness = R"QML(
+    import QtQuick
+    import OWzx
+    Item {
+        id: cutRoot
+        required property QtObject editorVm
+        property QtObject viewportMock: QtObject { property int gizmoMode: 5 }
+        width: 900; height: 640
+        PrepareCutPanels {
+            anchors.fill: parent
+            editorVm: cutRoot.editorVm
+            viewport3d: cutRoot.viewportMock
+            gizmoPanelTopOffset: 0
+        }
+    }
+  )QML";
+    ProjectService cutProject;
+    SliceService cutSlice(&cutProject);
+    QVERIFY(cutProject.addPrimitiveToPlate(0) >= 0);
+    EditorViewModel cutEditor(&cutProject, &cutSlice);
+    cutEditor.rebuildAndNotify();
+    cutEditor.selectObject(0);
+    QQmlComponent cutComp(engine_);
+    cutComp.setData(QByteArray(cutHarness), QUrl(QStringLiteral("qrc:/qml/OWzx/panels/prepare/CutInkHarness.qml")));
+    QVERIFY2(!cutComp.isError(), qPrintable(cutComp.errorString()));
+    QQuickWindow cutWin;
+    cutWin.resize(900, 640);
+    std::unique_ptr<QObject> cutObj(cutComp.createWithInitialProperties(
+        QVariantMap{{"editorVm", QVariant::fromValue<QObject *>(&cutEditor)}}));
+    QVERIFY2(cutObj != nullptr, qPrintable(cutComp.errorString()));
+    auto *cutPage = qobject_cast<QQuickItem *>(cutObj.get());
+    QVERIFY(cutPage != nullptr);
+    cutPage->setParentItem(cutWin.contentItem());
+    cutObj->setParent(&cutWin);
+    cutObj.release();
+    cutWin.show();
+    QTest::qWaitForWindowExposed(&cutWin);
+    for (int pump = 0; pump < 6; ++pump) {
+      (void)cutWin.grabWindow();
+      QCoreApplication::processEvents();
+      QTest::qWait(40);
+    }
+    const QImage cutShot = cutWin.grabWindow();
+    QList<QQuickItem *> cutAll;
+    const std::function<void(QQuickItem *)> cutWalk = [&](QQuickItem *item) {
+      cutAll.append(item);
+      for (QQuickItem *child : item->childItems())
+        cutWalk(child);
+    };
+    cutWalk(cutWin.contentItem());
+    int cutInkChecks = 0;
+    for (const QString &label : {QStringLiteral("切割面放置"), QStringLiteral("翻转"),
+                                 QStringLiteral("切割为零件")}) {
+      for (QQuickItem *it : cutAll) {
+        if (it->isVisible() && it->property("text").toString() == label
+            && std::strstr(it->metaObject()->className(), "heckBox") != nullptr) {
+          assertCheckboxInkCentered(&cutWin, cutShot, it,
+                                    QStringLiteral("cutPanel.") + label);
+          ++cutInkChecks;
+        }
+      }
+    }
+    QVERIFY2(cutInkChecks >= 3,
+             "the After-cut group (2x 切割面放置 + 2x 翻转) and 切割为零件 must render");
+    cutPage->setParentItem(nullptr);
+    cutObj->deleteLater();
   }
 
   QVERIFY2(scriptErrors.messages().isEmpty(),
