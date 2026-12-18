@@ -18,6 +18,35 @@ OWzx::PaintClippingState makePaintClipState(const QVector4D &sphere,
                     double(sphere.z())),
       double(sphere.w()));
 }
+
+// STALE-INDEX WIRING (crash log 2026-12-18T05:31:49Z follow-up): the measure
+// "from" stash (m_measureFromObjectIndex / m_measureFromVolumeIndex /
+// m_measureFromFacetIdx) and the MeasureEngine / SceneRaycaster / PaintEngine
+// caches are keyed by (object, volume) indices that SHIFT when the scene
+// topology changes (delete / import / cut-restore / reload / undo-restore).
+// Without a reset, the next measure or paint entry feeds those stale indices
+// into the engines. sceneTopologyChanged is the one signal every structural
+// change already funnels through (refreshMeshCacheAndFitHint emits it on
+// every add/delete/duplicate/import/cut-restore path; loadFinished /
+// projectChanged fan it out via emitSceneTopologyClusterChanged), so this
+// lazy one-time wiring (Qt::UniqueConnection dedupes the member-function
+// connects) completes the invalidation contract the engine headers declare:
+// "Call on model change (load / cut / boolean / simplify / drill / orient /
+// arrange / delete-volume)". clearMeasureReadout resets the A/B stash and
+// invalidateMeasureEngine drops the per-volume Measuring / MeshRaycaster /
+// TriangleSelector caches together, keeping them consistent with each other.
+//
+// addPlate intentionally does NOT reset: it adds a plate without touching
+// object identity, meshes, or indices, so a mid-measure stash stays exact.
+void ensureMeasureTopologyWiring(EditorViewModel &vm)
+{
+  QObject::connect(&vm, &EditorViewModel::sceneTopologyChanged, &vm,
+                   &EditorViewModel::invalidateMeasureEngine,
+                   Qt::UniqueConnection);
+  QObject::connect(&vm, &EditorViewModel::sceneTopologyChanged, &vm,
+                   &EditorViewModel::clearMeasureReadout,
+                   Qt::UniqueConnection);
+}
 } // namespace
 
 QVector4D EditorViewModel::paintHoverPoint(int source, QVector3D rayOrigin,
@@ -294,6 +323,11 @@ bool EditorViewModel::computeMeasureReadoutFromHit(int objectIndex,
   if (!projectService_)
     return false;
 
+  // Stale-index wiring: a topology change (delete / import / reload) must
+  // never leave a stale A/B stash or engine cache behind (see the helper's
+  // comment). Idempotent (Qt::UniqueConnection), so every entry re-arms it.
+  ensureMeasureTopologyWiring(*this);
+
   // Lazy-construct the MeasureEngine on first use (ME-01). The ITS source
   // lambda captures projectService_ (non-owning -- EditorViewModel does not
   // own the service). The same accessor feeds the Phase 113 SceneRaycaster
@@ -464,6 +498,11 @@ bool EditorViewModel::pickMeasureFeatureAt(QVector3D rayOrigin,
     return false;
   }
 
+  // Stale-index wiring before the stage-2 raycast: a topology change must
+  // never leave a stale A/B stash or MeshRaycaster cache behind (see
+  // ensureMeasureTopologyWiring). Idempotent (Qt::UniqueConnection).
+  ensureMeasureTopologyWiring(*this);
+
   // S4: the shared stage-2 pick -- one ITS-source lambda across all entries
   // (the SAME source MeasureEngine uses, Phase 112) + the shared pick/render
   // chain, so the resolved hit is the facet the render drew.
@@ -518,6 +557,11 @@ bool EditorViewModel::paintAtFacet(int obj, int vol, int facetIdx,
   // libslic3r's mesh there is nothing to paint; the early-out keeps QML safe.
   if (!projectService_ || pickedSourceIndex < 0)
     return false;
+
+  // Stale-index wiring before the stage-2 raycast: a topology change must
+  // never leave a stale TriangleSelector / MeshRaycaster cache behind (see
+  // ensureMeasureTopologyWiring). Idempotent (Qt::UniqueConnection).
+  ensureMeasureTopologyWiring(*this);
 
   // B5-A: kind 4 (TextureDisplacement) routes into the ACTIVE layer slot's
   // own engine (one selector cache per slot, one annotation per slot).

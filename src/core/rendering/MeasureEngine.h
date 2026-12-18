@@ -67,6 +67,7 @@
 #include <utility>
 #include <vector>
 
+#include <QVector>
 #include <QVector3D>
 #include <QString>
 
@@ -94,6 +95,18 @@ enum class FeatureKind : int
   Plane = 8
 };
 
+// Qt-owned POD for one boundary edge of a Plane feature (WORLD space).
+// Populated by MeasureEngine::getFeature for FeatureKind::Plane from the
+// plane's Edge features (Slic3r::Measure::Measuring::get_plane_features) --
+// the same population upstream GLGizmoMeasure::update_world_plane_features
+// (GLGizmoMeasure.cpp:2476-2497) performs on every Plane feature before it
+// reaches Measure::get_measurement. Pure value POD -- no libslic3r pointer.
+struct QtPlaneEdge
+{
+  QVector3D start;
+  QVector3D end;
+};
+
 // Qt-owned POD mirroring the VALUE subset of Measure::SurfaceFeature
 // (Measure.hpp:27-112). This is what crosses the libslic3r->Qt boundary:
 // floats + an enum + QVector3D -- NO raw libslic3r pointers. The
@@ -116,6 +129,17 @@ struct QtFeature
   QVector3D   pt2;          // Edge-end / Circle-normal / Plane-point-in-plane
   float       radius = 0.0f; // Circle only
   int         planeIndex = -1; // Plane only (index into Measuring planes)
+  // Plane only: the plane's boundary edges in WORLD space. measureFeatures
+  // rebuilds the local SurfaceFeature's world_plane_features from this list
+  // -- Measure::get_measurement unconditionally iterates
+  // *f2.world_plane_features for Edge-vs-non-perpendicular-Plane
+  // (Measure.cpp:1003-1005) and Circle-vs-non-coplanar-Plane
+  // (Measure.cpp:1261-1263), so a Plane feature handed over with a null
+  // (or absent) edge list SIGSEGVs there -- the real crash of 2026-12-18
+  // (MeasureEngine::measureFeatures + 124). getFeature populates it from
+  // Measuring::get_plane_features; only Edge features are copied (that is
+  // the only type both upstream loops read).
+  QVector<QtPlaneEdge> planeEdges;
   bool        valid = false;  // false if no feature (ray missed / undef)
 };
 

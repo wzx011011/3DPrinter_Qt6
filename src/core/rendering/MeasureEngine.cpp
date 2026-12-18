@@ -133,9 +133,33 @@ buildLocalSurfaceFeature(const QtFeature &qf)
       // Plane: pt1=normal, pt2=point-in-plane, value=planeIndex
       // (mirrors Measure.cpp:516 emplace_back(Plane, normal, point, nullopt,
       // planeIndex))
-      return Slic3r::Measure::SurfaceFeature(
+      Slic3r::Measure::SurfaceFeature sf(
           Slic3r::Measure::SurfaceFeatureType::Plane, toVec3d(qf.pt1),
           toVec3d(qf.pt2), std::nullopt, double(qf.planeIndex));
+      // CRASH FIX (SIGSEGV in MeasureEngine::measureFeatures, crash log
+      // 2026-12-18T05:31:49Z +124): ALWAYS allocate world_plane_features --
+      // NEVER leave it defaulted to null. Measure::get_measurement
+      // unconditionally dereferences *f2.world_plane_features for
+      // Edge-vs-non-perpendicular-Plane (Measure.cpp:1003-1005) and
+      // Circle-vs-non-coplanar-Plane (Measure.cpp:1261-1263); the previous
+      // default-constructed Plane feature carried a null shared_ptr, so the
+      // first hover-pick of an Edge or Circle against a non-parallel /
+      // non-coplanar Plane crashed the process. Upstream guarantees the same
+      // invariant on its side: GLGizmoMeasure::update_world_plane_features
+      // populates the list on EVERY resolved Plane feature before any
+      // measurement runs (GLGizmoMeasure.cpp:764). The edges round-trip from
+      // the Qt-owned planeEdges POD (captured world-space by getFeature) --
+      // still zero libslic3r pointers crossing the boundary (pitfall 6).
+      auto worldPlaneFeatures =
+          std::make_shared<std::vector<Slic3r::Measure::SurfaceFeature>>();
+      worldPlaneFeatures->reserve(qf.planeEdges.size());
+      for (const QtPlaneEdge &edge : qf.planeEdges) {
+        worldPlaneFeatures->emplace_back(
+            Slic3r::Measure::SurfaceFeatureType::Edge, toVec3d(edge.start),
+            toVec3d(edge.end));
+      }
+      sf.world_plane_features = std::move(worldPlaneFeatures);
+      return sf;
     }
     default:
     case FeatureKind::Undef: {
@@ -211,6 +235,50 @@ QtFeature MeasureEngine::getFeature(int objectIndex,
   // (Measure.hpp:95-96). The returned QtFeature is a pure POD the Qt layer
   // can hold indefinitely.
   QtFeature out = scrubSurfaceFeature(*sf);
+
+  // CRASH FIX (crash log 2026-12-18T05:31:49Z, measureFeatures SIGSEGV):
+  // mirror the upstream hover contract. GLGizmoMeasure::update_world_plane_
+  // features (GLGizmoMeasure.cpp:2476-2497) populates a Plane feature's
+  // world_plane_features from Measuring::get_plane_features on EVERY
+  // resolution, because Measure::get_measurement iterates
+  // *f2.world_plane_features for Edge-vs-non-perpendicular-Plane
+  // (Measure.cpp:1003-1005) and Circle-vs-non-coplanar-Plane
+  // (Measure.cpp:1261-1263). We capture the plane's boundary edges as
+  // WORLD-space POD (QtFeature::planeEdges) so measureFeatures can rebuild
+  // a fully-populated local SurfaceFeature without any libslic3r pointer
+  // crossing the boundary.
+  //
+  // Frame mapping: upstream translates each plane feature by
+  // world_tran * m_mesh_measure_transform.inverse() because its Measuring is
+  // built from a mesh pre-rotated by the volume's rotation
+  // (GLGizmoMeasure.cpp:2348-2362). Our Measuring is built from the RAW
+  // mesh-local ITS (volumeMeshIts), so that factor reduces to plain
+  // worldTransform -- the same transform get_feature applied to the returned
+  // feature itself (Measure.cpp:569-615). Only Edge features are copied:
+  // that is the only type both upstream loops read.
+  //
+  // Bounds: get_plane_features asserts plane_id < m_planes.size() (a release
+  // build compiles the assert out), so planeIndex is checked against
+  // get_num_of_planes() here. A -1 / out-of-range planeIndex yields an EMPTY
+  // edge list -- buildLocalSurfaceFeature always allocates the shared vector
+  // regardless, so get_measurement takes the upstream no-edges fallback
+  // instead of dereferencing null.
+  if (out.kind == FeatureKind::Plane && out.planeIndex >= 0 &&
+      out.planeIndex < m->get_num_of_planes()) {
+    const std::vector<Slic3r::Measure::SurfaceFeature> &planeFeatures =
+        m->get_plane_features(unsigned(out.planeIndex));
+    out.planeEdges.reserve(int(planeFeatures.size()));
+    for (const Slic3r::Measure::SurfaceFeature &psf : planeFeatures) {
+      if (psf.get_type() != Slic3r::Measure::SurfaceFeatureType::Edge)
+        continue;
+      const auto [ls, le] = psf.get_edge();
+      const Slic3r::Vec3d ws = worldTransform * ls;
+      const Slic3r::Vec3d we = worldTransform * le;
+      out.planeEdges.append(QtPlaneEdge{
+          QVector3D(float(ws.x()), float(ws.y()), float(ws.z())),
+          QVector3D(float(we.x()), float(we.y()), float(we.z()))});
+    }
+  }
   return out;
 }
 
@@ -225,8 +293,11 @@ MeasureEngine::measureFeatures(const QtFeature &a,
                 // an Undef feature.
 
   // Build LOCAL SurfaceFeatures from the Qt POD. These are scratch objects
-  // local to this call -- they own no libslic3r memory (their back-pointer
-  // members default to null). Safe to construct, measure, and destroy here.
+  // local to this call -- they own no PRE-EXISTING libslic3r memory (their
+  // back-pointer members start null; for Plane features buildLocalSurface-
+  // Feature allocates a fresh world_plane_features vector from the Qt POD
+  // edges -- the crash fix -- which dies with the scratch feature). Safe to
+  // construct, measure, and destroy here.
   //
   // Phase 114 REVIEW H1 FIX: the QtFeature points are ALREADY in world
   // space (getFeature passes worldTransform to m->get_feature which

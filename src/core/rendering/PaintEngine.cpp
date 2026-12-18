@@ -41,6 +41,15 @@ public:
       : Slic3r::TriangleSelector(mesh)
   {}
 
+  // STALE-FACET GUARD: the original (pre-split) facet count the selector was
+  // built against. select_patch / seed_fill_select_triangles /
+  // bucket_fill_select_triangles only ASSERT facet_start < m_orig_size_indices
+  // (TriangleSelector.cpp:303/390) -- a release build compiles the assert out
+  // and an out-of-range index is an out-of-bounds vector access (SIGSEGV,
+  // same crash class as the 2026-12-18 MeasureEngine null-dereference). The
+  // PaintEngine boundary guards every facet_start before entering libslic3r.
+  int originalFacetCount() const { return m_orig_size_indices; }
+
   // PAINT-GAPFILL-PORT: gap fragments = leaf triangles whose mesh-space area
   // is below the gap-area threshold (upstream TrianglePatch::is_fragment,
   // GLGizmoPainterBase.cpp:1234-1236: `area < TriangleSelectorPatch::
@@ -83,6 +92,23 @@ public:
     return out;
   }
 };
+
+// STALE-FACET GUARD (shared by every facet_start entry point): a facet index
+// that is negative or >= the selector's original facet count must never
+// reach libslic3r. Upstream guards this only with an assert
+// (TriangleSelector.cpp:303/390) -- compiled out in release builds -- so the
+// Qt boundary performs the real check. A stale index can arise when a mesh
+// mutation replaces a volume's geometry while a cached selector survives
+// (delete / reload / mesh edit without a cache invalidation); returning
+// false makes the pick a no-op instead of an out-of-bounds write.
+bool facetStartInSelectorRange(const Slic3r::TriangleSelector &selector,
+                               int facetStart)
+{
+  if (facetStart < 0)
+    return false;
+  const auto *paintSelector = static_cast<const PaintSelector *>(&selector);
+  return facetStart < paintSelector->originalFacetCount();
+}
 
 } // namespace
 
@@ -148,6 +174,8 @@ bool PaintEngine::paintAt(int objectIndex, int volumeIndex, int facetIdx,
   Slic3r::TriangleSelector *selector = ensureSelector(objectIndex, volumeIndex);
   if (!selector)
     return false; // mesh source had no mesh for the pair
+  if (!facetStartInSelectorRange(*selector, facetIdx))
+    return false; // stale / out-of-range facet -- no-op, never reach libslic3r
 
   // Upstream GLGizmoPainterBase supplies the camera source separately from the
   // surface hit so Circle cursor clipping follows the actual view direction.
@@ -167,6 +195,8 @@ bool PaintEngine::smartFillAt(int objectIndex, int volumeIndex, int facetIdx,
   Slic3r::TriangleSelector *selector = ensureSelector(objectIndex, volumeIndex);
   if (!selector)
     return false; // mesh source had no mesh for the pair
+  if (!facetStartInSelectorRange(*selector, facetIdx))
+    return false; // stale / out-of-range facet -- no-op, never reach libslic3r
 
   applySmartFillToSelector(*selector, facetIdx, meshLocalHit, seedFillAngle,
                            highlightByAngleDeg, state, trafo, clippingPlane);
@@ -187,6 +217,8 @@ bool PaintEngine::bucketFillAt(int objectIndex, int volumeIndex, int facetIdx,
   Slic3r::TriangleSelector *selector = ensureSelector(objectIndex, volumeIndex);
   if (!selector)
     return false; // mesh source had no mesh for the pair
+  if (!facetStartInSelectorRange(*selector, facetIdx))
+    return false; // stale / out-of-range facet -- no-op, never reach libslic3r
 
   applyBucketFillToSelector(*selector, facetIdx, meshLocalHit, seedFillAngle,
                             state, trafo, propagate, clippingPlane);
@@ -207,6 +239,8 @@ bool PaintEngine::paintHeightRangeAt(int objectIndex, int volumeIndex,
   Slic3r::TriangleSelector *selector = ensureSelector(objectIndex, volumeIndex);
   if (!selector)
     return false; // mesh source had no mesh for the pair
+  if (!facetStartInSelectorRange(*selector, facetStart))
+    return false; // stale / out-of-range facet -- no-op, never reach libslic3r
 
   applyHeightRangeToSelector(*selector, hitWorldZ, height, state, trafoWorld,
                              trafoNoTranslate, cameraPosMeshLocal, facetStart,

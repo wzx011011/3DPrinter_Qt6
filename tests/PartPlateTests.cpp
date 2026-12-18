@@ -39,6 +39,7 @@
 #include "core/rendering/PaintEngine.h"
 #include "core/rendering/SceneRaycaster.h"
 #include "core/rendering/MeasureEngine.h"  // Phase 114 (MEASURE-03)
+#include "core/viewmodels/EditorViewModel.h"  // measure-stash topology wiring test
 #include <cmath>
 #include <type_traits>  // std::is_same (Phase 114 pitfall-6 scrubbing static_asserts)
 #endif
@@ -48,6 +49,12 @@ namespace {
 const QString kStlPath = QDir::cleanPath(
     QStringLiteral(QT_TESTCASE_SOURCEDIR) +
     QStringLiteral("/third_party/OrcaSlicer/resources/profiles/hotend.stl"));
+// 20mm cube OBJ (same fixture ViewModelSmokeTests::measureShiftForcesPoint-
+// Selection drives): the import centers the volume at the plate center, so
+// the measure pick chain runs in the render-world frame with down-Y rays.
+const QString kCubeObjPath = QDir::cleanPath(
+    QStringLiteral(QT_TESTCASE_SOURCEDIR) +
+    QStringLiteral("/third_party/OrcaSlicer/tests/data/20mm_cube.obj"));
 }  // namespace
 
 class PartPlateTests final : public QObject {
@@ -331,6 +338,69 @@ class PartPlateTests final : public QObject {
   void measureInvalidationOnModelChange();
 #else
   void measureInvalidationOnModelChange() { QSKIP("Requires HAS_LIBSLIC3R"); }
+#endif
+
+  // ── SIGSEGV crash regression (crash log 2026-12-18T05:31:49Z,
+  //    MeasureEngine::measureFeatures +124): Measure::get_measurement
+  //    unconditionally dereferences *f2.world_plane_features at
+  //    Measure.cpp:1003-1005 (Edge vs non-perpendicular Plane) and
+  //    Measure.cpp:1261-1263 (Circle vs non-coplanar Plane). The Plane
+  //    QtFeature now carries its boundary edges (QtFeature::planeEdges) and
+  //    buildLocalSurfaceFeature ALWAYS allocates world_plane_features.
+  // A real Edge getFeature against a real non-perpendicular Plane getFeature
+  // must measure exactly (edge touches the plane border -> 0mm, 90deg) and
+  // never crash; the same pair with an EMPTY edge list takes the upstream
+  // no-edges fallback (angle only, no distance) and still never crashes.
+#ifdef HAS_LIBSLIC3R
+  void measureEdgeVsNonPerpendicularPlaneNoCrash();
+#else
+  void measureEdgeVsNonPerpendicularPlaneNoCrash() { QSKIP("Requires HAS_LIBSLIC3R"); }
+#endif
+  // A real (hand-built from a real rim Circle) Circle against a non-coplanar
+  // Plane with boundary edges measures the exact min circle-to-edge distance
+  // (1mm) with no angle; with an EMPTY edge list it takes the upstream
+  // plane.absDistance(center) fallback (3mm exactly). Never crashes.
+#ifdef HAS_LIBSLIC3R
+  void measureCircleVsNonCoplanarPlaneNoCrash();
+#else
+  void measureCircleVsNonCoplanarPlaneNoCrash() { QSKIP("Requires HAS_LIBSLIC3R"); }
+#endif
+  // All 10 feature pairs (plus both Plane-Plane parities) measured through
+  // the REAL Measure::get_measurement with exact expected values -- sweeps
+  // every pair for unchecked dereferences (the crash class) while locking
+  // the readout table.
+#ifdef HAS_LIBSLIC3R
+  void measureAllFeaturePairsSweep();
+#else
+  void measureAllFeaturePairsSweep() { QSKIP("Requires HAS_LIBSLIC3R"); }
+#endif
+  // Full getFeature -> measureFeatures round-trip on a real mesh under a
+  // non-identity world transform: planeEdges must come back in WORLD space
+  // (a local-frame capture would measure ~10mm instead of the exact 0mm
+  // touch distance) and the readout must stay exact under translation.
+#ifdef HAS_LIBSLIC3R
+  void measurePlaneEdgesRoundTripThroughWorldTransform();
+#else
+  void measurePlaneEdgesRoundTripThroughWorldTransform() { QSKIP("Requires HAS_LIBSLIC3R"); }
+#endif
+  // Out-of-range facetIdx / missing volume / invalid QtFeatures must return
+  // invalid results -- never crash (Measure.cpp:527-528 bounds check +
+  // measureFeatures' valid gate).
+#ifdef HAS_LIBSLIC3R
+  void measureStaleFacetIndexAndInvalidFeaturesNoCrash();
+#else
+  void measureStaleFacetIndexAndInvalidFeaturesNoCrash() { QSKIP("Requires HAS_LIBSLIC3R"); }
+#endif
+  // ViewModel-level stale-index wiring: a scene topology change (delete /
+  // reload) must reset the measure A/B stash AND drop the engine caches;
+  // addPlate must NOT reset (object identity + meshes untouched). Locks the
+  // sceneTopologyChanged -> clearMeasureReadout / invalidateMeasureEngine
+  // wiring so a stale objectIndex/volumeIndex/facetIdx can never reach
+  // MeasureEngine / SceneRaycaster / PaintEngine after a scene change.
+#ifdef HAS_LIBSLIC3R
+  void measureStashResetsOnSceneTopologyChange();
+#else
+  void measureStashResetsOnSceneTopologyChange() { QSKIP("Requires HAS_LIBSLIC3R"); }
 #endif
 };
 
@@ -3666,6 +3736,527 @@ void PartPlateTests::measureInvalidationOnModelChange()
                                      "(z=%1, expected 4) -- zero stale cache")
                           .arg(plane4.pt2.z())));
   QCOMPARE(engine.cachedMeasuringCount(), std::size_t(1));
+}
+
+// ── SIGSEGV crash regression (crash log 2026-12-18T05:31:49Z) ─────────────
+// Crash signal 11 at MeasureEngine::measureFeatures +124 (hoverMoveEvent ->
+// pickMeasureFeatureAt -> computeMeasureReadoutFromHit -> measureFeatures).
+// Root cause: buildLocalSurfaceFeature constructed SurfaceFeatureType::Plane
+// with world_plane_features == nullptr while Measure::get_measurement
+// unconditionally iterates *f2.world_plane_features at Measure.cpp:1003-1005
+// (Edge vs non-perpendicular Plane) and Measure.cpp:1261-1263 (Circle vs
+// non-coplanar Plane). The fix captures the plane's boundary edges into the
+// QtFeature (world-space POD) and ALWAYS allocates the shared vector.
+//
+// Static helper: the 4 boundary edges of the [0,2]^3 cube top face at z --
+// exactly what Measuring::get_plane_features returns for that plane (one
+// closed border loop -> 4 Edge features, Measure.cpp:487-492).
+static QVector<OWzx::QtPlaneEdge> measureTestTopFaceEdges(float z)
+{
+  QVector<OWzx::QtPlaneEdge> edges;
+  edges.append({QVector3D(0.f, 0.f, z), QVector3D(2.f, 0.f, z)});
+  edges.append({QVector3D(0.f, 2.f, z), QVector3D(2.f, 2.f, z)});
+  edges.append({QVector3D(0.f, 0.f, z), QVector3D(0.f, 2.f, z)});
+  edges.append({QVector3D(2.f, 0.f, z), QVector3D(2.f, 2.f, z)});
+  return edges;
+}
+
+static OWzx::QtFeature measureTestPlane(float z, QVector<OWzx::QtPlaneEdge> edges)
+{
+  OWzx::QtFeature f;
+  f.valid = true;
+  f.kind = OWzx::FeatureKind::Plane;
+  f.pt1 = QVector3D(0.f, 0.f, 1.f); // normal +Z
+  f.pt2 = QVector3D(1.f, 1.f, z);   // point in plane (top-face centroid)
+  f.planeIndex = 0;
+  f.planeEdges = std::move(edges);
+  return f;
+}
+
+// THE crash pair with REAL getFeature features on both sides: a vertical
+// cube Edge (direction +Z) against the top-face Plane (normal +Z). The edge
+// is parallel to the plane normal -> are_perpendicular(edge, normal) is
+// FALSE -> Measure.cpp:1003-1005 iterates *f2.world_plane_features. Before
+// the fix this SIGSEGV'd on the first such hover-pick; after the fix the
+// readout is exact: the edge shares the corner (2,0,2) with the top border
+// (distance 0) and lies parallel to the normal (angle 90deg).
+void PartPlateTests::measureEdgeVsNonPerpendicularPlaneNoCrash()
+{
+  auto cubeIts = std::make_shared<indexed_triangle_set>(Slic3r::its_make_cube(2.0, 2.0, 2.0));
+  OWzx::MeshRaycaster raycaster(cubeIts);
+  OWzx::MeasureEngine engine(
+      [cubeIts](int, int) -> std::shared_ptr<const indexed_triangle_set> { return cubeIts; });
+  const Slic3r::Transform3d identity = Slic3r::Transform3d::Identity();
+
+  // Vertical edge at (2,0,z): a hit on the +X side face 0.05mm from the
+  // border (inside the 0.5mm hover limit; the next-nearest edges are 1mm).
+  const OWzx::MeshRaycasterHit edgeHit =
+      raycaster.rayCast(Slic3r::Vec3d(5.0, 0.05, 1.0), Slic3r::Vec3d(-1.0, 0.0, 0.0));
+  QVERIFY2(edgeHit.hit, "MEASURE-CRASH: the +X side-face ray must hit");
+  const OWzx::QtFeature edge =
+      engine.getFeature(1, 1, edgeHit.facetIdx, edgeHit.position.cast<double>(),
+                        identity, /*onlySelectPlane=*/false);
+  QVERIFY2(edge.valid && edge.kind == OWzx::FeatureKind::Edge,
+           "MEASURE-CRASH: the near-vertical-border hit must snap to the Edge");
+
+  // The top-face Plane, forced via onlySelectPlane (deterministic).
+  const OWzx::MeshRaycasterHit topHit =
+      raycaster.rayCast(Slic3r::Vec3d(1.0, 1.0, 5.0), Slic3r::Vec3d(0.0, 0.0, -1.0));
+  QVERIFY2(topHit.hit, "MEASURE-CRASH: the top-face ray must hit");
+  const OWzx::QtFeature plane =
+      engine.getFeature(1, 1, topHit.facetIdx, topHit.position.cast<double>(),
+                        identity, /*onlySelectPlane=*/true);
+  QVERIFY2(plane.valid && plane.kind == OWzx::FeatureKind::Plane,
+           "MEASURE-CRASH: the forced top-face pick must be the Plane");
+
+  // The Plane QtFeature carries its 4 world-space boundary edges (identity
+  // transform -> world == local).
+  QCOMPARE(plane.planeEdges.size(), 4);
+
+  // THE CRASH SITE: Edge vs non-perpendicular Plane (Measure.cpp:1003-1005).
+  const OWzx::QtMeasurement m = engine.measureFeatures(edge, plane, identity);
+  QVERIFY2(m.valid,
+           "MEASURE-CRASH: Edge-vs-Plane measurement must complete without crashing");
+  QVERIFY2(m.hasPerpendicularDistance && std::abs(m.perpendicularDistance) < 1e-3f,
+           qPrintable(QStringLiteral("MEASURE-CRASH: the vertical edge touches the top "
+                                     "border -> distance 0, got %1")
+                          .arg(m.perpendicularDistance)));
+  QVERIFY2(m.hasAngle && std::abs(qRadiansToDegrees(m.angleRad) - 90.0f) < 1e-2f,
+           qPrintable(QStringLiteral("MEASURE-CRASH: the vertical edge vs the top plane "
+                                     "must measure 90deg, got %1")
+                          .arg(qRadiansToDegrees(m.angleRad))));
+
+  // The EMPTY-edge variant of the SAME pair: a hand-built Plane QtFeature
+  // with no captured edges (what pre-fix data looked like, e.g. a feature
+  // produced by a code path without the capture). get_measurement must take
+  // the upstream no-edges fallback -- angle only, no distance -- and never
+  // crash (the empty vector replaces the null dereference).
+  OWzx::QtFeature emptyPlane = measureTestPlane(2.0f, {});
+  QVERIFY2(emptyPlane.planeEdges.isEmpty(),
+           "MEASURE-CRASH: the empty-edge fixture must carry no edges");
+  const OWzx::QtMeasurement empty =
+      engine.measureFeatures(edge, emptyPlane, identity);
+  QVERIFY2(empty.valid,
+           "MEASURE-CRASH: Edge-vs-empty-Plane must complete without crashing");
+  QVERIFY2(empty.hasAngle
+               && std::abs(qRadiansToDegrees(empty.angleRad) - 90.0f) < 1e-2f,
+           "MEASURE-CRASH: the upstream angle_edge_plane readout must survive the "
+           "empty edge list");
+  QVERIFY2(!empty.hasPerpendicularDistance,
+           "MEASURE-CRASH: an empty plane-edge list must yield NO distance_infinite "
+           "(upstream leaves it unset when no boundary edge exists)");
+}
+
+// The second crash site (Measure.cpp:1261-1263, Circle vs non-coplanar
+// Plane): a real cylinder-rim Circle against the real cube top Plane. The
+// circle plane (z=topZ) and the plane point (z=2) are 8mm apart -> not
+// coplanar -> the world_plane_features loop runs. Populated edges give the
+// exact min circle-to-edge distance (the corner (0,0,2) projects onto the
+// circle center -> strict distance = radius = 2); an EMPTY edge list takes
+// the upstream plane.absDistance(center) fallback (8mm exactly).
+void PartPlateTests::measureCircleVsNonCoplanarPlaneNoCrash()
+{
+  auto cubeIts = std::make_shared<indexed_triangle_set>(Slic3r::its_make_cube(2.0, 2.0, 2.0));
+  OWzx::MeshRaycaster raycaster(cubeIts);
+  OWzx::MeasureEngine engine(
+      [cubeIts](int, int) -> std::shared_ptr<const indexed_triangle_set> { return cubeIts; });
+  const Slic3r::Transform3d identity = Slic3r::Transform3d::Identity();
+
+  // Real top-face Plane from getFeature (carries its 4 boundary edges).
+  const OWzx::MeshRaycasterHit topHit =
+      raycaster.rayCast(Slic3r::Vec3d(1.0, 1.0, 5.0), Slic3r::Vec3d(0.0, 0.0, -1.0));
+  QVERIFY2(topHit.hit, "MEASURE-CRASH: the top-face ray must hit");
+  const OWzx::QtFeature plane =
+      engine.getFeature(1, 1, topHit.facetIdx, topHit.position.cast<double>(),
+                        identity, /*onlySelectPlane=*/true);
+  QVERIFY2(plane.valid && plane.kind == OWzx::FeatureKind::Plane,
+           "MEASURE-CRASH: the forced top-face pick must be the Plane");
+
+  // Real cylinder rim Circle (center on the axis, radius 2, normal the
+  // cylinder axis) -- the same resolution measureCircleFeatureOnCylinderRim
+  // locks. The rim sits 8mm above the cube top plane -> non-coplanar.
+  auto cylIts = std::make_shared<indexed_triangle_set>(Slic3r::its_make_cylinder(2.0, 10.0, 0.05));
+  const Slic3r::BoundingBoxf3 cylBb = measureTestItsBbox(*cylIts);
+  const double topZ = cylBb.max.z();
+  OWzx::MeasureEngine cylEngine(
+      [cylIts](int, int) -> std::shared_ptr<const indexed_triangle_set> { return cylIts; });
+  OWzx::MeshRaycaster cylRaycaster(cylIts);
+  const OWzx::MeshRaycasterHit rimHit =
+      cylRaycaster.rayCast(Slic3r::Vec3d(1.9, 0.0, topZ + 5.0), Slic3r::Vec3d(0.0, 0.0, -1.0));
+  QVERIFY2(rimHit.hit, "MEASURE-CRASH: the rim ray must hit the cylinder top cap");
+  const OWzx::QtFeature circle =
+      cylEngine.getFeature(1, 1, rimHit.facetIdx, rimHit.position.cast<double>(),
+                           identity, /*onlySelectPlane=*/false);
+  QVERIFY2(circle.valid && circle.kind == OWzx::FeatureKind::Circle,
+           "MEASURE-CRASH: the rim hit must resolve the Circle");
+
+  // THE SECOND CRASH SITE: Circle vs non-coplanar Plane (Measure.cpp:
+  // 1261-1263). Populated boundary edges -> min Edge-vs-Circle distance.
+  const OWzx::QtMeasurement m = engine.measureFeatures(circle, plane, identity);
+  QVERIFY2(m.valid,
+           "MEASURE-CRASH: Circle-vs-Plane measurement must complete without crashing");
+  QVERIFY2(m.hasPerpendicularDistance
+               && std::abs(m.perpendicularDistance - 2.0f) < 1e-3f,
+           qPrintable(QStringLiteral("MEASURE-CRASH: the corner (0,0,2) projects onto the "
+                                     "circle center -> strict distance = radius = 2, got %1")
+                          .arg(m.perpendicularDistance)));
+  QVERIFY2(!m.hasAngle,
+           "MEASURE-CRASH: Circle-vs-Plane must NOT populate angle (upstream leaves it unset)");
+
+  // EMPTY-edge variant: the upstream fallback measures
+  // plane.absDistance(circle center) = |10 - 2| = 8 exactly.
+  OWzx::QtFeature emptyPlane = measureTestPlane(2.0f, {});
+  const OWzx::QtMeasurement fallback =
+      engine.measureFeatures(circle, emptyPlane, identity);
+  QVERIFY2(fallback.valid,
+           "MEASURE-CRASH: Circle-vs-empty-Plane must complete without crashing");
+  QVERIFY2(fallback.hasPerpendicularDistance
+               && std::abs(fallback.perpendicularDistance - 8.0f) < 1e-3f,
+           qPrintable(QStringLiteral("MEASURE-CRASH: the upstream no-edges fallback must "
+                                     "measure absDistance(center) = 8, got %1")
+                          .arg(fallback.perpendicularDistance)));
+}
+
+// All 10 feature pairs (+ both Plane-Plane parities) through the REAL
+// Measure::get_measurement with exact expected values. Sweeps every pair for
+// unchecked dereferences (the crash class) while locking the readout table.
+void PartPlateTests::measureAllFeaturePairsSweep()
+{
+  OWzx::MeasureEngine engine(
+      [](int, int) -> std::shared_ptr<const indexed_triangle_set> { return nullptr; });
+  const Slic3r::Transform3d identity = Slic3r::Transform3d::Identity();
+
+  const auto point = [](float x, float y, float z) {
+    OWzx::QtFeature f;
+    f.valid = true;
+    f.kind = OWzx::FeatureKind::Point;
+    f.pt1 = QVector3D(x, y, z);
+    return f;
+  };
+  const auto edge = [](const QVector3D &a, const QVector3D &b) {
+    OWzx::QtFeature f;
+    f.valid = true;
+    f.kind = OWzx::FeatureKind::Edge;
+    f.pt1 = a;
+    f.pt2 = b;
+    return f;
+  };
+  const auto circle = [](const QVector3D &center, float radius, const QVector3D &normal) {
+    OWzx::QtFeature f;
+    f.valid = true;
+    f.kind = OWzx::FeatureKind::Circle;
+    f.pt1 = center;
+    f.pt2 = normal;
+    f.radius = radius;
+    return f;
+  };
+  const auto deg = [](float rad) { return qRadiansToDegrees(rad); };
+
+  // 1. Point-Point: strict 5 (3-4-5 diagonal) + distance XYZ (3,4,0).
+  const OWzx::QtMeasurement pp =
+      engine.measureFeatures(point(0, 0, 0), point(3, 4, 0), identity);
+  QVERIFY2(pp.valid && pp.hasDirectDistance
+               && std::abs(pp.directDistance - 5.0f) < 1e-3f
+               && pp.hasDistanceXyz
+               && std::abs(pp.distanceXyz.z()) < 1e-3f
+               && std::abs(pp.distanceXyz.x() - 3.0f) < 1e-3f,
+           "SWEEP Point-Point: strict 5 + XYZ (3,4,0)");
+
+  // 2. Point-Edge: perpendicular foot (1,0,2) inside the segment -> strict =
+  //    infinite = sqrt(2).
+  const OWzx::QtMeasurement pe =
+      engine.measureFeatures(point(1, 1, 3), edge(QVector3D(0, 0, 2), QVector3D(2, 0, 2)),
+                             identity);
+  QVERIFY2(pe.valid && pe.hasDirectDistance
+               && std::abs(pe.directDistance - std::sqrt(2.0f)) < 1e-3f,
+           "SWEEP Point-Edge: sqrt(2) strict distance");
+
+  // 3. Point-Circle: the point projects onto the circle CENTER -> strict =
+  //    radius = 1 (Measure.cpp Point-Circle isApprox branch).
+  const OWzx::QtMeasurement pc =
+      engine.measureFeatures(point(0, 0, 5),
+                             circle(QVector3D(0, 0, 2), 1.0f, QVector3D(0, 0, 1)), identity);
+  QVERIFY2(pc.valid && pc.hasDirectDistance
+               && std::abs(pc.directDistance - 1.0f) < 1e-3f
+               && !pc.hasPerpendicularDistance,
+           "SWEEP Point-Circle: radius 1 strict, no infinite");
+
+  // 4. Point-Plane: perpendicular distance 1 above the plane.
+  const OWzx::QtMeasurement pplane =
+      engine.measureFeatures(point(1, 1, 3), measureTestPlane(2.0f, {}), identity);
+  QVERIFY2(pplane.valid && pplane.hasPerpendicularDistance
+               && std::abs(pplane.perpendicularDistance - 1.0f) < 1e-3f,
+           "SWEEP Point-Plane: perpendicular 1");
+
+  // 5. Edge-Edge: shared corner -> distance 0, orthogonal -> angle 90deg.
+  const OWzx::QtMeasurement ee =
+      engine.measureFeatures(edge(QVector3D(0, 0, 2), QVector3D(2, 0, 2)),
+                             edge(QVector3D(0, 0, 2), QVector3D(0, 2, 2)), identity);
+  QVERIFY2(ee.valid && ee.hasPerpendicularDistance
+               && std::abs(ee.perpendicularDistance) < 1e-3f
+               && ee.hasAngle
+               && std::abs(std::abs(deg(ee.angleRad)) - 90.0f) < 1e-2f,
+           "SWEEP Edge-Edge: distance 0 + 90deg");
+
+  // 6. Edge-Circle: endpoint (0,0,5) projects onto the center -> 1; the
+  //    edge line is parallel to the circle plane -> the intersection point
+  //    branch is skipped (upstream inf-parameter behavior). No angle.
+  const OWzx::QtMeasurement ec =
+      engine.measureFeatures(edge(QVector3D(0, 0, 5), QVector3D(2, 0, 5)),
+                             circle(QVector3D(0, 0, 2), 1.0f, QVector3D(0, 0, 1)), identity);
+  QVERIFY2(ec.valid && ec.hasPerpendicularDistance
+               && std::abs(ec.perpendicularDistance - 1.0f) < 1e-3f && !ec.hasAngle,
+           "SWEEP Edge-Circle: distance 1, no angle");
+
+  // 7. Edge-Plane with the edge FLAT in a parallel plane (perpendicular edge
+  //    vs normal): plane.absDistance of both endpoints = 3; the angle helper
+  //    returns AngleAndEdges::Dummy (angle 0, Measure.cpp:701).
+  const OWzx::QtMeasurement epPerp =
+      engine.measureFeatures(edge(QVector3D(0, 0, 5), QVector3D(2, 0, 5)),
+                             measureTestPlane(2.0f, measureTestTopFaceEdges(2.0f)), identity);
+  QVERIFY2(epPerp.valid && epPerp.hasPerpendicularDistance
+               && std::abs(epPerp.perpendicularDistance - 3.0f) < 1e-3f
+               && epPerp.hasAngle && std::abs(deg(epPerp.angleRad)) < 1e-3f,
+           "SWEEP Edge-Plane perpendicular: distance 3 + Dummy angle 0");
+
+  // 8. Edge-Plane with the edge PARALLEL TO THE NORMAL (the crash pair --
+  //    populated edges): shared corner -> 0, angle 90deg.
+  const OWzx::QtMeasurement epCrash =
+      engine.measureFeatures(edge(QVector3D(2, 0, 0), QVector3D(2, 0, 2)),
+                             measureTestPlane(2.0f, measureTestTopFaceEdges(2.0f)), identity);
+  QVERIFY2(epCrash.valid && epCrash.hasPerpendicularDistance
+               && std::abs(epCrash.perpendicularDistance) < 1e-3f
+               && epCrash.hasAngle
+               && std::abs(std::abs(deg(epCrash.angleRad)) - 90.0f) < 1e-2f,
+           "SWEEP Edge-Plane non-perpendicular (crash pair): distance 0 + 90deg");
+
+  // 9. Circle-Circle (parallel normals): separated rims -> 5 - 1 - 1 = 3
+  //    (Measure.cpp parallel-circles else branch, dmr1 >= r0).
+  const OWzx::QtMeasurement cc =
+      engine.measureFeatures(circle(QVector3D(0, 0, 0), 1.0f, QVector3D(0, 0, 1)),
+                             circle(QVector3D(5, 0, 0), 1.0f, QVector3D(0, 0, 1)), identity);
+  QVERIFY2(cc.valid && cc.hasPerpendicularDistance
+               && std::abs(cc.perpendicularDistance - 3.0f) < 1e-3f,
+           "SWEEP Circle-Circle: rim distance 3");
+
+  // 10. Circle-Plane (non-coplanar, populated edges): min Edge-vs-Circle
+  //     distance 1 (Measure.cpp:1261-1263 -- the second crash site).
+  const OWzx::QtMeasurement cplane =
+      engine.measureFeatures(circle(QVector3D(0, 0, 5), 1.0f, QVector3D(0, 0, 1)),
+                             measureTestPlane(2.0f, measureTestTopFaceEdges(2.0f)), identity);
+  QVERIFY2(cplane.valid && cplane.hasPerpendicularDistance
+               && std::abs(cplane.perpendicularDistance - 1.0f) < 1e-3f && !cplane.hasAngle,
+           "SWEEP Circle-Plane non-coplanar (crash pair): distance 1, no angle");
+
+  // 11. Plane-Plane parallel: 2 apart -> perpendicular 2, no angle.
+  const OWzx::QtMeasurement pppar =
+      engine.measureFeatures(measureTestPlane(2.0f, {}),
+                             measureTestPlane(4.0f, {}), identity);
+  QVERIFY2(pppar.valid && pppar.hasPerpendicularDistance
+               && std::abs(pppar.perpendicularDistance - 2.0f) < 1e-3f
+               && !pppar.hasAngle,
+           "SWEEP Plane-Plane parallel: distance 2, no angle");
+
+  // 12. Plane-Plane non-parallel: angle 90deg only (no distance branch).
+  OWzx::QtPlaneEdge sideEdge;
+  sideEdge.start = QVector3D(0.f, 0.f, 0.f);
+  sideEdge.end = QVector3D(0.f, 2.f, 2.f);
+  QVector<OWzx::QtPlaneEdge> sideEdges;
+  sideEdges.append(sideEdge);
+  OWzx::QtFeature xPlane;
+  xPlane.valid = true;
+  xPlane.kind = OWzx::FeatureKind::Plane;
+  xPlane.pt1 = QVector3D(1.f, 0.f, 0.f); // normal +X
+  xPlane.pt2 = QVector3D(0.f, 1.f, 1.f); // point in the x=0 plane
+  xPlane.planeIndex = 1;
+  xPlane.planeEdges = sideEdges;
+  const OWzx::QtMeasurement ppang =
+      engine.measureFeatures(measureTestPlane(2.0f, {}), xPlane, identity);
+  QVERIFY2(ppang.valid && ppang.hasAngle
+               && std::abs(std::abs(deg(ppang.angleRad)) - 90.0f) < 1e-2f
+               && !ppang.hasPerpendicularDistance,
+           "SWEEP Plane-Plane non-parallel: 90deg angle only");
+}
+
+// Full getFeature -> measureFeatures round-trip under a NON-identity world
+// transform: planeEdges must come back in WORLD space. A local-frame capture
+// would measure ~10mm between the world edge and the untranslated plane
+// edges; the exact 0mm touch distance proves the world mapping.
+void PartPlateTests::measurePlaneEdgesRoundTripThroughWorldTransform()
+{
+  auto cubeIts = std::make_shared<indexed_triangle_set>(Slic3r::its_make_cube(2.0, 2.0, 2.0));
+  OWzx::MeshRaycaster raycaster(cubeIts);
+  OWzx::MeasureEngine engine(
+      [cubeIts](int, int) -> std::shared_ptr<const indexed_triangle_set> { return cubeIts; });
+  Slic3r::Transform3d tran = Slic3r::Transform3d::Identity();
+  tran.translate(Slic3r::Vec3d(10.0, 0.0, 0.0));
+
+  // Facet indices come from a LOCAL-frame raycast; the world hit is the
+  // local hit through the translation (what the renderer hands getFeature).
+  const OWzx::MeshRaycasterHit topHitLocal =
+      raycaster.rayCast(Slic3r::Vec3d(1.0, 1.0, 5.0), Slic3r::Vec3d(0.0, 0.0, -1.0));
+  QVERIFY2(topHitLocal.hit, "ROUNDTRIP: the local top-face ray must hit");
+  const Slic3r::Vec3d topWorld =
+      Slic3r::Vec3d(topHitLocal.position.cast<double>()) + Slic3r::Vec3d(10.0, 0.0, 0.0);
+  const OWzx::QtFeature plane =
+      engine.getFeature(1, 1, topHitLocal.facetIdx, topWorld, tran,
+                        /*onlySelectPlane=*/true);
+  QVERIFY2(plane.valid && plane.kind == OWzx::FeatureKind::Plane,
+           "ROUNDTRIP: the translated top face must resolve the Plane");
+  // The plane point-in-plane must be WORLD space: local cog (1,1,2) + (10,0,0).
+  QVERIFY2(std::abs(plane.pt2.x() - 11.0f) < 1e-3f && std::abs(plane.pt2.z() - 2.0f) < 1e-3f,
+           qPrintable(QStringLiteral("ROUNDTRIP: plane point-in-plane must be world "
+                                     "(11,1,2)-ish, got %1,%2,%3")
+                          .arg(plane.pt2.x()).arg(plane.pt2.y()).arg(plane.pt2.z())));
+
+  // The captured boundary edges must be WORLD space too: the y=0 top border
+  // runs (10,0,2)-(12,0,2) after the +X translation.
+  QCOMPARE(plane.planeEdges.size(), 4);
+  const auto isClose = [](const QVector3D &a, const QVector3D &b) {
+    return (a - b).length() < 1e-3f;
+  };
+  bool foundTranslatedBorder = false;
+  for (const OWzx::QtPlaneEdge &e : plane.planeEdges) {
+    if ((isClose(e.start, QVector3D(10.f, 0.f, 2.f)) && isClose(e.end, QVector3D(12.f, 0.f, 2.f)))
+        || (isClose(e.end, QVector3D(10.f, 0.f, 2.f)) && isClose(e.start, QVector3D(12.f, 0.f, 2.f))))
+      foundTranslatedBorder = true;
+  }
+  QVERIFY2(foundTranslatedBorder,
+           "ROUNDTRIP: planeEdges must contain the WORLD-space y=0 top border "
+           "(10,0,2)-(12,0,2) -- a local capture would stay at (0,0,2)-(2,0,2)");
+
+  // The vertical edge at world (12,0,z) against the translated plane: the
+  // shared corner (12,0,2) gives the exact 0mm touch + 90deg.
+  const OWzx::MeshRaycasterHit edgeHitLocal =
+      raycaster.rayCast(Slic3r::Vec3d(5.0, 0.05, 1.0), Slic3r::Vec3d(-1.0, 0.0, 0.0));
+  QVERIFY2(edgeHitLocal.hit, "ROUNDTRIP: the local side-face ray must hit");
+  const Slic3r::Vec3d edgeWorld =
+      Slic3r::Vec3d(edgeHitLocal.position.cast<double>()) + Slic3r::Vec3d(10.0, 0.0, 0.0);
+  const OWzx::QtFeature edge =
+      engine.getFeature(1, 1, edgeHitLocal.facetIdx, edgeWorld, tran,
+                        /*onlySelectPlane=*/false);
+  QVERIFY2(edge.valid && edge.kind == OWzx::FeatureKind::Edge,
+           "ROUNDTRIP: the translated side hit must snap to the Edge");
+  QVERIFY2(std::abs(edge.pt1.x() - 12.0f) < 1e-3f && std::abs(edge.pt2.x() - 12.0f) < 1e-3f,
+           "ROUNDTRIP: the snapped edge endpoints must be WORLD x=12");
+
+  const OWzx::QtMeasurement m = engine.measureFeatures(edge, plane, tran);
+  QVERIFY2(m.valid && m.hasPerpendicularDistance
+               && std::abs(m.perpendicularDistance) < 1e-3f,
+           qPrintable(QStringLiteral("ROUNDTRIP: the world edge touches the world plane "
+                                     "border -> 0mm (a local-frame plane-edge capture "
+                                     "would measure ~10mm), got %1")
+                          .arg(m.perpendicularDistance)));
+  QVERIFY2(m.hasAngle && std::abs(std::abs(qRadiansToDegrees(m.angleRad)) - 90.0f) < 1e-2f,
+           "ROUNDTRIP: the vertical edge vs the top plane must stay 90deg");
+}
+
+// Out-of-range facetIdx / missing volume / invalid QtFeatures must return
+// invalid results -- never crash (Measure.cpp:527-528 bounds check +
+// measureFeatures' valid gate + the always-allocated world_plane_features).
+void PartPlateTests::measureStaleFacetIndexAndInvalidFeaturesNoCrash()
+{
+  auto cubeIts = std::make_shared<indexed_triangle_set>(Slic3r::its_make_cube(2.0, 2.0, 2.0));
+  OWzx::MeasureEngine engine(
+      [cubeIts](int, int) -> std::shared_ptr<const indexed_triangle_set> { return cubeIts; });
+  const Slic3r::Transform3d identity = Slic3r::Transform3d::Identity();
+  const Slic3r::Vec3d anywhere(1.0, 1.0, 5.0);
+
+  // facetIdx far past the end of the mesh: get_feature returns nullopt
+  // (Measure.cpp:527-528) -> an INVALID QtFeature, no crash. This is the
+  // stale-facet shape a deleted/reloaded volume would feed the engine.
+  const OWzx::QtFeature stale =
+      engine.getFeature(1, 1, cubeIts->indices.size() + 4096, anywhere, identity, false);
+  QVERIFY2(!stale.valid, "STALE: an out-of-range facetIdx must yield an invalid feature");
+
+  // A (object, volume) pair the ITS source cannot serve: invalid, no crash.
+  const OWzx::QtFeature missing =
+      engine.getFeature(9, 9, 0, anywhere, identity, false);
+  QVERIFY2(!missing.valid, "STALE: a volume without a mesh must yield an invalid feature");
+
+  // measureFeatures gates on validity: any invalid operand -> invalid
+  // result, no libslic3r call at all.
+  OWzx::QtFeature validPoint;
+  validPoint.valid = true;
+  validPoint.kind = OWzx::FeatureKind::Point;
+  validPoint.pt1 = QVector3D(1.f, 1.f, 3.f);
+  const OWzx::QtMeasurement gate =
+      engine.measureFeatures(stale, validPoint, identity);
+  QVERIFY2(!gate.valid, "STALE: an invalid operand must skip the measurement");
+
+  // A hand-built Plane with planeIndex -1 and an EMPTY edge list: the Point-
+  // Plane branch reads only the normal/origin fields, so the perpendicular
+  // distance stays exact while the (unused) index stays harmless.
+  OWzx::QtFeature unindexedPlane = measureTestPlane(2.0f, {});
+  unindexedPlane.planeIndex = -1;
+  const OWzx::QtMeasurement pp =
+      engine.measureFeatures(validPoint, unindexedPlane, identity);
+  QVERIFY2(pp.valid && pp.hasPerpendicularDistance
+               && std::abs(pp.perpendicularDistance - 1.0f) < 1e-3f,
+           "STALE: PlaneIndex -1 must not crash Point-Plane (normal/origin fields only)");
+}
+
+// ViewModel-level stale-index wiring: a scene topology change (delete /
+// reload) must reset the measure A/B stash AND drop the engine caches;
+// addPlate must NOT reset (object identity + meshes untouched). Locks the
+// lazy sceneTopologyChanged -> clearMeasureReadout / invalidateMeasureEngine
+// wiring so a stale objectIndex/volumeIndex/facetIdx can never reach
+// MeasureEngine / SceneRaycaster / PaintEngine after a scene change.
+void PartPlateTests::measureStashResetsOnSceneTopologyChange()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+
+  QVERIFY2(QFileInfo::exists(kCubeObjPath),
+           qPrintable(QStringLiteral("cube fixture missing: %1").arg(kCubeObjPath)));
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(loadSpy.isValid());
+  QVERIFY(editor.loadFile(kCubeObjPath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY2(loadSpy.takeFirst().at(0).toBool(), "cube import should complete");
+
+  // The import centers the volume at the plate center: down-Y rays 2mm apart
+  // in world X hit two exactly-2mm-apart face points (the same frame
+  // ViewModelSmokeTests::measureShiftForcesPointSelection locks).
+  const QVector3D rayA(100.0f, 200.0f, -100.0f);
+  const QVector3D rayB(102.0f, 200.0f, -100.0f);
+  const QVector3D down(0.0f, -1.0f, 0.0f);
+
+  // Two-click A/B measure: a valid 2mm readout + one built per-volume
+  // Measuring.
+  QCOMPARE(editor.pickMeasureFeatureAt(rayA, down, 0, /*shiftHeld=*/true), true);
+  QCOMPARE(editor.property("measureReadoutValid").toBool(), false); // stashed "from"
+  QCOMPARE(editor.pickMeasureFeatureAt(rayB, down, 0, /*shiftHeld=*/true), true);
+  QCOMPARE(editor.property("measureReadoutValid").toBool(), true);
+  QCOMPARE(editor.property("measureDirectDistance").toFloat(), 2.0f);
+  QVERIFY(editor.measureEngineCachedCount() >= std::size_t(1));
+
+  // deleteObject fires sceneTopologyChanged (refreshMeshCacheAndFitHint):
+  // the wiring must reset the A/B stash AND drop the MeasureEngine /
+  // SceneRaycaster / PaintEngine caches together.
+  editor.deleteObject(0);
+  QCOMPARE(editor.measureEngineCachedCount(), std::size_t(0));
+  QCOMPARE(editor.property("measureReadoutValid").toBool(), false);
+
+  // Reload the same fixture: the engines rebuild lazily on the NEW mesh and
+  // the measure flow runs end to end again (invalidation must not corrupt
+  // the next measurement).
+  QVERIFY(editor.loadFile(kCubeObjPath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY2(loadSpy.takeFirst().at(0).toBool(), "reload should complete");
+  QCOMPARE(editor.pickMeasureFeatureAt(rayA, down, 0, /*shiftHeld=*/true), true);
+  QCOMPARE(editor.property("measureReadoutValid").toBool(), false); // fresh stash
+  QCOMPARE(editor.pickMeasureFeatureAt(rayB, down, 0, /*shiftHeld=*/true), true);
+  QCOMPARE(editor.property("measureReadoutValid").toBool(), true);
+  QCOMPARE(editor.property("measureDirectDistance").toFloat(), 2.0f);
+  QVERIFY(editor.measureEngineCachedCount() >= std::size_t(1));
+
+  // addPlate must NOT reset: it adds a plate without touching object
+  // identity, meshes or indices, so the mid-measure stash stays exact.
+  QVERIFY(editor.addPlate());
+  QCOMPARE(editor.property("measureReadoutValid").toBool(), true);
+  QCOMPARE(editor.measureEngineCachedCount(), std::size_t(1));
 }
 #endif  // HAS_LIBSLIC3R
 
