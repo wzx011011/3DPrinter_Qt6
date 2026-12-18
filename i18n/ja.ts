@@ -11954,6 +11954,58 @@ This permanently removes the plugin folder.</source>
             <source>本地 Ollama (免密钥)</source>
             <translation>ローカル Ollama (キー不要)</translation>
         </message>
+        <message>
+            <source>接入方式</source>
+            <translation>接続方式</translation>
+        </message>
+        <message>
+            <source>自动识别（HTTP 端点）</source>
+            <translation>自動検出（HTTP エンドポイント）</translation>
+        </message>
+        <message>
+            <source>Anthropic 兼容 (HTTP)</source>
+            <translation>Anthropic 互換 (HTTP)</translation>
+        </message>
+        <message>
+            <source>OpenAI 兼容 (HTTP)</source>
+            <translation>OpenAI 互換 (HTTP)</translation>
+        </message>
+        <message>
+            <source>Codex CLI（本机）</source>
+            <translation>Codex CLI（ローカル）</translation>
+        </message>
+        <message>
+            <source>Claude Code CLI（本机）</source>
+            <translation>Claude Code CLI（ローカル）</translation>
+        </message>
+        <message>
+            <source>Antigravity CLI（本机）</source>
+            <translation>Antigravity CLI（ローカル）</translation>
+        </message>
+        <message>
+            <source>Codex CLI（本机 GPT-6.3-Astra / 免 API Key）</source>
+            <translation>Codex CLI（ローカル GPT-6.3-Astra / API キー不要）</translation>
+        </message>
+        <message>
+            <source>Claude Code CLI（本机免 API Key）</source>
+            <translation>Claude Code CLI（ローカル / API キー不要）</translation>
+        </message>
+        <message>
+            <source>Antigravity CLI（本机 Gemini / 免 API Key）</source>
+            <translation>Antigravity CLI（ローカル Gemini / API キー不要）</translation>
+        </message>
+        <message>
+            <source>CLI 可执行文件路径</source>
+            <translation>CLI 実行ファイルのパス</translation>
+        </message>
+        <message>
+            <source>留空自动查找 codex / claude / agy</source>
+            <translation>空欄で codex / claude / agy を自動検索</translation>
+        </message>
+        <message>
+            <source>本机官方 CLI 模式无需填写 API Key，将直接调用已登录的本机 CLI</source>
+            <translation>ローカル公式 CLI モードでは API キーは不要で、ログイン済みのローカル CLI を直接呼び出します</translation>
+        </message>
     <message>
         <source>切换设备后端后需重启应用生效</source>
         <translation>デバイスバックエンドの切り替え後、アプリの再起動で有効になります</translation>
@@ -25343,7 +25395,11 @@ ABS など反りやすい材料を使うときは、ヒートベッドの温度�
             <source>未收到任何可见内容</source>
             <translation>表示可能なコンテンツが受信されませんでした</translation>
         </message>
-    </context>
+            <message>
+            <source>正在调用本机 CLI...</source>
+            <translation>ローカル CLI を呼び出し中...</translation>
+        </message>
+</context>
     <context>
         <name>SlicerEngine</name>
         <message>

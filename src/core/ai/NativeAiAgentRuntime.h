@@ -4,7 +4,10 @@
 // Replaces the retired Python/Claude-Agent-SDK sidecar process with direct
 // QNetworkAccessManager HTTP/2 + SSE streaming against Anthropic-compatible
 // (Claude, Zhipu GLM Anthropic endpoint) and OpenAI-compatible endpoints, and
-// direct in-process tool execution against OWzx::AppToolRegistry on the GUI thread.
+// direct in-process tool execution against OWzx::AppToolRegistry on the GUI
+// thread. Local official CLI backends (Codex / Claude Code / Antigravity,
+// non-interactive streaming JSON subprocesses) share the same tool loop via
+// AiCliAdapter.
 
 #include <QByteArray>
 #include <QElapsedTimer>
@@ -23,17 +26,25 @@
 
 class QNetworkAccessManager;
 class QNetworkReply;
+class QProcess;
 
 namespace OWzx
 {
 
 class AppToolRegistry;
+class AiCliNdjsonParser;
+struct AiCliInvocation;
 
 enum class AiApiProtocol
 {
   Auto = 0,
   Anthropic = 1,
-  OpenAi = 2
+  OpenAi = 2,
+  // Local official CLI subprocess backends (no API key; binary resolution and
+  // documented non-interactive streaming args live in AiCliAdapter).
+  CliCodex = 3,
+  CliClaude = 4,
+  CliAgy = 5
 };
 
 struct ParsedToolCall
@@ -185,15 +196,23 @@ public:
     QString systemPrompt;
   };
 
-  // Optional transport hook for deterministic unit tests (bypasses real network).
-  // Returns an optional abort callback invoked on cancelTurn()/stop().
+  // Optional transport hooks for deterministic unit tests (bypass real network
+  // / real subprocesses). Each returns an optional abort callback invoked on
+  // cancelTurn()/stop().
   using ChunkCallback = std::function<void(const QByteArray &chunk)>;
-  using FinishedCallback = std::function<void(int httpStatus, const QString &networkError)>;
+  using FinishedCallback = std::function<void(int exitCode, const QString &errorText)>;
   using AbortCallback = std::function<void()>;
   using RequestSender = std::function<AbortCallback(
       const QUrl &url,
       const QList<QPair<QByteArray, QByteArray>> &headers,
       const QByteArray &body,
+      ChunkCallback onChunk,
+      FinishedCallback onFinished)>;
+  // CLI transport hook: runs the resolved local CLI binary non-interactively
+  // (prompt via stdinPayload, NDJSON stream on stdout). exitCode 0 with an
+  // empty errorText means a clean process exit.
+  using CliProcessRunner = std::function<AbortCallback(
+      const AiCliInvocation &invocation,
       ChunkCallback onChunk,
       FinishedCallback onFinished)>;
 
@@ -202,6 +221,7 @@ public:
 
   void setRegistry(AppToolRegistry *registry) { m_registry = registry; }
   void setRequestSenderForTest(RequestSender sender) { m_testSender = std::move(sender); }
+  void setCliProcessRunnerForTest(CliProcessRunner runner) { m_testCliRunner = std::move(runner); }
 
   void configure(const Config &config);
   AiApiProtocol resolvedProtocol() const;
@@ -267,6 +287,20 @@ private:
   };
 
   void dispatchNextModelCall();
+  void dispatchCliModelCall();
+  // Local CLI backends: serializes the system prompt, the EmberSlice tool
+  // envelope contract (tool catalog) and the conversation transcript into one
+  // prompt; the model answers with text and/or <emberslice_tool_call> blocks.
+  QByteArray buildCliPrompt() const;
+  AbortCallback runCliProcess(const AiCliInvocation &invocation,
+                              ChunkCallback onChunk, FinishedCallback onFinished);
+  void onCliTurnCompleted(int exitCode, const QString &errorText);
+  // Shared tail of both transports once a model turn has been fully parsed
+  // (assistant text + tool calls): history append, tool queue and next hop.
+  void handleParsedTurn(const SseTurnParseResult &parsed);
+  // Per-turn stream hook set (token-guarded) shared by the SSE and CLI
+  // parsers so thinking/text/tool-draft signals behave identically.
+  SseStreamCallbacks streamCallbacksForToken(quint64 token);
   QByteArray buildRequestPayload(AiApiProtocol proto) const;
   // GLM reasoning models always emit thinking blocks; extended thinking is
   // enabled for them and their thinking blocks must be replayed in history.
@@ -276,6 +310,9 @@ private:
   QJsonArray buildAnthropicMessages() const;
   QJsonArray buildOpenAiMessages() const;
   QString effectiveSystemPrompt() const;
+  // Backend identity used to decide whether a reconfigure invalidates the
+  // conversation: HTTP endpoint URL, or the resolved CLI program path.
+  QString backendIdentity() const;
   QString composeInvalidResponseMessage(const SseTurnParseResult &parsed,
                                         int httpStatus) const;
   void trimHistory();
@@ -294,6 +331,7 @@ private:
   AppToolRegistry *m_registry = nullptr;
   QNetworkAccessManager *m_nam = nullptr;
   RequestSender m_testSender;
+  CliProcessRunner m_testCliRunner;
   Config m_config;
 
   bool m_running = false;
@@ -311,13 +349,17 @@ private:
   bool m_sawAssistantDelta = false;
 
   QPointer<QNetworkReply> m_activeReply;
-  AbortCallback m_activeTestAbort;
+  // Abort hook of the active transport (HTTP test sender or CLI subprocess).
+  AbortCallback m_activeAbort;
   enum class ResponseFormat { Unknown, Sse, Json };
   ResponseFormat m_responseFormat = ResponseFormat::Unknown;
   QByteArray m_jsonResponse;
   AnthropicSseParser m_anthropicParser;
   OpenAiSseParser m_openAiParser;
   AiApiProtocol m_activeProtocol = AiApiProtocol::Anthropic;
+  // CLI protocol parser (NDJSON); owned via unique_ptr so the header keeps a
+  // forward declaration only (AiCliAdapter.h includes this header).
+  std::unique_ptr<AiCliNdjsonParser> m_cliParser;
 
   QList<ConversationTurn> m_history;
 

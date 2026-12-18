@@ -550,6 +550,8 @@ endif()
     # AI assistant (OWzx-only, docs/ai-control.md):
     # AppToolRegistry exposes app actions as JSON-Schema tools;
     # NativeAiAgentRuntime runs the HTTP/2 SSE LLM + tool-calling loop in-process;
+    # AiCliAdapter adds local official CLI backends (codex / claude / agy,
+    # documented non-interactive streaming JSON subprocesses, no API key);
     # McpHttpServer serves optional external MCP clients on 127.0.0.1;
     # AiViewModel drives the pure native QtQuick ChatSidebar.
     target_sources(owzx_app_core PRIVATE
@@ -570,6 +572,8 @@ endif()
         src/core/ai/AiSceneTools.cpp
         src/core/ai/AiPresetSliceTools.cpp
         src/core/ai/AiCadTools.cpp
+        src/core/ai/AiCliAdapter.h
+        src/core/ai/AiCliAdapter.cpp
         src/core/ai/McpHttpServer.h
         src/core/ai/McpHttpServer.cpp
         src/core/ai/NativeAiAgentRuntime.h

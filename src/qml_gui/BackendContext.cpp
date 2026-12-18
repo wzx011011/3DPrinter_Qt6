@@ -62,6 +62,7 @@ quint64 BackendContext::presetsFingerprintOf() const
 #include "core/theme/ThemeTokens.h"
 #include "core/ai/AppToolRegistry.h"
 #include "core/ai/McpHttpServer.h"
+#include "core/ai/AiCliAdapter.h"
 #include "core/ai/NativeAiAgentRuntime.h"
 #include "core/services/CadParametricService.h"
 
@@ -1146,6 +1147,7 @@ void BackendContext::applyAiSettings()
     cfg.baseUrl = settingsViewModel_->aiBaseUrl();
     cfg.apiKey = settingsViewModel_->aiApiKey();
     cfg.model = settingsViewModel_->aiModel();
+    cfg.protocol = OWzx::aiProtocolFromString(settingsViewModel_->aiProtocol());
     aiRuntime_->configure(cfg);
   }
 

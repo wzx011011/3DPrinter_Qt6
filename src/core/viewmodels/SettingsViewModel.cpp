@@ -5,6 +5,7 @@
 #include "core/services/StepMeshPrompt.h"
 #include <QUuid>
 #include "core/ai/AiEndpoint.h"
+#include "core/ai/AiCliAdapter.h"
 
 // Preference setters update the live draft. Persistence is intentionally
 // deferred until applyPreferences(), so Cancel can restore a real transaction.
@@ -102,6 +103,10 @@ void SettingsViewModel::loadFromSettings()
   m_maxLogSizeMb     = s.value("maxLogSizeMb", 50).toInt();
   // AI 助手（OWzx-only，docs/ai-control.md）
   m_aiEnabled        = s.value("aiEnabled", false).toBool();
+  // Reject unknown protocol values from a stale settings file.
+  const QString savedProtocol = s.value("aiProtocol", QStringLiteral("auto")).toString();
+  m_aiProtocol       = OWzx::isKnownProtocolString(savedProtocol)
+                           ? savedProtocol : QStringLiteral("auto");
   m_aiApiKey         = s.value("aiApiKey", QString()).toString();
   m_aiModel          = s.value("aiModel", QStringLiteral("glm-5.3-flash")).toString();
   m_aiBaseUrl        = s.value("aiBaseUrl", QStringLiteral("https://open.bigmodel.cn/api/anthropic")).toString();
@@ -267,6 +272,7 @@ void SettingsViewModel::resetPreferences()
   setGlDebugContext(false);
   setMaxLogSizeMb(50);
   setAiEnabled(false);
+  setAiProtocol(QStringLiteral("auto"));
   setAiModel(QStringLiteral("glm-5.3-flash"));
   setAiBaseUrl(QStringLiteral("https://open.bigmodel.cn/api/anthropic"));
   setAiPort(27417);
@@ -332,6 +338,7 @@ void SettingsViewModel::saveToSettings() const
   s.setValue(QStringLiteral("glDebugContext"), m_glDebugContext);
   s.setValue(QStringLiteral("maxLogSizeMb"), m_maxLogSizeMb);
   s.setValue(QStringLiteral("aiEnabled"), m_aiEnabled);
+  s.setValue(QStringLiteral("aiProtocol"), m_aiProtocol);
   s.setValue(QStringLiteral("aiApiKey"), m_aiApiKey);
   s.setValue(QStringLiteral("aiKeyOrigin"), m_aiKeyOrigin);
   s.setValue(QStringLiteral("aiModel"), m_aiModel);
@@ -561,6 +568,21 @@ void SettingsViewModel::setMaxLogSizeMb(int v)
 void SettingsViewModel::setAiEnabled(bool v)
 {
   if (m_aiEnabled != v) { m_aiEnabled = v; SAVE_SETTING("aiEnabled", v); emit settingsChanged(); }
+}
+
+bool SettingsViewModel::aiProtocolIsCli() const
+{
+  return OWzx::isCliProtocolString(m_aiProtocol);
+}
+
+void SettingsViewModel::setAiProtocol(const QString &v)
+{
+  const QString trimmed = v.trimmed();
+  if (!OWzx::isKnownProtocolString(trimmed) || m_aiProtocol == trimmed)
+    return;
+  m_aiProtocol = trimmed;
+  SAVE_SETTING("aiProtocol", trimmed);
+  emit settingsChanged();
 }
 
 bool SettingsViewModel::aiEndpointValid() const

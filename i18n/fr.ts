@@ -9986,7 +9986,11 @@ Instead de considering eux comme multiple objets, should le fichier être charg�
             <source>未收到任何可见内容</source>
             <translation>Aucun contenu visible n’a été reçu</translation>
         </message>
-    </context>
+            <message>
+            <source>正在调用本机 CLI...</source>
+            <translation>Appel du CLI local...</translation>
+        </message>
+</context>
     <context>
         <name>OWzx::TextureDisplacementService</name>
         <message>
@@ -12024,6 +12028,58 @@ Ce discards ce préréglage's overrides et utilise le global configuration.</tra
         <message>
             <source>本地 Ollama (免密钥)</source>
             <translation>Ollama local (Sans clé)</translation>
+        </message>
+        <message>
+            <source>接入方式</source>
+            <translation>Type de connexion</translation>
+        </message>
+        <message>
+            <source>自动识别（HTTP 端点）</source>
+            <translation>Détection auto (point de terminaison HTTP)</translation>
+        </message>
+        <message>
+            <source>Anthropic 兼容 (HTTP)</source>
+            <translation>Compatible Anthropic (HTTP)</translation>
+        </message>
+        <message>
+            <source>OpenAI 兼容 (HTTP)</source>
+            <translation>Compatible OpenAI (HTTP)</translation>
+        </message>
+        <message>
+            <source>Codex CLI（本机）</source>
+            <translation>CLI Codex (local)</translation>
+        </message>
+        <message>
+            <source>Claude Code CLI（本机）</source>
+            <translation>CLI Claude Code (local)</translation>
+        </message>
+        <message>
+            <source>Antigravity CLI（本机）</source>
+            <translation>CLI Antigravity (local)</translation>
+        </message>
+        <message>
+            <source>Codex CLI（本机 GPT-6.3-Astra / 免 API Key）</source>
+            <translation>CLI Codex (GPT-6.3-Astra local / sans clé API)</translation>
+        </message>
+        <message>
+            <source>Claude Code CLI（本机免 API Key）</source>
+            <translation>CLI Claude Code (local / sans clé API)</translation>
+        </message>
+        <message>
+            <source>Antigravity CLI（本机 Gemini / 免 API Key）</source>
+            <translation>CLI Antigravity (Gemini local / sans clé API)</translation>
+        </message>
+        <message>
+            <source>CLI 可执行文件路径</source>
+            <translation>Chemin de l'exécutable CLI</translation>
+        </message>
+        <message>
+            <source>留空自动查找 codex / claude / agy</source>
+            <translation>Laisser vide pour trouver codex / claude / agy automatiquement</translation>
+        </message>
+        <message>
+            <source>本机官方 CLI 模式无需填写 API Key，将直接调用已登录的本机 CLI</source>
+            <translation>Le mode CLI officiel local ne nécessite pas de clé API et appelle directement le CLI local connecté</translation>
         </message>
     <message>
         <source>切换设备后端后需重启应用生效</source>

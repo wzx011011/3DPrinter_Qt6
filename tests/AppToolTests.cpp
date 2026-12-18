@@ -17,12 +17,14 @@
 #include <QNetworkRequest>
 #include <QSet>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTcpSocket>
 #include <QTimer>
 #include <functional>
 
 #include "IsolatedTestProfile.h"
+#include "core/ai/AiCliAdapter.h"
 #include "core/ai/AppToolRegistry.h"
 #include "core/ai/McpHttpServer.h"
 #include "core/ai/NativeAiAgentRuntime.h"
@@ -170,6 +172,11 @@ class AppToolTests final : public QObject {
   void cadQuadViewMultimodalContract();
   void nativeAiRuntimeFallsBackFromVisionToTextOnHttp400();
   void cadThreejsEngineSchemaAndSerializationRoundTrip();
+  // 本机官方 CLI 后端（codex / claude / agy，docs/ai-control.md）：NDJSON 流解析、
+  // 工具信封协议、注入式 CliProcessRunner 多轮执行与取消、免 API Key 配置。
+  void cliNdjsonParserCodexClaudeAgy();
+  void cliBackendMultiTurnToolExecutionAndCancel();
+  void cliProtocolConfiguredWithoutApiKey();
 
  private:
   std::unique_ptr<PresetService> preset_;
@@ -2798,6 +2805,300 @@ void AppToolTests::cadThreejsEngineSchemaAndSerializationRoundTrip() {
   QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
   QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
   QCOMPARE(project_->modelCount(), countBefore);
+}
+
+// ── 本机官方 CLI 后端（docs/ai-control.md 本机 CLI 模式）────────────────────
+
+void AppToolTests::cliNdjsonParserCodexClaudeAgy() {
+  // Codex exec --json dialect: reasoning + agent_message items, split across
+  // chunk boundaries inside one JSON line.
+  OWzx::AiCliNdjsonParser codex;
+  QString text;
+  QString thinking;
+  OWzx::SseStreamCallbacks codexCb;
+  codexCb.onTextDelta = [&](const QString &d) { text += d; };
+  codexCb.onThinkingDelta = [&](const QString &d) { thinking += d; };
+  codex.feed("{\"type\":\"thread.started\",\"thread_id\":\"t1\"}\n{\"type\":\"item.com", codexCb);
+  codex.feed("pleted\",\"item\":{\"id\":\"i0\",\"item_type\":\"reasoning\",\"text\":\"先检查状态\"}}\n", codexCb);
+  codex.feed("{\"type\":\"item.completed\",\"item\":{\"id\":\"i1\",\"item_type\":\"agent_message\",\"text\":\"状态正常\"}}\n"
+             "{\"type\":\"turn.completed\"}\n", codexCb);
+  const OWzx::SseTurnParseResult codexTurn = codex.finalize();
+  QCOMPARE(text, QStringLiteral("状态正常"));
+  QCOMPARE(thinking, QStringLiteral("先检查状态"));
+  QCOMPARE(codexTurn.assistantText, QStringLiteral("状态正常"));
+  QCOMPARE(codexTurn.thinkingBlocks.size(), 1);
+  QCOMPARE(codexTurn.thinkingBlocks.at(0).toObject().value(QStringLiteral("thinking")).toString(),
+           QStringLiteral("先检查状态"));
+  QCOMPARE(codexTurn.stopReason, QStringLiteral("end_turn"));
+  QVERIFY(!codexTurn.hasError);
+  QVERIFY(codexTurn.toolCalls.isEmpty());
+
+  // Growing item.updated / repeated item.completed frames emit only the suffix.
+  OWzx::AiCliNdjsonParser grow;
+  QString growText;
+  OWzx::SseStreamCallbacks growCb;
+  growCb.onTextDelta = [&](const QString &d) { growText += d; };
+  grow.feed("{\"type\":\"item.updated\",\"item\":{\"id\":\"m\",\"item_type\":\"agent_message\",\"text\":\"你\"}}\n", growCb);
+  grow.feed("{\"type\":\"item.updated\",\"item\":{\"id\":\"m\",\"item_type\":\"agent_message\",\"text\":\"你好呀\"}}\n", growCb);
+  grow.feed("{\"type\":\"item.completed\",\"item\":{\"id\":\"m\",\"item_type\":\"agent_message\",\"text\":\"你好呀\"}}\n", growCb);
+  const OWzx::SseTurnParseResult growTurn = grow.finalize();
+  QCOMPARE(growText, QStringLiteral("你好呀"));
+  QCOMPARE(growTurn.assistantText, QStringLiteral("你好呀"));
+
+  // Codex failure frames surface as stream errors.
+  OWzx::AiCliNdjsonParser codexFail;
+  codexFail.feed("{\"type\":\"turn.failed\",\"error\":{\"message\":\"配额不足\"}}\n", {});
+  const OWzx::SseTurnParseResult codexFailTurn = codexFail.finalize();
+  QVERIFY(codexFailTurn.hasError);
+  QCOMPARE(codexFailTurn.errorMessage, QStringLiteral("配额不足"));
+
+  // Claude Code / AGY stream-json dialect: complete assistant blocks with
+  // thinking + text; the result event must not duplicate streamed text.
+  OWzx::AiCliNdjsonParser claude;
+  QString claudeText;
+  QString claudeThinking;
+  OWzx::SseStreamCallbacks claudeCb;
+  claudeCb.onTextDelta = [&](const QString &d) { claudeText += d; };
+  claudeCb.onThinkingDelta = [&](const QString &d) { claudeThinking += d; };
+  claude.feed("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}\n", claudeCb);
+  claude.feed("{\"type\":\"assistant\",\"message\":{\"id\":\"msg1\",\"content\":["
+              "{\"type\":\"thinking\",\"thinking\":\"先看看场景\"},"
+              "{\"type\":\"text\",\"text\":\"场景正常。\"}]}}\n", claudeCb);
+  claude.feed("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[]}}\n", claudeCb);
+  claude.feed("{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"场景正常。\"}\n", claudeCb);
+  const OWzx::SseTurnParseResult claudeTurn = claude.finalize();
+  QCOMPARE(claudeText, QStringLiteral("场景正常。"));
+  QCOMPARE(claudeThinking, QStringLiteral("先看看场景"));
+  QCOMPARE(claudeTurn.assistantText, QStringLiteral("场景正常。"));
+  QCOMPARE(claudeTurn.stopReason, QStringLiteral("end_turn"));
+  QVERIFY(!claudeTurn.hasError);
+
+  // AGY fallback: text only via the result event (no assistant frames).
+  OWzx::AiCliNdjsonParser agy;
+  QString agyText;
+  OWzx::SseStreamCallbacks agyCb;
+  agyCb.onTextDelta = [&](const QString &d) { agyText += d; };
+  agy.feed("{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"一切就绪\"}\n", agyCb);
+  const OWzx::SseTurnParseResult agyTurn = agy.finalize();
+  QCOMPARE(agyText, QStringLiteral("一切就绪"));
+  QCOMPARE(agyTurn.assistantText, QStringLiteral("一切就绪"));
+
+  // Error result subtypes surface as stream errors.
+  OWzx::AiCliNdjsonParser resultError;
+  resultError.feed("{\"type\":\"result\",\"subtype\":\"error_during_execution\","
+                   "\"is_error\":true,\"errors\":[\"权限不足\"]}\n", {});
+  const OWzx::SseTurnParseResult resultErrorTurn = resultError.finalize();
+  QVERIFY(resultErrorTurn.hasError);
+  QCOMPARE(resultErrorTurn.errorMessage, QStringLiteral("权限不足"));
+
+  // Graceful fallback: plain non-JSON output before any JSON event is
+  // collected and streamed as assistant text.
+  OWzx::AiCliNdjsonParser plain;
+  QString plainText;
+  OWzx::SseStreamCallbacks plainCb;
+  plainCb.onTextDelta = [&](const QString &d) { plainText += d; };
+  plain.feed("构建完成\n", plainCb);
+  plain.feed("共 3 层\n", plainCb);
+  const OWzx::SseTurnParseResult plainTurn = plain.finalize();
+  QCOMPARE(plainTurn.assistantText, QStringLiteral("构建完成\n共 3 层\n"));
+  QCOMPARE(plainText, QStringLiteral("构建完成\n共 3 层\n"));
+
+  // EmberSlice tool envelope: complete envelopes become tool calls and are
+  // stripped from the user-visible text; malformed envelopes are dropped.
+  OWzx::AiCliNdjsonParser envelopes;
+  QString envelopeText;
+  OWzx::SseStreamCallbacks envelopeCb;
+  envelopeCb.onTextDelta = [&](const QString &d) { envelopeText += d; };
+  envelopes.feed("我来创建。\n"
+                 "<emberslice_tool_call>{\"name\":\"cad_build_parametric\",\"input\":{\"script\":\"PARAMS = {}\"}}</emberslice_tool_call>\n"
+                 "顺便查一下状态：\n"
+                 "<emberslice_tool_call>{\"name\":\"get_app_state\",\"input\":{}}</emberslice_tool_call>\n"
+                 "<emberslice_tool_call>{bad json</emberslice_tool_call>\n", envelopeCb);
+  const OWzx::SseTurnParseResult envelopeTurn = envelopes.finalize();
+  QCOMPARE(envelopeTurn.toolCalls.size(), 2);
+  QCOMPARE(envelopeTurn.toolCalls.at(0).name, QStringLiteral("cad_build_parametric"));
+  QCOMPARE(envelopeTurn.toolCalls.at(0).input.value(QStringLiteral("script")).toString(),
+           QStringLiteral("PARAMS = {}"));
+  QCOMPARE(envelopeTurn.toolCalls.at(1).name, QStringLiteral("get_app_state"));
+  QVERIFY(!envelopeTurn.toolCalls.at(1).id.isEmpty());
+  QVERIFY2(!envelopeTurn.assistantText.contains("emberslice_tool_call"),
+           "envelope blocks must be stripped from user-visible text");
+  // The stripped envelope leaves its surrounding line structure intact.
+  QCOMPARE(envelopeTurn.assistantText.trimmed(),
+           QStringLiteral("我来创建。\n\n顺便查一下状态："));
+  QVERIFY2(!envelopeText.contains("emberslice"),
+           "envelope text must never flash in the live stream either");
+
+  // Envelope streaming gate: a partial opening marker is held back until it
+  // is either completed or proven not to be one.
+  OWzx::AiCliNdjsonParser gate;
+  QString gateText;
+  OWzx::SseStreamCallbacks gateCb;
+  gateCb.onTextDelta = [&](const QString &d) { gateText += d; };
+  gate.feed("先这样<emberslice_", gateCb);
+  QVERIFY2(!gateText.contains("<"), "partial marker must be held back");
+  gate.feed("tool_call>{\"name\":\"get_app_state\",\"input\":{}}</emberslice_tool_call>完成\n", gateCb);
+  QCOMPARE(gateText, QStringLiteral("先这样完成\n"));
+  const OWzx::SseTurnParseResult gateTurn = gate.finalize();
+  QCOMPARE(gateTurn.toolCalls.size(), 1);
+  QCOMPARE(gateTurn.assistantText, QStringLiteral("先这样完成\n"));
+
+  // Documented invocation arguments per protocol (model only when set).
+  QStringList expectedArgs;
+  const OWzx::AiCliInvocation codexInv = OWzx::aiBuildCliInvocation(
+      OWzx::AiApiProtocol::CliCodex, QStringLiteral("/x/codex"),
+      QStringLiteral("gpt-6.3-astra"), QByteArray("P"));
+  expectedArgs << QStringLiteral("exec") << QStringLiteral("--json")
+               << QStringLiteral("--skip-git-repo-check") << QStringLiteral("-m")
+               << QStringLiteral("gpt-6.3-astra") << QStringLiteral("-");
+  QCOMPARE(codexInv.arguments, expectedArgs);
+  QCOMPARE(codexInv.stdinPayload, QByteArray("P"));
+  const OWzx::AiCliInvocation claudeInv = OWzx::aiBuildCliInvocation(
+      OWzx::AiApiProtocol::CliClaude, QStringLiteral("/x/claude"), {}, {});
+  expectedArgs.clear();
+  expectedArgs << QStringLiteral("-p") << QStringLiteral("--output-format")
+               << QStringLiteral("stream-json") << QStringLiteral("--verbose");
+  QCOMPARE(claudeInv.arguments, expectedArgs);
+  const OWzx::AiCliInvocation agyInv = OWzx::aiBuildCliInvocation(
+      OWzx::AiApiProtocol::CliAgy, QStringLiteral("/x/agy"), QStringLiteral("m2"), {});
+  expectedArgs.clear();
+  expectedArgs << QStringLiteral("-p") << QStringLiteral("--output-format")
+               << QStringLiteral("stream-json") << QStringLiteral("--model") << QStringLiteral("m2");
+  QCOMPARE(agyInv.arguments, expectedArgs);
+}
+
+void AppToolTests::cliBackendMultiTurnToolExecutionAndCancel() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  const QString echoBin = QStandardPaths::findExecutable(QStringLiteral("echo"));
+  QVERIFY(!echoBin.isEmpty());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.protocol = OWzx::AiApiProtocol::CliClaude;
+  cfg.baseUrl = echoBin;  // Config.baseUrl doubles as the CLI path override.
+  runtime.configure(cfg);
+  QVERIFY(runtime.configured());
+  QVERIFY(runtime.start());
+
+  int invocations = 0;
+  QList<QByteArray> prompts;
+  QSet<QString> programs;
+  runtime.setCliProcessRunnerForTest(
+      [&](const OWzx::AiCliInvocation &inv,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+          -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        ++invocations;
+        prompts.append(inv.stdinPayload);
+        programs.insert(inv.program);
+        if (invocations == 1) {
+          // Turn 1: thinking + final envelope tool call for a real registry tool.
+          onChunk("{\"type\":\"system\",\"subtype\":\"init\"}\n"
+                  "{\"type\":\"assistant\",\"message\":{\"id\":\"msg1\",\"content\":["
+                  "{\"type\":\"thinking\",\"thinking\":\"先查询场景状态\"},"
+                  "{\"type\":\"text\",\"text\":\"我来查看场景。\\n"
+                  "<emberslice_tool_call>{\\\"name\\\":\\\"get_app_state\\\",\\\"input\\\":{}}"
+                  "</emberslice_tool_call>\"}]}}\n"
+                  "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"我来查看场景。\"}\n");
+          onFinished(0, {});
+        } else if (invocations == 2) {
+          // Turn 2: receives the [Tool Result] block and answers the user.
+          onChunk("{\"type\":\"assistant\",\"message\":{\"id\":\"msg2\",\"content\":["
+                  "{\"type\":\"text\",\"text\":\"场景检查完成：一切正常。\"}]}}\n"
+                  "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"场景检查完成：一切正常。\"}\n");
+          onFinished(0, {});
+        }
+        return {};
+      });
+
+  QSignalSpy done(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+  QSignalSpy errors(&runtime, &OWzx::NativeAiAgentRuntime::chatError);
+  QSignalSpy toolStarted(&runtime, &OWzx::NativeAiAgentRuntime::toolUseStarted);
+  QSignalSpy toolFinished(&runtime, &OWzx::NativeAiAgentRuntime::toolUseFinished);
+  QString streamed;
+  QObject::connect(&runtime, &OWzx::NativeAiAgentRuntime::assistantDelta,
+                   &runtime, [&](const QString &delta) { streamed += delta; });
+
+  QVERIFY(runtime.sendMessage(QStringLiteral("查看当前场景")));
+  QVERIFY2(!programs.isEmpty() && programs.values().first().contains(QStringLiteral("echo")),
+           "the runner must receive the resolved CLI program path");
+  QCOMPARE(invocations, 2);
+  QCOMPARE(done.size(), 1);
+  QVERIFY(!done.takeFirst().first().toBool());
+  QVERIFY(errors.isEmpty());
+  QCOMPARE(toolStarted.size(), 1);
+  QCOMPARE(toolStarted.first().at(1).toString(), QStringLiteral("get_app_state"));
+  QCOMPARE(toolFinished.size(), 1);
+  QCOMPARE(toolFinished.first().at(1).toBool(), true);
+  QVERIFY2(!streamed.contains("emberslice"),
+           "the envelope must never reach the streamed chat bubble");
+
+  // The first prompt carries the envelope contract and the tool catalog.
+  QVERIFY2(prompts.at(0).contains("emberslice_tool_call"),
+           "prompt must teach the EmberSlice tool envelope");
+  QVERIFY2(prompts.at(0).contains("get_app_state"),
+           "prompt must list the registry tool catalog");
+  QVERIFY2(prompts.at(0).contains("查看当前场景"),
+           "prompt must carry the user turn");
+  // The second prompt carries the executed tool result.
+  QVERIFY2(prompts.at(1).contains("[Tool Result] tool=get_app_state"),
+           "tool result must feed the next CLI turn");
+  QVERIFY2(prompts.at(1).contains("查看当前场景"),
+           "history must persist across CLI turns");
+
+  // Mid-turn cancel: the runner stalls, cancelTurn() aborts the transport and
+  // finishes the turn cleanly.
+  bool aborted = false;
+  runtime.setCliProcessRunnerForTest(
+      [&](const OWzx::AiCliInvocation &inv,
+          OWzx::NativeAiAgentRuntime::ChunkCallback,
+          OWzx::NativeAiAgentRuntime::FinishedCallback)
+          -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        ++invocations;
+        prompts.append(inv.stdinPayload);
+        // No onFinished: the turn stalls until cancelTurn() aborts it.
+        return [&aborted]() { aborted = true; };
+      });
+  QSignalSpy doneSpy(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+  QVERIFY(runtime.sendMessage(QStringLiteral("再来一轮")));
+  QVERIFY(runtime.busy());
+  runtime.cancelTurn();
+  QVERIFY(aborted);
+  QVERIFY(!runtime.busy());
+  QCOMPARE(doneSpy.size(), 1);
+  QCOMPARE(doneSpy.first().at(0).toBool(), false);
+  QVERIFY(errors.isEmpty());
+}
+
+void AppToolTests::cliProtocolConfiguredWithoutApiKey() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  const QString echoBin = QStandardPaths::findExecutable(QStringLiteral("echo"));
+  QVERIFY(!echoBin.isEmpty());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.protocol = OWzx::AiApiProtocol::CliCodex;
+  cfg.baseUrl = echoBin;
+  cfg.model = QStringLiteral("gpt-6.3-astra");
+  QVERIFY(cfg.apiKey.isEmpty());
+  runtime.configure(cfg);
+  QVERIFY(runtime.configured());
+  QVERIFY(runtime.start());
+  QCOMPARE(runtime.resolvedProtocol(), OWzx::AiApiProtocol::CliCodex);
+
+  // A missing binary is honestly not configured and reports a diagnostic.
+  QSignalSpy errors(&runtime, &OWzx::NativeAiAgentRuntime::chatError);
+  cfg.baseUrl = QStringLiteral("/nonexistent/codex-binary");
+  runtime.configure(cfg);
+  QVERIFY(!runtime.configured());
+  QVERIFY(!runtime.start());
+  QCOMPARE(errors.size(), 1);
+  QVERIFY(errors.first().first().toString().contains(QStringLiteral("codex-cli")));
+
+  // Protocol string mapping round trip (SettingsViewModel persisted values).
+  QCOMPARE(OWzx::aiProtocolToString(OWzx::AiApiProtocol::CliClaude), QStringLiteral("claude-cli"));
+  QCOMPARE(OWzx::aiProtocolFromString(QStringLiteral("codex-cli")), OWzx::AiApiProtocol::CliCodex);
+  QCOMPARE(OWzx::aiProtocolFromString(QStringLiteral("claude-cli")), OWzx::AiApiProtocol::CliClaude);
+  QCOMPARE(OWzx::aiProtocolFromString(QStringLiteral("agy-cli")), OWzx::AiApiProtocol::CliAgy);
+  QCOMPARE(OWzx::aiProtocolFromString(QStringLiteral("nonsense")), OWzx::AiApiProtocol::Auto);
+  QVERIFY(OWzx::isCliProtocolString(QStringLiteral("agy-cli")));
+  QVERIFY(!OWzx::isCliProtocolString(QStringLiteral("anthropic")));
 }
 
 QTEST_MAIN(AppToolTests)

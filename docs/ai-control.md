@@ -110,6 +110,44 @@ Drop 等）不桥接。设备类工具在无设备环境返回结构化 error。
 - 运行时切换实际请求地址时会中止当前请求并清空对话。取消偏好设置可恢复上次应用的配置，已清空的对话无法恢复。网络层仅允许同源重定向。
 - 单轮工具循环上限 24 turns（`NativeAiAgentRuntime::kMaxAgentTurns` 保险丝），历史消息窗口上限 40 条（自动对齐 user 边界）。
 
+## 本机官方 CLI 模式（Codex / Claude Code / Antigravity，2026-12-18）
+
+除 HTTP 端点外，内置助手可以直接调用**本机已安装、用户已登录的官方 CLI**
+（免 API Key，零私有凭据读取，只用其公开的非交互流式 JSON 接口）：
+
+| 协议（`SettingsViewModel.aiProtocol`） | 本机命令 | 参数（全部为公开文档化接口） |
+|---|---|---|
+| `codex-cli` | `codex` | `codex exec --json --skip-git-repo-check [-m <model>] -`（prompt 经 stdin 写入并关闭） |
+| `claude-cli` | `claude` | `claude -p --output-format stream-json --verbose [--model <model>]`（prompt 经 stdin） |
+| `agy-cli` | `agy` | `agy -p --output-format stream-json [--model <model>]`（prompt 经 stdin） |
+
+- 可执行文件解析：偏好设置「CLI 可执行文件路径」（`baseUrl` 字段兼任）→
+  `QStandardPaths` → `/opt/homebrew/bin`、`/usr/local/bin`、`~/.local/bin`、
+  `/usr/bin`、`/bin`。解析不到时 `configured()` 为 false，聊天侧给出诚实诊断；
+  CLI 协议无需 API Key。
+- 实现在 `src/core/ai/AiCliAdapter.{h,cpp}`（纯助手层，无 QObject/无进程管理）：
+  协议字符串映射、可执行文件解析、命令行构造与 `AiCliNdjsonParser`。进程由
+  `NativeAiAgentRuntime::runCliProcess` 用 `QProcess` 管理（prompt 经 stdin、
+  NDJSON 经 stdout、stderr 仅用于失败诊断，`cancelTurn()` 先 `terminate()`
+  3 秒后 `kill()`）。
+- 解析器把三种 CLI 方言（codex JSONL 的 item/turn/error 事件、claude/agy
+  stream-json 的 assistant/result/stream_event 事件）增量翻译到与 HTTP 相同的
+  `SseStreamCallbacks`（thinking 卡片 / 工具草稿卡 / 流式回复 / 活动条零 QML
+  改动）；任何 JSON 事件之前出现的纯文本行按普通回复收集。
+- **EmberSlice 工具信封**：CLI 单轮进程无法持有进程内工具注册表，提示词
+  包装层把 `AppToolRegistry` 全部工具（名称/描述/JSON schema）与确定性信封
+  协议写进每轮 prompt；模型在回复文本中输出
+  `<emberslice_tool_call>{"name":"...","input":{...}}</emberslice_tool_call>`
+  即视为工具调用，解析进标准 `ParsedToolCall`，信封文本同时从流式与最终
+  回复中剥离，执行路径（权限确认卡、`CadParametricService`、四视图渲染）
+  与 HTTP 模式完全一致；工具结果以 `[Tool Result]` 块并入下一轮 prompt，
+  仍受 `kMaxAgentTurns` 熔断。四视图 PNG 在 CLI 文本模式下以文件标签提示，
+  不携带 base64 图像数据。
+- 单元测试（全部注入式 `CliProcessRunner`，零真实 CLI/网络）：
+  `AppToolTests::cliNdjsonParserCodexClaudeAgy`（三方言解析 + 信封提取 +
+  参数契约）、`cliBackendMultiTurnToolExecutionAndCancel`（两轮真实工具执行
+  + 取消）、`cliProtocolConfiguredWithoutApiKey`（免密钥配置与诚实失败）。
+
 ## 零外部组件部署（已退役 ai_sidecar）
 
 Phase F（2026-12-01）起，AI 引擎完全内置于主程序 C++ 核心中：

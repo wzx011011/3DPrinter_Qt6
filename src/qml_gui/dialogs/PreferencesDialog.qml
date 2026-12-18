@@ -1203,8 +1203,14 @@ CxDialog {
 
                 // ── AI 助手设置（OWzx-only 决策，docs/ai-control.md, index=9）──
                 ColumnLayout {
+                    id: aiSection
                     visible: root.settingsVm.prefCategory === 9
                     Layout.fillWidth: true; spacing: 16
+
+                    // True when the selected transport is a local official CLI
+                    // (codex / claude / agy): no API key, baseUrl doubles as an
+                    // optional custom CLI executable path.
+                    readonly property bool cliMode: root.settingsVm.aiProtocolIsCli
 
                     Text {
                         text: qsTr("AI 助手")
@@ -1231,6 +1237,36 @@ CxDialog {
                         }
                     }
 
+                    // Protocol (transport) selector: HTTP endpoints or the
+                    // locally installed, user-authenticated official CLIs.
+                    RowLayout {
+                        spacing: 16
+                        Text { text: qsTr("接入方式"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
+                        CxComboBox {
+                            objectName: "aiProtocolCombo"
+                            Accessible.name: qsTr("接入方式")
+                            Layout.preferredWidth: 320
+                            readonly property var protocols: [
+                                { value: "auto", label: qsTr("自动识别（HTTP 端点）") },
+                                { value: "anthropic", label: qsTr("Anthropic 兼容 (HTTP)") },
+                                { value: "openai", label: qsTr("OpenAI 兼容 (HTTP)") },
+                                { value: "codex-cli", label: qsTr("Codex CLI（本机）") },
+                                { value: "claude-cli", label: qsTr("Claude Code CLI（本机）") },
+                                { value: "agy-cli", label: qsTr("Antigravity CLI（本机）") }
+                            ]
+                            model: protocols.map((p) => p.label)
+                            currentIndex: {
+                                const cur = String(root.settingsVm.aiProtocol || "auto")
+                                for (let i = 0; i < protocols.length; ++i) {
+                                    if (protocols[i].value === cur)
+                                        return i
+                                }
+                                return 0
+                            }
+                            onActivated: (idx) => root.settingsVm.setAiProtocol(protocols[idx].value)
+                        }
+                    }
+
                     // Provider quick presets
                     RowLayout {
                         spacing: 16
@@ -1241,21 +1277,26 @@ CxDialog {
                             Accessible.name: qsTr("服务商快捷预设")
                             Layout.preferredWidth: 320
                             readonly property var presets: [
-                                { label: qsTr("自定义"), baseUrl: "", model: "" },
-                                { label: qsTr("智谱 GLM (Anthropic 兼容)"), baseUrl: "https://open.bigmodel.cn/api/anthropic", model: "glm-5.3-flash" },
-                                { label: qsTr("DeepSeek (OpenAI 兼容)"), baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
-                                { label: qsTr("通义千问 (OpenAI 兼容)"), baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-vl-max" },
-                                { label: "Claude (Anthropic)", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-20250514" },
-                                { label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1" },
-                                { label: qsTr("Gemini (OpenAI 兼容)"), baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-pro" },
-                                { label: qsTr("本地 Ollama (免密钥)"), baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5-coder:14b" }
+                                { label: qsTr("自定义"), protocol: "auto", baseUrl: "", model: "" },
+                                { label: qsTr("智谱 GLM (Anthropic 兼容)"), protocol: "auto", baseUrl: "https://open.bigmodel.cn/api/anthropic", model: "glm-5.3-flash" },
+                                { label: qsTr("DeepSeek (OpenAI 兼容)"), protocol: "auto", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+                                { label: qsTr("通义千问 (OpenAI 兼容)"), protocol: "auto", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-vl-max" },
+                                { label: "Claude (Anthropic)", protocol: "auto", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-20250514" },
+                                { label: "OpenAI", protocol: "auto", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1" },
+                                { label: qsTr("Gemini (OpenAI 兼容)"), protocol: "auto", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-pro" },
+                                { label: qsTr("本地 Ollama (免密钥)"), protocol: "auto", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5-coder:14b" },
+                                { label: qsTr("Codex CLI（本机 GPT-6.3-Astra / 免 API Key）"), protocol: "codex-cli", baseUrl: "", model: "gpt-6.3-astra" },
+                                { label: qsTr("Claude Code CLI（本机免 API Key）"), protocol: "claude-cli", baseUrl: "", model: "" },
+                                { label: qsTr("Antigravity CLI（本机 Gemini / 免 API Key）"), protocol: "agy-cli", baseUrl: "", model: "" }
                             ]
                             model: presets.map((p) => p.label)
                             currentIndex: {
                                 const url = String(root.settingsVm.aiBaseUrl || "").trim()
                                 const mdl = String(root.settingsVm.aiModel || "").trim()
+                                const proto = String(root.settingsVm.aiProtocol || "auto")
                                 for (let i = 1; i < presets.length; ++i) {
-                                    if (presets[i].baseUrl === url && (presets[i].model === mdl || mdl.length === 0))
+                                    if (presets[i].protocol === proto && presets[i].baseUrl === url
+                                            && (presets[i].model === mdl || mdl.length === 0))
                                         return i
                                 }
                                 return 0
@@ -1264,28 +1305,33 @@ CxDialog {
                                 if (idx > 0 && idx < presets.length) {
                                     root.settingsVm.setAiBaseUrl(presets[idx].baseUrl)
                                     root.settingsVm.setAiModel(presets[idx].model)
+                                    root.settingsVm.setAiProtocol(presets[idx].protocol)
                                 }
                             }
                         }
                     }
 
-                    // Base URL
+                    // Base URL (HTTP endpoint) / optional CLI executable path
                     RowLayout {
                         spacing: 16
-                        Text { text: qsTr("API 端点"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
+                        Text {
+                            text: aiSection.cliMode ? qsTr("CLI 可执行文件路径") : qsTr("API 端点")
+                            color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180
+                        }
                         CxTextField {
                             Layout.preferredWidth: 320
                             objectName: "aiEndpointInput"
-                            Accessible.name: qsTr("API 端点")
-                            placeholderText: "http://localhost:11434/v1"
+                            Accessible.name: aiSection.cliMode ? qsTr("CLI 可执行文件路径") : qsTr("API 端点")
+                            placeholderText: aiSection.cliMode ? qsTr("留空自动查找 codex / claude / agy") : "http://localhost:11434/v1"
                             text: root.settingsVm.aiBaseUrl
                             onEditingFinished: root.settingsVm.setAiBaseUrl(text)
                         }
                     }
 
-                    // API Key
+                    // API Key (HTTP only — CLI protocols use the logged-in local binary)
                     RowLayout {
                         spacing: 16
+                        visible: !aiSection.cliMode
                         Text { text: qsTr("API Key"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
                         CxTextField {
                             Layout.preferredWidth: 320
@@ -1300,7 +1346,15 @@ CxDialog {
                     }
                     Text {
                         Layout.fillWidth: true
+                        visible: !aiSection.cliMode
                         text: qsTr("密钥保存在本机，仅用于相同协议、主机和端口。切换服务会清空当前对话。")
+                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
+                        Layout.preferredWidth: 500
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: aiSection.cliMode
+                        text: qsTr("本机官方 CLI 模式无需填写 API Key，将直接调用已登录的本机 CLI")
                         color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                     }

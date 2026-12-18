@@ -83,6 +83,13 @@ class SettingsViewModel : public QObject
   /// AI 助手（OWzx-only 决策，docs/ai-control.md）：内嵌 Claude Agent SDK
   /// sidecar + GLM（智谱 Anthropic 兼容端点）。默认整体关闭。
   Q_PROPERTY(bool aiEnabled READ aiEnabled WRITE setAiEnabled NOTIFY settingsChanged)
+  /// 传输协议（docs/ai-control.md 本机官方 CLI 模式）："auto" | "anthropic" |
+  /// "openai" | "codex-cli" | "claude-cli" | "agy-cli"。CLI 协议调用本机已登录
+  /// 官方 CLI，无需 API Key。
+  Q_PROPERTY(QString aiProtocol READ aiProtocol WRITE setAiProtocol NOTIFY settingsChanged)
+  /// True when aiProtocol selects a local CLI backend (drives the API Key
+  /// field hide/dim and the CLI hint in PreferencesDialog).
+  Q_PROPERTY(bool aiProtocolIsCli READ aiProtocolIsCli NOTIFY settingsChanged)
   Q_PROPERTY(bool aiEndpointValid READ aiEndpointValid NOTIFY settingsChanged)
   Q_PROPERTY(QString aiApiKey READ aiApiKey WRITE setAiApiKey NOTIFY settingsChanged)
   Q_PROPERTY(QString aiModel READ aiModel WRITE setAiModel NOTIFY settingsChanged)
@@ -156,6 +163,8 @@ public:
   bool glDebugContext() const { return m_glDebugContext; }
   int maxLogSizeMb() const { return m_maxLogSizeMb; }
   bool aiEnabled() const { return m_aiEnabled; }
+  QString aiProtocol() const { return m_aiProtocol; }
+  bool aiProtocolIsCli() const;
   bool aiEndpointValid() const;
   QString aiApiKey() const;
   QString aiModel() const { return m_aiModel; }
@@ -230,6 +239,10 @@ public slots:
   void setGlDebugContext(bool v);
   void setMaxLogSizeMb(int v);
   void setAiEnabled(bool v);
+  /// Persists the transport protocol; unknown values are rejected (the
+  /// persisted set is "auto" | "anthropic" | "openai" | "codex-cli" |
+  /// "claude-cli" | "agy-cli").
+  void setAiProtocol(const QString &v);
   void setAiApiKey(const QString &v);
   void setAiModel(const QString &v);
   void setAiBaseUrl(const QString &v);
@@ -300,6 +313,7 @@ private:
   int m_maxLogSizeMb = 50;
   // AI 助手（OWzx-only，docs/ai-control.md）
   bool m_aiEnabled = false;
+  QString m_aiProtocol = QStringLiteral("auto");
   QString m_aiApiKey;
   QString m_aiKeyOrigin;
   QString m_aiModel = QStringLiteral("glm-5.3-flash");

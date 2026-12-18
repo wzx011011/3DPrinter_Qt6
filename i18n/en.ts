@@ -11998,6 +11998,58 @@ This discards this preset's overrides and uses the global configuration.</transl
             <source>本地 Ollama (免密钥)</source>
             <translation>Local Ollama (No Key)</translation>
         </message>
+        <message>
+            <source>接入方式</source>
+            <translation>Connection type</translation>
+        </message>
+        <message>
+            <source>自动识别（HTTP 端点）</source>
+            <translation>Auto-detect (HTTP endpoint)</translation>
+        </message>
+        <message>
+            <source>Anthropic 兼容 (HTTP)</source>
+            <translation>Anthropic-compatible (HTTP)</translation>
+        </message>
+        <message>
+            <source>OpenAI 兼容 (HTTP)</source>
+            <translation>OpenAI-compatible (HTTP)</translation>
+        </message>
+        <message>
+            <source>Codex CLI（本机）</source>
+            <translation>Codex CLI (local)</translation>
+        </message>
+        <message>
+            <source>Claude Code CLI（本机）</source>
+            <translation>Claude Code CLI (local)</translation>
+        </message>
+        <message>
+            <source>Antigravity CLI（本机）</source>
+            <translation>Antigravity CLI (local)</translation>
+        </message>
+        <message>
+            <source>Codex CLI（本机 GPT-6.3-Astra / 免 API Key）</source>
+            <translation>Codex CLI (local GPT-6.3-Astra / no API key)</translation>
+        </message>
+        <message>
+            <source>Claude Code CLI（本机免 API Key）</source>
+            <translation>Claude Code CLI (local, no API key)</translation>
+        </message>
+        <message>
+            <source>Antigravity CLI（本机 Gemini / 免 API Key）</source>
+            <translation>Antigravity CLI (local Gemini / no API key)</translation>
+        </message>
+        <message>
+            <source>CLI 可执行文件路径</source>
+            <translation>CLI executable path</translation>
+        </message>
+        <message>
+            <source>留空自动查找 codex / claude / agy</source>
+            <translation>Leave empty to auto-locate codex / claude / agy</translation>
+        </message>
+        <message>
+            <source>本机官方 CLI 模式无需填写 API Key，将直接调用已登录的本机 CLI</source>
+            <translation>Local official CLI mode needs no API key and calls your logged-in local CLI directly</translation>
+        </message>
     <message>
         <source>切换设备后端后需重启应用生效</source>
         <translation>Restart the app after switching the device backend for it to take effect</translation>
@@ -25262,7 +25314,11 @@ When changing filament, flush into supports, objects or infill to reduce waste.<
             <source>未收到任何可见内容</source>
             <translation>No visible content was received</translation>
         </message>
-    </context>
+            <message>
+            <source>正在调用本机 CLI...</source>
+            <translation>Calling local CLI...</translation>
+        </message>
+</context>
     <context>
         <name>SlicerEngine</name>
         <message>

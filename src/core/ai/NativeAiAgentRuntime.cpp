@@ -1,5 +1,6 @@
 #include "core/ai/NativeAiAgentRuntime.h"
 
+#include "core/ai/AiCliAdapter.h"
 #include "core/ai/AppToolRegistry.h"
 #include "core/ai/AiEndpoint.h"
 #include "core/viewmodels/AiMessageDecorate.h"
@@ -9,6 +10,8 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QProcess>
+#include <QTimer>
 #include <QUuid>
 #include <utility>
 
@@ -582,6 +585,7 @@ NativeAiAgentRuntime::NativeAiAgentRuntime(AppToolRegistry *registry, QObject *p
     : QObject(parent)
     , m_registry(registry)
     , m_nam(new QNetworkAccessManager(this))
+    , m_cliParser(std::make_unique<AiCliNdjsonParser>())
     , m_sessionId(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
   m_nam->setRedirectPolicy(QNetworkRequest::SameOriginRedirectPolicy);
@@ -604,20 +608,32 @@ void NativeAiAgentRuntime::configure(const Config &config)
       next.model == m_config.model && next.protocol == m_config.protocol &&
       next.systemPrompt == m_config.systemPrompt)
     return;
-  const QUrl previousEndpoint = resolvedEndpointUrl();
+  const QString previousIdentity = backendIdentity();
   // Invalidate callbacks before any messages can enter the next session.
   if (m_running || m_busy)
     stop();
   m_config = next;
   m_visionDisabledForSession = false;
-  if (previousEndpoint != resolvedEndpointUrl())
+  if (previousIdentity != backendIdentity())
     resetConversation();
   else
     emit stateChanged();
 }
 
+QString NativeAiAgentRuntime::backendIdentity() const
+{
+  if (isCliProtocol(m_config.protocol))
+    return aiResolveCliExecutable(m_config.protocol, m_config.baseUrl).program;
+  const QUrl url = resolvedEndpointUrl();
+  return url.isValid() ? url.toString(QUrl::FullyEncoded) : QString();
+}
+
 bool NativeAiAgentRuntime::configured() const
 {
+  if (isCliProtocol(m_config.protocol))
+    // CLI protocols need no API key: a resolvable, logged-in local binary is
+    // the entire configuration contract.
+    return aiResolveCliExecutable(m_config.protocol, m_config.baseUrl).ok;
   const QUrl url = resolvedEndpointUrl();
   if (!url.isValid())
     return false;
@@ -665,7 +681,13 @@ bool NativeAiAgentRuntime::start()
   if (m_running)
     return true;
   if (!configured()) {
-    emit chatError(QStringLiteral("请先在偏好设置中配置 AI API Key"));
+    if (isCliProtocol(m_config.protocol)) {
+      const auto resolved = aiResolveCliExecutable(m_config.protocol, m_config.baseUrl);
+      emit chatError(QStringLiteral("未找到已登录的本机 %1 CLI：%2")
+                         .arg(aiProtocolToString(m_config.protocol), resolved.detail));
+    } else {
+      emit chatError(QStringLiteral("请先在偏好设置中配置 AI API Key"));
+    }
     return false;
   }
   m_running = true;
@@ -795,9 +817,9 @@ void NativeAiAgentRuntime::answerPermission(int callId, bool allow)
 void NativeAiAgentRuntime::abortActiveRequest()
 {
   ++m_requestToken;
-  if (m_activeTestAbort) {
-    auto fn = std::move(m_activeTestAbort);
-    m_activeTestAbort = nullptr;
+  if (m_activeAbort) {
+    auto fn = std::move(m_activeAbort);
+    m_activeAbort = nullptr;
     fn();
   }
   if (m_activeReply) {
@@ -1124,6 +1146,43 @@ QByteArray NativeAiAgentRuntime::buildRequestPayload(AiApiProtocol proto) const
   return QJsonDocument(root).toJson(QJsonDocument::Compact);
 }
 
+SseStreamCallbacks NativeAiAgentRuntime::streamCallbacksForToken(quint64 token)
+{
+  SseStreamCallbacks callbacks;
+  callbacks.onTextDelta = [this, token](const QString &delta) {
+    if (token != m_requestToken || !m_busy)
+      return;
+    if (!m_sawAssistantDelta) {
+      m_sawAssistantDelta = true;
+      setActivityPhase(QStringLiteral("streaming_text"), tr("正在生成回复..."));
+    }
+    emit assistantDelta(delta);
+  };
+  callbacks.onThinkingDelta = [this, token](const QString &delta) {
+    if (token != m_requestToken || !m_busy)
+      return;
+    if (!m_sawThinkingDelta) {
+      m_sawThinkingDelta = true;
+      setActivityPhase(QStringLiteral("thinking"), tr("正在思考..."));
+    }
+    emit thinkingDelta(delta);
+  };
+  callbacks.onToolDraftStarted = [this, token](const QString &id, const QString &name) {
+    if (token != m_requestToken || !m_busy)
+      return;
+    setActivityPhase(QStringLiteral("drafting_tool"),
+                     tr("正在准备工具：%1...").arg(friendlyToolLabel(name)));
+    emit toolDraftStarted(id, name);
+  };
+  callbacks.onToolDraftDelta = [this, token](const QString &id, const QString &name,
+                                             int bytes, const QString &preview) {
+    if (token != m_requestToken || !m_busy)
+      return;
+    emit toolDraftProgress(id, name, bytes, preview);
+  };
+  return callbacks;
+}
+
 void NativeAiAgentRuntime::dispatchNextModelCall()
 {
   if (!m_busy || !m_running)
@@ -1135,12 +1194,19 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
   }
 
   m_activeProtocol = resolvedProtocol();
+  m_sawThinkingDelta = false;
+  m_sawAssistantDelta = false;
   m_responseFormat = ResponseFormat::Unknown;
   m_jsonResponse.clear();
   m_anthropicParser.reset();
   m_openAiParser.reset();
-  m_sawThinkingDelta = false;
-  m_sawAssistantDelta = false;
+  // Local official CLI backends share the agent loop but stream NDJSON from a
+  // subprocess instead of an HTTP request body.
+  if (isCliProtocol(m_activeProtocol)) {
+    dispatchCliModelCall();
+    return;
+  }
+
   // Immediate live feedback: the activity bar switches to "connecting" the
   // moment a request goes out instead of a silent wait.
   if (m_turnDepth > 1)
@@ -1183,38 +1249,7 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
       m_jsonResponse.append(chunk);
       return;
     }
-    SseStreamCallbacks callbacks;
-    callbacks.onTextDelta = [this, token](const QString &delta) {
-      if (token != m_requestToken || !m_busy)
-        return;
-      if (!m_sawAssistantDelta) {
-        m_sawAssistantDelta = true;
-        setActivityPhase(QStringLiteral("streaming_text"), tr("正在生成回复..."));
-      }
-      emit assistantDelta(delta);
-    };
-    callbacks.onThinkingDelta = [this, token](const QString &delta) {
-      if (token != m_requestToken || !m_busy)
-        return;
-      if (!m_sawThinkingDelta) {
-        m_sawThinkingDelta = true;
-        setActivityPhase(QStringLiteral("thinking"), tr("正在思考..."));
-      }
-      emit thinkingDelta(delta);
-    };
-    callbacks.onToolDraftStarted = [this, token](const QString &id, const QString &name) {
-      if (token != m_requestToken || !m_busy)
-        return;
-      setActivityPhase(QStringLiteral("drafting_tool"),
-                       tr("正在准备工具：%1...").arg(friendlyToolLabel(name)));
-      emit toolDraftStarted(id, name);
-    };
-    callbacks.onToolDraftDelta = [this, token](const QString &id, const QString &name,
-                                               int bytes, const QString &preview) {
-      if (token != m_requestToken || !m_busy)
-        return;
-      emit toolDraftProgress(id, name, bytes, preview);
-    };
+    const SseStreamCallbacks callbacks = streamCallbacksForToken(token);
     if (m_activeProtocol == AiApiProtocol::Anthropic)
       m_anthropicParser.feed(chunk, callbacks);
     else
@@ -1227,7 +1262,7 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
   };
 
   if (m_testSender) {
-    m_activeTestAbort = m_testSender(url, headers, body, std::move(onChunk), std::move(onFinished));
+    m_activeAbort = m_testSender(url, headers, body, std::move(onChunk), std::move(onFinished));
     return;
   }
 
@@ -1257,6 +1292,179 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
     reply->deleteLater();
     onFinished(httpStatus, netErr);
   });
+}
+
+// ── Local official CLI backends (codex / claude / agy subprocess) ───────────
+
+void NativeAiAgentRuntime::dispatchCliModelCall()
+{
+  m_cliParser->reset();
+  if (m_turnDepth > 1)
+    setActivityPhase(QStringLiteral("connecting"),
+                     tr("第 %1 轮 · 正在分析结果...").arg(m_turnDepth));
+  else
+    setActivityPhase(QStringLiteral("connecting"), tr("正在调用本机 CLI..."));
+
+  const auto resolved = aiResolveCliExecutable(m_activeProtocol, m_config.baseUrl);
+  if (!resolved.ok) {
+    emit chatError(QStringLiteral("未找到已登录的本机 %1 CLI：%2")
+                       .arg(aiProtocolToString(m_activeProtocol), resolved.detail));
+    finishTurn(true);
+    return;
+  }
+  const AiCliInvocation invocation = aiBuildCliInvocation(
+      m_activeProtocol, resolved.program, m_config.model, buildCliPrompt());
+
+  const quint64 token = ++m_requestToken;
+  auto onChunk = [this, token](const QByteArray &chunk) {
+    if (token != m_requestToken || !m_busy)
+      return;
+    m_cliParser->feed(chunk, streamCallbacksForToken(token));
+  };
+  auto onFinished = [this, token](int exitCode, const QString &errorText) {
+    if (token != m_requestToken || !m_busy)
+      return;
+    onCliTurnCompleted(exitCode, errorText);
+  };
+
+  if (m_testCliRunner) {
+    m_activeAbort = m_testCliRunner(invocation, std::move(onChunk), std::move(onFinished));
+    return;
+  }
+  m_activeAbort = runCliProcess(invocation, std::move(onChunk), std::move(onFinished));
+}
+
+NativeAiAgentRuntime::AbortCallback NativeAiAgentRuntime::runCliProcess(
+    const AiCliInvocation &invocation, ChunkCallback onChunk, FinishedCallback onFinished)
+{
+  auto *process = new QProcess(this);
+  const auto stderrTail = std::make_shared<QByteArray>();
+  connect(process, &QProcess::readyReadStandardOutput, process, [process, onChunk]() {
+    const QByteArray bytes = process->readAllStandardOutput();
+    if (!bytes.isEmpty())
+      onChunk(bytes);
+  });
+  connect(process, &QProcess::readyReadStandardError, process, [process, stderrTail]() {
+    *stderrTail += process->readAllStandardError();
+  });
+  connect(process, &QProcess::finished, process,
+          [process, stderrTail, onFinished](int exitCode, QProcess::ExitStatus status) {
+            process->deleteLater();
+            if (exitCode == 0 && status == QProcess::NormalExit) {
+              onFinished(0, {});
+              return;
+            }
+            QString message = QStringLiteral("本机 CLI 进程异常退出（%1）")
+                                  .arg(status == QProcess::CrashExit
+                                           ? QStringLiteral("crash")
+                                           : QStringLiteral("exit code %1").arg(exitCode));
+            const QString tail = QString::fromUtf8(stderrTail->right(600)).trimmed();
+            if (!tail.isEmpty())
+              message += QStringLiteral(":\n%1").arg(tail);
+            onFinished(exitCode, message);
+          });
+  connect(process, &QProcess::errorOccurred, process,
+          [process, onFinished, program = invocation.program](QProcess::ProcessError error) {
+            if (error != QProcess::FailedToStart)
+              return; // Crash errors surface through finished(CrashExit) instead.
+            process->deleteLater();
+            onFinished(-1, QStringLiteral("无法启动本机 CLI 进程：%1").arg(program));
+          });
+  process->start(invocation.program, invocation.arguments);
+  // The prompt travels over stdin; closing the write channel ends the input.
+  if (!invocation.stdinPayload.isEmpty()) {
+    connect(process, &QProcess::started, process, [process, invocation]() {
+      process->write(invocation.stdinPayload);
+      process->closeWriteChannel();
+    });
+  }
+  // Hard timeout: a hung CLI turn (network stall inside the CLI, etc.) is
+  // killed after 10 minutes and surfaces as a crash exit with its stderr tail.
+  QTimer::singleShot(600000, process, [process]() {
+    if (process->state() != QProcess::NotRunning)
+      process->kill();
+  });
+  // Abort: graceful SIGTERM first, hard SIGKILL fallback after 3 s. The
+  // QPointer guard keeps the callback safe when the turn already finished.
+  const QPointer<QProcess> guard(process);
+  return [guard]() {
+    if (!guard)
+      return;
+    guard->terminate();
+    QTimer::singleShot(3000, guard.data(), &QProcess::kill);
+  };
+}
+
+void NativeAiAgentRuntime::onCliTurnCompleted(int exitCode, const QString &errorText)
+{
+  if (exitCode != 0 || !errorText.isEmpty()) {
+    emit chatError(errorText.isEmpty()
+                       ? QStringLiteral("本机 CLI 进程异常退出（exit code %1）").arg(exitCode)
+                       : errorText);
+    finishTurn(true);
+    return;
+  }
+  handleParsedTurn(m_cliParser->finalize());
+}
+
+QByteArray NativeAiAgentRuntime::buildCliPrompt() const
+{
+  QString prompt;
+  prompt += effectiveSystemPrompt();
+  prompt += QStringLiteral(
+      "\n\n# EmberSlice 工具调用协议（本机 CLI 模式）\n"
+      "你当前以非交互模式作为 EmberSlice（Qt6 3D 打印切片软件）的内置助手运行。"
+      "不要使用本 CLI 自带的内置工具（shell、文件读写等），不要直接操作文件系统；"
+      "控制软件只能通过在回复文本中输出工具调用信封：\n"
+      "<emberslice_tool_call>{\"name\":\"工具名\",\"input\":{参数}}</emberslice_tool_call>\n"
+      "规则：\n"
+      "- 每个信封内是一个 JSON 对象；一次回复可以输出多个信封。\n"
+      "- 应用会依次执行信封中的工具，并把结果以 [Tool Result] 块附加到下一轮输入中。\n"
+      "- 全部工具执行完毕并拿到结果后，输出面向用户的最终回复（不再包含信封）。\n\n");
+  if (m_registry && !m_registry->tools().empty()) {
+    prompt += QStringLiteral("可用工具：\n");
+    for (const AppTool &tool : m_registry->tools()) {
+      prompt += QStringLiteral("- %1：%2 参数 schema：%3\n")
+                    .arg(tool.name,
+                         tool.description,
+                         QString::fromUtf8(
+                             QJsonDocument(tool.inputSchema).toJson(QJsonDocument::Compact)));
+    }
+    prompt += QLatin1Char('\n');
+  }
+  prompt += QStringLiteral("# 对话记录\n");
+  for (const ConversationTurn &turn : m_history) {
+    if (turn.role == QLatin1String("user")) {
+      prompt += QStringLiteral("## User\n%1\n").arg(turn.text);
+    } else if (turn.role == QLatin1String("assistant")) {
+      prompt += QStringLiteral("## Assistant\n");
+      if (!turn.text.trimmed().isEmpty())
+        prompt += turn.text + QLatin1Char('\n');
+      if (!turn.toolCalls.isEmpty()) {
+        QStringList executed;
+        for (const ParsedToolCall &call : turn.toolCalls)
+          executed << QStringLiteral("%1（call %2）").arg(call.name, call.id);
+        prompt += QStringLiteral("（本轮已发起工具调用：%1）\n").arg(executed.join(QLatin1String("、")));
+      }
+    } else if (turn.role == QLatin1String("tool_results")) {
+      for (const auto &res : turn.toolResults) {
+        prompt += QStringLiteral("[Tool Result] tool=%1 call=%2\n%3\n")
+                      .arg(res.toolName, res.toolCallId, res.contentJson);
+        if (!res.imageAttachments.isEmpty()) {
+          QStringList labels;
+          for (const auto &att : res.imageAttachments)
+            labels << att.label;
+          // CLI text transport cannot carry base64 image payloads; the model
+          // still sees the geometry checks in the JSON and the render labels.
+          prompt += QStringLiteral("[四视图渲染已生成：%1；CLI 文本模式不携带图像数据，请依据 JSON 中的几何检查判断]\n")
+                        .arg(labels.join(QLatin1String("、")));
+        }
+      }
+    }
+  }
+  prompt += QStringLiteral(
+      "\n现在请输出本轮回复：如需调用工具，先输出工具调用信封；无需工具时直接输出最终回复。\n");
+  return prompt.toUtf8();
 }
 
 QString NativeAiAgentRuntime::composeInvalidResponseMessage(const SseTurnParseResult &parsed,
@@ -1328,13 +1536,20 @@ void NativeAiAgentRuntime::onStreamCompleted(int httpStatus, const QString &netw
           ? m_anthropicParser.finalize() : m_openAiParser.finalize());
   const QString invalidMessage = composeInvalidResponseMessage(parsed, httpStatus);
   m_jsonResponse.clear();
-
   if (parsed.hasError || (parsed.assistantText.trimmed().isEmpty() && parsed.toolCalls.isEmpty())) {
     emit chatError(invalidMessage);
     finishTurn(true);
     return;
   }
+  handleParsedTurn(parsed);
+}
 
+// Shared tail of both transports: a fully parsed model turn (assistant text,
+// tool calls) enters history and either ends the user turn or opens the tool
+// execution queue. Guards against stale tokens so a cancelled turn cannot
+// append history after finishTurn().
+void NativeAiAgentRuntime::handleParsedTurn(const SseTurnParseResult &parsed)
+{
   if (!parsed.assistantText.isEmpty()) {
     const quint64 token = m_requestToken;
     emit assistantTextChanged(parsed.assistantText);
@@ -1467,6 +1682,9 @@ void NativeAiAgentRuntime::finishTurn(bool isError)
   m_turnDepth = 0;
   m_sawThinkingDelta = false;
   m_sawAssistantDelta = false;
+  // The transport finished (or was aborted); drop any stale abort hook so a
+  // later stop()/resetConversation() cannot invoke a dead transport.
+  m_activeAbort = nullptr;
   setActivityPhase(QString(), QString());
   emit stateChanged();
   emit turnFinished(isError, elapsed, m_sessionId);

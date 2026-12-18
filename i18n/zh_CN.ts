@@ -10219,6 +10219,58 @@ This permanently removes the plugin folder.</source>
             <source>本地 Ollama (免密钥)</source>
             <translation>本地 Ollama (免密钥)</translation>
         </message>
+        <message>
+            <source>接入方式</source>
+            <translation>接入方式</translation>
+        </message>
+        <message>
+            <source>自动识别（HTTP 端点）</source>
+            <translation>自动识别（HTTP 端点）</translation>
+        </message>
+        <message>
+            <source>Anthropic 兼容 (HTTP)</source>
+            <translation>Anthropic 兼容 (HTTP)</translation>
+        </message>
+        <message>
+            <source>OpenAI 兼容 (HTTP)</source>
+            <translation>OpenAI 兼容 (HTTP)</translation>
+        </message>
+        <message>
+            <source>Codex CLI（本机）</source>
+            <translation>Codex CLI（本机）</translation>
+        </message>
+        <message>
+            <source>Claude Code CLI（本机）</source>
+            <translation>Claude Code CLI（本机）</translation>
+        </message>
+        <message>
+            <source>Antigravity CLI（本机）</source>
+            <translation>Antigravity CLI（本机）</translation>
+        </message>
+        <message>
+            <source>Codex CLI（本机 GPT-6.3-Astra / 免 API Key）</source>
+            <translation>Codex CLI（本机 GPT-6.3-Astra / 免 API Key）</translation>
+        </message>
+        <message>
+            <source>Claude Code CLI（本机免 API Key）</source>
+            <translation>Claude Code CLI（本机免 API Key）</translation>
+        </message>
+        <message>
+            <source>Antigravity CLI（本机 Gemini / 免 API Key）</source>
+            <translation>Antigravity CLI（本机 Gemini / 免 API Key）</translation>
+        </message>
+        <message>
+            <source>CLI 可执行文件路径</source>
+            <translation>CLI 可执行文件路径</translation>
+        </message>
+        <message>
+            <source>留空自动查找 codex / claude / agy</source>
+            <translation>留空自动查找 codex / claude / agy</translation>
+        </message>
+        <message>
+            <source>本机官方 CLI 模式无需填写 API Key，将直接调用已登录的本机 CLI</source>
+            <translation>本机官方 CLI 模式无需填写 API Key，将直接调用已登录的本机 CLI</translation>
+        </message>
     <message>
         <source>切换设备后端后需重启应用生效</source>
         <translation>切换设备后端后需重启应用生效</translation>
@@ -19965,6 +20017,10 @@ Orca将自动限制加速度，以确保不超过打印机的速度限制。
             <source>正在运行参数化沙盒构建几何并渲染四视图...</source>
             <translation>正在运行参数化沙盒构建几何并渲染四视图...</translation>
         </message>
-    </context>
+            <message>
+            <source>正在调用本机 CLI...</source>
+            <translation>正在调用本机 CLI...</translation>
+        </message>
+</context>
 </TS>
 
