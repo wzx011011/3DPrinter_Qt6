@@ -7318,10 +7318,6 @@ then 입력 그것 below.</translation>
             <source>在线下载模型</source>
             <translation>온라인으로 모델 다운로드</translation>
         </message>
-        <message>
-            <source>版本 2.4.0-dev  |  Qt 6.10  |  OWzx</source>
-            <translation>버전 2.4.0-dev  |  Qt 6.10  |  OWzx</translation>
-        </message>
     </context>
     <context>
         <name>KBShortcutsDialog</name>
@@ -19031,6 +19027,133 @@ Note: Repetier version 0.90.0 or higher is required.</source>
 Note: Repetier 버전 0.90.0 또는 higher 입니다 required.</translation>
         </message>
         <message>
+            <location filename="../src/core/services/PrintHost/MoonrakerHostClient.cpp" line="25" />
+            <source>Connection to Moonraker is working correctly.</source>
+            <translation>Moonraker 연결이 정상입니다.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/MoonrakerHostClient.cpp" line="30" />
+            <source>Could not connect to Moonraker: %1</source>
+            <translation>Moonraker에 연결할 수 없습니다: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/MoonrakerHostClient.cpp" line="36" />
+            <source>The host responded but it doesn't look like Moonraker (missing result.klippy_state).</source>
+            <translation>호스트가 응답했지만 Moonraker가 아닌 것 같습니다(result.klippy_state 없음).</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/MoonrakerHostClient.cpp" line="43" />
+            <source>Could not parse Moonraker server response: parse error</source>
+            <translation>Moonraker 서버 응답을 구문 분석할 수 없습니다: 구문 분석 오류</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/PrusaLinkHostClient.cpp" line="27" />
+            <source>Connection to PrusaLink is working correctly.</source>
+            <translation>PrusaLink 연결이 정상입니다.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/PrusaLinkHostClient.cpp" line="32" />
+            <source>Could not connect to PrusaLink: %1</source>
+            <translation>PrusaLink에 연결할 수 없습니다: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/PrusaLinkHostClient.cpp" line="37" />
+            <source>Connection to Prusa Connect is working correctly.</source>
+            <translation>Prusa Connect 연결이 정상입니다.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/PrusaLinkHostClient.cpp" line="42" />
+            <source>Could not connect to Prusa Connect: %1</source>
+            <translation>Prusa Connect에 연결할 수 없습니다: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="22" />
+            <source>Connection to Duet is working correctly.</source>
+            <translation>Duet 연결이 정상입니다.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="27" />
+            <source>Could not connect to Duet: %1</source>
+            <translation>Duet에 연결할 수 없습니다: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="34" />
+            <source>Wrong password</source>
+            <translation>비밀번호가 올바르지 않습니다</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="38" />
+            <source>Could not get resources to create a new connection</source>
+            <translation>새 연결을 만들 리소스를 가져올 수 없습니다</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="44" />
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="78" />
+            <source>Unknown error occurred</source>
+            <translation>알 수 없는 오류가 발생했습니다</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="41" />
+            <source>Connection to AstroBox is working correctly.</source>
+            <translation>AstroBox 연결이 정상입니다.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="45" />
+            <source>Could not connect to AstroBox: %1
+
+Note: AstroBox version 1.1.0 or higher is required.</source>
+            <translation>AstroBox에 연결할 수 없습니다: %1
+
+참고: AstroBox 버전 1.1.0 이상이 필요합니다.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="55" />
+            <source>Connected to CrealityPrint successfully!</source>
+            <translation>CrealityPrint에 성공적으로 연결되었습니다!</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="62" />
+            <source>Could not connect to CrealityPrint: %1</source>
+            <translation>CrealityPrint에 연결할 수 없습니다: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="69" />
+            <source>Connection to MKS is working correctly.</source>
+            <translation>MKS 연결이 정상입니다.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="73" />
+            <source>Could not connect to MKS: %1</source>
+            <translation>MKS에 연결할 수 없습니다: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="85" />
+            <source>Connection to ESP3D is working correctly.</source>
+            <translation>ESP3D 연결이 정상입니다.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="89" />
+            <source>Could not connect to ESP3D: %1</source>
+            <translation>ESP3D에 연결할 수 없습니다: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="97" />
+            <source>Connection to FlashAir is working correctly and upload is enabled.</source>
+            <translation>FlashAir 연결이 정상이며 업로드가 활성화되어 있습니다.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="101" />
+            <source>Could not connect to FlashAir: %1
+Note: FlashAir with firmware 2.00.02 or newer and activated upload function is required.</source>
+            <translation>FlashAir에 연결할 수 없습니다: %1
+참고: 펌웨어 2.00.02 이상이며 업로드 기능이 활성화된 FlashAir가 필요합니다.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="109" />
+            <source>Upload not enabled on FlashAir card.</source>
+            <translation>FlashAir 카드에서 업로드가 활성화되어 있지 않습니다.</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/PrintHost/RepetierHostClient.cpp" line="191" />
             <source>Default</source>
             <translation>기본값</translation>
@@ -25334,3 +25457,4 @@ Orca는 이동 가속 속도를 자동으로 제한하여 프린터의 성능을
         </message>
     </context>
 </TS>
+

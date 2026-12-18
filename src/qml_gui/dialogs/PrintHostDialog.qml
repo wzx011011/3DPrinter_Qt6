@@ -353,8 +353,10 @@ CxDialog {
                     && hostUrlField.text.trim().length > 0
                 onClicked: {
                     root.testRunning = true
-                    // 5.2 batch B: the probe routes by host type -- the
-                    // implemented hosts (OctoPrint / Repetier / Obico) run
+                    // 5.2 batch B+C: the probe routes by host type -- 12/17
+                    // hosts implemented (OctoPrint / Repetier / Obico /
+                    // Moonraker / PrusaLink / Prusa Connect / Duet /
+                    // AstroBox / CrealityPrint / MKS / ESP3D / FlashAir) run
                     // the real upstream validation.
                     Backend.testPrintHost(root.hostConfigValue,
                                           hostUrlField.text.trim(),

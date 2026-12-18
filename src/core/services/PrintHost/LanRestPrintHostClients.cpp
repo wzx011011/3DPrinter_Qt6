@@ -27,25 +27,23 @@ namespace OWzx
 namespace
 {
 
-// NOTE: the host-specific texts below are not yet in the i18n catalogs and
-// the catalogs are off-limits for this batch, so they stay plain literals
-// instead of untranslated QObject::tr() strings (i18n_audit --strict); the
-// catalog resync flips them to tr(). Strings that ALREADY exist in the
-// catalogs ("Mismatched type of print host: %1", "Could not parse server
-// response.", "Upload source file is missing.", "Cannot open source file:
-// %1") are used through QObject::tr.
+// The host-specific texts ride the shared "QObject" tr context (same as the
+// batch-B OctoPrint / Repetier / Obico hosts) and live in the i18n catalogs.
+// Strings that ALREADY exist in the catalogs ("Mismatched type of print
+// host: %1", "Could not parse server response.", "Upload source file is
+// missing.", "Cannot open source file: %1") are used through QObject::tr.
 
 // ── AstroBox messages ──────────────────────────────────────────────────────
 // get_test_ok_msg (:85-88) / get_test_failed_msg (:90-96, with the Note
 // suffix and the blank separator line).
 QString astroBoxTestOkMessage()
 {
-  return QStringLiteral("Connection to AstroBox is working correctly.");
+  return QObject::tr("Connection to AstroBox is working correctly.");
 }
 QString astroBoxTestFailedMessage(const QString &msg)
 {
-  return QStringLiteral("Could not connect to AstroBox: %1\n\n"
-                        "Note: AstroBox version 1.1.0 or higher is required.")
+  return QObject::tr("Could not connect to AstroBox: %1\n\n"
+                     "Note: AstroBox version 1.1.0 or higher is required.")
       .arg(msg);
 }
 
@@ -54,41 +52,41 @@ QString astroBoxTestFailedMessage(const QString &msg)
 // to 256 chars like upstream's msg.Truncate(256)).
 QString crealityTestOkMessage()
 {
-  return QStringLiteral("Connected to CrealityPrint successfully!");
+  return QObject::tr("Connected to CrealityPrint successfully!");
 }
 QString crealityTestFailedMessage(const QString &msg)
 {
   QString reason = msg;
   if (reason.length() > 256)
     reason.truncate(256);
-  return QStringLiteral("Could not connect to CrealityPrint: %1").arg(reason);
+  return QObject::tr("Could not connect to CrealityPrint: %1").arg(reason);
 }
 
 // ── MKS messages ───────────────────────────────────────────────────────────
 // get_test_ok_msg (:52-55) / get_test_failed_msg (:57-62).
 QString mksTestOkMessage()
 {
-  return QStringLiteral("Connection to MKS is working correctly.");
+  return QObject::tr("Connection to MKS is working correctly.");
 }
 QString mksTestFailedMessage(const QString &msg)
 {
-  return QStringLiteral("Could not connect to MKS: %1").arg(msg);
+  return QObject::tr("Could not connect to MKS: %1").arg(msg);
 }
 // (:84, shared with Duet / FlashAir) the on_complete failure text.
 QString unknownErrorMessage()
 {
-  return QStringLiteral("Unknown error occurred");
+  return QObject::tr("Unknown error occurred");
 }
 
 // ── ESP3D messages ─────────────────────────────────────────────────────────
 // get_test_ok_msg (:53) / get_test_failed_msg (:55-58).
 QString esp3dTestOkMessage()
 {
-  return QStringLiteral("Connection to ESP3D is working correctly.");
+  return QObject::tr("Connection to ESP3D is working correctly.");
 }
 QString esp3dTestFailedMessage(const QString &msg)
 {
-  return QStringLiteral("Could not connect to ESP3D: %1").arg(msg);
+  return QObject::tr("Could not connect to ESP3D: %1").arg(msg);
 }
 
 // ── FlashAir messages ──────────────────────────────────────────────────────
@@ -96,19 +94,19 @@ QString esp3dTestFailedMessage(const QString &msg)
 // separator before the Note).
 QString flashAirTestOkMessage()
 {
-  return QStringLiteral("Connection to FlashAir is working correctly and upload is enabled.");
+  return QObject::tr("Connection to FlashAir is working correctly and upload is enabled.");
 }
 QString flashAirTestFailedMessage(const QString &msg)
 {
-  return QStringLiteral("Could not connect to FlashAir: %1\n"
-                        "Note: FlashAir with firmware 2.00.02 or newer and "
-                        "activated upload function is required.")
+  return QObject::tr("Could not connect to FlashAir: %1\n"
+                     "Note: FlashAir with firmware 2.00.02 or newer and "
+                     "activated upload function is required.")
       .arg(msg);
 }
 // (:56) the upload-disabled test answer.
 QString flashAirUploadDisabledMessage()
 {
-  return QStringLiteral("Upload not enabled on FlashAir card.");
+  return QObject::tr("Upload not enabled on FlashAir card.");
 }
 
 // Http::url_encode (curl_easy_escape semantics).

@@ -22,28 +22,24 @@ namespace OWzx
 namespace
 {
 
-// NOTE: like the Moonraker texts, the PrusaLink / PrusaConnect messages are
-// not yet in the i18n catalogs (catalogs are off-limits for this batch), so
-// they stay plain literals instead of untranslated QObject::tr() strings
-// (i18n_audit --strict); the catalog resync flips them to tr().
 QString prusaLinkTestOkMessage()
 {
-  return QStringLiteral("Connection to PrusaLink is working correctly.");
+  return QObject::tr("Connection to PrusaLink is working correctly.");
 }
 
 QString prusaLinkTestFailedMessage(const QString &msg)
 {
-  return QStringLiteral("Could not connect to PrusaLink: %1").arg(msg);
+  return QObject::tr("Could not connect to PrusaLink: %1").arg(msg);
 }
 
 QString prusaConnectTestOkMessage()
 {
-  return QStringLiteral("Connection to Prusa Connect is working correctly.");
+  return QObject::tr("Connection to Prusa Connect is working correctly.");
 }
 
 QString prusaConnectTestFailedMessage(const QString &msg)
 {
-  return QStringLiteral("Could not connect to Prusa Connect: %1").arg(msg);
+  return QObject::tr("Could not connect to Prusa Connect: %1").arg(msg);
 }
 
 // escape_path_by_element (OctoPrint.cpp:125-135): percent-encode every path

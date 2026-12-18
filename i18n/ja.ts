@@ -7318,10 +7318,6 @@ then 入力 それ below.</translation>
             <source>在线下载模型</source>
             <translation>オンライン下载モデル</translation>
         </message>
-        <message>
-            <source>版本 2.4.0-dev  |  Qt 6.10  |  OWzx</source>
-            <translation>バージョン 2.4.0-dev  |  Qt 6.10  |  OWzx</translation>
-        </message>
     </context>
     <context>
         <name>KBShortcutsDialog</name>
@@ -19031,6 +19027,133 @@ Note: Repetier version 0.90.0 or higher is required.</source>
 Note: Repetier バージョン 0.90.0 または higher です required.</translation>
         </message>
         <message>
+            <location filename="../src/core/services/PrintHost/MoonrakerHostClient.cpp" line="25" />
+            <source>Connection to Moonraker is working correctly.</source>
+            <translation>Moonraker への接続は正常です。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/MoonrakerHostClient.cpp" line="30" />
+            <source>Could not connect to Moonraker: %1</source>
+            <translation>Moonraker に接続できませんでした：%1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/MoonrakerHostClient.cpp" line="36" />
+            <source>The host responded but it doesn't look like Moonraker (missing result.klippy_state).</source>
+            <translation>ホストから応答がありましたが、Moonraker ではないようです（result.klippy_state がありません）。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/MoonrakerHostClient.cpp" line="43" />
+            <source>Could not parse Moonraker server response: parse error</source>
+            <translation>Moonraker サーバー応答を解析できませんでした：解析エラー</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/PrusaLinkHostClient.cpp" line="27" />
+            <source>Connection to PrusaLink is working correctly.</source>
+            <translation>PrusaLink への接続は正常です。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/PrusaLinkHostClient.cpp" line="32" />
+            <source>Could not connect to PrusaLink: %1</source>
+            <translation>PrusaLink に接続できませんでした：%1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/PrusaLinkHostClient.cpp" line="37" />
+            <source>Connection to Prusa Connect is working correctly.</source>
+            <translation>Prusa Connect への接続は正常です。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/PrusaLinkHostClient.cpp" line="42" />
+            <source>Could not connect to Prusa Connect: %1</source>
+            <translation>Prusa Connect に接続できませんでした：%1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="22" />
+            <source>Connection to Duet is working correctly.</source>
+            <translation>Duet への接続は正常です。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="27" />
+            <source>Could not connect to Duet: %1</source>
+            <translation>Duet に接続できませんでした：%1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="34" />
+            <source>Wrong password</source>
+            <translation>パスワードが間違っています</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="38" />
+            <source>Could not get resources to create a new connection</source>
+            <translation>新しい接続を作成するためのリソースを取得できませんでした</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="44" />
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="78" />
+            <source>Unknown error occurred</source>
+            <translation>不明なエラーが発生しました</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="41" />
+            <source>Connection to AstroBox is working correctly.</source>
+            <translation>AstroBox への接続は正常です。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="45" />
+            <source>Could not connect to AstroBox: %1
+
+Note: AstroBox version 1.1.0 or higher is required.</source>
+            <translation>AstroBox に接続できませんでした：%1
+
+注意：AstroBox バージョン 1.1.0 以降が必要です。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="55" />
+            <source>Connected to CrealityPrint successfully!</source>
+            <translation>CrealityPrint への接続に成功しました！</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="62" />
+            <source>Could not connect to CrealityPrint: %1</source>
+            <translation>CrealityPrint に接続できませんでした：%1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="69" />
+            <source>Connection to MKS is working correctly.</source>
+            <translation>MKS への接続は正常です。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="73" />
+            <source>Could not connect to MKS: %1</source>
+            <translation>MKS に接続できませんでした：%1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="85" />
+            <source>Connection to ESP3D is working correctly.</source>
+            <translation>ESP3D への接続は正常です。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="89" />
+            <source>Could not connect to ESP3D: %1</source>
+            <translation>ESP3D に接続できませんでした：%1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="97" />
+            <source>Connection to FlashAir is working correctly and upload is enabled.</source>
+            <translation>FlashAir への接続は正常で、アップロードが有効です。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="101" />
+            <source>Could not connect to FlashAir: %1
+Note: FlashAir with firmware 2.00.02 or newer and activated upload function is required.</source>
+            <translation>FlashAir に接続できませんでした：%1
+注意：ファームウェア 2.00.02 以降でアップロード機能が有効な FlashAir が必要です。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="109" />
+            <source>Upload not enabled on FlashAir card.</source>
+            <translation>FlashAir カードでアップロードが有効になっていません。</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/PrintHost/RepetierHostClient.cpp" line="191" />
             <source>Default</source>
             <translation>デフォルト</translation>
@@ -25334,3 +25457,4 @@ Orcaはプリンターの能力を超えないよう、移動加速度を自動�
         </message>
     </context>
 </TS>
+

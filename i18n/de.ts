@@ -7318,10 +7318,6 @@ then eingeben es below.</translation>
             <source>在线下载模型</source>
             <translation>Modell online herunterladen</translation>
         </message>
-        <message>
-            <source>版本 2.4.0-dev  |  Qt 6.10  |  OWzx</source>
-            <translation>Version 2.4.0-dev  |  Qt 6.10  |  OWzx</translation>
-        </message>
     </context>
     <context>
         <name>KBShortcutsDialog</name>
@@ -19038,6 +19034,133 @@ Note: Repetier version 0.90.0 or higher is required.</source>
 Note: Repetier Version 0.90.0 oder higher ist required.</translation>
         </message>
         <message>
+            <location filename="../src/core/services/PrintHost/MoonrakerHostClient.cpp" line="25" />
+            <source>Connection to Moonraker is working correctly.</source>
+            <translation>Die Verbindung zu Moonraker funktioniert ordnungsgemäß.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/MoonrakerHostClient.cpp" line="30" />
+            <source>Could not connect to Moonraker: %1</source>
+            <translation>Die Verbindung zu Moonraker konnte nicht hergestellt werden: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/MoonrakerHostClient.cpp" line="36" />
+            <source>The host responded but it doesn't look like Moonraker (missing result.klippy_state).</source>
+            <translation>Der Host hat geantwortet, scheint aber kein Moonraker zu sein (result.klippy_state fehlt).</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/MoonrakerHostClient.cpp" line="43" />
+            <source>Could not parse Moonraker server response: parse error</source>
+            <translation>Die Moonraker-Serverantwort konnte nicht analysiert werden: Analysefehler</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/PrusaLinkHostClient.cpp" line="27" />
+            <source>Connection to PrusaLink is working correctly.</source>
+            <translation>Die Verbindung zu PrusaLink funktioniert ordnungsgemäß.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/PrusaLinkHostClient.cpp" line="32" />
+            <source>Could not connect to PrusaLink: %1</source>
+            <translation>Die Verbindung zu PrusaLink konnte nicht hergestellt werden: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/PrusaLinkHostClient.cpp" line="37" />
+            <source>Connection to Prusa Connect is working correctly.</source>
+            <translation>Die Verbindung zu Prusa Connect funktioniert ordnungsgemäß.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/PrusaLinkHostClient.cpp" line="42" />
+            <source>Could not connect to Prusa Connect: %1</source>
+            <translation>Die Verbindung zu Prusa Connect konnte nicht hergestellt werden: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="22" />
+            <source>Connection to Duet is working correctly.</source>
+            <translation>Die Verbindung zu Duet funktioniert ordnungsgemäß.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="27" />
+            <source>Could not connect to Duet: %1</source>
+            <translation>Die Verbindung zu Duet konnte nicht hergestellt werden: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="34" />
+            <source>Wrong password</source>
+            <translation>Falsches Passwort</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="38" />
+            <source>Could not get resources to create a new connection</source>
+            <translation>Die Ressourcen zum Erstellen einer neuen Verbindung konnten nicht abgerufen werden</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="44" />
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="78" />
+            <source>Unknown error occurred</source>
+            <translation>Ein unbekannter Fehler ist aufgetreten</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="41" />
+            <source>Connection to AstroBox is working correctly.</source>
+            <translation>Die Verbindung zu AstroBox funktioniert ordnungsgemäß.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="45" />
+            <source>Could not connect to AstroBox: %1
+
+Note: AstroBox version 1.1.0 or higher is required.</source>
+            <translation>Die Verbindung zu AstroBox konnte nicht hergestellt werden: %1
+
+Hinweis: AstroBox Version 1.1.0 oder höher ist erforderlich.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="55" />
+            <source>Connected to CrealityPrint successfully!</source>
+            <translation>Verbindung zu CrealityPrint erfolgreich hergestellt!</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="62" />
+            <source>Could not connect to CrealityPrint: %1</source>
+            <translation>Die Verbindung zu CrealityPrint konnte nicht hergestellt werden: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="69" />
+            <source>Connection to MKS is working correctly.</source>
+            <translation>Die Verbindung zu MKS funktioniert ordnungsgemäß.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="73" />
+            <source>Could not connect to MKS: %1</source>
+            <translation>Die Verbindung zu MKS konnte nicht hergestellt werden: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="85" />
+            <source>Connection to ESP3D is working correctly.</source>
+            <translation>Die Verbindung zu ESP3D funktioniert ordnungsgemäß.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="89" />
+            <source>Could not connect to ESP3D: %1</source>
+            <translation>Die Verbindung zu ESP3D konnte nicht hergestellt werden: %1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="97" />
+            <source>Connection to FlashAir is working correctly and upload is enabled.</source>
+            <translation>Die Verbindung zu FlashAir funktioniert ordnungsgemäß und der Upload ist aktiviert.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="101" />
+            <source>Could not connect to FlashAir: %1
+Note: FlashAir with firmware 2.00.02 or newer and activated upload function is required.</source>
+            <translation>Die Verbindung zu FlashAir konnte nicht hergestellt werden: %1
+Hinweis: FlashAir mit Firmware 2.00.02 oder neuer und aktivierter Upload-Funktion ist erforderlich.</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="109" />
+            <source>Upload not enabled on FlashAir card.</source>
+            <translation>Der Upload ist auf der FlashAir-Karte nicht aktiviert.</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/PrintHost/RepetierHostClient.cpp" line="191" />
             <source>Default</source>
             <translation>Standard</translation>
@@ -25334,3 +25457,4 @@ Sie können den Wert von machine_max_acceleration_travel in der Konfiguration Ih
         </message>
     </context>
 </TS>
+

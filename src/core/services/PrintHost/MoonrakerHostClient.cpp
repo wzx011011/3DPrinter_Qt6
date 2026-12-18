@@ -20,31 +20,27 @@ namespace
 
 // get_test_ok_msg (:33-36) / get_test_failed_msg (:38-41, the "%s: %s"
 // shape without a Note suffix).
-// NOTE: the Moonraker-specific texts are not yet in the i18n catalogs and
-// the catalogs are off-limits for this batch, so they stay plain literals
-// instead of untranslated QObject::tr() strings (i18n_audit --strict); the
-// catalog resync flips them to tr().
 QString moonrakerTestOkMessage()
 {
-  return QStringLiteral("Connection to Moonraker is working correctly.");
+  return QObject::tr("Connection to Moonraker is working correctly.");
 }
 
 QString moonrakerTestFailedMessage(const QString &msg)
 {
-  return QStringLiteral("Could not connect to Moonraker: %1").arg(msg);
+  return QObject::tr("Could not connect to Moonraker: %1").arg(msg);
 }
 
 // (:97) the mis-selected-host hint when result.klippy_state is missing.
 QString moonrakerNotMoonrakerMessage()
 {
-  return QStringLiteral("The host responded but it doesn't look like Moonraker "
-                        "(missing result.klippy_state).");
+  return QObject::tr("The host responded but it doesn't look like Moonraker "
+                     "(missing result.klippy_state).");
 }
 
 // (:103) the parse failure text (upstream carries the exception what()).
 QString moonrakerParseFailedMessage()
 {
-  return QStringLiteral("Could not parse Moonraker server response: parse error");
+  return QObject::tr("Could not parse Moonraker server response: parse error");
 }
 
 } // namespace

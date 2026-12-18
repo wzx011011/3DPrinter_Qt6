@@ -16,33 +16,32 @@ namespace
 {
 
 // get_test_ok_msg (:42-45) / get_test_failed_msg (:47-52, "%s: %s" without
-// a Note suffix). Like the other batch-C texts these stay plain literals
-// until the i18n catalog resync (catalogs off-limits for this batch).
+// a Note suffix).
 QString duetTestOkMessage()
 {
-  return QStringLiteral("Connection to Duet is working correctly.");
+  return QObject::tr("Connection to Duet is working correctly.");
 }
 
 QString duetTestFailedMessage(const QString &msg)
 {
-  return QStringLiteral("Could not connect to Duet: %1").arg(msg);
+  return QObject::tr("Could not connect to Duet: %1").arg(msg);
 }
 
 // The dedicated connect-failure texts (Duet.cpp:148-155, wrapped through
 // format_error with status 0 -> the bare text).
 QString duetWrongPasswordMessage()
 {
-  return QStringLiteral("Wrong password");
+  return QObject::tr("Wrong password");
 }
 QString duetNoResourcesMessage()
 {
-  return QStringLiteral("Could not get resources to create a new connection");
+  return QObject::tr("Could not get resources to create a new connection");
 }
 // (:85 / MKS.cpp:84 / FlashAir.cpp:120-157) the shared on_complete failure
 // text for an err-carrying or SUCCESS-less body.
 QString duetUnknownErrorMessage()
 {
-  return QStringLiteral("Unknown error occurred");
+  return QObject::tr("Unknown error occurred");
 }
 
 // timestamp_str (:223-234): local time "time=%Y-%m-%dT%H:%M:%S".

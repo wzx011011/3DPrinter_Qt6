@@ -15690,6 +15690,133 @@ Note: Repetier version 0.90.0 or higher is required.</source>
 注意：需要 Repetier 0.90.0 或更高版本。</translation>
         </message>
         <message>
+            <location filename="../src/core/services/PrintHost/MoonrakerHostClient.cpp" line="25" />
+            <source>Connection to Moonraker is working correctly.</source>
+            <translation>与 Moonraker 的连接正常。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/MoonrakerHostClient.cpp" line="30" />
+            <source>Could not connect to Moonraker: %1</source>
+            <translation>无法连接到 Moonraker：%1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/MoonrakerHostClient.cpp" line="36" />
+            <source>The host responded but it doesn't look like Moonraker (missing result.klippy_state).</source>
+            <translation>主机有响应，但看起来不是 Moonraker（缺少 result.klippy_state）。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/MoonrakerHostClient.cpp" line="43" />
+            <source>Could not parse Moonraker server response: parse error</source>
+            <translation>无法解析 Moonraker 服务器响应：解析错误</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/PrusaLinkHostClient.cpp" line="27" />
+            <source>Connection to PrusaLink is working correctly.</source>
+            <translation>与 PrusaLink 的连接正常。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/PrusaLinkHostClient.cpp" line="32" />
+            <source>Could not connect to PrusaLink: %1</source>
+            <translation>无法连接到 PrusaLink：%1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/PrusaLinkHostClient.cpp" line="37" />
+            <source>Connection to Prusa Connect is working correctly.</source>
+            <translation>与 Prusa Connect 的连接正常。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/PrusaLinkHostClient.cpp" line="42" />
+            <source>Could not connect to Prusa Connect: %1</source>
+            <translation>无法连接到 Prusa Connect：%1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="22" />
+            <source>Connection to Duet is working correctly.</source>
+            <translation>与 Duet 的连接正常。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="27" />
+            <source>Could not connect to Duet: %1</source>
+            <translation>无法连接到 Duet：%1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="34" />
+            <source>Wrong password</source>
+            <translation>密码错误</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="38" />
+            <source>Could not get resources to create a new connection</source>
+            <translation>无法获取创建新连接所需的资源</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/DuetHostClient.cpp" line="44" />
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="78" />
+            <source>Unknown error occurred</source>
+            <translation>发生未知错误</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="41" />
+            <source>Connection to AstroBox is working correctly.</source>
+            <translation>与 AstroBox 的连接正常。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="45" />
+            <source>Could not connect to AstroBox: %1
+
+Note: AstroBox version 1.1.0 or higher is required.</source>
+            <translation>无法连接到 AstroBox：%1
+
+注意：需要 AstroBox 1.1.0 或更高版本。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="55" />
+            <source>Connected to CrealityPrint successfully!</source>
+            <translation>已成功连接到 CrealityPrint！</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="62" />
+            <source>Could not connect to CrealityPrint: %1</source>
+            <translation>无法连接到 CrealityPrint：%1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="69" />
+            <source>Connection to MKS is working correctly.</source>
+            <translation>与 MKS 的连接正常。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="73" />
+            <source>Could not connect to MKS: %1</source>
+            <translation>无法连接到 MKS：%1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="85" />
+            <source>Connection to ESP3D is working correctly.</source>
+            <translation>与 ESP3D 的连接正常。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="89" />
+            <source>Could not connect to ESP3D: %1</source>
+            <translation>无法连接到 ESP3D：%1</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="97" />
+            <source>Connection to FlashAir is working correctly and upload is enabled.</source>
+            <translation>与 FlashAir 的连接正常，且上传功能已启用。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="101" />
+            <source>Could not connect to FlashAir: %1
+Note: FlashAir with firmware 2.00.02 or newer and activated upload function is required.</source>
+            <translation>无法连接到 FlashAir：%1
+注意：需要固件版本为 2.00.02 或更新且已启用上传功能的 FlashAir。</translation>
+        </message>
+        <message>
+            <location filename="../src/core/services/PrintHost/LanRestPrintHostClients.cpp" line="109" />
+            <source>Upload not enabled on FlashAir card.</source>
+            <translation>FlashAir 卡未启用上传功能。</translation>
+        </message>
+        <message>
             <source>Default</source>
             <translation>默认</translation>
         </message>
@@ -19713,3 +19840,4 @@ Orca将自动限制加速度，以确保不超过打印机的速度限制。
         </message>
     </context>
 </TS>
+
