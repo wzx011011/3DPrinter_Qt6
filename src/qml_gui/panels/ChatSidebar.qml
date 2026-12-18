@@ -352,6 +352,11 @@ Rectangle {
                     }
 
                     DelegateChoice {
+                        roleValue: "cad_stage"
+                        delegate: AiCadStageCard { aiVm: root.aiVm }
+                    }
+
+                    DelegateChoice {
                         // Unknown kind: zero-height row (all former cards were
                         // hidden on such rows, so nothing changes visually).
                         delegate: Item { implicitHeight: 0 }

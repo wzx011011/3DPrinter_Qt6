@@ -8,6 +8,7 @@
 
 #include <QUrl>
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -199,6 +200,56 @@ CadBuildResult CadParametricService::executeScript(
                                        checkOnly, timeoutMs_, bedW, bedD, bedHeightMm_);
 }
 
+void CadParametricService::executeScriptAsync(
+    const QString &script, const QString &modelName,
+    const QVariantMap &paramOverrides, double stlTolerance,
+    double stlAngularTolerance, bool checkOnly, const QString &engine,
+    std::function<void(const CadBuildResult &)> onDone) {
+  // Resolve every sandbox input on the caller's (GUI) thread, capture by
+  // value, and run the subprocess on the global pool. QMetaObject::invokeMethod
+  // hops the outcome back onto this service's thread; the QPointer guard
+  // drops the result cleanly when the service died while the sandbox ran.
+  double bedW = bedWidthMm_;
+  double bedD = bedDepthMm_;
+  if (project_) {
+    if (project_->bedWidthMm() > 0)
+      bedW = double(project_->bedWidthMm());
+    if (project_->bedDepthMm() > 0)
+      bedD = double(project_->bedDepthMm());
+  }
+  const double bedH = bedHeightMm_;
+  const int timeout = timeoutMs_;
+
+  const QString normEngine = CadSandbox::normalizeCadEngine(engine);
+  const bool isThreejs = (normEngine == QLatin1String("threejs"));
+  const QString runtimeExe = isThreejs ? resolveNodeExecutable() : resolvePythonExecutable();
+  const QString runner = isThreejs ? resolveThreejsRunnerScriptPath() : resolveRunnerScriptPath();
+  const QString nodeModules = isThreejs ? resolveThreejsNodeModulesDir() : QString();
+  const QString outDir = allocateRunDirectory();
+
+  QPointer<CadParametricService> self(this);
+  (void)QtConcurrent::run([self, normEngine, runtimeExe, runner, nodeModules,
+                           outDir, script, modelName, paramOverrides,
+                           stlTolerance, stlAngularTolerance, checkOnly,
+                           timeout, bedW, bedD, bedH, onDone]() {
+    const CadBuildResult result = CadSandbox::runSandboxProcess(
+        normEngine, runtimeExe, runner, nodeModules, outDir, script, modelName,
+        paramOverrides, stlTolerance, stlAngularTolerance, checkOnly, timeout,
+        bedW, bedD, bedH);
+    if (!self)
+      return;
+    QMetaObject::invokeMethod(
+        self.data(),
+        [self, onDone, result]() {
+          if (!self)
+            return;
+          if (onDone)
+            onDone(result);
+        },
+        Qt::QueuedConnection);
+  });
+}
+
 QString CadParametricService::registerRecord(const CadBuildResult &buildResult,
                                              const QString &script,
                                              quint64 stableId,
@@ -238,6 +289,125 @@ QString CadParametricService::registerRecord(const CadBuildResult &buildResult,
     emit timelineFocusRequested(objectIndex);
   }
   return rec.cadId;
+}
+
+void CadParametricService::setStagingHost(ICadStagingHost *host) {
+  stagingHost_ = host;
+}
+
+QString CadParametricService::stageBuildResult(const CadBuildResult &buildRes,
+                                               const QString &script,
+                                               int targetPlateIndex) {
+  Q_UNUSED(script);
+  StagedCadBuild staged;
+  staged.stagedId = QUuid::createUuid().toString(QUuid::WithoutBraces).left(12);
+  staged.targetPlateIndex = targetPlateIndex;
+  staged.createdAtMs = QDateTime::currentMSecsSinceEpoch();
+  staged.build = buildRes;
+  // Offscreen 4-view snapshot straight from the STL artifact: the AI's
+  // multimodal VLM self-check keeps working even though the model is NOT
+  // imported onto any plate yet, and the confirmation card gets its
+  // isometric thumbnail from the same snapshot.
+  if (!buildRes.stlPath.isEmpty() && QFileInfo::exists(buildRes.stlPath))
+    staged.quadView = renderStlQuadViews(buildRes.stlPath, -1, 0, 320);
+  staged_.insert(staged.stagedId, staged);
+  emit buildStaged(staged.stagedId, stagedBuildCard(staged.stagedId));
+  return staged.stagedId;
+}
+
+std::optional<StagedCadBuild> CadParametricService::stagedBuild(
+    const QString &stagedId) const {
+  const auto it = staged_.constFind(stagedId);
+  if (it == staged_.constEnd())
+    return std::nullopt;
+  return it.value();
+}
+
+QVariantMap StagedCadBuild::toCardMap() const {
+  QVariantMap card;
+  card.insert(QStringLiteral("stagedId"), stagedId);
+  card.insert(QStringLiteral("name"), build.name);
+  card.insert(QStringLiteral("engine"), build.engine);
+  card.insert(QStringLiteral("watertight"), build.geometry.watertight);
+  card.insert(QStringLiteral("fitsBed"), build.geometry.fitsBed);
+  card.insert(QStringLiteral("triangleCount"), build.geometry.triangleCount);
+  card.insert(QStringLiteral("volumeCm3"), build.geometry.volumeCm3);
+  card.insert(QStringLiteral("buildStepCount"), build.buildSteps.size());
+  card.insert(QStringLiteral("targetPlateIndex"), targetPlateIndex);
+  QVariantMap size;
+  size.insert(QStringLiteral("x"), build.geometry.sizeMm.x());
+  size.insert(QStringLiteral("y"), build.geometry.sizeMm.y());
+  size.insert(QStringLiteral("z"), build.geometry.sizeMm.z());
+  card.insert(QStringLiteral("sizeMm"), size);
+  if (quadView.available && !quadView.views.isEmpty() &&
+      !quadView.views.first().base64Png.isEmpty()) {
+    card.insert(QStringLiteral("thumbnail"),
+                QStringLiteral("data:image/png;base64,") +
+                    quadView.views.first().base64Png);
+  }
+  return card;
+}
+
+QVariantMap CadParametricService::stagedBuildCard(const QString &stagedId) const {
+  const auto it = staged_.constFind(stagedId);
+  return it != staged_.constEnd() ? it.value().toCardMap() : QVariantMap();
+}
+
+bool CadParametricService::placeStagedBuild(const QString &stagedId,
+                                            bool onNewPlate) {
+  const auto it = staged_.constFind(stagedId);
+  if (it == staged_.constEnd()) {
+    lastError_ = QStringLiteral("Unknown staged CAD build id: %1").arg(stagedId);
+    emit lastErrorChanged();
+    return false;
+  }
+  if (!stagingHost_) {
+    lastError_ = QStringLiteral(
+        "No CAD staging host available (headless degraded); staged build kept "
+        "for retry");
+    emit lastErrorChanged();
+    return false;
+  }
+
+  const StagedCadBuild staged = it.value();
+  const int newIdx = stagingHost_->placeCadModelOnPlate(
+      staged.build.stlPath, staged.build.name, staged.targetPlateIndex,
+      onNewPlate);
+  if (newIdx < 0) {
+    lastError_ = project_ ? project_->lastError()
+                          : QStringLiteral("Staged CAD placement failed");
+    if (lastError_.isEmpty())
+      lastError_ = QStringLiteral("Staged CAD placement failed");
+    emit lastErrorChanged();
+    return false;  // staged entry kept so the card can retry placement
+  }
+
+  // Register the parametric record (renderStlQuadViews cache + recordsChanged)
+  // and auto-start the step-by-step timeline replay -- registerRecord does
+  // both, exactly matching the synchronous import path.
+  const quint64 stableId = project_ ? project_->objectStableId(newIdx) : 0;
+  registerRecord(staged.build, staged.build.name, stableId, newIdx);
+
+  staged_.remove(stagedId);
+  emit stagedBuildResolved(stagedId,
+                           onNewPlate ? QStringLiteral("placed_new")
+                                      : QStringLiteral("placed_current"));
+  return true;
+}
+
+bool CadParametricService::dismissStagedBuild(const QString &stagedId) {
+  if (!staged_.contains(stagedId))
+    return false;
+  staged_.remove(stagedId);
+  emit stagedBuildResolved(stagedId, QStringLiteral("dismissed"));
+  return true;
+}
+
+void CadParametricService::clearStagedBuilds() {
+  if (staged_.isEmpty())
+    return;
+  staged_.clear();
+  emit recordsChanged();
 }
 
 bool CadParametricService::updateRecordFromBuild(

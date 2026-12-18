@@ -4,6 +4,9 @@
 
 #include "AiMessageDecorate.h"
 
+#include "core/ai/AppToolRegistry.h"
+#include "core/services/CadParametricService.h"
+
 #include <QDateTime>
 
 AiMessageListModel::AiMessageListModel(QObject *parent) : QAbstractListModel(parent) {}
@@ -37,6 +40,8 @@ QVariant AiMessageListModel::data(const QModelIndex &index, int role) const {
     case DraftBytesRole: return entry.value(QStringLiteral("draftBytes"));
     case DraftPreviewRole: return entry.value(QStringLiteral("draftPreview"));
     case StageTextRole: return entry.value(QStringLiteral("stageText"));
+    case StagedIdRole: return entry.value(QStringLiteral("stagedId"));
+    case StagedStateRole: return entry.value(QStringLiteral("stagedState"));
     default: return {};
   }
 }
@@ -63,6 +68,8 @@ QHash<int, QByteArray> AiMessageListModel::roleNames() const {
       {DraftBytesRole, "draftBytes"},
       {DraftPreviewRole, "draftPreview"},
       {StageTextRole, "stageText"},
+      {StagedIdRole, "stagedId"},
+      {StagedStateRole, "stagedState"},
   };
 }
 
@@ -395,6 +402,47 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
   // subtitle and bottom activity bar.
   connect(service_, &OWzx::NativeAiAgentRuntime::activityChanged,
           this, &AiViewModel::activityChanged);
+
+  // ── Staged async CAD builds (方案 1, smart placement confirmation) ────────
+  // The CAD sandbox finished while the target plate already had models: the
+  // runtime path staged the build (the plate, selection and camera stay
+  // untouched) and AiViewModel inserts a kind:"cad_stage" confirmation card
+  // with three actions (place here / new plate / dismiss).
+  if (OWzx::CadParametricService *cad = cadParametricService()) {
+    connect(cad, &OWzx::CadParametricService::buildStaged, this,
+            [this](const QString &stagedId, const QVariantMap &card) {
+              finalizeStreamingThinking();
+              finalizeStreamingBubble();
+              QVariantMap entry = card;
+              entry.insert(QStringLiteral("kind"), QStringLiteral("cad_stage"));
+              entry.insert(QStringLiteral("stagedId"), stagedId);
+              entry.insert(QStringLiteral("stagedState"), QStringLiteral("pending"));
+              appendEntry(entry);
+            });
+    connect(cad, &OWzx::CadParametricService::stagedBuildResolved, this,
+            [this](const QString &stagedId, const QString &resolution) {
+              // In-place row patch: the card flips its buttons to a resolved
+              // state line via dataChanged, never a model reset.
+              for (int i = messageModel_.count() - 1; i >= 0; --i) {
+                QVariantMap entry = messageModel_.entryAt(i);
+                if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("cad_stage")
+                    && entry.value(QStringLiteral("stagedId")).toString() == stagedId) {
+                  entry.insert(QStringLiteral("stagedState"), resolution);
+                  patchEntry(i, entry,
+                             {AiMessageListModel::EntryRole,
+                              AiMessageListModel::StagedIdRole,
+                              AiMessageListModel::StagedStateRole});
+                  break;
+                }
+              }
+              emit messagesChanged();
+            });
+  }
+}
+
+OWzx::CadParametricService *AiViewModel::cadParametricService() const {
+  return service_ && service_->registry() ? service_->registry()->cadService()
+                                          : nullptr;
 }
 
 QVariantList AiViewModel::messages() const {
@@ -469,6 +517,22 @@ void AiViewModel::answerPermission(int callId, bool allow) {
     service_->answerPermission(callId, allow);
 }
 
+bool AiViewModel::placeStagedCadModel(const QString &stagedId, bool onNewPlate) {
+  OWzx::CadParametricService *cad = cadParametricService();
+  if (!cad || stagedId.isEmpty())
+    return false;
+  // The service emits stagedBuildResolved("placed_current" / "placed_new")
+  // synchronously on success, which patches the cad_stage card in place.
+  return cad->placeStagedBuild(stagedId, onNewPlate);
+}
+
+void AiViewModel::dismissStagedCadModel(const QString &stagedId) {
+  OWzx::CadParametricService *cad = cadParametricService();
+  if (!cad || stagedId.isEmpty())
+    return;
+  cad->dismissStagedBuild(stagedId);
+}
+
 void AiViewModel::appendEntry(const QVariantMap &entry) {
   messageModel_.appendEntry(entry);
   emit messagesChanged();
@@ -516,22 +580,35 @@ void AiViewModel::settleStreamingRows() {
   finalizeStreamingBubble();
   finalizeStreamingThinking();
   // Close any tool card left mid-draft (aborted/errored turn) so no card
-  // stays stuck in the pulsing "drafting" state forever.
+  // stays stuck in the pulsing "drafting" state forever. Also finalize cards
+  // that were started but whose async completion never arrived (e.g. the CAD
+  // sandbox was still running when the turn was cancelled): without this
+  // they would render "running" forever.
   for (int i = messageModel_.count() - 1; i >= 0; --i) {
     QVariantMap entry = messageModel_.entryAt(i);
-    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("tool")
-        && entry.value(QStringLiteral("drafting")).toBool()) {
-      const qint64 started = entry.value(QStringLiteral("startedMs")).toLongLong();
+    if (entry.value(QStringLiteral("kind")).toString() != QLatin1String("tool"))
+      continue;
+    const qint64 started = entry.value(QStringLiteral("startedMs")).toLongLong();
+    const bool drafting = entry.value(QStringLiteral("drafting")).toBool();
+    const bool finished = entry.contains(QStringLiteral("toolOk"));
+    if (!drafting && finished)
+      continue;
+    if (drafting) {
       entry.insert(QStringLiteral("drafting"), false);
       entry.insert(QStringLiteral("draftPreview"), QString());
-      entry.insert(QStringLiteral("stageText"), QString());
-      entry.insert(QStringLiteral("durationMs"),
-                   started > 0 ? QDateTime::currentMSecsSinceEpoch() - started : 0);
-      patchEntry(i, entry,
-                 {AiMessageListModel::EntryRole, AiMessageListModel::DraftingRole,
-                  AiMessageListModel::DraftPreviewRole, AiMessageListModel::StageTextRole,
-                  AiMessageListModel::DurationMsRole});
+    } else if (!finished) {
+      // Started but never finished: the turn ended under it (cancelled).
+      entry.insert(QStringLiteral("toolOk"), false);
+      entry.insert(QStringLiteral("toolResult"), QStringLiteral("已取消"));
     }
+    entry.insert(QStringLiteral("stageText"), QString());
+    entry.insert(QStringLiteral("durationMs"),
+                 started > 0 ? QDateTime::currentMSecsSinceEpoch() - started : 0);
+    patchEntry(i, entry,
+               {AiMessageListModel::EntryRole, AiMessageListModel::DraftingRole,
+                AiMessageListModel::DraftPreviewRole, AiMessageListModel::StageTextRole,
+                AiMessageListModel::ToolOkRole, AiMessageListModel::ToolResultRole,
+                AiMessageListModel::DurationMsRole});
   }
 }
 

@@ -25,7 +25,9 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <atomic>
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "core/services/CadParametricService.h"
@@ -118,6 +120,16 @@ struct AppTool {
   QJsonObject inputSchema;  // JSON Schema "object" describing arguments.
   bool destructive = false; // transport shows a confirmation card first
   std::function<AppToolResult(const QJsonObject &args)> execute;
+  /// Optional non-blocking twin of execute(): when set, executeAsync()
+  /// prefers it over the synchronous path. Called on the GUI thread; must
+  /// invoke `done` exactly once — either synchronously (validation failures)
+  /// or later from the GUI thread after its background work completes.
+  /// NativeAiAgentRuntime uses this so slow tools (CAD sandbox subprocess)
+  /// never freeze the GUI thread; McpHttpServer keeps calling the
+  /// synchronous execute() unchanged.
+  std::function<void(const QJsonObject &args,
+                     std::function<void(AppToolResult)> done)>
+      asyncHandler;
 };
 
 class AppToolRegistry final {
@@ -133,6 +145,14 @@ class AppToolRegistry final {
                   HomeViewModel *home = nullptr,
                   AmsMaterialsViewModel *ams = nullptr,
                   CadParametricService *cad = nullptr);
+  ~AppToolRegistry();
+
+  /// Liveness anchor for in-flight async tool completions: ~AppToolRegistry
+  /// flips it false so a CAD sandbox finishing after the registry died is
+  /// dropped instead of touching freed members (the inner completion runs on
+  /// the GUI thread via the service hop; the check is ordered before any
+  /// member access).
+  std::shared_ptr<std::atomic_bool> registryAliveFlag() const { return alive_; }
 
   /// MCP tools/list payload: [{name, description, inputSchema}].
   QJsonArray toolDefinitions() const;
@@ -140,10 +160,23 @@ class AppToolRegistry final {
   /// Runs one tool by name. GUI thread only. Unknown name / bad args -> failure.
   AppToolResult execute(const QString &name, const QJsonObject &args);
 
+  /// Non-blocking dispatch used by NativeAiAgentRuntime: prefers the tool's
+  /// asyncHandler (background work off the GUI thread, `done` invoked once
+  /// back on the GUI thread) and falls back to the synchronous execute()
+  /// (inline `done`) for every tool without one — 100% backward compatible
+  /// with the MCP transport, which keeps calling execute() directly.
+  /// GUI thread only.
+  void executeAsync(const QString &name, const QJsonObject &args,
+                    std::function<void(AppToolResult)> done);
+
   /// True when a tool with this name is registered.
   bool hasTool(const QString &name) const;
 
   const std::vector<AppTool> &tools() const { return tools_; }
+
+  /// Parametric CAD backend wired by the composition root (null in headless
+  /// tests); AiViewModel resolves it to subscribe to staging events.
+  CadParametricService *cadService() const { return cad_; }
 
  private:
   void buildTools();
@@ -189,6 +222,7 @@ class AppToolRegistry final {
   HomeViewModel *home_ = nullptr;
   AmsMaterialsViewModel *ams_ = nullptr;
   CadParametricService *cad_ = nullptr;
+  std::shared_ptr<std::atomic_bool> alive_ = std::make_shared<std::atomic_bool>(true);
   std::vector<AppTool> tools_;
 };
 

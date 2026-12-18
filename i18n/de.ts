@@ -3809,6 +3809,54 @@ Aktivieren Sie die erforderlichen Optionen unter Druckereinstellungen → Bewegu
             <source>AI 助手已启用，正在准备本地服务。</source>
             <translation>KI-Assistent aktiviert. Lokaler Dienst wird vorbereitet.</translation>
         </message>
+        <message>
+            <source>参数化 CAD 模型</source>
+            <translation>Parametrisches CAD-Modell</translation>
+        </message>
+        <message>
+            <source>水密</source>
+            <translation>Wasserdicht</translation>
+        </message>
+        <message>
+            <source>需检查流形</source>
+            <translation>Manifold prüfen</translation>
+        </message>
+        <message>
+            <source>含 %1 个建模步骤</source>
+            <translation>%1 Modellierungsschritte</translation>
+        </message>
+        <message>
+            <source>超出热床</source>
+            <translation>Übersteigt das Druckbett</translation>
+        </message>
+        <message>
+            <source>当前盘已有模型，选择放入位置：</source>
+            <translation>Die aktuelle Platte hat bereits Modelle. Bitte Ablageort wählen:</translation>
+        </message>
+        <message>
+            <source>放入当前盘并观看过程</source>
+            <translation>Auf aktueller Platte ablegen &amp; Aufbau ansehen</translation>
+        </message>
+        <message>
+            <source>新开一盘并观看过程</source>
+            <translation>Neue Platte &amp; Aufbau ansehen</translation>
+        </message>
+        <message>
+            <source>暂不放入</source>
+            <translation>Vorerst nicht ablegen</translation>
+        </message>
+        <message>
+            <source>已放入当前打印盘</source>
+            <translation>Auf der aktuellen Platte abgelegt</translation>
+        </message>
+        <message>
+            <source>已放入新打印盘</source>
+            <translation>Auf einer neuen Platte abgelegt</translation>
+        </message>
+        <message>
+            <source>已暂不放入</source>
+            <translation>Vorerst nicht abgelegt</translation>
+        </message>
     </context>
     <context>
         <name>CloneDialog</name>

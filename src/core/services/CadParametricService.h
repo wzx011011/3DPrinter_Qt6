@@ -32,6 +32,7 @@
 #include <QVector3D>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -182,6 +183,43 @@ struct CadParametricRecord {
   QVariantMap toVariantMap(int resolvedObjectIndex = -1) const;
 };
 
+// ── Staged async builds (smart placement confirmation, 方案 1) ───────────────
+
+/// GUI-side host bridge for placing a staged build onto a plate. Implemented
+/// by EditorViewModel and registered via setStagingHost() inside
+/// bindCadParametricService(), so this core service never depends on
+/// src/qml_gui. Placement MUST run through the editor host so undo
+/// snapshots, selection, object-list rebuild and slice-result invalidation
+/// stay identical to a normal CAD import.
+class ICadStagingHost {
+ public:
+  virtual ~ICadStagingHost() = default;
+  /// Imports `stlPath` as a new object named `displayName` onto the existing
+  /// plate `plateIndex` (when onNewPlate == false), shifting X/Y onto a
+  /// non-overlapping free spot inside the bed; falls back to a freshly
+  /// appended last plate when the bed has no room. When onNewPlate is true,
+  /// always appends a new plate and imports centered there. Selects the new
+  /// object either way. Returns the new object index, or -1 on failure
+  /// (ProjectService::lastError carries the reason).
+  virtual int placeCadModelOnPlate(const QString &stlPath,
+                                   const QString &displayName, int plateIndex,
+                                   bool onNewPlate) = 0;
+};
+
+/// A completed sandbox build parked by stageBuildResult() awaiting explicit
+/// user confirmation (target plate not empty). Retains the STEP/STL
+/// artifacts, PARAMS schema, build steps and the offscreen 4-view snapshot
+/// until the user places or dismisses it.
+struct StagedCadBuild {
+  QString stagedId;
+  int targetPlateIndex = -1;  // plate the AI originally targeted
+  qint64 createdAtMs = 0;
+  CadBuildResult build;
+  CadQuadViewSnapshot quadView;  // rendered straight from build.stlPath
+
+  QVariantMap toCardMap() const;
+};
+
 // ── Service ──────────────────────────────────────────────────────────────────
 
 class CadParametricService final : public QObject {
@@ -267,10 +305,63 @@ class CadParametricService final : public QObject {
                                bool checkOnly = false,
                                const QString &engine = QStringLiteral("build123d")) const;
 
+  /// Non-blocking twin of executeScript() for the AI agent runtime: the
+  /// sandbox subprocess runs on the global thread pool (the GUI thread never
+  /// blocks) and `onDone` is delivered on this service's thread via
+  /// QMetaObject::invokeMethod with a QPointer guard, so a destroyed service
+  /// drops the result cleanly. `onDone` is always invoked exactly once on the
+  /// service's thread — synchronously never — so callers may re-enter the GUI
+  /// safely inside it.
+  void executeScriptAsync(const QString &script,
+                          const QString &modelName = {},
+                          const QVariantMap &paramOverrides = {},
+                          double stlTolerance = 0.005,
+                          double stlAngularTolerance = 0.1,
+                          bool checkOnly = false,
+                          const QString &engine = QStringLiteral("build123d"),
+                          std::function<void(const CadBuildResult &)> onDone = {});
+
   /// Registers a newly imported parametric CAD object and returns its cadId.
   QString registerRecord(const CadBuildResult &buildResult,
                          const QString &script, quint64 stableId,
                          int objectIndex);
+
+  // ── Staged async builds (smart placement confirmation) ──────────────────
+  // Case B of the non-blocking CAD flow: when the target plate already has
+  // models, the finished sandbox build is parked here instead of being
+  // imported, so the user's plate/selection/camera are never stolen. The AI's
+  // multimodal VLM self-check still works because stageBuildResult() renders
+  // the offscreen 4-view snapshot directly from build.stlPath.
+
+  /// GUI-side placement host (EditorViewModel); see ICadStagingHost. The host
+  /// unregisters itself symmetrically (bind / destroy) so a raw pointer never
+  /// dangles here.
+  void setStagingHost(ICadStagingHost *host);
+  ICadStagingHost *stagingHost() const { return stagingHost_; }
+
+  /// Parks a completed sandbox build for explicit user confirmation and
+  /// returns its stagedId. Emits buildStaged() with the confirmation-card
+  /// payload (name, W×D×H, watertight badge, isometric thumbnail).
+  QString stageBuildResult(const CadBuildResult &buildRes, const QString &script,
+                           int targetPlateIndex);
+
+  std::optional<StagedCadBuild> stagedBuild(const QString &stagedId) const;
+  int stagedBuildCount() const { return staged_.size(); }
+  /// QML-friendly confirmation-card payload for one stagedId (empty when
+  /// unknown / already resolved).
+  Q_INVOKABLE QVariantMap stagedBuildCard(const QString &stagedId) const;
+
+  /// Resolves a staged build: imports via the staging host (onNewPlate
+  /// appends a fresh last plate; otherwise imports onto the original target
+  /// plate at a non-overlapping free spot, falling back to a new plate when
+  /// the bed is full), registers the parametric record and auto-starts the
+  /// step-by-step timeline replay. Emits stagedBuildResolved("placed_current"
+  /// / "placed_new") on success; keeps the staged build for a retry on
+  /// failure.
+  Q_INVOKABLE bool placeStagedBuild(const QString &stagedId, bool onNewPlate);
+  /// Marks the card dismissed cleanly without touching any plate.
+  Q_INVOKABLE bool dismissStagedBuild(const QString &stagedId);
+  void clearStagedBuilds();
 
   /// Updates an existing record after a local PARAMS rebuild.
   bool updateRecordFromBuild(const QString &cadId,
@@ -329,6 +420,11 @@ class CadParametricService final : public QObject {
   void asyncBuildCompleted(const QString &cadId,
                            const OWzx::CadBuildResult &result);
   void asyncBuildFailed(const QString &cadId, const QString &error);
+  /// A finished sandbox build is waiting for placement confirmation
+  /// (AiViewModel inserts the kind:"cad_stage" card from this payload).
+  void buildStaged(const QString &stagedId, const QVariantMap &card);
+  /// The user resolved the card: "placed_current" | "placed_new" | "dismissed".
+  void stagedBuildResolved(const QString &stagedId, const QString &resolution);
   void timelineChanged();
   void timelineStepMeshRequested(int objectIndex, const QString &stlPath);
   void timelineFocusRequested(int objectIndex);
@@ -357,6 +453,9 @@ class CadParametricService final : public QObject {
   QHash<QString, CadParametricRecord> records_;
   QList<QString> recordOrder_;
   QHash<QString, CadQuadViewSnapshot> quadViewCache_;
+
+  ICadStagingHost *stagingHost_ = nullptr;
+  QHash<QString, StagedCadBuild> staged_;
 
   bool busy_ = false;
   QString lastError_;

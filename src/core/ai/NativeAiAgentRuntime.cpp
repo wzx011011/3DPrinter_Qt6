@@ -41,6 +41,9 @@ NativeAiAgentRuntime::NativeAiAgentRuntime(AppToolRegistry *registry, QObject *p
 
 NativeAiAgentRuntime::~NativeAiAgentRuntime()
 {
+  // In-flight async tool completions (CAD sandbox) must never touch freed
+  // members: flip every liveness flag BEFORE the member teardown begins.
+  invalidatePendingToolCompletions();
   stop();
 }
 
@@ -233,6 +236,9 @@ void NativeAiAgentRuntime::settleCancelledToolCalls()
   m_pendingTools.clear();
   m_pendingToolCursor = 0;
   m_currentToolOutcomes.clear();
+  // Any sandbox still running after a cancelled turn is a stale completion:
+  // drop it at the source (the token guard would reject it anyway).
+  invalidatePendingToolCompletions();
   m_waitingPermission = false;
   m_waitingPermissionCallId = -1;
 }
@@ -1064,15 +1070,12 @@ void NativeAiAgentRuntime::processNextPendingTool()
 
 void NativeAiAgentRuntime::executeToolAndAdvance(const ParsedToolCall &call, bool deniedByUser)
 {
-  ConversationTurn::ToolOutcome outcome;
-  outcome.toolCallId = call.id;
-  outcome.toolName = call.name;
   const quint64 token = m_requestToken;
-  QString displayResult;
 
-  // CAD builds run the sandbox + 4-view capture synchronously on the GUI
-  // thread; surface the stage up front (no re-entrant processEvents) so the
-  // tool card carries an honest stage line, then report duration on finish.
+  // CAD builds run the sandbox subprocess + 4-view capture on a worker
+  // thread (AppTool::asyncHandler); surface the stage up front (no
+  // re-entrant processEvents) so the tool card carries an honest stage line,
+  // then report duration on finish.
   if (!deniedByUser
       && (call.name == QLatin1String("cad_build_parametric")
           || call.name == QLatin1String("cad_update_params"))) {
@@ -1080,28 +1083,55 @@ void NativeAiAgentRuntime::executeToolAndAdvance(const ParsedToolCall &call, boo
   }
 
   if (deniedByUser) {
-    QJsonObject obj;
-    obj.insert(QStringLiteral("ok"), false);
-    obj.insert(QStringLiteral("error"), QStringLiteral("User denied destructive action"));
-    outcome.contentJson = QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
-    outcome.isError = true;
-    displayResult = QStringLiteral("用户已拒绝此操作");
-  } else if (!m_registry) {
-    QJsonObject obj;
-    obj.insert(QStringLiteral("ok"), false);
-    obj.insert(QStringLiteral("error"), QStringLiteral("Tool registry unavailable"));
-    outcome.contentJson = QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
-    outcome.isError = true;
-    displayResult = QStringLiteral("工具注册表不可用");
-  } else {
-    const AppToolResult res = m_registry->execute(call.name, call.input);
-    outcome.contentJson = QString::fromUtf8(
-        QJsonDocument(res.toJson()).toJson(QJsonDocument::Compact));
-    outcome.isError = !res.ok;
-    for (const auto &att : res.imageAttachments)
-      outcome.imageAttachments.append(ConversationTurn::VisualAttachment{att.label, att.base64Png});
-    displayResult = outcome.contentJson;
+    AppToolResult denied;
+    denied.ok = false;
+    denied.error = QStringLiteral("User denied destructive action");
+    completeToolExecution(call, denied, QStringLiteral("用户已拒绝此操作"));
+    return;
   }
+
+  if (!m_registry) {
+    AppToolResult unavailable;
+    unavailable.ok = false;
+    unavailable.error = QStringLiteral("Tool registry unavailable");
+    completeToolExecution(call, unavailable, QStringLiteral("工具注册表不可用"));
+    return;
+  }
+
+  // Async-aware dispatch: tools with an asyncHandler (CAD sandbox) run their
+  // subprocess on a worker thread and call back on the GUI thread later;
+  // every other tool falls back to the synchronous execute() and completes
+  // inline, preserving the exact pre-async call stack. The completion is
+  // double-guarded: the turn token (cancelTurn()/stop() bump it, dropping
+  // stale completions) and a liveness flag (a sandbox finishing after this
+  // runtime was destroyed must not touch freed members).
+  auto alive = std::make_shared<std::atomic_bool>(true);
+  m_activeToolGuards.push_back(alive);
+  m_registry->executeAsync(call.name, call.input,
+                           [this, call, token, alive](const AppToolResult &res) {
+                             if (!alive->load(std::memory_order_acquire))
+                               return;
+                             if (token != m_requestToken || !m_busy)
+                               return; // stale completion after cancelTurn()/stop()
+                             completeToolExecution(call, res);
+                           });
+}
+
+void NativeAiAgentRuntime::completeToolExecution(const ParsedToolCall &call,
+                                                 const AppToolResult &res,
+                                                 const QString &displayResultOverride)
+{
+  const quint64 token = m_requestToken;
+  ConversationTurn::ToolOutcome outcome;
+  outcome.toolCallId = call.id;
+  outcome.toolName = call.name;
+  outcome.contentJson = QString::fromUtf8(
+      QJsonDocument(res.toJson()).toJson(QJsonDocument::Compact));
+  outcome.isError = !res.ok;
+  for (const auto &att : res.imageAttachments)
+    outcome.imageAttachments.append(ConversationTurn::VisualAttachment{att.label, att.base64Png});
+  const QString displayResult =
+      displayResultOverride.isEmpty() ? outcome.contentJson : displayResultOverride;
 
   if (token != m_requestToken || !m_busy)
     return;
@@ -1114,6 +1144,13 @@ void NativeAiAgentRuntime::executeToolAndAdvance(const ParsedToolCall &call, boo
     processNextPendingTool();
 }
 
+void NativeAiAgentRuntime::invalidatePendingToolCompletions()
+{
+  for (const auto &guard : m_activeToolGuards)
+    guard->store(false, std::memory_order_release);
+  m_activeToolGuards.clear();
+}
+
 void NativeAiAgentRuntime::finishTurn(bool isError)
 {
   const int elapsed = m_turnTimer.isValid() ? int(m_turnTimer.elapsed()) : 0;
@@ -1121,6 +1158,9 @@ void NativeAiAgentRuntime::finishTurn(bool isError)
   m_turnDepth = 0;
   m_sawThinkingDelta = false;
   m_sawAssistantDelta = false;
+  // The turn is fully settled (tools completed inline or were cancelled):
+  // release the per-tool liveness flags so the vector stays bounded.
+  invalidatePendingToolCompletions();
   // The transport finished (or was aborted); drop any stale abort hook so a
   // later stop()/resetConversation() cannot invoke a dead transport.
   m_activeAbort = nullptr;

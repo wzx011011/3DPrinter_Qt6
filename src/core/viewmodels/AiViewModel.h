@@ -8,6 +8,7 @@
 //
 // Message entry shape (QVariantMap):
 //   kind: "user" | "assistant" | "thinking" | "tool" | "permission" | "error"
+//         | "cad_stage"
 //   text: user/assistant/error/thinking message text
 //   streaming: bool (true while assistantDelta tokens are arriving)
 //   collapsed: bool (thinking card folded to a one-line "thought for Xs")
@@ -23,6 +24,11 @@
 //   toolResult : one-line human-friendly result extracted from the tool's
 //     JSON payload (empty when nothing user-relevant to show)
 //   callId / pending / granted : permission card fields
+//   cad_stage rows (non-intrusive AI CAD staging confirmation, 方案 1):
+//     stagedId / stagedState ("pending" | "placed_current" | "placed_new" |
+//     "dismissed") plus the CadParametricService::stagedBuildCard payload
+//     (name, engine, sizeMm, watertight, fitsBed, thumbnail, buildStepCount,
+//     targetPlateIndex). Resolutions patch the row in place via dataChanged.
 //
 // The transcript lives in AiMessageListModel (QAbstractListModel). Streaming
 // token deltas (assistant text, thinking, tool draft progress) update the
@@ -59,6 +65,10 @@
 
 #include "core/ai/NativeAiAgentRuntime.h"
 
+namespace OWzx {
+class CadParametricService;
+}
+
 // QAbstractListModel view of the chat transcript. One QVariantMap entry per
 // row, exposed as role "entry" plus flat per-field roles so delegate
 // bindings stay clean and cheap. Structural changes use insert/remove/reset;
@@ -90,6 +100,8 @@ class AiMessageListModel final : public QAbstractListModel {
     DraftBytesRole,
     DraftPreviewRole,
     StageTextRole,
+    StagedIdRole,
+    StagedStateRole,
   };
   Q_ENUM(Role)
 
@@ -155,6 +167,13 @@ class AiViewModel final : public QObject {
   Q_INVOKABLE void cancelTurn();
   Q_INVOKABLE void clearHistory();
   Q_INVOKABLE void answerPermission(int callId, bool allow);
+  // Staged async CAD builds (方案 1, kind:"cad_stage" cards): place onto the
+  // current plate at a non-overlapping free spot (onNewPlate == false) or
+  // onto a fresh last plate, then auto-start the build-timeline replay; or
+  // dismiss cleanly. Both resolve the card in place via stagedBuildResolved
+  // (dataChanged on the row — the buttons/state update without a model reset).
+  Q_INVOKABLE bool placeStagedCadModel(const QString &stagedId, bool onNewPlate);
+  Q_INVOKABLE void dismissStagedCadModel(const QString &stagedId);
   // Fold/unfold the thinking card at `row` (delegate state lives in the model
   // so ListView recycling never loses it while scrolling).
   Q_INVOKABLE void toggleEntryExpanded(int row);
@@ -171,6 +190,10 @@ class AiViewModel final : public QObject {
   void statusChanged();
 
  private:
+  // CAD staging backend behind the cad_stage cards (resolved through the
+  // agent runtime's tool registry; null when the registry/headless host has
+  // no parametric CAD service wired).
+  OWzx::CadParametricService *cadParametricService() const;
   void appendEntry(const QVariantMap &entry);
   void finalizeStreamingBubble();
   // Collapses the active streaming thinking row (auto-called at every turn

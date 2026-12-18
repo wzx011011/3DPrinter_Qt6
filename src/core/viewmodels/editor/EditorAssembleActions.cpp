@@ -13,6 +13,10 @@
 
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 #include "core/services/CadParametricService.h"
+#include "core/model/PartPlateGridLayout.h"
+
+#include <limits>
+#include <optional>
 
 // Resolves the target volumes of the assemble visibility action: the volume
 // selection when present, else every volume of each selected source object --
@@ -109,6 +113,14 @@ void EditorViewModel::bindCadParametricService(OWzx::CadParametricService *cad)
   m_cadConnections.clear();
   m_cadParametricService = cad;
 
+  // ICadStagingHost registration (staged async CAD builds, 方案 1): register
+  // symmetrically so the service's raw host pointer never dangles.
+  if (m_cadStagingService && m_cadStagingService != cad)
+    m_cadStagingService->setStagingHost(nullptr);
+  m_cadStagingService = cad;
+  if (cad)
+    cad->setStagingHost(this);
+
   if (sliceService_)
   {
     QPointer<OWzx::CadParametricService> cadGuard(cad);
@@ -198,6 +210,154 @@ int EditorViewModel::importCadParametricModel(const QString &stlPath,
                              : trimmedName);
   emit stateChanged();
   return newIdx;
+}
+
+int EditorViewModel::placeCadModelOnPlate(const QString &stlPath,
+                                          const QString &displayName,
+                                          int plateIndex, bool onNewPlate)
+{
+  if (!projectService_ || stlPath.isEmpty())
+    return -1;
+
+  if (!onNewPlate && plateIndex >= 0 && plateIndex < plateCount())
+  {
+    const int idx = importCadParametricModel(stlPath, displayName, plateIndex);
+    if (idx < 0)
+      return -1;
+    if (shiftObjectToFreeSpot(idx, plateIndex))
+      return idx;
+    // Bed has no room for a non-overlapping spot: roll the placement back
+    // (the import pushed its own undo command; removing the fresh object is
+    // the matching counter-move) and fall through to a fresh last plate.
+    const int countBefore = projectService_->modelCount();
+    selectSourceObject(idx);
+    deleteSelectedObjects();
+    if (projectService_->modelCount() != countBefore - 1)
+      return -1;  // rollback failed: refuse to leave an overlap behind
+  }
+
+  if (!addPlate())
+    return -1;
+  // addFilesToPlate centers the import batch on the target plate
+  // (ProjectIOService platePlacementCenter), so the fresh last plate gets a
+  // centered import; the free-spot shift only guards an odd authored offset.
+  const int newIdx = importCadParametricModel(stlPath, displayName,
+                                              plateCount() - 1);
+  if (newIdx >= 0)
+    shiftObjectToFreeSpot(newIdx, plateCount() - 1);
+  return newIdx;
+}
+
+bool EditorViewModel::shiftObjectToFreeSpot(int objectIndex, int plateIndex)
+{
+  if (!projectService_ || objectIndex < 0 ||
+      objectIndex >= projectService_->modelCount() || plateIndex < 0 ||
+      plateIndex >= plateCount())
+    return false;
+
+  const float bedW = bedWidth();
+  const float bedD = bedDepth();
+  if (bedW <= 0.f || bedD <= 0.f)
+    return false;
+
+  // Every plate sits at its own grid slot in the shared GL world; make bed
+  // rectangles plate-relative (EditorPlateCoordinator convention), with the
+  // slic3r depth axis mapping to -GL z.
+  double plateOffX = 0.0, plateOffY = 0.0;
+  const int plateTotal = qMax(1, plateCount());
+  OWzx::PartPlateGridLayout::gridOffset(plateIndex, plateTotal, double(bedW),
+                                        double(bedD), &plateOffX, &plateOffY);
+  auto bedRectOf = [this, plateOffX, plateOffY](int idx) -> std::optional<QRectF> {
+    const QVariantMap box = projectService_->instanceWorldBoundingBox(idx, 0, -1);
+    if (box.isEmpty())
+      return std::nullopt;
+    QRectF r;
+    r.setLeft(box.value(QStringLiteral("minX")).toDouble() - plateOffX);
+    r.setRight(box.value(QStringLiteral("maxX")).toDouble() - plateOffX);
+    r.setTop(-box.value(QStringLiteral("maxZ")).toDouble() - plateOffY);
+    r.setBottom(-box.value(QStringLiteral("minZ")).toDouble() - plateOffY);
+    return r.normalized();
+  };
+
+  const std::optional<QRectF> selfOpt = bedRectOf(objectIndex);
+  if (!selfOpt)
+    return false;
+  const QRectF self = *selfOpt;
+
+  QList<QRectF> others;
+  others.reserve(projectService_->plateObjectCount(plateIndex));
+  const QList<int> plateIndices = projectService_->plateObjectIndices(plateIndex);
+  for (const int idx : plateIndices)
+  {
+    if (idx == objectIndex)
+      continue;
+    if (const std::optional<QRectF> r = bedRectOf(idx))
+      others.append(*r);
+  }
+
+  constexpr qreal kMargin = 2.0;  // mm kept between objects
+  // Bed rectangle in plate-relative coords = [origin, origin + size] (the
+  // same rectangle scanObjectsAgainstBed tests against; the origin is
+  // non-zero for shifted/circular bed shapes).
+  const double originX = double(bedOriginX());
+  const double originY = double(bedOriginY());
+  const QRectF bed(originX, originY, double(bedW), double(bedD));
+  auto overlaps = [&others](const QRectF &cand)
+  {
+    for (const QRectF &o : others)
+      if (cand.intersects(o.adjusted(-kMargin, -kMargin, kMargin, kMargin)))
+        return true;
+    return false;
+  };
+
+  if (bed.contains(self) && !overlaps(self))
+    return true;  // already free where it landed
+
+  // Deterministic nearest-free-spot scan: grid of candidate centers across
+  // the bed, preferring the spot closest to the object's landing position
+  // (ties broken by scan order, row-major from the bed origin).
+  const QPointF startCenter = self.center();
+  const qreal w = self.width();
+  const qreal h = self.height();
+  const qreal step = qBound<qreal>(1.0, qMin(w, h) / 2.0, 10.0);
+  bool found = false;
+  QPointF best;
+  qreal bestDist = std::numeric_limits<qreal>::max();
+  for (qreal cy = bed.top() + h / 2.0; cy <= bed.bottom() - h / 2.0 + 1e-9;
+       cy += step)
+  {
+    for (qreal cx = bed.left() + w / 2.0; cx <= bed.right() - w / 2.0 + 1e-9;
+         cx += step)
+    {
+      const QRectF cand(cx - w / 2.0, cy - h / 2.0, w, h);
+      if (!bed.contains(cand) || overlaps(cand))
+        continue;
+      const QPointF center = cand.center();
+      const qreal dx = center.x() - startCenter.x();
+      const qreal dy = center.y() - startCenter.y();
+      const qreal dist = dx * dx + dy * dy;
+      if (dist < bestDist - 1e-9)
+      {
+        bestDist = dist;
+        best = center;
+        found = true;
+      }
+    }
+  }
+  if (!found)
+    return false;
+
+  // Apply the bed-space delta in GL coords (slic3r depth y = -GL z; the same
+  // convention shiftObjectsForPlateReflow uses for its row deltas).
+  const QPointF delta = best - startCenter;
+  const QVector3D pos = projectService_->objectPosition(objectIndex);
+  if (!projectService_->setObjectPosition(objectIndex, pos.x() + float(delta.x()),
+                                          pos.y(), pos.z() - float(delta.y())))
+    return false;
+  projectService_->dropObjectToBed(objectIndex);
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  return true;
 }
 
 bool EditorViewModel::applyCadParametricMeshUpdate(

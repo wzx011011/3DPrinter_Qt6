@@ -11,6 +11,7 @@
 #include <QtTest>
 #include "core/model/ConfigOptionModel.h"
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QNetworkAccessManager>
@@ -177,6 +178,15 @@ class AppToolTests final : public QObject {
   void cliNdjsonParserCodexClaudeAgy();
   void cliBackendMultiTurnToolExecutionAndCancel();
   void cliProtocolConfiguredWithoutApiKey();
+
+  // 方案 1: asynchronous non-blocking CAD execution + smart staging card.
+  // The CAD sandbox runs off the GUI thread via executeScriptAsync; an empty
+  // target plate auto-imports (staged=false), a busy plate stages a
+  // cad_stage confirmation card and resolves it via placeStagedCadModel /
+  // dismissStagedCadModel without touching the existing selection.
+  void nativeAiRuntimeRunsCadBuildAsyncOnEmptyPlate();
+  void cadStagingCardPlacementRoundTrip();
+  void cadStagingNewPlateAndDismissRoundTrip();
 
  private:
   std::unique_ptr<PresetService> preset_;
@@ -3099,6 +3109,355 @@ void AppToolTests::cliProtocolConfiguredWithoutApiKey() {
   QCOMPARE(OWzx::aiProtocolFromString(QStringLiteral("nonsense")), OWzx::AiApiProtocol::Auto);
   QVERIFY(OWzx::isCliProtocolString(QStringLiteral("agy-cli")));
   QVERIFY(!OWzx::isCliProtocolString(QStringLiteral("anthropic")));
+}
+
+// ── 方案 1: async non-blocking CAD execution + smart staging card ────────────
+
+namespace {
+
+// Injects one Anthropic-style model step through the test transport: an
+// optional tool_use block, then a plain final-text step.
+void feedToolRound(int round, const QByteArray &toolUseJson,
+                   OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+                   OWzx::NativeAiAgentRuntime::FinishedCallback onFinished) {
+  if (round == 1 && !toolUseJson.isEmpty()) {
+    onChunk("event: content_block_start\n"
+            "data: {\"type\":\"content_block_start\",\"index\":0,"
+            "\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_stage1\","
+            "\"name\":\"cad_build_parametric\",\"input\":" + toolUseJson + "}}\n\n"
+            "event: message_delta\n"
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n");
+  } else {
+    onChunk("event: content_block_start\n"
+            "data: {\"type\":\"content_block_start\",\"index\":0,"
+            "\"content_block\":{\"type\":\"text\",\"text\":\"完成\"}}\n\n"
+            "event: message_delta\n"
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n");
+  }
+  onFinished(200, {});
+}
+
+// Bed rectangle (x, slic3r-depth-y) of one object from the GL-frame bbox.
+QRectF bedRectOfObject(ProjectService *project, int objectIndex) {
+  const QVariantMap box =
+      project->instanceWorldBoundingBox(objectIndex, 0, -1);
+  if (box.isEmpty())
+    return QRectF();
+  return QRectF(
+      QPointF(box.value(QStringLiteral("minX")).toDouble(),
+              -box.value(QStringLiteral("maxZ")).toDouble()),
+      QPointF(box.value(QStringLiteral("maxX")).toDouble(),
+              -box.value(QStringLiteral("minZ")).toDouble())).normalized();
+}
+
+}  // namespace
+
+// Case A (empty plate) over the real async path: the sandbox runs off the
+// GUI thread, the tool imports immediately (staged=false) and the parametric
+// record + build-timeline replay start with zero extra clicks.
+void AppToolTests::nativeAiRuntimeRunsCadBuildAsyncOnEmptyPlate() {
+  if (!cad_->isEnvironmentAvailable(nullptr, true))
+    QSKIP("build123d venv not available on this host");
+
+  const int modelCountBefore = project_->modelCount();
+  const int plateBefore = project_->currentPlateIndex();
+  QVERIFY(project_->addPlate());
+  const int targetPlate = project_->plateCount() - 1;
+  QCOMPARE(project_->plateObjectCount(targetPlate), 0);
+
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("glm-5.3-flash");
+  runtime.configure(cfg);
+  QVERIFY(runtime.start());
+  AiViewModel vm(&runtime);
+
+  int round = 0;
+  runtime.setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+          -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        feedToolRound(++round,
+                      QByteArray("{\"script\":\"from build123d import *\\n"
+                                 "RESULT = Box(30.0, 20.0, 10.0)\\n\","
+                                 "\"name\":\"AsyncBox\",\"plateIndex\":") +
+                          QByteArray::number(targetPlate) + QByteArray("}"),
+                      onChunk, onFinished);
+        return {};
+      });
+
+  QSignalSpy started(&runtime, &OWzx::NativeAiAgentRuntime::toolUseStarted);
+  QSignalSpy finished(&runtime, &OWzx::NativeAiAgentRuntime::toolUseFinished);
+  QSignalSpy progress(&runtime, &OWzx::NativeAiAgentRuntime::toolProgressText);
+  QSignalSpy done(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+
+  QElapsedTimer clock;
+  clock.start();
+  QVERIFY(runtime.sendMessage(QStringLiteral("在空盘上建一个盒子")));
+  const qint64 sendMs = clock.elapsed();
+  // Non-blocking contract: sendMessage dispatched the tool and returned
+  // while the sandbox still runs on the worker thread (a synchronous
+  // GUI-thread build would burn the whole sandbox duration here).
+  QVERIFY2(sendMs < 2000,
+           qPrintable(QStringLiteral("sendMessage blocked %1 ms on the sandbox "
+                                     "(GUI thread froze)").arg(sendMs)));
+  QCOMPARE(started.size(), 1);
+  QCOMPARE(runtime.busy(), true);
+  QVERIFY(done.isEmpty());
+
+  QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 90000);
+  QCOMPARE(round, 2);
+  QVERIFY(!done.takeFirst().first().toBool());
+  QCOMPARE(finished.size(), 1);
+  QVERIFY(progress.size() >= 1);  // CAD stage line surfaced up front
+
+  const QString summary = finished.first().at(2).toString();
+  const QJsonObject res = QJsonDocument::fromJson(summary.toUtf8()).object();
+  QVERIFY2(res.value(QStringLiteral("ok")).toBool(false),
+           qPrintable(summary));
+  QCOMPARE(res.value(QStringLiteral("staged")).toBool(true), false);
+  const QString cadId = res.value(QStringLiteral("cadId")).toString();
+  QVERIFY(!cadId.isEmpty());
+  const int objIdx = res.value(QStringLiteral("objectIndex")).toInt(-1);
+  QVERIFY(objIdx >= 0);
+  QCOMPARE(project_->plateObjectCount(targetPlate), 1);
+  QCOMPARE(project_->plateIndexForObject(objIdx), targetPlate);
+  // Case A zero-extra-clicks contract: the parametric record is registered
+  // against the fresh object (a multi-step build would auto-start the
+  // timeline replay via registerRecord; this single-step script has nothing
+  // to replay).
+  QVERIFY(cad_->recordForObject(objIdx).has_value());
+  QCOMPARE(cad_->stagedBuildCount(), 0);
+  for (const QVariant &m : vm.messages())
+    QVERIFY2(m.toMap().value(QStringLiteral("kind")).toString()
+                 != QLatin1String("cad_stage"),
+             "empty-plate build must not emit a staging card");
+
+  cad_->ensureFinalGeometryActive();
+  // One undo removes the import (the service-level addPlate above pushed no
+  // undo entry); the empty spare plate is left behind harmlessly.
+  QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
+  QCOMPARE(project_->modelCount(), modelCountBefore);
+  QVERIFY(project_->setCurrentPlateIndex(plateBefore));
+}
+
+// Case B round trip: busy plate -> cad_stage card (plate/selection
+// untouched) -> placeStagedCadModel(..., false) imports onto a free spot
+// without overlapping the existing model and starts the timeline replay.
+void AppToolTests::cadStagingCardPlacementRoundTrip() {
+  const int modelCountBefore = project_->modelCount();
+  const int currentPlate = project_->currentPlateIndex();
+  const QList<int> existingOnPlate = project_->plateObjectIndices(currentPlate);
+  QVERIFY(existingOnPlate.size() >= 1);
+  const int existingIdx = existingOnPlate.first();
+  const int selectionBefore = editor_->selectedSourceObjectIndex();
+
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  cfg.apiKey = QStringLiteral("test-key");
+  runtime.configure(cfg);
+  QVERIFY(runtime.start());
+  AiViewModel vm(&runtime);
+
+  // Fabricate a finished sandbox build directly from the fixture STL -- the
+  // async sandbox mechanics are covered by
+  // nativeAiRuntimeRunsCadBuildAsyncOnEmptyPlate.
+  OWzx::CadBuildResult build;
+  build.ok = true;
+  build.engine = QStringLiteral("build123d");
+  build.name = QStringLiteral("StagedBracket");
+  build.stlPath = kStlPath;
+  build.geometry.valid = true;
+  build.geometry.sizeMm = QVector3D(40.0f, 30.0f, 20.0f);
+  build.geometry.watertight = true;
+  build.geometry.fitsBed = true;
+  for (int s = 0; s < 2; ++s) {
+    OWzx::CadBuildStep step;
+    step.index = s;
+    step.title = s == 0 ? QStringLiteral("拉伸底盘") : QStringLiteral("长出凸台");
+    step.stlPath = kStlPath;
+    build.buildSteps.append(step);
+  }
+
+  QSignalSpy stagedSpy(cad_.get(), &OWzx::CadParametricService::buildStaged);
+  QSignalSpy resolvedSpy(cad_.get(),
+                         &OWzx::CadParametricService::stagedBuildResolved);
+  const QString stagedId = cad_->stageBuildResult(build, QStringLiteral("PARAMS = {}"),
+                                                  currentPlate);
+  QVERIFY(!stagedId.isEmpty());
+  QCOMPARE(stagedSpy.size(), 1);
+  QCOMPARE(cad_->stagedBuildCount(), 1);
+  // The staged snapshot renders straight from the STL so the multimodal VLM
+  // self-check works without importing.
+  QVERIFY(cad_->stagedBuild(stagedId).has_value());
+  QVERIFY(cad_->stagedBuild(stagedId)->quadView.available);
+
+  // Card payload + chat row (pending, untouched plate).
+  const QVariantMap card = cad_->stagedBuildCard(stagedId);
+  QCOMPARE(card.value(QStringLiteral("name")).toString(), QStringLiteral("StagedBracket"));
+  QVERIFY(card.value(QStringLiteral("sizeMm")).toMap()
+              .value(QStringLiteral("x")).toDouble() > 0);
+  QCOMPARE(card.value(QStringLiteral("watertight")).toBool(), true);
+  QVERIFY(!card.value(QStringLiteral("thumbnail")).toString().isEmpty());
+  QCOMPARE(project_->modelCount(), modelCountBefore);
+  QCOMPARE(editor_->selectedSourceObjectIndex(), selectionBefore);
+
+  int cardRow = -1;
+  const QVariantList rows = vm.messages();
+  for (int i = 0; i < rows.size(); ++i) {
+    const QVariantMap entry = rows.at(i).toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("cad_stage")) {
+      cardRow = i;
+      QCOMPARE(entry.value(QStringLiteral("stagedId")).toString(), stagedId);
+      QCOMPARE(entry.value(QStringLiteral("stagedState")).toString(),
+               QStringLiteral("pending"));
+    }
+  }
+  QVERIFY2(cardRow >= 0, "cad_stage card must be inserted into the chat stream");
+
+  // Place on the current plate: no overlap with the existing model.
+  QVERIFY(vm.placeStagedCadModel(stagedId, false));
+  QCOMPARE(resolvedSpy.size(), 1);
+  QCOMPARE(resolvedSpy.first().at(1).toString(), QStringLiteral("placed_current"));
+  QCOMPARE(cad_->stagedBuildCount(), 0);
+  QCOMPARE(project_->modelCount(), modelCountBefore + 1);
+  QCOMPARE(cad_->timelineVisible(), true);
+
+  int newIdx = -1;
+  const QStringList names = project_->objectNames();
+  for (int i = 0; i < names.size(); ++i) {
+    if (names.at(i) == QStringLiteral("StagedBracket"))
+      newIdx = i;
+  }
+  QVERIFY(newIdx >= 0);
+  QCOMPARE(project_->plateIndexForObject(newIdx), currentPlate);
+  // Selection follows the freshly placed model; the card flipped in place.
+  QCOMPARE(editor_->selectedSourceObjectIndex(), newIdx);
+  int resolvedRows = 0;
+  for (const QVariant &m : vm.messages()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("cad_stage")) {
+      QCOMPARE(entry.value(QStringLiteral("stagedId")).toString(), stagedId);
+      QCOMPARE(entry.value(QStringLiteral("stagedState")).toString(),
+               QStringLiteral("placed_current"));
+      ++resolvedRows;
+    }
+  }
+  QCOMPARE(resolvedRows, 1);
+
+  const QRectF existingRect = bedRectOfObject(project_.get(), existingIdx);
+  const QRectF newRect = bedRectOfObject(project_.get(), newIdx);
+  QVERIFY2(!existingRect.isEmpty() && !newRect.isEmpty(),
+           "both objects must resolve a world bbox");
+  QVERIFY2(!newRect.adjusted(-1.9, -1.9, 1.9, 1.9).intersects(existingRect),
+           qPrintable(QStringLiteral("placed model overlaps the existing one: "
+                                    "new=(%1,%2 %3x%4) existing=(%5,%6 %7x%8)")
+                         .arg(newRect.left())
+                         .arg(newRect.top())
+                         .arg(newRect.width())
+                         .arg(newRect.height())
+                         .arg(existingRect.left())
+                         .arg(existingRect.top())
+                         .arg(existingRect.width())
+                         .arg(existingRect.height())));
+
+  cad_->ensureFinalGeometryActive();
+  QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
+  QCOMPARE(project_->modelCount(), modelCountBefore);
+}
+
+// Case B alternates: placing onto a fresh plate, dismissing cleanly, and the
+// unknown-stagedId failure path.
+void AppToolTests::cadStagingNewPlateAndDismissRoundTrip() {
+  const int modelCountBefore = project_->modelCount();
+  const int plateCountBefore = project_->plateCount();
+  const int currentPlate = project_->currentPlateIndex();
+  const int objectsOnCurrentBefore = project_->plateObjectCount(currentPlate);
+
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  cfg.apiKey = QStringLiteral("test-key");
+  runtime.configure(cfg);
+  QVERIFY(runtime.start());
+  AiViewModel vm(&runtime);
+
+  OWzx::CadBuildResult build;
+  build.ok = true;
+  build.engine = QStringLiteral("build123d");
+  build.name = QStringLiteral("StagedWidget");
+  build.stlPath = kStlPath;
+  build.geometry.valid = true;
+  build.geometry.sizeMm = QVector3D(20.0f, 20.0f, 10.0f);
+  build.geometry.watertight = true;
+  build.geometry.fitsBed = true;
+
+  QSignalSpy resolvedSpy(cad_.get(),
+                         &OWzx::CadParametricService::stagedBuildResolved);
+
+  // ── 新开一盘: appends a plate, switches to it, imports centered there. ────
+  const QString stagedId = cad_->stageBuildResult(build, QStringLiteral("PARAMS = {}"),
+                                                  currentPlate);
+  QVERIFY(!stagedId.isEmpty());
+  QVERIFY(vm.placeStagedCadModel(stagedId, true));
+  QCOMPARE(resolvedSpy.size(), 1);
+  QCOMPARE(resolvedSpy.first().at(1).toString(), QStringLiteral("placed_new"));
+  QCOMPARE(project_->plateCount(), plateCountBefore + 1);
+  const int lastPlate = project_->plateCount() - 1;
+  QCOMPARE(project_->currentPlateIndex(), lastPlate);
+  QCOMPARE(project_->plateObjectCount(lastPlate), 1);
+  QCOMPARE(project_->plateObjectCount(currentPlate), objectsOnCurrentBefore);
+  QCOMPARE(cad_->stagedBuildCount(), 0);
+  QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);   // import
+  QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);   // addPlate
+  QCOMPARE(project_->plateCount(), plateCountBefore);
+  // The undo may leave the current plate pointing anywhere; pin it back so
+  // the dismiss assertions below are deterministic.
+  QVERIFY(project_->setCurrentPlateIndex(currentPlate));
+
+  // ── 暂不放入: dismisses cleanly without touching any plate. ───────────────
+  const QString stagedId2 = cad_->stageBuildResult(build, QStringLiteral("PARAMS = {}"),
+                                                   currentPlate);
+  QVERIFY(!stagedId2.isEmpty());
+  const QVariantList rowsBefore = vm.messages();
+  int pendingCards = 0;
+  for (const QVariant &m : rowsBefore) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("cad_stage")
+        && entry.value(QStringLiteral("stagedId")).toString() == stagedId2) {
+      QCOMPARE(entry.value(QStringLiteral("stagedState")).toString(),
+               QStringLiteral("pending"));
+      ++pendingCards;
+    }
+  }
+  QCOMPARE(pendingCards, 1);
+  vm.dismissStagedCadModel(stagedId2);
+  QCOMPARE(cad_->stagedBuildCount(), 0);
+  QCOMPARE(project_->modelCount(), modelCountBefore);
+  QCOMPARE(project_->plateCount(), plateCountBefore);
+  QCOMPARE(resolvedSpy.size(), 2);
+  QCOMPARE(resolvedSpy.last().at(1).toString(), QStringLiteral("dismissed"));
+  int dismissedRows = 0;
+  for (const QVariant &m : vm.messages()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("cad_stage")
+        && entry.value(QStringLiteral("stagedId")).toString() == stagedId2
+        && entry.value(QStringLiteral("stagedState")).toString()
+               == QLatin1String("dismissed")) {
+      ++dismissedRows;
+    }
+  }
+  QCOMPARE(dismissedRows, 1);
+
+  // Unknown staged ids fail honestly and keep no state behind.
+  QVERIFY(!cad_->placeStagedBuild(QStringLiteral("bogus-staged-id"), false));
+  QVERIFY(!cad_->dismissStagedBuild(QStringLiteral("bogus-staged-id")));
+  QCOMPARE(cad_->stagedBuildCount(), 0);
 }
 
 QTEST_MAIN(AppToolTests)

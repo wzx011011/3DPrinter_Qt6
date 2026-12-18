@@ -3809,6 +3809,54 @@ Activez les options nécessaires dans Paramètres de l’imprimante → Capacit�
             <source>AI 助手已启用，正在准备本地服务。</source>
             <translation>L'assistant IA est activé. Préparation du service local.</translation>
         </message>
+        <message>
+            <source>参数化 CAD 模型</source>
+            <translation>Modèle CAO paramétrique</translation>
+        </message>
+        <message>
+            <source>水密</source>
+            <translation>Étanche</translation>
+        </message>
+        <message>
+            <source>需检查流形</source>
+            <translation>Vérifier le maillage</translation>
+        </message>
+        <message>
+            <source>含 %1 个建模步骤</source>
+            <translation>%1 étapes de modélisation</translation>
+        </message>
+        <message>
+            <source>超出热床</source>
+            <translation>Dépasse le plateau</translation>
+        </message>
+        <message>
+            <source>当前盘已有模型，选择放入位置：</source>
+            <translation>Le plateau actuel contient déjà des modèles. Choisissez l'emplacement :</translation>
+        </message>
+        <message>
+            <source>放入当前盘并观看过程</source>
+            <translation>Placer sur le plateau actuel et voir la construction</translation>
+        </message>
+        <message>
+            <source>新开一盘并观看过程</source>
+            <translation>Nouveau plateau et voir la construction</translation>
+        </message>
+        <message>
+            <source>暂不放入</source>
+            <translation>Pas maintenant</translation>
+        </message>
+        <message>
+            <source>已放入当前打印盘</source>
+            <translation>Placé sur le plateau actuel</translation>
+        </message>
+        <message>
+            <source>已放入新打印盘</source>
+            <translation>Placé sur un nouveau plateau</translation>
+        </message>
+        <message>
+            <source>已暂不放入</source>
+            <translation>Conservé hors du plateau</translation>
+        </message>
     </context>
     <context>
         <name>CloneDialog</name>

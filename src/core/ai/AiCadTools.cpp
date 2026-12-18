@@ -54,6 +54,134 @@ void AppToolRegistry::registerCadTools() {
     return snap.toMetadataJson();
   };
 
+  // Shared import tail of cad_build_parametric (synchronous MCP path AND the
+  // async runtime path on an empty plate): import onto the plate, cross-check
+  // open edges via libslic3r, register the parametric record (auto-starts the
+  // step-by-step timeline replay) and attach the 4-view visual inspection.
+  auto importFinishedBuild = [this, buildVisualInspection](
+                                 CadBuildResult buildRes, const QString &script,
+                                 int plate) -> AppToolResult {
+    const int newIdx =
+        editor_->importCadParametricModel(buildRes.stlPath, buildRes.name, plate);
+    if (newIdx < 0) {
+      return AppToolResult::failure(QStringLiteral("Failed to import generated STL into plate: %1")
+                                        .arg(project_->lastError()));
+    }
+
+    const quint64 stableId = project_->objectStableId(newIdx);
+    // Cross-check mesh open edges via libslic3r after import when available.
+    const int slicerOpenEdges = project_->objectOpenEdges(newIdx);
+    if (slicerOpenEdges > 0) {
+      buildRes.geometry.openEdges = std::max(buildRes.geometry.openEdges, slicerOpenEdges);
+      buildRes.geometry.meshWatertight = false;
+      buildRes.geometry.watertight = false;
+    }
+
+    const QString cadId = cad_->registerRecord(buildRes, script, stableId, newIdx);
+    buildRes.cadId = cadId;
+
+    QJsonObject out = buildRes.toJson();
+    out.insert(QStringLiteral("cadId"), cadId);
+    out.insert(QStringLiteral("objectIndex"), newIdx);
+    out.insert(QStringLiteral("stableId"), QString::number(stableId));
+    out.insert(QStringLiteral("plateIndex"), plate);
+    out.insert(QStringLiteral("staged"), false);
+    out.insert(QStringLiteral("revision"), 1);
+    out.insert(QStringLiteral("objectCountAfter"), project_->modelCount());
+    out.insert(QStringLiteral("undoable"), true);
+    AppToolResult res = AppToolResult::success(out);
+    out.insert(QStringLiteral("visualInspection"),
+               buildVisualInspection(newIdx, stableId, cadId, &res.imageAttachments));
+    res.data = out;
+    return res;
+  };
+
+  // Shared cad_build_parametric argument validation (cheap, GUI thread, runs
+  // BEFORE the sandbox dispatch on both paths). Returns the parsed fields on
+  // success.
+  struct ValidatedCadBuildArgs {
+    QString script;
+    QString engine;
+    QString name;
+    QVariantMap overrides;
+    double stlTol = 0.005;
+    int plate = -1;
+  };
+  auto validateCadBuildArgs = [this](const QJsonObject &args,
+                                     ValidatedCadBuildArgs *out) -> std::optional<QString> {
+    if (!cad_) {
+      return QStringLiteral("CadParametricService unavailable (headless degraded)");
+    }
+    out->script = args.value(QStringLiteral("script")).toString();
+    if (out->script.trimmed().isEmpty()) {
+      return QStringLiteral("script must not be empty");
+    }
+    out->engine = args.value(QStringLiteral("engine"))
+                      .toString(QStringLiteral("build123d"))
+                      .trimmed()
+                      .toLower();
+    if (out->engine != QLatin1String("build123d") &&
+        out->engine != QLatin1String("threejs")) {
+      return QStringLiteral(
+          "Unsupported CAD engine '%1' (expected 'build123d' or 'threejs')")
+          .arg(out->engine);
+    }
+    out->plate = args.value(QStringLiteral("plateIndex"))
+                     .toInt(project_->currentPlateIndex());
+    if (out->plate < 0 || out->plate >= project_->plateCount()) {
+      return QStringLiteral("plateIndex out of range");
+    }
+    out->name = args.value(QStringLiteral("name")).toString();
+    out->overrides = args.value(QStringLiteral("params")).toObject().toVariantMap();
+    out->stlTol = args.value(QStringLiteral("stlTolerance")).toDouble(0.005);
+    return std::nullopt;
+  };
+
+  // Case A/B resolver for the ASYNC runtime path (AI chat): on an empty plate
+  // the build imports immediately (Case A, identical to the synchronous
+  // path); a busy plate is never touched — the build is staged instead and a
+  // kind:"cad_stage" confirmation card lands in the chat (Case B). The
+  // 4-view offscreen snapshot renders straight from the staged STL so the
+  // multimodal VLM self-check still works without importing.
+  auto resolveFinishedBuild = [this, importFinishedBuild, buildVisualInspection](
+                                  const CadBuildResult &buildRes, const QString &script,
+                                  int plate) -> AppToolResult {
+    if (!buildRes.ok) {
+      AppToolResult fail = AppToolResult::failure(buildRes.error);
+      fail.data = buildRes.toJson();
+      return fail;
+    }
+    if (project_->plateObjectCount(plate) == 0) {
+      // Case A — empty plate: zero extra clicks.
+      AppToolResult res = importFinishedBuild(buildRes, script, plate);
+      res.data.insert(QStringLiteral("staged"), false);
+      return res;
+    }
+    // Case B — non-intrusive staging; the plate, selection and camera stay
+    // exactly as the user left them.
+    const QString stagedId = cad_->stageBuildResult(buildRes, script, plate);
+    QJsonObject out = buildRes.toJson();
+    out.insert(QStringLiteral("staged"), true);
+    out.insert(QStringLiteral("stagedId"), stagedId);
+    out.insert(QStringLiteral("targetPlateIndex"), plate);
+    out.insert(QStringLiteral("stagedReason"), QStringLiteral("plate_not_empty"));
+    AppToolResult res = AppToolResult::success(out);
+    QList<AppToolResult::ImageAttachment> attachments;
+    if (const auto staged = cad_->stagedBuild(stagedId);
+        staged && staged->quadView.available) {
+      out.insert(QStringLiteral("visualInspection"), staged->quadView.toMetadataJson());
+      for (const CadRenderedView &v : staged->quadView.views) {
+        if (!v.base64Png.isEmpty())
+          attachments.append(AppToolResult::ImageAttachment{v.label, v.base64Png});
+      }
+    } else {
+      out.insert(QStringLiteral("visualInspection"), buildVisualInspection(-1, 0));
+    }
+    res.data = out;
+    res.imageAttachments = attachments;
+    return res;
+  };
+
   tools_.push_back(AppTool{
       QStringLiteral("cad_build_parametric"),
       QStringLiteral("Generate a parametric 3D CAD model inside a restricted "
@@ -66,8 +194,11 @@ void AppToolRegistry::registerCadTools() {
                      "comments) and assign the final model to RESULT. Runs "
                      "geometric checks (dimensions mm, volume cm3, "
                      "watertightness, bed fit) and imports onto the plate "
-                     "(undoable). On failure returns structured stderr and "
-                     "line number for self-repair."),
+                     "(undoable) when it is empty; otherwise the finished "
+                     "build is staged and the user confirms placement via a "
+                     "chat card (staged=true, stagedId returned). On failure "
+                     "returns structured stderr and line number for "
+                     "self-repair."),
       objSchema({{QStringLiteral("script"),
                   stringProp(QStringLiteral("build123d Python or Three.js JavaScript script with PARAMS and RESULT"))},
                  {QStringLiteral("engine"),
@@ -83,81 +214,148 @@ void AppToolRegistry::registerCadTools() {
                   numberProp(QStringLiteral("STL linear tessellation tolerance in mm (default 0.005)"))}},
                 {QStringLiteral("script")}),
       false,
-      [this, buildVisualInspection](const QJsonObject &args) -> AppToolResult {
-        if (!cad_) {
-          return AppToolResult::failure(QStringLiteral(
-              "CadParametricService unavailable (headless degraded)"));
-        }
-        const QString script = args.value(QStringLiteral("script")).toString();
-        if (script.trimmed().isEmpty()) {
-          return AppToolResult::failure(QStringLiteral("script must not be empty"));
-        }
-        const QString rawEngine = args.value(QStringLiteral("engine"))
-                                      .toString(QStringLiteral("build123d"))
-                                      .trimmed()
-                                      .toLower();
-        if (rawEngine != QLatin1String("build123d") &&
-            rawEngine != QLatin1String("threejs")) {
-          return AppToolResult::failure(QStringLiteral(
-              "Unsupported CAD engine '%1' (expected 'build123d' or 'threejs')")
-                                            .arg(rawEngine));
-        }
-        const int plate = args.value(QStringLiteral("plateIndex"))
-                              .toInt(project_->currentPlateIndex());
-        if (plate < 0 || plate >= project_->plateCount()) {
-          return AppToolResult::failure(QStringLiteral("plateIndex out of range"));
-        }
-
-        const QString name = args.value(QStringLiteral("name")).toString();
-        const QVariantMap overrides =
-            args.value(QStringLiteral("params")).toObject().toVariantMap();
-        const double stlTol =
-            args.value(QStringLiteral("stlTolerance")).toDouble(0.005);
+      // Synchronous execute (MCP transport / headless): sandbox on the GUI
+      // thread, always imports — the historical contract, unchanged.
+      [this, validateCadBuildArgs, importFinishedBuild](const QJsonObject &args) -> AppToolResult {
+        ValidatedCadBuildArgs parsed;
+        if (const auto err = validateCadBuildArgs(args, &parsed))
+          return AppToolResult::failure(*err);
 
         cad_->setBedDimensions(double(editor_->bedWidth()),
                                double(editor_->bedDepth()),
                                editor_->property("printableHeight").toDouble());
         CadBuildResult buildRes =
-            cad_->executeScript(script, name, overrides, stlTol, 0.1, false, rawEngine);
+            cad_->executeScript(parsed.script, parsed.name, parsed.overrides,
+                                parsed.stlTol, 0.1, false, parsed.engine);
         if (!buildRes.ok) {
           AppToolResult fail = AppToolResult::failure(buildRes.error);
           fail.data = buildRes.toJson();
           return fail;
         }
-
-        const int newIdx =
-            editor_->importCadParametricModel(buildRes.stlPath, buildRes.name, plate);
-        if (newIdx < 0) {
-          return AppToolResult::failure(QStringLiteral("Failed to import generated STL into plate: %1")
-                                            .arg(project_->lastError()));
-        }
-
-        const quint64 stableId = project_->objectStableId(newIdx);
-        // Cross-check mesh open edges via libslic3r after import when available.
-        const int slicerOpenEdges = project_->objectOpenEdges(newIdx);
-        if (slicerOpenEdges > 0) {
-          buildRes.geometry.openEdges = std::max(buildRes.geometry.openEdges, slicerOpenEdges);
-          buildRes.geometry.meshWatertight = false;
-          buildRes.geometry.watertight = false;
-        }
-
-        const QString cadId = cad_->registerRecord(buildRes, script, stableId, newIdx);
-        buildRes.cadId = cadId;
-
-        QJsonObject out = buildRes.toJson();
-        out.insert(QStringLiteral("cadId"), cadId);
-        out.insert(QStringLiteral("objectIndex"), newIdx);
-        out.insert(QStringLiteral("stableId"), QString::number(stableId));
-        out.insert(QStringLiteral("plateIndex"), plate);
-        out.insert(QStringLiteral("revision"), 1);
-        out.insert(QStringLiteral("objectCountAfter"), project_->modelCount());
-        out.insert(QStringLiteral("undoable"), true);
-        AppToolResult res = AppToolResult::success(out);
-        out.insert(QStringLiteral("visualInspection"),
-                   buildVisualInspection(newIdx, stableId, cadId, &res.imageAttachments));
-        res.data = out;
+        AppToolResult res = importFinishedBuild(buildRes, parsed.script, parsed.plate);
+        res.data.insert(QStringLiteral("staged"), false);
         return res;
+      },
+      // Async handler (NativeAiAgentRuntime): the sandbox subprocess runs on
+      // the global thread pool via executeScriptAsync, so the GUI thread
+      // never freezes while build123d / Three.js + Manifold3D works; the
+      // completion (and `done`) is delivered back on the GUI thread by the
+      // service's QMetaObject::invokeMethod hop. The registry liveness flag
+      // drops the completion cleanly if the registry died while the sandbox
+      // ran (the runtime-side token guard covers cancelTurn/stop).
+      [this, validateCadBuildArgs, resolveFinishedBuild](
+          const QJsonObject &args, std::function<void(AppToolResult)> done) {
+        ValidatedCadBuildArgs parsed;
+        if (const auto err = validateCadBuildArgs(args, &parsed)) {
+          done(AppToolResult::failure(*err));
+          return;
+        }
+        cad_->setBedDimensions(double(editor_->bedWidth()),
+                               double(editor_->bedDepth()),
+                               editor_->property("printableHeight").toDouble());
+        const std::shared_ptr<std::atomic_bool> alive = registryAliveFlag();
+        cad_->executeScriptAsync(
+            parsed.script, parsed.name, parsed.overrides, parsed.stlTol, 0.1,
+            false, parsed.engine,
+            [this, alive, resolveFinishedBuild, done, parsed](const CadBuildResult &buildRes) {
+              if (!alive->load(std::memory_order_acquire))
+                return;
+              done(resolveFinishedBuild(buildRes, parsed.script, parsed.plate));
+            });
       }});
+
+  // Shared cad_update_params post-sandbox tail: apply the mesh in-place
+  // (undoable) and attach the updated 4-view visual inspection.
+  auto applyCadUpdate = [this, buildVisualInspection](
+                            const CadParametricRecord &rec, int objIdx,
+                            const CadBuildResult &buildResIn) -> AppToolResult {
+    CadBuildResult buildRes = buildResIn;
+    buildRes.cadId = rec.cadId;
+    if (!buildRes.ok) {
+      AppToolResult fail = AppToolResult::failure(buildRes.error);
+      fail.data = buildRes.toJson();
+      return fail;
+    }
+
+    if (!editor_->applyCadParametricMeshUpdate(objIdx, buildRes.stlPath,
+                                               rec.cadId, cad_, buildRes)) {
+      return AppToolResult::failure(QStringLiteral(
+          "Failed to apply parametric mesh update: %1").arg(project_->lastError()));
+    }
+
+    const auto updatedOpt = cad_->recordByCadId(rec.cadId);
+    const quint64 stableId = project_->objectStableId(objIdx);
+    QJsonObject out = buildRes.toJson();
+    out.insert(QStringLiteral("cadId"), rec.cadId);
+    out.insert(QStringLiteral("objectIndex"), objIdx);
+    out.insert(QStringLiteral("stableId"), QString::number(stableId));
+    out.insert(QStringLiteral("revision"),
+               updatedOpt.has_value() ? updatedOpt->revision : rec.revision + 1);
+    out.insert(QStringLiteral("undoable"), true);
+    AppToolResult res = AppToolResult::success(out);
+    out.insert(QStringLiteral("visualInspection"),
+               buildVisualInspection(objIdx, stableId, rec.cadId, &res.imageAttachments));
+    res.data = out;
+    return res;
+  };
+
+  // Shared cad_update_params argument validation + PARAMS merge (cheap, GUI
+  // thread, runs BEFORE the sandbox dispatch on both paths).
+  auto validateCadUpdateArgs = [this](
+                                   const QJsonObject &args,
+                                   CadParametricRecord *recOut, int *objIdxOut,
+                                   QVariantMap *mergedOut) -> std::optional<QString> {
+    if (!cad_) {
+      return QStringLiteral("CadParametricService unavailable (headless degraded)");
+    }
+    cad_->ensureFinalGeometryActive();
+    const QJsonObject paramsObj = args.value(QStringLiteral("params")).toObject();
+    if (paramsObj.isEmpty()) {
+      return QStringLiteral(
+          "params must be a non-empty object of parameter overrides");
+    }
+
+    std::optional<CadParametricRecord> recOpt;
+    const QString reqCadId = args.value(QStringLiteral("cadId")).toString().trimmed();
+    if (!reqCadId.isEmpty()) {
+      recOpt = cad_->recordByCadId(reqCadId);
+    } else if (args.contains(QStringLiteral("objectIndex"))) {
+      recOpt = cad_->recordForObject(args.value(QStringLiteral("objectIndex")).toInt(-1));
+    } else {
+      recOpt = cad_->recordForObject(editor_->selectedSourceObjectIndex());
+    }
+    if (!recOpt.has_value()) {
+      return QStringLiteral(
+          "Parametric CAD record not found (provide cadId or objectIndex)");
+    }
+
+    *recOut = *recOpt;
+    *objIdxOut = cad_->resolveObjectIndex(*recOut);
+    if (args.contains(QStringLiteral("objectIndex"))) {
+      const int explicitIdx = args.value(QStringLiteral("objectIndex")).toInt(-1);
+      if (explicitIdx != *objIdxOut) {
+        return QStringLiteral("objectIndex %1 does not match parametric record %2")
+            .arg(explicitIdx)
+            .arg(recOut->cadId);
+      }
+    }
+    if (*objIdxOut < 0 || *objIdxOut >= project_->modelCount()) {
+      return QStringLiteral(
+          "Parametric object is no longer present in the scene (deleted or undone)");
+    }
+
+    QVariantMap merged = recOut->params;
+    const QVariantMap incoming = paramsObj.toVariantMap();
+    for (auto it = incoming.cbegin(); it != incoming.cend(); ++it) {
+      if (!merged.contains(it.key())) {
+        return QStringLiteral("Unknown parameter '%1' for parametric model '%2'")
+            .arg(it.key(), recOut->name);
+      }
+      merged.insert(it.key(), it.value());
+    }
+    *mergedOut = merged;
+    return std::nullopt;
+  };
 
   tools_.push_back(AppTool{
       QStringLiteral("cad_update_params"),
@@ -174,90 +372,42 @@ void AppToolRegistry::registerCadTools() {
                   dictProp(QStringLiteral("Parameter key-value overrides to apply"))}},
                 {QStringLiteral("params")}),
       false,
-      [this, buildVisualInspection](const QJsonObject &args) -> AppToolResult {
-        if (!cad_) {
-          return AppToolResult::failure(QStringLiteral(
-              "CadParametricService unavailable (headless degraded)"));
-        }
-        cad_->ensureFinalGeometryActive();
-        const QJsonObject paramsObj = args.value(QStringLiteral("params")).toObject();
-        if (paramsObj.isEmpty()) {
-          return AppToolResult::failure(
-              QStringLiteral("params must be a non-empty object of parameter overrides"));
-        }
-
-        std::optional<CadParametricRecord> recOpt;
-        const QString reqCadId = args.value(QStringLiteral("cadId")).toString().trimmed();
-        if (!reqCadId.isEmpty()) {
-          recOpt = cad_->recordByCadId(reqCadId);
-        } else if (args.contains(QStringLiteral("objectIndex"))) {
-          recOpt = cad_->recordForObject(args.value(QStringLiteral("objectIndex")).toInt(-1));
-        } else {
-          recOpt = cad_->recordForObject(editor_->selectedSourceObjectIndex());
-        }
-        if (!recOpt.has_value()) {
-          return AppToolResult::failure(QStringLiteral(
-              "Parametric CAD record not found (provide cadId or objectIndex)"));
-        }
-
-        const CadParametricRecord rec = *recOpt;
-        int objIdx = cad_->resolveObjectIndex(rec);
-        if (args.contains(QStringLiteral("objectIndex"))) {
-          const int explicitIdx = args.value(QStringLiteral("objectIndex")).toInt(-1);
-          if (explicitIdx != objIdx) {
-            return AppToolResult::failure(QStringLiteral(
-                "objectIndex %1 does not match parametric record %2")
-                                              .arg(explicitIdx)
-                                              .arg(rec.cadId));
-          }
-        }
-        if (objIdx < 0 || objIdx >= project_->modelCount()) {
-          return AppToolResult::failure(QStringLiteral(
-              "Parametric object is no longer present in the scene (deleted or undone)"));
-        }
-
-        QVariantMap merged = rec.params;
-        const QVariantMap incoming = paramsObj.toVariantMap();
-        for (auto it = incoming.cbegin(); it != incoming.cend(); ++it) {
-          if (!merged.contains(it.key())) {
-            return AppToolResult::failure(QStringLiteral(
-                "Unknown parameter '%1' for parametric model '%2'")
-                                              .arg(it.key(), rec.name));
-          }
-          merged.insert(it.key(), it.value());
-        }
-
+      [this, applyCadUpdate, validateCadUpdateArgs](const QJsonObject &args) -> AppToolResult {
+        CadParametricRecord rec;
+        int objIdx = -1;
+        QVariantMap merged;
+        if (const auto err = validateCadUpdateArgs(args, &rec, &objIdx, &merged))
+          return AppToolResult::failure(*err);
         cad_->setBedDimensions(double(editor_->bedWidth()),
                                double(editor_->bedDepth()),
                                editor_->property("printableHeight").toDouble());
         CadBuildResult buildRes = cad_->executeScript(
             rec.script, rec.name, merged, 0.005, 0.1, false, rec.engine);
-        buildRes.cadId = rec.cadId;
-        if (!buildRes.ok) {
-          AppToolResult fail = AppToolResult::failure(buildRes.error);
-          fail.data = buildRes.toJson();
-          return fail;
+        return applyCadUpdate(rec, objIdx, buildRes);
+      },
+      // Async handler (NativeAiAgentRuntime): the PARAMS rebuild re-runs the
+      // sandbox subprocess off the GUI thread; the in-place mesh apply happens
+      // in the GUI-thread completion, guarded by the registry liveness flag.
+      [this, applyCadUpdate, validateCadUpdateArgs](
+          const QJsonObject &args, std::function<void(AppToolResult)> done) {
+        CadParametricRecord rec;
+        int objIdx = -1;
+        QVariantMap merged;
+        if (const auto err = validateCadUpdateArgs(args, &rec, &objIdx, &merged)) {
+          done(AppToolResult::failure(*err));
+          return;
         }
-
-        if (!editor_->applyCadParametricMeshUpdate(objIdx, buildRes.stlPath,
-                                                   rec.cadId, cad_, buildRes)) {
-          return AppToolResult::failure(QStringLiteral(
-              "Failed to apply parametric mesh update: %1").arg(project_->lastError()));
-        }
-
-        const auto updatedOpt = cad_->recordByCadId(rec.cadId);
-        const quint64 stableId = project_->objectStableId(objIdx);
-        QJsonObject out = buildRes.toJson();
-        out.insert(QStringLiteral("cadId"), rec.cadId);
-        out.insert(QStringLiteral("objectIndex"), objIdx);
-        out.insert(QStringLiteral("stableId"), QString::number(stableId));
-        out.insert(QStringLiteral("revision"), updatedOpt.has_value() ? updatedOpt->revision : rec.revision + 1);
-        out.insert(QStringLiteral("undoable"), true);
-        AppToolResult res = AppToolResult::success(out);
-        out.insert(QStringLiteral("visualInspection"),
-                   buildVisualInspection(objIdx, stableId, rec.cadId, &res.imageAttachments));
-        res.data = out;
-        return res;
+        cad_->setBedDimensions(double(editor_->bedWidth()),
+                               double(editor_->bedDepth()),
+                               editor_->property("printableHeight").toDouble());
+        const std::shared_ptr<std::atomic_bool> alive = registryAliveFlag();
+        cad_->executeScriptAsync(
+            rec.script, rec.name, merged, 0.005, 0.1, false, rec.engine,
+            [this, alive, applyCadUpdate, rec, objIdx, done](const CadBuildResult &buildRes) {
+              if (!alive->load(std::memory_order_acquire))
+                return;
+              done(applyCadUpdate(rec, objIdx, buildRes));
+            });
       }});
 
   tools_.push_back(AppTool{

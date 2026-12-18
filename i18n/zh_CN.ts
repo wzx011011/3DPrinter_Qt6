@@ -3414,6 +3414,54 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
             <source>AI 助手已启用，正在准备本地服务。</source>
             <translation>AI 助手已启用，正在准备本地服务。</translation>
         </message>
+        <message>
+            <source>参数化 CAD 模型</source>
+            <translation>参数化 CAD 模型</translation>
+        </message>
+        <message>
+            <source>水密</source>
+            <translation>水密</translation>
+        </message>
+        <message>
+            <source>需检查流形</source>
+            <translation>需检查流形</translation>
+        </message>
+        <message>
+            <source>含 %1 个建模步骤</source>
+            <translation>含 %1 个建模步骤</translation>
+        </message>
+        <message>
+            <source>超出热床</source>
+            <translation>超出热床</translation>
+        </message>
+        <message>
+            <source>当前盘已有模型，选择放入位置：</source>
+            <translation>当前盘已有模型，选择放入位置：</translation>
+        </message>
+        <message>
+            <source>放入当前盘并观看过程</source>
+            <translation>放入当前盘并观看过程</translation>
+        </message>
+        <message>
+            <source>新开一盘并观看过程</source>
+            <translation>新开一盘并观看过程</translation>
+        </message>
+        <message>
+            <source>暂不放入</source>
+            <translation>暂不放入</translation>
+        </message>
+        <message>
+            <source>已放入当前打印盘</source>
+            <translation>已放入当前打印盘</translation>
+        </message>
+        <message>
+            <source>已放入新打印盘</source>
+            <translation>已放入新打印盘</translation>
+        </message>
+        <message>
+            <source>已暂不放入</source>
+            <translation>已暂不放入</translation>
+        </message>
     </context>
     <context>
         <name>CloudDownloadDialog</name>

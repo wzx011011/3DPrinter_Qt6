@@ -3809,6 +3809,54 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
             <source>AI 助手已启用，正在准备本地服务。</source>
             <translation>AI 비서가 활성화되었습니다. 로컬 서비스를 준비 중입니다.</translation>
         </message>
+        <message>
+            <source>参数化 CAD 模型</source>
+            <translation>파라메트릭 CAD 모델</translation>
+        </message>
+        <message>
+            <source>水密</source>
+            <translation>수밀</translation>
+        </message>
+        <message>
+            <source>需检查流形</source>
+            <translation>매니폴드 확인 필요</translation>
+        </message>
+        <message>
+            <source>含 %1 个建模步骤</source>
+            <translation>모델링 단계 %1개</translation>
+        </message>
+        <message>
+            <source>超出热床</source>
+            <translation>프린팅 베드 초과</translation>
+        </message>
+        <message>
+            <source>当前盘已有模型，选择放入位置：</source>
+            <translation>현재 플레이트에 모델이 있습니다. 배치 위치를 선택하세요:</translation>
+        </message>
+        <message>
+            <source>放入当前盘并观看过程</source>
+            <translation>현재 플레이트에 배치하고 과정 보기</translation>
+        </message>
+        <message>
+            <source>新开一盘并观看过程</source>
+            <translation>새 플레이트에 배치하고 과정 보기</translation>
+        </message>
+        <message>
+            <source>暂不放入</source>
+            <translation>지금은 넣지 않기</translation>
+        </message>
+        <message>
+            <source>已放入当前打印盘</source>
+            <translation>현재 플레이트에 배치했습니다</translation>
+        </message>
+        <message>
+            <source>已放入新打印盘</source>
+            <translation>새 플레이트에 배치했습니다</translation>
+        </message>
+        <message>
+            <source>已暂不放入</source>
+            <translation>지금은 넣지 않기로 했습니다</translation>
+        </message>
     </context>
     <context>
         <name>CloneDialog</name>

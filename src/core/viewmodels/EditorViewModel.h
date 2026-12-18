@@ -37,6 +37,10 @@
 // struct captured by value in the worker; included here so the
 // onWipeTowerGeometryReady slot signature has the complete type.
 #include "core/services/SliceService.h"
+// ICadStagingHost (pure interface) so EditorViewModel can implement the
+// staged-CAD placement bridge without a src/qml_gui dependency. The header
+// is Qt-core-only PODs (no libslic3r).
+#include "core/services/CadParametricService.h"
 // P15.11: drag-time sequential clearance preview. The header declares only
 // plain-value structs (no libslic3r types) -- safe to include unconditionally.
 #include "core/services/SequentialClearanceCompute.h"
@@ -78,7 +82,7 @@ namespace OWzx
   class CutContourSelection;
 }
 
-class EditorViewModel final : public QObject
+class EditorViewModel final : public QObject, public OWzx::ICadStagingHost
 {
   Q_OBJECT
   // Phase 93 (ASMROUTE-02): test access to private pool/members for the
@@ -1503,6 +1507,12 @@ public:
   bool applyCadTimelinePreviewMesh(int objectIndex, const QString &stlPath);
   int importCadParametricModel(const QString &stlPath, const QString &displayName,
                                int plateIndex = -1);
+  // ICadStagingHost (staged async CAD builds, 方案 1): imports via
+  // importCadParametricModel so undo/selection/rebuild parity holds, shifting
+  // X/Y onto a non-overlapping free spot for the current-plate case (or
+  // falling back to a fresh plate when the bed has no room).
+  int placeCadModelOnPlate(const QString &stlPath, const QString &displayName,
+                           int plateIndex, bool onNewPlate) override;
   bool applyCadParametricMeshUpdate(int objectIndex, const QString &stlPath,
                                     const QString &cadId,
                                     OWzx::CadParametricService *cadService,
@@ -3352,7 +3362,16 @@ private:
   // plateThumbnailBase64 invokable live.
   int m_plateThumbnailRevision = 0;
   OWzx::CadParametricService *m_cadParametricService = nullptr;
+  // Service this editor registered itself with as ICadStagingHost (cleared
+  // symmetrically in bindCadParametricService / ~EditorViewModel so the raw
+  // staging-host pointer in the service never dangles).
+  OWzx::CadParametricService *m_cadStagingService = nullptr;
   QList<QMetaObject::Connection> m_cadConnections;
+  // Staged async CAD builds (方案 1): scans `objectIndex`'s bed rectangle
+  // against every other object on `plateIndex` and slides X/Y onto the
+  // nearest non-overlapping free spot inside the bed bounds. True when the
+  // object already fits without overlap or a free spot was found.
+  bool shiftObjectToFreeSpot(int objectIndex, int plateIndex);
   ConfigViewModel *configViewModel_ = nullptr;
   UndoRedoManager *m_undoManager = nullptr;
   // Multi-nozzle batch A: the resolved printer profile snapshot behind

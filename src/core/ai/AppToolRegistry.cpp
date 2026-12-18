@@ -50,6 +50,10 @@ QJsonArray AppToolRegistry::toolDefinitions() const {
   return defs;
 }
 
+AppToolRegistry::~AppToolRegistry() {
+  alive_->store(false, std::memory_order_release);
+}
+
 AppToolResult AppToolRegistry::execute(const QString &name, const QJsonObject &args) {
   for (const AppTool &tool : tools_) {
     if (tool.name == name)
@@ -57,6 +61,26 @@ AppToolResult AppToolRegistry::execute(const QString &name, const QJsonObject &a
   }
   return AppToolResult::failure(
       QStringLiteral("Unknown tool: %1").arg(name));
+}
+
+void AppToolRegistry::executeAsync(const QString &name, const QJsonObject &args,
+                                   std::function<void(AppToolResult)> done) {
+  if (!done)
+    return;
+  for (const AppTool &tool : tools_) {
+    if (tool.name != name)
+      continue;
+    if (tool.asyncHandler) {
+      tool.asyncHandler(args, std::move(done));
+      return;
+    }
+    // Sync fallback: complete inline, exactly like execute() (same GUI-thread
+    // stack the MCP transport uses) so every pre-existing sync tool keeps its
+    // old behavior under the async dispatch.
+    done(execute(name, args));
+    return;
+  }
+  done(AppToolResult::failure(QStringLiteral("Unknown tool: %1").arg(name)));
 }
 
 bool AppToolRegistry::hasTool(const QString &name) const {

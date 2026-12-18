@@ -3805,6 +3805,54 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</transla
             <source>AI 助手已启用，正在准备本地服务。</source>
             <translation>AI Assistant is enabled. Preparing the local service.</translation>
         </message>
+        <message>
+            <source>参数化 CAD 模型</source>
+            <translation>Parametric CAD model</translation>
+        </message>
+        <message>
+            <source>水密</source>
+            <translation>Watertight</translation>
+        </message>
+        <message>
+            <source>需检查流形</source>
+            <translation>Check manifold</translation>
+        </message>
+        <message>
+            <source>含 %1 个建模步骤</source>
+            <translation>%1 modeling steps</translation>
+        </message>
+        <message>
+            <source>超出热床</source>
+            <translation>Exceeds bed</translation>
+        </message>
+        <message>
+            <source>当前盘已有模型，选择放入位置：</source>
+            <translation>The current plate already has models. Choose where to place:</translation>
+        </message>
+        <message>
+            <source>放入当前盘并观看过程</source>
+            <translation>Place on current plate &amp; watch build</translation>
+        </message>
+        <message>
+            <source>新开一盘并观看过程</source>
+            <translation>New plate &amp; watch build</translation>
+        </message>
+        <message>
+            <source>暂不放入</source>
+            <translation>Not now</translation>
+        </message>
+        <message>
+            <source>已放入当前打印盘</source>
+            <translation>Placed on the current plate</translation>
+        </message>
+        <message>
+            <source>已放入新打印盘</source>
+            <translation>Placed on a new plate</translation>
+        </message>
+        <message>
+            <source>已暂不放入</source>
+            <translation>Kept off the plate</translation>
+        </message>
     </context>
     <context>
         <name>CloneDialog</name>

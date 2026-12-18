@@ -20,8 +20,10 @@
 #include <QString>
 #include <QUrl>
 
+#include <atomic>
 #include <functional>
 #include <memory>
+#include <vector>
 
 // SSE/JSON response parsers and their shared value types (AiApiProtocol,
 // ParsedToolCall, SseTurnParseResult, SseStreamCallbacks, AnthropicSseParser,
@@ -37,6 +39,7 @@ namespace OWzx
 {
 
 class AppToolRegistry;
+struct AppToolResult;
 class AiCliNdjsonParser;
 struct AiCliInvocation;
 
@@ -90,6 +93,7 @@ public:
   ~NativeAiAgentRuntime() override;
 
   void setRegistry(AppToolRegistry *registry) { m_registry = registry; }
+  AppToolRegistry *registry() const { return m_registry; }
   void setRequestSenderForTest(RequestSender sender) { m_testSender = std::move(sender); }
   void setCliProcessRunnerForTest(CliProcessRunner runner) { m_testCliRunner = std::move(runner); }
 
@@ -189,6 +193,17 @@ private:
   void onStreamCompleted(int httpStatus, const QString &networkError);
   void processNextPendingTool();
   void executeToolAndAdvance(const ParsedToolCall &call, bool deniedByUser);
+  // GUI-thread tail of one executed tool (shared by the synchronous inline
+  // path and the asynchronous CAD-sandbox completion): append the outcome,
+  // advance the cursor and hop to the next pending tool. Token-guarded.
+  void completeToolExecution(const ParsedToolCall &call, const AppToolResult &res,
+                             const QString &displayResultOverride = {});
+  // Liveness flags of in-flight async tool completions. executeToolAndAdvance
+  // hands each callback a shared flag; ~NativeAiAgentRuntime flips them false
+  // so a sandbox finishing after this runtime died is dropped instead of
+  // touching freed members. Same-thread lifecycle: the queued completion and
+  // the destructor both run on the GUI thread, so the check is race-free.
+  void invalidatePendingToolCompletions();
   void finishTurn(bool isError);
   void abortActiveRequest();
   void settleCancelledToolCalls();
@@ -237,6 +252,9 @@ private:
   QList<ParsedToolCall> m_pendingTools;
   int m_pendingToolCursor = 0;
   QList<ConversationTurn::ToolOutcome> m_currentToolOutcomes;
+  // Liveness flags of in-flight async tool completions (see
+  // invalidatePendingToolCompletions).
+  std::vector<std::shared_ptr<std::atomic_bool>> m_activeToolGuards;
   bool m_waitingPermission = false;
   int m_waitingPermissionCallId = -1;
   bool m_visionDisabledForSession = false;

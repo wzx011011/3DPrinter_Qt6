@@ -90,6 +90,7 @@ qt_add_qml_module(owzx_qml
         panels/chat/AiThinkingCard.qml
         panels/chat/AiToolCard.qml
         panels/chat/AiPermissionCard.qml
+        panels/chat/AiCadStageCard.qml
         panels/chat/AiLiveActivityBar.qml
         panels/CadBuildTimelineBar.qml
         panels/CadParametricCard.qml

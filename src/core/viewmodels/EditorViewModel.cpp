@@ -1152,6 +1152,14 @@ QString EditorViewModel::measurePerpendicularDistanceText() const
 // does NOT instantiate the deleter at the header's point of incomplete type.
 EditorViewModel::~EditorViewModel()
 {
+  // Staged async CAD builds (方案 1): unregister as the service's placement
+  // host first so a placement arriving during teardown can never reach a
+  // half-destroyed editor.
+  if (m_cadStagingService)
+  {
+    m_cadStagingService->setStagingHost(nullptr);
+    m_cadStagingService = nullptr;
+  }
   // AU-1 review: cancel and detach instead of joining. The worker touches
   // only job copies + the shared cancel flag (never this object or
   // ProjectService), and the stopcondition lets it abandon the pack at the
