@@ -6470,7 +6470,19 @@ Note: buse température, plateau température et max volumetric vitesse signific
             <source>This change would move painted faces beyond filament %1.</source>
             <translation>Cette modification attribuerait aux faces peintes des numéros de filament supérieurs à %1.</translation>
         </message>
-    </context>
+        <message>
+        <source>Move instance</source>
+        <translation>Move instance</translation>
+    </message>
+    <message>
+        <source>Rotate instance</source>
+        <translation>Rotate instance</translation>
+    </message>
+    <message>
+        <source>Scale instance</source>
+        <translation>Scale instance</translation>
+    </message>
+</context>
     <context>
         <name>EnableLiteModeDialog</name>
         <message>
@@ -20256,6 +20268,10 @@ Remarque : une FlashAir avec un firmware 2.00.02 ou ultérieur et la fonction de
             <source>Unknown error</source>
             <translation>Erreur inconnue.</translation>
         </message>
+    <message>
+        <source>Instance Transform</source>
+        <translation>Transformation d'instance</translation>
+    </message>
 </context>
     <context>
         <name>RecenterDialog</name>

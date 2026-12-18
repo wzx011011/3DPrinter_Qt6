@@ -2653,15 +2653,26 @@ void AppToolTests::nativeAiRuntimeFallsBackFromVisionToTextOnHttp400() {
 
   QSignalSpy doneSpy(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
   QSignalSpy errSpy(&runtime, &OWzx::NativeAiAgentRuntime::chatError);
+  // The fixture plate is busy, so cad_build_parametric lands in Case B
+  // staging (方案 1); track the staged id for the cleanup below.
+  QSignalSpy stagedSpy(cad_.get(), &OWzx::CadParametricService::buildStaged);
 
   QVERIFY(runtime.sendMessage(QStringLiteral("Build a 30x20x10 box")));
-  QCOMPARE(doneSpy.size(), 1);
+  // The CAD sandbox runs on the async worker path (executeAsync): the turn
+  // settles through the event loop, never inside sendMessage.
+  QTRY_COMPARE_WITH_TIMEOUT(doneSpy.size(), 1, 90000);
   QCOMPARE(doneSpy.first().at(0).toBool(), false);
   QCOMPARE(errSpy.size(), 0);
   QCOMPARE(round, 3);
   QVERIFY2(sawImagePayload, "First follow-up turn must attach 4-view images");
   QVERIFY2(retriedWithoutImages, "Fallback retry must strip image_url blocks");
   QCOMPARE(finalAssistantText, QStringLiteral("FallbackBox built cleanly"));
+
+  // Dismiss the staged build so the shared cad_ fixture stays clean for the
+  // downstream cadStaging* slots (staged builds persist on the service).
+  for (const QVariantList &staged : stagedSpy)
+    cad_->dismissStagedBuild(staged.at(0).toString());
+  QCOMPARE(cad_->stagedBuildCount(), 0);
 }
 
 void AppToolTests::cadThreejsEngineSchemaAndSerializationRoundTrip() {

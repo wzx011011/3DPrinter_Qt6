@@ -3421,8 +3421,9 @@ void PrintHostServiceTests::flashforgeLocalApiAndSerialConsole()
     // StartPrint upload: M28 names the SIZE, the 4096-byte data chunks
     // stream without waiting, the 3s pause precedes M29, then M23 starts
     // (:428-510 / :411-426). Console lines: 4 connect + M28 + chunk + M29
-    // + M23 (the "\r\n" commands each add one empty echo line); the probe
-    // lines from test() are dropped first.
+    // + M23 (the "\r\n"-carrying connect/M29 commands each add one empty
+    // echo line; M28/M23 are bare upstream); the probe lines from test()
+    // are dropped first.
     console.commands.clear();
     OWzx::PrintHostUploadRequest req;
     req.sourcePath = source;
@@ -3447,9 +3448,12 @@ void PrintHostServiceTests::flashforgeLocalApiAndSerialConsole()
                           [] {}});
     loop.exec();
     QVERIFY2(finished, qPrintable(errorText));
-    // 4 connect commands + M28 + chunk + M29 + M23 (the "\r\n" commands
-    // each add one empty echo line to the raw stub record).
-    QTRY_COMPARE_WITH_TIMEOUT(console.commands.size(), 15, 8000);
+    // 4 connect commands + M28 + chunk + M29 + M23. Wire parity (upstream
+    // Flashforge.cpp:415/:463 + TCPConsole transmit_newline): the connect
+    // texts and ~M29 carry their own "\r\n" and the console appends "\n", so
+    // each yields one real line plus one empty echo line; ~M28 and ~M23 are
+    // bare upstream (no CRLF), and the raw chunk rides one line.
+    QTRY_COMPARE_WITH_TIMEOUT(console.commands.size(), 13, 8000);
     QStringList stripped;
     for (const QString &command : console.commands)
       if (!command.trimmed().isEmpty())
@@ -3491,7 +3495,13 @@ void PrintHostServiceTests::flashforgeLocalApiAndSerialConsole()
     loop2.exec();
     QVERIFY2(finished2, qPrintable(errorText2));
     QTRY_COMPARE_WITH_TIMEOUT(nonEmptyCount(), countBefore + 7, 8000);
-    QCOMPARE(console.commands.last().trimmed(), QStringLiteral("~M29"));
+    // ~M29 carries its own "\r\n" so an empty echo line trails it on the
+    // raw record; the save command itself is the last non-empty entry.
+    QString lastNonEmpty;
+    for (const QString &command : console.commands)
+      if (!command.trimmed().isEmpty())
+        lastNonEmpty = command.trimmed();
+    QCOMPARE(lastNonEmpty, QStringLiteral("~M29"));
   }
 }
 
@@ -3586,7 +3596,11 @@ void PrintHostServiceTests::elegooLinkOctoCcAndCc2Paths()
   // CC: the SDCP root probe, the chunked multipart with the md5/uuid
   // fields, then the WebSocket start (:445-452 / :727-890 / :1095-1230).
   {
+    // Full recorder reset: requestPaths alone leaves requestBodies aligned to
+    // the previous branch, so body assertions read the OctoPrint upload.
     stub.requestPaths.clear();
+    stub.requestHeads.clear();
+    stub.requestBodies.clear();
     OWzx::PrintHostConfig config;
     config.url = stub.baseUrl();
     config.apiKey = QStringLiteral("el-key");
@@ -3660,6 +3674,8 @@ void PrintHostServiceTests::elegooLinkOctoCcAndCc2Paths()
   // chunk upload with the octet-stream headers (:892-1030); no start print.
   {
     stub.requestPaths.clear();
+    stub.requestHeads.clear();
+    stub.requestBodies.clear();
     ws.received.clear();
     OWzx::PrintHostConfig config;
     config.url = stub.baseUrl(); // no apikey -> the default CC2 token

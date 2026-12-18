@@ -8218,14 +8218,18 @@ void QmlInteractiveUiTests::testPrintHostRoutesByHostType()
                .contains(QObject::tr("Mismatched type of print host: %1").arg(QStringLiteral("Klipper"))),
            qPrintable(spy.first().at(1).toString()));
 
-  // An unimplemented host stays honest.
+  // An unreachable host stays honest. Batch D (17/17 parity): SimplyPrint is
+  // fully implemented, so the route no longer answers with the factory-level
+  // "Upload to %1 is not implemented yet." — the real client probe runs and,
+  // with no linked token, fails with the client's own connection message
+  // (SimplyPrintHostClient::runTest empty-apiKey fast path).
   spy.clear();
   backend->testPrintHost(QStringLiteral("simplyprint"), stub.baseUrl(),
                          QString(), QString(), QString(), QString());
   QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
   QCOMPARE(spy.first().at(0).toBool(), false);
   QVERIFY2(spy.first().at(1).toString().contains(
-               BackendContext::tr("Upload to %1 is not implemented yet.").arg(QStringLiteral("SimplyPrint"))),
+               QObject::tr("Could not connect to SimplyPrint: %1").arg(QString())),
            qPrintable(spy.first().at(1).toString()));
 }
 

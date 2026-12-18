@@ -6470,7 +6470,19 @@ Zu hinzufügen Profile für mehr Drucker, gehen zu Drucker Auswahl</translation>
             <source>This change would move painted faces beyond filament %1.</source>
             <translation>Diese Änderung würde bemalten Flächen Filamentnummern über %1 zuweisen.</translation>
         </message>
-    </context>
+        <message>
+        <source>Move instance</source>
+        <translation>Move Instanz</translation>
+    </message>
+    <message>
+        <source>Rotate instance</source>
+        <translation>Rotate Instanz</translation>
+    </message>
+    <message>
+        <source>Scale instance</source>
+        <translation>Scale Instanz</translation>
+    </message>
+</context>
     <context>
         <name>EnableLiteModeDialog</name>
         <message>
@@ -20256,6 +20268,10 @@ Hinweis: FlashAir mit Firmware 2.00.02 oder neuer und aktivierter Upload-Funktio
             <source>Unknown error</source>
             <translation>Unbekannter Fehler.</translation>
         </message>
+    <message>
+        <source>Instance Transform</source>
+        <translation>Instanztransformation</translation>
+    </message>
 </context>
     <context>
         <name>RecenterDialog</name>

@@ -5547,7 +5547,19 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
             <source>Add primitive</source>
             <translation>添加标准模型</translation>
         </message>
-    </context>
+        <message>
+        <source>Move instance</source>
+        <translation>移动实例</translation>
+    </message>
+    <message>
+        <source>Rotate instance</source>
+        <translation>旋转实例</translation>
+    </message>
+    <message>
+        <source>Scale instance</source>
+        <translation>缩放实例</translation>
+    </message>
+</context>
     <context>
         <name>EnableLiteModeDialog</name>
         <message>
@@ -16288,6 +16300,10 @@ Note: FlashAir with firmware 2.00.02 or newer and activated upload function is r
             <source>Unknown error</source>
             <translation>未知错误。</translation>
         </message>
+    <message>
+        <source>Instance Transform</source>
+        <translation>实例变换</translation>
+    </message>
 </context>
     <context>
         <name>RecenterDialog</name>

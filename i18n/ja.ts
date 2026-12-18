@@ -6470,7 +6470,19 @@ Note: ノズル 温度, ベッド 温度 と 最大 volumetric 速度 significan
             <source>This change would move painted faces beyond filament %1.</source>
             <translation>この変更により、塗装した面に %1 を超えるフィラメント番号が割り当てられます。</translation>
         </message>
-    </context>
+        <message>
+        <source>Move instance</source>
+        <translation>Move インスタンス</translation>
+    </message>
+    <message>
+        <source>Rotate instance</source>
+        <translation>Rotate インスタンス</translation>
+    </message>
+    <message>
+        <source>Scale instance</source>
+        <translation>Scale インスタンス</translation>
+    </message>
+</context>
     <context>
         <name>EnableLiteModeDialog</name>
         <message>
@@ -20181,6 +20193,10 @@ Note: FlashAir with firmware 2.00.02 or newer and activated upload function is r
             <source>Unknown error</source>
             <translation>不明なエラーです。</translation>
         </message>
+    <message>
+        <source>Instance Transform</source>
+        <translation>インスタンス変換</translation>
+    </message>
 </context>
     <context>
         <name>RecenterDialog</name>

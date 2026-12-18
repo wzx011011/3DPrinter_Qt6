@@ -1044,8 +1044,11 @@ void FlashforgeHostClient::uploadSerial(
                                   return;
                                 }
                                 // start_print (:411-426): the M23 console.
+                                // Upstream startPrintCommand carries no
+                                // trailing CRLF (Flashforge.cpp:415) -- the
+                                // TCPConsole newline is appended on send.
                                 runConsole(consoleHost, port,
-                                           { QStringLiteral("~M23 0:/user/%1\r\n")
+                                           { QStringLiteral("~M23 0:/user/%1")
                                                  .arg(filename) },
                                            {}, {},
                                            [session](bool startOk,

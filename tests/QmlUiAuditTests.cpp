@@ -2440,10 +2440,18 @@ void QmlUiAuditTests::rhiViewportSelectionModifiersRouteThroughBackend()
                && preparePage.contains(QStringLiteral("root.editorVm.selectSourceObject(sourceIndex)")),
            "PreparePage must keep forwarding the plain pick to selectSourceObject");
   // S7: whitespace-normalized sequence lock — the plain-pick fallback emit
-  // must stay in the else branch, independent of indentation.
+  // must stay in the else branch, independent of indentation. PER-INSTANCE-SEL
+  // (multi-instance picking, 2026-12): the else branch keeps the legacy
+  // object-level emit first and adds the instance-row emit for rows > 0, so
+  // instance 0 stays on the object-level selection path.
   QVERIFY2(normalizedSource(viewportSource).contains(QStringLiteral(
-               "else emit objectPickedSource(m_pressPickedSourceObjectIndex);")),
-           "RhiViewport must keep emitting the plain objectPickedSource signal");
+               "} else { emit objectPickedSource(m_pressPickedSourceObjectIndex);")),
+           "RhiViewport must keep emitting the plain objectPickedSource signal "
+           "from the else branch");
+  QVERIFY2(normalizedSource(viewportSource).contains(QStringLiteral(
+               "if (m_pressPickedInstanceIndex > 0) emit objectPickedInstance(m_pressPickedSourceObjectIndex, m_pressPickedInstanceIndex);")),
+           "RhiViewport must emit objectPickedInstance after the object-level pick "
+           "for instance rows > 0 (instance 0 keeps the object-level path)");
 
   // (e) CVAS-EMPTYCLICK (upstream GLCanvas3D.cpp LeftUp empty-canvas branch):
   // a left click pressed and released on empty canvas deselects all. The
@@ -3877,15 +3885,30 @@ void QmlUiAuditTests::leftSidebarPresetControlsAreWiredAndHonest()
 
   // 2026-10-29 Orca parity (ParamsPanel::set_active_tab + show_object_list),
   // restored by user request after the revert: 对象 mode swaps the whole
-  // stack — the object tree shows above the params area at a FIXED slot
-  // (120px, internal scroll — the params top edge must never move), an
-  // object selection leads with the Frequent page, and a plate selection
-  // renders the single 盘参数设置 page in the SAME strip.
+  // stack — the object tree shows above the params area in a height-managed
+  // slot, an object selection leads with the Frequent page, and a plate
+  // selection renders the single 盘参数设置 page in the SAME strip.
+  // 2026-12 responsive revision (user feedback: 120px only showed 3–4 tree
+  // rows): the slot height is effectiveObjectListHeight — a responsive
+  // default clamped to [220, 340] (34% of the window) overridden by an
+  // explicit splitter drag (userObjectListHeight, clamped to [140, max]),
+  // and preferred/maximumHeight both bind it so the params area's top edge
+  // only moves when the user actually drags (or double-click resets).
   QVERIFY2(sidebar.contains(QStringLiteral("readonly property bool objectsMode"))
                && sidebar.contains(QStringLiteral("visible: root.objectsMode")),
            "LeftSidebar objects mode must show the object tree (Orca show_object_list)");
-  QVERIFY2(sidebar.contains(QStringLiteral("Layout.preferredHeight: root.objectsMode ? 120 : 0")),
-           "LeftSidebar tree slot must be a FIXED 120px (content-hugging slot made the params area jump)");
+  QVERIFY2(sidebar.contains(QStringLiteral("readonly property real effectiveObjectListHeight"))
+               && sidebar.contains(QStringLiteral("property real userObjectListHeight"))
+               && sidebar.contains(QStringLiteral("Layout.preferredHeight: root.objectsMode ? root.effectiveObjectListHeight : 0"))
+               && sidebar.contains(QStringLiteral("Layout.maximumHeight: root.objectsMode ? root.effectiveObjectListHeight : 0")),
+           "LeftSidebar tree slot must follow effectiveObjectListHeight via both preferred and "
+           "maximum height (responsive [220,340] default + draggable user override; a "
+           "content-hugging slot made the params area jump)");
+  QVERIFY2(sidebar.contains(QStringLiteral("objectName: \"objectListSplitter\""))
+               && sidebar.contains(QStringLiteral("cursorShape: Qt.SplitVCursor"))
+               && sidebar.contains(QStringLiteral("onDoubleClicked: root.userObjectListHeight = -1")),
+           "LeftSidebar must keep the draggable object-list splitter (drag writes "
+           "userObjectListHeight, double-click resets to the responsive default)");
   QVERIFY2(sidebar.contains(QStringLiteral("\"Frequent\""))
                && sidebar.contains(QStringLiteral("盘参数设置"))
                && sidebar.contains(QStringLiteral("visibleParamsTabs")),
@@ -4649,9 +4672,22 @@ void QmlUiAuditTests::rhiViewportThumbnailUsesSynchronizedCameraSnapshot()
            "Renderer must own a synchronized thumbnail camera snapshot");
   const int syncStart = rendererSource.indexOf(QStringLiteral("void RhiViewportRenderer::synchronize"));
   const int renderStart = rendererSource.indexOf(QStringLiteral("void RhiViewportRenderer::render("));
-  const int snapshot = rendererSource.indexOf(QStringLiteral("m_thumbnailCameraMvp = viewport->m_camera.fullProjection(1.0f) * m_cameraView"));
-  QVERIFY2(syncStart >= 0 && renderStart > syncStart && snapshot > syncStart && snapshot < renderStart,
-           "Thumbnail camera MVP must be copied during synchronize()");
+  // MP-THUMB layer 2 (multi-plate thumbnails, 2026-12): the snapshot is no
+  // longer a copy of the live viewport pose (fullProjection * m_cameraView
+  // aimed at the CURRENT plate, so non-current captures came out blank) —
+  // synchronize() now frames the CAPTURED plate's grid cell through the pure
+  // seam RhiViewport::thumbnailCameraMvpForPlate, for both the fresh dequeue
+  // and the re-arm path.
+  const int snapshot = rendererSource.indexOf(
+      QStringLiteral("m_thumbnailCameraMvp = RhiViewport::thumbnailCameraMvpForPlate("));
+  QVERIFY2(snapshot > syncStart && snapshot < renderStart,
+           "Thumbnail camera MVP must be plate-framed via thumbnailCameraMvpForPlate "
+           "during synchronize()");
+  QVERIFY2(rendererSource.indexOf(
+               QStringLiteral("m_thumbnailCameraMvp = RhiViewport::thumbnailCameraMvpForPlate("),
+               snapshot + 1) > snapshot,
+           "Both the fresh-dequeue and re-arm capture paths must frame their own "
+           "plate (MP-THUMB layer 2)");
   const int thumbnailStart = rendererSource.indexOf(QStringLiteral("void RhiViewportRenderer::renderThumbnailPass"));
   const int thumbnailEnd = rendererSource.indexOf(QStringLiteral("void RhiViewportRenderer::issueThumbnailReadback"));
   QVERIFY2(thumbnailStart >= 0 && thumbnailEnd > thumbnailStart,
@@ -5764,11 +5800,19 @@ void QmlUiAuditTests::rhiViewportThumbnailCaptureUsesRealReadback()
   QVERIFY2(!rendererSource.contains(QStringLiteral("resolveTexture")),
            "RhiViewportRenderer.cpp thumbnail path must not perform MSAA resolve (single-sample offscreen RT)");
 
-  // (4) Render-thread request queue mirrors synchronize() (THUMBCAP-03): the
-  //     renderer copies the item-side request and clears the item-side flag
-  //     (m_cameraDirty=false consumption pattern).
-  QVERIFY2(rendererSource.contains(QStringLiteral("viewport->m_thumbnailRequestPending = false")),
-           "RhiViewportRenderer.cpp synchronize() must clear the item-side request flag after copying");
+  // (4) Render-thread request queue mirrors synchronize() (THUMBCAP-03 + the
+  //     MP-THUMB FIFO revision): the item side now owns a deduplicated
+  //     FIFO capture queue; synchronize() drains exactly one queued request
+  //     per idle frame (takeFirst) — the old scalar flag overwrite dropped
+  //     every capture but the last — and prunes indices that fell out of
+  //     range after a plate delete.
+  QVERIFY2(rendererSource.contains(QStringLiteral("RhiViewport::pruneThumbnailQueue(viewport->m_thumbnailQueue"))
+               && rendererSource.contains(QStringLiteral("m_thumbnailQueue.takeFirst()")),
+           "RhiViewportRenderer.cpp synchronize() must drain ONE request per idle frame "
+           "from the deduplicated FIFO queue and prune out-of-range plates");
+  QVERIFY2(rendererSource.contains(QStringLiteral("m_thumbnailPlateIndex = request.plateIndex")),
+           "RhiViewportRenderer.cpp must copy the dequeued request triple into the "
+           "render-thread snapshot");
   QVERIFY2(rendererSource.contains(QStringLiteral("m_thumbnailRequestPending")),
            "RhiViewportRenderer.cpp must mirror the thumbnail request flag");
   QVERIFY2(rendererSource.contains(QStringLiteral("m_viewportItem")),
@@ -5800,9 +5844,16 @@ void QmlUiAuditTests::rhiViewportThumbnailCaptureUsesRealReadback()
            "RhiViewport.h must keep the lastThumbnailData Q_PROPERTY contract");
   QVERIFY2(viewportHeader.contains(QStringLiteral("void thumbnailCaptured();")),
            "RhiViewport.h must keep the thumbnailCaptured signal contract");
-  QVERIFY2(viewportSource.contains(QStringLiteral("m_thumbnailRequestPending = true")),
-           "RhiViewport::requestThumbnailCapture must set the render-thread request flag");
-  QVERIFY2(viewportSource.contains(QStringLiteral("m_thumbnailSize = qMax(32, size)")),
+  // MP-THUMB (multi-plate thumbnails, 2026-12): the scalar request slot became
+  // a deduplicated FIFO queue — requestThumbnailCapture enqueues a
+  // ThumbnailRequest (size still clamped to >= 32) and schedules a render;
+  // synchronize() drains one request per idle frame.
+  QVERIFY2(viewportSource.contains(QStringLiteral("thumbnailQueueContains(m_thumbnailQueue, request)"))
+               && viewportSource.contains(QStringLiteral("m_thumbnailQueue.append(request)"))
+               && viewportSource.contains(QStringLiteral("update();")),
+           "RhiViewport::requestThumbnailCapture must dedup-enqueue the capture "
+           "request and schedule a render");
+  QVERIFY2(viewportSource.contains(QStringLiteral("request.size = qMax(32, size)")),
            "RhiViewport::requestThumbnailCapture must clamp the thumbnail size to >= 32");
 }
 

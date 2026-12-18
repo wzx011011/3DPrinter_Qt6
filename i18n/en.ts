@@ -6450,7 +6450,19 @@ To add presets for more printers, go to Printer Selection</translation>
             <source>This change would move painted faces beyond filament %1.</source>
             <translation>This change would assign painted faces to filament numbers above %1.</translation>
         </message>
-    </context>
+        <message>
+        <source>Move instance</source>
+        <translation>Move instance</translation>
+    </message>
+    <message>
+        <source>Rotate instance</source>
+        <translation>Rotate instance</translation>
+    </message>
+    <message>
+        <source>Scale instance</source>
+        <translation>Scale instance</translation>
+    </message>
+</context>
     <context>
         <name>EnableLiteModeDialog</name>
         <message>
@@ -20101,6 +20113,10 @@ Note: FlashAir with firmware 2.00.02 or newer and activated upload function is r
             <source>Unknown error</source>
             <translation>Unknown error</translation>
         </message>
+    <message>
+        <source>Instance Transform</source>
+        <translation>Instance Transform</translation>
+    </message>
 </context>
     <context>
         <name>RecenterDialog</name>

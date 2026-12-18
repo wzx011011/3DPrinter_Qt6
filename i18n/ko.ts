@@ -6470,7 +6470,19 @@ Note: 노즐 온도, 베드 온도 및 최대 volumetric 속도 significantly af
             <source>This change would move painted faces beyond filament %1.</source>
             <translation>이렇게 변경하면 칠한 면에 %1보다 큰 필라멘트 번호가 할당됩니다.</translation>
         </message>
-    </context>
+        <message>
+        <source>Move instance</source>
+        <translation>Move 인스턴스</translation>
+    </message>
+    <message>
+        <source>Rotate instance</source>
+        <translation>Rotate 인스턴스</translation>
+    </message>
+    <message>
+        <source>Scale instance</source>
+        <translation>Scale 인스턴스</translation>
+    </message>
+</context>
     <context>
         <name>EnableLiteModeDialog</name>
         <message>
@@ -20181,6 +20193,10 @@ Note: FlashAir with firmware 2.00.02 or newer and activated upload function is r
             <source>Unknown error</source>
             <translation>알 수 없는 오류입니다.</translation>
         </message>
+    <message>
+        <source>Instance Transform</source>
+        <translation>인스턴스 변형</translation>
+    </message>
 </context>
     <context>
         <name>RecenterDialog</name>
