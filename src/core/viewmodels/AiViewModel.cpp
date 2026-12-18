@@ -130,11 +130,6 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
           [this](const QString &delta) {
             if (delta.isEmpty())
               return;
-            // Visible reply text means the thinking phase is over: fold the
-            // reasoning card before the answer bubble starts. The finalize
-            // helper flushes coalesced buffers first, so buffered tokens land
-            // on their rows before any state flips.
-            finalizeStreamingThinking();
             const int last = messageModel_.count() - 1;
             if (last >= 0) {
               QVariantMap entry = messageModel_.entryAt(last);
@@ -147,6 +142,14 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
                 return;
               }
             }
+            // First visible reply token of the turn: flush the coalesced
+            // reasoning tail onto its row and fold the card BEFORE the bubble
+            // opens (the finalize helper flushes coalesced buffers first, so
+            // buffered tokens land on their rows before any state flips).
+            // Running this per token would flush the assistant buffer on
+            // every delta and defeat the 50 ms coalescing — one dataChanged
+            // per token is the streaming CPU freeze this contract fixes.
+            finalizeStreamingThinking();
             // First token of the turn: create the streaming bubble instantly
             // (0 ms time-to-first-token).
             QVariantMap entry;

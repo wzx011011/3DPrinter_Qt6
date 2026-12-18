@@ -998,6 +998,19 @@ if(BUILD_TESTING)
     # Ensure Qt DLLs are on PATH when running tests via ctest
     get_target_property(_qt6_core_location Qt6::Core LOCATION)
     get_filename_component(_qt6_bin_dir "${_qt6_core_location}" DIRECTORY)
+    # PATH separator is ":" on Unix and ";" on Windows. A raw ";" used inside
+    # the quoted ENVIRONMENT value is CMake's list separator: it silently
+    # split the property into two entries, leaving tests with a Qt-bin-only
+    # PATH (QStandardPaths::findExecutable, e.g. "echo" in the AI CLI backend
+    # tests, then finds nothing). Escape the inherited PATH's own separators
+    # on Windows so the value stays a single ENVIRONMENT list element.
+    if(WIN32)
+        string(REPLACE ";" "\\;" _owzx_inherited_path "$ENV{PATH}")
+        set(_owzx_path_sep "\\;")
+    else()
+        set(_owzx_inherited_path "$ENV{PATH}")
+        set(_owzx_path_sep ":")
+    endif()
 
     qt_add_executable(E2EWorkflowTests tests/E2EWorkflowTests.cpp
         src/qml_gui/qml_assets.qrc
@@ -1015,7 +1028,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME E2EWorkflowTests COMMAND E2EWorkflowTests)
     set_tests_properties(E2EWorkflowTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     qt_add_executable(ViewModelSmokeTests tests/ViewModelSmokeTests.cpp
@@ -1046,7 +1059,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ViewModelSmokeTests COMMAND ViewModelSmokeTests)
     set_tests_properties(ViewModelSmokeTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # X1 (2026-10-15): 服务接口缝接口级单测——mock 实现数据面窄接口
@@ -1067,7 +1080,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ServiceSeamTests COMMAND ServiceSeamTests)
     set_tests_properties(ServiceSeamTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # 创想云配置层与 HTTP 封装单测（feature/cloud-model-library M1）：
@@ -1085,7 +1098,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME CrealityCloudConfigTests COMMAND CrealityCloudConfigTests)
     set_tests_properties(CrealityCloudConfigTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # 创想云账号面单测（feature/cloud-model-library M2）：OAuthCallbackServer
@@ -1103,7 +1116,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME CrealityCloudServiceTests COMMAND CrealityCloudServiceTests)
     set_tests_properties(CrealityCloudServiceTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # 云模型下载器单测（feature/cloud-model-library M4）：回环 HTTP stub 上的
@@ -1119,7 +1132,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ModelDownloadServiceTests COMMAND ModelDownloadServiceTests)
     set_tests_properties(ModelDownloadServiceTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # LAN 发现/探测单测（feature/lan-printers L1）：合成 mDNS 报文解析、
@@ -1136,7 +1149,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME LanDiscoveryTests COMMAND LanDiscoveryTests)
     set_tests_properties(LanDiscoveryTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # LAN 设备服务单测（feature/lan-printers L2）：持久化往返、未连接诚实
@@ -1153,7 +1166,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME MoonrakerDeviceServiceTests COMMAND MoonrakerDeviceServiceTests)
     set_tests_properties(MoonrakerDeviceServiceTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # 5.2 Print Host batch A/B: the 17-row capability table vs the live
@@ -1172,7 +1185,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME PrintHostServiceTests COMMAND PrintHostServiceTests)
     set_tests_properties(PrintHostServiceTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # AI 控制面回归（OWzx-only，docs/ai-control.md）：headless 服务栈 +
@@ -1191,7 +1204,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME AppToolTests COMMAND AppToolTests)
     set_tests_properties(AppToolTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
         TIMEOUT 120
     )
 
@@ -1202,7 +1215,7 @@ if(BUILD_TESTING)
     )
     add_test(NAME QmlUiAuditTests COMMAND QmlUiAuditTests)
     set_tests_properties(QmlUiAuditTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # Q14 (audit 2026-10-10 ④): QML behavior smoke suite — the first engine-
@@ -1243,7 +1256,7 @@ if(BUILD_TESTING)
     )
     add_test(NAME QmlSmokeTests COMMAND QmlSmokeTests)
     set_tests_properties(QmlSmokeTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
         TIMEOUT 300
     )
 
@@ -1270,7 +1283,7 @@ if(BUILD_TESTING)
     )
     add_test(NAME QmlInteractiveUiTests COMMAND QmlInteractiveUiTests)
     set_tests_properties(QmlInteractiveUiTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
         TIMEOUT 300
     )
 
@@ -1313,7 +1326,7 @@ if(BUILD_TESTING)
         )
         add_test(NAME VisualRegressionTests COMMAND VisualRegressionTests)
         set_tests_properties(VisualRegressionTests PROPERTIES
-            ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+            ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
             TIMEOUT 600
         )
     endif()
@@ -1351,7 +1364,7 @@ if(BUILD_TESTING)
     target_link_libraries(PrepareSceneDataTests PRIVATE Qt6::Test Qt6::Core Qt6::Gui owzx_meshopt)
     add_test(NAME PrepareSceneDataTests COMMAND PrepareSceneDataTests)
     set_tests_properties(PrepareSceneDataTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # Phase 65: pure-math gizmo pick/drag library unit tests (GMATH-01/02/03).
@@ -1377,7 +1390,7 @@ if(BUILD_TESTING)
     target_link_libraries(GizmoMathTests PRIVATE Qt6::Test Qt6::Core Qt6::Gui)
     add_test(NAME GizmoMathTests COMMAND GizmoMathTests)
     set_tests_properties(GizmoMathTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # X3: faithful upstream FlushVolCalc + FlushVolPredictor port (embedded
@@ -1391,7 +1404,7 @@ if(BUILD_TESTING)
     target_link_libraries(FlushVolCalculatorTests PRIVATE Qt6::Test Qt6::Core)
     add_test(NAME FlushVolCalculatorTests COMMAND FlushVolCalculatorTests)
     set_tests_properties(FlushVolCalculatorTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # v5.16 (NAVIGATOR): 3D navigator cube math tests (hit-test grid, snap
@@ -1406,7 +1419,7 @@ if(BUILD_TESTING)
     target_link_libraries(NavigatorCubeTests PRIVATE Qt6::Test Qt6::Core Qt6::Gui)
     add_test(NAME NavigatorCubeTests COMMAND NavigatorCubeTests)
     set_tests_properties(NavigatorCubeTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # P14 (CAM-PARITY): upstream camera behavior lock (quaternion
@@ -1421,7 +1434,7 @@ if(BUILD_TESTING)
     target_link_libraries(CameraParityTests PRIVATE Qt6::Test Qt6::Core Qt6::Gui)
     add_test(NAME CameraParityTests COMMAND CameraParityTests)
     set_tests_properties(CameraParityTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # Phase 72: precise object picking tests. Standalone target that exercises
@@ -1458,7 +1471,7 @@ if(BUILD_TESTING)
 
     add_test(NAME ObjectPickingTests COMMAND ObjectPickingTests)
     set_tests_properties(ObjectPickingTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     qt_add_executable(ViewportContextMenuTests tests/ViewportContextMenuTests.cpp)
@@ -1472,7 +1485,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ViewportContextMenuTests COMMAND ViewportContextMenuTests)
     set_tests_properties(ViewportContextMenuTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # Phase 66: gizmo geometry builder snapshot tests (GGEO-01/02/03). Pins
@@ -1496,7 +1509,7 @@ if(BUILD_TESTING)
     target_link_libraries(GizmoGeometryTests PRIVATE Qt6::Test Qt6::Core Qt6::Gui)
     add_test(NAME GizmoGeometryTests COMMAND GizmoGeometryTests)
     set_tests_properties(GizmoGeometryTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # Batch 3A (Core 3D Preview): pure toolpath geometry lock. Stadium bead
@@ -1519,7 +1532,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME PreviewToolpathGeometryTests COMMAND PreviewToolpathGeometryTests)
     set_tests_properties(PreviewToolpathGeometryTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # PartPlate geometry + multi-plate arrangement tests (v3.2 Phase 29).
@@ -1542,7 +1555,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME PartPlateTests COMMAND PartPlateTests)
     set_tests_properties(PartPlateTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # S5 (audit 2026-10-10 ch.4): permanent behavior locks for the first
@@ -1568,7 +1581,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ProjectMirrorTests COMMAND ProjectMirrorTests)
     set_tests_properties(ProjectMirrorTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # Phase 67: gizmo state wiring tests (GWIRE-02). Verifies the free
@@ -1604,7 +1617,7 @@ if(BUILD_TESTING)
     target_link_libraries(GizmoStateWiringTests PRIVATE Qt6::Test Qt6::Core Qt6::Gui owzx_meshopt)
     add_test(NAME GizmoStateWiringTests COMMAND GizmoStateWiringTests)
     set_tests_properties(GizmoStateWiringTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # Phase 55-01 Wave 0: ;TYPE: parser / view-mode scaffold for Plan 02.
@@ -1631,7 +1644,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME PreviewParserTests COMMAND PreviewParserTests)
     set_tests_properties(PreviewParserTests PROPERTIES
-        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
     # PerfBench (PERF): stage-level headless benchmark of the real pipeline
@@ -1892,7 +1905,7 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         add_dependencies(CliTests owzx-cli)
         add_test(NAME CliTests COMMAND CliTests)
         set_tests_properties(CliTests PROPERTIES
-            ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+            ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
             TIMEOUT 300
         )
     endif()

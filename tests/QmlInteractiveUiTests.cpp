@@ -9940,12 +9940,22 @@ void QmlInteractiveUiTests::aiLiveActivityThinkingAndDraftCardsFlow()
         return thinkingRow >= 0 && toolRow >= 0;
       }(),
       5000);
-  auto *thinkingCard =
-      find(QStringLiteral("aiThinkingCard_%1").arg(thinkingRow));
-  QVERIFY(thinkingCard != nullptr && thinkingCard->isVisible());
+  // Delegate creation/effective visibility can lag the model row by one
+  // event-loop iteration under full-suite load; poll the visual tree like
+  // the row check above instead of reading a fixed pointer once.
+  QTRY_VERIFY_WITH_TIMEOUT(
+      [&]() {
+        auto *thinkingCard = find(QStringLiteral("aiThinkingCard_%1").arg(thinkingRow));
+        return thinkingCard != nullptr && thinkingCard->isVisible();
+      }(),
+      5000);
   // The tool card opens in the drafting state with live KB bytes.
-  auto *toolCard = find(QStringLiteral("aiToolCard_%1").arg(toolRow));
-  QVERIFY(toolCard != nullptr && toolCard->isVisible());
+  QTRY_VERIFY_WITH_TIMEOUT(
+      [&]() {
+        auto *toolCard = find(QStringLiteral("aiToolCard_%1").arg(toolRow));
+        return toolCard != nullptr && toolCard->isVisible();
+      }(),
+      5000);
   QTRY_VERIFY_WITH_TIMEOUT(
       entryAt(toolRow).value(QStringLiteral("draftBytes")).toInt() >= 2000, 5000);
   // The thinking row auto-collapsed the moment drafting started.
@@ -9979,6 +9989,8 @@ void QmlInteractiveUiTests::aiLiveActivityThinkingAndDraftCardsFlow()
 
   // Click the thinking card header to expand, click again to fold. Heights
   // are compared against the folded height measured after the auto-collapse.
+  auto *thinkingCard = find(QStringLiteral("aiThinkingCard_%1").arg(thinkingRow));
+  QVERIFY(thinkingCard != nullptr);
   const qreal foldedHeight = thinkingCard->height();
   QVERIFY(foldedHeight > 0);
   auto *thinkingToggle =
@@ -10065,52 +10077,60 @@ void QmlInteractiveUiTests::aiStreamingCoalescingStagedBurst()
 
   int round = 0;
   auto *runtimeForTimers = aiRuntime;
+  // The real transport finishes every HTTP stream, and the runtime only
+  // executes tools from onStreamCompleted — so each fake request must end
+  // with onFinished or the turn stalls forever. Request 1 spans two stages
+  // (thinking flood at 40 ms, then tool_use + finish at 280 ms); request 2
+  // spans the streamed text (320 ms) and its end_turn + finish (360 ms).
+  const QByteArray toolUseStream =
+      "event: content_block_start\n"
+      "data: {\"type\":\"content_block_start\",\"index\":1,"
+      "\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_burst\","
+      "\"name\":\"get_app_state\",\"input\":{}}}\n\n"
+      "event: content_block_delta\n"
+      "data: {\"type\":\"content_block_delta\",\"index\":1,"
+      "\"delta\":{\"type\":\"input_json_delta\","
+      "\"partial_json\":\"{\\\"detail\\\":true}\"}}\n\n"
+      "event: message_delta\n"
+      "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n";
+  const QByteArray answerStartStream =
+      "event: content_block_start\n"
+      "data: {\"type\":\"content_block_start\",\"index\":0,"
+      "\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+      "event: content_block_delta\n"
+      "data: {\"type\":\"content_block_delta\",\"index\":0,"
+      "\"delta\":{\"type\":\"text_delta\",\"text\":\"回答\"}}\n\n";
+  const QByteArray answerEndStream =
+      "event: content_block_delta\n"
+      "data: {\"type\":\"content_block_delta\",\"index\":0,"
+      "\"delta\":{\"type\":\"text_delta\",\"text\":\"已生成\"}}\n\n"
+      "event: message_delta\n"
+      "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n";
   aiRuntime->setRequestSenderForTest(
       [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
           const QByteArray &,
           OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
           OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
           -> OWzx::NativeAiAgentRuntime::AbortCallback {
-        const int cur = ++round;
-        QByteArray chunk;
-        bool finishAfter = false;
-        if (cur == 1) {
-          chunk = thinkingChunk;
-        } else if (cur == 2) {
-          chunk = "event: content_block_start\n"
-                  "data: {\"type\":\"content_block_start\",\"index\":1,"
-                  "\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_burst\","
-                  "\"name\":\"get_app_state\",\"input\":{}}}\n\n"
-                  "event: content_block_delta\n"
-                  "data: {\"type\":\"content_block_delta\",\"index\":1,"
-                  "\"delta\":{\"type\":\"input_json_delta\","
-                  "\"partial_json\":\"{\\\"detail\\\":true}\"}}\n\n"
-                  "event: message_delta\n"
-                  "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n";
-          finishAfter = true;
-        } else if (cur == 3) {
-          chunk = "event: content_block_start\n"
-                  "data: {\"type\":\"content_block_start\",\"index\":0,"
-                  "\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
-                  "event: content_block_delta\n"
-                  "data: {\"type\":\"content_block_delta\",\"index\":0,"
-                  "\"delta\":{\"type\":\"text_delta\",\"text\":\"回答\"}}\n\n";
+        // The thinking-only stage lands well inside the mid-stream assertion
+        // window; the tool_use stage (280 ms) and everything after are spaced
+        // past it so the flush-timer observation cannot race them.
+        const auto deliver = [onChunk, onFinished, runtimeForTimers](
+                                 int delayMs, const QByteArray &chunk, bool finishAfter) {
+          QTimer::singleShot(delayMs, runtimeForTimers,
+                             [onChunk, onFinished, chunk, finishAfter]() {
+                               onChunk(chunk);
+                               if (finishAfter)
+                                 onFinished(200, {});
+                             });
+        };
+        if (++round == 1) {
+          deliver(40, thinkingChunk, false);
+          deliver(280, toolUseStream, true);
         } else {
-          chunk = "event: content_block_delta\n"
-                  "data: {\"type\":\"content_block_delta\",\"index\":0,"
-                  "\"delta\":{\"type\":\"text_delta\",\"text\":\"已生成\"}}\n\n"
-                  "event: message_delta\n"
-                  "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n";
-          finishAfter = true;
+          deliver(320, answerStartStream, false);
+          deliver(360, answerEndStream, true);
         }
-        // Stage 1 early (40 ms); later stages spaced past the mid-stream
-        // assertion window so the flush-timer observation cannot race them.
-        const int delay = cur == 1 ? 40 : 200 + 40 * cur;
-        QTimer::singleShot(delay, runtimeForTimers, [onChunk, onFinished, chunk, finishAfter]() {
-          onChunk(chunk);
-          if (finishAfter)
-            onFinished(200, {});
-        });
         return {};
       });
 
@@ -10196,7 +10216,11 @@ void QmlInteractiveUiTests::aiStreamingCoalescingStagedBurst()
   auto *assistantText = find(QStringLiteral("aiAssistantText_%1").arg(assistantRow));
   QVERIFY(assistantText != nullptr);
   QCOMPARE(textFormatKey(assistantText), QStringLiteral("MarkdownText"));
-  QCOMPARE(assistantText->property("text").toString(), QStringLiteral("回答已生成"));
+  // Reading `text` back from a MarkdownText TextEdit re-serializes the
+  // imported document, and Qt terminates the final paragraph with a blank
+  // line; the entry-level text above asserts the lossless model payload.
+  QCOMPARE(assistantText->property("text").toString(),
+           QStringLiteral("回答已生成\n\n"));
   QCOMPARE(resetSpy.size(), 0);
   QCOMPARE(insertSpy.size(), 4); // user + thinking + draft card + assistant
   QVERIFY2(changedSpy.size() <= 25,
@@ -10260,13 +10284,15 @@ void QmlInteractiveUiTests::aiStreamingExtremeFloodStress()
   QSignalSpy draftSpy(aiRuntime, &OWzx::NativeAiAgentRuntime::toolDraftProgress);
   QSignalSpy answerSpy(aiRuntime, &OWzx::NativeAiAgentRuntime::assistantDelta);
 
-  // Round 1: 2000 thinking deltas (12 KB trace), then a 128 KB tool-argument
-  // draft delivered as 500 parser-threshold partials, then stop_reason
-  // tool_use. Round 2: 1000 assistant deltas (12 KB answer) + end_turn.
+  // Round 1: 2000 thinking deltas (12 KB trace), then a 144 KB tool-argument
+  // draft delivered as 500 partials of exactly kPartialBytes (288) bytes —
+  // every partial at or above the parser's 256-byte draft-emit interval, so
+  // each emits exactly one toolDraftProgress — then stop_reason tool_use.
+  // Round 2: 1000 assistant deltas (12 KB answer) + end_turn.
   constexpr int kThinkingEvents = 2000;
   constexpr int kDraftPartials = 500;
   constexpr int kAnswerEvents = 1000;
-  constexpr int kPartialBytes = 256;
+  constexpr int kPartialBytes = 288;
   const QString thinkingUnit = QStringLiteral("思考链");
   const QString thinkingDelta = thinkingUnit.repeated(2); // 6 chars per event
   const QString answerUnit = QStringLiteral("答复推进");
@@ -10316,7 +10342,11 @@ void QmlInteractiveUiTests::aiStreamingExtremeFloodStress()
     } else {
       raw = QString(kPartialBytes, QLatin1Char('x'));
     }
-    xFed += raw.size();
+    // The first partial's JSON head is not part of the 'x' payload budget:
+    // count only its x characters so the last partial lands exactly on
+    // kPartialBytes and the whole argument totals kDraftPartials *
+    // kPartialBytes bytes.
+    xFed += i == 0 ? raw.size() - argHead.size() : raw.size();
     round1 += inputJsonDeltaEvent(raw);
   }
   round1 += "event: message_delta\n"
@@ -12504,7 +12534,12 @@ void QmlInteractiveUiTests::cadModelingTimelineAndProviderPresets()
   QTRY_VERIFY_WITH_TIMEOUT(
       find("aiProviderPresetCombo") && find("aiProviderPresetCombo")->isVisible(), 5000);
   auto *presetCombo = find("aiProviderPresetCombo");
-  QCOMPARE(presetCombo->property("count").toInt(), 8);
+  QCOMPARE(presetCombo->property("count").toInt(), 11); // 8 HTTP + 3 local CLI presets
+  // The local CLI presets occupy the tail: selecting one switches the
+  // transport protocol instead of pointing at an HTTP endpoint.
+  QVERIFY(QMetaObject::invokeMethod(presetCombo, "activated", Q_ARG(int, 8)));
+  QCOMPARE(settings->property("aiProtocol").toString(), QStringLiteral("codex-cli"));
+  QCOMPARE(settings->property("aiModel").toString(), QStringLiteral("gpt-6.3-astra"));
   QVERIFY(QMetaObject::invokeMethod(presetCombo, "activated", Q_ARG(int, 2)));
   QCOMPARE(settings->property("aiBaseUrl").toString(),
            QStringLiteral("https://api.deepseek.com/v1"));
