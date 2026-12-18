@@ -62,13 +62,16 @@ EmberSlice（烬切）以久经验证的 **OrcaSlicer `v2.5.3`（`libslic3r`）*
 - **交互式 `PARAMS` 滑块**：脚本自带滑块模式定义；在侧栏实时调尺寸，模型即时重建。
 - **分步时间轴 HUD**：每道工序都可在中央 3D 视口逐步回放（`CadBuildTimelineBar`），切片或重建前自动恢复终态几何体。
 - **`.3mf` 持久化**：参数化脚本与参数随工程一同保存（`Metadata/owzx_parametric_cad.json`）。
-- **自带模型**：任何 **OpenAI 兼容或 Anthropic 兼容的 HTTP 端点**都能用，内置 8 组服务商快捷预设（智谱 GLM、DeepSeek、通义千问、Claude、OpenAI、Gemini、本地 Ollama）。仅绑定本机回环的 **MCP HTTP 服务器**（Bearer Token 鉴权）还能让 Claude Code、Cursor 等外部客户端驱动同一套工具注册表。
+- **自带模型**：任何 **OpenAI 兼容或 Anthropic 兼容的 HTTP 端点**都能用，内置智谱 GLM、DeepSeek、通义千问、Claude、OpenAI、Gemini、本地 Ollama 的一键预设。仅绑定本机回环的 **MCP HTTP 服务器**（Bearer Token 鉴权）还能让 Claude Code、Cursor 等外部客户端驱动同一套工具注册表。
+- **本机官方 CLI 后端——零 API Key**：不走 HTTP 密钥时，代理可以直接驱动本机已登录的官方 CLI——**Codex CLI**（`codex exec --json`）、**Claude Code CLI**（`claude -p --output-format stream-json --verbose`）与 **Antigravity CLI**（`agy -p --output-format stream-json`）——只使用其文档化的公开流式接口。CLI 回合经确定性工具调用封装，与 HTTP 回合抵达完全相同的工具注册表和权限门禁（`AiCliAdapter`）。
+- **四层实时过程 UI，极限负载加固**：可折叠的流式思考卡片、带 KB 进度与尾部预览的工具脚本起草卡片、带计时器的底部活动栏，实时呈现每个回合。流式增量经 50 ms 定时器合并（约 20 Hz 上限，每个回合边界无损落盘），终结 O(N²) 字形整形；`DelegateChooser` 单卡片行把每行转录实例化的 QML 对象从 50 个降到 3–16 个（约减 83%）。
+- **模块化 AI 技术栈**：SSE 解码（`AiSseParsers`）、CLI 传输（`AiCliAdapter`）、系统提示词（`AiSystemPrompt`）与领域工具单元（`AiSceneTools` / `AiPresetSliceTools` / `AiCadTools`）各自独立；`CadSandboxRunner` + `CadProjectPersistence` 支撑 CAD 闭环，五个单卡片组件（`panels/chat/Ai*.qml`）支撑聊天界面。
 - **125 个所见即所得的进程内工具**（`AppToolRegistry`）：选择、变换、排版、预设、切片、导出——破坏性操作必须在聊天里确认。全部在应用进程内运行：无 Python 附属进程，无 WebEngine。
 
 ### 多品牌局域网打印与诚实的 Orca 互通
 
 - **上游 17 个 PrintHost 协议中 12 个**具备真实异步客户端：Moonraker/Klipper、OctoPrint、PrusaLink、PrusaConnect、Duet（RRF + DSF）、CrealityPrint、Repetier、Obico、AstroBox、MKS、ESP3D、FlashAir。其余 5 个（UltiMaker、Flashforge、SimplyPrint、ElegooLink、3DPrinterOS）如实标注为尚未实现。
-- **通用 Klipper/Moonraker 发现**：mDNS 扫描 + `/server/info` 回退探测，真实局域网模式默认开启，并经 `/server/webcams/list` 自动发现摄像头。
+- **通用 Klipper/Moonraker 发现，默认开启**：设备监控页默认进入真实局域网 `moonraker` 模式——mDNS 扫描 + `/server/info` 回退探测，并经 `/server/webcams/list` 自动发现摄像头——与创想局域网协议并存。
 - **安全的预设互通**：导入官方 `.orca_bundle` / `.orca_printer` / JSON 预设包时会剥离可执行的 `post_process` 脚本（仅载入文件不会获得执行权），同时保留 `filament_colour` 往返；导出会剥离打印主机凭据。
 - **跨卷原子导出**：修复 macOS 上 SMB/exFAT/FAT32 卷 `renamex_np(RENAME_EXCL)` 失败的真实缺陷，已在真实挂载的 SMB 卷上验证。
 - **诚实说明**：每个 PrintHost 客户端都经本地回环夹具验证（真实 TCP 服务、Digest 认证、WebSocket 启动链——`PrintHostServiceTests` 24/24）。跨社区打印机的真机验证**仍在推进**，物理打印机固件联调目前属于暂缓项——见[当前状态与路线图](#诚实状态与路线图)。
@@ -76,12 +79,13 @@ EmberSlice（烬切）以久经验证的 **OrcaSlicer `v2.5.3`（`libslic3r`）*
 <a id="实机效果展示"></a>
 ## 实机效果展示
 
-Release 构建在 QRhi **Metal**（Apple Silicon）上的真实画面：
+Release 构建在 QRhi **Metal**（Apple Silicon）上的真实画面，烬切陶土橙主题：
 
-| 500 万面球体 · QRhi Studio PBR | GPU 实例化刀路预览 | 悬挑塔 · 纹理 PEI 板 |
-|---|---|---|
-| ![Metal 视口中的 500 万面球体](docs/assets/showcase/prepare_5m_metal.png) | ![Metal 上的实例化刀路预览](docs/assets/showcase/preview_instanced_metal.png) | ![Metal 视口中的悬挑塔](docs/assets/showcase/prepare_tower_metal.png) |
-| 分块 GPU 缓存 + 视锥剔除 + Studio PBR 与柔和地面阴影 + 空间 LOD。 | `mmap` 解析器 → 32 字节/段硬件实例化 + O(1) UBO LUT 换色。 | 原生 QML 工作台 + 纹理 K1C PEI 板 + 并行 Binned-SAH BVH 拾取。 |
+| ![AI 参数化正齿轮与 PARAMS 滑块（Metal）](docs/assets/showcase/emberslice_ai_cad_gear_metal.png)<br>**AI 参数化建模 · 实时 `PARAMS` 滑块** | ![AI 四视图自检缩略图（Metal）](docs/assets/showcase/emberslice_ai_cad_quadview_metal.png)<br>**闭环 VLM 自检 · 四视图缩略图** |
+|---|---|
+| 一句提示 → OpenCASCADE B-Rep 正齿轮（水密 STL + 精确 STEP），在侧栏拖滑块（齿数、模数、轴孔……）即时重建；聊天内时间轴 HUD 可逐步回放每道工序（图为第 4/4 步）。 | 每步建模都渲染成确定性的四视图离屏图像集，先经视觉模型复核再采纳。 |
+| ![AI 参数化耳机挂钩（Metal）](docs/assets/showcase/emberslice_ai_cad_hook_metal.png)<br>**AI 参数化挂钩 · 追问续建（v2）** | ![准备工作台与进程内 AI 助手（Metal）](docs/assets/showcase/emberslice_prepare_ai_metal.png)<br>**准备工作台 · 进程内 AI 助手** |
+| 一句追问追加桌面耳机挂钩；拖动暴露出的滑块模式（桌面厚度、挂钩宽度、壁厚、托臂）实时重建。 | 原生 QML 工作台铺在纹理 K1C PEI 板上——助手提供一键切片提示词，背后是 125 个所见即所得的进程内工具（无附属进程、无 WebEngine）。 |
 
 <a id="实测性能"></a>
 ## 实测性能
@@ -123,7 +127,7 @@ flowchart LR
   subgraph CORE["核心服务（src/core）"]
     ENGINE["libslic3r 切片引擎 — OrcaSlicer v2.5.3 + 补丁系列 0021–0029"]
     CAD["双引擎 CAD 沙箱 — build123d（B-Rep）· Three.js + Manifold3D（WASM CSG）"]
-    AI["原生 AI 运行时 — 125 个进程内工具 · OpenAI/Anthropic HTTP · 回环 MCP 服务器"]
+    AI["原生 AI 运行时 — 125 个进程内工具 · HTTP + 本机官方 CLI · 回环 MCP 服务器"]
     HOST["PrintHost 与局域网 — 12/17 协议 · mDNS · 摄像头探测"]
     SVC["预设 · 工程 · 导出服务"]
   end
@@ -214,7 +218,7 @@ python3 scripts/perf/gen_benchmark_models.py build/perf_models
 **当前已验证可用**（证据链接见 [`docs/源码对照迁移任务追踪.md`](docs/源码对照迁移任务追踪.md)，MAC-77 → MAC-81）：
 
 - 完整离线切片栈：多盘工程、支撑、逐对象设置、高度范围、校准全家桶（回抽 / 压力提前 / 流量 / 输入整形 / 温度塔）、撤销重做、崩溃恢复、工程保存重开、无头 CLI。
-- 双引擎 AI 参数化建模，含 VLM 自检、参数滑块、时间轴 HUD 与 `.3mf` 持久化。
+- 双引擎 AI 参数化建模，含 VLM 自检、参数滑块、时间轴 HUD 与 `.3mf` 持久化；本机官方 CLI 后端（Codex / Claude Code / Antigravity）与合并流式增量的实时聊天 UI。
 - 12/17 PrintHost 协议（回环验证）、通用 Klipper/Moonraker 发现 + 摄像头探测、与 OrcaSlicer 的预设互通、SMB/exFAT 原子导出。
 - MAC-81 发布门禁：30/30 CTest 套件（1,417 项 QtTest，0 失败 / 0 跳过）、CAD 沙箱 11/11、六语严格审计 3,925/3,925、PerfBench 零回归、DMG 隔离安装验证（SHA-256 校验的 `EmberSlice-macos-arm64.dmg`，283 个 arm64 Mach-O，离线 CLI 全链路）。
 
@@ -234,7 +238,7 @@ python3 scripts/perf/gen_benchmark_models.py build/perf_models
 | [docs/performance-comparison.md](docs/performance-comparison.md) | 测量边界、双端 CLI 方法、原始记录位置 |
 | [docs/源码对照迁移任务追踪.md](docs/源码对照迁移任务追踪.md) | 各领域现状、里程碑证据（MAC-77 → MAC-81）、暂缓项 |
 | [docs/架构说明.md](docs/架构说明.md) | 分层架构、目录组织、服务边界、线程模型 |
-| [docs/ai-control.md](docs/ai-control.md) | 原生 AI 运行时、125 工具注册表、MCP 服务器、服务商配置 |
+| [docs/ai-control.md](docs/ai-control.md) | 原生 AI 运行时、125 工具注册表、HTTP + 本机 CLI 后端、MCP 服务器、服务商配置 |
 | [docs/LAN打印机接入.md](docs/LAN打印机接入.md) | 局域网打印机接入（Moonraker/创想协议、设备发现） |
 | [docs/上游基线与功能矩阵.md](docs/上游基线与功能矩阵.md) | 上游钉版、引擎补丁清单、模块对照矩阵 |
 | [docs/benchmarks/README.md](docs/benchmarks/README.md) | 历史场景实测与阶段耗时 |

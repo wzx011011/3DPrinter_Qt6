@@ -62,13 +62,16 @@ The agent loop around both engines:
 - **Interactive `PARAMS` sliders**: scripts expose a slider schema; you retune dimensions live in the sidebar and the model rebuilds.
 - **Step-by-step timeline HUD**: every modeling step replays in the central 3D viewport (`CadBuildTimelineBar`), with automatic restore of the final geometry before slicing or rebuilds.
 - **`.3mf` persistence**: parametric scripts and parameters travel inside the project (`Metadata/owzx_parametric_cad.json`).
-- **Bring your own model**: any **OpenAI-compatible or Anthropic-compatible HTTP endpoint** works, with 8 one-click provider presets (Zhipu GLM, DeepSeek, Qwen, Claude, OpenAI, Gemini, local Ollama). A loopback-only **MCP HTTP server** (Bearer-token auth) lets external clients such as Claude Code or Cursor drive the same tool registry.
+- **Bring your own model**: any **OpenAI-compatible or Anthropic-compatible HTTP endpoint** works, with one-click presets for Zhipu GLM, DeepSeek, Qwen, Claude, OpenAI, Gemini and local Ollama. A loopback-only **MCP HTTP server** (Bearer-token auth) lets external clients such as Claude Code or Cursor drive the same tool registry.
+- **Local official CLI backends — zero API key**: instead of an HTTP key, the agent can drive your locally installed, already-authenticated official CLIs — **Codex CLI** (`codex exec --json`), **Claude Code CLI** (`claude -p --output-format stream-json --verbose`) and **Antigravity CLI** (`agy -p --output-format stream-json`) — using only their documented public streaming interfaces. CLI turns pass through a deterministic tool-call envelope, so they reach the exact same tool registry and permission gate as HTTP turns (`AiCliAdapter`).
+- **4-layer live process UI, hardened for extreme load**: a collapsible streaming-thinking card, a live tool-script drafting card with KB progress and tail preview, and a bottom activity bar with an elapsed timer track every turn in real time. Streaming deltas coalesce on a 50 ms timer (~20 Hz ceiling, flushed losslessly at every turn boundary) to end O(N²) glyph reshaping, and `DelegateChooser` single-card rows instantiate 3–16 QML objects per transcript row instead of 50 (~83% fewer).
+- **Modular AI stack**: SSE decoding (`AiSseParsers`), CLI transports (`AiCliAdapter`), the system prompt (`AiSystemPrompt`) and domain tool units (`AiSceneTools` / `AiPresetSliceTools` / `AiCadTools`) are separate units; `CadSandboxRunner` + `CadProjectPersistence` sit behind the CAD loop and five single-card components (`panels/chat/Ai*.qml`) behind the chat UI.
 - **125 WYSIWYG in-process tools** (`AppToolRegistry`): selection, transforms, layout, presets, slicing, export — destructive operations require an in-chat confirmation card. All of it runs inside the app process: no Python sidecar, no WebEngine.
 
 ### Multi-brand LAN printing & honest Orca interop
 
 - **12 of 17 upstream PrintHost protocols** have real asynchronous clients: Moonraker/Klipper, OctoPrint, PrusaLink, PrusaConnect, Duet (RRF + DSF), CrealityPrint, Repetier, Obico, AstroBox, MKS, ESP3D, FlashAir. The remaining 5 (UltiMaker, Flashforge, SimplyPrint, ElegooLink, 3DPrinterOS) are honestly listed as not yet implemented.
-- **Generic Klipper/Moonraker discovery**: mDNS scan with `/server/info` fallback probing, real-LAN mode on by default, and webcam auto-discovery via `/server/webcams/list`.
+- **Generic Klipper/Moonraker discovery, on by default**: the Device Monitor starts in real-LAN `moonraker` mode — mDNS scan with `/server/info` fallback probing and webcam auto-discovery via `/server/webcams/list` — alongside the Creality LAN protocol.
 - **Safe preset interchange**: importing official `.orca_bundle` / `.orca_printer` / JSON bundles strips executable `post_process` scripts (they never gain execution rights just by being loaded) while preserving `filament_colour` round-trips; exports strip print-host credentials.
 - **Cross-volume atomic export**: fixes the macOS `renamex_np(RENAME_EXCL)` failure on SMB/exFAT/FAT32 volumes, verified against a real mounted SMB volume.
 - **Honesty note**: every PrintHost client is verified against local loopback harnesses (real TCP servers, digest auth, WebSocket chains — `PrintHostServiceTests` 24/24). Real-hardware validation across community printers is **ongoing**, and physical-printer firmware testing is currently a deferred item — see [Status](#honest-status--roadmap).
@@ -76,12 +79,13 @@ The agent loop around both engines:
 <a id="visual-showcase"></a>
 ## Visual Showcase
 
-Real captures from the Release build on QRhi **Metal** (Apple Silicon):
+Real captures from the Release build on QRhi **Metal** (Apple Silicon), in the Ember terracotta theme:
 
-| 5M-triangle sphere · QRhi Studio PBR | GPU-instanced G-code preview | Overhang tower · textured PEI plate |
-|---|---|---|
-| ![5M sphere on Metal viewport](docs/assets/showcase/prepare_5m_metal.png) | ![Instanced G-code preview on Metal](docs/assets/showcase/preview_instanced_metal.png) | ![Overhang tower on Metal viewport](docs/assets/showcase/prepare_tower_metal.png) |
-| Chunked GPU cache + frustum culling + Studio PBR & soft ground shadow + spatial LOD. | `mmap` parser → 32 B/seg hardware instancing + O(1) UBO LUT recolor. | Native QML workspace + textured K1C PEI plate + parallel Binned-SAH BVH picking. |
+| ![AI parametric gear with PARAMS sliders on Metal](docs/assets/showcase/emberslice_ai_cad_gear_metal.png)<br>**AI parametric gear · live `PARAMS` sliders** | ![AI four-view self-check thumbnails on Metal](docs/assets/showcase/emberslice_ai_cad_quadview_metal.png)<br>**Closed-loop VLM self-check · 4-view thumbnails** |
+|---|---|
+| One prompt → OpenCASCADE B-Rep gear (watertight STL + exact STEP), rebuilt live from the sidebar sliders (teeth, module, bore…); the in-chat timeline HUD replays every modeling step (step 4/4 shown). | Every modeling step renders a deterministic 4-view offscreen image set that the vision model reviews before the step is accepted. |
+| ![AI parametric headphone hook on Metal](docs/assets/showcase/emberslice_ai_cad_hook_metal.png)<br>**AI parametric hook · follow-up build (v2)** | ![Prepare workspace with the in-process AI assistant on Metal](docs/assets/showcase/emberslice_prepare_ai_metal.png)<br>**Prepare workspace · in-process AI assistant** |
+| A follow-up prompt adds a desktop headphone hook; dragging the exposed slider schema (desk thickness, hook width, wall, arm) rebuilds it in real time. | Native QML workspace on the textured K1C PEI plate — the assistant proposes one-click slicing prompts backed by 125 WYSIWYG in-process tools (no sidecar, no WebEngine). |
 
 <a id="verified-performance"></a>
 ## Verified Performance
@@ -123,7 +127,7 @@ flowchart LR
   subgraph CORE["Core services (src/core)"]
     ENGINE["libslic3r slicing engine — OrcaSlicer v2.5.3 + patch series 0021–0029"]
     CAD["Dual-engine CAD sandbox — build123d (B-Rep) · Three.js + Manifold3D (WASM CSG)"]
-    AI["Native AI runtime — 125 in-process tools · OpenAI/Anthropic HTTP · loopback MCP server"]
+    AI["Native AI runtime — 125 in-process tools · HTTP + local official CLIs · loopback MCP server"]
     HOST["PrintHost & LAN — 12/17 protocols · mDNS · webcam probe"]
     SVC["Preset · project · export services"]
   end
@@ -214,7 +218,7 @@ python3 scripts/perf/gen_benchmark_models.py build/perf_models
 **Verified and working today** (evidence links in [`docs/源码对照迁移任务追踪.md`](docs/源码对照迁移任务追踪.md), MAC-77 → MAC-81):
 
 - Full offline slicing stack: multi-plate projects, supports, per-object settings, height ranges, calibration suites (retraction / pressure advance / flow / input shaping / temperature), undo/redo, crash recovery, project save/reopen, headless CLI.
-- Dual-engine AI parametric CAD with VLM self-check, sliders, timeline HUD and `.3mf` persistence.
+- Dual-engine AI parametric CAD with VLM self-check, sliders, timeline HUD and `.3mf` persistence; local official CLI backends (Codex / Claude Code / Antigravity) and the coalesced live-streaming chat UI.
 - 12/17 PrintHost protocols (loopback-verified), generic Klipper/Moonraker discovery + webcam probe, preset round-trip with OrcaSlicer, SMB/exFAT atomic export.
 - Release gate at MAC-81: 30/30 CTest suites (1,417 QtTest cases, 0 failed / 0 skipped), CAD sandboxes 11/11, six-language strict audit 3,925/3,925, PerfBench zero-regression, isolated-install DMG verification (SHA-256-verified `EmberSlice-macos-arm64.dmg`, 283 arm64 Mach-O images, offline CLI end-to-end).
 
@@ -234,7 +238,7 @@ python3 scripts/perf/gen_benchmark_models.py build/perf_models
 | [docs/performance-comparison.md](docs/performance-comparison.md) | Measurement boundaries, dual-CLI methodology, raw-record locations |
 | [docs/源码对照迁移任务追踪.md](docs/源码对照迁移任务追踪.md) | Per-domain status, milestone evidence (MAC-77 → MAC-81), deferred items |
 | [docs/架构说明.md](docs/架构说明.md) | Layering, directory organization, service boundaries, threading model |
-| [docs/ai-control.md](docs/ai-control.md) | Native AI runtime, 125-tool registry, MCP server, provider config |
+| [docs/ai-control.md](docs/ai-control.md) | Native AI runtime, 125-tool registry, HTTP + local CLI backends, MCP server, provider config |
 | [docs/LAN打印机接入.md](docs/LAN打印机接入.md) | LAN printer access (Moonraker/Creality protocols, discovery) |
 | [docs/上游基线与功能矩阵.md](docs/上游基线与功能矩阵.md) | Upstream pin, engine patch list, module comparison matrix |
 | [docs/benchmarks/README.md](docs/benchmarks/README.md) | Historical scenario measurements & stage timings |
