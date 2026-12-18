@@ -853,8 +853,15 @@ NativeAiAgentRuntime::AbortCallback NativeAiAgentRuntime::runCliProcess(
             process->deleteLater();
             onFinished(-1, QStringLiteral("无法启动本机 CLI 进程：%1").arg(program));
           });
+  // Bridge the OS system proxy into the child env: a .app bundle launched
+  // from Finder inherits no shell profile, so HTTP(S)_PROXY would be missing
+  // for Go/Node CLIs while a system proxy is active. Explicit vars win.
+  process->setProcessEnvironment(
+      aiBuildCliProcessEnvironment(QProcessEnvironment::systemEnvironment()));
   process->start(invocation.program, invocation.arguments);
-  // The prompt travels over stdin; closing the write channel ends the input.
+  // The prompt travels over stdin (codex "-" / claude -p); closing the write
+  // channel ends the input. agy receives its prompt as a -p argument instead,
+  // leaving stdinPayload empty — the guard skips the write entirely.
   if (!invocation.stdinPayload.isEmpty()) {
     connect(process, &QProcess::started, process, [process, invocation]() {
       process->write(invocation.stdinPayload);

@@ -26,6 +26,8 @@
 
 #include <QByteArray>
 #include <QHash>
+#include <QNetworkProxy>
+#include <QProcessEnvironment>
 #include <QString>
 #include <QStringList>
 
@@ -72,6 +74,21 @@ struct AiCliInvocation
 AiCliInvocation aiBuildCliInvocation(AiApiProtocol protocol, const QString &program,
                                      const QString &model, const QByteArray &prompt);
 
+// ── CLI subprocess environment (system proxy bridging) ──────────────────────
+
+// Formats a system proxy as a proxy-env URL: "http://[user:pass@]host:port"
+// for HTTP proxies, "socks5://[user:pass@]host:port" for SOCKS5. Returns an
+// empty string for NoProxy / unusable proxies (empty host, port 0). Pure, so
+// unit tests can verify the formatting without touching system proxy settings.
+QString aiFormatProxyUrl(const QNetworkProxy &proxy);
+
+// Returns `baseEnv` plus proxy variables derived from the OS system proxy.
+// When launched from Finder / the dock (not a shell), a .app bundle inherits
+// no shell profile, so HTTP(S)_PROXY never reach Go/Node CLIs even while a
+// system proxy is active. Variables already present in `baseEnv` always win —
+// they are never overridden.
+QProcessEnvironment aiBuildCliProcessEnvironment(const QProcessEnvironment &baseEnv);
+
 // ── Incremental NDJSON parser (all three CLI dialects) ──────────────────────
 
 // Handles arbitrary chunk boundaries and every documented event shape:
@@ -99,6 +116,7 @@ private:
   void processLine(const QByteArray &line, const SseStreamCallbacks &callbacks);
   void handleClaudeEvent(const QJsonObject &obj, const SseStreamCallbacks &callbacks);
   void handleCodexEvent(const QJsonObject &obj, const SseStreamCallbacks &callbacks);
+  void handleAgyEvent(const QJsonObject &obj, const SseStreamCallbacks &callbacks);
   void handleStreamEvent(const QJsonObject &event, const SseStreamCallbacks &callbacks);
   // Text gate: buffers streamed text, extracts complete envelopes, releases
   // everything that cannot be a partial opening marker, and appends released
