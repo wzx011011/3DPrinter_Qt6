@@ -1323,7 +1323,11 @@ void AppToolTests::jsonResponsesSurfaceStatusSnippetAndKeepThinking() {
   OWzx::NativeAiAgentRuntime::Config cfg;
   cfg.baseUrl = QStringLiteral("http://localhost:8080/v1/messages");
   cfg.apiKey = QStringLiteral("test-key");
-  cfg.model = QStringLiteral("glm-5.3-flash");
+  // Thinking replay (step 3 below) requires ThinkingMode::Enabled; glm-5*
+  // models map to Disabled and never replay prior thinking blocks — that
+  // no-replay contract is covered by
+  // anthropicMultiTurnReplaysThinkingBlocksInHistory (b).
+  cfg.model = QStringLiteral("claude-sonnet-4-20250514");
   runtime.configure(cfg);
   QVERIFY(runtime.start());
 
