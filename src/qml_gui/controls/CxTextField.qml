@@ -15,6 +15,26 @@ TextField {
     selectedTextColor: Theme.selectionText
     placeholderTextColor: Theme.textDisabled
 
+    // Optical vertical centering (single-line control audit, same probe as
+    // CxCheckBox.qml): Basic TextField centers its TextInput contentItem with
+    // symmetric 6/6 padding, so the geometry is already centered — but the
+    // rendered CJK ink still rides ~1.9px above the line-box center on macOS
+    // HarmonyOS Sans SC. One-sided top/bottom padding shifts the AlignVCenter
+    // region by half the added amount; implicitHeight is pinned above, so the
+    // padding never resizes the field. The binding reads only font + text /
+    // placeholder layout outputs (never geometry), so there is no loop.
+    // Empty text AND placeholder (e.g. a focused empty field) measure to
+    // zeros and keep the plain symmetric padding.
+    TextInkMetrics { id: inkProbe }
+
+    readonly property string inkSource: text.length > 0 ? text : placeholderText
+    readonly property var inkData: inkSource.length > 0
+        ? inkProbe.measure(root.font, inkSource) : null
+    readonly property real inkShift: inkData
+        ? (inkData.lineHeight / 2 - inkData.lineAscent + inkData.inkAbove) : 0
+    topPadding: inkShift > 0 ? 2 * inkShift : 0
+    bottomPadding: inkShift < 0 ? -2 * inkShift : 0
+
     background: Rectangle {
         radius: Theme.radiusSM
         // ctl-12: flat base, same color as the hosting panel (upstream input

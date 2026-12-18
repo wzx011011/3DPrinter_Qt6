@@ -472,6 +472,7 @@ private slots:
   void paintClippingViewport();
   void cadModelingTimelineAndProviderPresets();
   void multiModelLeftClickSelectionAndCheckboxAlignment();
+  void comboBoxOpticalVerticalAlignment();
 
 private:
   QQuickWindow *loadMainWindow();
@@ -13583,6 +13584,302 @@ void QmlInteractiveUiTests::multiModelLeftClickSelectionAndCheckboxAlignment()
     // unique_ptr now holds nullptr, so calling deleteLater() through it is a
     // null dereference. cutWin (stack) destroys the object at block exit.
   }
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+}
+
+// Optical vertical centering regression for CxComboBox (the recurring user
+// report: "Combo box 组合框显示的文字还是偏上"). Three stacked defects made
+// the label ride high: the closed combo's currentText had NO vertical anchors
+// (it centered inside its own line-box sliver pinned at y=0), the popup
+// delegate inherited the Basic style's control-level ItemDelegate padding:12
+// (a 2px content strip in a 26px row, text pinned to the row's bottom half),
+// and AlignVCenter leaves the rendered CJK ink ~1.9px above the line-box
+// center on macOS HarmonyOS Sans SC. This slot locks the zero-padding
+// contract and pixel-verifies the rendered ink center against the control's
+// geometric center for every height / language / frame / swatch-chip
+// variant, plus the open popup's delegate rows. OWZX_COMBOBOX_SHOT_OUT saves
+// the probe grabs for human inspection (same contract as
+// OWZX_CHECKBOX_SHOT_OUT).
+void QmlInteractiveUiTests::comboBoxOpticalVerticalAlignment()
+{
+  QmlScriptErrorCapture scriptErrors;
+  QQmlComponent comp(engine_);
+  comp.setData(R"QML(
+    import QtQuick
+    import QtQuick.Layouts
+    import OWzx
+    Rectangle {
+      width: 440; height: 440; color: Theme.bgPanel
+      ColumnLayout {
+        anchors.fill: parent; anchors.margins: 16; spacing: 10
+        CxComboBox {
+          id: c24; objectName: "probeCombo24"
+          Layout.preferredWidth: 260
+          height: 24; Layout.preferredHeight: 24
+          model: ["0.20mm 标准 @K1C", "0.08mm 深度 @K1C", "0.32mm 粗 @K1C"]
+        }
+        CxComboBox {
+          id: c28; objectName: "probeCombo28"
+          Layout.preferredWidth: 260
+          model: ["克隆后自动排版", "克隆后手动放置", "仅克隆几何"]
+        }
+        CxComboBox {
+          id: c30; objectName: "probeCombo30"
+          Layout.preferredWidth: 260
+          height: 30; Layout.preferredHeight: 30
+          model: ["Generic PLA", "Generic PETG", "Generic ABS"]
+        }
+        CxComboBox {
+          id: cFlat; objectName: "probeComboFlat"
+          Layout.preferredWidth: 260
+          frameless: true
+          model: ["支撑材料层", "无支撑", "仅悬垂"]
+        }
+        CxComboBox {
+          id: cFlatEn; objectName: "probeComboFlatEn"
+          Layout.preferredWidth: 260
+          frameless: true
+          model: ["Generic PLA", "Generic PETG"]
+        }
+        CxComboBox {
+          id: cSwatch; objectName: "probeComboSwatch"
+          Layout.preferredWidth: 260
+          model: ["红色 PLA", "无", "绿色 PETG"]
+          swatchColors: ["#FF0000", "", "#00FF00"]
+          swatchLabels: ["1", "", "2"]
+        }
+      }
+    }
+  )QML", QUrl(QStringLiteral("qrc:/probe/ComboBoxInkProbe.qml")));
+  QVERIFY2(comp.isReady(), qPrintable(comp.errorString()));
+
+  QQuickWindow *win = new QQuickWindow;
+  win->resize(440, 440);
+  std::unique_ptr<QObject> obj(comp.create());
+  QVERIFY2(obj != nullptr, qPrintable(comp.errorString()));
+  QQuickItem *probe = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(probe != nullptr);
+  probe->setParentItem(win->contentItem());
+  probe->setZ(9999);
+  obj->setParent(win);
+  obj.release();
+  win->show();
+  QTest::qWaitForWindowExposed(win);
+  pumpWindow(win);
+  QTest::qWait(50);
+  QQuickItem *windowItem = win->contentItem();
+
+  struct InkSpan {
+    qreal top = -1.0;
+    qreal bottom = -1.0;
+    bool ok() const { return top >= 0.0; }
+    qreal center() const { return (top + bottom) * 0.5; }
+  };
+  const auto scanInk = [](const QImage &shot, const QRectF &logicalRect,
+                          const QColor &bg) -> InkSpan {
+    InkSpan span;
+    if (shot.isNull())
+      return span;
+    const qreal dpr = shot.devicePixelRatio();
+    const int x0 = qBound(0, qRound(logicalRect.left() * dpr), shot.width() - 1);
+    const int x1 = qBound(0, qRound(logicalRect.right() * dpr), shot.width() - 1);
+    const int yLo = qBound(0, qRound(logicalRect.top() * dpr), shot.height() - 1);
+    const int yHi = qBound(0, qRound(logicalRect.bottom() * dpr), shot.height() - 1);
+    for (int y = yLo; y <= yHi; ++y) {
+      bool ink = false;
+      for (int x = x0; x <= x1 && !ink; ++x) {
+        const QColor c = shot.pixelColor(x, y);
+        ink = qAbs(c.red() - bg.red()) > 28 || qAbs(c.green() - bg.green()) > 28
+              || qAbs(c.blue() - bg.blue()) > 28;
+      }
+      if (ink) {
+        if (!span.ok())
+          span.top = y / dpr;
+        span.bottom = y / dpr;
+      }
+    }
+    return span;
+  };
+
+  // 1) Contract locks: the explicit zero vertical padding and the full-height
+  //    contentItem (the style must not inset the custom contentItem again).
+  struct ComboCase {
+    const char *name;
+    bool hasSwatch;
+  };
+  const ComboCase cases[] = {
+    {"probeCombo24", false}, {"probeCombo28", false}, {"probeCombo30", false},
+    {"probeComboFlat", false}, {"probeComboFlatEn", false}, {"probeComboSwatch", true},
+  };
+  for (const ComboCase &c : cases) {
+    auto *combo = probe->findChild<QQuickItem *>(QString::fromLatin1(c.name));
+    QVERIFY2(combo != nullptr, qPrintable(QStringLiteral("%1 must instantiate").arg(c.name)));
+    QCOMPARE(combo->property("topPadding").toReal(), 0.0);
+    QCOMPARE(combo->property("bottomPadding").toReal(), 0.0);
+    auto *cnt = combo->property("contentItem").value<QQuickItem *>();
+    QVERIFY2(cnt != nullptr, qPrintable(QStringLiteral("%1 contentItem missing").arg(c.name)));
+    QVERIFY2(qAbs(cnt->height() - combo->height()) <= 0.5,
+             qPrintable(QStringLiteral("%1 contentItem height %2 must fill control height %3")
+                            .arg(c.name).arg(cnt->height()).arg(combo->height())));
+  }
+
+  // 2) Pixel-ink leg, closed combos: the rendered text ink center must sit
+  //    within 1.0 logical px of the control's geometric center. The scan
+  //    window clears the 1px border rows (3px insets) and the chevron zone
+  //    (right 24px); the swatch case skips the chip column (left 30px).
+  const auto assertComboInkCentered = [&](QQuickWindow *w, const QImage &shot,
+                                          QQuickItem *combo, bool withSwatch,
+                                          const QString &tag) {
+    QVERIFY2(shot.isNull() == false, "grabWindow must produce an image for the ink scan");
+    const QRectF rect = combo->mapToItem(w->contentItem(),
+                                         QRectF(0, 0, combo->width(), combo->height()));
+    const qreal dpr = shot.devicePixelRatio();
+    // Background sample outside the control: the probe base equals the
+    // combo's own flat panel fill, and the frameless variant is transparent
+    // over the same fill.
+    const QColor bg = shot.pixelColor(qBound(0, qRound((rect.left() - 8) * dpr), shot.width() - 1),
+                                      qRound(rect.center().y() * dpr));
+    const qreal scanLeft = rect.left() + (withSwatch ? 30.0 : 10.0);
+    const QRectF textRect(scanLeft, rect.top() + 3.0,
+                          qMax<qreal>(10.0, rect.right() - 24.0 - scanLeft),
+                          rect.height() - 6.0);
+    const InkSpan text = scanInk(shot, textRect, bg);
+    QVERIFY2(text.ok(), qPrintable(tag + QStringLiteral(": no label ink found in the shot")));
+    QVERIFY2(qAbs(text.center() - rect.center().y()) <= 1.0,
+             qPrintable(QStringLiteral("%1: text ink centerY=%2 vs control centerY=%3 (ink %4..%5, box %6..%7)")
+                            .arg(tag)
+                            .arg(text.center(), 0, 'f', 2).arg(rect.center().y(), 0, 'f', 2)
+                            .arg(text.top, 0, 'f', 1).arg(text.bottom, 0, 'f', 1)
+                            .arg(rect.top(), 0, 'f', 1).arg(rect.bottom(), 0, 'f', 1)));
+  };
+
+  const QImage closedShot = win->grabWindow();
+  for (const ComboCase &c : cases) {
+    auto *combo = probe->findChild<QQuickItem *>(QString::fromLatin1(c.name));
+    assertComboInkCentered(win, closedShot, combo, c.hasSwatch, QString::fromLatin1(c.name));
+  }
+
+  // 2b) The swatch chip itself is geometrically centered ink: its rendered
+  //     block must sit on the control center too (it pairs with the label).
+  {
+    auto *combo = probe->findChild<QQuickItem *>(QStringLiteral("probeComboSwatch"));
+    QList<QQuickItem *> comboItems;
+    collectItems(combo, comboItems);
+    QQuickItem *chip = nullptr;
+    for (QQuickItem *it : comboItems) {
+      if (it->isVisible() && it->metaObject()->className()
+          && std::strstr(it->metaObject()->className(), "SwatchChip") != nullptr) {
+        chip = it;
+        break;
+      }
+    }
+    QVERIFY2(chip != nullptr, "the closed swatch combo must render its chip");
+    const QRectF rect = combo->mapToItem(windowItem,
+                                         QRectF(0, 0, combo->width(), combo->height()));
+    const QRectF chipRect = chip->mapToItem(windowItem,
+                                            QRectF(0, 0, chip->width(), chip->height()));
+    const qreal dpr = closedShot.devicePixelRatio();
+    const QColor bg = closedShot.pixelColor(qBound(0, qRound((rect.left() - 8) * dpr), closedShot.width() - 1),
+                                            qRound(rect.center().y() * dpr));
+    const InkSpan chipInk = scanInk(closedShot, chipRect, bg);
+    QVERIFY2(chipInk.ok(), "the swatch chip block must produce ink in the shot");
+    QVERIFY2(qAbs(chipInk.center() - rect.center().y()) <= 1.0,
+             qPrintable(QStringLiteral("probeComboSwatch.chip: chip ink centerY=%1 vs control centerY=%2")
+                            .arg(chipInk.center(), 0, 'f', 2).arg(rect.center().y(), 0, 'f', 2)));
+  }
+
+  // 3) Popup delegate leg: zero delegate padding + the entry label filling
+  //    the row + the row's ink centered like the closed combos.
+  auto *combo28 = probe->findChild<QQuickItem *>(QStringLiteral("probeCombo28"));
+  QVERIFY(combo28 != nullptr);
+  QObject *popup = combo28->property("popup").value<QObject *>();
+  QVERIFY2(popup != nullptr, "probeCombo28.popup is null");
+  QVERIFY(QMetaObject::invokeMethod(popup, "open"));
+  QTRY_VERIFY_WITH_TIMEOUT(popup->property("visible").toBool(), 3000);
+  QQuickItem *listView = nullptr;
+  {
+    QList<QQuickItem *> winItems;
+    collectItems(windowItem, winItems);
+    for (QQuickItem *item : winItems) {
+      if (item->isVisible() && item->metaObject()->className()
+          && std::strstr(item->metaObject()->className(), "ListView") != nullptr) {
+        listView = item;
+        break;
+      }
+    }
+  }
+  QVERIFY2(listView != nullptr, "the combo popup must host a ListView");
+  QQuickItem *entry = nullptr;
+  QMetaObject::invokeMethod(listView, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, entry), Q_ARG(int, 0));
+  QVERIFY2(entry != nullptr && entry->isVisible(), "popup entry 0 must be instantiated");
+  QCOMPARE(entry->property("topPadding").toReal(), 0.0);
+  QCOMPARE(entry->property("bottomPadding").toReal(), 0.0);
+  QCOMPARE(entry->property("leftPadding").toReal(), 0.0);
+  QCOMPARE(entry->property("rightPadding").toReal(), 0.0);
+  QQuickItem *entryLabel = nullptr;
+  {
+    QList<QQuickItem *> entryItems;
+    collectItems(entry, entryItems);
+    for (QQuickItem *it : entryItems) {
+      if (it->objectName() == QStringLiteral("cxComboEntryLabel")) {
+        entryLabel = it;
+        break;
+      }
+    }
+  }
+  QVERIFY2(entryLabel != nullptr, "popup entry 0 must host the cxComboEntryLabel");
+  const QRectF rowRect = entry->mapToItem(windowItem,
+                                          QRectF(0, 0, entry->width(), entry->height()));
+  QVERIFY2(qAbs(entryLabel->mapToItem(windowItem, QPointF(0, 0)).y()
+                + entryLabel->height() * 0.5 - rowRect.center().y()) <= 1.0,
+           qPrintable(QStringLiteral("delegate label centerY must match the row center (label h=%1, row h=%2)")
+                          .arg(entryLabel->height()).arg(entry->height())));
+  {
+    const QImage popupShot = win->grabWindow();
+    const qreal dpr = popupShot.devicePixelRatio();
+    const QColor bg = popupShot.pixelColor(qRound((rowRect.left() + 3.0) * dpr),
+                                           qRound(rowRect.center().y() * dpr));
+    // Inset 3px: row 0 shares its first pixel row/column with the popup's
+    // 1px border, which must not count as label ink.
+    const QRectF labelRect = entryLabel->mapToItem(
+        windowItem, QRectF(0, 0, entryLabel->width(), entryLabel->height()));
+    const QRectF scanRect(labelRect.left() + 3.0, labelRect.top() + 3.0,
+                          qMax<qreal>(10.0, labelRect.width() - 6.0),
+                          qMax<qreal>(10.0, labelRect.height() - 6.0));
+    const InkSpan labelInk = scanInk(popupShot, scanRect, bg);
+    QVERIFY2(labelInk.ok(), "popup delegate label must produce ink in the shot");
+    QVERIFY2(qAbs(labelInk.center() - rowRect.center().y()) <= 1.0,
+             qPrintable(QStringLiteral("delegate ink centerY=%1 vs row centerY=%2 (ink %3..%4, row %5..%6)")
+                            .arg(labelInk.center(), 0, 'f', 2).arg(rowRect.center().y(), 0, 'f', 2)
+                            .arg(labelInk.top, 0, 'f', 1).arg(labelInk.bottom, 0, 'f', 1)
+                            .arg(rowRect.top(), 0, 'f', 1).arg(rowRect.bottom(), 0, 'f', 1)));
+  }
+
+  // 4) QA visual hooks: closed-probe grab, then the open-popup grab.
+  const QString shotOut = qEnvironmentVariable("OWZX_COMBOBOX_SHOT_OUT");
+  if (!shotOut.isEmpty()) {
+    const qreal dpr = win->devicePixelRatio();
+    if (!closedShot.isNull()) {
+      closedShot.copy(0, 0, qMin(closedShot.width(), int(440 * dpr)),
+                      qMin(closedShot.height(), int(440 * dpr))).save(shotOut);
+    }
+    const QImage popupShot2 = win->grabWindow();
+    if (!popupShot2.isNull()) {
+      const int dot = shotOut.lastIndexOf(QLatin1Char('.'));
+      const QString popupPath = dot > 0 ? shotOut.left(dot) + QStringLiteral(".popup")
+                                              + shotOut.mid(dot)
+                                        : shotOut + QStringLiteral(".popup");
+      popupShot2.copy(0, 0, qMin(popupShot2.width(), int(440 * dpr)),
+                      qMin(popupShot2.height(), int(440 * dpr))).save(popupPath);
+    }
+  }
+  QMetaObject::invokeMethod(popup, "close");
+  win->hide();
+  win->deleteLater();
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")

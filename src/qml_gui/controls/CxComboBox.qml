@@ -10,6 +10,19 @@ ComboBox {
     implicitHeight: Theme.controlHeightSM
     font.pixelSize: Theme.fontSizeMD
 
+    // Optical-center audit (user-visible: combo label rode visibly high):
+    // pin the vertical padding to zero so no style can shrink the custom
+    // contentItem and push the label off the box center. The conf pins
+    // Style=Basic (whose ComboBox leaves vertical padding at 0), but the
+    // macOS NativeStyle measured topPadding/bottomPadding 7/7 — these
+    // explicit zeros keep the geometry fixed under any style pin.
+    // leftPadding/rightPadding deliberately stay with the style: Basic
+    // derives rightPadding = indicator.width + spacing from it, which is the
+    // chevron reserve this file's text padding leans on.
+    padding: 0
+    topPadding: 0
+    bottomPadding: 0
+
     // v5.16 (PSET2-05): section headers + disabled entries in plain string
     // models (upstream PresetComboBoxes.cpp:1281-1317 — "User presets"/
     // "System presets" separators and LABEL_ITEM_DISABLED graying).
@@ -122,12 +135,33 @@ ComboBox {
             anchors.left: currentChip.visible ? currentChip.right : parent.left
             anchors.leftMargin: currentChip.visible ? 6 : Theme.spacingMD
             anchors.right: parent.right
+            // Fill the contentItem's full height. Without top/bottom anchors
+            // the Text sat at y=0 with its own line-box height, so
+            // AlignVCenter centered inside that sliver at the top edge — the
+            // closed combo's label rode visibly high (user report).
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
             rightPadding: root.indicator.width + Theme.spacingXS
             text: root.displayText
             color: root.enabled ? Theme.textPrimary : Theme.textDisabled
             font: root.font
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter
+
+            // Optical vertical centering (same probe as CxCheckBox.qml):
+            // AlignVCenter centers the laid-out LINE BOX, but the rendered
+            // CJK ink sits ~1.9px above that center on macOS HarmonyOS Sans
+            // SC. One-sided padding shifts the AlignVCenter region by half
+            // the added amount. The binding reads only font+text layout
+            // outputs (never this Text's geometry), so there is no loop.
+            TextInkMetrics { id: currentInkProbe }
+
+            readonly property var inkData: root.displayText.length > 0
+                ? currentInkProbe.measure(root.font, root.displayText) : null
+            readonly property real inkShift: inkData
+                ? (inkData.lineHeight / 2 - inkData.lineAscent + inkData.inkAbove) : 0
+            topPadding: inkShift > 0 ? 2 * inkShift : 0
+            bottomPadding: inkShift < 0 ? -2 * inkShift : 0
         }
     }
 
@@ -249,6 +283,16 @@ ComboBox {
 
         width: root.popup.width
         height: Theme.controlHeightSM - 2
+        // Basic ItemDelegate carries a control-level padding: 12, which in a
+        // 26px row shrank the custom contentItem to a 2px strip inset 12px
+        // down — popup text rendered pinned to the bottom half of every row.
+        // Zero it all: the chip/label margins below are authored against the
+        // full row rect (upstream wxExtensions chip rows).
+        padding: 0
+        topPadding: 0
+        bottomPadding: 0
+        leftPadding: 0
+        rightPadding: 0
         enabled: !isSection && !isDisabledEntry
         highlighted: root.highlightedIndex === index
         opacity: enabled ? 1.0 : (isSection ? 0.9 : 0.45)
@@ -278,9 +322,12 @@ ComboBox {
 
             Text {
                 id: entryLabel
+                objectName: "cxComboEntryLabel"
                 anchors.left: entryChip.visible ? entryChip.right : parent.left
                 anchors.leftMargin: entryChip.visible ? 6 : Theme.spacingLG
                 anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
                 text: comboItem.entryText
                 color: comboItem.isSection ? Theme.textMuted
                      : comboItem.enabled ? Theme.textPrimary
@@ -290,6 +337,17 @@ ComboBox {
                 horizontalAlignment: comboItem.isSection ? Text.AlignHCenter : Text.AlignLeft
                 elide: Text.ElideRight
                 verticalAlignment: Text.AlignVCenter
+
+                // Optical vertical centering — same probe/shift contract as
+                // the closed combo's currentText above and CxCheckBox.qml.
+                TextInkMetrics { id: entryInkProbe }
+
+                readonly property var inkData: comboItem.entryText.length > 0
+                    ? entryInkProbe.measure(entryLabel.font, comboItem.entryText) : null
+                readonly property real inkShift: inkData
+                    ? (inkData.lineHeight / 2 - inkData.lineAscent + inkData.inkAbove) : 0
+                topPadding: inkShift > 0 ? 2 * inkShift : 0
+                bottomPadding: inkShift < 0 ? -2 * inkShift : 0
             }
         }
     }

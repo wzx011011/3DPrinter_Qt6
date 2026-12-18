@@ -28,6 +28,21 @@ SpinBox {
     implicitWidth: 90
     font.pixelSize: Theme.fontSizeMD
 
+    // Single-line control audit: the Basic style derives leftPadding/
+    // rightPadding from padding + indicator width, which pushed the custom
+    // contentItem 14px right of the coordinates every margin below was
+    // authored against (upstream SpinInput.cpp:231 "text x = 6 + btnSize.x"
+    // = 20 from the CONTROL left, not from an inset contentItem). Zero all
+    // of them so the contentItem owns the full control rect; Basic leaves
+    // the vertical paddings at 0 anyway, and the explicit zeros also keep
+    // the geometry fixed under a future style pin (NativeStyle measured 0/0,
+    // but Fusion injects vertical padding).
+    padding: 0
+    topPadding: 0
+    bottomPadding: 0
+    leftPadding: 0
+    rightPadding: 0
+
     // SpinInput.cpp:225 btnSize = {14, (size.y - 4) / 2}
     readonly property int btnWidth: 14
     readonly property int btnHeight: Math.max(6, Math.round((height - 4) / 2))
@@ -113,6 +128,20 @@ SpinBox {
             validator: root.validator
             selectionColor: Theme.selectionColor
             selectedTextColor: Theme.selectionText
+
+            // Optical vertical centering — same ink probe as CxCheckBox.qml.
+            // AlignVCenter centers the line box; the rendered ink (digits and
+            // CJK alike) rides slightly high in it. One-sided padding shifts
+            // the centering region by half the added amount; the binding
+            // reads only font+text layout outputs, so there is no loop.
+            TextInkMetrics { id: valueInkProbe }
+
+            readonly property var inkData: text.length > 0
+                ? valueInkProbe.measure(spinInput.font, spinInput.text) : null
+            readonly property real inkShift: inkData
+                ? (inkData.lineHeight / 2 - inkData.lineAscent + inkData.inkAbove) : 0
+            topPadding: inkShift > 0 ? 2 * inkShift : 0
+            bottomPadding: inkShift < 0 ? -2 * inkShift : 0
         }
 
         Text {
@@ -125,6 +154,17 @@ SpinBox {
             color: Theme.textTertiary
             font.pixelSize: Theme.fontSizeXS
             font.family: root.font.family
+
+            // Optical vertical centering for the CJK unit suffix (mm/克 …) —
+            // same one-sided-padding shift as the value input above.
+            TextInkMetrics { id: suffixInkProbe }
+
+            readonly property var inkData: suffixText.text.length > 0
+                ? suffixInkProbe.measure(suffixText.font, suffixText.text) : null
+            readonly property real inkShift: inkData
+                ? (inkData.lineHeight / 2 - inkData.lineAscent + inkData.inkAbove) : 0
+            topPadding: inkShift > 0 ? 2 * inkShift : 0
+            bottomPadding: inkShift < 0 ? -2 * inkShift : 0
         }
     }
 }

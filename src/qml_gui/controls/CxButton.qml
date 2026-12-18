@@ -215,6 +215,23 @@ Button {
             font.bold: root.cxStyle === CxButton.Style.Segment && root.selected
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
+
+            // Optical vertical centering (single-line control audit, same
+            // probe as CxCheckBox.qml): the control centers the label's line
+            // box, but the rendered CJK ink rides ~1.9px above that center on
+            // macOS HarmonyOS Sans SC. The Text's height tracks implicitHeight
+            // (content + paddings), so anchors.centerIn re-centers the padded
+            // box and the one-sided padding shifts the line by half the added
+            // amount. The binding reads only font+text layout outputs, so
+            // there is no loop; empty-text/icon-only buttons measure to zeros.
+            TextInkMetrics { id: labelInkProbe }
+
+            readonly property var inkData: text.length > 0
+                ? labelInkProbe.measure(contentLabel.font, contentLabel.text) : null
+            readonly property real inkShift: inkData
+                ? (inkData.lineHeight / 2 - inkData.lineAscent + inkData.inkAbove) : 0
+            topPadding: inkShift > 0 ? 2 * inkShift : 0
+            bottomPadding: inkShift < 0 ? -2 * inkShift : 0
         }
     }
 
