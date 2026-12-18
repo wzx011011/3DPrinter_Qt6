@@ -9876,13 +9876,16 @@ void QmlInteractiveUiTests::aiLiveActivityThinkingAndDraftCardsFlow()
   const auto entryAt = [&](int row) {
     return model->index(row, 0).data(entryRole).toMap();
   };
-  QSignalSpy resetSpy(model, &QAbstractListModel::modelReset);
 
   // Flush any queued runtimeReady banner deterministically, then start from a
-  // guaranteed-empty transcript so row indices below are stable.
+  // guaranteed-empty transcript so row indices below are stable. The spy is
+  // hooked AFTER this flush: clearHistory legitimately emits modelReset, and
+  // the pinned-to-bottom contract under test is "the streaming turn itself
+  // never fires a full model reset".
   QTRY_VERIFY_WITH_TIMEOUT(aiVm->property("available").toBool(), 10000);
   QMetaObject::invokeMethod(aiVm, "clearHistory");
   QTRY_VERIFY_WITH_TIMEOUT(model->rowCount() == 0, 5000);
+  QSignalSpy resetSpy(model, &QAbstractListModel::modelReset);
 
   bool ok = false;
   QVERIFY(QMetaObject::invokeMethod(aiVm, "sendMessage", Q_RETURN_ARG(bool, ok),
@@ -13115,7 +13118,9 @@ void QmlInteractiveUiTests::multiModelLeftClickSelectionAndCheckboxAlignment()
     QVERIFY2(cutInkChecks >= 3,
              "the After-cut group (2x 切割面放置 + 2x 翻转) and 切割为零件 must render");
     cutPage->setParentItem(nullptr);
-    cutObj->deleteLater();
+    // cutObj.release() above handed ownership to cutWin (setParent); the
+    // unique_ptr now holds nullptr, so calling deleteLater() through it is a
+    // null dereference. cutWin (stack) destroys the object at block exit.
   }
 
   QVERIFY2(scriptErrors.messages().isEmpty(),

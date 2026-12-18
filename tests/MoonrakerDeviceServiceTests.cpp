@@ -192,7 +192,12 @@ private:
             respond(socket,
                     "{\"result\":{\"status\":{"
                     "\"extruder\":{\"temperature\":205.3,\"target\":210.0},"
-                    "\"heater_bed\":{\"temperature\":59.8,\"target\":60.0},"
+                    // 60.0 exactly: MoonrakerDeviceService stores temperatures
+                    // with the long-standing int() truncation (70a2cb4f), so a
+                    // fractional bed value here would read back 59, not 60.
+                    // The fractional-input contract is covered by the nozzle
+                    // channel above (205.3 -> 205).
+                    "\"heater_bed\":{\"temperature\":60.0,\"target\":60.0},"
                     "\"print_stats\":{\"filename\":\"benchy.gcode\","
                     "\"state\":\"printing\",\"layer\":42,\"total_layer\":130},"
                     "\"display_status\":{\"progress\":0.42}}}}");

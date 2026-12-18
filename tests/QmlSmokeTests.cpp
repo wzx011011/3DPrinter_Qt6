@@ -168,6 +168,11 @@ private slots:
 private:
   QObject *backendProperty(const char *name) const;
   void verifyNoQmlWarnings();
+  // Scoped variant for a single test body: fails if any QML message arrived
+  // after `before` (the m_qmlMessages size snapshotted at test start), so the
+  // blame lands on that test instead of the global cleanup drain. Drains the
+  // new messages so cleanup() cannot double-report them.
+  void failOnUnexpectedQmlMessages(qsizetype before, const char *context);
 
   // BackendContext + engine are intentionally leaked (see file header);
   // backend_ is the engine-created OWzx module singleton (S8). tempDir_ keeps
@@ -307,6 +312,18 @@ void QmlSmokeTests::verifyNoQmlWarnings()
   QStringList messages;
   messages.swap(m_qmlMessages);
   QFAIL(qPrintable(messages.join(QLatin1Char('\n'))));
+}
+
+void QmlSmokeTests::failOnUnexpectedQmlMessages(qsizetype before,
+                                                const char *context)
+{
+  if (m_qmlMessages.size() <= before)
+    return;
+  QStringList messages = m_qmlMessages.mid(before);
+  m_qmlMessages.resize(before);
+  QFAIL(qPrintable(QStringLiteral("%1: unexpected QML messages:\n%2")
+                       .arg(QLatin1String(context),
+                            messages.join(QLatin1Char('\n')))));
 }
 
 void QmlSmokeTests::cleanup()
@@ -1524,7 +1541,10 @@ void QmlSmokeTests::settingsDialogsLifecycleOpenCloseReopen()
                            QVariant(QStringLiteral("M117 lifecycle"))));
   QVERIFY(config->isPresetDirtyForTier(QStringLiteral("printer")));
   QVERIFY(config->setValue(QStringLiteral("filament_flow_ratio"),
-                           QVariant(0.98)));
+                           QVariant(1.02)));
+  // 1.02 (not the Orca default-preset baseline 0.98 nor the schema default
+  // 1.0): setting the CURRENT baseline value correctly leaves the tier clean,
+  // and the dirty-guard race below needs the filament tier actually armed.
   QVERIFY(config->isPresetDirtyForTier(QStringLiteral("filament")));
 
   QVERIFY(invokeOn(dialogs[0], "attemptClose")); // printer wins the gate

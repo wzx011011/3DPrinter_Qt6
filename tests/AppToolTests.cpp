@@ -1813,7 +1813,11 @@ void AppToolTests::streamingThinkingAndToolDraftLifecycleAnthropic() {
             // Stage 4: draft progress. First partial emits (>=0-byte rule);
             // the tiny second partial stays below every threshold, so exactly
             // ONE progress event with 10 accumulated bytes.
-            feedUntil("partial_json\":\"{\\\"detail\\\":\"}");
+            // Include the SSE block terminator: the parser only processes a
+            // complete "\n\n"-delimited event, so stopping at the bare marker
+            // could leave the block buffered when 9-byte chunking lands just
+            // short of the "\n\n" (boundary-dependent, hence flaky here).
+            feedUntil("partial_json\":\"{\\\"detail\\\":\"}}\n\n");
             QCOMPARE(draftProgress.size(), 1);
             QCOMPARE(draftProgress.first().at(0).toString(), QStringLiteral("tu_draft1"));
             QCOMPARE(draftProgress.first().at(2).toInt(), 10);
@@ -1998,7 +2002,11 @@ void AppToolTests::cancelTurnCleansUpDraftingAndThinkingState() {
   QVERIFY(runtime.busy());
   QCOMPARE(runtime.activityPhase(), QStringLiteral("drafting_tool"));
   QCOMPARE(model->rowCount(), 3);
-  QVERIFY(model->index(1, 0).data(AiMessageListModel::StreamingRole).toBool());
+  // Same lifecycle contract as streamingThinkingAndToolDraftLifecycleAnthropic:
+  // the thinking row auto-collapsed and stopped streaming the moment the tool
+  // draft opened (row 2 is the live drafting card).
+  QVERIFY(model->index(1, 0).data(AiMessageListModel::CollapsedRole).toBool());
+  QVERIFY(!model->index(1, 0).data(AiMessageListModel::StreamingRole).toBool());
   QVERIFY(model->index(2, 0).data(AiMessageListModel::DraftingRole).toBool());
 
   vm.cancelTurn();

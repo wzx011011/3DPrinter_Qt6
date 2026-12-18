@@ -3892,13 +3892,21 @@ void PartPlateTests::measureCircleVsNonCoplanarPlaneNoCrash()
 
   // THE SECOND CRASH SITE: Circle vs non-coplanar Plane (Measure.cpp:
   // 1261-1263). Populated boundary edges -> min Edge-vs-Circle distance.
+  // Upstream Point-vs-Circle (Measure.cpp:903-918, deal_circle_result=false)
+  // is the STRAIGHT-LINE distance sqrt((|proj-c|-r)^2 + |p-proj|^2) -- it
+  // includes the out-of-plane component. The closest boundary point of the
+  // top face to the rim is the corner (2,0,2) sitting exactly 8mm below the
+  // rim point (2,0,10) (corner (0,0,2) yields sqrt(2^2+8^2) instead), so the
+  // min over the 4 boundary edges is exactly 8mm -- coincidentally the same
+  // as the no-edges absDistance fallback below for this geometry.
   const OWzx::QtMeasurement m = engine.measureFeatures(circle, plane, identity);
   QVERIFY2(m.valid,
            "MEASURE-CRASH: Circle-vs-Plane measurement must complete without crashing");
   QVERIFY2(m.hasPerpendicularDistance
-               && std::abs(m.perpendicularDistance - 2.0f) < 1e-3f,
-           qPrintable(QStringLiteral("MEASURE-CRASH: the corner (0,0,2) projects onto the "
-                                     "circle center -> strict distance = radius = 2, got %1")
+               && std::abs(m.perpendicularDistance - 8.0f) < 1e-3f,
+           qPrintable(QStringLiteral("MEASURE-CRASH: the min Edge-vs-Circle distance over the "
+                                     "top-face boundary is the straight-line 8mm (corner (2,0,2) "
+                                     "below rim point (2,0,10)), got %1")
                           .arg(m.perpendicularDistance)));
   QVERIFY2(!m.hasAngle,
            "MEASURE-CRASH: Circle-vs-Plane must NOT populate angle (upstream leaves it unset)");
@@ -4157,8 +4165,12 @@ void PartPlateTests::measurePlaneEdgesRoundTripThroughWorldTransform()
 void PartPlateTests::measureStaleFacetIndexAndInvalidFeaturesNoCrash()
 {
   auto cubeIts = std::make_shared<indexed_triangle_set>(Slic3r::its_make_cube(2.0, 2.0, 2.0));
+  // Only object index 1 carries a mesh; every other (object, volume) pair is
+  // unserved (nullptr) so the "volume without a mesh" branch below is real.
   OWzx::MeasureEngine engine(
-      [cubeIts](int, int) -> std::shared_ptr<const indexed_triangle_set> { return cubeIts; });
+      [cubeIts](int objectIndex, int) -> std::shared_ptr<const indexed_triangle_set> {
+        return objectIndex == 1 ? cubeIts : nullptr;
+      });
   const Slic3r::Transform3d identity = Slic3r::Transform3d::Identity();
   const Slic3r::Vec3d anywhere(1.0, 1.0, 5.0);
 
@@ -4230,6 +4242,12 @@ void PartPlateTests::measureStashResetsOnSceneTopologyChange()
   QCOMPARE(editor.pickMeasureFeatureAt(rayB, down, 0, /*shiftHeld=*/true), true);
   QCOMPARE(editor.property("measureReadoutValid").toBool(), true);
   QCOMPARE(editor.property("measureDirectDistance").toFloat(), 2.0f);
+  // The Shift (forcePoint) A/B readout above never touches MeasureEngine::
+  // getFeature -- the raw hit point IS the feature (upstream PointSelection,
+  // GLGizmoMeasure.cpp:409-442), so no per-volume Measuring is built. One
+  // snapped pick (Shift released) resolves the feature through the engine
+  // and builds the Measuring entry this contract is about.
+  QVERIFY(editor.pickMeasureFeatureAt(rayA, down, 0, /*shiftHeld=*/false));
   QVERIFY(editor.measureEngineCachedCount() >= std::size_t(1));
 
   // deleteObject fires sceneTopologyChanged (refreshMeshCacheAndFitHint):
@@ -4250,13 +4268,20 @@ void PartPlateTests::measureStashResetsOnSceneTopologyChange()
   QCOMPARE(editor.pickMeasureFeatureAt(rayB, down, 0, /*shiftHeld=*/true), true);
   QCOMPARE(editor.property("measureReadoutValid").toBool(), true);
   QCOMPARE(editor.property("measureDirectDistance").toFloat(), 2.0f);
+  // Same snap pick as above: rebuild the per-volume Measuring on the NEW mesh
+  // (the reload must not have corrupted the lazy engine rebuild).
+  QVERIFY(editor.pickMeasureFeatureAt(rayA, down, 0, /*shiftHeld=*/false));
   QVERIFY(editor.measureEngineCachedCount() >= std::size_t(1));
 
-  // addPlate must NOT reset: it adds a plate without touching object
-  // identity, meshes or indices, so the mid-measure stash stays exact.
+  // addPlate: ProjectService::addPlate emits projectChanged (the MP6
+  // plate-grid reflow can shift object->plate membership), and the shipped
+  // S1 relay maps every project mutation onto the topology cluster
+  // (EditorViewModel.cpp projectChanged -> emitSceneTopologyClusterChanged),
+  // so the measure stash + engine caches are conservatively reset with it.
+  // Lock that shipped contract here (the reset must be CLEAN, not corrupting).
   QVERIFY(editor.addPlate());
-  QCOMPARE(editor.property("measureReadoutValid").toBool(), true);
-  QCOMPARE(editor.measureEngineCachedCount(), std::size_t(1));
+  QCOMPARE(editor.property("measureReadoutValid").toBool(), false);
+  QCOMPARE(editor.measureEngineCachedCount(), std::size_t(0));
 }
 #endif  // HAS_LIBSLIC3R
 
