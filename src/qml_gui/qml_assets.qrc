@@ -188,6 +188,10 @@
         <file>assets/icons/dark/split_parts.svg</file>
         <file>assets/icons/dark/box.svg</file>
         <file>assets/icons/dark/toolbar_box.svg</file>
+        <!-- B5-B: the displacement gizmo reuses the outline box glyph
+             (GLToolbars.qml iconForTool resolves it through the same
+             Theme.isDark swap as the rest of the strip). -->
+        <file>assets/icons/dark/toolbar_texture_displacement.svg</file>
         <file>assets/icons/dark/toolbar_instance_add.svg</file>
         <file>assets/icons/dark/toolbar_instance_remove.svg</file>
         <file>assets/icons/dark/toolbar_split_objects.svg</file>
@@ -221,6 +225,7 @@
         <file>assets/icons/accent/split_parts.svg</file>
         <file>assets/icons/accent/box.svg</file>
         <file>assets/icons/accent/toolbar_box.svg</file>
+        <file>assets/icons/accent/toolbar_texture_displacement.svg</file>
         <file>assets/icons/accent/toolbar_instance_add.svg</file>
         <file>assets/icons/accent/toolbar_instance_remove.svg</file>
         <file>assets/icons/accent/toolbar_split_objects.svg</file>

@@ -1,0 +1,7 @@
+<!-- B5-B texture-displacement gizmo (active/selected state): borrows the
+     unified outline box glyph (see base toolbar_texture_displacement.svg
+     header): accent/ rides the EmberSlice terracotta #d97757 selected
+     stroke; layout matches accent/toolbar_box.svg. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke="#d97757" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none">
+  <path d="M12 2l9 5v10l-9 5-9-5V7l9-5zM12 12l9-5M12 12L3 7M12 12v10"/>
+</svg>

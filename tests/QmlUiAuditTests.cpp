@@ -776,10 +776,28 @@ private slots:
   // answer refreshPrintHostPrinters must not come back -- the real host
   // clients (or the injected test provider) are the only roster sources.
   void printHostMockRosterStaysAbsent();
+  // Dark-mode toolbar icon integrity (B5-B runtime warning lock): every
+  // literal qrc:/qml/assets/icons/ path in src/qml_gui must exist on disk
+  // and be registered in the qml_assets AUTORCC manifest; every
+  // GLToolbars strip icon resolved through the Theme.isDark / active-gizmo
+  // directory swap (iconBase / iconForTool `base`) must have its dark/ and
+  // accent/ variants registered too (the missing
+  // dark/toolbar_texture_displacement.svg warned "Cannot open" on every
+  // dark-theme hover/click of the Prepare viewport strip); and no legacy
+  // brand-green hex may re-enter the authored dark/ accent/ variant sets.
+  void allReferencedToolbarAndDarkIconsExistInQrc();
 
 private:
   QString readSource(const QString &relativePath) const;
   QString readExactFile(const QString &relativePath) const;
+  // ICON-QRC (allReferencedToolbarAndDarkIconsExistInQrc): true when
+  // assets/icons/<dir>/<name> (plain assets/icons/<name> when dir is
+  // empty) exists under src/qml_gui AND is registered in the QRC
+  // manifests; emits a qWarning naming the exact gap otherwise so a
+  // failing run lists every missing variant at once.
+  bool iconVariantShipped(const QString &guiRoot,
+                          const QSet<QString> &registered,
+                          const QString &dir, const QString &name) const;
   // S7 (audit ④ 2026-10-10): whitespace-normalized view of a source string —
   // every whitespace run (indentation, newlines, CRLF) collapses to a single
   // space. Matching token sequences against this view still pins statement
@@ -12684,6 +12702,187 @@ void QmlUiAuditTests::printHostMockRosterStaysAbsent()
   QVERIFY2(themeVm.contains(QStringLiteral("fetchPrinters")),
            "PRINTHOST-MOCK: the real client fetchPrinters path must be "
            "present");
+}
+
+bool QmlUiAuditTests::iconVariantShipped(const QString &guiRoot,
+                                         const QSet<QString> &registered,
+                                         const QString &dir,
+                                         const QString &name) const
+{
+  const QString rel = dir.isEmpty()
+      ? QStringLiteral("assets/icons/%1").arg(name)
+      : QStringLiteral("assets/icons/%1/%2").arg(dir, name);
+  if (!QFileInfo::exists(QDir(guiRoot).filePath(rel))) {
+    qWarning("ICON-QRC: variant missing on disk: %s", qPrintable(rel));
+    return false;
+  }
+  if (!registered.contains(rel)) {
+    qWarning("ICON-QRC: variant missing from the QRC manifest: %s",
+             qPrintable(rel));
+    return false;
+  }
+  return true;
+}
+
+void QmlUiAuditTests::allReferencedToolbarAndDarkIconsExistInQrc()
+{
+  const QString guiRoot =
+      QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)).filePath(QStringLiteral("src/qml_gui"));
+  const QString iconsRoot = QDir(guiRoot).filePath(QStringLiteral("assets/icons"));
+
+  // Registered-resource inventory: qmlQrcSources() aggregates every
+  // src/qml_gui/*.qrc, so the membership contract survives a future
+  // manifest split (the single qml.qrc already split once historically).
+  const QString qrc = qmlQrcSources();
+  QVERIFY2(!qrc.isEmpty(), "Unable to read the src/qml_gui QRC manifests");
+  static const QRegularExpression fileEntry(
+      QStringLiteral("<file>([^<]+)</file>"));
+  QSet<QString> registered;
+  for (auto it = fileEntry.globalMatch(qrc); it.hasNext();)
+    registered.insert(it.next().captured(1));
+  QVERIFY2(!registered.isEmpty(),
+           "ICON-QRC: no <file> entries parsed from the QRC manifests");
+
+  // ── 1. every literal qrc:/qml/assets/icons/ reference in src/qml_gui ──
+  // Only full file refs count (the capture must run into a .svg/.png
+  // suffix); dynamic prefix concatenations ("...icons/ams_rfid_" + frame)
+  // are locked by the explicit families below.
+  static const QRegularExpression literalRef(QStringLiteral(
+      "qrc:/qml/assets/icons/([A-Za-z0-9_./-]+\\.(?:svg|png))"));
+  QSet<QString> literalRefs;
+  QDirIterator srcIt(guiRoot, {QStringLiteral("*.qml"), QStringLiteral("*.cpp"),
+                               QStringLiteral("*.h")},
+                     QDir::Files, QDirIterator::Subdirectories);
+  QVERIFY2(srcIt.hasNext(),
+           "ICON-QRC: the src/qml_gui sweep saw no sources (scan root or "
+           "filters regressed)");
+  while (srcIt.hasNext()) {
+    QFile f(srcIt.next());
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+      continue;
+    const QString body = QString::fromUtf8(f.readAll());
+    auto matches = literalRef.globalMatch(body);
+    while (matches.hasNext())
+      literalRefs.insert(matches.next().captured(1));
+  }
+  QVERIFY2(literalRefs.size() >= 50,
+           "ICON-QRC: the literal icon sweep is suspiciously small -- the "
+           "extraction regex regressed");
+  for (const QString &rel : literalRefs) {
+    QVERIFY2(QFileInfo::exists(QDir(iconsRoot).filePath(rel)),
+             qPrintable(QStringLiteral(
+                 "ICON-QRC: referenced icon missing on disk: assets/icons/%1")
+                            .arg(rel)));
+    QVERIFY2(registered.contains(QStringLiteral("assets/icons/") + rel),
+             qPrintable(QStringLiteral(
+                 "ICON-QRC: referenced icon missing from the QRC manifest: "
+                 "assets/icons/%1")
+                            .arg(rel)));
+  }
+
+  // ── 2. GLToolbars strip: the Theme.isDark / active-gizmo families ──
+  // iconForTool resolves `base + "X.svg"` where base is the plain, dark/
+  // (Theme.isDark) or accent/ (active gizmo tile) directory, so every
+  // switch name needs BOTH variants on disk AND in the manifest. The
+  // reported defect was exactly this: dark/toolbar_texture_displacement.svg
+  // missing -> "QML QQuickImage: Cannot open" on every dark-theme
+  // hover/click of the Prepare viewport strip.
+  const QString glToolbars =
+      readSource(QStringLiteral("src/qml_gui/components/GLToolbars.qml"));
+  QVERIFY2(!glToolbars.isEmpty(), "Unable to read GLToolbars.qml");
+  static const QRegularExpression baseRef(
+      QStringLiteral("base \\+ \"([A-Za-z0-9_]+\\.svg)\""));
+  QSet<QString> stripIcons;
+  for (auto it = baseRef.globalMatch(glToolbars); it.hasNext();)
+    stripIcons.insert(it.next().captured(1));
+  QVERIFY2(stripIcons.contains(
+               QStringLiteral("toolbar_texture_displacement.svg")),
+           "ICON-QRC: iconForTool must keep resolving the B5-B displacement "
+           "gizmo through the theme-switching `base` (the switch or the "
+           "extraction regressed)");
+  // iconBase + iconName entries swap only to dark/ (Theme.isDark), never
+  // to accent/.
+  static const QRegularExpression iconNameRef(
+      QStringLiteral("iconName: \"([A-Za-z0-9_]+\\.svg)\""));
+  QSet<QString> railIcons;
+  for (auto it = iconNameRef.globalMatch(glToolbars); it.hasNext();)
+    railIcons.insert(it.next().captured(1));
+  QVERIFY2(stripIcons.size() >= 16 && railIcons.size() >= 9,
+           "ICON-QRC: the GLToolbars family extraction regressed (expected "
+           "16 gizmo-strip icons and 9 left-rail icons)");
+  bool allVariantsShipped = true;
+  for (const QString &name : stripIcons) {
+    allVariantsShipped = iconVariantShipped(guiRoot, registered,
+                                            QStringLiteral("dark"), name)
+                         && allVariantsShipped;
+    allVariantsShipped = iconVariantShipped(guiRoot, registered,
+                                            QStringLiteral("accent"), name)
+                         && allVariantsShipped;
+  }
+  for (const QString &name : railIcons)
+    allVariantsShipped = iconVariantShipped(guiRoot, registered,
+                                            QStringLiteral("dark"), name)
+                         && allVariantsShipped;
+
+  // The reported runtime failure, locked unconditionally (independent of
+  // the source extraction): all three displacement-gizmo states ship.
+  for (const QString &dir : {QString(), QStringLiteral("dark"),
+                             QStringLiteral("accent")})
+    allVariantsShipped =
+        iconVariantShipped(guiRoot, registered, dir,
+                           QStringLiteral("toolbar_texture_displacement.svg"))
+        && allVariantsShipped;
+
+  // ── 3. remaining dynamic prefix families (plain-path) ──
+  // PrintDialog frames ams_rfid_1..4 (SendToPrinter.cpp:308-326) and the
+  // PresetDiffDialog equalState tiles preset_equal/question/not_equal.
+  for (int frame = 1; frame <= 4; ++frame)
+    allVariantsShipped =
+        iconVariantShipped(guiRoot, registered, QString(),
+                           QStringLiteral("ams_rfid_%1.svg").arg(frame))
+        && allVariantsShipped;
+  for (const QString &state : {QStringLiteral("preset_equal.svg"),
+                               QStringLiteral("preset_question.svg"),
+                               QStringLiteral("preset_not_equal.svg")})
+    allVariantsShipped = iconVariantShipped(guiRoot, registered, QString(),
+                                            state)
+                         && allVariantsShipped;
+  QVERIFY2(allVariantsShipped,
+           "ICON-QRC: one or more icon variants are missing from disk or "
+           "the QRC manifest -- see the warnings above");
+
+  // ── 4. no legacy brand green in the authored dark/ accent/ sets ──
+  // The TBLC variant sets are project-authored art: dark/ rides the light
+  // neutral stroke (textSecondary family), accent/ the EmberSlice
+  // terracotta #d97757. The retired upstream brand greens must never
+  // re-enter them (the same colors also leaked through as status tokens).
+  const QStringList legacyGreens = {
+      QStringLiteral("#18c75e"), QStringLiteral("#00ae42"),
+      QStringLiteral("#009688")};
+  int variantFiles = 0;
+  for (const QString &dir : {QStringLiteral("dark"), QStringLiteral("accent")}) {
+    QDirIterator svgIt(QDir(iconsRoot).filePath(dir),
+                       {QStringLiteral("*.svg")}, QDir::Files);
+    QVERIFY2(svgIt.hasNext(),
+             qPrintable(QStringLiteral(
+                 "ICON-QRC: the %1 variant set saw no SVGs (directory "
+                 "moved or renamed)").arg(dir)));
+    while (svgIt.hasNext()) {
+      QFile f(svgIt.next());
+      if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        continue;
+      ++variantFiles;
+      const QString body = QString::fromUtf8(f.readAll()).toLower();
+      for (const QString &green : legacyGreens)
+        QVERIFY2(!body.contains(green),
+                 qPrintable(QStringLiteral(
+                     "ICON-QRC: legacy brand green %1 re-entered %2")
+                                .arg(green, f.fileName())));
+    }
+  }
+  QVERIFY2(variantFiles >= 56,
+           "ICON-QRC: the dark/+accent/ variant sweep saw too few files "
+           "(28 strip families x 2 expected)");
 }
 
 QTEST_MAIN(QmlUiAuditTests)
