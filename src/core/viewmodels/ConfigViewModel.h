@@ -85,6 +85,11 @@ class ConfigViewModel final : public QObject
   // first listener open its modal (upstream shows exactly one
   // UnsavedChangesDialog at a time).
   Q_PROPERTY(bool unsavedDialogActive READ unsavedDialogActive NOTIFY stateChanged)
+  // Settings-lifecycle fix: the window that won beginUnsavedDialog()
+  // (registered through the owner argument). A refused listener reads it to
+  // surface the active dialog instead of silently swallowing the close
+  // request.
+  Q_PROPERTY(QObject* unsavedDialogOwner READ unsavedDialogOwner NOTIFY stateChanged)
   // v5.16 (PSET2-05): sectioned display lists ("— 用户预设 —" / "— 系统预设 —"
   // separators + " (不兼容)" gray-out suffixes) for the preset combos
   // (upstream PresetComboBoxes.cpp:1281-1317 Project/User/System sections +
@@ -186,6 +191,7 @@ public:
   QString pendingUnsavedTarget() const { return pendingUnsavedTarget_; }
   bool hasPendingUnsavedChanges() const { return !pendingUnsavedAction_.isEmpty(); }
   bool unsavedDialogActive() const { return m_unsavedDialogActive; }
+  QObject *unsavedDialogOwner() const { return m_unsavedDialogOwner.data(); }
   QStringList decoratedPrinterPresetNames() const;
   QStringList decoratedFilamentPresetNames() const;
   QStringList decoratedPrintPresetNames() const;
@@ -666,8 +672,10 @@ public:
   Q_INVOKABLE bool requestDiscardPendingChanges();
   Q_INVOKABLE bool requestCancelPendingChanges();
   /// v5.16 (PSET2-03): single dirty-guard modal gate. Returns false when a
-  /// dialog is already up (the caller must not open a second one).
-  Q_INVOKABLE bool beginUnsavedDialog();
+  /// dialog is already up (the caller must not open a second one). `owner`
+  /// records which window won the gate (exposed as the unsavedDialogOwner
+  /// property so a refused listener can surface the active dialog).
+  Q_INVOKABLE bool beginUnsavedDialog(QObject *owner = nullptr);
   Q_INVOKABLE void endUnsavedDialog();
   /// v5.16 (PSET2-03): Transfer — apply the selected modified keys onto the
   /// pending target preset without saving the source (upstream
@@ -1047,6 +1055,8 @@ private:
   QString pendingUnsavedTier_;
   /// v5.16 (PSET2-03): dirty-guard modal re-entry gate.
   bool m_unsavedDialogActive = false;
+  /// Settings-lifecycle fix: window that owns the gate (unsavedDialogOwner).
+  QPointer<QObject> m_unsavedDialogOwner;
   mutable QList<int> m_lastSearchResults_;
 
   /// SavePresetDialog radio state (upstream Item::m_save_to_project,

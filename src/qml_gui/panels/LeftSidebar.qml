@@ -363,7 +363,10 @@ Rectangle {
 
                     // Dirty marker (PREPSB-03): the preset card surfaces
                     // isPresetDirty — 8px accent dot with the compatibility
-                    // tooltip, matching the process row's marker.
+                    // tooltip, matching the process row's marker. Reactive
+                    // Q_PROPERTY, not the isPresetDirtyForTier() Q_INVOKABLE:
+                    // an invokable call in a binding creates no QML
+                    // dependency, so the dot never appeared after edits.
                     Rectangle {
                         id: printerDirty
                         Layout.row: printerPresetRow.compact ? 1 : 0
@@ -1648,6 +1651,27 @@ Rectangle {
     // settings dialog listens, the sidebar did not, so the pills looked
     // dead the moment a value was modified. Same single-modal gate
     // (beginUnsavedDialog) keeps the two listeners from doubling up.
+    // Settings-lifecycle fix: ownership flag + release for every close
+    // path, so the sidebar dialog can never wedge the shared gate shut
+    // (a held gate with no dialog to release it froze the dirty guard of
+    // all three settings windows).
+    property bool ownsUnsavedGate: false
+
+    function beginUnsavedDialog() {
+        if (!root.configVm || !root.configVm.beginUnsavedDialog(root))
+            return false
+        root.ownsUnsavedGate = true
+        return true
+    }
+
+    function endUnsavedDialog() {
+        if (!root.ownsUnsavedGate)
+            return
+        root.ownsUnsavedGate = false
+        if (root.configVm)
+            root.configVm.endUnsavedDialog()
+    }
+
     Connections {
         // null-safe target: pages instantiate the sidebar without a configVm
         // in the smoke harness, and a null Connections target is legal while
@@ -1655,10 +1679,15 @@ Rectangle {
         target: root.configVm ? root.configVm : null
         function onPendingUnsavedChangesRequested() {
             if (root.visible && root.configVm && sidebarUnsavedLoader.item
-                && root.configVm.beginUnsavedDialog())
+                && root.beginUnsavedDialog())
                 sidebarUnsavedLoader.item.openDialog()
+            else if (!sidebarUnsavedLoader.item)
+                root.endUnsavedDialog() // never hold the gate with no dialog to release it
         }
     }
+
+    // Panel teardown must not strand a held gate either.
+    Component.onDestruction: root.endUnsavedDialog()
 
     Loader {
         id: sidebarUnsavedLoader
@@ -1679,15 +1708,18 @@ Rectangle {
                 } else if (sidebarUnsavedDialog.action === "transfer") {
                     root.configVm.transferPendingChanges(sidebarUnsavedDialog.checkedKeys)
                 }
-                root.configVm.endUnsavedDialog()
+                root.endUnsavedDialog()
             }
 
             onRejected: {
                 if (root.configVm) {
                     root.configVm.requestCancelPendingChanges()
-                    root.configVm.endUnsavedDialog()
+                    root.endUnsavedDialog()
                 }
             }
+
+            // Catch-all release for closes that bypass accept/reject.
+            onClosed: root.endUnsavedDialog()
         }
     }
 

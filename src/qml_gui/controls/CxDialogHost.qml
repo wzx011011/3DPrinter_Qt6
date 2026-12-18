@@ -28,11 +28,17 @@ Loader {
             root.item.open()
     }
 
-    /// Non-modal dialogs (SettingsDialog) surface via show()/requestActivate.
+    /// Non-modal dialogs (SettingsDialog) surface via present() — it
+    /// un-minimizes, raises and re-activates a background window, so a
+    /// repeated open always brings the dialog to the front (visible=true
+    /// alone is a no-op on an already-visible window). Falls back to
+    /// show()/open() for hosts whose dialog predates present().
     function show()
     {
         root.active = true
-        if (root.item && typeof root.item.show === "function")
+        if (root.item && typeof root.item.present === "function")
+            root.item.present()
+        else if (root.item && typeof root.item.show === "function")
             root.item.show()
         else if (root.item)
             root.item.open()

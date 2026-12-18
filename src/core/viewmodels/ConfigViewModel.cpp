@@ -3742,14 +3742,17 @@ bool ConfigViewModel::requestCancelPendingChanges()
   return true;
 }
 
-bool ConfigViewModel::beginUnsavedDialog()
+bool ConfigViewModel::beginUnsavedDialog(QObject *owner)
 {
   // v5.16 (PSET2-03): re-entry gate — the first SettingsDialog listener to
   // call this owns the modal; the other two shared-configVm instances get
-  // false and must not open theirs.
+  // false and must not open theirs. The winner is recorded in
+  // unsavedDialogOwner so a refused listener can surface the active dialog
+  // instead of failing silently (settings-lifecycle fix).
   if (m_unsavedDialogActive)
     return false;
   m_unsavedDialogActive = true;
+  m_unsavedDialogOwner = owner;
   emit stateChanged();
   return true;
 }
@@ -3759,6 +3762,7 @@ void ConfigViewModel::endUnsavedDialog()
   if (!m_unsavedDialogActive)
     return;
   m_unsavedDialogActive = false;
+  m_unsavedDialogOwner = nullptr;
   emit stateChanged();
 }
 

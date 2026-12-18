@@ -67,6 +67,23 @@ ApplicationWindow {
     readonly property int viewMode: root.configVm ? root.configVm.viewMode : 0
     property bool closeAfterSaveAs: false
     property bool closeAfterUnsavedResolution: false
+    // Settings-lifecycle fix: set while THIS window owns the ConfigViewModel
+    // single-modal unsaved gate. Every release path funnels through
+    // endUnsavedDialog() below (accepted / rejected / popup onClosed /
+    // window teardown) so a popup that closes without firing accepted or
+    // rejected can never wedge beginUnsavedDialog() shut for all three
+    // windows — the deadlock that made dirty settings windows unclosable.
+    property bool ownsUnsavedGate: false
+    // Set only while a resolution-driven teardown (discard / transfer /
+    // saved / Save-As-accepted) closes the window: onClosing must not
+    // re-arm the dirty guard behind that close.
+    property bool forceClosing: false
+    // First-show cascade offset: the three windows would otherwise open at
+    // the same position and stack pixel-for-pixel, so closing the front one
+    // reveals an identical window underneath (reads as "cannot close").
+    readonly property int cascadeIndex: presetTier === "printer" ? 0
+                                        : presetTier === "filament" ? 1 : 2
+    property bool cascadeApplied: false
 
     // Presentation-only labels; C++ remains the hierarchy and ordering authority.
     function processDisplayLabel(sourceKey) {
@@ -175,15 +192,52 @@ ApplicationWindow {
         saveAsDialog.requestSave()
     }
 
+    // v5.16 (PSET2-03, audit-pinned name): acquire the viewmodel's
+    // single-modal gate on behalf of THIS window and record ownership so
+    // every later release path is a paired, idempotent call.
+    function beginUnsavedDialog() {
+        if (!root.configVm || !root.configVm.beginUnsavedDialog(root))
+            return false
+        root.ownsUnsavedGate = true
+        return true
+    }
+
+    // Paired release (audit-pinned name): idempotent; safe to call from
+    // accepted/rejected, the popup's onClosed and Component.onDestruction.
+    function endUnsavedDialog() {
+        if (!root.ownsUnsavedGate)
+            return
+        root.ownsUnsavedGate = false
+        if (root.configVm)
+            root.configVm.endUnsavedDialog()
+    }
+
     function openUnsavedChangesGuard(closeOnResolve) {
         // v5.16 (PSET2-03): three SettingsDialog instances share this
         // configVm and all listen to pendingUnsavedChangesRequested; the
         // begin/endUnsavedDialog gate makes only the first listener open
         // its modal (upstream shows one UnsavedChangesDialog at a time).
-        if (root.configVm && !root.configVm.beginUnsavedDialog())
+        if (!root.beginUnsavedDialog()) {
+            // The gate belongs to another settings window (or the sidebar):
+            // surface the active dialog instead of silently swallowing the
+            // close request — a refused ✕/Esc looked dead with zero
+            // feedback while the guard sat behind another window.
+            if (root.configVm && root.configVm.unsavedDialogActive) {
+                var owner = root.configVm.unsavedDialogOwner
+                if (owner && owner !== root
+                        && typeof owner.surfaceUnsavedGuard === "function")
+                    owner.surfaceUnsavedGuard()
+            }
             return
+        }
         closeAfterUnsavedResolution = closeOnResolve
         unsavedDialog.openDialog()
+    }
+
+    // Raise this window (the gate owner) so its open unsaved-changes dialog
+    // becomes visible and takes the user's next click.
+    function surfaceUnsavedGuard() {
+        root.present()
     }
 
     // Tier to category index (0=print, 1=filament, 2=printer)
@@ -206,6 +260,10 @@ ApplicationWindow {
 
     // Dirty-guarded close
     function attemptClose() {
+        if (root.forceClosing) {
+            root.close()
+            return
+        }
         if (root.tierDirty) {
             root.openUnsavedChangesGuard(true)
         } else {
@@ -213,23 +271,65 @@ ApplicationWindow {
         }
     }
 
-    // Show function (non-modal dialog must requestActivate)
+    // Show function (non-modal dialog must raise + activate): `visible =
+    // true` alone is a no-op when the window is already visible behind the
+    // main window / another settings window and does not un-minimize it,
+    // and requestActivate() alone does not raise a background NSWindow on
+    // macOS — both halves of the "cannot reopen" report. present()
+    // re-raises and re-activates on every call, so repeated sidebar clicks
+    // always bring the dialog to the front.
+    function present() {
+        if (root.visibility === Window.Minimized)
+            root.showNormal()
+        if (!root.cascadeApplied) {
+            root.cascadeApplied = true
+            root.x += root.cascadeIndex * 28
+            root.y += root.cascadeIndex * 28
+        }
+        root.visible = true
+        root.raise()
+        root.requestActivate()
+    }
+
+    // Compatibility entry point (main.qml dispatch pins call .show()).
     function show() {
-        visible = true
-        requestActivate()
+        root.present()
     }
 
     // Close handler with dirty guard
     onClosing: function(close) {
+        if (root.forceClosing)
+            return // resolution-driven teardown: accept the close
         if (root.tierDirty) {
             close.accepted = false
             root.openUnsavedChangesGuard(true)
         }
     }
 
-    // Esc key handler
+    // Release the gate if the window is torn down while its unsaved dialog
+    // is open (Loader deactivation, engine teardown).
+    Component.onDestruction: root.endUnsavedDialog()
+
+    // A resolution-driven close left no force behind once the window is
+    // hidden again: reset for any later user-initiated close.
+    onVisibleChanged: {
+        if (!visible)
+            root.forceClosing = false
+    }
+
+    // Esc key handler. Disabled while any child dialog is open so Esc
+    // resolves that child (each carries Popup.CloseOnEscape) instead of
+    // attemptClose() re-arming the dirty guard behind it — the two
+    // competing Escape paths closed the unsaved-changes dialog and
+    // instantly reopened it, which reads as "Esc cannot close the window".
     Shortcut {
         sequence: "Escape"
+        enabled: root.visible && !root.forceClosing
+                 && !unsavedDialog.opened && !saveAsDialog.opened
+                 && !createPresetDialog.opened && !comparePresetsDialog.opened
+                 && !firmwareRetractionDialog.opened
+                 && !deletePresetConfirm.opened
+                 && !presetOverflowMenu.opened
         onActivated: root.attemptClose()
     }
 
@@ -248,30 +348,44 @@ ApplicationWindow {
                     root.configVm.requestDiscardPendingChanges()
                 else if (root.configVm)
                     root.configVm.revertPresetForTier(root.presetTier)
-                if (root.closeAfterUnsavedResolution)
+                if (root.closeAfterUnsavedResolution) {
+                    // Bypass the dirty guard for this teardown: the user
+                    // already resolved the unsaved-changes question, and a
+                    // stale dirty read re-entering onClosing would trap the
+                    // window with the gate still held.
+                    root.forceClosing = true
                     root.close()
+                }
                 root.closeAfterUnsavedResolution = false
             } else if (unsavedDialog.action === "transfer") {
                 // v5.16 (PSET2-03): move the checked keys onto the pending
                 // target preset, then proceed with the pending switch.
                 if (root.configVm)
                     root.configVm.transferPendingChanges(unsavedDialog.checkedKeys)
-                if (root.closeAfterUnsavedResolution)
+                if (root.closeAfterUnsavedResolution) {
+                    root.forceClosing = true
                     root.close()
+                }
                 root.closeAfterUnsavedResolution = false
             }
-            // v5.16 (PSET2-03): release the single-modal gate.
-            if (root.configVm)
-                root.configVm.endUnsavedDialog()
+            // v5.16 (PSET2-03): release the single-modal gate — for every
+            // resolution, so a refused re-entry can never wedge it shut.
+            root.endUnsavedDialog()
         }
 
         onRejected: {
             if (root.configVm) {
                 root.configVm.requestCancelPendingChanges()
-                root.configVm.endUnsavedDialog()
+                root.endUnsavedDialog()
             }
             root.closeAfterUnsavedResolution = false
         }
+
+        // Catch-all release: any close path that does not route through
+        // accepted/rejected (the window hiding underneath the popup, parent
+        // teardown) still releases the gate. Idempotent with both handlers
+        // above.
+        onClosed: root.endUnsavedDialog()
     }
 
     // SavePresetDialog instance (scoped to this dialog)
@@ -283,6 +397,10 @@ ApplicationWindow {
         onAccepted: {
             if (root.closeAfterSaveAs) {
                 root.closeAfterSaveAs = false
+                // Save-As resolved the dirty question: bypass the dirty
+                // guard for this teardown (same rationale as the unsaved
+                // dialog's resolution closes).
+                root.forceClosing = true
                 root.close()
             }
         }

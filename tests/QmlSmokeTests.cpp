@@ -67,6 +67,24 @@
 
 namespace {
 
+// Depth-first search for the first descendant declaring the given dynamic
+// (QML) property. Used to locate the UnsavedChangesDialog instance inside a
+// SettingsDialog window ("diffRows" is declared only there) without
+// depending on QML object names.
+QObject *findDescendantDeclaringProperty(QObject *root, const char *propertyName)
+{
+  if (!root)
+    return nullptr;
+  const QList<QObject *> children = root->children();
+  for (QObject *child : children)
+  {
+    if (child->property(propertyName).isValid())
+      return child;
+    if (QObject *hit = findDescendantDeclaringProperty(child, propertyName))
+      return hit;
+  }
+  return nullptr;
+}
 // S7: depth-first collection of every `text` string property on the QML
 // object tree. Disclosure copy lives on Text/Label items (and any custom
 // control exposing text), so a token search over this list is the runtime
@@ -138,6 +156,12 @@ private slots:
   // Phase F: pure native QtQuick ChatSidebar instantiates cleanly with zero
   // QtWebEngine/QtWebChannel dependencies and zero QML warnings.
   void chatSidebarInstantiatesWithoutWebEngine();
+  // Settings-lifecycle fix (2026-12 user report "全打开就不能关了/不能再打开"):
+  // all three preset settings windows open simultaneously through the real
+  // BackendContext::forwardSettingsRequest dispatch, close clean and dirty
+  // across repeated cycles, never leak the shared beginUnsavedDialog gate,
+  // and always reopen afterwards.
+  void settingsDialogsLifecycleOpenCloseReopen();
   void cleanup();
   void cleanupTestCase();
 
@@ -1325,6 +1349,241 @@ void QmlSmokeTests::chatSidebarInstantiatesWithoutWebEngine()
   std::unique_ptr<QObject> sidebar(comp.create());
   QVERIFY2(sidebar != nullptr, qPrintable(comp.errorString()));
   QVERIFY(sidebar->property("aiVm").value<QObject *>() != nullptr);
+}
+
+// ── Settings-lifecycle regression (2026-12 "全打开就不能关了/不能再打开") ──
+//
+// Drives the three real SettingsDialog hosts through main.qml's production
+// dispatch (BackendContext::forwardSettingsRequest → settingsRequested →
+// CxDialogHost.show → SettingsDialog.present) under the minimal QPA plugin
+// and locks:
+//   1. all three windows open simultaneously, staggered by the first-show
+//      cascade (+0/+28/+56) instead of stacking pixel-for-pixel,
+//   2. repeated opens are idempotent raises (visible stays true, position
+//      stays put — no re-cascade on every sidebar click),
+//   3. repeated clean close/reopen cycles never leak the shared gate,
+//   4. the dirty close routes through the single-modal gate, the window
+//      owns it (unsavedDialogOwner), discard releases it and closes, and
+//      the window reopens afterwards (the "不能再打开" core),
+//   5. a guard attempt from a second dirty window while the gate is held is
+//      refused without tearing the refused window down or stealing the gate
+//      (surfaced instead), and succeeds once the gate is free,
+//   6. host teardown with the popup open releases the gate via
+//      Component.onDestruction — the leak that permanently wedged every
+//      dirty guard shut,
+//   7. tierDirty is reactive (per-tier Q_PROPERTYs): an edit made through
+//      the real setValue path actually arms the guard.
+void QmlSmokeTests::settingsDialogsLifecycleOpenCloseReopen()
+{
+  const qsizetype messagesBefore = m_qmlMessages.size();
+
+  auto *config =
+      qobject_cast<ConfigViewModel *>(backendProperty("configViewModel"));
+  QVERIFY2(config != nullptr,
+           "Backend.configViewModel must be a ConfigViewModel");
+
+  auto *rootWindow =
+      qobject_cast<QQuickWindow *>(engine_->rootObjects().value(0));
+  QVERIFY2(rootWindow,
+           "settingsDialogsLifecycleOpenCloseReopen needs main.qml loaded "
+           "(slot order: runs after mainQmlLoads)");
+
+  const QString categories[] = {QStringLiteral("printer"),
+                                QStringLiteral("filament"),
+                                QStringLiteral("process")};
+  const char *hostNames[] = {"printerSettingsDialogHost",
+                             "materialSettingsDialogHost",
+                             "processSettingsDialogHost"};
+  QObject *hosts[3] = {nullptr, nullptr, nullptr};
+  for (int i = 0; i < 3; ++i)
+  {
+    hosts[i] = rootWindow->findChild<QObject *>(QLatin1String(hostNames[i]));
+    QVERIFY2(hosts[i] != nullptr,
+             qPrintable(QStringLiteral("main.qml must expose %1 for the "
+                                      "settings dispatch")
+                            .arg(hostNames[i])));
+  }
+
+  // Known start: no gate held, every tier clean.
+  QCOMPARE(config->unsavedDialogActive(), false);
+  for (const QString &tier : categories)
+    config->revertPresetForTier(tier);
+
+  auto dialogOf = [](QObject *host) {
+    return host ? host->property("item").value<QObject *>() : nullptr;
+  };
+  auto popupOf = [](QObject *dlg) {
+    return findDescendantDeclaringProperty(dlg, "diffRows");
+  };
+  auto invokeOn = [](QObject *obj, const char *method) {
+    return obj != nullptr && QMetaObject::invokeMethod(obj, method);
+  };
+
+  // ── 1. Open all three through the production dispatch; the first-show
+  //      cascade must stagger them (+0/+28/+56) instead of stacking them
+  //      pixel-for-pixel (closing the front window of a stack reveals an
+  //      identical one — the "cannot close" illusion).
+  backend_->forwardSettingsRequest(QStringLiteral("printer"));
+  backend_->forwardSettingsRequest(QStringLiteral("filament"));
+  backend_->forwardSettingsRequest(QStringLiteral("process"));
+
+  QObject *dialogs[3] = {dialogOf(hosts[0]), dialogOf(hosts[1]),
+                         dialogOf(hosts[2])};
+  for (int i = 0; i < 3; ++i)
+  {
+    QVERIFY2(dialogs[i] != nullptr,
+             qPrintable(QStringLiteral("%1 must build its SettingsDialog on "
+                                      "demand")
+                            .arg(hostNames[i])));
+    QCOMPARE(dialogs[i]->property("visible").toBool(), true);
+  }
+  const double printerX = dialogs[0]->property("x").toDouble();
+  QCOMPARE(dialogs[1]->property("x").toDouble(), printerX + 28.0);
+  QCOMPARE(dialogs[2]->property("x").toDouble(), printerX + 56.0);
+
+  // ── 2. Repeated opens are idempotent raises: still visible, still in
+  //      place (no re-cascade on every sidebar click).
+  backend_->forwardSettingsRequest(QStringLiteral("printer"));
+  QCOMPARE(dialogs[0]->property("visible").toBool(), true);
+  QCOMPARE(dialogs[0]->property("x").toDouble(), printerX);
+  QCOMPARE(dialogs[1]->property("visible").toBool(), true);
+
+  // ── 3. Repeated clean close/reopen cycles; the gate never leaks.
+  for (int cycle = 0; cycle < 3; ++cycle)
+  {
+    for (int i = 0; i < 3; ++i)
+      QCOMPARE(QMetaObject::invokeMethod(dialogs[i], "attemptClose"), true);
+    for (int i = 0; i < 3; ++i)
+    {
+      QCOMPARE(dialogs[i]->property("visible").toBool(), false);
+      QCOMPARE(config->unsavedDialogActive(), false);
+    }
+    for (const QString &category : categories)
+      backend_->forwardSettingsRequest(category);
+    for (int i = 0; i < 3; ++i)
+    {
+      QCOMPARE(dialogs[i]->property("visible").toBool(), true);
+      // Cascade applied exactly once, not per open.
+      QCOMPARE(dialogs[i]->property("x").toDouble(), printerX + 28.0 * i);
+    }
+  }
+
+  // ── 4. Dirty close: the guard owns the gate, discard releases it and
+  //      closes, and the window reopens (the "不能再打开" core).
+  QVERIFY(config->setValue(QStringLiteral("layer_height"), QVariant(0.31)));
+  QVERIFY(config->isPresetDirtyForTier(QStringLiteral("print")));
+  QVERIFY(invokeOn(dialogs[2], "attemptClose"));
+  // Close refused: the unsaved-changes guard owns the shared gate now —
+  // which also proves tierDirty went reactive (7).
+  QCOMPARE(dialogs[2]->property("visible").toBool(), true);
+  QCOMPARE(config->unsavedDialogActive(), true);
+  QCOMPARE(config->unsavedDialogOwner(), dialogs[2]);
+  QObject *processPopup = popupOf(dialogs[2]);
+  QVERIFY2(processPopup != nullptr,
+           "SettingsDialog must carry its scoped UnsavedChangesDialog");
+  QCOMPARE(processPopup->property("opened").toBool(), true);
+
+  processPopup->setProperty("action", QStringLiteral("discard"));
+  QVERIFY(invokeOn(processPopup, "accept"));
+  QTest::qWait(60); // let the popup close transition deliver onClosed
+  QCOMPARE(dialogs[2]->property("visible").toBool(), false);
+  QCOMPARE(config->unsavedDialogActive(), false);
+  QCOMPARE(config->isPresetDirtyForTier(QStringLiteral("print")), false);
+
+  backend_->forwardSettingsRequest(QStringLiteral("process"));
+  QCOMPARE(dialogs[2]->property("visible").toBool(), true);
+
+  // ── 5. Reject (Esc-equivalent) keeps the edits, releases the gate and
+  //      keeps the window; the next attempt re-arms the guard.
+  QVERIFY(config->setValue(QStringLiteral("layer_height"), QVariant(0.32)));
+  QVERIFY(invokeOn(dialogs[2], "attemptClose"));
+  QCOMPARE(dialogs[2]->property("visible").toBool(), true);
+  QCOMPARE(config->unsavedDialogActive(), true);
+  processPopup = popupOf(dialogs[2]);
+  QVERIFY(processPopup != nullptr);
+  QVERIFY(invokeOn(processPopup, "reject"));
+  QTest::qWait(60);
+  QCOMPARE(config->unsavedDialogActive(), false);
+  QCOMPARE(config->isPresetDirtyForTier(QStringLiteral("print")), true);
+  QCOMPARE(dialogs[2]->property("visible").toBool(), true);
+
+  QVERIFY(invokeOn(dialogs[2], "attemptClose"));
+  QCOMPARE(config->unsavedDialogActive(), true);
+  processPopup = popupOf(dialogs[2]);
+  QVERIFY(processPopup != nullptr);
+  processPopup->setProperty("action", QStringLiteral("discard"));
+  QVERIFY(invokeOn(processPopup, "accept"));
+  QTest::qWait(60);
+  QCOMPARE(dialogs[2]->property("visible").toBool(), false);
+  QCOMPARE(config->unsavedDialogActive(), false);
+
+  // ── 6. Two dirty windows race for the gate: the loser keeps its window
+  //      open (surfaced, not silently closed) and cannot steal the gate;
+  //      its own guard goes through once the gate is free.
+  QVERIFY(config->setValue(QStringLiteral("machine_start_gcode"),
+                           QVariant(QStringLiteral("M117 lifecycle"))));
+  QVERIFY(config->isPresetDirtyForTier(QStringLiteral("printer")));
+  QVERIFY(config->setValue(QStringLiteral("filament_flow_ratio"),
+                           QVariant(0.98)));
+  QVERIFY(config->isPresetDirtyForTier(QStringLiteral("filament")));
+
+  QVERIFY(invokeOn(dialogs[0], "attemptClose")); // printer wins the gate
+  QCOMPARE(config->unsavedDialogActive(), true);
+  QCOMPARE(config->unsavedDialogOwner(), dialogs[0]);
+  QObject *printerPopup = popupOf(dialogs[0]);
+  QVERIFY(printerPopup != nullptr);
+
+  QVERIFY(invokeOn(dialogs[1], "attemptClose")); // filament refused
+  QCOMPARE(dialogs[1]->property("visible").toBool(), true);
+  QCOMPARE(config->unsavedDialogOwner(), dialogs[0]);
+  QCOMPARE(popupOf(dialogs[1])->property("opened").toBool(), false);
+
+  QVERIFY(invokeOn(printerPopup, "reject"));
+  QTest::qWait(60);
+  QCOMPARE(config->unsavedDialogActive(), false);
+
+  QVERIFY(invokeOn(dialogs[1], "attemptClose"));
+  QCOMPARE(config->unsavedDialogActive(), true);
+  QCOMPARE(config->unsavedDialogOwner(), dialogs[1]);
+  QObject *filamentPopup = popupOf(dialogs[1]);
+  QVERIFY(filamentPopup != nullptr);
+  filamentPopup->setProperty("action", QStringLiteral("discard"));
+  QVERIFY(invokeOn(filamentPopup, "accept"));
+  QTest::qWait(60);
+  QCOMPARE(dialogs[1]->property("visible").toBool(), false);
+  QCOMPARE(config->unsavedDialogActive(), false);
+
+  backend_->forwardSettingsRequest(QStringLiteral("filament"));
+  QCOMPARE(dialogs[1]->property("visible").toBool(), true);
+
+  // ── 7. Teardown with the popup open must release the gate through
+  //      Component.onDestruction (the old leak permanently wedged every
+  //      dirty guard shut for all three windows).
+  QVERIFY(config->setValue(QStringLiteral("filament_flow_ratio"),
+                           QVariant(0.97)));
+  QVERIFY(invokeOn(dialogs[1], "attemptClose"));
+  QCOMPARE(config->unsavedDialogActive(), true);
+  hosts[1]->setProperty("active", false); // Loader deactivates: dialog dies
+  QCOMPARE(config->unsavedDialogActive(), false);
+
+  backend_->forwardSettingsRequest(QStringLiteral("filament"));
+  dialogs[1] = dialogOf(hosts[1]);
+  QVERIFY(dialogs[1] != nullptr);
+  QCOMPARE(dialogs[1]->property("visible").toBool(), true);
+
+  // ── 8. Final clean closes and state reset for the rest of the suite.
+  QVERIFY(config->revertPresetForTier(QStringLiteral("printer")));
+  QVERIFY(config->revertPresetForTier(QStringLiteral("filament")));
+  QVERIFY(invokeOn(dialogs[0], "attemptClose"));
+  QCOMPARE(dialogs[0]->property("visible").toBool(), false);
+  QVERIFY(invokeOn(dialogs[1], "attemptClose"));
+  QCOMPARE(dialogs[1]->property("visible").toBool(), false);
+  QVERIFY(invokeOn(dialogs[2], "attemptClose"));
+  QCOMPARE(dialogs[2]->property("visible").toBool(), false);
+  QCOMPARE(config->unsavedDialogActive(), false);
+
+  failOnUnexpectedQmlMessages(messagesBefore,
+                              "settingsDialogsLifecycleOpenCloseReopen");
 }
 
 int main(int argc, char *argv[])

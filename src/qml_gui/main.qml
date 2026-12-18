@@ -2280,6 +2280,7 @@ ApplicationWindow {
     // stays focusable alongside the main window (CONTEXT.md decision).
     CxDialogHost {
         id: printerSettingsDialog
+        objectName: "printerSettingsDialogHost"
         deferredGate: root.dialogsReady
         sourceComponent: SettingsDialog {
         configVm: Backend.configViewModel
@@ -2289,6 +2290,7 @@ ApplicationWindow {
     }
     CxDialogHost {
         id: materialSettingsDialog
+        objectName: "materialSettingsDialogHost"
         deferredGate: root.dialogsReady
         sourceComponent: SettingsDialog {
         configVm: Backend.configViewModel
@@ -2298,6 +2300,7 @@ ApplicationWindow {
     }
     CxDialogHost {
         id: processSettingsDialog
+        objectName: "processSettingsDialogHost"
         deferredGate: root.dialogsReady
         sourceComponent: SettingsDialog {
         configVm: Backend.configViewModel
