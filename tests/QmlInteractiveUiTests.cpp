@@ -9645,15 +9645,15 @@ void QmlInteractiveUiTests::aiChatDrawerResizeHandleClampsAndKeepsToolbarClear()
 
   // The overlay is the ChatSidebar Loader itself (main.qml anchors it right
   // below the 70px chrome); width follows root.aiChatWidth clamped per window.
-  const auto findChatLoader = [&]() -> QQuickLoader * {
-    const auto loaders = window->findChildren<QQuickLoader *>();
-    for (QQuickLoader *loader : loaders)
-      if (loader->source().toString().endsWith(QLatin1String("ChatSidebar.qml"))
-          && loader->item() != nullptr && loader->isVisible())
-        return loader;
+  const auto findChatLoader = [&]() -> QQuickItem * {
+    const auto items = window->findChildren<QQuickItem *>();
+    for (QQuickItem *candidate : items)
+      if (candidate->property("source").toUrl().toString().endsWith(QLatin1String("ChatSidebar.qml"))
+          && candidate->property("item").value<QObject *>() != nullptr && candidate->isVisible())
+        return candidate;
     return nullptr;
   };
-  QQuickLoader *chatPanel = nullptr;
+  QQuickItem *chatPanel = nullptr;
   QTRY_VERIFY_WITH_TIMEOUT((chatPanel = findChatLoader()) != nullptr, 10000);
   const auto loaderWidth = [&]() -> qreal {
     return chatPanel->width();

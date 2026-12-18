@@ -1220,43 +1220,45 @@ void AppToolTests::aiMessageModelStreamsDeltasInPlaceWithoutReset() {
               .arg(QString::fromUtf8(text))
               .toUtf8();
         };
-        onChunk("event: content_block_start\n"
-                "data: {\"type\":\"content_block_start\",\"index\":0,"
-                "\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n");
-        onChunk(textDelta("第一段"));
-        // First token appends the streaming assistant row (user bubble + 1).
-        QCOMPARE(model->rowCount(), 2);
-        QCOMPARE(vm.messageCount(), 2);
-        QCOMPARE(insertSpy.size(), 2);
-        QCOMPARE(resetSpy.size(), 0);
-        QCOMPARE(changedSpy.size(), 0);
+        [&]() {
+          onChunk("event: content_block_start\n"
+                  "data: {\"type\":\"content_block_start\",\"index\":0,"
+                  "\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n");
+          onChunk(textDelta("第一段"));
+          // First token appends the streaming assistant row (user bubble + 1).
+          QCOMPARE(model->rowCount(), 2);
+          QCOMPARE(vm.messageCount(), 2);
+          QCOMPARE(insertSpy.size(), 2);
+          QCOMPARE(resetSpy.size(), 0);
+          QCOMPARE(changedSpy.size(), 0);
 
-        // Subsequent tokens must be dataChanged-only: rowCount preserved,
-        // no rowsInserted, no modelReset.
-        onChunk(textDelta("第二段"));
-        QCOMPARE(model->rowCount(), 2);
-        QCOMPARE(vm.messageCount(), 2);
-        QCOMPARE(resetSpy.size(), 0);
-        QCOMPARE(insertSpy.size(), 2);
-        QCOMPARE(changedSpy.size(), 1);
-        {
-          const auto args = changedSpy.last();
-          QCOMPARE(qvariant_cast<QModelIndex>(args.at(0)).row(), 1);
-          QCOMPARE(qvariant_cast<QModelIndex>(args.at(1)).row(), 1);
-          const auto roles = args.at(2).value<QList<int>>();
-          QVERIFY(roles.contains(AiMessageListModel::TextRole));
-          QVERIFY(roles.contains(AiMessageListModel::EntryRole));
-        }
-        // The mid-stream text is already readable through the entry role.
-        const QVariantMap mid = model->index(1, 0).data(AiMessageListModel::EntryRole).toMap();
-        QCOMPARE(mid.value(QStringLiteral("text")).toString(), QStringLiteral("第一段第二段"));
-        QVERIFY(mid.value(QStringLiteral("streaming")).toBool());
+          // Subsequent tokens must be dataChanged-only: rowCount preserved,
+          // no rowsInserted, no modelReset.
+          onChunk(textDelta("第二段"));
+          QCOMPARE(model->rowCount(), 2);
+          QCOMPARE(vm.messageCount(), 2);
+          QCOMPARE(resetSpy.size(), 0);
+          QCOMPARE(insertSpy.size(), 2);
+          QCOMPARE(changedSpy.size(), 1);
+          {
+            const auto args = changedSpy.last();
+            QCOMPARE(qvariant_cast<QModelIndex>(args.at(0)).row(), 1);
+            QCOMPARE(qvariant_cast<QModelIndex>(args.at(1)).row(), 1);
+            const auto roles = args.at(2).value<QList<int>>();
+            QVERIFY(roles.contains(AiMessageListModel::TextRole));
+            QVERIFY(roles.contains(AiMessageListModel::EntryRole));
+          }
+          // The mid-stream text is already readable through the entry role.
+          const QVariantMap mid = model->index(1, 0).data(AiMessageListModel::EntryRole).toMap();
+          QCOMPARE(mid.value(QStringLiteral("text")).toString(), QStringLiteral("第一段第二段"));
+          QVERIFY(mid.value(QStringLiteral("streaming")).toBool());
 
-        onChunk(textDelta("第三段"));
-        QCOMPARE(model->rowCount(), 2);
-        QCOMPARE(changedSpy.size(), 2);
+          onChunk(textDelta("第三段"));
+          QCOMPARE(model->rowCount(), 2);
+          QCOMPARE(changedSpy.size(), 2);
 
-        onFinished(200, {});
+          onFinished(200, {});
+        }();
         return {};
       });
 
