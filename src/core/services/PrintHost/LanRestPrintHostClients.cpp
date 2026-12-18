@@ -500,7 +500,8 @@ private:
       deleteLater();
       return;
     }
-    m_socket->close();
+    if (m_socket)
+      m_socket->close();
     m_session->fireFinished();
     deleteLater();
   }
@@ -511,7 +512,8 @@ private:
       deleteLater();
       return;
     }
-    m_socket->close();
+    if (m_socket)
+      m_socket->close();
     m_session->fireError(error);
     deleteLater();
   }
@@ -866,7 +868,12 @@ PrintHostUploadHandle *MksHostClient::upload(QNetworkAccessManager *nam,
 
 // ── ESP3D ──────────────────────────────────────────────────────────────────
 
-void Esp3dHostClient::applyAuth(QNetworkRequest *, QSslConfiguration *) const {}
+void Esp3dHostClient::applyAuth(QNetworkRequest *request, QSslConfiguration *) const
+{
+  // ESP3D upload (:66) sets Connection: keep-alive.
+  if (request)
+    request->setRawHeader("Connection", "keep-alive");
+}
 
 QUrl Esp3dHostClient::commandUrl(const QString &value) const
 {

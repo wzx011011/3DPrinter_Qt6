@@ -200,11 +200,15 @@ public:
       return false;
     connect(&server_, &QTcpServer::newConnection, this, [this]() {
       QTcpSocket *socket = server_.nextPendingConnection();
-      connect(socket, &QTcpSocket::readyRead, socket, [this, socket]() {
+      connect(socket, &QTcpSocket::readyRead, this, [this, socket]() {
         buffer_[socket] += socket->readAll();
         consume(socket);
       });
-      connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
+      connect(socket, &QTcpSocket::disconnected, this, [this, socket]() {
+        buffer_.remove(socket);
+        recorded_.remove(socket);
+        socket->deleteLater();
+      });
     });
     return true;
   }
@@ -259,6 +263,7 @@ private:
       socket->write(out);
       socket->disconnectFromHost();
       buffer_.remove(socket);
+      recorded_.remove(socket);
       return;
     }
 
@@ -281,10 +286,11 @@ private:
     socket->write(out);
     socket->disconnectFromHost();
     buffer_.remove(socket);
+    recorded_.remove(socket);
   }
 
-  QTcpServer server_;
   QHash<QTcpSocket *, QByteArray> buffer_;
+  QTcpServer server_;
 };
 
 // The MKS telnet-like console (TCPConsole done string "ok"): echoes "ok"
@@ -329,6 +335,7 @@ class WsServer : public QObject
 {
 public:
   QStringList received;
+  std::function<void(QTcpSocket *, const QString &)> onTextFrame;
 
   bool start()
   {
@@ -336,7 +343,8 @@ public:
       return false;
     connect(&server_, &QTcpServer::newConnection, this, [this]() {
       QTcpSocket *socket = server_.nextPendingConnection();
-      connect(socket, &QTcpSocket::readyRead, socket, [this, socket]() {
+      sockets_.push_back(socket);
+      connect(socket, &QTcpSocket::readyRead, this, [this, socket]() {
         QByteArray &buf = buffer_[socket];
         buf += socket->readAll();
         if (!handshaken_.value(socket, false)) {
@@ -362,7 +370,12 @@ public:
         }
         consumeFrames(socket);
       });
-      connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
+      connect(socket, &QTcpSocket::disconnected, this, [this, socket]() {
+        sockets_.removeAll(socket);
+        handshaken_.remove(socket);
+        buffer_.remove(socket);
+        socket->deleteLater();
+      });
     });
     return true;
   }
@@ -371,6 +384,8 @@ public:
 
   void sendText(QTcpSocket *socket, const QString &text)
   {
+    if (!socket)
+      return;
     const QByteArray payload = text.toUtf8();
     QByteArray frame;
     frame += char(0x81); // FIN + text
@@ -420,15 +435,19 @@ private:
         for (int i = 0; i < payload.size(); ++i)
           payload[i] = char(payload.at(i) ^ mask.at(i % 4));
       buf.remove(0, offset + length);
-      if ((byte0 & 0x0F) == 0x1 && !payload.isEmpty())
-        received.push_back(QString::fromUtf8(payload));
+      if ((byte0 & 0x0F) == 0x1 && !payload.isEmpty()) {
+        const QString text = QString::fromUtf8(payload);
+        received.push_back(text);
+        if (onTextFrame)
+          onTextFrame(socket, text);
+      }
     }
   }
 
-  QTcpServer server_;
   QList<QTcpSocket *> sockets_;
   QHash<QTcpSocket *, bool> handshaken_;
   QHash<QTcpSocket *, QByteArray> buffer_;
+  QTcpServer server_;
 };
 
 // The MKS client with the loopback console port (upstream hardcodes 8080;
@@ -1994,7 +2013,7 @@ void PrintHostServiceTests::duetRrfDsfAndSimulationFlows()
     QVERIFY(stub.start());
     stub.routes.insert(QStringLiteral("GET /rr_connect?password=reprap"),
                        PrefixHttpServer::Response{200, QByteArray("{\"err\":0}")});
-    stub.routes.insert(QStringLiteral("GET /rr_upload?name=0%3A%2Fgcodes%2F"),
+    stub.routes.insert(QStringLiteral("POST /rr_upload?name=0%3A%2Fgcodes%2F"),
                        PrefixHttpServer::Response{200, QByteArray("{\"err\":0}")});
     stub.routes.insert(QStringLiteral("GET /rr_gcode?gcode=M32"),
                        PrefixHttpServer::Response{200, QByteArray("{}")});
@@ -2061,7 +2080,7 @@ void PrintHostServiceTests::duetRrfDsfAndSimulationFlows()
     QVERIFY(stub.start());
     stub.routes.insert(QStringLiteral("GET /rr_connect?password=reprap"),
                        PrefixHttpServer::Response{200, QByteArray("{\"err\":0}")});
-    stub.routes.insert(QStringLiteral("GET /rr_upload?name=0%3A%2Fgcodes%2F"),
+    stub.routes.insert(QStringLiteral("POST /rr_upload?name=0%3A%2Fgcodes%2F"),
                        PrefixHttpServer::Response{200, QByteArray("{\"err\":0}")});
     stub.routes.insert(QStringLiteral("GET /rr_gcode?gcode=M37"),
                        PrefixHttpServer::Response{200, QByteArray("{}")});
@@ -2337,6 +2356,10 @@ void PrintHostServiceTests::astroBoxTestAndUploadMultipart()
 void PrintHostServiceTests::crealityPrintProbeUploadAndWebsocketStart()
 {
   StubHttpServer stub;
+  stub.routes[QStringLiteral("GET /info")] =
+      StubHttpServer::Response{200, QByteArray("{\"model\":\"K1\"}")};
+  stub.routes[QStringLiteral("POST /upload/job.gco")] =
+      StubHttpServer::Response{200, QByteArray("{}")};
   QVERIFY(stub.start());
   WsServer ws;
   QVERIFY(ws.start());
@@ -2375,6 +2398,21 @@ void PrintHostServiceTests::crealityPrintProbeUploadAndWebsocketStart()
     QVERIFY2(stub.requestHeads.at(infoIdx).contains("Authorization: Bearer cp-key"),
              "the probe carries the Bearer token (:81-87)");
 
+    // Drive the WebSocket handshake reactively while loop2 runs:
+    // reqGcodeFile -> heartbeat -> ack "ok" -> K1 file listing -> opGcodeFile -> status ok.
+    bool sentHeartBeat = false;
+    ws.onTextFrame = [&](QTcpSocket *sock, const QString &text) {
+      if (text.contains(QLatin1String("reqGcodeFile")) && !sentHeartBeat) {
+        sentHeartBeat = true;
+        ws.sendText(sock, QStringLiteral("{\"heart_beat\": 1}"));
+      } else if (text == QLatin1String("ok")) {
+        ws.sendText(sock,
+                    QStringLiteral("{\"retGcodeFileInfo\": {\"fileInfo\": "
+                                   "\"/mnt/UDISK/printer_data/gcodes:job.gco:123;\"}}"));
+      } else if (text.contains(QLatin1String("opGcodeFile"))) {
+        ws.sendText(sock, QStringLiteral("{\"status\": \"ok\"}"));
+      }
+    };
     OWzx::PrintHostUploadRequest req;
     req.sourcePath = source;
     req.uploadPath = QStringLiteral("job.gco"); // bare name -> /upload/job.gco
@@ -2397,6 +2435,7 @@ void PrintHostServiceTests::crealityPrintProbeUploadAndWebsocketStart()
                           },
                           [] {}});
     loop2.exec();
+    ws.onTextFrame = nullptr;
     QVERIFY2(finished, qPrintable(errorText));
     const int uploadIdx = stub.requestPaths.indexOf(QStringLiteral("/upload/job.gco"));
     QVERIFY2(uploadIdx >= 0, "the upload must hit the /upload endpoint");
@@ -2409,29 +2448,24 @@ void PrintHostServiceTests::crealityPrintProbeUploadAndWebsocketStart()
 
     // The WebSocket chain: the reqGcodeFile query, a heartbeat ack, the
     // K1-style list reply, then the start command with the LISTED path.
-    QTRY_VERIFY_WITH_TIMEOUT(!ws.received.isEmpty(), 5000);
+    QVERIFY(!ws.received.isEmpty());
     QVERIFY2(ws.received.first().contains(QStringLiteral("reqGcodeFile")),
              qPrintable(ws.received.join(QLatin1Char(';'))));
-    ws.sendText(ws.lastSocket(), QStringLiteral("{\"heart_beat\": 1}"));
-    QTRY_VERIFY_WITH_TIMEOUT(ws.received.contains(QStringLiteral("ok")), 5000);
-    ws.sendText(ws.lastSocket(),
-                QStringLiteral("{\"retGcodeFileInfo\": {\"fileInfo\": "
-                               "\"/mnt/UDISK/printer_data/gcodes:job.gco:123;\"}}"));
+    QVERIFY2(ws.received.contains(QStringLiteral("ok")),
+             qPrintable(ws.received.join(QLatin1Char(';'))));
     auto scanForStart = [&ws]() {
       for (const QString &msg : ws.received)
         if (msg.contains(QLatin1String("opGcodeFile")))
           return msg;
       return QString();
     };
-    QTRY_VERIFY_WITH_TIMEOUT(!scanForStart().isEmpty(), 5000);
     const QString startCommand = scanForStart();
+    QVERIFY2(!startCommand.isEmpty(), qPrintable(ws.received.join(QLatin1Char(';'))));
     QVERIFY2(startCommand.contains(
                  QStringLiteral("printprt:/mnt/UDISK/printer_data/gcodes/job.gco")),
              qPrintable(startCommand));
     QVERIFY2(startCommand.contains(QStringLiteral("enableSelfTest")),
              "the K1 model adds enableSelfTest (:664-666)");
-    // Any post-command reply completes the best-effort read (:697-705).
-    ws.sendText(ws.lastSocket(), QStringLiteral("{\"status\": \"ok\"}"));
   }
 
   // Single-color path: no model -> the path field returns and the start
@@ -2717,7 +2751,7 @@ void PrintHostServiceTests::esp3dUploadAndCommandStart()
   QVERIFY2(multiPartHasFilePart(stub.requestBodies.at(uploadIdx), "file",
                                 QStringLiteral("abcdefgh.gco")),
            "the file part carries the 8.3 short name");
-  QVERIFY2(stub.requestHeads.at(uploadIdx).contains("Connection: keep-alive"),
+  QVERIFY2(stub.requestHeads.at(uploadIdx).toLower().contains("connection: keep-alive"),
            "the upload sets keep-alive (:66)");
   QVERIFY2(!stub.requestHeads.at(uploadIdx).contains("X-Api-Key"),
            "ESP3D sends no auth headers");
@@ -2945,7 +2979,12 @@ void PrintHostServiceTests::flashAirPrepareDirUploadSequence()
   loop4.exec();
   QVERIFY(!finished4);
   QCOMPARE(errorText4, QStringLiteral("Unknown error occurred"));
-  QCOMPARE(stub.requestPaths.size(), dirCountBefore);
+  // Only the pre-test (op=118) and the failed prepare (WRITEPROTECT) ran;
+  // neither UPDIR nor multipart upload followed.
+  QCOMPARE(stub.requestPaths.size(), dirCountBefore + 2);
+  for (int i = dirCountBefore; i < stub.requestPaths.size(); ++i)
+    QVERIFY2(!stub.requestPaths.at(i).contains(QStringLiteral("UPDIR=")),
+             qPrintable(stub.requestPaths.at(i)));
 }
 
 QTEST_MAIN(PrintHostServiceTests)
