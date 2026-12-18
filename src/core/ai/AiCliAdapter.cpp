@@ -4,7 +4,9 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonParseError>
+#include <QNetworkProxyFactory>
 #include <QStandardPaths>
+#include <QUrl>
 
 #include <string_view>
 
@@ -51,6 +53,21 @@ QString textFromContent(const QJsonValue &content)
       out += partObj.value(QStringLiteral("text")).toString();
   }
   return out;
+}
+
+// Shared body of aiFormatProxyUrl: "[user:pass@]host:port" behind `scheme`.
+QString formatProxyUrlWithScheme(const QString &scheme, const QNetworkProxy &proxy)
+{
+  QString url = scheme + QStringLiteral("://");
+  const QString user = proxy.user();
+  if (!user.isEmpty()) {
+    url += QString::fromUtf8(QUrl::toPercentEncoding(user));
+    if (!proxy.password().isEmpty())
+      url += QLatin1Char(':') + QString::fromUtf8(QUrl::toPercentEncoding(proxy.password()));
+    url += QLatin1Char('@');
+  }
+  url += proxy.hostName().trimmed() + QLatin1Char(':') + QString::number(proxy.port());
+  return url;
 }
 
 } // namespace
@@ -179,14 +196,75 @@ AiCliInvocation aiBuildCliInvocation(AiApiProtocol protocol, const QString &prog
     if (!m.isEmpty())
       inv.arguments << QStringLiteral("--model") << m;
   } else if (protocol == AiApiProtocol::CliAgy) {
-    // agy -p mirrors the Claude Code print contract with stream-json output.
-    inv.arguments << QStringLiteral("-p")
-                  << QStringLiteral("--output-format") << QStringLiteral("stream-json");
+    // agy takes the prompt as the VALUE of -p, not via stdin: passing
+    // ["-p", "--output-format", ...] makes agy read "--output-format" as the
+    // prompt and fail immediately ("Error: -p took ... as its prompt"). The
+    // prompt therefore travels as the final -p argument and stdin stays empty.
+    inv.arguments << QStringLiteral("--output-format") << QStringLiteral("stream-json")
+                  << QStringLiteral("--disable-slash-commands");
     if (!m.isEmpty())
       inv.arguments << QStringLiteral("--model") << m;
+    inv.arguments << QStringLiteral("-p") << QString::fromUtf8(prompt);
+    return inv; // stdinPayload stays empty; skip the shared stdin assignment.
   }
   inv.stdinPayload = prompt;
   return inv;
+}
+
+// ── CLI subprocess environment (system proxy bridging) ──────────────────────
+
+QString aiFormatProxyUrl(const QNetworkProxy &proxy)
+{
+  const QString host = proxy.hostName().trimmed();
+  if (host.isEmpty() || proxy.port() <= 0)
+    return {};
+  if (proxy.type() == QNetworkProxy::HttpProxy)
+    return formatProxyUrlWithScheme(QStringLiteral("http"), proxy);
+  if (proxy.type() == QNetworkProxy::Socks5Proxy)
+    return formatProxyUrlWithScheme(QStringLiteral("socks5"), proxy);
+  return {}; // NoProxy / caching proxies have no env-var representation here.
+}
+
+QProcessEnvironment aiBuildCliProcessEnvironment(const QProcessEnvironment &baseEnv)
+{
+  QProcessEnvironment env = baseEnv;
+  const bool hasHttp = env.contains(QStringLiteral("HTTP_PROXY")) ||
+                       env.contains(QStringLiteral("http_proxy"));
+  const bool hasHttps = env.contains(QStringLiteral("HTTPS_PROXY")) ||
+                        env.contains(QStringLiteral("https_proxy"));
+  const bool hasAll =
+      env.contains(QStringLiteral("ALL_PROXY")) || env.contains(QStringLiteral("all_proxy"));
+  if (hasHttp && hasHttps)
+    return env; // Shell-provided proxy vars win; never override them.
+
+  // A .app bundle launched from Finder inherits no shell profile, so the OS
+  // proxy (System Settings → Network → Proxies) is invisible to Go/Node CLIs.
+  const QList<QNetworkProxy> proxies = QNetworkProxyFactory::systemProxyForQuery(
+      QNetworkProxyQuery(QUrl(QStringLiteral("https://example.com"))));
+  const QString url = proxies.isEmpty() ? QString() : aiFormatProxyUrl(proxies.first());
+  if (url.isEmpty())
+    return env;
+  const QNetworkProxy proxy = proxies.first();
+  if (proxy.type() == QNetworkProxy::Socks5Proxy) {
+    if (!hasAll) {
+      env.insert(QStringLiteral("ALL_PROXY"), url);
+      env.insert(QStringLiteral("all_proxy"), url);
+    }
+    if (!hasHttps) {
+      env.insert(QStringLiteral("HTTPS_PROXY"), url);
+      env.insert(QStringLiteral("https_proxy"), url);
+    }
+  } else {
+    if (!hasHttp) {
+      env.insert(QStringLiteral("HTTP_PROXY"), url);
+      env.insert(QStringLiteral("http_proxy"), url);
+    }
+    if (!hasHttps) {
+      env.insert(QStringLiteral("HTTPS_PROXY"), url);
+      env.insert(QStringLiteral("https_proxy"), url);
+    }
+  }
+  return env;
 }
 
 // ── AiCliNdjsonParser ───────────────────────────────────────────────────────
@@ -248,6 +326,13 @@ void AiCliNdjsonParser::processLine(const QByteArray &rawLine, const SseStreamCa
   const QJsonObject obj = doc.object();
   const QString type = obj.value(QStringLiteral("type")).toString();
 
+  // AGY dialect: "event"-keyed NDJSON frames (no "type"), e.g.
+  // {"event":"result","result":{...}} / {"event":"delta",...}.
+  if (type.isEmpty() && obj.contains(QStringLiteral("event"))) {
+    handleAgyEvent(obj, callbacks);
+    return;
+  }
+
   // Claude / AGY stream-json dialect.
   if (type == QLatin1String("assistant") || type == QLatin1String("stream_event") ||
       type == QLatin1String("result") || type == QLatin1String("user") ||
@@ -257,6 +342,56 @@ void AiCliNdjsonParser::processLine(const QByteArray &rawLine, const SseStreamCa
   }
   // Codex exec --json dialect.
   handleCodexEvent(obj, callbacks);
+}
+
+void AiCliNdjsonParser::handleAgyEvent(const QJsonObject &obj, const SseStreamCallbacks &callbacks)
+{
+  const QString event = obj.value(QStringLiteral("event")).toString();
+  if (event == QLatin1String("result")) {
+    const QJsonObject res = obj.value(QStringLiteral("result")).toObject();
+    const QString error = res.value(QStringLiteral("error")).toString();
+    const bool isError =
+        res.value(QStringLiteral("status")).toString().compare(QLatin1String("ERROR"),
+                                                               Qt::CaseInsensitive) == 0 ||
+        !error.isEmpty();
+    if (isError) {
+      m_hasError = true;
+      m_errorMessage = error;
+      if (m_errorMessage.isEmpty())
+        m_errorMessage = QStringLiteral("AGY CLI turn failed");
+      return;
+    }
+    m_stopReason = QStringLiteral("end_turn");
+    // The result carries the final assistant text; only use it when nothing
+    // streamed earlier (avoids duplicating delta-emitted text). The envelope
+    // gate inside emitText still applies to this final text.
+    const QString resp = res.value(QStringLiteral("response")).toString();
+    if (!resp.isEmpty() && m_assistantText.trimmed().isEmpty() && m_pendingText.trimmed().isEmpty())
+      emitText(resp, callbacks);
+    return;
+  }
+  // Streaming frames ("text" / "delta" / "assistant" / "thinking"). Field
+  // spellings vary between agy builds; accept every documented one.
+  if (event == QLatin1String("thinking")) {
+    QString delta = obj.value(QStringLiteral("thinking")).toString();
+    if (delta.isEmpty())
+      delta = obj.value(QStringLiteral("text")).toString();
+    if (delta.isEmpty())
+      delta = obj.value(QStringLiteral("delta")).toString();
+    emitThinking(delta, callbacks);
+    return;
+  }
+  if (event == QLatin1String("text") || event == QLatin1String("delta") ||
+      event == QLatin1String("assistant")) {
+    QString delta = obj.value(QStringLiteral("text")).toString();
+    if (delta.isEmpty())
+      delta = obj.value(QStringLiteral("delta")).toString();
+    const QJsonValue content = obj.value(QStringLiteral("content"));
+    if (delta.isEmpty())
+      delta = content.isString() ? content.toString() : textFromContent(content);
+    emitText(delta, callbacks);
+  }
+  // Other events (init / tool progress / ping, ...) carry no user output.
 }
 
 void AiCliNdjsonParser::handleClaudeEvent(const QJsonObject &obj, const SseStreamCallbacks &callbacks)

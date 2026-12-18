@@ -176,6 +176,8 @@ class AppToolTests final : public QObject {
   // 本机官方 CLI 后端（codex / claude / agy，docs/ai-control.md）：NDJSON 流解析、
   // 工具信封协议、注入式 CliProcessRunner 多轮执行与取消、免 API Key 配置。
   void cliNdjsonParserCodexClaudeAgy();
+  void cliNdjsonParserCodexClaudeAgy_agyEventFrames();
+  void cliNdjsonParserCodexClaudeAgy_proxyEnvHelpers();
   void cliBackendMultiTurnToolExecutionAndCancel();
   void cliProtocolConfiguredWithoutApiKey();
 
@@ -3025,12 +3027,126 @@ void AppToolTests::cliNdjsonParserCodexClaudeAgy() {
   expectedArgs << QStringLiteral("-p") << QStringLiteral("--output-format")
                << QStringLiteral("stream-json") << QStringLiteral("--verbose");
   QCOMPARE(claudeInv.arguments, expectedArgs);
+  // agy takes the prompt as the VALUE of -p (not stdin): a bare "-p" would
+  // swallow the next flag as its prompt ("Error: -p took ... as its prompt").
   const OWzx::AiCliInvocation agyInv = OWzx::aiBuildCliInvocation(
-      OWzx::AiApiProtocol::CliAgy, QStringLiteral("/x/agy"), QStringLiteral("m2"), {});
+      OWzx::AiApiProtocol::CliAgy, QStringLiteral("/x/agy"), QStringLiteral("m2"),
+      QByteArray("帮我检查场景"));
   expectedArgs.clear();
-  expectedArgs << QStringLiteral("-p") << QStringLiteral("--output-format")
-               << QStringLiteral("stream-json") << QStringLiteral("--model") << QStringLiteral("m2");
+  expectedArgs << QStringLiteral("--output-format") << QStringLiteral("stream-json")
+               << QStringLiteral("--disable-slash-commands") << QStringLiteral("--model")
+               << QStringLiteral("m2") << QStringLiteral("-p") << QStringLiteral("帮我检查场景");
   QCOMPARE(agyInv.arguments, expectedArgs);
+  QVERIFY2(agyInv.stdinPayload.isEmpty(), "agy prompt travels via -p, stdin stays empty");
+  // No model configured: --model is omitted, -p stays the final flag.
+  const OWzx::AiCliInvocation agyNoModel = OWzx::aiBuildCliInvocation(
+      OWzx::AiApiProtocol::CliAgy, QStringLiteral("/x/agy"), {}, QByteArray("P"));
+  expectedArgs.clear();
+  expectedArgs << QStringLiteral("--output-format") << QStringLiteral("stream-json")
+               << QStringLiteral("--disable-slash-commands") << QStringLiteral("-p")
+               << QStringLiteral("P");
+  QCOMPARE(agyNoModel.arguments, expectedArgs);
+  QVERIFY(agyNoModel.stdinPayload.isEmpty());
+}
+
+void AppToolTests::cliNdjsonParserCodexClaudeAgy_agyEventFrames() {
+  // AGY "event"-keyed NDJSON dialect (live agy output):
+  // {"event":"result","result":{...}} with no "type" key.
+  // Success: response text carries an EmberSlice envelope — it must become a
+  // tool call and stay out of the user-visible text.
+  OWzx::AiCliNdjsonParser ok;
+  QString okText;
+  OWzx::SseStreamCallbacks okCb;
+  okCb.onTextDelta = [&](const QString &d) { okText += d; };
+  ok.feed("{\"event\":\"result\",\"result\":{\"conversation_id\":\"c1\",\"status\":\"OK\","
+          "\"response\":\"场景正常。\\n"
+          "<emberslice_tool_call>{\\\"name\\\":\\\"get_app_state\\\",\\\"input\\\":{}}"
+          "</emberslice_tool_call>\"}}\n", okCb);
+  const OWzx::SseTurnParseResult okTurn = ok.finalize();
+  QCOMPARE(okTurn.toolCalls.size(), 1);
+  QCOMPARE(okTurn.toolCalls.at(0).name, QStringLiteral("get_app_state"));
+  QCOMPARE(okTurn.assistantText, QStringLiteral("场景正常。\n"));
+  QCOMPARE(okTurn.stopReason, QStringLiteral("end_turn"));
+  QVERIFY(!okTurn.hasError);
+  QVERIFY2(!okText.contains("emberslice"),
+           "envelope inside agy response must never flash in the live stream");
+
+  // Streaming deltas first, then the result: no duplicated final text.
+  OWzx::AiCliNdjsonParser streamed;
+  QString streamText;
+  QString streamThinking;
+  OWzx::SseStreamCallbacks streamCb;
+  streamCb.onTextDelta = [&](const QString &d) { streamText += d; };
+  streamCb.onThinkingDelta = [&](const QString &d) { streamThinking += d; };
+  streamed.feed("{\"event\":\"delta\",\"delta\":\"逐步\"}\n", streamCb);
+  streamed.feed("{\"event\":\"text\",\"text\":\"回答\"}\n", streamCb);
+  streamed.feed("{\"event\":\"thinking\",\"thinking\":\"先想一下\"}\n", streamCb);
+  streamed.feed("{\"event\":\"assistant\",\"content\":[{\"type\":\"text\","
+                "\"text\":\"块内容\"}]}\n", streamCb);
+  streamed.feed("{\"event\":\"result\",\"result\":{\"status\":\"OK\","
+                "\"response\":\"逐步回答块内容\"}}\n", streamCb);
+  const OWzx::SseTurnParseResult streamedTurn = streamed.finalize();
+  QCOMPARE(streamText, QStringLiteral("逐步回答块内容"));
+  QCOMPARE(streamThinking, QStringLiteral("先想一下"));
+  QCOMPARE(streamedTurn.assistantText, QStringLiteral("逐步回答块内容"));
+  QCOMPARE(streamedTurn.stopReason, QStringLiteral("end_turn"));
+  QVERIFY(!streamedTurn.hasError);
+
+  // Error result: status ERROR + error string surface as stream errors.
+  OWzx::AiCliNdjsonParser agyError;
+  agyError.feed("{\"event\":\"result\",\"result\":{\"conversation_id\":\"c1\","
+                "\"status\":\"ERROR\",\"response\":\"\",\"error\":\"代理连接失败\"}}\n", {});
+  const OWzx::SseTurnParseResult agyErrorTurn = agyError.finalize();
+  QVERIFY(agyErrorTurn.hasError);
+  QCOMPARE(agyErrorTurn.errorMessage, QStringLiteral("代理连接失败"));
+
+  // Lowercase status and missing error string still count as an error.
+  OWzx::AiCliNdjsonParser agyError2;
+  agyError2.feed("{\"event\":\"result\",\"result\":{\"status\":\"error\"}}\n", {});
+  const OWzx::SseTurnParseResult agyError2Turn = agyError2.finalize();
+  QVERIFY(agyError2Turn.hasError);
+  QCOMPARE(agyError2Turn.errorMessage, QStringLiteral("AGY CLI turn failed"));
+}
+
+void AppToolTests::cliNdjsonParserCodexClaudeAgy_proxyEnvHelpers() {
+  // aiFormatProxyUrl: HTTP, SOCKS5, credentials, and unusable proxies.
+  QCOMPARE(OWzx::aiFormatProxyUrl(
+               QNetworkProxy(QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), 7897)),
+           QStringLiteral("http://127.0.0.1:7897"));
+  QCOMPARE(OWzx::aiFormatProxyUrl(QNetworkProxy(QNetworkProxy::HttpProxy,
+                                                QStringLiteral("proxy.corp.example"), 8080,
+                                                QStringLiteral("user"), QStringLiteral("p@ss:1"))),
+           QStringLiteral("http://user:p%40ss%3A1@proxy.corp.example:8080"));
+  QCOMPARE(OWzx::aiFormatProxyUrl(QNetworkProxy(QNetworkProxy::Socks5Proxy,
+                                                QStringLiteral("10.0.0.2"), 1080,
+                                                QStringLiteral("u"), {})),
+           QStringLiteral("socks5://u@10.0.0.2:1080"));
+  QVERIFY(OWzx::aiFormatProxyUrl(QNetworkProxy(QNetworkProxy::NoProxy)).isEmpty());
+  QVERIFY(OWzx::aiFormatProxyUrl(QNetworkProxy(QNetworkProxy::HttpProxy, {}, 7897)).isEmpty());
+  QVERIFY(OWzx::aiFormatProxyUrl(QNetworkProxy(QNetworkProxy::HttpProxy,
+                                               QStringLiteral("h"), 0))
+              .isEmpty());
+
+  // aiBuildCliProcessEnvironment: shell-provided proxy vars always win, both
+  // upper- and lower-case spellings are respected, and everything else passes
+  // through untouched. (No assertion exercises the system-proxy query path —
+  // that result legitimately depends on the machine's network settings.)
+  QProcessEnvironment base;
+  base.insert(QStringLiteral("HTTP_PROXY"), QStringLiteral("http://shell-http:1"));
+  base.insert(QStringLiteral("HTTPS_PROXY"), QStringLiteral("http://shell-https:2"));
+  base.insert(QStringLiteral("http_proxy"), QStringLiteral("http://shell-lower:3"));
+  base.insert(QStringLiteral("https_proxy"), QStringLiteral("http://shell-lower-https:4"));
+  base.insert(QStringLiteral("ALL_PROXY"), QStringLiteral("socks5://shell-all:5"));
+  base.insert(QStringLiteral("PATH"), QStringLiteral("/usr/bin:/bin"));
+  const QProcessEnvironment preserved = OWzx::aiBuildCliProcessEnvironment(base);
+  QCOMPARE(preserved.value(QStringLiteral("HTTP_PROXY")), QStringLiteral("http://shell-http:1"));
+  QCOMPARE(preserved.value(QStringLiteral("HTTPS_PROXY")), QStringLiteral("http://shell-https:2"));
+  QCOMPARE(preserved.value(QStringLiteral("http_proxy")), QStringLiteral("http://shell-lower:3"));
+  QCOMPARE(preserved.value(QStringLiteral("https_proxy")),
+           QStringLiteral("http://shell-lower-https:4"));
+  QCOMPARE(preserved.value(QStringLiteral("ALL_PROXY")), QStringLiteral("socks5://shell-all:5"));
+  QCOMPARE(preserved.value(QStringLiteral("PATH")), QStringLiteral("/usr/bin:/bin"));
+  QVERIFY(!preserved.contains(QStringLiteral("all_proxy")));
 }
 
 void AppToolTests::cliBackendMultiTurnToolExecutionAndCancel() {
