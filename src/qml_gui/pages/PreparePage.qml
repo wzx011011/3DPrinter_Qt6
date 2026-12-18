@@ -726,10 +726,16 @@ Item {
                 }
                 CadBuildTimelineBar {
                     z: 15
-                    readonly property real freeLeft: 170
-                    readonly property real freeRight: Math.max(freeLeft + 320, parent.width - root.rightOverlayWidth - Theme.spacingLG)
-                    availableWidth: freeRight - freeLeft
-                    x: Math.round(freeLeft + (availableWidth - width) * 0.5)
+                    readonly property real toastClearance:
+                        (typeof Backend !== "undefined" && Backend && Backend.notificationStack
+                         && Backend.notificationStack.length > 0) ? 464 : 0
+                    readonly property real safeRight: Math.max(
+                        Theme.spacingMD,
+                        parent.width - Math.max(root.rightOverlayWidth, toastClearance) - Theme.spacingLG)
+                    readonly property real freeLeft: Math.min(156, Math.max(Theme.spacingMD, safeRight - 380))
+                    availableWidth: Math.max(220, safeRight - freeLeft)
+                    x: Math.max(Theme.spacingMD, Math.min(Math.round(freeLeft + (availableWidth - width) * 0.5),
+                                                          Math.round(safeRight - width)))
                     anchors { bottom: parent.bottom; bottomMargin: Theme.spacingLG }
                     editorVm: root.editorVm
                     viewport3d: root.viewport3d

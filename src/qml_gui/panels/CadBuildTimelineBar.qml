@@ -52,7 +52,7 @@ Rectangle {
         // ── Left: status indicator + badge + step readout ────────────────────
         RowLayout {
             Layout.fillWidth: true
-            Layout.minimumWidth: 120
+            Layout.minimumWidth: 40
             spacing: Theme.spacingSM
 
             Rectangle {
@@ -63,6 +63,7 @@ Rectangle {
             }
 
             Rectangle {
+                visible: root.availableWidth >= 380
                 implicitWidth: badgeText.implicitWidth + Theme.spacingMD * 2
                 implicitHeight: badgeText.implicitHeight + Theme.spacingXS * 2
                 radius: Theme.radiusSM
@@ -81,7 +82,7 @@ Rectangle {
             Text {
                 objectName: "cadTimelineStepLabel"
                 Layout.fillWidth: true
-                Layout.minimumWidth: 52
+                Layout.minimumWidth: 28
                 Layout.maximumWidth: 165
                 text: {
                     const stepNum = Math.max(1, root.currentStep + 1)
