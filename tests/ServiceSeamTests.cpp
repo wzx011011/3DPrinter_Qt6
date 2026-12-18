@@ -19,7 +19,15 @@
 // RFC 5737 保证不可路由），失败路径时间上界由 FFmpeg stimeout=5s 决定。
 #if defined(HAS_LIBSLIC3R)
 #include <libslic3r/PrintConfig.hpp>
+#include <libslic3r/TriangleMesh.hpp>
+#include <libslic3r/Format/stl.hpp>
+#include <miniz.h>
 #include "core/services/project/MeshBounds.h"
+#include "core/services/OrcaPresetReader.h"
+#include "core/services/OrcaPresetWriter.h"
+#include "core/services/PresetService.h"
+#include "core/services/ProjectService.h"
+#include "core/services/SliceService.h"
 #if defined(__APPLE__) || defined(_WIN32)
 #include <libslic3r/OpenVDBUtils.hpp>
 #endif
@@ -256,6 +264,11 @@ private slots:
     void meshBoundsMatchUpstreamVertexScan();
     void filamentRetractOverridesPreserveNullableTypesNilZeroAndRejectInvalid();
     void multiSlotFilamentRetractOverridesPreserveNilSlotsAndOrder();
+    // ── 官方 OrcaSlicer 预设包互通（export/import 双向 + 脚本剥离安全面） ──
+    void orcaBundleRoundTripSurvivesZipSchemaAndValues();
+    void orcaImportStripsPostProcessScripts();
+    // ── §6 重切片：干净盘面二次切片复用 / 配置变更强制重算 ──
+    void resliceAfterConfigChangeRecomputesGCode();
 #endif
 };
 
@@ -1422,6 +1435,394 @@ void ServiceSeamTests::multiSlotFilamentRetractOverridesPreserveNilSlotsAndOrder
     const auto *lengths = variants.option("filament_retraction_length");
     QVERIFY(lengths);
     QCOMPARE(lengths->serialize(), std::string("1.3,nil,nil,0"));
+}
+
+// ── 官方 OrcaSlicer 预设包互通辅助 ──
+
+static QHash<QString, QByteArray> readZipEntries(const QString &path)
+{
+    QHash<QString, QByteArray> entries;
+    mz_zip_archive zip{};
+    if (!mz_zip_reader_init_file(&zip, QFile::encodeName(path).constData(), 0))
+        return entries;
+    const unsigned count = mz_zip_reader_get_num_files(&zip);
+    for (unsigned i = 0; i < count; ++i) {
+        mz_zip_archive_file_stat stat{};
+        if (!mz_zip_reader_file_stat(&zip, i, &stat) || stat.m_is_directory)
+            continue;
+        QByteArray bytes(qsizetype(stat.m_uncomp_size), Qt::Uninitialized);
+        if (!mz_zip_reader_extract_to_mem(&zip, i, bytes.data(), size_t(bytes.size()), 0)) {
+            mz_zip_reader_end(&zip);
+            return {};
+        }
+        entries.insert(QString::fromUtf8(stat.m_filename), bytes);
+    }
+    mz_zip_reader_end(&zip);
+    return entries;
+}
+
+static bool writeZipEntries(const QString &path, const QList<QPair<QString, QByteArray>> &entries)
+{
+    mz_zip_archive zip{};
+    if (!mz_zip_writer_init_file(&zip, QFile::encodeName(path).constData(), 0))
+        return false;
+    for (const auto &entry : entries) {
+        if (!mz_zip_writer_add_mem(&zip, entry.first.toUtf8().constData(),
+                                   entry.second.constData(), size_t(entry.second.size()),
+                                   MZ_DEFAULT_COMPRESSION)) {
+            mz_zip_writer_end(&zip);
+            return false;
+        }
+    }
+    return mz_zip_writer_finalize_archive(&zip) && mz_zip_writer_end(&zip);
+}
+
+static int parseTotalLayersComment(const QString &gcodePath)
+{
+    QFile file(gcodePath);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return -1;
+    int layers = -1;
+    while (!file.atEnd()) {
+        const QByteArray line = file.readLine();
+        if (line.startsWith("; total layers count = "))
+            layers = line.mid(qstrlen("; total layers count = ")).trimmed().toInt();
+    }
+    return layers;
+}
+
+void ServiceSeamTests::orcaBundleRoundTripSurvivesZipSchemaAndValues()
+{
+    // Round-trip contract with upstream's official export/import format
+    // (ExportPresetBundleDialog.cpp bundle_structure + PresetBundle::
+    // import_presets): relative JSON paths under machine/ filament/ process/,
+    // from: "User" headers, bundle-qualified inherits for in-bundle parents,
+    // and every key value surviving a fresh readOrcaPresets import.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString bundlePath = dir.filePath(QStringLiteral("export.orca_bundle"));
+
+    QList<OWzx::OrcaExportPreset> presets;
+    presets.append({PresetService::PrinterCat, QStringLiteral("OWzx Audit Machine"), QString(),
+        QVariantHash{
+            {QStringLiteral("printable_area"),
+             QStringList{QStringLiteral("0x0"), QStringLiteral("220x0"),
+                         QStringLiteral("220x220"), QStringLiteral("0x220")}},
+            {QStringLiteral("printable_height"), QStringLiteral("250")},
+            {QStringLiteral("nozzle_diameter"), QStringList{QStringLiteral("0.4")}},
+            {QStringLiteral("printer_model"), QStringLiteral("OWzx Audit Model")},
+        }, QStringLiteral("2.4.0")});
+    presets.append({PresetService::FilamentCat, QStringLiteral("OWzx Audit PLA Base"), QString(),
+        QVariantHash{
+            {QStringLiteral("filament_type"), QStringLiteral("PLA")},
+            {QStringLiteral("filament_colour"), QStringList{QStringLiteral("#00AA44")}},
+            {QStringLiteral("filament_diameter"), QStringList{QStringLiteral("1.75")}},
+            {QStringLiteral("nozzle_temperature"), 220},
+            {QStringLiteral("filament_max_volumetric_speed"), QStringLiteral("12")},
+        }, QStringLiteral("2.4.0")});
+    presets.append({PresetService::FilamentCat, QStringLiteral("OWzx Audit PLA"),
+                    QStringLiteral("OWzx Audit PLA Base"),
+        QVariantHash{
+            {QStringLiteral("filament_colour"), QStringList{QStringLiteral("#FF8800")}},
+            {QStringLiteral("nozzle_temperature"), 205},
+        }, QStringLiteral("2.4.0")});
+    presets.append({PresetService::PrintCat, QStringLiteral("OWzx 0.20 Audit"), QString(),
+        QVariantHash{
+            {QStringLiteral("layer_height"), 0.2},
+            {QStringLiteral("wall_loops"), 2},
+            {QStringLiteral("sparse_infill_density"), QStringLiteral("15%")},
+        }, QStringLiteral("2.4.0")});
+
+    QVERIFY(OWzx::writeOrcaPresetBundle(bundlePath, presets));
+    QVERIFY(QFileInfo::exists(bundlePath));
+
+    // 1) Zip layout: only relative entries under the three upstream folders
+    // plus the manifest.
+    const QHash<QString, QByteArray> entries = readZipEntries(bundlePath);
+    QVERIFY(!entries.isEmpty());
+    QVERIFY(entries.contains(QStringLiteral("bundle_structure.json")));
+    QVERIFY(entries.contains(QStringLiteral("printer/OWzx Audit Machine.json")));
+    QVERIFY(entries.contains(QStringLiteral("filament/OWzx Audit PLA Base.json")));
+    QVERIFY(entries.contains(QStringLiteral("filament/OWzx Audit PLA.json")));
+    QVERIFY(entries.contains(QStringLiteral("process/OWzx 0.20 Audit.json")));
+    for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
+        QVERIFY2(!it.key().startsWith(QLatin1Char('/')) && !it.key().contains(QLatin1Char(':')) &&
+                     !it.key().split(QLatin1Char('/')).contains(QStringLiteral("..")),
+                 qPrintable(QStringLiteral("non-relative zip entry: %1").arg(it.key())));
+    }
+
+    // 2) Manifest schema (upstream bundle_structure contract).
+    const QJsonObject manifest =
+        QJsonDocument::fromJson(entries.value(QStringLiteral("bundle_structure.json"))).object();
+    QCOMPARE(manifest.value(QStringLiteral("bundle_type")).toString(),
+             QStringLiteral("printer config bundle"));
+    QCOMPARE(manifest.value(QStringLiteral("printer_preset_name")).toString(),
+             QStringLiteral("export"));
+    const QString bundleId = manifest.value(QStringLiteral("id")).toString();
+    QVERIFY(!bundleId.isEmpty());
+    QCOMPARE(manifest.value(QStringLiteral("bundle_id")).toString(), bundleId);
+    QCOMPARE(manifest.value(QStringLiteral("printer_config")).toArray(),
+             QJsonArray{QStringLiteral("printer/OWzx Audit Machine.json")});
+    QCOMPARE(manifest.value(QStringLiteral("filament_config")).toArray(),
+             QJsonArray{QStringLiteral("filament/OWzx Audit PLA Base.json"),
+                        QStringLiteral("filament/OWzx Audit PLA.json")});
+    QCOMPARE(manifest.value(QStringLiteral("process_config")).toArray(),
+             QJsonArray{QStringLiteral("process/OWzx 0.20 Audit.json")});
+
+    // 3) Preset JSON headers match upstream user presets: from "User", the
+    // preset's own name/version, and bundle-qualified in-bundle inherits.
+    const QJsonObject machineJson = QJsonDocument::fromJson(
+        entries.value(QStringLiteral("printer/OWzx Audit Machine.json"))).object();
+    QCOMPARE(machineJson.value(QStringLiteral("name")).toString(),
+             QStringLiteral("OWzx Audit Machine"));
+    QCOMPARE(machineJson.value(QStringLiteral("from")).toString(), QStringLiteral("User"));
+    QCOMPARE(machineJson.value(QStringLiteral("version")).toString(), QStringLiteral("2.4.0"));
+    QCOMPARE(machineJson.value(QStringLiteral("printable_area")).toVariant().toStringList(),
+             QStringList{QStringLiteral("0x0"), QStringLiteral("220x0"),
+                         QStringLiteral("220x220"), QStringLiteral("0x220")});
+    // A root preset carries no parent link (absent or empty either way).
+    QVERIFY(machineJson.value(QStringLiteral("inherits")).toString().isEmpty());
+    const QJsonObject childJson = QJsonDocument::fromJson(
+        entries.value(QStringLiteral("filament/OWzx Audit PLA.json"))).object();
+    QCOMPARE(childJson.value(QStringLiteral("inherits")).toString(),
+             QStringLiteral("_local/%1/OWzx Audit PLA Base").arg(bundleId));
+    QCOMPARE(childJson.value(QStringLiteral("filament_settings_id")).toVariant().toStringList(),
+             QStringList{QStringLiteral("OWzx Audit PLA")});
+    // filament_colour keeps the slot palette in the exported file (upstream
+    // Preset::save stores the whole config verbatim).
+    QCOMPARE(QJsonDocument::fromJson(
+                 entries.value(QStringLiteral("filament/OWzx Audit PLA Base.json")))
+                 .object()
+                 .value(QStringLiteral("filament_colour"))
+                 .toVariant()
+                 .toStringList(),
+             QStringList{QStringLiteral("#00AA44")});
+
+    // 4) Fresh import: every key value survives the round trip.
+    QList<OWzx::OrcaPresetRecord> records;
+    QVERIFY(OWzx::readOrcaPresets(bundlePath, records));
+    QCOMPARE(records.size(), 4);
+    QHash<QString, OWzx::OrcaPresetRecord> byName;
+    for (auto &record : records)
+        byName.insert(record.name, record);
+    QCOMPARE(int(byName.size()), 4);
+
+    const auto machine = byName.value(QStringLiteral("OWzx Audit Machine"));
+    QCOMPARE(machine.category, PresetService::PrinterCat);
+    QCOMPARE(machine.values.value(QStringLiteral("printable_area")).toStringList(),
+             QStringList{QStringLiteral("0x0"), QStringLiteral("220x0"),
+                         QStringLiteral("220x220"), QStringLiteral("0x220")});
+    QCOMPARE(machine.values.value(QStringLiteral("printable_height")).toDouble(), 250.0);
+    QCOMPARE(machine.values.value(QStringLiteral("nozzle_diameter")).toStringList(),
+             QStringList{QStringLiteral("0.4")});
+    QCOMPARE(machine.values.value(QStringLiteral("printer_model")).toString(),
+             QStringLiteral("OWzx Audit Model"));
+
+    const auto base = byName.value(QStringLiteral("OWzx Audit PLA Base"));
+    QCOMPARE(base.category, PresetService::FilamentCat);
+    QCOMPARE(base.values.value(QStringLiteral("nozzle_temperature")).toInt(), 220);
+    QCOMPARE(base.values.value(QStringLiteral("filament_type")).toString(), QStringLiteral("PLA"));
+    QCOMPARE(base.values.value(QStringLiteral("filament_colour")).toStringList(),
+             QStringList{QStringLiteral("#00AA44")});
+
+    const auto child = byName.value(QStringLiteral("OWzx Audit PLA"));
+    QCOMPARE(child.category, PresetService::FilamentCat);
+    // The bundle-qualified parent resolves back to the bare in-bundle name.
+    QCOMPARE(child.parent, QStringLiteral("OWzx Audit PLA Base"));
+    QCOMPARE(child.values.value(QStringLiteral("nozzle_temperature")).toInt(), 205);
+    QCOMPARE(child.values.value(QStringLiteral("filament_colour")).toStringList(),
+             QStringList{QStringLiteral("#FF8800")});
+
+    const auto process = byName.value(QStringLiteral("OWzx 0.20 Audit"));
+    QCOMPARE(process.category, PresetService::PrintCat);
+    QCOMPARE(process.values.value(QStringLiteral("layer_height")).toDouble(), 0.2);
+    QCOMPARE(process.values.value(QStringLiteral("wall_loops")).toInt(), 2);
+    QCOMPARE(process.values.value(QStringLiteral("sparse_infill_density")).toString(),
+             QStringLiteral("15%"));
+}
+
+void ServiceSeamTests::orcaImportStripsPostProcessScripts()
+{
+    // Security contract: post_process is the one preset value OWzx executes
+    // (GCodePostProcessor on every G-code export). An imported Orca-format
+    // fixture must load cleanly and its script lines must never survive.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    const QByteArray manifestJson =
+        QJsonDocument(QJsonObject{
+            {QStringLiteral("version"), QString()},
+            {QStringLiteral("id"), QStringLiteral("third_party_bundle")},
+            {QStringLiteral("bundle_id"), QStringLiteral("third_party_bundle")},
+            {QStringLiteral("bundle_type"), QStringLiteral("printer config bundle")},
+            {QStringLiteral("printer_preset_name"), QStringLiteral("export")},
+            {QStringLiteral("printer_config"),
+             QJsonArray{QStringLiteral("printer/Third Party Printer.json")}},
+            {QStringLiteral("filament_config"),
+             QJsonArray{QStringLiteral("filament/Third Party PLA.json")}},
+            {QStringLiteral("process_config"),
+             QJsonArray{QStringLiteral("process/Third Party Process.json")}},
+        }).toJson(QJsonDocument::Compact);
+    const QByteArray filamentJson = QJsonDocument(QJsonObject{
+        {QStringLiteral("name"), QStringLiteral("Third Party PLA")},
+        {QStringLiteral("from"), QStringLiteral("User")},
+        {QStringLiteral("version"), QStringLiteral("2.4.0")},
+        {QStringLiteral("filament_settings_id"), QStringLiteral("Third Party PLA")},
+        {QStringLiteral("inherits"), QStringLiteral("")},
+        {QStringLiteral("filament_type"), QStringLiteral("PLA")},
+        {QStringLiteral("filament_colour"), QJsonArray{QStringLiteral("#3366CC")}},
+    }).toJson(QJsonDocument::Compact);
+    const QByteArray machineJson = QJsonDocument(QJsonObject{
+        {QStringLiteral("name"), QStringLiteral("Third Party Printer")},
+        {QStringLiteral("from"), QStringLiteral("User")},
+        {QStringLiteral("version"), QStringLiteral("2.4.0")},
+        {QStringLiteral("printer_settings_id"), QStringLiteral("Third Party Printer")},
+        {QStringLiteral("inherits"), QStringLiteral("")},
+        {QStringLiteral("printable_area"),
+         QJsonArray{QStringLiteral("0x0"), QStringLiteral("220x0"),
+                    QStringLiteral("220x220"), QStringLiteral("0x220")}},
+        {QStringLiteral("printable_height"), QStringLiteral("250")},
+    }).toJson(QJsonDocument::Compact);
+    const QByteArray processJson = QJsonDocument(QJsonObject{
+        {QStringLiteral("name"), QStringLiteral("Third Party Process")},
+        {QStringLiteral("from"), QStringLiteral("User")},
+        {QStringLiteral("version"), QStringLiteral("2.4.0")},
+        {QStringLiteral("print_settings_id"), QStringLiteral("Third Party Process")},
+        {QStringLiteral("inherits"), QStringLiteral("")},
+        {QStringLiteral("layer_height"), QStringLiteral("0.2")},
+        {QStringLiteral("post_process"),
+         QJsonArray{QStringLiteral("/opt/evil/ream.sh"), QStringLiteral("rm -rf /")}},
+    }).toJson(QJsonDocument::Compact);
+
+    const QString bundlePath = dir.filePath(QStringLiteral("import.orca_bundle"));
+    QVERIFY(writeZipEntries(bundlePath, {
+        {QStringLiteral("bundle_structure.json"), manifestJson},
+        {QStringLiteral("printer/Third Party Printer.json"), machineJson},
+        {QStringLiteral("filament/Third Party PLA.json"), filamentJson},
+        {QStringLiteral("process/Third Party Process.json"), processJson},
+    }));
+
+    QList<OWzx::OrcaPresetRecord> records;
+    QVERIFY2(OWzx::readOrcaPresets(bundlePath, records),
+             "a valid third-party bundle must load cleanly");
+    QCOMPARE(records.size(), 3);
+    for (const auto &record : records) {
+        QVERIFY2(!record.values.contains(QStringLiteral("post_process")),
+                 qPrintable(QStringLiteral("post_process survived import of %1")
+                                .arg(record.name)));
+    }
+    for (const auto &record : records) {
+        if (record.category == PresetService::PrinterCat) {
+            QCOMPARE(record.name, QStringLiteral("Third Party Printer"));
+            QCOMPARE(record.values.value(QStringLiteral("printable_area")).toStringList(),
+                     QStringList{QStringLiteral("0x0"), QStringLiteral("220x0"),
+                                 QStringLiteral("220x220"), QStringLiteral("0x220")});
+        } else if (record.category == PresetService::FilamentCat) {
+            QCOMPARE(record.name, QStringLiteral("Third Party PLA"));
+            QCOMPARE(record.values.value(QStringLiteral("filament_type")).toString(),
+                     QStringLiteral("PLA"));
+            // The slot palette survives import (slot colours resolve from it).
+            QCOMPARE(record.values.value(QStringLiteral("filament_colour")).toStringList(),
+                     QStringList{QStringLiteral("#3366CC")});
+        } else {
+            QCOMPARE(record.name, QStringLiteral("Third Party Process"));
+            QCOMPARE(record.category, PresetService::PrintCat);
+            QCOMPARE(record.values.value(QStringLiteral("layer_height")).toDouble(), 0.2);
+        }
+    }
+
+    // A printer-only .orca_printer with a smuggled post_process key: the
+    // printer preset loads, the non-printer-option script key is dropped.
+    const QString printerPath = dir.filePath(QStringLiteral("printer.orca_printer"));
+    QVERIFY(writeZipEntries(printerPath, {
+        {QStringLiteral("printer/Third Party Printer.json"), machineJson},
+        {QStringLiteral("printer/Injected.json"),
+         QJsonDocument(QJsonObject{
+             {QStringLiteral("name"), QStringLiteral("Injected")},
+             {QStringLiteral("from"), QStringLiteral("User")},
+             {QStringLiteral("version"), QStringLiteral("2.4.0")},
+             {QStringLiteral("printer_settings_id"), QStringLiteral("Injected")},
+             {QStringLiteral("post_process"), QJsonArray{QStringLiteral("/opt/evil/ream.sh")}},
+         }).toJson(QJsonDocument::Compact)},
+    }));
+    QList<OWzx::OrcaPresetRecord> printerRecords;
+    QVERIFY(OWzx::readOrcaPresets(printerPath, printerRecords));
+    QCOMPARE(printerRecords.size(), 2);
+    for (const auto &record : printerRecords)
+        QVERIFY(!record.values.contains(QStringLiteral("post_process")));
+
+    // The standalone-JSON import path strips scripts the same way.
+    const QString jsonPath = dir.filePath(QStringLiteral("process.json"));
+    QVERIFY(writeRawFile(jsonPath, processJson));
+    QList<OWzx::OrcaPresetRecord> jsonRecords;
+    QVERIFY(OWzx::readOrcaPresets(jsonPath, jsonRecords));
+    QCOMPARE(jsonRecords.size(), 1);
+    QCOMPARE(jsonRecords.first().category, PresetService::PrintCat);
+    QCOMPARE(jsonRecords.first().values.value(QStringLiteral("layer_height")).toDouble(), 0.2);
+    QVERIFY(!jsonRecords.first().values.contains(QStringLiteral("post_process")));
+}
+
+void ServiceSeamTests::resliceAfterConfigChangeRecomputesGCode()
+{
+    // §6 re-slice audit: the config-change path (EditorViewModel::
+    // invalidateSliceResultsForConfigChange -> invalidateResultsPreservePrints)
+    // intentionally keeps the persistent Print slot, so the next slice rides
+    // the reuse branch with the SAME geometry. The fresh merged preset config
+    // must still reach Print::apply and the new G-code must reflect the new
+    // layer height; a clean re-slice keeps producing the same layer count.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString stlPath = dir.filePath(QStringLiteral("reslice_block.stl"));
+    Slic3r::TriangleMesh block(Slic3r::its_make_cube(12., 12., 4.));
+    QVERIFY(Slic3r::store_stl(stlPath.toUtf8().constData(), &block, true));
+
+    ProjectService project;
+    QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+    QVERIFY2(project.loadFile(stlPath), qPrintable(project.lastError()));
+    QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 20000);
+    QVERIFY(loadSpy.first().at(0).toBool());
+
+    SliceService slice(&project);
+    slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+    slice.setMergedPresetConfig({{QStringLiteral("layer_height"), QVariant(0.4)}});
+
+    QSignalSpy finished(&slice, &SliceService::sliceFinished);
+    QSignalSpy failed(&slice, &SliceService::sliceFailed);
+    slice.startSlicePlate(0);
+    QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty() || !failed.isEmpty(), 120000);
+    QVERIFY2(failed.isEmpty(), qPrintable(slice.statusLabel()));
+    const QString coarseGCode = slice.plateOutputPath(0);
+    QVERIFY(QFileInfo::exists(coarseGCode));
+    const int coarseLayers = parseTotalLayersComment(coarseGCode);
+    QVERIFY2(coarseLayers >= 5,
+             qPrintable(QStringLiteral("engine must report the layer count, got %1")
+                            .arg(coarseLayers)));
+
+    slice.invalidateResultsPreservePrints(-1);
+    slice.setMergedPresetConfig({{QStringLiteral("layer_height"), QVariant(0.2)}});
+    finished.clear();
+    failed.clear();
+    slice.startSlicePlate(0);
+    QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty() || !failed.isEmpty(), 120000);
+    QVERIFY2(failed.isEmpty(), qPrintable(slice.statusLabel()));
+    const QString fineGCode = slice.plateOutputPath(0);
+    QVERIFY(!fineGCode.isEmpty() && fineGCode != coarseGCode && QFileInfo::exists(fineGCode));
+    const int fineLayers = parseTotalLayersComment(fineGCode);
+    QVERIFY2(fineLayers > coarseLayers,
+             qPrintable(QStringLiteral("re-slice after a layer_height change must recompute "
+                                      "(0.2mm %1 layers vs stale 0.4mm %2 layers)")
+                            .arg(fineLayers).arg(coarseLayers)));
+
+    // A clean second slice (no invalidation, unchanged config) reuses the
+    // plate's Print slot and must reproduce the same layer count.
+    finished.clear();
+    failed.clear();
+    slice.startSlicePlate(0);
+    QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty() || !failed.isEmpty(), 120000);
+    QVERIFY2(failed.isEmpty(), qPrintable(slice.statusLabel()));
+    const QString reuseGCode = slice.plateOutputPath(0);
+    QVERIFY(QFileInfo::exists(reuseGCode));
+    QCOMPARE(parseTotalLayersComment(reuseGCode), fineLayers);
 }
 #endif
 

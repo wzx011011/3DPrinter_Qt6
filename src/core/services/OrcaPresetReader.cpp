@@ -140,7 +140,21 @@ bool parseJson(const QByteArray &bytes, const QString &stagingPath,
                                                                       : Slic3r::Preset::print_options();
   for (const auto &key : config.keys())
   {
-    if (key == BBL_JSON_KEY_INHERITS || std::find(allowed.begin(), allowed.end(), key) == allowed.end())
+    // filament_colour is commented out of s_Preset_filament_options
+    // (Preset.cpp:1524) but upstream Preset::save stores the whole config
+    // verbatim, so imported files keep the palette; slot colours resolve
+    // from this key (PresetService::filamentColourForPreset).
+    const bool colourKey = key == "filament_colour"
+                           && record.category == PresetService::FilamentCat;
+    if (key == BBL_JSON_KEY_INHERITS ||
+        (!colourKey && std::find(allowed.begin(), allowed.end(), key) == allowed.end()))
+      continue;
+    // Security: `post_process` is the one preset value OWzx executes
+    // (GCodePostProcessor runs the script list on every G-code export,
+    // mirroring upstream run_post_process_scripts_impl). An Orca-format
+    // file cannot prove its origin, so its script lines never enter the
+    // library; own scripts are re-entered through the process settings UI.
+    if (key == "post_process")
       continue;
     const auto *option = config.option(key);
     record.values.insert(QString::fromStdString(key), presetValue(key, *option));

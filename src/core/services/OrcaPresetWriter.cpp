@@ -82,7 +82,21 @@ bool encodePreset(const OrcaExportPreset &preset, const std::string &parent, std
     }
   }
   if (preset.category == PresetService::FilamentCat)
+  {
+    // filament_colour sits outside s_Preset_filament_options (Preset.cpp
+    // comments it out of the savable list) yet upstream Preset::save stores
+    // the whole config verbatim, so an exported filament preset keeps the
+    // palette exactly like an upstream user file;
+    // PresetService::filamentColourForPreset reads it back on import.
+    const auto colour = preset.values.constFind(QStringLiteral("filament_colour"));
+    if (colour != preset.values.cend()
+        && !setOption(*config.option("filament_colour", true), colour.value()))
+    {
+      qWarning("Cannot encode preset option filament_colour");
+      return false;
+    }
     config.option<Slic3r::ConfigOptionStrings>("filament_settings_id", true)->values = {preset.name.toStdString()};
+  }
   else
     config.option<Slic3r::ConfigOptionString>(preset.category == PresetService::PrinterCat
         ? "printer_settings_id" : "print_settings_id", true)->value = preset.name.toStdString();
