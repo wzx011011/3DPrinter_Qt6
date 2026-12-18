@@ -1,27 +1,35 @@
 #include "PluginService.h"
 
 #include <QDesktopServices>
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QUrl>
 
-// Phase 202 (v5.6) -- PluginService implementation.
+// Phase 202 (v5.6) -- PluginService implementation. Zero-fake-data purge
+// (2026-12): the registry is discovered from disk, never seeded. One
+// PluginEntry per subdirectory of the plugins root carrying a plugin.json
+// manifest; an empty root yields an honestly empty registry.
 //
-// Data source remains mock. The registry rows carry the upstream
-// PluginsDialog row schema (source variant, installed/latest version,
-// update status, types, changelog, capability subtree with JSON configs)
-// and every mutation reports its result through statusMessage() so the
-// dialog's status bar (upstream status_message command) can render it.
-// There is NO real HTTP download, NO Python / CPython, and NO plugin
-// archive extraction. Q10-2: installPlugin()/updatePlugin() therefore
-// report "not implemented" honestly instead of flipping a persisted
-// installed flag that no package backs; uninstallPlugin() only clears the
-// persisted state of catalog rows. Per-plugin state persists under
-// "plugins/state" keyed by the row's stable id (localPath) -- see the v3
-// note beside kSettingsVersion.
+// The rows still carry the upstream PluginsDialog row schema (source
+// variant, installed/latest version, update status, types, changelog,
+// capability subtree with JSON configs) and every mutation reports its
+// result through statusMessage() so the dialog's status bar (upstream
+// status_message command) can render it. There is NO real HTTP download,
+// NO Python / CPython, and NO plugin archive extraction: installPlugin()/
+// updatePlugin() report "not implemented" honestly instead of flipping a
+// persisted installed flag that no package backs; uninstallPlugin() is
+// real -- it removes the plugin directory from the plugins root (guarded
+// to stay inside that root). Per-plugin state persists under
+// "plugins/state" keyed by the row's stable id (absolute plugin directory)
+// -- see the v3 note beside kSettingsVersion.
 //
 // Upstream reference: OrcaSlicer PluginsDialog (build_plugin_dialog_item /
 // evaluate_action_policy in PluginsDialog.cpp). We mirror the user-facing
@@ -44,10 +52,10 @@ constexpr int kSettingsVersion = 3;
 constexpr const char *kLegacyKeys[] = {
     "enabled", "installed", "installed_versions", "update", "caps", "configs"};
 
-// Q10-2: single source of the built-in per-capability default configs. Both
-// initDefaults() (catalog seeding) and restoreCapabilityConfig() (the restore
-// action) read this table -- the literals previously lived at both sites and
-// could drift.
+// Q10-2: single source of the built-in per-capability default configs.
+// manifest-declared configurable capabilities without their own "config"
+// text and restoreCapabilityConfig() (the restore action) read this table --
+// the literals previously lived at multiple sites and could drift.
 QString builtinCapabilityConfig(const QString &capabilityName)
 {
   // NOTE: compare with QStringLiteral -- QLatin1String cannot represent
@@ -68,106 +76,129 @@ QString settingsKey(const char *leaf)
 PluginService::PluginService(QObject *parent)
   : QObject(parent)
 {
-  initDefaults();
+  const QString appData =
+      QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+  m_pluginsRoot =
+      appData.isEmpty() ? QStringLiteral("plugins") : appData + QStringLiteral("/plugins");
+  discoverPlugins();
+  loadFromSettings();
+}
+
+PluginService::PluginService(const QString &pluginsRoot, QObject *parent)
+  : QObject(parent), m_pluginsRoot(pluginsRoot)
+{
+  discoverPlugins();
   loadFromSettings();
 }
 
 PluginService::~PluginService() = default;
 
-void PluginService::initDefaults()
+QString PluginService::pluginsRoot() const
 {
-  // The 3 default mock entries mirror the pre-Phase-202
-  // PluginManagerDialog.qml literal set, enriched with the upstream
-  // PluginsDialog row fields. Display strings go through tr() to preserve
-  // qsTr() translatability.
+  return m_pluginsRoot;
+}
+
+void PluginService::setPluginsRoot(const QString &path)
+{
+  if (m_pluginsRoot == path)
+    return;
+  m_pluginsRoot = path;
+  discoverPlugins();
+  loadFromSettings();
+  emit stateChanged();
+}
+
+void PluginService::discoverPlugins()
+{
+  // 零假数据契约：注册表只含 plugins 根目录下带 plugin.json 清单的真实
+  // 插件目录；空目录 = 诚实空注册表（对话框渲染空态）。清单字段可选，
+  // 缺省回退目录名 / "0.0.0" / "-"。capabilities / changelog 按清单声明
+  // 展开；manifest 文本是数据，不走 tr()。
   m_plugins.clear();
 
-  PluginEntry networking;
-  networking.name = tr("网络通信插件");
-  networking.version = QStringLiteral("1.2.0");
-  networking.description = tr("Bambu Lab 打印机网络通信支持");
-  networking.author = QStringLiteral("OWzx");
-  // Local vendor plugin (upstream derive_plugin_source default branch).
-  networking.source = QStringLiteral("local");
-  networking.types = QStringLiteral("[脚本]");
-  networking.latestVersion = QStringLiteral("1.3.0");
-  networking.installedVersion = QStringLiteral("1.2.0");
-  networking.updateStatus = QStringLiteral("update_available");
-  networking.downloadUrl = QStringLiteral("https://plugins.owzx.example/network_plugin.zip");
-  networking.localPath = QStringLiteral("plugins/network_plugin");
-  networking.isInstalled = true;
-  networking.isEnabled = true;
+  const QDir root(m_pluginsRoot);
+  if (!root.exists())
+    return;
 
-  // Capability subtree (upstream item.capabilities): one enabled, one
-  // disabled, so the row exercises the mixed/indeterminate check state.
-  PluginCapability push;
-  push.name = QStringLiteral("设备状态推送");
-  push.type = tr("脚本");
-  push.typeKey = QStringLiteral("script");
-  push.enabled = true;
-  push.canRun = true;
-  push.hasConfig = true;
-  // Q10-2: built-in defaults come from the shared table (single source with
-  // restoreCapabilityConfig).
-  push.defaultConfig = builtinCapabilityConfig(push.name);
-  networking.capabilities.append(push);
+  const QStringList dirs =
+      root.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable, QDir::Name);
+  for (const QString &dirName : dirs) {
+    const QDir pluginDir(root.filePath(dirName));
+    const QString manifestPath = pluginDir.filePath(QStringLiteral("plugin.json"));
+    if (!QFileInfo::exists(manifestPath))
+      continue;
 
-  PluginCapability monitor;
-  monitor.name = QStringLiteral("远程监控");
-  monitor.type = tr("脚本");
-  monitor.typeKey = QStringLiteral("script");
-  monitor.enabled = false;
-  monitor.hasConfig = true;
-  monitor.defaultConfig = builtinCapabilityConfig(monitor.name);
-  networking.capabilities.append(monitor);
+    QFile manifestFile(manifestPath);
+    if (!manifestFile.open(QIODevice::ReadOnly))
+      continue;
+    const QJsonDocument manifest =
+        QJsonDocument::fromJson(manifestFile.readAll());
+    if (!manifest.isObject())
+      continue;
+    const QJsonObject obj = manifest.object();
 
-  PluginChangelogEntry net13;
-  net13.version = QStringLiteral("1.3.0");
-  net13.date = QStringLiteral("2026-08-12");
-  net13.changes = tr("新增打印机状态推送与远程监控能力。");
-  networking.changelog.append(net13);
-  PluginChangelogEntry net12;
-  net12.version = QStringLiteral("1.2.0");
-  net12.date = QStringLiteral("2026-05-30");
-  net12.changes = tr("初始发布。");
-  networking.changelog.append(net12);
-  m_plugins.append(networking);
+    PluginEntry entry;
+    entry.name = obj.value(QStringLiteral("name")).toString();
+    if (entry.name.isEmpty())
+      entry.name = dirName;
+    entry.version = obj.value(QStringLiteral("version")).toString();
+    if (entry.version.isEmpty())
+      entry.version = QStringLiteral("0.0.0");
+    entry.description = obj.value(QStringLiteral("description")).toString();
+    entry.author = obj.value(QStringLiteral("author")).toString();
+    // Local vendor plugin (upstream derive_plugin_source default branch).
+    entry.source = QStringLiteral("local");
+    const QJsonValue types = obj.value(QStringLiteral("types"));
+    if (types.isArray()) {
+      QStringList typeLabels;
+      for (const QJsonValue &t : types.toArray())
+        typeLabels.append(t.toString());
+      entry.types = typeLabels.isEmpty()
+                        ? QStringLiteral("-")
+                        : QStringLiteral("[%1]").arg(typeLabels.join(QStringLiteral(", ")));
+    } else {
+      const QString typesText = types.toString();
+      entry.types = typesText.isEmpty() ? QStringLiteral("-") : typesText;
+    }
+    entry.latestVersion = entry.version;
+    entry.installedVersion = entry.version;
+    // On disk = installed and enabled by default; the persisted state map
+    // (keyed by the absolute directory) overlays any user decisions.
+    entry.updateStatus = QStringLiteral("normal");
+    entry.localPath = pluginDir.absolutePath();
+    entry.isInstalled = true;
+    entry.isEnabled = true;
 
-  PluginEntry support;
-  support.name = tr("高级支撑生成器");
-  support.version = QStringLiteral("2.0.1");
-  support.description = tr("基于树形结构的智能支撑生成");
-  support.author = QStringLiteral("OWzx");
-  support.source = QStringLiteral("local");
-  support.types = QStringLiteral("-");
-  support.latestVersion = QStringLiteral("2.0.1");
-  support.downloadUrl = QStringLiteral("https://plugins.owzx.example/tree_support.zip");
-  support.localPath = QStringLiteral("plugins/tree_support");
+    const QJsonArray caps = obj.value(QStringLiteral("capabilities")).toArray();
+    for (const QJsonValue &capValue : caps) {
+      const QJsonObject capObj = capValue.toObject();
+      PluginCapability cap;
+      cap.name = capObj.value(QStringLiteral("name")).toString();
+      if (cap.name.isEmpty())
+        continue;
+      cap.type = capObj.value(QStringLiteral("type")).toString();
+      cap.typeKey = capObj.value(QStringLiteral("typeKey")).toString();
+      cap.canRun = capObj.value(QStringLiteral("canRun")).toBool(false);
+      cap.hasConfig = capObj.value(QStringLiteral("hasConfig")).toBool(false);
+      cap.defaultConfig = capObj.value(QStringLiteral("config")).toString();
+      if (cap.hasConfig && cap.defaultConfig.isEmpty())
+        cap.defaultConfig = builtinCapabilityConfig(cap.name);
+      entry.capabilities.append(cap);
+    }
 
-  PluginChangelogEntry sup201;
-  sup201.version = QStringLiteral("2.0.1");
-  sup201.date = QStringLiteral("2026-07-04");
-  sup201.changes = tr("修复树形支撑与悬空面的接触判定。");
-  support.changelog.append(sup201);
-  m_plugins.append(support);
+    const QJsonArray changelog = obj.value(QStringLiteral("changelog")).toArray();
+    for (const QJsonValue &logValue : changelog) {
+      const QJsonObject logObj = logValue.toObject();
+      PluginChangelogEntry logEntry;
+      logEntry.version = logObj.value(QStringLiteral("version")).toString();
+      logEntry.date = logObj.value(QStringLiteral("date")).toString();
+      logEntry.changes = logObj.value(QStringLiteral("changes")).toString();
+      if (!logEntry.version.isEmpty() || !logEntry.changes.isEmpty())
+        entry.changelog.append(logEntry);
+    }
 
-  PluginEntry ai;
-  ai.name = tr("AI 切片优化");
-  ai.version = QStringLiteral("0.9.0");
-  ai.description = tr("基于 AI 模型的切片参数自动优化");
-  ai.author = QStringLiteral("OWzx");
-  ai.source = QStringLiteral("local");
-  ai.types = QStringLiteral("-");
-  ai.latestVersion = QStringLiteral("0.9.0");
-  ai.downloadUrl = QStringLiteral("https://plugins.owzx.example/ai_slice.zip");
-  ai.localPath = QStringLiteral("plugins/ai_slice");
-
-  PluginChangelogEntry ai09;
-  ai09.version = QStringLiteral("0.9.0");
-  ai09.date = QStringLiteral("2026-06-18");
-  ai09.changes = tr("实验性 AI 参数优化模型。");
-  ai.changelog.append(ai09);
-  m_plugins.append(ai);
+    m_plugins.append(entry);
+  }
 }
 
 void PluginService::loadFromSettings()
@@ -220,7 +251,7 @@ void PluginService::loadFromSettings()
     // per CHARACTER, so v2 "restored" JSON configs as garbage single chars
     // at best). Those keys carried no recoverable state; the v3 JSON map
     // (single value under one key) removes the failure mode entirely, and
-    // the capabilities keep their catalog defaults here.
+    // the capabilities keep their manifest defaults here.
 
     saveToSettings();  // re-key by stable id (writes plugins/state + version 3)
     for (const char *leaf : kLegacyKeys)
@@ -231,7 +262,7 @@ void PluginService::loadFromSettings()
   }
 
   if (version < kSettingsVersion) {
-    // Fresh install (no persisted shape at all): keep catalog defaults,
+    // Fresh install (no persisted shape at all): keep discovered defaults,
     // persist a baseline so later edits write back cleanly.
     saveToSettings();
     return;
@@ -246,7 +277,7 @@ void PluginService::loadFromSettings()
     const QString id = !p.localPath.isEmpty() ? p.localPath : p.name;
     const QVariantMap entry = state.value(id).toMap();
     if (entry.isEmpty())
-      continue;  // Unknown id (new catalog row): keep catalog defaults.
+      continue;  // Unknown id (new plugin row): keep discovered defaults.
     if (entry.contains(QLatin1String("enabled")))
       p.isEnabled = entry.value(QLatin1String("enabled")).toBool();
     if (entry.contains(QLatin1String("installed")))
@@ -255,7 +286,7 @@ void PluginService::loadFromSettings()
       p.installedVersion = entry.value(QLatin1String("installedVersion")).toString();
     } else {
       // Upstream prefers the preserved local version, falling back to the
-      // catalog one.
+      // manifest one.
       p.installedVersion = p.isInstalled ? p.version : QString();
     }
     if (entry.contains(QLatin1String("updateStatus")))
@@ -280,9 +311,9 @@ void PluginService::saveToSettings() const
   QSettings settings;
   settings.setValue(QLatin1String(kSettingsVersionKey), kSettingsVersion);
 
-  // Q10-2: one JSON map keyed by the row's stable id. Reorders / additions /
-  // removals of catalog rows can no longer re-attach one plugin's persisted
-  // state to a different row.
+  // Q10-2: one JSON map keyed by the row's stable id. Re-scans /
+  // additions / removals of plugin directories can no longer re-attach one
+  // plugin's persisted state to a different row.
   QVariantMap state;
   for (const auto &p : m_plugins) {
     const QString id = !p.localPath.isEmpty() ? p.localPath : p.name;
@@ -356,9 +387,8 @@ QVariantMap PluginService::entryToMap(const PluginEntry &entry) const
   map[QStringLiteral("changelog")] = changelog;
 
   // Status text + stable key the QML table colors by (upstream StatusCell:
-  // status-activated/error/loading/inactive variants). The mock registry
-  // never reports Loading/Error; the keys are reserved for the real
-  // plugin-manager integration.
+  // status-activated/error/loading/inactive variants). The registry never
+  // reports Loading/Error; the keys are reserved for a future plugin host.
   QString status;
   QString statusKey;
   if (!entry.isInstalled) {
@@ -467,13 +497,38 @@ bool PluginService::uninstallPlugin(int idx)
     return false;
   if (!m_plugins[idx].isInstalled)
     return false;
-  m_plugins[idx].isInstalled = false;
-  m_plugins[idx].isEnabled = false;
-  m_plugins[idx].installedVersion.clear();
+  // Copy the display name up front: the registry row is rebuilt below.
+  const QString pluginName = m_plugins[idx].name;
+  const QString pluginPath = m_plugins[idx].localPath;
+
+  // 零假数据契约：卸载删除真实插件目录（仅限 plugins 根目录内的路径），
+  // 然后重扫注册表。目录已不存在的遗留状态行只清理持久化状态。
+  QDir pluginDir(pluginPath);
+  if (pluginDir.exists()) {
+    const QDir root(m_pluginsRoot);
+    const QString cleanRoot = QDir::cleanPath(m_pluginsRoot);
+    const QString cleanPath = QDir::cleanPath(pluginPath);
+    if (cleanRoot.isEmpty() || cleanPath == cleanRoot ||
+        !cleanPath.startsWith(cleanRoot + QLatin1Char('/'))) {
+      emit statusMessage(tr("无法确定插件目录"), QStringLiteral("warn"));
+      return false;
+    }
+    if (!pluginDir.removeRecursively()) {
+      emit statusMessage(tr("卸载失败：无法删除插件目录 %1").arg(cleanPath),
+                         QStringLiteral("error"));
+      return false;
+    }
+    discoverPlugins();
+    loadFromSettings();
+    emit stateChanged();
+    emit statusMessage(tr("已卸载 %1").arg(pluginName), QStringLiteral("success"));
+    return true;
+  }
+
+  m_plugins.removeAt(idx);
   saveToSettings();
   emit stateChanged();
-  emit statusMessage(tr("已卸载 %1").arg(m_plugins[idx].name),
-                     QStringLiteral("success"));
+  emit statusMessage(tr("已卸载 %1").arg(pluginName), QStringLiteral("success"));
   return true;
 }
 
@@ -495,7 +550,7 @@ bool PluginService::updatePlugin(int idx)
 
 void PluginService::refreshPluginList()
 {
-  initDefaults();
+  discoverPlugins();
   loadFromSettings();
   emit stateChanged();
   emit statusMessage(tr("插件列表已刷新"), QStringLiteral("info"));
@@ -607,8 +662,8 @@ QVariantMap PluginService::restoreCapabilityConfig(int idx, const QString &name)
     if (cap.name != name || !cap.hasConfig)
       continue;
     // Q10-2: restores the capability's own built-in defaults from the SAME
-    // shared table initDefaults() seeds from -- the literals previously
-    // lived here a second time and could drift from the seeding site.
+    // shared table manifest defaults fall back to -- the literals previously
+    // lived in multiple places and could drift.
     cap.defaultConfig = builtinCapabilityConfig(cap.name);
     saveToSettings();
     emit stateChanged();
@@ -656,9 +711,10 @@ QVariantMap PluginService::runPluginAction(int idx, const QString &action)
   if (action == QLatin1String("open_folder")) {
     // Upstream open_plugin_folder warns when the plugin root cannot be
     // determined and otherwise opens it through desktop_open_any_folder
-    // (PluginsDialog.cpp:1061-1071). The mock never writes the reserved
-    // install path (no archive extractor), so an absent folder reports the
-    // same warn instead of silently doing nothing.
+    // (PluginsDialog.cpp:1061-1071). Discovered rows carry their real
+    // directory, so this opens the actual folder; a stale row whose
+    // directory disappeared reports the same warn instead of silently
+    // doing nothing.
     const QFileInfo folderInfo(m_plugins[idx].localPath);
     if (m_plugins[idx].localPath.isEmpty() || !folderInfo.isDir()) {
       emit statusMessage(tr("无法确定插件目录"), QStringLiteral("warn"));
@@ -687,7 +743,7 @@ QVariantMap PluginService::runPluginAction(int idx, const QString &action)
   }
   if (action == QLatin1String("reload_plugin")
       || action == QLatin1String("clear_cache_reload_plugin")) {
-    // Mock reload: no loader to poke, the state round-trips unchanged.
+    // Reload: no plugin host exists yet, the state round-trips unchanged.
     // Report through statusMessage so the dialog status bar actually
     // receives it (the return value alone was never consumed).
     const QString reloaded = tr("已重新加载 %1").arg(pluginName);

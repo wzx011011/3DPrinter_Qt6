@@ -221,7 +221,19 @@
             <source>添加映射</source>
             <translation>Add Mapping</translation>
         </message>
-    </context>
+        <message>
+        <source>未连接 AMS 硬件设备</source>
+        <translation>No AMS hardware device connected</translation>
+    </message>
+    <message>
+        <source>设置开关为会话级，尚未写入 AMS 设备。</source>
+        <translation>Setting toggles are session-local and are not written to the AMS device yet.</translation>
+    </message>
+    <message>
+        <source>连接支持 AMS 的打印机后，此处才会显示真实的耗材槽位与硬件设置；未连接时不提供任何本地模拟数据。</source>
+        <translation>Slot management and hardware settings appear here only once a printer that supports AMS is connected; nothing is simulated while disconnected.</translation>
+    </message>
+</context>
     <context>
         <name>AboutDialog</name>
         <message>
@@ -9732,7 +9744,19 @@ Deleting it will break those components and mark the mixed rows as invalid. Cont
             <source>Connection status refreshed</source>
             <translation>Connection status refreshed</translation>
         </message>
-    </context>
+        <message>
+        <source>多机任务发送暂未接入</source>
+        <translation>Multi-printer task sending is not wired up yet</translation>
+    </message>
+    <message>
+        <source>打印机选择暂未接入</source>
+        <translation>Printer selection is not wired up yet</translation>
+    </message>
+    <message>
+        <source>设备添加暂未接入</source>
+        <translation>Adding devices is not wired up yet</translation>
+    </message>
+</context>
     <context>
         <name>MultipartPromptDialog</name>
         <message>
@@ -11046,7 +11070,11 @@ This permanently removes the plugin folder.</translation>
             <source>关闭</source>
             <translation>Close</translation>
         </message>
-    </context>
+        <message>
+        <source>暂无已安装插件</source>
+        <translation>No plugins installed</translation>
+    </message>
+</context>
     <context>
         <name>PluginService</name>
         <message>
@@ -11245,7 +11273,11 @@ This permanently removes the plugin folder.</translation>
             <source>本地插件安装暂未接入</source>
             <translation>Local plugin installation is not available yet</translation>
         </message>
-    </context>
+        <message>
+        <source>卸载失败：无法删除插件目录 %1</source>
+        <translation>Uninstall failed: could not remove the plugin directory %1</translation>
+    </message>
+</context>
     <context>
         <name>PluginsConfigDialog</name>
         <message>
@@ -25587,5 +25619,36 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
             <translation>Step %1/%2</translation>
         </message>
     </context>
+<context>
+    <name>owzx::BambuLanClient</name>
+    <message>
+        <source>Bambu LAN command skipped: not connected</source>
+        <translation>Bambu LAN command skipped: not connected</translation>
+    </message>
+    <message>
+        <source>Bambu LAN connect: access code must be 8 characters</source>
+        <translation>Bambu LAN connect: access code must be 8 characters</translation>
+    </message>
+    <message>
+        <source>Bambu LAN connect: host and serial must not be empty</source>
+        <translation>Bambu LAN connect: host and serial must not be empty</translation>
+    </message>
+    <message>
+        <source>FTP upload already in flight</source>
+        <translation>FTP upload already in flight</translation>
+    </message>
+    <message>
+        <source>printLocalFile: connect to a device first</source>
+        <translation>printLocalFile: connect to a device first</translation>
+    </message>
+    <message>
+        <source>print_speed level must be 1..4</source>
+        <translation>print_speed level must be 1..4</translation>
+    </message>
+    <message>
+        <source>project_file start requires a device-side url</source>
+        <translation>project_file start requires a device-side url</translation>
+    </message>
+</context>
 </TS>
 

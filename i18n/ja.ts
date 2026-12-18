@@ -221,7 +221,19 @@
             <source>添加映射</source>
             <translation>追加マッピング</translation>
         </message>
-    </context>
+        <message>
+        <source>未连接 AMS 硬件设备</source>
+        <translation>AMS ハードウェア未接続</translation>
+    </message>
+    <message>
+        <source>设置开关为会话级，尚未写入 AMS 设备。</source>
+        <translation>設定スイッチはセッション単位であり、まだ AMS デバイスには書き込まれません。</translation>
+    </message>
+    <message>
+        <source>连接支持 AMS 的打印机后，此处才会显示真实的耗材槽位与硬件设置；未连接时不提供任何本地模拟数据。</source>
+        <translation>AMS 対応プリンターを接続すると、ここに実際のフィラメントスロットとハードウェア設定が表示されます。未接続の状態で模擬データは一切表示されません。</translation>
+    </message>
+</context>
     <context>
         <name>AboutDialog</name>
         <message>
@@ -9676,7 +9688,19 @@ Deleting それ します break those components と mark  混合 rows として
             <source>Connection status refreshed</source>
             <translation>接続 ステータス refreshed</translation>
         </message>
-    </context>
+        <message>
+        <source>多机任务发送暂未接入</source>
+        <translation>複数プリンターへのタスク送信はまだ未実装です</translation>
+    </message>
+    <message>
+        <source>打印机选择暂未接入</source>
+        <translation>プリンター選択はまだ未実装です</translation>
+    </message>
+    <message>
+        <source>设备添加暂未接入</source>
+        <translation>デバイスの追加はまだ未実装です</translation>
+    </message>
+</context>
     <context>
         <name>MultipartPromptDialog</name>
         <message>
@@ -11002,7 +11026,11 @@ This permanently removes the plugin folder.</source>
             <source>关闭</source>
             <translation>閉じる</translation>
         </message>
-    </context>
+        <message>
+        <source>暂无已安装插件</source>
+        <translation>インストール済みのプラグインはありません</translation>
+    </message>
+</context>
     <context>
         <name>PluginService</name>
         <message>
@@ -11201,7 +11229,11 @@ This permanently removes the plugin folder.</source>
             <source>本地插件安装暂未接入</source>
             <translation>ローカル プラグイン installation です ではありません 利用可能 まだ</translation>
         </message>
-    </context>
+        <message>
+        <source>卸载失败：无法删除插件目录 %1</source>
+        <translation>アンインストールに失敗しました：プラグインディレクトリ %1 を削除できません</translation>
+    </message>
+</context>
     <context>
         <name>PluginsConfigDialog</name>
         <message>
@@ -25668,5 +25700,36 @@ Orcaはプリンターの能力を超えないよう、移動加速度を自動�
             <translation>ステップ %1/%2</translation>
         </message>
     </context>
+<context>
+    <name>owzx::BambuLanClient</name>
+    <message>
+        <source>Bambu LAN command skipped: not connected</source>
+        <translation>Bambu LAN コマンドをスキップしました：未接続</translation>
+    </message>
+    <message>
+        <source>Bambu LAN connect: access code must be 8 characters</source>
+        <translation>Bambu LAN 接続：アクセスコードは 8 文字である必要があります</translation>
+    </message>
+    <message>
+        <source>Bambu LAN connect: host and serial must not be empty</source>
+        <translation>Bambu LAN 接続：ホストとシリアル番号は空にできません</translation>
+    </message>
+    <message>
+        <source>FTP upload already in flight</source>
+        <translation>FTP アップロードがすでに進行中です</translation>
+    </message>
+    <message>
+        <source>printLocalFile: connect to a device first</source>
+        <translation>printLocalFile：先にデバイスに接続してください</translation>
+    </message>
+    <message>
+        <source>print_speed level must be 1..4</source>
+        <translation>print_speed レベルは 1..4 である必要があります</translation>
+    </message>
+    <message>
+        <source>project_file start requires a device-side url</source>
+        <translation>project_file 開始にはデバイス側 URL が必要です</translation>
+    </message>
+</context>
 </TS>
 

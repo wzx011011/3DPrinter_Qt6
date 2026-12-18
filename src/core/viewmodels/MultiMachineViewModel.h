@@ -2,10 +2,13 @@
 #include <QObject>
 #include <QVariantList>
 #include <QTimer>
-#include <QRandomGenerator>
 
 // Aligns with upstream MultiMachinePage (3 tabs), MultiMachineManagerPage (device list),
 // MultiTaskManagerPage (task sending/sent), and SendMultiMachinePage.
+//
+// 零假数据生产契约（2026-12 清除）：设备 / 本地任务 / 云端任务表默认全部
+// 为空，不再种子演示数据；任务发送不再模拟状态翻转。真实多机数据通道
+// 接入后按上游字段填充。
 
 class MultiMachineViewModel : public QObject
 {
@@ -239,14 +242,11 @@ private:
   // Search/filter (aligns with upstream selected_machines / search)
   QString m_searchText;
 
-  // Refresh timer (aligns with upstream m_refresh_timer 2s in MultiMachinePage::Show)
+  // Refresh timer (aligns with upstream m_refresh_timer 2s in
+  // MultiMachinePage::Show). Inert until a real fleet data source lands.
   QTimer m_refreshTimer;
 
-  void buildMockData();
   void recomputePagination();
   void recomputeCloudPagination();
   static const MachineEntry *filteredMachineAt(const QList<MachineEntry> &list, int page, int pageSize, int i);
-
-  // Mock state update simulation (aligns with upstream on_timer -> update_page)
-  void simulateMockStateUpdate();
 };

@@ -221,7 +221,19 @@
             <source>添加映射</source>
             <translation>AjouterMappage</translation>
         </message>
-    </context>
+        <message>
+        <source>未连接 AMS 硬件设备</source>
+        <translation>Aucun matériel AMS connecté</translation>
+    </message>
+    <message>
+        <source>设置开关为会话级，尚未写入 AMS 设备。</source>
+        <translation>Les réglages s'appliquent à la session en cours et ne sont pas encore écrits sur le périphérique AMS.</translation>
+    </message>
+    <message>
+        <source>连接支持 AMS 的打印机后，此处才会显示真实的耗材槽位与硬件设置；未连接时不提供任何本地模拟数据。</source>
+        <translation>Les compartiments et les réglages matériels n'apparaissent ici qu'une fois une imprimante compatible AMS connectée ; rien n'est simulé tant qu'elle est déconnectée.</translation>
+    </message>
+</context>
     <context>
         <name>AboutDialog</name>
         <message>
@@ -9676,7 +9688,19 @@ Deleting il va break those components et mark le mélangé rows comme invalid. C
             <source>Connection status refreshed</source>
             <translation>Connexion état refreshed</translation>
         </message>
-    </context>
+        <message>
+        <source>多机任务发送暂未接入</source>
+        <translation>L'envoi de tâches à plusieurs imprimantes n'est pas encore disponible</translation>
+    </message>
+    <message>
+        <source>打印机选择暂未接入</source>
+        <translation>La sélection d'imprimantes n'est pas encore disponible</translation>
+    </message>
+    <message>
+        <source>设备添加暂未接入</source>
+        <translation>L'ajout d'appareils n'est pas encore disponible</translation>
+    </message>
+</context>
     <context>
         <name>MultipartPromptDialog</name>
         <message>
@@ -11077,7 +11101,11 @@ Ce permanently removes le plugin folder.</translation>
             <source>关闭</source>
             <translation>Fermer</translation>
         </message>
-    </context>
+        <message>
+        <source>暂无已安装插件</source>
+        <translation>Aucun plugin installé</translation>
+    </message>
+</context>
     <context>
         <name>PluginService</name>
         <message>
@@ -11276,7 +11304,11 @@ Ce permanently removes le plugin folder.</translation>
             <source>本地插件安装暂未接入</source>
             <translation>Local plugin installation est pas disponible encore</translation>
         </message>
-    </context>
+        <message>
+        <source>卸载失败：无法删除插件目录 %1</source>
+        <translation>Échec de la désinstallation : impossible de supprimer le répertoire du plugin %1</translation>
+    </message>
+</context>
     <context>
         <name>PluginsConfigDialog</name>
         <message>
@@ -25668,5 +25700,36 @@ Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configurat
             <translation>Étape %1/%2</translation>
         </message>
     </context>
+<context>
+    <name>owzx::BambuLanClient</name>
+    <message>
+        <source>Bambu LAN command skipped: not connected</source>
+        <translation>Commande Bambu LAN ignorée : non connecté</translation>
+    </message>
+    <message>
+        <source>Bambu LAN connect: access code must be 8 characters</source>
+        <translation>Connexion Bambu LAN : le code d'accès doit comporter 8 caractères</translation>
+    </message>
+    <message>
+        <source>Bambu LAN connect: host and serial must not be empty</source>
+        <translation>Connexion Bambu LAN : l'hôte et le numéro de série ne doivent pas être vides</translation>
+    </message>
+    <message>
+        <source>FTP upload already in flight</source>
+        <translation>Un téléversement FTP est déjà en cours</translation>
+    </message>
+    <message>
+        <source>printLocalFile: connect to a device first</source>
+        <translation>printLocalFile : connectez d'abord un appareil</translation>
+    </message>
+    <message>
+        <source>print_speed level must be 1..4</source>
+        <translation>Le niveau print_speed doit être compris entre 1 et 4</translation>
+    </message>
+    <message>
+        <source>project_file start requires a device-side url</source>
+        <translation>Le démarrage project_file nécessite une URL côté appareil</translation>
+    </message>
+</context>
 </TS>
 

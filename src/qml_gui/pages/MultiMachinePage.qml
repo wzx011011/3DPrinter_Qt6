@@ -65,7 +65,9 @@ Item {
         // R-P1.E (fake-success disclosure): the device fleet / task send on
         // this page runs on the local mock services -- no real machine is
         // reached. Same disclosure pattern as MonitorPage / HomePage.
+        // 零假数据生产契约（2026-12 清除）：演示横幅仅调试缝后端显示。
         Text {
+            visible: Backend.deviceBackendKind !== "moonraker"
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spacingXL
             Layout.rightMargin: Theme.spacingXL

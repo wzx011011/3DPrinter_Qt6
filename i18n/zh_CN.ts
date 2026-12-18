@@ -193,7 +193,19 @@
             <source>关闭</source>
             <translation>关闭</translation>
         </message>
-    </context>
+        <message>
+        <source>未连接 AMS 硬件设备</source>
+        <translation>未连接 AMS 硬件设备</translation>
+    </message>
+    <message>
+        <source>设置开关为会话级，尚未写入 AMS 设备。</source>
+        <translation>设置开关为会话级，尚未写入 AMS 设备。</translation>
+    </message>
+    <message>
+        <source>连接支持 AMS 的打印机后，此处才会显示真实的耗材槽位与硬件设置；未连接时不提供任何本地模拟数据。</source>
+        <translation>连接支持 AMS 的打印机后，此处才会显示真实的耗材槽位与硬件设置；未连接时不提供任何本地模拟数据。</translation>
+    </message>
+</context>
     <context>
         <name>AboutDialog</name>
         <message>
@@ -8294,7 +8306,19 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
             <source>Connection status refreshed</source>
             <translation>连接状态已刷新</translation>
         </message>
-    </context>
+        <message>
+        <source>多机任务发送暂未接入</source>
+        <translation>多机任务发送暂未接入</translation>
+    </message>
+    <message>
+        <source>打印机选择暂未接入</source>
+        <translation>打印机选择暂未接入</translation>
+    </message>
+    <message>
+        <source>设备添加暂未接入</source>
+        <translation>设备添加暂未接入</translation>
+    </message>
+</context>
     <context>
         <name>MultipartPromptDialog</name>
         <message>
@@ -9275,7 +9299,11 @@ This permanently removes the plugin folder.</source>
             <source>启用</source>
             <translation>启用</translation>
         </message>
-    </context>
+        <message>
+        <source>暂无已安装插件</source>
+        <translation>暂无已安装插件</translation>
+    </message>
+</context>
     <context>
         <name>PluginService</name>
         <message>
@@ -9474,7 +9502,11 @@ This permanently removes the plugin folder.</source>
             <source>本地插件安装暂未接入</source>
             <translation type="unfinished" />
         </message>
-    </context>
+        <message>
+        <source>卸载失败：无法删除插件目录 %1</source>
+        <translation>卸载失败：无法删除插件目录 %1</translation>
+    </message>
+</context>
     <context>
         <name>PluginsConfigDialog</name>
         <message>
@@ -20021,6 +20053,37 @@ Orca将自动限制加速度，以确保不超过打印机的速度限制。
             <source>正在调用本机 CLI...</source>
             <translation>正在调用本机 CLI...</translation>
         </message>
+</context>
+<context>
+    <name>owzx::BambuLanClient</name>
+    <message>
+        <source>Bambu LAN command skipped: not connected</source>
+        <translation>已跳过拓竹局域网命令：设备未连接</translation>
+    </message>
+    <message>
+        <source>Bambu LAN connect: access code must be 8 characters</source>
+        <translation>拓竹局域网连接失败：访问码必须为 8 位字符</translation>
+    </message>
+    <message>
+        <source>Bambu LAN connect: host and serial must not be empty</source>
+        <translation>拓竹局域网连接失败：主机地址与序列号不能为空</translation>
+    </message>
+    <message>
+        <source>FTP upload already in flight</source>
+        <translation>已有 FTP 上传任务正在进行中</translation>
+    </message>
+    <message>
+        <source>printLocalFile: connect to a device first</source>
+        <translation>发送打印失败：请先连接打印机</translation>
+    </message>
+    <message>
+        <source>print_speed level must be 1..4</source>
+        <translation>打印速度档位必须为 1 到 4</translation>
+    </message>
+    <message>
+        <source>project_file start requires a device-side url</source>
+        <translation>启动打印需要设备端文件路径 URL</translation>
+    </message>
 </context>
 </TS>
 

@@ -8,13 +8,12 @@
 #include <QSettings>
 
 // P8.4 / Phase 201 (v5.6) -- AmsMaterialsViewModel implementation.
+// 零假数据生产契约（2026-12 清除）：未连接真实 AMS 硬件（m_connected ==
+// false，当前唯一状态——尚无设备数据面提供 AMS 槽位）时，槽位面集合一律
+// 读空、编辑 API 一律 no-op；持久化机制保留，供未来真实通道接入后复用。
 //
-// Data source remains mock; the architectural cleanup moves the hardcoded
-// AMSSettingsDialog.qml literals into C++ and adds QSettings persistence so
-// user edits survive dialog close and application restart.
-//
-// No network / device / cloud access. All persistence is local QSettings
-// under the ams/materials/* namespace.
+// No network / cloud access. All persistence is local QSettings under the
+// ams/materials/* namespace.
 
 namespace {
 // QSettings key prefix for every persisted AMS materials value.
@@ -53,6 +52,19 @@ AmsMaterialsViewModel::AmsMaterialsViewModel(QObject *parent)
 {
   initDefaults();
   loadFromSettings();
+}
+
+bool AmsMaterialsViewModel::connected() const
+{
+  return m_connected;
+}
+
+void AmsMaterialsViewModel::setConnected(bool connected)
+{
+  if (m_connected == connected)
+    return;
+  m_connected = connected;
+  emit stateChanged();
 }
 
 AmsMaterialsViewModel::~AmsMaterialsViewModel() = default;
@@ -191,12 +203,15 @@ void AmsMaterialsViewModel::clearSettings() const
 
 int AmsMaterialsViewModel::slotCount() const
 {
-  return m_slotCount;
+  // Disconnected = zero slots: QML renders no fabricated slot grid.
+  return m_connected ? m_slotCount : 0;
 }
 
 QVariantList AmsMaterialsViewModel::slotColors() const
 {
   QVariantList result;
+  if (!m_connected)
+    return result;
   result.reserve(m_defaultSlotColors.size());
   for (const auto &c : m_defaultSlotColors)
     result.append(c);
@@ -205,17 +220,19 @@ QVariantList AmsMaterialsViewModel::slotColors() const
 
 QStringList AmsMaterialsViewModel::slotNames() const
 {
-  return m_slotNames;
+  return m_connected ? m_slotNames : QStringList();
 }
 
 QStringList AmsMaterialsViewModel::slotMaterials() const
 {
-  return m_slotMaterials;
+  return m_connected ? m_slotMaterials : QStringList();
 }
 
 QVariantList AmsMaterialsViewModel::slotAutoSwap() const
 {
   QVariantList result;
+  if (!m_connected)
+    return result;
   result.reserve(m_slotAutoSwap.size());
   for (bool v : m_slotAutoSwap)
     result.append(v);
@@ -225,6 +242,8 @@ QVariantList AmsMaterialsViewModel::slotAutoSwap() const
 QVariantList AmsMaterialsViewModel::remainingPct() const
 {
   QVariantList result;
+  if (!m_connected)
+    return result;
   result.reserve(m_remainingPct.size());
   for (int v : m_remainingPct)
     result.append(v);
@@ -239,6 +258,8 @@ QStringList AmsMaterialsViewModel::materialTypes() const
 QVariantList AmsMaterialsViewModel::mappingRules() const
 {
   QVariantList result;
+  if (!m_connected)
+    return result;
   result.reserve(m_mappingRules.size());
   for (const auto &r : m_mappingRules) {
     result.append(QVariantMap{
@@ -252,14 +273,14 @@ QVariantList AmsMaterialsViewModel::mappingRules() const
 
 int AmsMaterialsViewModel::mappingRuleCount() const
 {
-  return m_mappingRules.size();
+  return m_connected ? m_mappingRules.size() : 0;
 }
 
 // ── Edit API ──────────────────────────────────────────────────
 
 void AmsMaterialsViewModel::setSlotName(int idx, const QString &name)
 {
-  if (idx < 0 || idx >= m_slotCount)
+  if (!m_connected || idx < 0 || idx >= m_slotCount)
     return;
   if (m_slotNames[idx] == name)
     return;
@@ -270,7 +291,7 @@ void AmsMaterialsViewModel::setSlotName(int idx, const QString &name)
 
 void AmsMaterialsViewModel::setSlotMaterial(int idx, const QString &material)
 {
-  if (idx < 0 || idx >= m_slotCount)
+  if (!m_connected || idx < 0 || idx >= m_slotCount)
     return;
   if (m_slotMaterials[idx] == material)
     return;
@@ -281,7 +302,7 @@ void AmsMaterialsViewModel::setSlotMaterial(int idx, const QString &material)
 
 void AmsMaterialsViewModel::setSlotAutoSwap(int idx, bool on)
 {
-  if (idx < 0 || idx >= m_slotCount)
+  if (!m_connected || idx < 0 || idx >= m_slotCount)
     return;
   if (m_slotAutoSwap[idx] == on)
     return;
@@ -292,7 +313,7 @@ void AmsMaterialsViewModel::setSlotAutoSwap(int idx, bool on)
 
 void AmsMaterialsViewModel::setRemainingPct(int idx, int pct)
 {
-  if (idx < 0 || idx >= m_slotCount)
+  if (!m_connected || idx < 0 || idx >= m_slotCount)
     return;
   pct = qBound(0, pct, 100);
   if (m_remainingPct[idx] == pct)
@@ -304,6 +325,8 @@ void AmsMaterialsViewModel::setRemainingPct(int idx, int pct)
 
 void AmsMaterialsViewModel::addMappingRule(int slot, int extruder, int temp)
 {
+  if (!m_connected)
+    return;
   m_mappingRules.append({slot, extruder, temp});
   saveToSettings();
   emit stateChanged();
@@ -311,7 +334,7 @@ void AmsMaterialsViewModel::addMappingRule(int slot, int extruder, int temp)
 
 void AmsMaterialsViewModel::removeMappingRule(int idx)
 {
-  if (idx < 0 || idx >= m_mappingRules.size())
+  if (!m_connected || idx < 0 || idx >= m_mappingRules.size())
     return;
   m_mappingRules.removeAt(idx);
   saveToSettings();

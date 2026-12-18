@@ -72,6 +72,10 @@ CxDialog {
     // renders with empty state safely.
     property var amsVm: null
 
+    // 零假数据契约（2026-12 清除）：真实 AMS 硬件通道位。未连接时整个
+    // 设备面（设置组/槽位卡/映射/编辑器）隐藏，仅显示诚实空态披露。
+    readonly property bool amsConnected: amsVm ? (amsVm.connected === true) : false
+
     // ── Capability bits (upstream MachineObject flags; mock defaults) ──────
     // AMS Type firmware switching needs a live device -> hidden (AMSSetting
     // constructs m_ams_type with Show(false), :41).
@@ -177,7 +181,8 @@ CxDialog {
     readonly property var _remainingPct: amsVm ? amsVm.remainingPct : []
     readonly property var _materialTypes: amsVm ? amsVm.materialTypes : []
     readonly property var _mappingRules: amsVm ? amsVm.mappingRules : []
-    readonly property int _slotCount: amsVm ? amsVm.slotCount : 4
+    // 0 while disconnected / null VM: the slot grid honestly disappears.
+    readonly property int _slotCount: amsVm ? amsVm.slotCount : 0
 
     // Upstream setting group: ::CheckBox + Head_13 bold title (12px gap) and
     // Body_13 secondary tips whose visibility follows the checkbox state
@@ -261,12 +266,61 @@ CxDialog {
             width: scrollView.availableWidth
             spacing: Theme.spacingXL
 
+            // ── 零假数据契约（2026-12 清除）：未连接真实 AMS 硬件时的诚实
+            // 空态。无设备数据面提供 AMS 槽位（amsVm.connected == false），
+            // 一切槽位卡 / 设置组 / 编辑器全部隐藏，绝不渲染虚构耗材盘。
+            ColumnLayout {
+                visible: !root.amsConnected
+                Layout.fillWidth: true
+                spacing: Theme.spacingSM
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: amsDisconnectRow.implicitHeight + 20
+                    radius: Theme.radiusMD
+                    color: Theme.bgInset
+                    border.color: Theme.borderSubtle
+                    border.width: 1
+
+                    RowLayout {
+                        id: amsDisconnectRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.margins: Theme.spacingMD
+                        spacing: Theme.spacingSM
+
+                        Text {
+                            text: "ⓘ"
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontSizeLG
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("未连接 AMS 硬件设备")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSize13
+                            font.bold: true
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("连接支持 AMS 的打印机后，此处才会显示真实的耗材槽位与硬件设置；未连接时不提供任何本地模拟数据。")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSize13
+                    wrapMode: Text.Wrap
+                }
+            }
+
             // ── 差距2: AMS Type row (AMSSetting.cpp:598-625) ────────────────
             // Whole row hidden without the firmware-switch capability (the
             // upstream panel is constructed Show(false) and only revealed for
             // devices supporting the switch).
             RowLayout {
-                visible: root.capAmsTypeSwitch
+                visible: root.amsConnected && root.capAmsTypeSwitch
                 Layout.fillWidth: true
                 spacing: Theme.spacingMD
 
@@ -300,7 +354,7 @@ CxDialog {
             AmsSettingGroup {
                 title: qsTr("插入耗材时更新")
                 boxChecked: root.insertMaterialRead
-                capability: root.capInsertMaterial
+                capability: root.amsConnected && root.capInsertMaterial
                 tipWhenChecked: qsTr("插入新耗材盘时，AMS 将自动读取耗材信息，该过程大约需要 20 秒。") + "\n" +
                                 qsTr("注意：若在打印过程中插入新耗材，AMS 在打印完成前不会自动读取其信息。")
                 tipWhenUnchecked: qsTr("插入新耗材时，AMS 不会自动读取其信息，留空供您手动填写。")
@@ -311,7 +365,7 @@ CxDialog {
             AmsSettingGroup {
                 title: qsTr("启动时更新")
                 boxChecked: root.startingRead
-                capability: root.capStartingRead
+                capability: root.amsConnected && root.capStartingRead
                 tipWhenChecked: qsTr("启动时 AMS 将自动读取已插入耗材的信息，大约需要 1 分钟，读取过程会转动耗材盘。")
                 tipWhenUnchecked: qsTr("启动时 AMS 不会自动读取耗材信息，将继续使用上次关机前记录的信息。")
                 onGroupToggled: root.startingRead = !root.startingRead
@@ -321,7 +375,7 @@ CxDialog {
             AmsSettingGroup {
                 title: qsTr("更新剩余容量")
                 boxChecked: root.updateRemain
-                capability: root.capUpdateRemain
+                capability: root.amsConnected && root.capUpdateRemain
                 tipAlways: qsTr("AMS 将尝试估算耗材的剩余容量。")
                 onGroupToggled: root.updateRemain = !root.updateRemain
             }
@@ -330,7 +384,7 @@ CxDialog {
             AmsSettingGroup {
                 title: qsTr("AMS 耗材自动续接")
                 boxChecked: root.filamentBackup
-                capability: root.capFilamentBackup
+                capability: root.amsConnected && root.capFilamentBackup
                 tipAlways: qsTr("当前耗材耗尽时，AMS 将自动续接到耗材属性匹配的另一盘耗材。")
                 onGroupToggled: root.filamentBackup = !root.filamentBackup
             }
@@ -340,14 +394,14 @@ CxDialog {
             AmsSettingGroup {
                 title: qsTr("空打检测")
                 boxChecked: root.airPrintDetect
-                capability: root.capAirPrintDetection
+                capability: root.amsConnected && root.capAirPrintDetection
                 tipAlways: qsTr("检测到堵料或耗材磨损断裂时立即暂停打印，以节省时间和耗材。")
                 onGroupToggled: root.airPrintDetect = !root.airPrintDetect
             }
 
             // ── 差距4: single-slot editor (AMSMaterialsSetting field set) ────
             Rectangle {
-                visible: root.editSlot >= 0
+                visible: root.amsConnected && root.editSlot >= 0
                 Layout.fillWidth: true
                 implicitHeight: editCol.implicitHeight + 40 // 2 x 20px row margins
                 radius: Theme.radiusMD
@@ -587,14 +641,17 @@ CxDialog {
 
             // ── Section: filament slot management ────────────────────────────
             Text {
+                visible: root.amsConnected
                 text: qsTr("耗材槽位管理")
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontSize13
                 font.bold: true
             }
 
-            // 4 slot cards in a 2x2 grid
+            // 4 slot cards in a 2x2 grid (hidden while no real AMS hardware
+            // is connected -- zero fabricated spools)
             GridLayout {
+                visible: root.amsConnected
                 Layout.fillWidth: true
                 columns: 2
                 columnSpacing: 8
@@ -731,6 +788,7 @@ CxDialog {
 
             // ── Section: slot mapping (差距5: scoped to the slot mapping rows) ──
             Text {
+                visible: root.amsConnected
                 text: qsTr("槽位映射")
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontSize13
@@ -738,6 +796,7 @@ CxDialog {
             }
 
             Rectangle {
+                visible: root.amsConnected
                 Layout.fillWidth: true
                 implicitHeight: mappingList.contentHeight + 8
                 radius: Theme.radiusSM
@@ -809,6 +868,7 @@ CxDialog {
 
             // ── Section: remaining filament per slot ─────────────────────────
             Text {
+                visible: root.amsConnected
                 text: qsTr("槽位耗材余量")
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontSize13
@@ -882,6 +942,7 @@ CxDialog {
             // placeholder: a QML device outline carrying the live slot colors
             // (asset gap registered for the brand-asset batch).
             Rectangle {
+                visible: root.amsConnected
                 Layout.fillWidth: true
                 implicitHeight: 26 + 126 + 18 + Theme.spacingXS
                 color: Theme.bgInset
@@ -933,12 +994,12 @@ CxDialog {
                     }
                 }
 
-                // S5 (services-status.md): AmsMaterialsViewModel has no
-                // device channel -- slot data, capability defaults and these
-                // session toggles are local demo state. Say so on the surface.
+                // 零假数据契约（2026-12 清除）：设置开关仍为会话级（真实
+                // AMS 设备命令通道接入前不写设备）。仅在已连接时可见。
                 Text {
+                    visible: root.amsConnected
                     Layout.fillWidth: true
-                    text: qsTr("演示数据：AMS 槽位与设置为本地模拟（会话级，不连接真实设备）。")
+                    text: qsTr("设置开关为会话级，尚未写入 AMS 设备。")
                     color: Theme.textTertiary
                     font.pixelSize: Theme.fontSizeXS
                     wrapMode: Text.Wrap

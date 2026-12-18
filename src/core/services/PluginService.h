@@ -6,24 +6,30 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <QSettings>
+
 /// PluginService (Phase 202, v5.6 Plugin Manager UI Real Backend).
 ///
-/// Replaces the 100%-hardcoded mock data that used to live in
-/// PluginManagerDialog.qml (a `property var plugins` literal with 3 fixed
-/// entries and zero behavior). The data source is still mock, but the
-/// per-plugin enabled/installed/capability state is persisted to QSettings
-/// under the "plugins/*" namespace, so enable/disable and (mock)
-/// install/uninstall actions survive dialog close AND application restart.
+/// Zero-fake-data production contract (2026-12 purge): the registry holds
+/// ONLY plugins actually discovered on disk under the plugins root
+/// (AppLocalDataLocation/plugins by default). Each installed plugin is a
+/// subdirectory carrying a plugin.json manifest (name, version,
+/// description, author, types, optional capabilities + changelog). When
+/// nothing is installed the registry is honestly empty -- the dialog shows
+/// its empty state and no fake "Install" toggles are seeded.
 ///
-/// Aligns with the upstream OrcaSlicer PluginsDialog row schema
-/// (PluginsDialog.cpp build_plugin_dialog_item): source variant
-/// (local/mine/subscribed/orphaned), installed vs latest version,
+/// Per-plugin enabled/installed/capability state is persisted to QSettings
+/// under the "plugins/*" namespace keyed by the row's stable id (the
+/// absolute plugin directory), so enable/disable and uninstall survive
+/// dialog close AND application restart.
+///
+/// Row schema aligns with the upstream OrcaSlicer PluginsDialog
+/// (build_plugin_dialog_item): source variant, installed vs latest version,
 /// update status, display types, changelog and a capability subtree with
 /// per-capability JSON config. This service deliberately does NOT embed a
-/// web view, a real HTTP client, or a plugin archive extractor. There is no
-/// Python / CPython and no real download source wired -- installPlugin() is
-/// a state-flipping mock that documents where the real download/install
-/// flow will plug in once a plugin repository URL exists.
+/// web view or an HTTP download client yet -- installPlugin() reports
+/// "not implemented" honestly (no download source exists), while
+/// uninstallPlugin() removes the real plugin directory from disk.
 ///
 /// Notification model: a single stateChanged signal fans out to every
 /// Q_PROPERTY (batch notification, mirrors the AmsMaterialsViewModel /
@@ -42,13 +48,25 @@ class PluginService final : public QObject
   Q_PROPERTY(QVariantList plugins READ plugins NOTIFY stateChanged)
 
 public:
+  /// Production constructor: discovers plugins under the default root
+  /// (<AppLocalDataLocation>/plugins).
   explicit PluginService(QObject *parent = nullptr);
+  /// Test / portable-layout constructor: discovers under an explicit root
+  /// immediately (a post-construction setPluginsRoot() would be too late for
+  /// the one-time v1/v2 QSettings migration, which must run while rows exist).
+  explicit PluginService(const QString &pluginsRoot, QObject *parent = nullptr);
   ~PluginService() override;
 
   // ── Property getters ───────────────────────────────────────────────
   int pluginCount() const;
   QStringList pluginNames() const;
   QVariantList plugins() const;
+
+  /// Plugins root directory (real plugin manifests are discovered here).
+  /// Default: <AppLocalDataLocation>/plugins. Pointing it at another
+  /// directory re-scans immediately (unit-test / portable-layout seam).
+  Q_INVOKABLE QString pluginsRoot() const;
+  Q_INVOKABLE void setPluginsRoot(const QString &path);
 
   /// Return a single plugin row as a QVariantMap with the same keys the QML
   /// table consumes: name, version, description, author, source, types,
@@ -64,19 +82,23 @@ public:
   Q_INVOKABLE void togglePlugin(int idx);
 
   // ── Install lifecycle ──────────────────────────────────────────────
-  /// Mark the plugin as installed. MOCK ONLY: there is no real download
-  /// source or HTTP client. Returns true when the state actually flips.
-  /// Wire a real plugin repository + download in a later phase.
+  /// Report "not implemented" honestly for a not-installed row (there is no
+  /// download source or HTTP client yet). Discovered-on-disk rows are always
+  /// installed, so the UI never reaches the install flip today; the seam
+  /// documents where the real download/install flow plugs in.
   Q_INVOKABLE bool installPlugin(int idx);
-  /// Mark the plugin as not installed and disable it. Returns true when the
-  /// state actually flips. Persisted.
+  /// Uninstall for real: remove the plugin directory from the plugins root
+  /// (guarded: only paths inside the configured root are deleted), then
+  /// re-scan. State-only legacy rows (directory already gone) just clear
+  /// their persisted state. Returns true when the plugin is gone.
   Q_INVOKABLE bool uninstallPlugin(int idx);
-  /// Mock "Update to the latest version": re-seats installedVersion at
-  /// latestVersion and clears the update flag (upstream update_plugin).
+  /// Honest refusal: no update download source exists, so an update never
+  /// re-seats a version string no package backs.
   Q_INVOKABLE bool updatePlugin(int idx);
 
-  /// Re-seed the registry from defaults and reload persisted state. Emits
-  /// stateChanged once. Aligned with the upstream refresh_plugins command.
+  /// Re-scan the plugins root for real plugin manifests and reload the
+  /// persisted state. Emits stateChanged once. Aligned with the upstream
+  /// refresh_plugins command.
   Q_INVOKABLE void refreshPluginList();
 
   // ── Capability subtree ─────────────────────────────────────────────
@@ -167,9 +189,9 @@ private:
     bool isInstalled = false;  // Persisted installed flag
   };
 
-  // Seed the default mock plugins (the 3 pre-Phase-202 entries, enriched
-  // with the upstream PluginsDialog row fields).
-  void initDefaults();
+  // Discover real plugins under m_pluginsRoot: one PluginEntry per
+  // subdirectory carrying a plugin.json manifest. No seeding, no defaults.
+  void discoverPlugins();
   // Apply persisted enabled/installed state from QSettings.
   void loadFromSettings();
   // Persist current state to QSettings under plugins/*.
@@ -180,4 +202,6 @@ private:
   QVariantMap capabilityToMap(const PluginCapability &capability) const;
 
   QList<PluginEntry> m_plugins;
+  /// Root directory scanned for real plugin manifests (plugin.json).
+  QString m_pluginsRoot;
 };

@@ -42,8 +42,9 @@ import OWzx
 // Colors stay on the OWzx tokens: Theme.accent brand green replaces the
 // upstream teal, surfaces use the current neutral gray tokens. The data
 // source is PluginService (C++) with QSettings persistence under
-// plugins/*. installPlugin is a mock state flip (no real HTTP download /
-// no Python) -- see PLAN.md.
+// plugins/*. The registry is discovered from disk (plugin.json manifests
+// under the plugins root); install/update honestly report "not wired" (no
+// real HTTP download source), uninstall removes the real directory.
 //
 // Usage: PluginManagerDialog { id: dlg; pluginService: Backend.pluginService }
 //   -> dlg.open()
@@ -81,7 +82,7 @@ CxDialog {
 
     // ── Table state ────────────────────────────────────────────────────
     property var _view: []                    // filtered + sorted rows (each tagged with registry idx)
-    property string _selectedName: ""         // upstream selectedPluginId (plugin name is the mock key)
+    property string _selectedName: ""         // upstream selectedPluginId (keyed by plugin name)
     property string _sortKey: "none"          // none|name|version|source|status (plugin-sort.js)
     property string _sortOrder: "asc"
     property string _search: ""
@@ -666,18 +667,9 @@ CxDialog {
             anchors.fill: parent
             spacing: 8
 
-            // S5 (services-status.md): PluginService.installPlugin is a
-            // state-flipping mock (no real download source) -- the dialog
-            // must say so explicitly (R-P1.E disclosure pattern).
-            Text {
-                Layout.fillWidth: true
-                Layout.leftMargin: 8
-                Layout.rightMargin: 8
-                text: qsTr("演示数据：插件安装/卸载为本地状态模拟，不下载真实插件（真实下载源为外部阻塞项）。")
-                color: Theme.textTertiary
-                font.pixelSize: Theme.fontSizeXS
-                wrapMode: Text.Wrap
-            }
+            // 零假数据契约（2026-12 清除）：注册表只含 plugins 根目录下真实
+            // 发现的插件（plugin.json 清单），卸载删除真实目录；旧的演示横幅
+            // 已随种子目录一并移除。安装入口经状态栏如实回报"暂未接入"。
 
             // ── Toolbar (index.html:26-67) ─────────────────────────────
             // Search pinned left (margin-right:auto), action cluster right.
@@ -1694,7 +1686,8 @@ CxDialog {
                     }
 
                     // Empty states (index.js RenderPlugins: "No plugins
-                    // found" and the search no-match variant)
+                    // found" and the search no-match variant). 零假数据契约：
+                    // 空注册表 = 诚实空态，不种子任何演示插件。
                     Text {
                         anchors.top: parent.top
                         anchors.topMargin: 18 + headerRow.height
@@ -1703,7 +1696,7 @@ CxDialog {
                         visible: root._view.length === 0
                         text: root.searchActive()
                               ? qsTr("没有匹配 “%1” 的插件").arg(root._search)
-                              : qsTr("未找到插件")
+                              : qsTr("暂无已安装插件")
                         color: Theme.textMuted
                         font.pixelSize: Theme.fontSizeMD
                     }
@@ -1856,10 +1849,10 @@ CxDialog {
                                     spacing: Theme.spacingXL
 
                                     // thumbnail 140x140 framed box
-                                    // (styles.css:1106-1115); the mock
-                                    // registry carries no thumbnail_url so
-                                    // the frame stays empty (upstream hides
-                                    // the img and keeps the frame)
+                                    // (styles.css:1106-1115); the registry
+                                    // carries no thumbnail yet so the frame
+                                    // stays empty (upstream hides the img and
+                                    // keeps the frame)
                                     Rectangle {
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: 140

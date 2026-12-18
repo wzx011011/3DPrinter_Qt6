@@ -223,6 +223,22 @@ namespace
     ScopedTestProfile profile;
   };
 
+  // 零假数据生产契约（2026-12 purge）：mock 后端装配/选择仅调试缝可用。
+  // 需要"mock 可选"旧语义的事务测试显式挂上 OWZX_ALLOW_MOCK_BACKEND，
+  // 测试结束（含 early-return 失败路径）由 RAII 摘除，避免污染进程级环境。
+  struct ScopedEnvFlag
+  {
+    explicit ScopedEnvFlag(const char *name)
+        : name(name)
+    {
+      qputenv(name, "1");
+    }
+    ~ScopedEnvFlag() { qunsetenv(name); }
+    ScopedEnvFlag(const ScopedEnvFlag &) = delete;
+    ScopedEnvFlag &operator=(const ScopedEnvFlag &) = delete;
+    const char *name;
+  };
+
   // v5.16 (PSET2-01): scoped user-preset dir redirect. For tests that must
   // control the persistence location explicitly (restart-round-trip tests
   // sharing one throwaway directory across two service instances).
@@ -8230,6 +8246,10 @@ void ViewModelSmokeTests::cameraNavigationPreferencesRoundTrip()
 
 void ViewModelSmokeTests::preferencesApplyCancelTransactionsAndRuntimeRestore()
 {
+  // 零假数据生产契约（2026-12 purge）：本测试驱动 Device/Cloud 后端草稿的
+  // mock 切换事务语义——那是调试缝能力，须显式挂 OWZX_ALLOW_MOCK_BACKEND
+  // （生产构建里 setDeviceBackend("mock") 会被拒绝）。
+  ScopedEnvFlag allowMock("OWZX_ALLOW_MOCK_BACKEND");
   ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
                                         QStringLiteral("SettingsTransaction"));
   ScopedSettingsSnapshot snapshot({
@@ -9703,11 +9723,11 @@ void ViewModelSmokeTests::monitorDeviceFilesystemCapabilityIsExplicit()
 
 void ViewModelSmokeTests::pluginPersistenceKeysByStableId()
 {
-  // Q10-2: per-plugin persisted state must be keyed by the row's stable id
-  // (localPath), not the catalog array position. The audit failure mode:
-  // parallel index lists silently re-attach every plugin's state to a
-  // DIFFERENT row once the catalog reorders or gains/loses an entry across
-  // app versions.
+  // Q10-2 + 零假数据生产契约（2026-12 purge）：per-plugin persisted state
+  // must be keyed by the row's stable id (the absolute plugin directory the
+  // manifest was discovered at), never by catalog position. The registry is
+  // DISCOVERED from disk (plugin.json manifests) -- the fixture writes real
+  // plugin directories instead of relying on any seeded catalog.
   ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
                                         QStringLiteral("Q10PluginId"));
   ScopedSettingsSnapshot pluginKeys({
@@ -9722,10 +9742,36 @@ void ViewModelSmokeTests::pluginPersistenceKeysByStableId()
   });
   pluginKeys.clear();
 
-  // Catalog order: 0 network_plugin, 1 tree_support, 2 ai_slice. The hand
-  // written v3 map deliberately attaches values that CANNOT be explained by
-  // position (row 0 disabled + config override, row 2 installed), plus an
-  // unknown id that must be ignored.
+  QTemporaryDir pluginsRoot(
+      QDir::temp().filePath(QStringLiteral("owzx-plugins-root-XXXXXX")));
+  QVERIFY(pluginsRoot.isValid());
+  const QString root = pluginsRoot.path();
+  // Manifest fixture: three real plugin directories. QDir::Name discovery
+  // order (the registry order): ai_slice < network_plugin < tree_support.
+  const QString netDir = QDir(root).filePath(QStringLiteral("network_plugin"));
+  const QString aiDir = QDir(root).filePath(QStringLiteral("ai_slice"));
+  const QString supDir = QDir(root).filePath(QStringLiteral("tree_support"));
+  auto writeManifest = [](const QString &dir, const QByteArray &json) {
+    QDir().mkpath(dir);
+    QFile f(QDir(dir).filePath(QStringLiteral("plugin.json")));
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(json);
+  };
+  writeManifest(netDir, QByteArrayLiteral(
+      "{\"name\":\"网络通信插件\",\"version\":\"1.2.0\",\"author\":\"OWzx\","
+      "\"types\":[\"脚本\"],"
+      "\"capabilities\":[{\"name\":\"设备状态推送\",\"type\":\"脚本\","
+      "\"typeKey\":\"script\",\"canRun\":true,\"hasConfig\":true}]}"));
+  writeManifest(aiDir, QByteArrayLiteral(
+      "{\"name\":\"AI 切片优化\",\"version\":\"0.9.0\"}"));
+  writeManifest(supDir, QByteArrayLiteral(
+      "{\"name\":\"高级支撑生成器\",\"version\":\"2.0.1\"}"));
+
+  // The hand written v3 map deliberately attaches values that CANNOT be
+  // explained by position: only network_plugin (keyed by its ABSOLUTE
+  // directory) carries state; ai_slice/tree_support stay manifest defaults;
+  // a ghost id must be ignored (never becomes a row).
+  const QString netId = QDir::cleanPath(netDir);
   {
     QVariantMap pushState;
     pushState[QStringLiteral("enabled")] = false;
@@ -9738,14 +9784,8 @@ void ViewModelSmokeTests::pluginPersistenceKeysByStableId()
     netState[QStringLiteral("installedVersion")] = QStringLiteral("1.2.0");
     netState[QStringLiteral("updateStatus")] = QStringLiteral("update_available");
     netState[QStringLiteral("caps")] = netCaps;
-    QVariantMap aiState;
-    aiState[QStringLiteral("enabled")] = true;
-    aiState[QStringLiteral("installed")] = true;
-    aiState[QStringLiteral("installedVersion")] = QStringLiteral("9.9.9");
-    aiState[QStringLiteral("updateStatus")] = QStringLiteral("normal");
     QVariantMap state;
-    state[QStringLiteral("plugins/network_plugin")] = netState;
-    state[QStringLiteral("plugins/ai_slice")] = aiState;
+    state[netId] = netState;
     state[QStringLiteral("ghost/removed_plugin")] = netState;  // unknown id
     QSettings settings;
     settings.setValue(QStringLiteral("plugins/version"), 3);
@@ -9755,54 +9795,59 @@ void ViewModelSmokeTests::pluginPersistenceKeysByStableId()
     settings.sync();
   }
 
-  PluginService loaded;
-  // Row 0 (network_plugin): id-keyed disabled + capability override.
-  QCOMPARE(loaded.isPluginEnabled(0), false);
-  QCOMPARE(loaded.pluginAt(0).value(QStringLiteral("isInstalled")).toBool(), true);
+  PluginService loaded(root);  // discover + migrate while rows exist
+  QCOMPARE(loaded.pluginsRoot(), root);
+  // Row 0 (ai_slice): absent from the state map -> manifest defaults.
+  QCOMPARE(loaded.pluginAt(0).value(QStringLiteral("name")).toString(),
+           QStringLiteral("AI 切片优化"));
+  // Row 1 (network_plugin): id-keyed disabled + capability override land on
+  // the DISCOVERED row -- position 0 values would have landed on ai_slice
+  // only by accident under the legacy parallel lists.
+  QCOMPARE(loaded.isPluginEnabled(1), false);
+  QCOMPARE(loaded.pluginAt(1).value(QStringLiteral("name")).toString(),
+           QStringLiteral("网络通信插件"));
+  QCOMPARE(loaded.pluginAt(1).value(QStringLiteral("isInstalled")).toBool(), true);
   {
     const QVariantList caps =
-        loaded.pluginAt(0).value(QStringLiteral("capabilities")).toList();
-    QCOMPARE(caps.size(), 2);
+        loaded.pluginAt(1).value(QStringLiteral("capabilities")).toList();
+    QCOMPARE(caps.size(), 1);
     QCOMPARE(caps[0].toMap().value(QStringLiteral("name")).toString(),
              QStringLiteral("设备状态推送"));
     QCOMPARE(caps[0].toMap().value(QStringLiteral("enabled")).toBool(), false);
-    QCOMPARE(caps[1].toMap().value(QStringLiteral("enabled")).toBool(), false);
   }
-  QCOMPARE(loaded.capabilityConfig(0, QStringLiteral("设备状态推送"))
+  QCOMPARE(loaded.capabilityConfig(1, QStringLiteral("设备状态推送"))
                .value(QStringLiteral("config")).toString(),
            QStringLiteral("{\n  \"poll_interval\": 9\n}"));
-  // Row 1 (tree_support): absent from the map -> catalog defaults survive.
-  QCOMPARE(loaded.pluginAt(1).value(QStringLiteral("isInstalled")).toBool(), false);
-  // Row 2 (ai_slice): installed by id, NOT by position (position 2 values
-  // would have landed on ai_slice only by accident -- the ghost id and the
-  // row-0 disabled state prove the map is keyed by id).
+  // Row 2 (tree_support): manifest defaults survive.
   QCOMPARE(loaded.pluginAt(2).value(QStringLiteral("isInstalled")).toBool(), true);
   QCOMPARE(loaded.pluginAt(2).value(QStringLiteral("installedVersion")).toString(),
-           QStringLiteral("9.9.9"));
-  QCOMPARE(loaded.pluginCount(), 3);  // unknown ids never become rows
+           QStringLiteral("2.0.1"));
+  QCOMPARE(loaded.pluginCount(), 3);  // ghost ids never become rows
+  QCOMPARE(loaded.pluginNames().size(), loaded.pluginCount());
 
-  // Round-trip: a second service reads the same id-keyed state.
+  // Round-trip: a second service pointed at the same root reads the same
+  // id-keyed state.
   {
-    PluginService reload;
-    QCOMPARE(reload.isPluginEnabled(0), false);
-    QCOMPARE(reload.pluginAt(2).value(QStringLiteral("installedVersion")).toString(),
-             QStringLiteral("9.9.9"));
-    QCOMPARE(reload.capabilityConfig(0, QStringLiteral("设备状态推送"))
+    PluginService reload(root);
+    QCOMPARE(reload.isPluginEnabled(1), false);
+    QCOMPARE(reload.capabilityConfig(1, QStringLiteral("设备状态推送"))
                  .value(QStringLiteral("config")).toString(),
              QStringLiteral("{\n  \"poll_interval\": 9\n}"));
   }
 
   // Legacy v2 parallel lists migrate ONCE into the id-keyed shape and the
-  // legacy keys are retired.
+  // legacy keys are retired. Discovery order is alphabetical: 0 ai_slice,
+  // 1 network_plugin, 2 tree_support -- the migration re-keys by id so a
+  // later re-scan cannot re-attach state to a different row.
   {
     QSettings settings;
     settings.setValue(QStringLiteral("plugins/version"), 2);
     settings.setValue(QStringLiteral("plugins/enabled"),
                       QVariantList{false, true, true});
     settings.setValue(QStringLiteral("plugins/installed"),
-                      QVariantList{true, false, false});
+                      QVariantList{true, true, true});
     settings.setValue(QStringLiteral("plugins/installed_versions"),
-                      QVariantList{QStringLiteral("0.0.1"), QString(), QString()});
+                      QVariantList{QStringLiteral("0.9.0"), QStringLiteral("0.0.1"), QString()});
     settings.setValue(QStringLiteral("plugins/update"),
                       QVariantList{QStringLiteral("normal"), QString(), QString()});
     settings.setValue(QStringLiteral("plugins/caps"),
@@ -9812,11 +9857,13 @@ void ViewModelSmokeTests::pluginPersistenceKeysByStableId()
     settings.sync();
   }
   {
-    PluginService migrated;
+    PluginService migrated(root);  // the v2 -> v3 migration must see the rows
     // Flat legacy keys (enabled/installed/versions/update) survive the
-    // registry backend and must land on the right rows.
+    // registry backend and must land on the right (id-keyed) rows.
     QCOMPARE(migrated.isPluginEnabled(0), false);
     QCOMPARE(migrated.pluginAt(0).value(QStringLiteral("installedVersion")).toString(),
+             QStringLiteral("0.9.0"));
+    QCOMPARE(migrated.pluginAt(1).value(QStringLiteral("installedVersion")).toString(),
              QStringLiteral("0.0.1"));
     // The legacy NESTED lists (caps/configs) do NOT survive the QSettings
     // registry backend: they read back flattened to a flat string list, so
@@ -9824,7 +9871,7 @@ void ViewModelSmokeTests::pluginPersistenceKeysByStableId()
     // capability overrides never restored under v2 -- and why v3 stores one
     // JSON map under a single key instead). The migration therefore no-ops
     // them and the capability keeps its built-in default.
-    QCOMPARE(migrated.capabilityConfig(0, QStringLiteral("设备状态推送"))
+    QCOMPARE(migrated.capabilityConfig(1, QStringLiteral("设备状态推送"))
                  .value(QStringLiteral("config")).toString(),
              QStringLiteral("{\n  \"poll_interval\": 5\n}"));
     QSettings settings;
@@ -9841,9 +9888,9 @@ void ViewModelSmokeTests::pluginPersistenceKeysByStableId()
 
 void ViewModelSmokeTests::pluginInstallUpdateReportUnimplemented()
 {
-  // Q10-2: install/update have NO real download source, so they must refuse
-  // and say so instead of flipping a persisted installed flag no package
-  // backs (the "silent lie" the audit names).
+  // Q10-2 + 零假数据生产契约（2026-12 purge）：install/update have NO real
+  // download source, so they must refuse honestly; uninstall is REAL --
+  // it removes the discovered plugin directory from disk.
   ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
                                         QStringLiteral("Q10PluginTruth"));
   ScopedSettingsSnapshot pluginKeys({
@@ -9852,28 +9899,41 @@ void ViewModelSmokeTests::pluginInstallUpdateReportUnimplemented()
   });
   pluginKeys.clear();
 
-  PluginService plugins;
+  QTemporaryDir pluginsRoot(
+      QDir::temp().filePath(QStringLiteral("owzx-plugins-truth-XXXXXX")));
+  QVERIFY(pluginsRoot.isValid());
+  const QString root = pluginsRoot.path();
+  const QString netDir = QDir(root).filePath(QStringLiteral("network_plugin"));
+  QDir().mkpath(netDir);
+  QFile manifest(QDir(netDir).filePath(QStringLiteral("plugin.json")));
+  QVERIFY(manifest.open(QIODevice::WriteOnly));
+  manifest.write(QByteArrayLiteral(
+      "{\"name\":\"网络通信插件\",\"version\":\"1.2.0\",\"author\":\"OWzx\"}"));
+  manifest.close();
+
+  PluginService plugins(root);
   QSignalSpy statusSpy(&plugins, &PluginService::statusMessage);
 
-  // Row 0 (network_plugin) seeds update_available -> update must refuse.
+  // Row 0 is discovered ON DISK -> installed; install must refuse (no
+  // download source to fetch a package from).
+  QCOMPARE(plugins.pluginCount(), 1);
+  QVERIFY(!plugins.installPlugin(0));
   QVERIFY(!plugins.updatePlugin(0));
-  // Row 1 (tree_support) is not installed -> install must refuse.
-  QVERIFY(!plugins.installPlugin(1));
 
-  QVERIFY(statusSpy.count() >= 2);
-  for (const QVariantList &call : statusSpy)
-    QCOMPARE(call.at(1).toString(), QStringLiteral("warn"));
+  // The honest marketplace/local-package entry points still report their
+  // not-wired status on the status bar (info level, not a success lie).
+  plugins.installFromHub();
+  QVERIFY(statusSpy.count() >= 1);
+  QCOMPARE(statusSpy.first().at(1).toString(), QStringLiteral("info"));
 
-  // Nothing flipped: the not-installed row stays not installed, the installed
-  // row keeps its state, and a reload finds the same truth.
-  QCOMPARE(plugins.pluginAt(1).value(QStringLiteral("isInstalled")).toBool(), false);
-  QCOMPARE(plugins.pluginAt(0).value(QStringLiteral("isInstalled")).toBool(), true);
-  QCOMPARE(plugins.pluginAt(0).value(QStringLiteral("updateStatus")).toString(),
-           QStringLiteral("update_available"));
-  PluginService reload;
-  QCOMPARE(reload.pluginAt(1).value(QStringLiteral("isInstalled")).toBool(), false);
-  QCOMPARE(reload.pluginAt(0).value(QStringLiteral("updateStatus")).toString(),
-           QStringLiteral("update_available"));
+  // Uninstall removes the real directory: registry empty afterwards and the
+  // folder is gone from disk (no "state-flip pretending to uninstall").
+  QVERIFY(plugins.uninstallPlugin(0));
+  QCOMPARE(plugins.pluginCount(), 0);
+  QVERIFY(!QFileInfo::exists(netDir));
+
+  // Uninstalling an unknown row is a safe no-op.
+  QVERIFY(!plugins.uninstallPlugin(0));
 }
 
 void ViewModelSmokeTests::extruderCountReadsPrinterPresetNozzleEntries()
@@ -14688,28 +14748,59 @@ void ViewModelSmokeTests::v56CrossWorkstreamViewModelsCallable()
              "GATE-01/DLG-01: PresetService::bedTypesForPrinterModel() must return the default bed-surface list");
   }
 
-  // -- DLG-03 (Phase 201): AmsMaterialsViewModel slot data.
+  // -- DLG-03 (Phase 201 + 零假数据生产契约 2026-12 purge): AMS slot data.
   // The typed ViewModel must construct and expose slotCount + slotNames (the
   // AMSSettingsDialog binds to these instead of building an inline model).
+  // Without a real AMS hardware channel the VM is DISCONNECTED: zero slots,
+  // empty collections, inert edits -- never a fabricated 4-slot spool story.
   {
     AmsMaterialsViewModel ams;
-    QVERIFY2(ams.slotCount() >= 0,
-             "GATE-01/DLG-03: AmsMaterialsViewModel::slotCount() must be callable");
+    QVERIFY2(!ams.connected(),
+             "GATE-01/DLG-03: AmsMaterialsViewModel must default to the honest disconnected state");
+    QVERIFY2(ams.slotCount() == 0,
+             "GATE-01/DLG-03: disconnected AmsMaterialsViewModel must expose zero slots (no fake spools)");
     QVERIFY2(ams.slotNames().size() == ams.slotCount(),
              "GATE-01/DLG-03: AmsMaterialsViewModel slotNames must align with slotCount");
+    QVERIFY2(ams.slotColors().isEmpty() && ams.slotMaterials().isEmpty()
+                 && ams.remainingPct().isEmpty() && ams.mappingRules().isEmpty(),
+             "GATE-01/DLG-03: disconnected AmsMaterialsViewModel must expose empty slot collections");
     QVERIFY2(ams.materialTypes().size() >= 0,
              "GATE-01/DLG-03: AmsMaterialsViewModel::materialTypes() must be callable");
+    // Edit APIs stay inert while disconnected.
+    ams.setSlotName(0, QStringLiteral(" fabricated "));
+    ams.setSlotMaterial(0, QStringLiteral("PLA"));
+    ams.addMappingRule(1, 1, 215);
+    QVERIFY2(ams.slotNames().isEmpty() && ams.mappingRules().isEmpty(),
+             "GATE-01/DLG-03: edit APIs must be no-ops while disconnected");
   }
 
-  // -- DLG-04 (Phase 202): PluginService local registry.
-  // The local registry must seed the default mock plugins and expose the
-  // install/uninstall Q_INVOKABLEs that the plugin-manager dialog binds to.
+  // -- DLG-04 (Phase 202 + 零假数据生产契约 2026-12 purge): PluginService.
+  // The registry must be DISCOVERED from disk, never seeded: an empty
+  // plugins root yields an honestly empty registry, and a real manifest
+  // directory yields exactly one row with the QML row contract.
   {
+    QTemporaryDir emptyRoot(
+        QDir::temp().filePath(QStringLiteral("owzx-plugins-empty-XXXXXX")));
+    QVERIFY(emptyRoot.isValid());
     PluginService plugins;
-    QVERIFY2(plugins.pluginCount() > 0,
-             "GATE-01/DLG-04: PluginService must seed the default mock plugins into its local registry");
-    QVERIFY2(plugins.pluginNames().size() == plugins.pluginCount(),
-             "GATE-01/DLG-04: PluginService pluginNames must align with pluginCount");
+    plugins.setPluginsRoot(emptyRoot.path());
+    QVERIFY2(plugins.pluginCount() == 0,
+             "GATE-01/DLG-04: PluginService must NOT seed fake plugins -- an "
+             "empty plugins root yields an honestly empty registry");
+    QVERIFY2(plugins.pluginNames().isEmpty(),
+             "GATE-01/DLG-04: empty registry must carry no plugin names");
+    QVERIFY2(plugins.plugins().isEmpty(),
+             "GATE-01/DLG-04: empty registry must carry no rows for the QML Repeater");
+
+    const QString dir = QDir(emptyRoot.path()).filePath(QStringLiteral("sample_plugin"));
+    QDir().mkpath(dir);
+    QFile manifest(QDir(dir).filePath(QStringLiteral("plugin.json")));
+    QVERIFY(manifest.open(QIODevice::WriteOnly));
+    manifest.write(QByteArrayLiteral(
+        "{\"name\":\"Sample\",\"version\":\"1.0.0\",\"author\":\"OWzx\"}"));
+    manifest.close();
+    plugins.refreshPluginList();
+    QCOMPARE(plugins.pluginCount(), 1);
     const QVariantMap first = plugins.pluginAt(0);
     QVERIFY2(first.contains(QStringLiteral("name")),
              "GATE-01/DLG-04: PluginService::pluginAt must return a row with the 'name' key the QML Repeater consumes");

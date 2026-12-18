@@ -134,17 +134,19 @@ class BackendContext : public QObject, public OWzx::AppToolUiProvider
   // other services are exposed (QObject* CONSTANT). Lets QML/tests observe
   // the engine-level validateWarning / export signals directly.
   Q_PROPERTY(QObject *sliceService READ sliceService CONSTANT)
-  // Phase 201 (v5.6 AMS Architecture Cleanup): mock->viewmodel for AMSSettingsDialog.
+  // Phase 201 (v5.6 AMS Architecture Cleanup): typed viewmodel for
+  // AMSSettingsDialog (disconnected by default -- zero fabricated spools).
   Q_PROPERTY(QObject *amsMaterialsViewModel READ amsMaterialsViewModel CONSTANT)
-  // Phase 202 (v5.6 Plugin Manager UI Real Backend): mock->service for
-  // PluginManagerDialog. Owns the plugin registry + persisted enable/install
-  // state. installPlugin is a mock (no real download source).
+  // Phase 202 (v5.6 Plugin Manager UI Real Backend): service for
+  // PluginManagerDialog. Owns the on-disk-discovered plugin registry +
+  // persisted enable/install state. install/update honestly report "not
+  // wired" (no real download source); uninstall removes the real directory.
   Q_PROPERTY(QObject *pluginService READ pluginService CONSTANT)
   Q_PROPERTY(QObject *appSettings READ appSettings CONSTANT)
   // feature/cloud-model-library (M2): cloud data-plane backend kind —
-  // "mock" (default, 演示模式) or "creality" (real Creality Cloud OAuth
-  // backend). QML reads it to switch the Home login/bind entries and to
-  // gate honest disclosures.
+  // "creality" (production default: real Creality Cloud OAuth backend) or
+  // "mock" (debug seam only, OWZX_ALLOW_MOCK_BACKEND). QML reads it to
+  // switch the Home login/bind entries and to gate honest disclosures.
   Q_PROPERTY(QString cloudBackendKind READ cloudBackendKind CONSTANT)
   // feature/lan-printers：设备数据面后端类型（"mock"|"moonraker"），
   // 监控页用它切换披露与发现入口。
@@ -169,6 +171,10 @@ class BackendContext : public QObject, public OWzx::AppToolUiProvider
   // True when QtWebEngineQuick was enabled at build time (OWZX_ENABLE_WEBENGINE)
   // and not disabled at runtime via OWZX_DISABLE_WEBENGINE.
   Q_PROPERTY(bool webEngineEnabled READ webEngineEnabled CONSTANT)
+  // Zero-fake-data purge (2026-12): the demo/mock backend selection is a
+  // debug seam (OWZX_ALLOW_MOCK_BACKEND set). Production UI (Preferences
+  // 设备后端 row) hides the mock option when this is false.
+  Q_PROPERTY(bool mockBackendAllowed READ mockBackendAllowed CONSTANT)
   Q_PROPERTY(bool visualCompareMode READ visualCompareMode CONSTANT)
   // S8 (2026-10-14): the two former ROOT CONTEXT PROPERTIES
   // (startupSkipFirstRun / debugOverlayVisible) ride the backend module
@@ -413,8 +419,8 @@ public:
   QObject *calibrationViewModel() const;
   QObject *multiMachineViewModel() const;
   QObject *amsMaterialsViewModel() const;
-  /// Plugin registry + persisted enable/install state (Phase 202). Mock data
-  /// source; installPlugin is a state flip, not a real download.
+  /// Plugin registry (on-disk discovery) + persisted enable/install state
+  /// (Phase 202; zero-fake-data purge 2026-12).
   QObject *pluginService() const;
   /// Phase 199 (WIZ-01): preset data service for ConfigWizard enumeration.
   QObject *presetService() const;
@@ -462,6 +468,8 @@ public:
   QObject *cadParametricService() const;
   bool aiControlActive() const { return aiControlActive_; }
   bool webEngineEnabled() const;
+  /// Debug seam gate (OWZX_ALLOW_MOCK_BACKEND, see MockBackendGate.h).
+  bool mockBackendAllowed() const;
   /// (Re)applies the AI preferences: configures/starts the in-process native
   /// AI agent runtime and optional loopback MCP server.
   void applyAiSettings();
@@ -1013,11 +1021,12 @@ private:
   QString importLabel_;
   PresetService *presetService_ = nullptr;
   /// feature/lan-printers L2：Device/Backend 装配开关
-  /// （"mock"=演示设备 | "moonraker"=局域网真打印机），照抄 Cloud/Backend 先例。
+  /// （"mock"=调试缝，仅 OWZX_ALLOW_MOCK_BACKEND 时可选 | "moonraker"=局域网
+  /// 真打印机，生产默认），照抄 Cloud/Backend 先例。
   IDeviceDataPlane *deviceService_ = nullptr;
   int m_lastNozzleCount = 0;  ///< P6: grow-only slot rider fires on nozzle-count changes
-  /// 多品牌解锁：出厂默认与 SettingsViewModel/装配点一致（moonraker），
-  /// 构造时被 Device/Backend 装配读取覆盖。
+  /// 生产默认与装配点一致（moonraker）；调试缝下可被遗留持久化值切到
+  /// "mock"（见 MockBackendGate.h）。
   QString deviceBackendKind_ = QStringLiteral("moonraker");
   // U11: send-print（FTP+MQTT）桥接状态——printSendUpload* 属性的存储。
   bool m_printSendUploadActive = false;
@@ -1027,10 +1036,11 @@ private:
   /// Upstream-aligned QML API.
   CameraService *cameraService_ = nullptr;
   /// X1: 云数据面成员（此前为构造函数局部变量；入成员以支撑接口访问器）。
-  /// feature/cloud-model-library (M2): holds CloudServiceMock or
-  /// CrealityCloudService per the Cloud/Backend settings toggle.
+  /// feature/cloud-model-library (M2): holds CloudServiceMock (debug seam
+  /// only) or CrealityCloudService (production default) per the
+  /// Cloud/Backend settings toggle + MockBackendGate.
   class ICloudDataPlane *cloudService_ = nullptr;
-  QString cloudBackendKind_ = QStringLiteral("mock");
+  QString cloudBackendKind_ = QStringLiteral("creality");
   class CrealityAuthService *crealityAuthService_ = nullptr;
   class ModelLibraryBridge *modelLibraryBridge_ = nullptr;
   class ModelDownloadService *modelDownloadService_ = nullptr;

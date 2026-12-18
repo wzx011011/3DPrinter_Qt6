@@ -1916,7 +1916,9 @@ Item {
 
                                     // AMS label. S5 (services-status.md): the
                                     // slot feed is DeviceServiceMock data -- the
-                                    // strip must say so explicitly.
+                                    // strip must say so explicitly. 零假数据
+                                    // 生产契约：moonraker 后端无演示语义，
+                                    // 披露仅在调试缝后端显示。
                                     Column {
                                         spacing: 2
 
@@ -1926,6 +1928,7 @@ Item {
                                             font.pixelSize: Theme.fontSizeSM
                                         }
                                         Text {
+                                            visible: Backend.deviceBackendKind !== "moonraker"
                                             text: qsTr("演示数据")
                                             color: Theme.textTertiary
                                             font.pixelSize: Theme.fontSizeXS

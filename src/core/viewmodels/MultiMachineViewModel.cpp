@@ -45,54 +45,18 @@ static const char *cloudTaskStatusTextFn(int state) {
 // ──────────────────────────────────────────────
 // Construction
 // ──────────────────────────────────────────────
+// 零假数据生产契约（2026-12 清除）：本 ViewModel 不再种子任何演示设备 /
+// 演示任务。设备清单、本地任务与云端任务表默认为空——三个标签页各自
+// 渲染诚实空态（hasDevices / hasLocalTasks / hasCloudTasks 均为 false），
+// 直到真实的多机数据通道接入后填充。
 MultiMachineViewModel::MultiMachineViewModel(QObject *parent)
     : QObject(parent)
 {
-  buildMockData();
-
-  // Timer-based refresh (aligns with upstream m_refresh_timer 2s in MultiMachinePage::Show)
+  // Timer-based refresh (aligns with upstream m_refresh_timer 2s in
+  // MultiMachinePage::Show). With no simulated fleet left, the tick has
+  // nothing to advance; it stays wired so a future real data source has the
+  // 2s cadence ready.
   m_refreshTimer.setInterval(2000);
-  connect(&m_refreshTimer, &QTimer::timeout, this, &MultiMachineViewModel::simulateMockStateUpdate);
-}
-
-void MultiMachineViewModel::buildMockData()
-{
-  // 5 mock devices (upstream max is PICK_DEVICE_MAX=6)
-  // Status codes align with upstream state_device enum
-  m_machineEntries = {
-      {"K1C-001",          "K1C",             "Printing",        "01:23:00", "192.168.1.101", "Benchy.gcode",  "",        true,  3, 67},
-      {"K1-Max-002",       "K1 Max",          "Printing Finish", "--",       "192.168.1.102", "",                "",        true,  1, 100},
-      {"Ender-3S1-Pro",    "Ender-3 S1 Pro",  "Idle",            "--",       "192.168.1.103", "",                "",        true,  0, 0},
-      {"K2-Plus-004",      "K2 Plus",         "Prepare",         "--",       "192.168.1.104", "Cube.stl",       "",        true,  5, 0},
-      {"CR-10-Smart-005",  "CR-10 Smart Pro", "",                "--",       "--",             "",                "",        false, 7, 0},
-  };
-
-  // 6 mock local tasks (more diverse states to exercise all UI paths)
-  // Aligns with upstream LocalTaskManagerPage / MultiTaskItem
-  m_localTasks = {
-      {"Benchy.gcode",      "K1C-001",      "2026-03-14 09:30", "01:23:00", 5, 67,  false},  // printing
-      {"Cube.stl",          "K2-Plus-004",  "2026-03-14 09:15", "--",        0, 0,   false},  // pending
-      {"Bracket_v2.3mf",    "K1-Max-002",   "2026-03-14 08:00", "--",        6, 100, false},  // success
-      {"CalibrationCube.gcode", "K1C-001",  "2026-03-14 10:00", "--",        1, 45,  false},  // sending (in progress)
-      {"Phone_Stand.stl",   "Ender-3S1-Pro","2026-03-14 07:30", "--",        3, 0,   false},  // cancelled
-      {"Failed_Part.stl",   "K1C-001",      "2026-03-14 11:00", "--",        4, 0,   false},  // failed (for retry)
-  };
-
-  // 12 mock cloud tasks to exercise pagination (aligns with upstream m_count_page_item=10)
-  m_cloudTasks = {
-      {"CalibrationCube.gcode",  "K1C-001",      "2026-03-13 14:00", "--",        1, 100},
-      {"Gear_Assembly.gcode",    "K1-Max-002",   "2026-03-13 16:30", "02:15:30", 0, 42},
-      {"Phone_Stand.stl",        "K2-Plus-004",  "2026-03-13 10:00", "--",        2, 88},
-      {"Benchy_Third.gcode",     "K1C-001",      "2026-03-12 09:00", "--",        1, 100},
-      {"Support_Test.gcode",     "K1-Max-002",   "2026-03-12 11:30", "00:45:10", 0, 73},
-      {"Articulated_Dragon.stl", "K2-Plus-004",  "2026-03-11 15:00", "--",        1, 100},
-      {"Miniature_Village.gcode","K1C-001",      "2026-03-11 10:00", "03:20:00", 0, 28},
-      {"Flexi_Rex.stl",          "K1-Max-002",   "2026-03-10 14:30", "--",        2, 65},
-      {"Hollow_Cube.gcode",      "K2-Plus-004",  "2026-03-10 09:00", "--",        1, 100},
-      {"Lithophane_Box.gcode",   "K1C-001",      "2026-03-09 16:00", "--",        1, 100},
-      {"Plant_Pot.stl",          "K1-Max-002",   "2026-03-09 11:00", "01:10:00", 0, 55},
-      {"Wrench_Set.gcode",       "K2-Plus-004",  "2026-03-08 14:00", "--",        1, 100},
-  };
 }
 
 // ──────────────────────────────────────────────
@@ -419,33 +383,17 @@ void MultiMachineViewModel::viewMachine(int index)
 
 void MultiMachineViewModel::editPrinters()
 {
-  // Aligns with upstream MultiMachinePickPage "Edit Printers" button
-  emit messageRequested(tr("Edit Printers dialog (mock)"));
+  // Aligns with upstream MultiMachinePickPage "Edit Printers" button.
+  // 零假数据契约：本版本没有真实的多机打印机选择面，如实回报未接入。
+  emit messageRequested(tr("打印机选择暂未接入"));
 }
 
 void MultiMachineViewModel::addDevice()
 {
-  // Aligns with upstream MultiMachinePickPage "Add" button
-  if (m_machineEntries.size() >= 6) {
-    emit messageRequested(tr("Maximum 6 printers allowed"));
-    return;
-  }
-  int n = m_machineEntries.size() + 1;
-  m_machineEntries.append({
-      QString("New-Printer-%1").arg(n),
-      "Unknown",
-      "Idle",
-      "--",
-      "0.0.0.0",
-      "",
-      "",
-      true,
-      0,
-      0
-  });
-  recomputePagination();
-  emit machinesChanged();
-  emit messageRequested(tr("Device added (mock)"));
+  // Aligns with upstream MultiMachinePickPage "Add" button.
+  // 零假数据契约：不再捏造 "New-Printer-N / 0.0.0.0" 占位设备；真实
+  // 添加入口（LAN 发现 / 手动输入）接入前如实回报未接入。
+  emit messageRequested(tr("设备添加暂未接入"));
 }
 
 void MultiMachineViewModel::removeDevice(int index)
@@ -635,38 +583,10 @@ void MultiMachineViewModel::stopAllCloudTasks()
 // ──────────────────────────────────────────────
 void MultiMachineViewModel::sendAllTasksToDevice()
 {
-  /// 批量发送任务到所有在线设备（对齐上游 SendMultiMachinePage send all）
-  // Find first online machine
-  const QString devName = onlineMachineName(0);
-  if (devName.isEmpty()) {
-    emit messageRequested(tr("No online devices available"));
-    return;
-  }
-
-  int sent = 0;
-  for (int i = 0; i < m_localTasks.size(); ++i) {
-    if (m_localTasks[i].status == 0 || m_localTasks[i].status == 1) {
-      // pending or sending -> send to first online machine
-      m_localTasks[i].devName = devName;
-      m_localTasks[i].status = 1; // sending
-      m_localTasks[i].progress = 0;
-      m_localTasks[i].selected = false;
-      ++sent;
-
-      // Mock: simulate sending process (2s then becomes printing)
-      const int taskIdx = i;
-      QTimer::singleShot(2000, this, [this, taskIdx, devName]() {
-        if (taskIdx < m_localTasks.size()) {
-          m_localTasks[taskIdx].status = 5; // printing
-          m_localTasks[taskIdx].progress = 10;
-          emit localTasksChanged();
-          emit messageRequested(QObject::tr("Task sent to %1").arg(devName));
-        }
-      });
-    }
-  }
-  emit localTasksChanged();
-  emit messageRequested(tr("Sending %1 tasks to %2...").arg(sent).arg(devName));
+  // 批量发送任务到所有在线设备（对齐上游 SendMultiMachinePage send all）。
+  // 零假数据契约（2026-12 清除）：不再模拟"发送中→打印中"状态翻转；
+  // 真实多机发送通道接入前如实回报未接入。
+  emit messageRequested(tr("多机任务发送暂未接入"));
 }
 
 void MultiMachineViewModel::retryFailedTask(int index)
@@ -695,21 +615,8 @@ void MultiMachineViewModel::setMachineName(int index, const QString &name)
 
 void MultiMachineViewModel::refreshConnectionStatus()
 {
-  /// 刷新连接状态（mock: toggle some machines' online status randomly）
-  for (auto &m : m_machineEntries) {
-    if (QRandomGenerator::global()->bounded(100) < 20) { // 20% chance to toggle
-      m.online = !m.online;
-      if (!m.online) {
-        m.statusInt = 7; // unknown
-        m.status = "Syncing";
-        m.progress = 0;
-        m.remaining = "--";
-      } else {
-        m.statusInt = 0; // idle
-        m.status = "Idle";
-      }
-    }
-  }
+  // 刷新连接状态。零假数据契约（2026-12 清除）：不再随机翻转设备在线
+  // 状态；真实连接状态由设备数据面推送后在此重查。
   emit machinesChanged();
   emit messageRequested(tr("Connection status refreshed"));
 }
@@ -739,31 +646,12 @@ QString MultiMachineViewModel::onlineMachineName(int i) const
 
 bool MultiMachineViewModel::sendTaskToDevice(int localTaskIndex, int onlineMachineIndex)
 {
-  if (localTaskIndex < 0 || localTaskIndex >= m_localTasks.size())
-    return false;
-
-  const QString devName = onlineMachineName(onlineMachineIndex);
-  if (devName.isEmpty())
-    return false;
-
-  m_localTasks[localTaskIndex].devName = devName;
-  m_localTasks[localTaskIndex].status = 1;  // sending
-  m_localTasks[localTaskIndex].progress = 0;
-  emit localTasksChanged();
-  emit messageRequested(QObject::tr("Sending task to %1...").arg(devName));
-
-  // Mock: simulate sending process (2s then becomes printing)
-  QTimer::singleShot(2000, this, [this, localTaskIndex, devName]() {
-    if (localTaskIndex < m_localTasks.size())
-    {
-      m_localTasks[localTaskIndex].status = 5;  // printing
-      m_localTasks[localTaskIndex].progress = 10;
-      emit localTasksChanged();
-      emit messageRequested(QObject::tr("Task sent to %1").arg(devName));
-    }
-  });
-
-  return true;
+  // 对齐上游 SendMultiMachinePage 发送流程。零假数据契约（2026-12 清除）：
+  // 不再模拟发送/打印状态；真实通道接入前如实拒绝。
+  Q_UNUSED(localTaskIndex);
+  Q_UNUSED(onlineMachineIndex);
+  emit messageRequested(tr("多机任务发送暂未接入"));
+  return false;
 }
 
 // ──────────────────────────────────────────────
@@ -783,50 +671,3 @@ void MultiMachineViewModel::stopRefreshTimer()
   m_refreshTimer.stop();
 }
 
-void MultiMachineViewModel::simulateMockStateUpdate()
-{
-  // Aligns with upstream on_timer -> update_page()
-  // Simulate state changes for mock data (progress advancement, etc.)
-  bool machineChanged = false;
-  bool localChanged = false;
-  bool cloudChanged = false;
-
-  // Advance printing device progress
-  for (auto &m : m_machineEntries) {
-    if (m.statusInt == 3 && m.progress < 100) { // RUNNING
-      m.progress = std::min(100, m.progress + 1);
-      machineChanged = true;
-    }
-    if (m.statusInt == 5) { // PREPARE -> auto transition to RUNNING
-      m.statusInt = 3;
-      m.progress = 0;
-      m.remaining = "02:00:00";
-      m.taskName = m.taskName.isEmpty() ? "AutoTask.gcode" : m.taskName;
-      machineChanged = true;
-    }
-  }
-
-  // Advance local printing tasks
-  for (auto &t : m_localTasks) {
-    if (t.status == 5 && t.progress < 100) { // printing
-      t.progress = std::min(100, t.progress + 1);
-      localChanged = true;
-    }
-    if (t.status == 1 && t.progress < 100) { // sending
-      t.progress = std::min(100, t.progress + 5);
-      localChanged = true;
-    }
-  }
-
-  // Advance cloud printing tasks
-  for (auto &t : m_cloudTasks) {
-    if (t.status == 0 && t.progress < 100) { // printing
-      t.progress = std::min(100, t.progress + 1);
-      cloudChanged = true;
-    }
-  }
-
-  if (machineChanged) emit machinesChanged();
-  if (localChanged) emit localTasksChanged();
-  if (cloudChanged) emit cloudTasksChanged();
-}

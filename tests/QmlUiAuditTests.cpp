@@ -12292,29 +12292,39 @@ void QmlUiAuditTests::platerHotkeysFollowCanvasFocus()
 // the smoke suite (S7-transition: migrate when they join it).
 void QmlUiAuditTests::mockSurfacesCarryUserVisibleDisclosure()
 {
+  // 零假数据生产契约（2026-12 purge）：生产面（无 OWZX_ALLOW_MOCK_BACKEND）
+  // 不得渲染任何演示数据。该锁从"必须披露演示数据"反转为
+  // "不得携带演示数据 + 必须携带诚实空态披露"：
+  //   - AMSSettingsDialog：诚实"未连接 AMS 硬件设备"空态，无演示 token；
+  //   - PluginManagerDialog：诚实"暂无已安装插件"空态（注册表只含磁盘上
+  //     真实发现的 plugin.json 清单），无演示 token；
+  //   - SelectMachineDialog：演示披露保留给调试缝后端，且必须运行时按
+  //     deviceBackendKind 门控（moonraker 真后端绝不显示）。
   const QString selectMachine = readSource(QStringLiteral("src/qml_gui/dialogs/SelectMachineDialog.qml"));
   const QString amsSettings = readSource(QStringLiteral("src/qml_gui/dialogs/AMSSettingsDialog.qml"));
   const QString pluginManager = readSource(QStringLiteral("src/qml_gui/dialogs/PluginManagerDialog.qml"));
   QVERIFY2(!selectMachine.isEmpty() && !amsSettings.isEmpty()
                && !pluginManager.isEmpty(),
-           "Unable to read the mock-backed dialogs");
-  // S7 (batch 3): the HomePage / MonitorPage / MultiMachinePage exact-copy
-  // locks (演示模式 / 演示数据 / 任务发送) migrated to the runtime behavior
-  // net — QmlSmokeTests::s7MockSurfacesCarryDisclosureToken instantiates
-  // each page and asserts the 演示 disclosure token family on the live text
-  // tree (property level). Rewording the copy inside the family and any
-  // reformatting no longer touch tests; losing the disclosure entirely
-  // still goes red.
-  //
-  // The three dialogs below are not instantiated by the smoke suite, so
-  // their disclosure locks stay here: S7-transition — migrate to runtime
-  // when the dialogs join the smoke instantiation set (X2 follow-up).
-  QVERIFY2(amsSettings.contains(QStringLiteral("演示数据")),
-           "S5: AMSSettingsDialog slot/settings demo data must be disclosed");
-  QVERIFY2(pluginManager.contains(QStringLiteral("演示数据")),
-           "S5: PluginManagerDialog install mock must be disclosed");
+           "Unable to read the dialog sources");
+  QVERIFY2(amsSettings.contains(QStringLiteral("未连接 AMS 硬件设备")),
+           "Purge 2026-12: AMSSettingsDialog must disclose the honest "
+           "disconnected-AMS state instead of fabricated spools");
+  QVERIFY2(!amsSettings.contains(QStringLiteral("演示数据")),
+           "Purge 2026-12: AMSSettingsDialog must not carry any demo-data "
+           "surface (production contract)");
+  QVERIFY2(pluginManager.contains(QStringLiteral("暂无已安装插件")),
+           "Purge 2026-12: PluginManagerDialog must carry the honest "
+           "empty-registry state (disk-discovered plugins only)");
+  QVERIFY2(!pluginManager.contains(QStringLiteral("演示数据")),
+           "Purge 2026-12: PluginManagerDialog must not carry any demo-data "
+           "surface (production contract)");
   QVERIFY2(selectMachine.contains(QStringLiteral("演示模式")),
-           "R-P1.E: SelectMachineDialog device list must disclose the local mock");
+           "SelectMachineDialog keeps the mock disclosure for the debug-seam "
+           "backend (OWZX_ALLOW_MOCK_BACKEND)");
+  QVERIFY2(selectMachine.contains(QStringLiteral("Backend.deviceBackendKind")),
+           "Purge 2026-12: SelectMachineDialog mock disclosure must be "
+           "runtime-gated by deviceBackendKind (hidden on the real moonraker "
+           "backend)");
 }
 
 // Layering anti-revival: the wizard/wipe-tower dialogs once carried an

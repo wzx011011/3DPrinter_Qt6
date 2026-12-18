@@ -319,8 +319,10 @@ private:
   QString m_aiModel = QStringLiteral("glm-5.3-flash");
   QString m_aiBaseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
   int m_aiPort = 27417;
+  // 零假数据生产契约（2026-12 清除）：默认真实后端（装配点/持久化读取
+  // 同源，见 MockBackendGate.h）；调试缝下可被遗留持久化值覆盖。
   QString m_deviceBackend = QStringLiteral("moonraker");
-  QString m_cloudBackend = QStringLiteral("mock");
-  QString m_bootDeviceBackend = QStringLiteral("mock");
-  QString m_bootCloudBackend = QStringLiteral("mock");
+  QString m_cloudBackend = QStringLiteral("creality");
+  QString m_bootDeviceBackend = QStringLiteral("moonraker");
+  QString m_bootCloudBackend = QStringLiteral("creality");
 };

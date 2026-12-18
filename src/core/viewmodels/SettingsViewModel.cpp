@@ -3,6 +3,7 @@
 #include <QSettings>
 
 #include "core/services/StepMeshPrompt.h"
+#include "core/services/MockBackendGate.h"
 #include <QUuid>
 #include "core/ai/AiEndpoint.h"
 #include "core/ai/AiCliAdapter.h"
@@ -113,14 +114,21 @@ void SettingsViewModel::loadFromSettings()
   // Upgrade a legacy key against the saved address, never a later draft.
   m_aiKeyOrigin = s.value("aiKeyOrigin", OWzx::aiOrigin(m_aiBaseUrl)).toString();
   m_aiPort           = s.value("aiPort", 27417).toInt();
-  // 多品牌解锁（feature/lan-device-multibrand）：出厂默认真实局域网后端
-  // （Klipper / Moonraker / Creality LAN），演示模式降为显式选择项；缺失
-  // 键回退默认而非草稿成员（cancelPreferences 事务语义不变）。
-  m_deviceBackend = s.value(QStringLiteral("Device/Backend"), QStringLiteral("moonraker"))
-                        .toString() == QLatin1String("mock")
-      ? QStringLiteral("mock") : QStringLiteral("moonraker");
-  m_cloudBackend = s.value(QStringLiteral("Cloud/Backend")).toString() == QLatin1String("creality")
-      ? QStringLiteral("creality") : QStringLiteral("mock");
+  // 多品牌解锁（feature/lan-device-multibrand）+ 零假数据生产契约
+  // （2026-12 清除）：生产（未设 OWZX_ALLOW_MOCK_BACKEND）无条件锁定真实
+  // 后端（设备 moonraker / 云 creality），遗留持久化的演示选择一律忽略；
+  // 调试缝下保留旧的持久化读取语义。缺失键回退默认而非草稿成员
+  // （cancelPreferences 事务语义不变）。
+  if (OWzx::mockBackendAllowed()) {
+    m_deviceBackend = s.value(QStringLiteral("Device/Backend"), QStringLiteral("moonraker"))
+                          .toString() == QLatin1String("mock")
+        ? QStringLiteral("mock") : QStringLiteral("moonraker");
+    m_cloudBackend = s.value(QStringLiteral("Cloud/Backend")).toString() == QLatin1String("creality")
+        ? QStringLiteral("creality") : QStringLiteral("mock");
+  } else {
+    m_deviceBackend = QStringLiteral("moonraker");
+    m_cloudBackend = QStringLiteral("creality");
+  }
 }
 
 QString SettingsViewModel::aiControlToken() const
@@ -276,8 +284,11 @@ void SettingsViewModel::resetPreferences()
   setAiModel(QStringLiteral("glm-5.3-flash"));
   setAiBaseUrl(QStringLiteral("https://open.bigmodel.cn/api/anthropic"));
   setAiPort(27417);
-  setDeviceBackend(QStringLiteral("mock"));
-  setCloudBackend(QStringLiteral("mock"));
+  // 零假数据生产契约（2026-12 清除）：恢复出厂 = 真实后端；调试缝
+  // （OWZX_ALLOW_MOCK_BACKEND）下保留旧的演示默认，便于离线复现。
+  setDeviceBackend(QStringLiteral("moonraker"));
+  setCloudBackend(OWzx::mockBackendAllowed() ? QStringLiteral("mock")
+                                             : QStringLiteral("creality"));
 }
 
 void SettingsViewModel::applyPreferences()
@@ -633,6 +644,9 @@ void SettingsViewModel::setDeviceBackend(const QString &value)
 {
   if (value == m_deviceBackend || (value != QLatin1String("mock") && value != QLatin1String("moonraker")))
     return;
+  // 零假数据生产契约（2026-12 清除）：生产永远拒绝演示设备后端。
+  if (value == QLatin1String("mock") && !OWzx::mockBackendAllowed())
+    return;
   m_deviceBackend = value;
   emit settingsChanged();
 }
@@ -640,6 +654,9 @@ void SettingsViewModel::setDeviceBackend(const QString &value)
 void SettingsViewModel::setCloudBackend(const QString &value)
 {
   if (value == m_cloudBackend || (value != QLatin1String("mock") && value != QLatin1String("creality")))
+    return;
+  // 零假数据生产契约（2026-12 清除）：生产永远拒绝演示云后端。
+  if (value == QLatin1String("mock") && !OWzx::mockBackendAllowed())
     return;
   m_cloudBackend = value;
   emit settingsChanged();

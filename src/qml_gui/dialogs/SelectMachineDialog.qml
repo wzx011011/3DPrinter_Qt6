@@ -816,8 +816,12 @@ CxDialog {
                     // R-P1.E: user-visible disclosure required by
                     // docs/依赖与协议边界审计.md -- the device stack is mock; real
                     // MQTT push to hardware is externally blocked.
-                    // (tests/QmlUiAuditTests.cpp:11689 locks this disclosure.)
+                    // (tests/QmlUiAuditTests.cpp locks this disclosure.)
+                    // 零假数据生产契约（2026-12 清除）：moonraker 真后端无演示
+                    // 语义，披露仅调试缝后端（deviceBackendKind !== "moonraker"）
+                    // 可见。
                     Text {
+                        visible: Backend.deviceBackendKind !== "moonraker"
                         Layout.fillWidth: true
                         Layout.leftMargin: Theme.insetLG
                         Layout.rightMargin: Theme.insetLG

@@ -9,6 +9,7 @@
 #include "core/rendering/SceneRenderStore.h"
 #include "core/util/LocalPath.h"
 #include "core/services/DeviceServiceMock.h"
+#include "core/services/MockBackendGate.h"
 #include "core/services/MoonrakerDeviceService.h"
 #include "core/services/NetworkService.h"
 #include "core/services/CameraService.h"
@@ -205,18 +206,18 @@ BackendContext::BackendContext(QObject *parent)
   connect(this, &BackendContext::languageChanged, calibrationService_, &CalibrationService::retranslateCatalog);
   presetService_ = new PresetService(this);
   // feature/lan-printers L2：Device/Backend 装配开关（Cloud/Backend 先例）。
+  // 零假数据生产契约（2026-12 清除）：未设 OWZX_ALLOW_MOCK_BACKEND 时
+  // 无条件装配真实局域网后端（Klipper / Moonraker / Creality LAN），遗留
+  // 的持久化 Device/Backend="mock" 一律忽略；该开关仅剩调试/单测缝。
   {
     QSettings deviceBackendSettings;
-    // 多品牌解锁：出厂默认 moonraker（真实局域网 Klipper / Moonraker /
-    // Creality LAN），演示模式降为显式选择项——与 SettingsViewModel 的
-    // Device/Backend 回退一致（唯一装配点仍在此处二选一）。
     const QString backend = deviceBackendSettings
                                 .value(QStringLiteral("Device/Backend"),
                                        QStringLiteral("moonraker"))
                                 .toString();
-    deviceBackendKind_ = (backend == QStringLiteral("moonraker"))
-                             ? QStringLiteral("moonraker")
-                             : QStringLiteral("mock");
+    deviceBackendKind_ =
+        (OWzx::mockBackendAllowed() && backend != QLatin1String("moonraker"))
+            ? QStringLiteral("mock") : QStringLiteral("moonraker");
   }
   if (deviceBackendKind_ == QStringLiteral("moonraker"))
     deviceService_ = new MoonrakerDeviceService(this);
@@ -239,10 +240,10 @@ BackendContext::BackendContext(QObject *parent)
   networkService_ = new NetworkService(this);
   cameraService_ = new CameraService(this);
   // X1: 云数据面装配（接口访问器 cloudDataPlane() 出口；此前为构造函数局部量）
-  // feature/cloud-model-library (M2): Cloud/Backend 装配开关 —— "mock"
-  // （默认，演示模式不变）或 "creality"（真后端：OAuth 账号面 + 诚实的
-  // 空/空闲设备与同步面）。AppSettingsService 提前到本处创建仅为读取
-  // cloudRegion（原本 v2.8 W3 的注入点行为不变）。
+  // 零假数据生产契约（2026-12 清除）：未设 OWZX_ALLOW_MOCK_BACKEND 时无条件
+  // 装配真后端 "creality"（OAuth 账号面 + 诚实的空设备/空云盘），不再回落
+  // CloudServiceMock 的演示登录；遗留持久化 "mock" 一律忽略。AppSettings
+  // Service 提前到本处创建仅为读取 cloudRegion（v2.8 W3 注入点行为不变）。
   appSettings_ = new AppSettingsService(this);
   crealityAuthService_ = new CrealityAuthService(this);
   crealityAuthService_->setRegion(appSettings_->cloudRegion()
@@ -255,9 +256,9 @@ BackendContext::BackendContext(QObject *parent)
                                 .value(QStringLiteral("Cloud/Backend"),
                                        QStringLiteral("mock"))
                                 .toString();
-    cloudBackendKind_ = (backend == QStringLiteral("creality"))
-                            ? QStringLiteral("creality")
-                            : QStringLiteral("mock");
+    cloudBackendKind_ =
+        (OWzx::mockBackendAllowed() && backend != QLatin1String("creality"))
+            ? QStringLiteral("mock") : QStringLiteral("creality");
   }
   if (cloudBackendKind_ == QStringLiteral("creality"))
     cloudService_ = new CrealityCloudService(crealityAuthService_, this);
@@ -528,15 +529,15 @@ BackendContext::BackendContext(QObject *parent)
     return true;
   });
   multiMachineViewModel_ = new MultiMachineViewModel(this);
-  // Phase 201 (v5.6 AMS Architecture Cleanup): mock data + persistence for
-  // AMSSettingsDialog. Data source stays mock; persistence is local QSettings.
+  // Phase 201 (v5.6 AMS Architecture Cleanup) + 零假数据契约（2026-12）：
+  // AMSSettingsDialog 的 AMS VM——默认 disconnected，槽位面读空，无虚构耗材。
   amsMaterialsViewModel_ = new AmsMaterialsViewModel(this);
   // v2.8 W3: application-level persisted settings (instance created before
   // the cloud data-plane assembly above; see the Cloud/Backend comment).
   // v2.8 W3: inject settings into SliceService for persisted bed size lookup.
   sliceService_->setAppSettings(appSettings_);
-  // Phase 202 (v5.6 Plugin Manager UI Real Backend): plugin registry + mock
-  // install/enable state with QSettings persistence under plugins/*.
+  // Phase 202 (v5.6 Plugin Manager UI Real Backend) + 零假数据契约（2026-12）：
+  // 插件注册表 = plugins 根目录磁盘发现（plugin.json 清单），无种子目录。
   pluginService_ = new PluginService(this);
 
   // AI assistant (OWzx-only, docs/ai-control.md): AppToolRegistry exposes
@@ -1138,6 +1139,8 @@ bool BackendContext::webEngineEnabled() const
   return false;
 #endif
 }
+
+bool BackendContext::mockBackendAllowed() const { return OWzx::mockBackendAllowed(); }
 
 void BackendContext::applyAiSettings()
 {

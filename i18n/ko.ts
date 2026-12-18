@@ -221,7 +221,19 @@
             <source>添加映射</source>
             <translation>추가매핑</translation>
         </message>
-    </context>
+        <message>
+        <source>未连接 AMS 硬件设备</source>
+        <translation>AMS 하드웨어가 연결되지 않았습니다</translation>
+    </message>
+    <message>
+        <source>设置开关为会话级，尚未写入 AMS 设备。</source>
+        <translation>설정 스위치는 세션 단위이며 아직 AMS 장치에 기록되지 않습니다.</translation>
+    </message>
+    <message>
+        <source>连接支持 AMS 的打印机后，此处才会显示真实的耗材槽位与硬件设置；未连接时不提供任何本地模拟数据。</source>
+        <translation>AMS를 지원하는 프린터를 연결하면 이곳에 실제 필라멘트 슬롯과 하드웨어 설정이 표시됩니다. 연결되지 않은 상태에서는 가상 데이터가 표시되지 않습니다.</translation>
+    </message>
+</context>
     <context>
         <name>AboutDialog</name>
         <message>
@@ -9676,7 +9688,19 @@ Deleting 그것 합니다 break those components 및 mark  혼합 rows 으로 in
             <source>Connection status refreshed</source>
             <translation>연결 상태 refreshed</translation>
         </message>
-    </context>
+        <message>
+        <source>多机任务发送暂未接入</source>
+        <translation>다중 프린터 작업 전송은 아직 구현되지 않았습니다</translation>
+    </message>
+    <message>
+        <source>打印机选择暂未接入</source>
+        <translation>프린터 선택은 아직 구현되지 않았습니다</translation>
+    </message>
+    <message>
+        <source>设备添加暂未接入</source>
+        <translation>장치 추가는 아직 구현되지 않았습니다</translation>
+    </message>
+</context>
     <context>
         <name>MultipartPromptDialog</name>
         <message>
@@ -11002,7 +11026,11 @@ This permanently removes the plugin folder.</source>
             <source>关闭</source>
             <translation>닫기</translation>
         </message>
-    </context>
+        <message>
+        <source>暂无已安装插件</source>
+        <translation>설치된 플러그인이 없습니다</translation>
+    </message>
+</context>
     <context>
         <name>PluginService</name>
         <message>
@@ -11201,7 +11229,11 @@ This permanently removes the plugin folder.</source>
             <source>本地插件安装暂未接入</source>
             <translation>로컬 플러그인 installation 입니다 아닙니다 사용 가능 아직</translation>
         </message>
-    </context>
+        <message>
+        <source>卸载失败：无法删除插件目录 %1</source>
+        <translation>제거 실패: 플러그인 디렉터리 %1을(를) 삭제할 수 없습니다</translation>
+    </message>
+</context>
     <context>
         <name>PluginsConfigDialog</name>
         <message>
@@ -25668,5 +25700,36 @@ Orca는 이동 가속 속도를 자동으로 제한하여 프린터의 성능을
             <translation>단계 %1/%2</translation>
         </message>
     </context>
+<context>
+    <name>owzx::BambuLanClient</name>
+    <message>
+        <source>Bambu LAN command skipped: not connected</source>
+        <translation>Bambu LAN 명령 건너뜀: 연결되지 않음</translation>
+    </message>
+    <message>
+        <source>Bambu LAN connect: access code must be 8 characters</source>
+        <translation>Bambu LAN 연결: 액세스 코드는 8자여야 합니다</translation>
+    </message>
+    <message>
+        <source>Bambu LAN connect: host and serial must not be empty</source>
+        <translation>Bambu LAN 연결: 호스트와 시리얼 번호는 비워둘 수 없습니다</translation>
+    </message>
+    <message>
+        <source>FTP upload already in flight</source>
+        <translation>FTP 업로드가 이미 진행 중입니다</translation>
+    </message>
+    <message>
+        <source>printLocalFile: connect to a device first</source>
+        <translation>printLocalFile: 먼저 장치에 연결하세요</translation>
+    </message>
+    <message>
+        <source>print_speed level must be 1..4</source>
+        <translation>print_speed 단계는 1..4여야 합니다</translation>
+    </message>
+    <message>
+        <source>project_file start requires a device-side url</source>
+        <translation>project_file 시작에는 장치 측 URL이 필요합니다</translation>
+    </message>
+</context>
 </TS>
 

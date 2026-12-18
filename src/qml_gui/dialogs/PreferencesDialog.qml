@@ -692,22 +692,28 @@ CxDialog {
                         Layout.bottomMargin: 8
                     }
 
-                    // 多品牌解锁（feature/lan-device-multibrand）：设备后端
-                    // 装配选择器。moonraker = 真实局域网（Klipper / Moonraker /
-                    // Creality LAN，mDNS 发现 + 手动添加），mock = 本地演示。
-                    // 装配点在 BackendContext（读 Device/Backend），切换后
-                    // 需重启生效——后端切换事务经 backendRestartRequired 提示。
+                    // 多品牌解锁（feature/lan-device-multibrand）+ 零假数据
+                    // 生产契约（2026-12 清除）：演示模式选项仅调试缝
+                    // （OWZX_ALLOW_MOCK_BACKEND）可见；生产只读展示真实
+                    // 局域网后端。装配点在 BackendContext（读 Device/
+                    // Backend），切换后需重启生效——经 backendRestartRequired 提示。
                     RowLayout {
                         spacing: 16
                         Text { text: qsTr("设备后端"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
                         CxComboBox {
                             id: deviceBackendCombo
+                            visible: Backend.mockBackendAllowed === true
                             model: [qsTr("真实局域网（Klipper / Moonraker / Creality LAN）"),
                                     qsTr("演示模式（本地模拟设备）")]
                             currentIndex: root.settingsVm.deviceBackend === "moonraker" ? 0 : 1
                             onActivated: function(activatedIndex) {
                                 root.settingsVm.setDeviceBackend(activatedIndex === 0 ? "moonraker" : "mock")
                             }
+                        }
+                        Text {
+                            visible: Backend.mockBackendAllowed !== true
+                            text: qsTr("真实局域网（Klipper / Moonraker / Creality LAN）")
+                            color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD
                         }
                     }
                     Text {
