@@ -176,6 +176,23 @@ Rectangle {
                                                   : "Plate"
     }
 
+    // ── 对象列表高度（objectListSplitter 可拖拽调节）────────────────────
+    // 旧实现把 objectListPanel 钉死在 120px（3–4 行树），多盘/多对象场景
+    // 根本读不全。userObjectListHeight = -1 表示"未拖拽过"，跟随响应式
+    // 默认值；拖拽写入像素值，双击分隔条复位为 -1。
+    property real userObjectListHeight: -1
+    // 响应式默认：窗口高度的 34%，夹在 [220, 340] —— 26px 行高下约 8–12
+    // 行可见，比旧默认 120px 多约 2.5×。
+    readonly property real defaultObjectListHeight: Math.round(
+        Math.max(220, Math.min(340, root.height * 0.34)))
+    // 拖拽上限：窗口高度的 55%（至少 240），保证下方参数区永远留有余量。
+    readonly property real maxObjectListHeight: Math.round(
+        Math.max(240, root.height * 0.55))
+    // 最终生效高度：夹在 [140, max]，用户值优先于默认值。
+    readonly property real effectiveObjectListHeight: Math.max(140, Math.min(
+        maxObjectListHeight,
+        userObjectListHeight > 0 ? userObjectListHeight : defaultObjectListHeight))
+
     color: panelSurface
     radius: 0
     border.width: 0
@@ -1019,12 +1036,13 @@ Rectangle {
             id: objectListPanel
             Layout.fillWidth: true
             // Orca show_object_list(m_mode_region): the tree shows exactly in
-            // objects mode. FIXED slot (120px, scrolls inside) — the params
-            // area's top edge must never move when the tree content grows or
-            // a node expands.
+            // objects mode. FIXED slot (responsive default, user-resizable via
+            // objectListSplitter right below) — the params area's top edge
+            // must never move when the tree content grows or a node expands;
+            // only an explicit drag (or double-click reset) changes it.
             visible: root.objectsMode
-            Layout.preferredHeight: root.objectsMode ? 120 : 0
-            Layout.maximumHeight: root.objectsMode ? 120 : 0
+            Layout.preferredHeight: root.objectsMode ? root.effectiveObjectListHeight : 0
+            Layout.maximumHeight: root.objectsMode ? root.effectiveObjectListHeight : 0
             editorVm: root.editorVm
             // X6 补全: volume double-click fit — viewport ref passthrough.
             viewportRef: root.viewport3dRef
@@ -1036,6 +1054,63 @@ Rectangle {
             }
             onContextMenuResolved: function(family, menuX, menuY) {
                 root.objectListMenuRequested(family, menuX, menuY)
+            }
+        }
+
+        // Draggable vertical splitter directly below the object list: drag
+        // down grows the tree (writing userObjectListHeight), drag up shrinks
+        // it, double-click resets to the responsive default. Scene-Y based
+        // delta (mapToItem(null, …)) — the splitter itself moves while
+        // dragging because the list grows under the cursor, so local
+        // coordinates would drift frame-to-frame; anchoring the delta to the
+        // press point in the window scene keeps the drag jitter-free.
+        Rectangle {
+            id: objectListSplitter
+            objectName: "objectListSplitter"
+            visible: root.objectsMode
+            Layout.fillWidth: true
+            Layout.preferredHeight: root.objectsMode ? 6 : 0
+            Layout.maximumHeight: root.objectsMode ? 6 : 0
+            color: "transparent"
+
+            // Centered indicator hairline: near-invisible divider at rest,
+            // accent while the handle is hovered or dragged.
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: 2
+                anchors.rightMargin: 2
+                anchors.verticalCenter: parent.verticalCenter
+                height: 2
+                radius: 1
+                color: objectListSplitterDrag.pressed
+                       || objectListSplitterDrag.containsMouse
+                       ? Theme.accent : Theme.borderSubtle
+                Behavior on color {
+                    ColorAnimation { duration: Theme.motionFast; easing.type: Theme.easingStandard }
+                }
+            }
+
+            MouseArea {
+                id: objectListSplitterDrag
+                anchors.fill: parent
+                cursorShape: Qt.SplitVCursor
+                hoverEnabled: true
+                acceptedButtons: Qt.LeftButton
+                property real pressSceneY: 0
+                property real pressHeight: 0
+                onPressed: function(mouse) {
+                    pressSceneY = mapToItem(null, 0, mouse.y).y
+                    pressHeight = root.effectiveObjectListHeight
+                }
+                onPositionChanged: function(mouse) {
+                    if (!pressed)
+                        return
+                    const delta = mapToItem(null, 0, mouse.y).y - pressSceneY
+                    root.userObjectListHeight = Math.max(
+                        140, Math.min(root.maxObjectListHeight, pressHeight + delta))
+                }
+                onDoubleClicked: root.userObjectListHeight = -1
             }
         }
 
