@@ -590,6 +590,89 @@ private slots:
       return stub.pauseHits == 1 && stub.resumeHits == 1 && stub.cancelHits == 1;
     }, 5000));
   }
+
+  // ── Bambu LAN-Only：凭据持久化 + report 遥测往返（无 broker，纯解析） ──
+  // 8 位 access code 手动添加 → Bambu 设备（mqttPort 8883）；凭据改录/重启
+  // 往返；connectDevice 缺 serial 诚实不建连；applyMqttReportPayload 直接
+  // 驱动 BambuLanClient::parseReport 遥测面（进度/温度/层/剩余时间/任务名）。
+  void bambuLanDevicePersistenceAndTelemetryRoundTrip()
+  {
+    // 作用域内写 → 离开作用域后新实例读（与 persistenceAndSelection 同款隔离）
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir_.path());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QCoreApplication::setOrganizationName(QStringLiteral("OWzx"));
+    QCoreApplication::setApplicationName(QStringLiteral("MoonrakerDeviceServiceTests"));
+
+    {
+      MoonrakerDeviceService svc;
+      svc.setProbeHttpsDisabled(true);
+      QVERIFY(svc.addManualDevice(QStringLiteral("X1C Lab"),
+                                  QStringLiteral("192.168.1.88"),
+                                  QStringLiteral("12345678"), 8883));
+      QCOMPARE(svc.deviceCount(), 1);
+      QCOMPARE(svc.isDemoDevice(0), false);
+      QCOMPARE(svc.deviceAt(0).value(QStringLiteral("isBambu")).toBool(), true);
+      svc.selectDevice(0);
+      QCOMPARE(svc.selectedDeviceAccessCode(), QStringLiteral("12345678"));
+      QCOMPARE(svc.selectedDeviceMqttPort(), 8883);
+      QCOMPARE(svc.selectedDeviceOnline(), false); // 未连接不假在线
+      // 凭据改录（端口显式覆盖 8884）→ 持久化
+      svc.setSelectedDeviceAccessCode(QStringLiteral("87654321"), 8884);
+      QCOMPARE(svc.selectedDeviceAccessCode(), QStringLiteral("87654321"));
+      QCOMPARE(svc.selectedDeviceMqttPort(), 8884);
+    }
+    // 重启往返：设备 + 凭据 + 端口都还在（Devices/Lan JSON）
+    {
+      MoonrakerDeviceService second;
+      QCOMPARE(second.deviceCount(), 1);
+      QCOMPARE(second.deviceAt(0).value(QStringLiteral("ip")).toString(),
+               QStringLiteral("192.168.1.88"));
+      second.selectDevice(0);
+      QCOMPARE(second.selectedDeviceName(), QStringLiteral("X1C Lab"));
+      QCOMPARE(second.selectedDeviceAccessCode(), QStringLiteral("87654321"));
+      QCOMPARE(second.selectedDeviceMqttPort(), 8884);
+    }
+    MoonrakerDeviceService svc;
+    QCOMPARE(svc.deviceCount(), 1);
+    svc.selectDevice(0);
+    // 凭据齐备前 connectDevice：serial 空诚实不建连（无 TLS 副作用），保持离线
+    svc.connectDevice(0);
+    QCOMPARE(svc.selectedDeviceStatus(), QStringLiteral("offline"));
+    QCOMPARE(svc.selectedDeviceOnline(), false);
+
+    // Bambu report 遥测驱动（真实线上字段形态，无需 MQTT broker）
+    const QString report = QStringLiteral(
+        "{\"print\":{"
+        "\"gcode_state\":\"RUNNING\",\"mc_percent\":37.5,"
+        "\"mc_remaining_time\":42,\"layer_num\":18,\"total_layer_num\":60,"
+        "\"nozzle_temper\":215.7,\"nozzle_target_temper\":220,"
+        "\"bed_temper\":60.4,\"bed_target_temper\":65,"
+        "\"subtask_name\":\"benchy_3mf\"}}");
+    QSignalSpy touchSpy(&svc, &MoonrakerDeviceService::selectedDeviceChanged);
+    QVERIFY(svc.applyMqttReportPayload(report));
+    QVERIFY(touchSpy.count() >= 1);
+    QCOMPARE(svc.selectedDeviceOnline(), true);
+    QCOMPARE(svc.selectedDeviceStatus(), QStringLiteral("printing"));
+    QCOMPARE(svc.selectedDeviceProgress(), 38); // qRound(37.5) 四舍五入
+    QCOMPARE(svc.selectedDeviceRemainingTime(), 42);
+    QCOMPARE(svc.selectedDeviceCurrentLayerNum(), 18);
+    QCOMPARE(svc.selectedDeviceTotalLayerNum(), 60);
+    QCOMPARE(svc.selectedDeviceTemperature(), 215); // int 截断（类内既有语义）
+    QCOMPARE(svc.selectedDeviceNozzleTargetTemp(), 220);
+    QCOMPARE(svc.selectedDeviceBedTemperature(), 60);
+    QCOMPARE(svc.selectedDeviceBedTargetTemp(), 65);
+    QCOMPARE(svc.selectedDeviceTaskName(), QStringLiteral("benchy_3mf"));
+
+    // 坏包诚实拒绝（JSON 对象才接受）
+    QVERIFY(!svc.applyMqttReportPayload(QStringLiteral("not-json")));
+    // 非 Bambu 设备：report 信封诚实拒绝，凭据诚实空
+    QVERIFY(svc.addManualDevice(QStringLiteral("K1"), QStringLiteral("192.0.2.99"),
+                                QString()));
+    svc.selectDevice(1);
+    QCOMPARE(svc.selectedDeviceAccessCode(), QString());
+    QCOMPARE(svc.selectedDeviceMqttPort(), 0);
+    QVERIFY(!svc.applyMqttReportPayload(report, 1));
+  }
 };
 
 QTEST_MAIN(MoonrakerDeviceServiceTests)

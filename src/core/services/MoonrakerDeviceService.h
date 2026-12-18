@@ -12,6 +12,8 @@
 
 class QNetworkAccessManager;
 
+namespace owzx { class BambuLanClient; }
+
 /// MoonrakerDeviceService (feature/lan-printers, L2).
 ///
 /// LAN-printer IDeviceDataPlane implementation — Qt port of the official
@@ -25,6 +27,9 @@ class QNetworkAccessManager;
 /// - 启动：Moonraker `POST /printer/print/start?filename=`；4408 ws
 ///   `{"method":"set","params":{"opGcodeFile":"printprt:<path>"}}`
 /// - 控制：`{pause:1|0}` / `{stop:1}`（4408）；`/printer/print/pause|resume|cancel`
+/// - Bambu LAN-Only（多品牌第三族）：SSDP（urn:bambu）发现 + BambuLanClient
+///   （MQTTS 8883 遥测/控制、FTPS 990 上传启动；凭据 = 8 位 LAN access code，
+///   未录入前诚实离线）
 ///
 /// 诚实语义（审计纪律）：LAN 后端无种子演示设备；未连接时控制命令无副作用；
 /// sendPrintViaFtp 名字保留（接口兼容）但实现是 Moonraker/4408 HTTP 上传，
@@ -85,11 +90,10 @@ public:
   Q_INVOKABLE void disconnectDevice(int filteredIndex) override;
   bool scanning() const { return scanning_; }
 
-  // ── IDeviceDataPlane：凭据（LAN 无 Bambu 访问码语义，诚实缺省）──
-  QString selectedDeviceAccessCode() const override { return {}; }
-  int selectedDeviceMqttPort() const override { return 0; }
-  void setSelectedDeviceAccessCode(const QString &, int port = 8883) override
-  { Q_UNUSED(port); }
+  // ── IDeviceDataPlane：凭据（仅 Bambu 设备携带 LAN 访问码，其余诚实空）──
+  QString selectedDeviceAccessCode() const override;
+  int selectedDeviceMqttPort() const override;
+  void setSelectedDeviceAccessCode(const QString &accessCode, int port = 8883) override;
 
   // ── IDeviceDataPlane：任务发送（Moonraker/4408 HTTP 上传 + 启动）──
   Q_INVOKABLE bool sendPrintViaFtp(int filteredIndex,
@@ -192,6 +196,13 @@ private:
     /// 多品牌：Moonraker /server/webcams/list 自动发现的绝对流 URL
     /// （空 = 未发现 / 非 Moonraker 设备）。
     QString cameraUrl;
+    /// Bambu LAN-Only（BambuLanClient 链路）：SSDP 发现或带 access code 的
+    /// 手动添加置位；凭据持久化在 Devices/Lan JSON（旧记录缺键 = false/
+    /// ""/8883，向后兼容）。
+    bool isBambu = false;
+    QString accessCode;  ///< LAN 访问码（MQTTS/FTPS 共用，username=bblp）
+    int mqttPort = 8883;
+    QString serial;      ///< SSDP 发现的序列号（MQTT topic 构成，手动添加先为空）
   };
 
   // ── 发现 ──
@@ -208,6 +219,22 @@ private:
   /// 多品牌：GET /server/webcams/list，取首个 enabled != false 且
   /// stream_url 非空的摄像头，相对地址对 moonrakerBase 解析成绝对 URL。
   void discoverMoonrakerWebcam(int realIndex);
+
+  // ── Bambu LAN-Only（BambuLanClient 桥接）──
+  /// 惰性创建（构造不碰 TLS/paho——ws_ 同款测试二进制纪律）并接好信号桥。
+  owzx::BambuLanClient *ensureBambuClient();
+  /// SSDP 发现的 Bambu 设备入表/合并（isBambu 元数据补全，不覆盖用户名与凭据）。
+  void onBambuDeviceFound(const QVariantMap &device);
+  /// MqttClient 状态转发 → 选中 Bambu 设备 online/status 诚实翻转。
+  void onBambuConnectionStateChanged(int state);
+  /// report 遥测快照 → 选中 Bambu 设备遥测字段（progress/温度/层/任务名）。
+  void onBambuTelemetry(const QVariantMap &telemetry);
+  /// sendPrintViaFtp Bambu 分支：FTPS 上传终态 → 发送状态机
+  /// （sendPrintSucceeded/Failed/Cancelled，取消单独识别）。
+  void onBambuUploadFinished(bool success, const QString &error);
+  /// telemetryToVariantMap 快照 → Device 遥测字段（live 信号与
+  /// applyMqttReportPayload 测试驱动共用）。
+  static void applyBambuTelemetryMap(Device &dev, const QVariantMap &telemetry);
 
   // Status channel
   void ensureWebSocket();
@@ -252,4 +279,9 @@ private:
   /// mDNS 先行信息（ip → {isMoonraker, moonrakerPort}）：探测完成时合并
   /// （mDNS 服务名编码了 Moonraker 标记与端口，/info 不含）。
   QHash<QString, QVariantMap> pendingMdns_;
+  /// Bambu LAN-Only 通道（惰性创建，见 ensureBambuClient）。
+  owzx::BambuLanClient *bambuClient_ = nullptr;
+  /// sendPrintViaFtp Bambu 分支在途/取消标记（uploadFinished 桥接收尾）。
+  bool bambuUploadInFlight_ = false;
+  bool bambuCancelRequested_ = false;
 };
