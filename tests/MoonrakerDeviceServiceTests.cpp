@@ -2,7 +2,9 @@
 #include "core/services/MoonrakerDeviceService.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
+#include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
@@ -11,6 +13,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QtTest>
+#include <functional>
 
 /// 回环 G-code 打印机 stub（Moonraker 语义）：
 /// - POST /server/files/upload → {"result":"ok"}
@@ -96,6 +99,155 @@ private:
     QByteArray buffer_;
 };
 
+/// 通用 Klipper/Moonraker 打印机 stub（多品牌回退探测链路）：
+/// - GET  /info → 404（非创想机器，无该端点——触发 /server/info 回退）
+/// - GET  /server/info → klippy_state/hostname/moonraker_version
+/// - GET  /printer/objects/query → 打印中状态（温度/进度/层）
+/// - GET  /server/webcams/list → 两个摄像头（首个明确禁用——必须跳过）
+/// - GET  /server/files/list → gcodes 文件表
+/// - POST /server/files/upload → {"result":"ok"}；POST /printer/print/start
+///   及 pause/resume/cancel → {"result":"ok"}；均计数供端点断言。
+class GenericKlipperStub : public QObject
+{
+  Q_OBJECT
+public:
+    int serverInfoHits = 0;
+    int queryHits = 0;
+    int webcamsHits = 0;
+    int filesListHits = 0;
+    int uploadHits = 0;
+    int startHits = 0;
+    int pauseHits = 0;
+    int resumeHits = 0;
+    int cancelHits = 0;
+
+    bool start()
+    {
+        if (!server_.listen(QHostAddress::LocalHost))
+            return false;
+        connect(&server_, &QTcpServer::newConnection, this, [this]() {
+            QTcpSocket *socket = server_.nextPendingConnection();
+            auto &buffer = buffers_[socket];
+            connect(socket, &QTcpSocket::readyRead, socket, [this, socket]() {
+                QByteArray &buffer = buffers_[socket];
+                buffer += socket->readAll();
+                const int split = buffer.indexOf("\r\n\r\n");
+                if (split == -1)
+                    return;
+                const QByteArray head = buffer.left(split + 4);
+                int contentLength = 0;
+                for (const QByteArray &line : head.split('\n')) {
+                    if (line.toLower().startsWith("content-length:"))
+                        contentLength = line.mid(15).trimmed().toInt();
+                }
+                const QByteArray body = buffer.mid(split + 4);
+                if (body.size() < contentLength)
+                    return; // 等剩余分片
+                const QString requestLine = QString::fromLatin1(
+                    buffer.left(buffer.indexOf("\r\n")));
+                const QString path = requestLine.section(' ', 1, 1);
+                buffer.clear();
+                Q_UNUSED(body); // multipart body 逐请求丢弃（端点命中计数为准）
+                handleRequest(socket, path);
+            });
+            connect(socket, &QTcpSocket::disconnected, socket, [this, socket]() {
+                buffers_.remove(socket);
+                socket->deleteLater();
+            });
+        });
+        return true;
+    }
+    int port() const { return server_.serverPort(); }
+
+private:
+    void respond(QTcpSocket *socket, const QByteArray &payload, int status = 200)
+    {
+        const QByteArray statusLine = status == 200
+            ? QByteArrayLiteral("HTTP/1.1 200 OK\r\n")
+            : QByteArrayLiteral("HTTP/1.1 404 Not Found\r\n");
+        socket->write(statusLine
+                      + QByteArrayLiteral("Content-Type: application/json\r\nContent-Length: ")
+                      + QByteArray::number(static_cast<qlonglong>(payload.size()))
+                      + QByteArrayLiteral("\r\nConnection: close\r\n\r\n")
+                      + payload);
+        socket->disconnectFromHost();
+    }
+
+    void handleRequest(QTcpSocket *socket, const QString &path)
+    {
+        if (path.startsWith(QStringLiteral("/info"))) {
+            // 非创想机器：404 → 服务端必须走 /server/info 回退
+            respond(socket, "{\"error\":\"not found\"}", 404);
+            return;
+        }
+        if (path.startsWith(QStringLiteral("/server/info"))) {
+            ++serverInfoHits;
+            respond(socket,
+                    "{\"result\":{\"klippy_state\":\"ready\","
+                    "\"hostname\":\"voron24\",\"moonraker_version\":\"v0.9.3\"}}");
+            return;
+        }
+        if (path.startsWith(QStringLiteral("/printer/objects/query"))) {
+            ++queryHits;
+            respond(socket,
+                    "{\"result\":{\"status\":{"
+                    "\"extruder\":{\"temperature\":205.3,\"target\":210.0},"
+                    "\"heater_bed\":{\"temperature\":59.8,\"target\":60.0},"
+                    "\"print_stats\":{\"filename\":\"benchy.gcode\","
+                    "\"state\":\"printing\",\"layer\":42,\"total_layer\":130},"
+                    "\"display_status\":{\"progress\":0.42}}}}");
+            return;
+        }
+        if (path.startsWith(QStringLiteral("/server/webcams/list"))) {
+            ++webcamsHits;
+            // 首个摄像头明确禁用 → 必须跳过，取第二个 enabled 条目。
+            respond(socket,
+                    "{\"result\":{\"webcams\":["
+                    "{\"name\":\"cam-off\",\"enabled\":false,"
+                    "\"stream_url\":\"/disabled?action=stream\"},"
+                    "{\"name\":\"cam-on\",\"enabled\":true,"
+                    "\"stream_url\":\"/webcam/?action=stream\"}]}}");
+            return;
+        }
+        if (path.startsWith(QStringLiteral("/server/files/list"))) {
+            ++filesListHits;
+            respond(socket,
+                    "{\"result\":{\"files\":[{\"name\":\"benchy.gcode\","
+                    "\"size\":2048,\"path\":\"gcodes/benchy.gcode\"}]}}");
+            return;
+        }
+        if (path.startsWith(QStringLiteral("/server/files/upload"))) {
+            ++uploadHits;
+            respond(socket, "{\"result\":\"ok\"}");
+            return;
+        }
+        if (path.startsWith(QStringLiteral("/printer/print/start"))) {
+            ++startHits;
+            respond(socket, "{\"result\":\"ok\"}");
+            return;
+        }
+        if (path.startsWith(QStringLiteral("/printer/print/pause"))) {
+            ++pauseHits;
+            respond(socket, "{\"result\":\"ok\"}");
+            return;
+        }
+        if (path.startsWith(QStringLiteral("/printer/print/resume"))) {
+            ++resumeHits;
+            respond(socket, "{\"result\":\"ok\"}");
+            return;
+        }
+        if (path.startsWith(QStringLiteral("/printer/print/cancel"))) {
+            ++cancelHits;
+            respond(socket, "{\"result\":\"ok\"}");
+            return;
+        }
+        respond(socket, "{\"result\":\"ok\"}");
+    }
+
+    QTcpServer server_;
+    QHash<QTcpSocket *, QByteArray> buffers_;
+};
+
 class MoonrakerDeviceServiceTests : public QObject
 {
   Q_OBJECT
@@ -104,6 +256,7 @@ class MoonrakerDeviceServiceTests : public QObject
 
 private slots:
   void initTestCase() { QVERIFY(dir_.isValid()); }
+
 
   /// 每个用例前清空持久化设备表（隔离用例间状态）
   void init()
@@ -329,6 +482,108 @@ private slots:
       QVERIFY(json.contains(QStringLiteral("192.0.2.56")));
       QVERIFY(!json.contains(QStringLiteral("192.0.2.55")));
     }
+  }
+
+  // ── 多品牌：通用 Klipper/Moonraker 回环全链 ─────────────────────────
+  // 非 Creality 机器（Voron/Qidi/Sovol/MainsailOS/FluiddPi）：无 /info
+  // （404），手动添加 host:port 后必须经 /server/info 回退探测确认在线，
+  // 并完成状态轮询 / 摄像头发现 / 文件列表 / 上传启动 / 打印控制。
+  void genericKlipperLoopbackFallbackProbe()
+  {
+    GenericKlipperStub stub;
+    QVERIFY(stub.start());
+
+    MoonrakerDeviceService svc;
+    svc.setProbeHttpsDisabled(true); // 测试二进制跳过 TLS 尝试
+    // URL/host:port 混合输入 + 端口参数 0：端口必须从地址解析
+    QVERIFY(svc.addManualDevice(QStringLiteral("Voron 2.4"),
+                                QStringLiteral("127.0.0.1:%1").arg(stub.port()),
+                                QString(), 0));
+    svc.selectDevice(0);
+    // 设备先入表（connecting），探测完成前不假在线
+    QCOMPARE(svc.deviceAt(0).value(QStringLiteral("online")).toBool(), false);
+
+    const auto waitUntil = [](const std::function<bool()> &cond, int timeoutMs) {
+      QElapsedTimer timer;
+      timer.start();
+      while (!cond() && timer.elapsed() < timeoutMs) {
+        QEventLoop spin;
+        QTimer::singleShot(40, &spin, &QEventLoop::quit);
+        spin.exec();
+      }
+      return cond();
+    };
+
+    // /server/info 回退探测确认在线 + Moonraker 标记 + hostname 补机型
+    QVERIFY(waitUntil([&svc]() { return svc.selectedDeviceOnline(); }, 5000));
+    QCOMPARE(stub.serverInfoHits, 1);
+    QCOMPARE(svc.deviceAt(0).value(QStringLiteral("isMoonraker")).toBool(), true);
+    QCOMPARE(svc.deviceAt(0).value(QStringLiteral("demo")).toBool(), false);
+    QCOMPARE(svc.selectedDeviceModel(), QStringLiteral("voron24"));
+    QCOMPARE(svc.selectedDeviceName(), QStringLiteral("Voron 2.4"));
+
+    // 状态轮询：温度/目标/进度/层（print_stats 可选 layer 字段存在才读）
+    QVERIFY(waitUntil([&svc]() { return svc.selectedDeviceTemperature() == 205; }, 5000));
+    QCOMPARE(svc.selectedDeviceNozzleTargetTemp(), 210);
+    QCOMPARE(svc.selectedDeviceBedTemperature(), 60);
+    QCOMPARE(svc.selectedDeviceBedTargetTemp(), 60);
+    QCOMPARE(svc.selectedDeviceProgress(), 42);
+    QCOMPARE(svc.selectedDeviceCurrentLayerNum(), 42);
+    QCOMPARE(svc.selectedDeviceTotalLayerNum(), 130);
+    QCOMPARE(svc.selectedDeviceStatus(), QStringLiteral("printing"));
+    QCOMPARE(svc.selectedDeviceTaskName(), QStringLiteral("benchy.gcode"));
+
+    // 摄像头自动发现：禁用条目跳过，相对地址对 moonrakerBase 解析为绝对 URL
+    QVERIFY(waitUntil([&svc]() {
+      return !svc.selectedDeviceCameraUrl().isEmpty();
+    }, 5000));
+    QCOMPARE(stub.webcamsHits, 1);
+    QCOMPARE(svc.selectedDeviceCameraUrl(),
+             QStringLiteral("http://127.0.0.1:%1/webcam/?action=stream").arg(stub.port()));
+    QCOMPARE(svc.deviceAt(0).value(QStringLiteral("cameraUrl")).toString(),
+             QStringLiteral("http://127.0.0.1:%1/webcam/?action=stream").arg(stub.port()));
+
+    // 文件列表（Moonraker /server/files/list）
+    QSignalSpy filesSpy(&svc, &MoonrakerDeviceService::deviceFilesReady);
+    QEventLoop filesLoop;
+    connect(&svc, &MoonrakerDeviceService::deviceFilesReady, &filesLoop,
+            &QEventLoop::quit);
+    QTimer::singleShot(5000, &filesLoop, &QEventLoop::quit);
+    svc.requestDeviceFiles();
+    filesLoop.exec();
+    QCOMPARE(filesSpy.count(), 1);
+    QCOMPARE(stub.filesListHits, 1);
+    const QVariantList files = filesSpy.first().at(0).toList();
+    QCOMPARE(files.size(), 1);
+    QCOMPARE(files.first().toMap().value(QStringLiteral("name")).toString(),
+             QStringLiteral("benchy.gcode"));
+
+    // 上传 + 启动（Moonraker 链：POST /server/files/upload → print/start）
+    const QString gcode = QDir(dir_.path()).filePath(QStringLiteral("loopback.gcode"));
+    QFile f(gcode);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(QByteArray(2048, 'G'));
+    f.close();
+    QSignalSpy succeededSpy(&svc, &IDeviceDataPlane::sendPrintSucceeded);
+    QSignalSpy failedSpy(&svc, &IDeviceDataPlane::sendPrintFailed);
+    QEventLoop sendLoop;
+    connect(&svc, &IDeviceDataPlane::sendPrintSucceeded, &sendLoop, &QEventLoop::quit);
+    connect(&svc, &IDeviceDataPlane::sendPrintFailed, &sendLoop, &QEventLoop::quit);
+    QTimer::singleShot(8000, &sendLoop, &QEventLoop::quit);
+    QVERIFY(svc.sendPrintViaFtp(0, gcode));
+    sendLoop.exec();
+    QVERIFY(failedSpy.isEmpty());
+    QCOMPARE(succeededSpy.count(), 1);
+    QCOMPARE(stub.uploadHits, 1);
+    QCOMPARE(stub.startHits, 1);
+
+    // 打印控制：pause / resume / cancel 全部命中 Moonraker 端点
+    svc.pausePrint(0);
+    svc.resumePrint(0);
+    svc.stopPrint(0);
+    QVERIFY(waitUntil([&stub]() {
+      return stub.pauseHits == 1 && stub.resumeHits == 1 && stub.cancelHits == 1;
+    }, 5000));
   }
 };
 

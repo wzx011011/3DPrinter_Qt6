@@ -136,6 +136,80 @@ private slots:
     QVERIFY(!services.first().instanceName.isEmpty());
   }
 
+  // ── 多品牌（feature/lan-device-multibrand）：通用 Klipper 生态服务类型 ──
+  void mdnsParsesGenericMoonrakerService()
+  {
+    // 裸服务类型枚举记录（_services._dns-sd 枚举应答）：
+    // `_moonraker._tcp.local.` → serviceKind "moonraker"，Moonraker API
+    // 缺省端口 7125，isMoonraker 载荷为 true。
+    const QByteArray bare = buildMdnsResponse(
+        QStringLiteral("_moonraker._tcp.local."),
+        QHostAddress(QStringLiteral("192.168.1.51")));
+    QList<MdnsDiscovery::CrealityService> services =
+        MdnsDiscovery::parseResponseMessage(bare,
+                                            QHostAddress(QStringLiteral("192.168.1.51")));
+    QCOMPARE(services.size(), 1);
+    QCOMPARE(services.first().serviceKind, QStringLiteral("moonraker"));
+    QCOMPARE(services.first().moonrakerPort, 7125);
+    QVERIFY(services.first().typeCode.isEmpty()); // 非 Creality 编码
+    QVERIFY(!MdnsDiscovery::hasCrealityPrefix(services.first().instanceName));
+
+    // 实例公告（MainsailOS/FluiddPi 形态）：`Voron24._moonraker._tcp.local`
+    // 同样识别，与 `_creality007125._tcp.local.` 并存（先例语义不变）。
+    const QByteArray instance = buildMdnsResponse(
+        QStringLiteral("Voron24._moonraker._tcp.local."),
+        QHostAddress(QStringLiteral("192.168.1.52")));
+    services = MdnsDiscovery::parseResponseMessage(
+        instance, QHostAddress(QStringLiteral("192.168.1.52")));
+    QCOMPARE(services.size(), 1);
+    QCOMPARE(services.first().serviceKind, QStringLiteral("moonraker"));
+    QCOMPARE(services.first().moonrakerPort, 7125);
+
+    // Creality 先例回归：同一段解析器仍解码 `_creality007125._tcp.local.`
+    const QByteArray creality = buildMdnsResponse(
+        QStringLiteral("_creality007125._tcp.local."),
+        QHostAddress(QStringLiteral("192.168.1.87")));
+    services = MdnsDiscovery::parseResponseMessage(
+        creality, QHostAddress(QStringLiteral("192.168.1.87")));
+    QCOMPARE(services.size(), 1);
+    QCOMPARE(services.first().serviceKind, QStringLiteral("creality"));
+    QCOMPARE(services.first().typeCode, QStringLiteral("00"));
+    QCOMPARE(services.first().moonrakerPort, 7125);
+
+    // OctoPrint（isMoonraker=false，端口提示 5000）
+    const QByteArray octo = buildMdnsResponse(
+        QStringLiteral("octopi._octoprint._tcp.local."),
+        QHostAddress(QStringLiteral("192.168.1.53")));
+    services = MdnsDiscovery::parseResponseMessage(
+        octo, QHostAddress(QStringLiteral("192.168.1.53")));
+    QCOMPARE(services.size(), 1);
+    QCOMPARE(services.first().serviceKind, QStringLiteral("octoprint"));
+    QCOMPARE(services.first().moonrakerPort, 5000);
+  }
+
+  void mdnsGenericClassifierRejectsUnknown()
+  {
+    QString kind;
+    int port = 0;
+    QVERIFY(MdnsDiscovery::classifyGenericService(
+        QStringLiteral("_moonraker._tcp.local"), &kind, &port));
+    QCOMPARE(kind, QStringLiteral("moonraker"));
+    QCOMPARE(port, 7125);
+    kind.clear();
+    QVERIFY(MdnsDiscovery::classifyGenericService(
+        QStringLiteral("qidi._moonraker._tcp.local"), &kind, &port));
+    QCOMPARE(kind, QStringLiteral("moonraker"));
+    QVERIFY(MdnsDiscovery::classifyGenericService(
+        QStringLiteral("_octoprint._tcp.local"), &kind, &port));
+    QCOMPARE(kind, QStringLiteral("octoprint"));
+    QCOMPARE(port, 5000);
+    // 未知服务类型（如 _ipp._tcp）不收编。
+    QVERIFY(!MdnsDiscovery::classifyGenericService(
+        QStringLiteral("_ipp._tcp.local"), &kind, &port));
+    QVERIFY(!MdnsDiscovery::classifyGenericService(
+        QStringLiteral("_creality007125._tcp.local"), &kind, &port));
+  }
+
   // ── /info probe against a loopback stub ──────────────────────────────
   void probeParsesModernInfo()
   {

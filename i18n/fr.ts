@@ -403,7 +403,35 @@ Paramètres → Réseau → LAN Accès Code</translation>
             <source>在打印机屏幕：设置 &gt; 网络 &gt; 局域网访问码</source>
             <translation>Sur l'écran de l'imprimante : Paramètres &amp;gt; Réseau &amp;gt; Code d'accès LAN</translation>
         </message>
-    </context>
+        <message>
+        <source>Klipper / Moonraker 设备默认无需访问码，端口缺省 7125</source>
+        <translation>Les imprimantes Klipper / Moonraker n'exigent pas de code d'accès par défaut ; le port par défaut est 7125</translation>
+    </message>
+    <message>
+        <source>Moonraker 端口</source>
+        <translation>Port Moonraker</translation>
+    </message>
+    <message>
+        <source>仅当设备开启 API Key 限流时填写</source>
+        <translation>Uniquement si l'appareil restreint l'accès par clé API</translation>
+    </message>
+    <message>
+        <source>如 192.168.1.50 或 192.168.1.50:7125</source>
+        <translation>ex. 192.168.1.50 ou 192.168.1.50:7125</translation>
+    </message>
+    <message>
+        <source>如 Voron 2.4 / K1C</source>
+        <translation>ex. Voron 2.4 / K1C</translation>
+    </message>
+    <message>
+        <source>访问码 / API Key（可选）</source>
+        <translation>Code d'accès / clé API (facultatif)</translation>
+    </message>
+    <message>
+        <source>输入设备名称与局域网地址（可含端口，支持粘贴 http://IP:7125），加入后立即探测设备</source>
+        <translation>Saisissez un nom d'appareil et une adresse LAN (port facultatif, http://IP:7125 accepté) ; l'appareil est sondé juste après l'ajout</translation>
+    </message>
+</context>
     <context>
         <name>AmsMaterialsViewModel</name>
         <message>
@@ -9271,7 +9299,27 @@ Deleting il va break those components et mark le mélangé rows comme invalid. C
             <source>导入</source>
             <translation>Importer</translation>
         </message>
-    </context>
+        <message>
+        <source>切换到局域网模式</source>
+        <translation>Passer en mode LAN</translation>
+    </message>
+    <message>
+        <source>切换后需重启应用生效</source>
+        <translation>Le changement prendra effet au redémarrage de l'application</translation>
+    </message>
+    <message>
+        <source>已切换到真实局域网模式（Klipper / Moonraker / Creality LAN），重启应用后生效。</source>
+        <translation>Passé en mode LAN réel (Klipper / Moonraker / Creality LAN) ; effectif après redémarrage de l'application.</translation>
+    </message>
+    <message>
+        <source>未发现局域网打印机 — 点击『扫描设备』自动发现，或点击『+ 手动添加』输入 Klipper / Moonraker / Creality 局域网 IP（如 192.168.1.50:7125）</source>
+        <translation>Aucune imprimante LAN détectée — cliquez sur « Scanner les appareils » pour une recherche automatique, ou sur « + Ajouter manuellement » et saisissez une IP LAN Klipper / Moonraker / Creality (ex. 192.168.1.50:7125)</translation>
+    </message>
+    <message>
+        <source>设备后端</source>
+        <translation>Backend d'appareils</translation>
+    </message>
+</context>
     <context>
         <name>MoveSlider</name>
         <message>
@@ -11977,6 +12025,22 @@ Ce discards ce préréglage's overrides et utilise le global configuration.</tra
             <source>本地 Ollama (免密钥)</source>
             <translation>Ollama local (Sans clé)</translation>
         </message>
+    <message>
+        <source>切换设备后端后需重启应用生效</source>
+        <translation>Après changement de backend d'appareils, redémarrez l'application pour l'appliquer</translation>
+    </message>
+    <message>
+        <source>演示模式（本地模拟设备）</source>
+        <translation>Mode démo (appareils simulés localement)</translation>
+    </message>
+    <message>
+        <source>真实局域网（Klipper / Moonraker / Creality LAN）</source>
+        <translation>LAN réel (Klipper / Moonraker / Creality LAN)</translation>
+    </message>
+    <message>
+        <source>设备后端</source>
+        <translation>Backend d'appareils</translation>
+    </message>
 </context>
     <context>
         <name>PrepareContextMenus</name>

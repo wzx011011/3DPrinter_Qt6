@@ -447,21 +447,47 @@ Item {
                 // MQTT/device links are externally blocked.
                 // feature/lan-printers L3：moonraker 后端为真实局域网设备
                 // 数据，无演示语义——披露横幅仅 mock 后端显示。
+                // 多品牌解锁：演示横幅附带"切换到局域网模式"入口——写入
+                // Device/Backend=moonraker 并保存，重启后装配真实 LAN 后端。
                 Rectangle {
                     visible: Backend.deviceBackendKind !== "moonraker"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: visible ? demoLabel.implicitHeight + 10 : 0
+                    Layout.preferredHeight: visible ? demoBannerCol.implicitHeight + 16 : 0
                     color: Theme.bgInset
 
-                    Text {
-                        id: demoLabel
+                    ColumnLayout {
+                        id: demoBannerCol
                         anchors.centerIn: parent
                         width: parent.width - Theme.spacingXL * 2
-                        text: qsTr("演示模式：设备/连接/摄像头/打印控制均为本地模拟数据（真实设备推送依赖 MQTT，当前为外部阻塞项）。")
-                        color: Theme.textTertiary
-                        font.pixelSize: Theme.fontSizeXS
-                        wrapMode: Text.Wrap
-                        horizontalAlignment: Text.AlignHCenter
+                        spacing: Theme.spacingSM
+
+                        Text {
+                            id: demoLabel
+                            Layout.fillWidth: true
+                            text: qsTr("演示模式：设备/连接/摄像头/打印控制均为本地模拟数据（真实设备推送依赖 MQTT，当前为外部阻塞项）。")
+                            color: Theme.textTertiary
+                            font.pixelSize: Theme.fontSizeXS
+                            wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+
+                        CxButton {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: qsTr("切换到局域网模式")
+                            compact: true
+                            cxStyle: CxButton.Style.Secondary
+                            toolTipText: qsTr("切换后需重启应用生效")
+                            onClicked: {
+                                const settingsVm = Backend.settingsViewModel
+                                if (!settingsVm)
+                                    return
+                                settingsVm.setDeviceBackend("moonraker")
+                                settingsVm.applyPreferences()
+                                Backend.postNotification(
+                                    qsTr("已切换到真实局域网模式（Klipper / Moonraker / Creality LAN），重启应用后生效。"),
+                                    qsTr("设备后端"), 0)
+                            }
+                        }
                     }
                 }
 
@@ -933,9 +959,16 @@ Item {
 
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            text: qsTr("点击扫描并添加打印机")
+                            width: Math.min(noPrinterPanel.width - 48, 560)
+                            // 多品牌解锁：moonraker 后端的空态给出明确的
+                            // 真实局域网引导（扫描发现 / 手动添加含端口示例）。
+                            text: Backend.deviceBackendKind === "moonraker"
+                                  ? qsTr("未发现局域网打印机 — 点击『扫描设备』自动发现，或点击『+ 手动添加』输入 Klipper / Moonraker / Creality 局域网 IP（如 192.168.1.50:7125）")
+                                  : qsTr("点击扫描并添加打印机")
                             color: Theme.textTertiary
                             font.pixelSize: Theme.fontSizeMD
+                            wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignHCenter
                         }
 
                         Item { width: 1; height: 8 }

@@ -692,6 +692,33 @@ CxDialog {
                         Layout.bottomMargin: 8
                     }
 
+                    // 多品牌解锁（feature/lan-device-multibrand）：设备后端
+                    // 装配选择器。moonraker = 真实局域网（Klipper / Moonraker /
+                    // Creality LAN，mDNS 发现 + 手动添加），mock = 本地演示。
+                    // 装配点在 BackendContext（读 Device/Backend），切换后
+                    // 需重启生效——后端切换事务经 backendRestartRequired 提示。
+                    RowLayout {
+                        spacing: 16
+                        Text { text: qsTr("设备后端"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
+                        CxComboBox {
+                            id: deviceBackendCombo
+                            model: [qsTr("真实局域网（Klipper / Moonraker / Creality LAN）"),
+                                    qsTr("演示模式（本地模拟设备）")]
+                            currentIndex: root.settingsVm.deviceBackend === "moonraker" ? 0 : 1
+                            onActivated: function(activatedIndex) {
+                                root.settingsVm.setDeviceBackend(activatedIndex === 0 ? "moonraker" : "mock")
+                            }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 196
+                        visible: root.settingsVm.backendRestartRequired
+                        text: qsTr("切换设备后端后需重启应用生效")
+                        color: Theme.textTertiary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
+                        Layout.preferredWidth: 400
+                    }
+
                     // Default nozzle diameter
                     RowLayout {
                         spacing: 16

@@ -403,7 +403,35 @@
             <source>在打印机屏幕：设置 &gt; 网络 &gt; 局域网访问码</source>
             <translation>프린터 화면: 설정 &amp;gt; 네트워크 &amp;gt; LAN 액세스 코드</translation>
         </message>
-    </context>
+        <message>
+        <source>Klipper / Moonraker 设备默认无需访问码，端口缺省 7125</source>
+        <translation>Klipper / Moonraker 프린터는 기본적으로 액세스 코드가 필요 없으며 기본 포트는 7125입니다</translation>
+    </message>
+    <message>
+        <source>Moonraker 端口</source>
+        <translation>Moonraker 포트</translation>
+    </message>
+    <message>
+        <source>仅当设备开启 API Key 限流时填写</source>
+        <translation>장치에서 API 키 접근 제한을 사용하는 경우에만 입력하세요</translation>
+    </message>
+    <message>
+        <source>如 192.168.1.50 或 192.168.1.50:7125</source>
+        <translation>예: 192.168.1.50 또는 192.168.1.50:7125</translation>
+    </message>
+    <message>
+        <source>如 Voron 2.4 / K1C</source>
+        <translation>예: Voron 2.4 / K1C</translation>
+    </message>
+    <message>
+        <source>访问码 / API Key（可选）</source>
+        <translation>액세스 코드 / API 키(선택)</translation>
+    </message>
+    <message>
+        <source>输入设备名称与局域网地址（可含端口，支持粘贴 http://IP:7125），加入后立即探测设备</source>
+        <translation>장치 이름과 LAN 주소(포트 포함 가능, http://IP:7125 붙여넣기 가능)를 입력하세요. 추가 후 즉시 연결을 확인합니다</translation>
+    </message>
+</context>
     <context>
         <name>AmsMaterialsViewModel</name>
         <message>
@@ -9271,7 +9299,27 @@ Deleting 그것 합니다 break those components 및 mark  혼합 rows 으로 in
             <source>导入</source>
             <translation>가져오기</translation>
         </message>
-    </context>
+        <message>
+        <source>切换到局域网模式</source>
+        <translation>LAN 모드로 전환</translation>
+    </message>
+    <message>
+        <source>切换后需重启应用生效</source>
+        <translation>전환 후 앱을 다시 시작해야 적용됩니다</translation>
+    </message>
+    <message>
+        <source>已切换到真实局域网模式（Klipper / Moonraker / Creality LAN），重启应用后生效。</source>
+        <translation>실제 LAN 모드(Klipper / Moonraker / Creality LAN)로 전환되었습니다. 앱을 다시 시작하면 적용됩니다.</translation>
+    </message>
+    <message>
+        <source>未发现局域网打印机 — 点击『扫描设备』自动发现，或点击『+ 手动添加』输入 Klipper / Moonraker / Creality 局域网 IP（如 192.168.1.50:7125）</source>
+        <translation>LAN 프린터를 찾지 못했습니다 — 『장치 스캔』을 눌러 자동 검색하거나 『+ 수동 추가』를 눌러 Klipper / Moonraker / Creality LAN IP(예: 192.168.1.50:7125)를 입력하세요</translation>
+    </message>
+    <message>
+        <source>设备后端</source>
+        <translation>장치 백엔드</translation>
+    </message>
+</context>
     <context>
         <name>MoveSlider</name>
         <message>
@@ -11906,6 +11954,22 @@ This permanently removes the plugin folder.</source>
             <source>本地 Ollama (免密钥)</source>
             <translation>로컬 Ollama (키 불필요)</translation>
         </message>
+    <message>
+        <source>切换设备后端后需重启应用生效</source>
+        <translation>장치 백엔드 전환 후 앱을 다시 시작해야 적용됩니다</translation>
+    </message>
+    <message>
+        <source>演示模式（本地模拟设备）</source>
+        <translation>데모 모드(로컬 시뮬레이션 장치)</translation>
+    </message>
+    <message>
+        <source>真实局域网（Klipper / Moonraker / Creality LAN）</source>
+        <translation>실제 LAN(Klipper / Moonraker / Creality LAN)</translation>
+    </message>
+    <message>
+        <source>设备后端</source>
+        <translation>장치 백엔드</translation>
+    </message>
 </context>
     <context>
         <name>PrepareContextMenus</name>

@@ -52,6 +52,8 @@ class MonitorViewModel final : public QObject
   Q_PROPERTY(bool selectedDeviceCameraRecording READ selectedDeviceCameraRecording NOTIFY selectedDeviceChanged)
   Q_PROPERTY(bool selectedDeviceCameraTimelapse READ selectedDeviceCameraTimelapse NOTIFY selectedDeviceChanged)
   Q_PROPERTY(bool selectedDeviceFilesystemSupported READ selectedDeviceFilesystemSupported NOTIFY selectedDeviceChanged)
+  /// LAN 多品牌：Moonraker 自动发现的选中设备摄像头流 URL（空 = 未发现）。
+  Q_PROPERTY(QString selectedDeviceCameraUrl READ selectedDeviceCameraUrl NOTIFY selectedDeviceChanged)
 
   // ── Network status ──────────────────────────────────────────
   Q_PROPERTY(bool networkOnline READ networkOnline NOTIFY networkChanged)
@@ -97,6 +99,7 @@ public:
   bool selectedDeviceCameraRecording() const;
   bool selectedDeviceCameraTimelapse() const;
   bool selectedDeviceFilesystemSupported() const;
+  QString selectedDeviceCameraUrl() const;
 
   bool networkOnline() const;
   int latencyMs() const;

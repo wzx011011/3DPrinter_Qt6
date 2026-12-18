@@ -1016,7 +1016,9 @@ private:
   /// （"mock"=演示设备 | "moonraker"=局域网真打印机），照抄 Cloud/Backend 先例。
   IDeviceDataPlane *deviceService_ = nullptr;
   int m_lastNozzleCount = 0;  ///< P6: grow-only slot rider fires on nozzle-count changes
-  QString deviceBackendKind_ = QStringLiteral("mock");
+  /// 多品牌解锁：出厂默认与 SettingsViewModel/装配点一致（moonraker），
+  /// 构造时被 Device/Backend 装配读取覆盖。
+  QString deviceBackendKind_ = QStringLiteral("moonraker");
   // U11: send-print（FTP+MQTT）桥接状态——printSendUpload* 属性的存储。
   bool m_printSendUploadActive = false;
   int m_printSendUploadProgress = 0;

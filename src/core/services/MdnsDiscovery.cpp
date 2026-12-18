@@ -11,6 +11,11 @@ namespace {
 constexpr quint16 kMdnsPort = 5353;
 const QHostAddress kMdnsGroup{QStringLiteral("224.0.0.251")};
 constexpr int kMaxDatagram = 9000;
+/// Generic Klipper-ecosystem protocol defaults (multi-brand): Moonraker's
+/// documented default API port and OctoPrint's raw listener (OctoPi's
+/// reverse proxy serves 80, the raw honeypot 5000).
+constexpr int kMoonrakerDefaultPort = 7125;
+constexpr int kOctoprintPortHint = 5000;
 
 /// Append one DNS name element to \p out. Labels are length-prefixed; a
 /// label length byte of 0 terminates the name.
@@ -87,6 +92,11 @@ QString parseDnsName(const QByteArray &data, int &pos, int depth = 0)
 
 } // namespace
 
+// Multi-brand service-kind identity (documented in MdnsDiscovery.h).
+const QString MdnsDiscovery::kKindCreality = QStringLiteral("creality");
+const QString MdnsDiscovery::kKindMoonraker = QStringLiteral("moonraker");
+const QString MdnsDiscovery::kKindOctoprint = QStringLiteral("octoprint");
+
 MdnsDiscovery::MdnsDiscovery(QObject *parent)
     : QObject(parent), socket_(new QUdpSocket(this))
 {
@@ -124,6 +134,31 @@ bool MdnsDiscovery::decodeCrealityInstance(const QString &instanceName,
     return true;
 }
 
+bool MdnsDiscovery::classifyGenericService(const QString &ptrName, QString *kind,
+                                           int *port)
+{
+    // Multi-brand: match the generic Klipper-ecosystem service types. Both
+    // the bare service-type enumeration record (`_moonraker._tcp.local`) and
+    // instance announcements (`Voron24._moonraker._tcp.local`) contain the
+    // type label, so a contains() check covers both shapes (same reasoning
+    // as hasCrealityPrefix above).
+    if (ptrName.contains(QLatin1String("_moonraker._tcp"), Qt::CaseInsensitive)) {
+        if (kind)
+            *kind = kKindMoonraker;
+        if (port)
+            *port = kMoonrakerDefaultPort;
+        return true;
+    }
+    if (ptrName.contains(QLatin1String("_octoprint._tcp"), Qt::CaseInsensitive)) {
+        if (kind)
+            *kind = kKindOctoprint;
+        if (port)
+            *port = kOctoprintPortHint;
+        return true;
+    }
+    return false;
+}
+
 QList<MdnsDiscovery::CrealityService> MdnsDiscovery::parseResponseMessage(
     const QByteArray &datagram, const QHostAddress &from)
 {
@@ -152,11 +187,21 @@ QList<MdnsDiscovery::CrealityService> MdnsDiscovery::parseResponseMessage(
         if (type == 12) { // PTR
             int rpos = pos;
             const QString target = parseDnsName(datagram, rpos);
+            QString genericKind;
+            int genericPort = 0;
             if (hasCrealityPrefix(target)) {
                 CrealityService svc;
                 svc.instanceName = target;
                 svc.source = from;
+                svc.serviceKind = kKindCreality;
                 decodeCrealityInstance(target, &svc.typeCode, &svc.moonrakerPort);
+                result << svc;
+            } else if (classifyGenericService(target, &genericKind, &genericPort)) {
+                CrealityService svc;
+                svc.instanceName = target;
+                svc.source = from;
+                svc.serviceKind = genericKind;
+                svc.moonrakerPort = genericPort;
                 result << svc;
             }
         }
@@ -218,7 +263,17 @@ void MdnsDiscovery::readPendingDatagrams()
         // Only parse responses (QR bit set, flags high byte 0x84 typical);
         // our own queries have QR=0 and are skipped naturally by the PTR
         // answer walk (QDCOUNT=1, ANCOUNT=0).
-        for (const CrealityService &svc : parseResponseMessage(datagram, from)) {
+        for (CrealityService svc : parseResponseMessage(datagram, from)) {
+            // Generic service types answer the enumeration query with the
+            // bare type record (`_moonraker._tcp.local`) — that record is
+            // identical from every responder, so deduping on it would
+            // collapse a whole network of printers into one entry. Key the
+            // dedup on the source address instead (the responder IS the
+            // printer); instance announcements carry the real name already.
+            if (svc.serviceKind != kKindCreality
+                && svc.instanceName.startsWith(QLatin1Char('_')))
+                svc.instanceName = svc.instanceName + QLatin1Char('@')
+                                   + svc.source.toString();
             if (seenInstances_.contains(svc.instanceName))
                 continue;
             seenInstances_ << svc.instanceName;
@@ -227,7 +282,10 @@ void MdnsDiscovery::readPendingDatagrams()
             device.insert(QStringLiteral("typeCode"), svc.typeCode);
             device.insert(QStringLiteral("moonrakerPort"), svc.moonrakerPort);
             device.insert(QStringLiteral("ip"), svc.source.toString());
-            device.insert(QStringLiteral("isMoonraker"), svc.typeCode == QLatin1String("00"));
+            device.insert(QStringLiteral("serviceKind"), svc.serviceKind);
+            device.insert(QStringLiteral("isMoonraker"),
+                          svc.typeCode == QLatin1String("00")
+                              || svc.serviceKind == kKindMoonraker);
             emit deviceFound(device);
         }
     }

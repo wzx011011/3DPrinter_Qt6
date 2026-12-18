@@ -8246,10 +8246,14 @@ void ViewModelSmokeTests::preferencesApplyCancelTransactionsAndRuntimeRestore()
   QVERIFY(!settings.reverseZoom());
 
   // Draft changes update live consumers but cannot survive a new instance.
+  // 2026-12 多品牌解锁：设备后端出厂默认 moonraker（真实局域网），演示
+  // 模式降为显式选择项——事务语义用 mock 切换验证。
+  QCOMPARE(settings.deviceBackend(), QStringLiteral("moonraker"));
+  QVERIFY(!settings.backendRestartRequired());
   settings.setThemeIndex(2);
   settings.setReverseZoom(true);
   settings.setUndoLimit(20);
-  settings.setDeviceBackend(QStringLiteral("moonraker"));
+  settings.setDeviceBackend(QStringLiteral("mock"));
   QVERIFY(settings.backendRestartRequired());
   QCOMPARE(settings.themeIndex(), 2);
   QVERIFY(settings.reverseZoom());
@@ -8257,7 +8261,7 @@ void ViewModelSmokeTests::preferencesApplyCancelTransactionsAndRuntimeRestore()
   QVERIFY(changedSpy.count() > 0);
   SettingsViewModel uncommitted;
   QCOMPARE(uncommitted.themeIndex(), 1);
-  QCOMPARE(uncommitted.deviceBackend(), QStringLiteral("mock"));
+  QCOMPARE(uncommitted.deviceBackend(), QStringLiteral("moonraker"));
   QVERIFY(!uncommitted.reverseZoom());
 
   // Cancel restores the previously committed values and emits signals so the
@@ -8268,6 +8272,7 @@ void ViewModelSmokeTests::preferencesApplyCancelTransactionsAndRuntimeRestore()
   QCOMPARE(settings.themeIndex(), 1);
   QVERIFY(!settings.reverseZoom());
   QCOMPARE(settings.undoLimit(), 100);
+  QCOMPARE(settings.deviceBackend(), QStringLiteral("moonraker"));
   QVERIFY(!settings.backendRestartRequired());
   QCOMPARE(themeSpy.count(), 1);
   QCOMPARE(changedSpy.count(), 1);
@@ -8275,16 +8280,24 @@ void ViewModelSmokeTests::preferencesApplyCancelTransactionsAndRuntimeRestore()
   settings.setThemeIndex(1);
   settings.setReverseZoom(true);
   settings.setUndoLimit(50);
-  settings.setDeviceBackend(QStringLiteral("moonraker"));
+  settings.setDeviceBackend(QStringLiteral("mock"));
   settings.setCloudBackend(QStringLiteral("creality"));
   settings.applyPreferences();
   SettingsViewModel committed;
   QCOMPARE(committed.themeIndex(), 1);
   QVERIFY(committed.reverseZoom());
   QCOMPARE(committed.undoLimit(), 50);
-  QCOMPARE(committed.deviceBackend(), QStringLiteral("moonraker"));
+  QCOMPARE(committed.deviceBackend(), QStringLiteral("mock"));
   QCOMPARE(committed.cloudBackend(), QStringLiteral("creality"));
   QVERIFY(!committed.backendRestartRequired());
+  // Round-trip back to the factory default LAN backend (restart flag rides
+  // the committed instance's boot snapshot: mock → moonraker flips it).
+  committed.setDeviceBackend(QStringLiteral("moonraker"));
+  QVERIFY(committed.backendRestartRequired());
+  committed.applyPreferences();
+  SettingsViewModel restored;
+  QCOMPARE(restored.deviceBackend(), QStringLiteral("moonraker"));
+  QVERIFY(!restored.backendRestartRequired());
 }
 
 void ViewModelSmokeTests::aiEnabledActivatesControlWithoutApiKey()

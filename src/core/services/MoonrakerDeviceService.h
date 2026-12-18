@@ -123,6 +123,8 @@ public:
   QString selectedDeviceSerial() const override;
   int selectedDeviceProgress() const override;
   QString selectedDeviceTaskName() const override;
+  /// 多品牌：选中设备的 Moonraker 自动发现摄像头 URL（空 = 未发现）。
+  QString selectedDeviceCameraUrl() const override;
   QString selectedDeviceErrorText() const;
 
   /// Test/dev hook: override the ws/HTTP ports for loopback stubs (production
@@ -187,12 +189,25 @@ private:
     int remainingMin = 0;
     QString taskName;
     int errorCode = 0; // ws err.errcode（0=无错误）
+    /// 多品牌：Moonraker /server/webcams/list 自动发现的绝对流 URL
+    /// （空 = 未发现 / 非 Moonraker 设备）。
+    QString cameraUrl;
   };
 
   // ── 发现 ──
   void startScan();
   void onMdnsDeviceFound(const QVariantMap &device);
   void probeAndAdd(const QString &ip, const QString &nameHint);
+  /// 多品牌：Moonraker 回退探测 —— GET /server/info，200 且 result 含
+  /// klippy_state / moonraker_version 时确认设备为 Moonraker：置
+  /// isMoonraker/online、补机型、持久化，并立即拉一轮状态 + 摄像头发现。
+  /// realIndex < 0 时为独立探测 ip:port（mDNS 记录但 /info 失败的发现
+  /// 路径——确认存活后才入表）。
+  void probeMoonrakerDevice(int realIndex, const QString &nameHint = {},
+                            const QString &ip = {}, int moonrakerPort = 0);
+  /// 多品牌：GET /server/webcams/list，取首个 enabled != false 且
+  /// stream_url 非空的摄像头，相对地址对 moonrakerBase 解析成绝对 URL。
+  void discoverMoonrakerWebcam(int realIndex);
 
   // Status channel
   void ensureWebSocket();

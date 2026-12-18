@@ -138,6 +138,7 @@ void MoonrakerDeviceService::loadPersisted()
         dev.wssPort = o.value(QStringLiteral("wssPort")).toInt();
         dev.isMoonraker = o.value(QStringLiteral("isMoonraker")).toBool(false);
         dev.moonrakerPort = o.value(QStringLiteral("moonrakerPort")).toInt();
+        dev.cameraUrl = o.value(QStringLiteral("cameraUrl")).toString();
         dev.oldPrinter = o.value(QStringLiteral("oldPrinter")).toBool(false);
         if (dev.ip.isEmpty())
             continue;
@@ -163,6 +164,7 @@ void MoonrakerDeviceService::persist() const
         o.insert(QStringLiteral("wssPort"), dev.wssPort);
         o.insert(QStringLiteral("isMoonraker"), dev.isMoonraker);
         o.insert(QStringLiteral("moonrakerPort"), dev.moonrakerPort);
+        o.insert(QStringLiteral("cameraUrl"), dev.cameraUrl);
         o.insert(QStringLiteral("oldPrinter"), dev.oldPrinter);
         arr.append(o);
     }
@@ -188,13 +190,17 @@ void MoonrakerDeviceService::onMdnsDeviceFound(const QVariantMap &device)
     const QString ip = device.value(QStringLiteral("ip")).toString();
     if (matchingIndexByIp(ip) != -1)
         return;
-    // 记录 mDNS 先行信息：typeCode "00"=Moonraker + 端口（/info 不含这两个
-    // 字段，探测完成时合并进设备记录）。
+    // 记录 mDNS 先行信息：typeCode "00"=Moonraker + 端口 + 协议族（/info 不含
+    // 这些字段，探测完成时合并进设备记录）。
     QVariantMap info;
     info.insert(QStringLiteral("isMoonraker"),
                 device.value(QStringLiteral("isMoonraker")).toBool());
     info.insert(QStringLiteral("moonrakerPort"),
                 device.value(QStringLiteral("moonrakerPort")).toInt());
+    info.insert(QStringLiteral("serviceKind"),
+                device.value(QStringLiteral("serviceKind")).toString());
+    info.insert(QStringLiteral("instanceName"),
+                device.value(QStringLiteral("instanceName")).toString());
     pendingMdns_.insert(ip, info);
     probeAndAdd(ip, QString());
 }
@@ -204,10 +210,31 @@ void MoonrakerDeviceService::probeAndAdd(const QString &ip, const QString &nameH
     auto *probe = new LanDeviceProbe(this);
     probe->setHttpsDisabled(probeHttpsDisabled_);
     connect(probe, &LanDeviceProbe::probeFinished, this,
-            [this, probe, nameHint](const QVariantMap &map) {
+            [this, probe, ip, nameHint](const QVariantMap &map) {
                 probe->deleteLater();
-                if (!map.value(QStringLiteral("ok")).toBool())
-                    return; // 探测失败不收录（发现列表只保留活设备）
+                const bool probedOk = map.value(QStringLiteral("ok")).toBool();
+                // 多品牌回退：Creality /info 失败（Voron/Qidi/Sovol 等
+                // MainsailOS/FluiddPi 机器没有 /info），且 mDNS 或手动添加
+                // 给了 Moonraker 语义 → 直接走 /server/info 回退探测。
+                QVariantMap mdns;
+                const bool hasMdnsHint = pendingMdns_.contains(ip);
+                if (hasMdnsHint)
+                    mdns = pendingMdns_.value(ip);
+                if (!probedOk) {
+                    const QString kind = mdns.value(QStringLiteral("serviceKind")).toString();
+                    const int mdnsPort = mdns.value(QStringLiteral("moonrakerPort")).toInt();
+                    const bool moonrakerCandidate =
+                        kind == QLatin1String("moonraker") || mdnsPort > 0;
+                    if (moonrakerCandidate) {
+                        // /server/info 200 才收录（发现列表只保留活设备，
+                        // 诚实语义：探测失败不造假在线）。
+                        probeMoonrakerDevice(-1, nameHint, ip,
+                                             mdnsPort > 0 ? mdnsPort
+                                                          : kMoonrakerDefaultPort);
+                    }
+                    pendingMdns_.remove(ip);
+                    return;
+                }
                 const QString probedIp = map.value(QStringLiteral("address")).toString();
                 if (matchingIndexByIp(probedIp) != -1)
                     return;
@@ -220,17 +247,168 @@ void MoonrakerDeviceService::probeAndAdd(const QString &ip, const QString &nameH
                 dev.wssPort = map.value(QStringLiteral("wssPort")).toInt();
                 dev.httpPort = dev.secure ? 443 : 80;
                 dev.oldPrinter = map.value(QStringLiteral("oldPrinter")).toBool();
-                // 合并 mDNS 先行信息（Moonraker 标记 + 端口）
+                // 合并 mDNS 先行信息（Moonraker 标记 + 端口 + 协议族）
                 if (pendingMdns_.contains(dev.ip)) {
-                    const QVariantMap mdns = pendingMdns_.take(dev.ip);
-                    dev.isMoonraker = mdns.value(QStringLiteral("isMoonraker")).toBool();
-                    dev.moonrakerPort = mdns.value(QStringLiteral("moonrakerPort")).toInt();
+                    const QVariantMap merged = pendingMdns_.take(dev.ip);
+                    dev.isMoonraker = merged.value(QStringLiteral("isMoonraker")).toBool();
+                    dev.moonrakerPort = merged.value(QStringLiteral("moonrakerPort")).toInt();
                 }
                 devices_.append(dev);
                 persist();
                 touch();
+                // K1 族（typeCode "00"）与显式 Moonraker 端口的设备：/info 成功
+                // 后再确认 /server/info（真正的 Moonraker 打印机经此补全
+                // 状态通道与摄像头发现；纯 4408 机器探测失败则诚实留空）。
+                if (dev.isMoonraker || dev.moonrakerPort > 0)
+                    probeMoonrakerDevice(devices_.size() - 1, nameHint);
             });
     probe->probe(ip);
+}
+
+// ── 多品牌：Moonraker 回退探测 + 摄像头自动发现 ──────────────────────────
+
+void MoonrakerDeviceService::probeMoonrakerDevice(int realIndex,
+                                                  const QString &nameHint,
+                                                  const QString &ip,
+                                                  int moonrakerPort)
+{
+    // 目标设备：表内 realIndex（探测/手动添加路径）或独立 ip:port
+    // （mDNS moonraker 记录但 /info 失败的发现路径——设备尚未入表）。
+    QString targetIp;
+    int targetPort = 0;
+    int knownIndex = realIndex;
+    if (realIndex >= 0 && realIndex < devices_.size()) {
+        targetIp = devices_.at(realIndex).ip;
+        targetPort = moonrakerPort > 0
+                         ? moonrakerPort
+                         : (devices_.at(realIndex).moonrakerPort > 0
+                                ? devices_.at(realIndex).moonrakerPort
+                                : kMoonrakerDefaultPort);
+    } else {
+        knownIndex = matchingIndexByIp(ip);
+        targetIp = knownIndex != -1 ? devices_.at(knownIndex).ip : ip.trimmed();
+        targetPort = moonrakerPort > 0 ? moonrakerPort : kMoonrakerDefaultPort;
+        if (knownIndex != -1
+            && devices_.at(knownIndex).moonrakerPort > 0
+            && moonrakerPort <= 0)
+            targetPort = devices_.at(knownIndex).moonrakerPort;
+    }
+    if (targetIp.isEmpty())
+        return;
+
+    QNetworkRequest request{
+        QUrl(QStringLiteral("http://%1:%2/server/info").arg(targetIp).arg(targetPort))};
+    request.setTransferTimeout(2500);
+    QNetworkReply *reply = manager_->get(request);
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, knownIndex, targetIp, targetPort, nameHint]() {
+                reply->deleteLater();
+                // 非 200 / 网络错误：非 Moonraker 或不可达——诚实不改状态、
+                // 不收录（发现列表只保留活设备）。
+                if (reply->error() != QNetworkReply::NoError)
+                    return;
+                const QJsonObject result = QJsonDocument::fromJson(reply->readAll())
+                                               .object()
+                                               .value(QStringLiteral("result"))
+                                               .toObject();
+                // Moonraker 特征字段：klippy_state 或 moonraker_version
+                // （缺失即不是 Moonraker——绝不凭空标在线）。
+                const bool looksMoonraker =
+                    result.contains(QStringLiteral("klippy_state"))
+                    || result.contains(QStringLiteral("moonraker_version"));
+                if (!looksMoonraker)
+                    return;
+                const QString hostname =
+                    result.value(QStringLiteral("hostname")).toString();
+
+                int devIndex = knownIndex;
+                if (devIndex < 0 || devIndex >= devices_.size())
+                    devIndex = matchingIndexByIp(targetIp);
+                if (devIndex == -1) {
+                    // 发现路径收录：/server/info 存活 → 入表并直接在线。
+                    Device dev;
+                    dev.model = hostname.isEmpty() ? QStringLiteral("Klipper / Moonraker")
+                                                   : hostname;
+                    dev.name = nameHint.isEmpty() ? dev.model : nameHint;
+                    dev.ip = targetIp;
+                    dev.moonrakerPort = targetPort;
+                    dev.isMoonraker = true;
+                    dev.online = true;
+                    dev.status = QStringLiteral("idle");
+                    devices_.append(dev);
+                    devIndex = devices_.size() - 1;
+                } else {
+                    Device &dev = devices_[devIndex];
+                    dev.isMoonraker = true;
+                    dev.moonrakerPort = targetPort;
+                    dev.online = true;
+                    if (dev.status == QLatin1String("connecting")
+                        || dev.status == QLatin1String("offline")
+                        || dev.status.isEmpty())
+                        dev.status = QStringLiteral("idle");
+                    if (dev.model.isEmpty())
+                        dev.model = hostname.isEmpty()
+                                        ? QStringLiteral("Klipper / Moonraker")
+                                        : hostname;
+                }
+                persist();
+                touch();
+                // 立即接通状态通道：选中设备启动轮询；无论选中与否先拉一轮
+                // /printer/objects/query + 摄像头发现。
+                if (devIndex == selectedIndex_)
+                    moonrakerPoller_->start();
+                pollMoonrakerStatusForDevice(devIndex);
+                discoverMoonrakerWebcam(devIndex);
+            });
+}
+
+void MoonrakerDeviceService::discoverMoonrakerWebcam(int realIndex)
+{
+    if (realIndex < 0 || realIndex >= devices_.size())
+        return;
+    const Device target = devices_.at(realIndex);
+    if (target.ip.isEmpty() || target.moonrakerPort <= 0)
+        return;
+    const QString devIp = target.ip;
+    QNetworkRequest request{
+        QUrl(moonrakerBase(target) + QStringLiteral("/server/webcams/list"))};
+    request.setTransferTimeout(2500);
+    QNetworkReply *reply = manager_->get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, devIp]() {
+        reply->deleteLater();
+        const int idx = matchingIndexByIp(devIp);
+        if (idx == -1 || reply->error() != QNetworkReply::NoError)
+            return;
+        // {"result": {"webcams": [{name, enabled, stream_url, ...}]}}
+        const QJsonArray webcams = QJsonDocument::fromJson(reply->readAll())
+                                       .object()
+                                       .value(QStringLiteral("result"))
+                                       .toObject()
+                                       .value(QStringLiteral("webcams"))
+                                       .toArray();
+        QString streamUrl;
+        for (const QJsonValue &v : webcams) {
+            const QJsonObject cam = v.toObject();
+            if (cam.contains(QStringLiteral("enabled"))
+                && !cam.value(QStringLiteral("enabled")).toBool(true))
+                continue; // 明确禁用的摄像头跳过
+            const QString url = cam.value(QStringLiteral("stream_url")).toString();
+            if (!url.isEmpty()) {
+                streamUrl = url;
+                break;
+            }
+        }
+        if (streamUrl.isEmpty())
+            return;
+        // 相对地址（/webcam/?action=stream）对 moonrakerBase 解析成绝对
+        // URL；绝对地址由 QUrl::resolved 原样保留。
+        Device &dev = devices_[idx];
+        dev.cameraUrl = QUrl(moonrakerBase(dev))
+                            .resolved(QUrl(streamUrl))
+                            .toString();
+        persist();
+        touch();
+    });
 }
 
 // ── 设备清单 ─────────────────────────────────────────────────────────────
@@ -268,6 +446,8 @@ QVariantMap MoonrakerDeviceService::deviceAt(int filteredIndex) const
     map.insert(QStringLiteral("progress"), dev.progress);
     map.insert(QStringLiteral("taskName"), dev.taskName);
     map.insert(QStringLiteral("remainingMin"), dev.remainingMin);
+    // 多品牌：Moonraker 自动发现摄像头 URL（空 = 未发现）
+    map.insert(QStringLiteral("cameraUrl"), dev.cameraUrl);
     return map;
 }
 
@@ -285,19 +465,49 @@ void MoonrakerDeviceService::selectDevice(int filteredIndex)
 bool MoonrakerDeviceService::addManualDevice(const QString &name, const QString &ip,
                                              const QString &accessCode, int port)
 {
-    Q_UNUSED(accessCode);
-    Q_UNUSED(port); // Moonraker/4408 无 Bambu 访问码语义
-    if (ip.isEmpty() || matchingIndexByIp(ip) != -1)
+    Q_UNUSED(accessCode); // Moonraker/4408 无 Bambu 访问码语义（API Key 探测期不注入）
+    // 多品牌灵活解析：接受 `http(s)://host:port`、`host:port` 或裸 IP。
+    // 旧调用方（Bambu 表单默认 8883）与 <=0 端口统一回退 Moonraker 缺省
+    // 7125；显式端口（如 7125 / 17125 / 表单输入）优先。
+    QString host = ip.trimmed();
+    if (host.isEmpty())
+        return false;
+    int effectivePort = port;
+    if (host.startsWith(QLatin1String("http://"), Qt::CaseInsensitive))
+        host.remove(0, 7);
+    else if (host.startsWith(QLatin1String("https://"), Qt::CaseInsensitive))
+        host.remove(0, 8);
+    host = host.trimmed();
+    // 去掉尾部路径（用户粘贴完整 URL 时丢弃 /server/info 之类后缀）
+    const int slash = host.indexOf(QLatin1Char('/'));
+    if (slash != -1)
+        host.truncate(slash);
+    const int colon = host.lastIndexOf(QLatin1Char(':'));
+    if (colon != -1) {
+        const QString tail = host.mid(colon + 1);
+        bool ok = false;
+        const int parsed = tail.toInt(&ok);
+        if (ok && parsed > 0 && parsed <= 65535) {
+            effectivePort = parsed;
+            host.truncate(colon);
+        }
+    }
+    if (effectivePort <= 0 || effectivePort == 8883)
+        effectivePort = kMoonrakerDefaultPort; // 8883 = Bambu 旧默认，不是 Moonraker
+    if (host.isEmpty() || matchingIndexByIp(host) != -1)
         return false;
     Device dev;
-    dev.name = name.isEmpty() ? ip : name;
-    dev.ip = ip;
+    dev.name = name.isEmpty() ? host : name;
+    dev.ip = host;
+    dev.moonrakerPort = effectivePort;
     dev.status = QStringLiteral("connecting");
     devices_.append(dev);
     persist();
     touch();
-    // 手动添加先入表（connecting），探测补全机型字段后刷新。
-    probeAndAdd(ip, name);
+    // 手动添加先入表（connecting），立即探测 /server/info（多品牌
+    // Voron/Qidi/Sovol/MainsailOS 等无 Creality /info；真实局域网打印机的
+    // 活性由 HTTP 200 + Moonraker 特征字段确认，探测失败诚实保持离线）。
+    probeMoonrakerDevice(devices_.size() - 1, name);
     return true;
 }
 
@@ -398,6 +608,9 @@ void MoonrakerDeviceService::openStatusChannel()
     if (dev->isMoonraker) {
         moonrakerPoller_->start();
         pollMoonrakerStatus();
+        // 连接时刷新摄像头自动发现（/server/webcams/list）——URL 可能在
+        // 离线期间变更。
+        discoverMoonrakerWebcam(selectedIndex_);
         return;
     }
     ensureWebSocket();
@@ -434,8 +647,8 @@ void MoonrakerDeviceService::pollMoonrakerStatusForDevice(int realIndex)
         QUrl(moonrakerBase(target)
              + QStringLiteral("/printer/objects/query?"
                               "extruder=target,temperature&heater_bed=target,"
-                              "temperature&print_stats=filename,state&display_status="
-                              "progress"))};
+                              "temperature&print_stats=filename,state,layer,"
+                              "total_layer&display_status=progress"))};
     request.setTransferTimeout(2500);
     QNetworkReply *reply = manager_->get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply, devIp]() {
@@ -469,6 +682,12 @@ void MoonrakerDeviceService::pollMoonrakerStatusForDevice(int realIndex)
                                .value(QStringLiteral("progress"))
                                .toDouble(0)
                            * 100);
+        // 多品牌：layer/total_layer 为部分 Moonraker 分支（创想 K1 族等）
+        // 提供的可选字段——存在才读，通用 Moonraker 缺失时诚实保持 0。
+        if (stats.contains(QStringLiteral("layer")))
+            dev.currentLayer = stats.value(QStringLiteral("layer")).toInt();
+        if (stats.contains(QStringLiteral("total_layer")))
+            dev.totalLayer = stats.value(QStringLiteral("total_layer")).toInt();
         touch();
     });
 }
@@ -778,6 +997,12 @@ QString MoonrakerDeviceService::selectedDeviceTaskName() const
 {
     const Device *dev = selected();
     return dev ? dev->taskName : QString();
+}
+
+QString MoonrakerDeviceService::selectedDeviceCameraUrl() const
+{
+    const Device *dev = selected();
+    return dev ? dev->cameraUrl : QString();
 }
 
 // ── 遥测 getter（选中设备） ───────────────────────────────────────────────

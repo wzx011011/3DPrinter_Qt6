@@ -19,11 +19,17 @@ CxDialog {
     property string deviceIp: ""        // 预填 IP（从设备列表传入）
     property string deviceName: ""      // 设备名（显示用）
     property string accessCode: ""      // 用户输入的 access code（结果）
-    property int mqttPort: 8883         // MQTT 端口（默认 8883）
+    property int mqttPort: 0            // 连接端口（0 = 未选择，展示 defaultPort）
     property bool accepted_: false      // 是否确认连接
     // monitor-6: manual-add form mode (name / IP / access code) opened from
     // the MonitorPage "+ 手动添加" entry.
     property bool manualAddMode: false
+    // 多品牌解锁：moonraker 后端的手动添加 = 真实局域网打印机表单——
+    // 端口默认 7125（Moonraker API），访问码降为可选 API Key。
+    readonly property bool lanManualAdd: manualAddMode
+                                          && Backend.deviceBackendKind === "moonraker"
+    readonly property int defaultPort: Backend.deviceBackendKind === "moonraker"
+                                           ? 7125 : 8883
 
     signal connectRequested(string ip, string accessCode, int port)
     signal manualAddRequested(string name, string ip, string accessCode, int port)
@@ -50,9 +56,11 @@ CxDialog {
         // the title itself lives in the CxDialog header now)
         Text {
             Layout.fillWidth: true
-            text: root.manualAddMode
-                  ? qsTr("输入设备名称、IP 与局域网访问码以加入设备列表")
-                  : qsTr("输入局域网访问码以建立 MQTT 连接")
+            text: root.lanManualAdd
+                  ? qsTr("输入设备名称与局域网地址（可含端口，支持粘贴 http://IP:7125），加入后立即探测设备")
+                  : root.manualAddMode
+                        ? qsTr("输入设备名称、IP 与局域网访问码以加入设备列表")
+                        : qsTr("输入局域网访问码以建立 MQTT 连接")
             color: Theme.textSecondary
             font.pixelSize: Theme.fontSizeSM
             wrapMode: Text.WordWrap
@@ -71,7 +79,9 @@ CxDialog {
             CxTextField {
                 id: nameField
                 Layout.fillWidth: true
-                placeholderText: qsTr("例如：工作室 X1C")
+                // 多品牌：LAN 手动添加以机型命名（Voron / Qidi / Sovol / K1C…）
+                placeholderText: root.lanManualAdd ? qsTr("如 Voron 2.4 / K1C")
+                                                   : qsTr("例如：工作室 X1C")
                 selectByMouse: true
             }
         }
@@ -89,7 +99,10 @@ CxDialog {
                 id: ipField
                 Layout.fillWidth: true
                 text: root.deviceIp
-                placeholderText: "192.168.1.100"
+                // 多品牌：LAN 手动添加接受 host:port 与完整 URL（服务端解析）
+                placeholderText: root.lanManualAdd
+                                     ? qsTr("如 192.168.1.50 或 192.168.1.50:7125")
+                                     : "192.168.1.100"
                 selectByMouse: true
             }
         }
@@ -99,7 +112,8 @@ CxDialog {
             Layout.fillWidth: true
             spacing: Theme.spacingSM
             Text {
-                text: qsTr("局域网访问码")
+                text: root.lanManualAdd ? qsTr("访问码 / API Key（可选）")
+                                        : qsTr("局域网访问码")
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontSizeSM
             }
@@ -109,18 +123,25 @@ CxDialog {
                 // 占位符不含「>」：zh_CN.ts:175 对旧占位符的翻译把 XML 实体
                 // 双重转义成字面 “&gt;”（qsTr 返回译文即带出），且 .ts 不归本
                 // 单元所有——改写源串避开该字符后旧条目失配失效。
-                placeholderText: qsTr("请输入访问码")
+                placeholderText: root.lanManualAdd
+                                     ? qsTr("仅当设备开启 API Key 限流时填写")
+                                     : qsTr("请输入访问码")
                 selectByMouse: true
-                // 上游 ConnectPrinter.cpp:36 SetMaxLength(10)
+                // 上游 ConnectPrinter.cpp:36 SetMaxLength(10)；LAN 多品牌
+                // API Key 更长（Moonraker 32 位 hex），上限放宽到 64。
                 validator: RegularExpressionValidator {
-                    regularExpression: /[A-Za-z0-9 ]{0,10}/
+                    regularExpression: root.lanManualAdd
+                                           ? /[A-Za-z0-9\-_ ]{0,64}/
+                                           : /[A-Za-z0-9 ]{0,10}/
                 }
             }
             // 上游常驻两行提示（ConnectPrinter.cpp:53-59 “Settings > Network >
             // Access code” 两行 StaticText）；路径分隔用「→」规避 &gt; 转义链
             Text {
                 Layout.fillWidth: true
-                text: qsTr("可在打印机屏幕上找到访问码：\n设置 → 网络 → 局域网访问码")
+                text: root.lanManualAdd
+                          ? qsTr("Klipper / Moonraker 设备默认无需访问码，端口缺省 7125")
+                          : qsTr("可在打印机屏幕上找到访问码：\n设置 → 网络 → 局域网访问码")
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontSizeSM
                 wrapMode: Text.WordWrap
@@ -133,14 +154,14 @@ CxDialog {
             spacing: Theme.spacingMD
             visible: advancedToggle.checked
             Text {
-                text: qsTr("MQTT 端口")
+                text: root.lanManualAdd ? qsTr("Moonraker 端口") : qsTr("MQTT 端口")
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontSizeSM
             }
             CxTextField {
                 id: portField
                 Layout.preferredWidth: 80
-                text: root.mqttPort.toString()
+                text: (root.mqttPort > 0 ? root.mqttPort : root.defaultPort).toString()
                 selectByMouse: true
                 validator: IntValidator { bottom: 1; top: 65535 }
             }
@@ -173,12 +194,15 @@ CxDialog {
             CxButton {
                 text: root.manualAddMode ? qsTr("添加") : qsTr("连接")
                 cxStyle: CxButton.Style.Primary
+                // 多品牌：LAN 手动添加访问码可选（Moonraker 默认无鉴权）；
+                // Bambu/mock 路径仍要求访问码。
                 enabled: ipField.text.trim().length > 0 &&
-                         accessCodeField.text.trim().length > 0 &&
+                         (root.lanManualAdd ||
+                          accessCodeField.text.trim().length > 0) &&
                          (!root.manualAddMode || nameField.text.trim().length > 0)
                 onClicked: {
                     root.accessCode = accessCodeField.text.trim();
-                    root.mqttPort = parseInt(portField.text) || 8883;
+                    root.mqttPort = parseInt(portField.text) || root.defaultPort;
                     root.accepted_ = true;
                     if (root.manualAddMode) {
                         root.manualAddRequested(nameField.text.trim(), ipField.text.trim(),

@@ -305,7 +305,7 @@ private:
   QString m_aiModel = QStringLiteral("glm-5.3-flash");
   QString m_aiBaseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
   int m_aiPort = 27417;
-  QString m_deviceBackend = QStringLiteral("mock");
+  QString m_deviceBackend = QStringLiteral("moonraker");
   QString m_cloudBackend = QStringLiteral("mock");
   QString m_bootDeviceBackend = QStringLiteral("mock");
   QString m_bootCloudBackend = QStringLiteral("mock");

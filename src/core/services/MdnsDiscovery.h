@@ -25,6 +25,15 @@ class QUdpSocket;
 /// pure static functions so synthetic datagrams can drive the unit tests
 /// without any real network (mirrors the SSDP parser test pattern).
 ///
+/// Multi-brand (feature/lan-device-multibrand): besides the Creality
+/// instance pattern, the parser recognizes the standard generic Klipper
+/// ecosystem service types announced over the same enumeration query:
+/// - `_moonraker._tcp.local`  → serviceKind "moonraker", Moonraker API on
+///   the default port 7125 (instances may be `Voron24._moonraker._tcp.local`);
+/// - `_octoprint._tcp.local`  → serviceKind "octoprint", HTTP port hint 5000
+///   (OctoPi reverse-proxy serves 80). These carry isMoonraker=false — the
+///   OctoPrint API is a different protocol, no Moonraker endpoints assumed.
+///
 /// Scope: LAN only. No cloud discovery, no service registration.
 class MdnsDiscovery final : public QObject
 {
@@ -33,12 +42,20 @@ class MdnsDiscovery final : public QObject
   Q_PROPERTY(bool scanning READ scanning NOTIFY scanningChanged)
 
 public:
+  /// serviceKind values of the deviceFound() payload.
+  static const QString kKindCreality;
+  static const QString kKindMoonraker;
+  static const QString kKindOctoprint;
+
   struct CrealityService
   {
     QString instanceName;   // full PTR target, e.g. "_creality007125._tcp.local."
     QString typeCode;       // 2 digits ("00" = Moonraker capable)
     int moonrakerPort = 0;  // 4 digits, 0 when not parseable
     QHostAddress source;    // datagram source address (the printer's IP)
+    /// "creality" (default) | "moonraker" | "octoprint" — which protocol
+    /// family the PTR target advertises.
+    QString serviceKind;
   };
 
   explicit MdnsDiscovery(QObject *parent = nullptr);
@@ -61,10 +78,16 @@ public:
   /// Decode "_creality007125._tcp.local." → {typeCode "00", port 7125}.
   static bool decodeCrealityInstance(const QString &instanceName,
                                      QString *typeCode, int *moonrakerPort);
+  /// Classify a generic Klipper-ecosystem PTR target (multi-brand). Returns
+  /// true when \p ptrName contains a known generic service type; \p kind
+  /// receives "moonraker" or "octoprint" and \p port the protocol default
+  /// (7125 / 5000) when the name itself carries no port.
+  static bool classifyGenericService(const QString &ptrName, QString *kind,
+                                     int *port);
 
 signals:
-  /// One discovered Creality network printer (deduplicated by instance name):
-  /// {instanceName, typeCode, moonrakerPort, ip, isMoonraker}.
+  /// One discovered LAN printer (deduplicated by instance name):
+  /// {instanceName, typeCode, moonrakerPort, ip, isMoonraker, serviceKind}.
   void deviceFound(const QVariantMap &device);
   void discoveryFinished(int foundCount);
   void scanningChanged();

@@ -350,7 +350,35 @@
             <source>连接</source>
             <translation>连接</translation>
         </message>
-    </context>
+        <message>
+        <source>Klipper / Moonraker 设备默认无需访问码，端口缺省 7125</source>
+        <translation>Klipper / Moonraker 设备默认无需访问码，端口缺省 7125</translation>
+    </message>
+    <message>
+        <source>Moonraker 端口</source>
+        <translation>Moonraker 端口</translation>
+    </message>
+    <message>
+        <source>仅当设备开启 API Key 限流时填写</source>
+        <translation>仅当设备开启 API Key 限流时填写</translation>
+    </message>
+    <message>
+        <source>如 192.168.1.50 或 192.168.1.50:7125</source>
+        <translation>如 192.168.1.50 或 192.168.1.50:7125</translation>
+    </message>
+    <message>
+        <source>如 Voron 2.4 / K1C</source>
+        <translation>如 Voron 2.4 / K1C</translation>
+    </message>
+    <message>
+        <source>访问码 / API Key（可选）</source>
+        <translation>访问码 / API Key（可选）</translation>
+    </message>
+    <message>
+        <source>输入设备名称与局域网地址（可含端口，支持粘贴 http://IP:7125），加入后立即探测设备</source>
+        <translation>输入设备名称与局域网地址（可含端口，支持粘贴 http://IP:7125），加入后立即探测设备</translation>
+    </message>
+</context>
     <context>
         <name>AmsMaterialsViewModel</name>
         <message>
@@ -7889,7 +7917,27 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
             <source>全部标为已读</source>
             <translation>全部标为已读</translation>
         </message>
-    </context>
+        <message>
+        <source>切换到局域网模式</source>
+        <translation>切换到局域网模式</translation>
+    </message>
+    <message>
+        <source>切换后需重启应用生效</source>
+        <translation>切换后需重启应用生效</translation>
+    </message>
+    <message>
+        <source>已切换到真实局域网模式（Klipper / Moonraker / Creality LAN），重启应用后生效。</source>
+        <translation>已切换到真实局域网模式（Klipper / Moonraker / Creality LAN），重启应用后生效。</translation>
+    </message>
+    <message>
+        <source>未发现局域网打印机 — 点击『扫描设备』自动发现，或点击『+ 手动添加』输入 Klipper / Moonraker / Creality 局域网 IP（如 192.168.1.50:7125）</source>
+        <translation>未发现局域网打印机 — 点击『扫描设备』自动发现，或点击『+ 手动添加』输入 Klipper / Moonraker / Creality 局域网 IP（如 192.168.1.50:7125）</translation>
+    </message>
+    <message>
+        <source>设备后端</source>
+        <translation>设备后端</translation>
+    </message>
+</context>
     <context>
         <name>MoveSlider</name>
         <message>
@@ -10171,6 +10219,22 @@ This permanently removes the plugin folder.</source>
             <source>本地 Ollama (免密钥)</source>
             <translation>本地 Ollama (免密钥)</translation>
         </message>
+    <message>
+        <source>切换设备后端后需重启应用生效</source>
+        <translation>切换设备后端后需重启应用生效</translation>
+    </message>
+    <message>
+        <source>演示模式（本地模拟设备）</source>
+        <translation>演示模式（本地模拟设备）</translation>
+    </message>
+    <message>
+        <source>真实局域网（Klipper / Moonraker / Creality LAN）</source>
+        <translation>真实局域网（Klipper / Moonraker / Creality LAN）</translation>
+    </message>
+    <message>
+        <source>设备后端</source>
+        <translation>设备后端</translation>
+    </message>
 </context>
     <context>
         <name>PrepareContextMenus</name>

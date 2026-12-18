@@ -198,6 +198,9 @@ public:
   virtual bool selectedDeviceCameraRecording() const { return false; }
   virtual bool selectedDeviceCameraTimelapse() const { return false; }
   virtual bool selectedDeviceFilesystemSupported() const { return false; }
+  /// LAN 多品牌：Moonraker /server/webcams/list 自动发现的选中设备流地址
+  /// （绝对 URL；空 = 未发现摄像头 / 后端不支持自动发现）。
+  virtual QString selectedDeviceCameraUrl() const { return {}; }
   // 设备级打印状态（对齐上游 per-device 查询）
   virtual QString devicePrintStage(int) const { return {}; }
   virtual int devicePrintLayer(int) const { return 0; }

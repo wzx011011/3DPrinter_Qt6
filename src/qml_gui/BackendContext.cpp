@@ -206,9 +206,12 @@ BackendContext::BackendContext(QObject *parent)
   // feature/lan-printers L2：Device/Backend 装配开关（Cloud/Backend 先例）。
   {
     QSettings deviceBackendSettings;
+    // 多品牌解锁：出厂默认 moonraker（真实局域网 Klipper / Moonraker /
+    // Creality LAN），演示模式降为显式选择项——与 SettingsViewModel 的
+    // Device/Backend 回退一致（唯一装配点仍在此处二选一）。
     const QString backend = deviceBackendSettings
                                 .value(QStringLiteral("Device/Backend"),
-                                       QStringLiteral("mock"))
+                                       QStringLiteral("moonraker"))
                                 .toString();
     deviceBackendKind_ = (backend == QStringLiteral("moonraker"))
                              ? QStringLiteral("moonraker")

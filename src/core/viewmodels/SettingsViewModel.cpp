@@ -108,8 +108,12 @@ void SettingsViewModel::loadFromSettings()
   // Upgrade a legacy key against the saved address, never a later draft.
   m_aiKeyOrigin = s.value("aiKeyOrigin", OWzx::aiOrigin(m_aiBaseUrl)).toString();
   m_aiPort           = s.value("aiPort", 27417).toInt();
-  m_deviceBackend = s.value(QStringLiteral("Device/Backend")).toString() == QLatin1String("moonraker")
-      ? QStringLiteral("moonraker") : QStringLiteral("mock");
+  // 多品牌解锁（feature/lan-device-multibrand）：出厂默认真实局域网后端
+  // （Klipper / Moonraker / Creality LAN），演示模式降为显式选择项；缺失
+  // 键回退默认而非草稿成员（cancelPreferences 事务语义不变）。
+  m_deviceBackend = s.value(QStringLiteral("Device/Backend"), QStringLiteral("moonraker"))
+                        .toString() == QLatin1String("mock")
+      ? QStringLiteral("mock") : QStringLiteral("moonraker");
   m_cloudBackend = s.value(QStringLiteral("Cloud/Backend")).toString() == QLatin1String("creality")
       ? QStringLiteral("creality") : QStringLiteral("mock");
 }

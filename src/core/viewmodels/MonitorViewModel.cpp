@@ -230,6 +230,11 @@ bool MonitorViewModel::selectedDeviceFilesystemSupported() const
   return deviceService_ ? deviceService_->selectedDeviceFilesystemSupported() : false;
 }
 
+QString MonitorViewModel::selectedDeviceCameraUrl() const
+{
+  return deviceService_ ? deviceService_->selectedDeviceCameraUrl() : QString();
+}
+
 // ── Network ───────────────────────────────────────────────────
 
 bool MonitorViewModel::networkOnline() const
@@ -512,6 +517,11 @@ void MonitorViewModel::startCameraStream()
     cameraService_->updateForDevice(deviceService_->selectedDeviceIp(), deviceService_->selectedDeviceOnline());
     if (!existingUrl.isEmpty() && cameraService_->cameraUrl().isEmpty())
       cameraService_->setCameraUrl(existingUrl);
+    // LAN 多品牌：Moonraker 自动发现的摄像头 URL 优先——真实流地址来自
+    // /server/webcams/list，覆盖 updateForDevice 的 RTSP 推断。
+    const QString discovered = deviceService_->selectedDeviceCameraUrl().trimmed();
+    if (!discovered.isEmpty())
+      cameraService_->setCameraUrl(discovered);
   }
   cameraService_->startStream();
 }
@@ -538,7 +548,16 @@ void MonitorViewModel::switchCameraView()
 
 void MonitorViewModel::retryCameraConnection()
 {
-  if (cameraService_) cameraService_->retryConnection();
+  if (!cameraService_)
+    return;
+  // 与 startCameraStream 同语义：重试前刷新 Moonraker 自动发现的摄像头
+  // URL（选中设备可能已切换，旧 URL 不能延续）。
+  if (deviceService_) {
+    const QString discovered = deviceService_->selectedDeviceCameraUrl().trimmed();
+    if (!discovered.isEmpty())
+      cameraService_->setCameraUrl(discovered);
+  }
+  cameraService_->retryConnection();
 }
 
 void MonitorViewModel::takeCameraScreenshot()
