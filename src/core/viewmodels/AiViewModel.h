@@ -7,9 +7,14 @@
 // answer permission).
 //
 // Message entry shape (QVariantMap):
-//   kind: "user" | "assistant" | "tool" | "permission" | "error"
-//   text: user/assistant/error message text
+//   kind: "user" | "assistant" | "thinking" | "tool" | "permission" | "error"
+//   text: user/assistant/error/thinking message text
 //   streaming: bool (true while assistantDelta tokens are arriving)
+//   collapsed: bool (thinking card folded to a one-line "thought for Xs")
+//   startedMs / durationMs: thinking/tool timing for the done-state labels
+//   drafting / draftBytes / draftPreview: tool card live argument-draft state
+//     (true while the model streams the call's JSON arguments)
+//   stageText: tool card execution sub-stage line (e.g. CAD build stages)
 //   toolName / toolInput / toolOk / toolSummary : raw tool card fields
 //   toolLabel / toolDetail / riskText / readOnly : human-facing presentation
 //     fields (Chinese action name, plain-language parameter summary,
@@ -20,11 +25,12 @@
 //   callId / pending / granted : permission card fields
 //
 // The transcript lives in AiMessageListModel (QAbstractListModel). Streaming
-// token deltas update the streaming assistant row in place via dataChanged,
-// so the QtQuick ListView never destroys its delegates mid-stream (the old
-// QVariantList reset flung the view to the top on every token). The
-// QVariantList "messages" property stays for tests/API compatibility and is
-// composed from the same model rows -- single source of truth, no mirror.
+// token deltas (assistant text, thinking, tool draft progress) update the
+// target row in place via dataChanged, so the QtQuick ListView never destroys
+// its delegates mid-stream (the old QVariantList reset flung the view to the
+// top on every token). The QVariantList "messages" property stays for
+// tests/API compatibility and is composed from the same model rows -- single
+// source of truth, no mirror.
 //
 // QML only renders this state; all logic lives here and in the services.
 
@@ -61,6 +67,12 @@ class AiMessageListModel final : public QAbstractListModel {
     CallIdRole,
     PendingRole,
     GrantedRole,
+    CollapsedRole,
+    DurationMsRole,
+    DraftingRole,
+    DraftBytesRole,
+    DraftPreviewRole,
+    StageTextRole,
   };
   Q_ENUM(Role)
 
@@ -98,6 +110,11 @@ class AiViewModel final : public QObject {
   Q_PROPERTY(bool available READ available NOTIFY statusChanged)
   Q_PROPERTY(bool enabled READ enabled NOTIFY statusChanged)
   Q_PROPERTY(bool installed READ installed CONSTANT)
+  // Live activity relay from NativeAiAgentRuntime (phase/text/current round)
+  // for the header subtitle and the bottom live activity bar.
+  Q_PROPERTY(QString activityPhase READ activityPhase NOTIFY activityChanged)
+  Q_PROPERTY(QString activityText READ activityText NOTIFY activityChanged)
+  Q_PROPERTY(int turnDepth READ turnDepth NOTIFY activityChanged)
 
  public:
   explicit AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent = nullptr);
@@ -113,16 +130,23 @@ class AiViewModel final : public QObject {
   bool enabled() const { return enabled_; }
   bool installed() const { return true; }
   void setEnabled(bool enabled);
+  QString activityPhase() const { return service_ ? service_->activityPhase() : QString(); }
+  QString activityText() const { return service_ ? service_->activityText() : QString(); }
+  int turnDepth() const { return service_ ? service_->turnDepth() : 0; }
 
   Q_INVOKABLE bool sendMessage(const QString &text);
   Q_INVOKABLE void cancelTurn();
   Q_INVOKABLE void clearHistory();
   Q_INVOKABLE void answerPermission(int callId, bool allow);
+  // Fold/unfold the thinking card at `row` (delegate state lives in the model
+  // so ListView recycling never loses it while scrolling).
+  Q_INVOKABLE void toggleEntryExpanded(int row);
 
  signals:
   void messagesChanged();
   void messageCountChanged();
   void suggestionPromptsChanged();
+  void activityChanged();
   // busy/available/enabled transitions (turn start/end, runtime ready). The
   // per-token streaming path deliberately does NOT emit this or
   // messagesChanged: those updates go to the model row only so header
@@ -132,8 +156,18 @@ class AiViewModel final : public QObject {
  private:
   void appendEntry(const QVariantMap &entry);
   void finalizeStreamingBubble();
+  // Collapses the active streaming thinking row (auto-called at every turn
+  // boundary: assistant text, tool draft/use, permission, error, finish).
+  void finalizeStreamingThinking();
+  // Finalize every transient row state (streaming bubble/thinking, drafting
+  // tool cards) -- used by turnFinished/chatError so nothing stays stuck.
+  void settleStreamingRows();
   // Writes entry back to row and emits dataChanged(EntryRole + roles).
   bool patchEntry(int row, const QVariantMap &entry, const QList<int> &roles);
+
+  // In-memory cap on a live thinking row's text so huge reasoning traces
+  // never slow QML TextEdit layout (the newest tail is what the UI shows).
+  static constexpr int kMaxThinkingChars = 16 * 1024;
 
   OWzx::NativeAiAgentRuntime *service_ = nullptr;
   AiMessageListModel messageModel_;

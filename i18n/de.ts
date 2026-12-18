@@ -3587,6 +3587,34 @@ Aktivieren Sie die erforderlichen Optionen unter Druckereinstellungen → Bewegu
     <context>
         <name>ChatSidebar</name>
         <message>
+            <source>预览</source>
+            <translation>Vorschau</translation>
+        </message>
+        <message>
+            <source>完成 · %1s</source>
+            <translation>Fertig · %1s</translation>
+        </message>
+        <message>
+            <source>生成中...</source>
+            <translation>Wird erstellt...</translation>
+        </message>
+        <message>
+            <source>生成中 · %1 KB</source>
+            <translation>Erstellung · %1 KB</translation>
+        </message>
+        <message>
+            <source>思考过程</source>
+            <translation>Gedankenprozess</translation>
+        </message>
+        <message>
+            <source>已思考 %1s</source>
+            <translation>%1s nachgedacht</translation>
+        </message>
+        <message>
+            <source>正在思考...</source>
+            <translation>Denkt nach...</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="71" />
             <source>AI 助手</source>
             <translation>KI-Assistent</translation>
@@ -9842,6 +9870,38 @@ Instead von considering sie als multiple Objekte, should der Datei sein geladen 
     </context>
     <context>
         <name>OWzx::NativeAiAgentRuntime</name>
+        <message>
+            <source>正在运行参数化沙盒构建几何并渲染四视图...</source>
+            <translation>Parametrischer Sandbox-Build läuft, 4 Ansichten werden gerendert...</translation>
+        </message>
+        <message>
+            <source>等待确认操作...</source>
+            <translation>Warten auf Bestätigung...</translation>
+        </message>
+        <message>
+            <source>正在执行：%1...</source>
+            <translation>Wird ausgeführt: %1...</translation>
+        </message>
+        <message>
+            <source>正在准备工具：%1...</source>
+            <translation>Werkzeug wird vorbereitet: %1...</translation>
+        </message>
+        <message>
+            <source>正在生成回复...</source>
+            <translation>Antwort wird generiert...</translation>
+        </message>
+        <message>
+            <source>正在思考...</source>
+            <translation>Denkt nach...</translation>
+        </message>
+        <message>
+            <source>第 %1 轮 · 正在分析结果...</source>
+            <translation>Runde %1 · Ergebnisse werden analysiert...</translation>
+        </message>
+        <message>
+            <source>正在连接 AI 服务...</source>
+            <translation>Verbindung zum KI-Dienst wird hergestellt...</translation>
+        </message>
         <message>
             <source>AI 服务返回了空白或无效的响应</source>
             <translation>Der KI-Dienst hat eine leere oder ungültige Antwort zurückgegeben.</translation>

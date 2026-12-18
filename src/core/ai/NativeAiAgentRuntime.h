@@ -59,6 +59,22 @@ struct SseTurnParseResult
   bool hasError = false;
 };
 
+// Optional incremental stream hooks beyond plain text deltas. The runtime
+// wires them to Qt signals for the live activity experience (thinking
+// preview, tool-argument drafting progress). Existing callers keep passing a
+// bare text-delta lambda to the original feed() overload.
+struct SseStreamCallbacks
+{
+  std::function<void(const QString &delta)> onTextDelta;
+  std::function<void(const QString &delta)> onThinkingDelta;
+  // A tool call's name arrived and its JSON arguments start streaming.
+  std::function<void(const QString &id, const QString &name)> onToolDraftStarted;
+  // Throttled draft progress: accumulated UTF-8 argument bytes plus a short
+  // tail preview of the partial JSON (~last 240 chars).
+  std::function<void(const QString &id, const QString &name, int totalBytes,
+                     const QString &tailPreview)> onToolDraftDelta;
+};
+
 // Incremental Server-Sent Events parser for Anthropic Messages API
 // (/v1/messages with stream=true). Handles arbitrary byte-chunk boundaries,
 // text_delta streaming, and input_json_delta tool-use accumulation.
@@ -69,12 +85,13 @@ public:
 
   void reset();
   void feed(const QByteArray &chunk, const TextDeltaCallback &onTextDelta = {});
+  void feed(const QByteArray &chunk, const SseStreamCallbacks &callbacks);
   SseTurnParseResult finalize();
 
 private:
-  void processEventBlock(const QByteArray &block, const TextDeltaCallback &onTextDelta);
+  void processEventBlock(const QByteArray &block, const SseStreamCallbacks &callbacks);
   void handleDataJson(const QString &eventType, const QJsonObject &obj,
-                      const TextDeltaCallback &onTextDelta);
+                      const SseStreamCallbacks &callbacks);
 
   struct BlockState
   {
@@ -86,6 +103,9 @@ private:
     QString thinking;
     QString signature;
     QString redactedData;
+    // Tool-argument draft throttling state (input_json_delta events).
+    int draftBytes = 0;
+    int draftBytesEmitted = 0;
   };
 
   // Creates an implicit "thinking" block for providers that emit thinking
@@ -112,16 +132,21 @@ public:
 
   void reset();
   void feed(const QByteArray &chunk, const TextDeltaCallback &onTextDelta = {});
+  void feed(const QByteArray &chunk, const SseStreamCallbacks &callbacks);
   SseTurnParseResult finalize();
 
 private:
-  void processLine(const QByteArray &line, const TextDeltaCallback &onTextDelta);
+  void processLine(const QByteArray &line, const SseStreamCallbacks &callbacks);
 
   struct ToolAccum
   {
     QString id;
     QString name;
     QString rawArguments;
+    // Tool-argument draft throttling state (delta.tool_calls events).
+    bool draftStarted = false;
+    int draftBytes = 0;
+    int draftBytesEmitted = 0;
   };
 
   QByteArray m_buffer;
@@ -139,6 +164,13 @@ class NativeAiAgentRuntime final : public QObject
   Q_OBJECT
   Q_PROPERTY(bool running READ running NOTIFY stateChanged)
   Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
+  // Live turn activity for the chat sidebar: machine phase ("connecting",
+  // "thinking", "drafting_tool", "executing_tool", "streaming_text",
+  // "waiting_permission", "" when idle), a translated human-readable line
+  // for the bottom activity bar, and the current agent-loop round.
+  Q_PROPERTY(QString activityPhase READ activityPhase NOTIFY activityChanged)
+  Q_PROPERTY(QString activityText READ activityText NOTIFY activityChanged)
+  Q_PROPERTY(int turnDepth READ turnDepth NOTIFY activityChanged)
 
 public:
   static constexpr int kMaxAgentTurns = 24;
@@ -179,6 +211,9 @@ public:
   bool busy() const { return m_busy; }
   bool configured() const;
   int historySize() const { return m_history.size(); }
+  QString activityPhase() const { return m_activityPhase; }
+  QString activityText() const { return m_activityText; }
+  int turnDepth() const { return m_turnDepth; }
 
 public slots:
   bool start();
@@ -194,11 +229,17 @@ signals:
   void runtimeReady(const QString &versionInfo);
   void assistantDelta(const QString &delta);
   void assistantTextChanged(const QString &text);
+  void thinkingDelta(const QString &delta);
+  void toolDraftStarted(const QString &id, const QString &name);
+  void toolDraftProgress(const QString &id, const QString &name, int bytesReceived,
+                         const QString &preview);
+  void toolProgressText(const QString &id, const QString &stageText);
   void toolUseStarted(const QString &id, const QString &name, const QJsonObject &input);
   void toolUseFinished(const QString &id, bool ok, const QString &summary);
   void permissionRequested(int callId, const QString &tool, const QJsonObject &input);
   void turnFinished(bool isError, int durationMs, const QString &sessionId);
   void chatError(const QString &message);
+  void activityChanged();
 
 private:
   struct ConversationTurn
@@ -245,6 +286,10 @@ private:
   void abortActiveRequest();
   void settleCancelledToolCalls();
   bool isToolDestructive(const QString &toolName) const;
+  // Activity phase store; dedupes consecutive identical phases before
+  // emitting activityChanged so QML bindings stay quiet during a turn.
+  void setActivityPhase(const QString &phase, const QString &text);
+  QString friendlyToolLabel(const QString &toolName) const;
 
   AppToolRegistry *m_registry = nullptr;
   QNetworkAccessManager *m_nam = nullptr;
@@ -258,6 +303,12 @@ private:
   int m_nextPermissionCallId = 1;
   QString m_sessionId;
   QElapsedTimer m_turnTimer;
+  QString m_activityPhase;
+  QString m_activityText;
+  // First-delta guards so each phase transition happens exactly once per
+  // model call (thinking/text phases are level-based, not edge-based).
+  bool m_sawThinkingDelta = false;
+  bool m_sawAssistantDelta = false;
 
   QPointer<QNetworkReply> m_activeReply;
   AbortCallback m_activeTestAbort;

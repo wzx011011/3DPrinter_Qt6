@@ -3587,6 +3587,34 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
     <context>
         <name>ChatSidebar</name>
         <message>
+            <source>预览</source>
+            <translation>미리보기</translation>
+        </message>
+        <message>
+            <source>完成 · %1s</source>
+            <translation>완료 · %1s</translation>
+        </message>
+        <message>
+            <source>生成中...</source>
+            <translation>생성 중...</translation>
+        </message>
+        <message>
+            <source>生成中 · %1 KB</source>
+            <translation>생성 중 · %1 KB</translation>
+        </message>
+        <message>
+            <source>思考过程</source>
+            <translation>생각 과정</translation>
+        </message>
+        <message>
+            <source>已思考 %1s</source>
+            <translation>생각 완료 %1s</translation>
+        </message>
+        <message>
+            <source>正在思考...</source>
+            <translation>생각 중...</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="71" />
             <source>AI 助手</source>
             <translation>AI 도우미</translation>
@@ -25183,6 +25211,38 @@ ABS처럼 가장자리가 들뜨기 쉬운 재료를 출력할 때는 히팅 베
 </context>
     <context>
         <name>OWzx::NativeAiAgentRuntime</name>
+        <message>
+            <source>正在运行参数化沙盒构建几何并渲染四视图...</source>
+            <translation>파라메트릭 샌드박스로 형상을 빌드하고 4면도를 렌더링하는 중...</translation>
+        </message>
+        <message>
+            <source>等待确认操作...</source>
+            <translation>작업 확인 대기 중...</translation>
+        </message>
+        <message>
+            <source>正在执行：%1...</source>
+            <translation>실행 중: %1...</translation>
+        </message>
+        <message>
+            <source>正在准备工具：%1...</source>
+            <translation>도구 준비 중: %1...</translation>
+        </message>
+        <message>
+            <source>正在生成回复...</source>
+            <translation>응답 생성 중...</translation>
+        </message>
+        <message>
+            <source>正在思考...</source>
+            <translation>생각 중...</translation>
+        </message>
+        <message>
+            <source>第 %1 轮 · 正在分析结果...</source>
+            <translation>%1회차 · 결과 분석 중...</translation>
+        </message>
+        <message>
+            <source>正在连接 AI 服务...</source>
+            <translation>AI 서비스 연결 중...</translation>
+        </message>
         <message>
             <source>AI 服务返回了空白或无效的响应</source>
             <translation>AI 서비스에서 비어 있거나 유효하지 않은 응답을 반환했습니다.</translation>

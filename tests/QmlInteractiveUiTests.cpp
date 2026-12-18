@@ -448,6 +448,12 @@ private slots:
   // bound and at 320, double-click resets to 360, and the floating prepare
   // toolbar stays clear of the widened overlay throughout; zero QML errors.
   void aiChatDrawerResizeHandleClampsAndKeepsToolbarClear();
+  // AI live process experience (window level): a staged SSE turn drives the
+  // bottom live activity bar (visible while busy, hidden when idle), the
+  // thinking card streams then auto-collapses and toggles on click, and the
+  // tool card upgrades draft -> executed as ONE card without resetting the
+  // pinned scroll position; zero QML errors.
+  void aiLiveActivityThinkingAndDraftCardsFlow();
   // OWZX_UI_NATIVE_METAL=1 adds Cocoa/Metal pixel assertions to this flow.
   void paintClippingViewport();
   void cadModelingTimelineAndProviderPresets();
@@ -9748,6 +9754,231 @@ void QmlInteractiveUiTests::aiChatDrawerResizeHandleClampsAndKeepsToolbarClear()
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
   releaseMainWindow(window);
+}
+
+void QmlInteractiveUiTests::aiLiveActivityThinkingAndDraftCardsFlow()
+{
+  dismissInheritedNotifications();
+  QmlScriptErrorCapture scriptErrors;
+
+  auto *settings = backend_->settingsViewModel();
+  auto *aiVm = backend_->aiViewModel();
+  auto *aiRuntime = backend_->findChild<OWzx::NativeAiAgentRuntime *>();
+  QVERIFY(settings && aiVm && aiRuntime);
+
+  const auto prevEnabled = settings->property("aiEnabled");
+  const auto prevUrl = settings->property("aiBaseUrl");
+  const auto prevModel = settings->property("aiModel");
+  const auto prevKey = settings->property("aiApiKey");
+  const auto prevDirtyChoice = backend_->dirtyProjectChoice();
+
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  const auto cleanup = qScopeGuard([&] {
+    aiRuntime->setRequestSenderForTest({});
+    QMetaObject::invokeMethod(aiVm, "clearHistory");
+    backend_->setDirtyProjectChoice(2);
+    backend_->topbarNewProject();
+    backend_->setDirtyProjectChoice(prevDirtyChoice);
+    window->setProperty("aiChatOpen", false);
+    settings->setProperty("aiEnabled", prevEnabled);
+    settings->setProperty("aiBaseUrl", prevUrl);
+    settings->setProperty("aiModel", prevModel);
+    settings->setProperty("aiApiKey", prevKey);
+    releaseMainWindow(window);
+  });
+
+  const auto find = [&](const QString &name) {
+    return namedVisualChild(window->contentItem(), name);
+  };
+
+  // Clean workspace + enabled AI + open drawer. The loopback /v1/messages
+  // base keeps the runtime keyless-configured (Anthropic protocol) so the
+  // staged SSE sender below needs no credentials.
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  settings->setProperty("aiEnabled", true);
+  settings->setProperty("aiBaseUrl", QStringLiteral("http://127.0.0.1:8080/v1/messages"));
+  settings->setProperty("aiModel", QStringLiteral("glm-5.3-flash"));
+  QMetaObject::invokeMethod(aiVm, "clearHistory");
+  window->setProperty("aiChatOpen", true);
+  QTRY_VERIFY_WITH_TIMEOUT(window->property("aiChatOpen").toBool(), 5000);
+  QTRY_VERIFY_WITH_TIMEOUT(find(QStringLiteral("aiChatCloseButton")) != nullptr, 5000);
+
+  // Staged sender: each round-1 SSE stage lands on its own event-loop turn so
+  // the QML side repaints between thinking / drafting / executing phases.
+  int round = 0;
+  auto *runtimeForTimers = aiRuntime;
+  const QString bigArgs = QStringLiteral("{\"detail\":true,\"note\":\"%1\"}")
+                              .arg(QString(2600, QLatin1Char('x')));
+  const QByteArray draftArgsChunk =
+      "event: content_block_delta\n"
+      "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\""
+      + bigArgs.toUtf8().replace("\\", "\\\\").replace("\"", "\\\"") + "\"}}\n\n";
+  const QList<QByteArray> round1Chunks = {
+      // Stage A: thinking streams.
+      "event: content_block_start\n"
+      "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n"
+      "event: content_block_delta\n"
+      "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"先想形状与比例\"}}\n\n",
+      // Stage B: the tool name arrives -> live drafting card opens.
+      "event: content_block_start\n"
+      "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_ui1\",\"name\":\"get_app_state\",\"input\":{}}}\n\n",
+      // Stage C/D: the argument JSON streams in two big partials.
+      draftArgsChunk,
+      "event: content_block_delta\n"
+      "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"}\"}}\n\n"
+      "event: message_delta\n"
+      "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
+  };
+  aiRuntime->setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+          -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        const int cur = ++round;
+        for (int i = 0; i < (cur == 1 ? round1Chunks.size() : 1); ++i) {
+          const bool lastStage = i == (cur == 1 ? round1Chunks.size() : 1) - 1;
+          QByteArray chunk;
+          if (cur == 1) {
+            chunk = round1Chunks.at(i);
+          } else {
+            // Round 2: streaming text answer.
+            chunk = "event: content_block_start\n"
+                    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+                    "event: content_block_delta\n"
+                    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"状态良好，一切正常\"}}\n\n"
+                    "event: message_delta\n"
+                    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n";
+          }
+          QTimer::singleShot(40 * (i + 1), runtimeForTimers,
+                             [onChunk, onFinished, chunk, lastStage]() {
+                               onChunk(chunk);
+                               if (lastStage)
+                                 onFinished(200, {});
+                             });
+        }
+        return {};
+      });
+
+  // Model helpers: entry map lookup through the exposed roles.
+  auto *model = aiVm->property("messageModel").value<QAbstractListModel *>();
+  QVERIFY(model != nullptr);
+  const auto roleFor = [&](const char *name) -> int {
+    const auto roles = model->roleNames();
+    for (auto it = roles.cbegin(); it != roles.cend(); ++it)
+      if (it.value() == name)
+        return it.key();
+    return -1;
+  };
+  const int entryRole = roleFor("entry");
+  const auto entryAt = [&](int row) {
+    return model->index(row, 0).data(entryRole).toMap();
+  };
+  QSignalSpy resetSpy(model, &QAbstractListModel::modelReset);
+
+  // Flush any queued runtimeReady banner deterministically, then start from a
+  // guaranteed-empty transcript so row indices below are stable.
+  QTRY_VERIFY_WITH_TIMEOUT(aiVm->property("available").toBool(), 10000);
+  QMetaObject::invokeMethod(aiVm, "clearHistory");
+  QTRY_VERIFY_WITH_TIMEOUT(model->rowCount() == 0, 5000);
+
+  bool ok = false;
+  QVERIFY(QMetaObject::invokeMethod(aiVm, "sendMessage", Q_RETURN_ARG(bool, ok),
+                                    Q_ARG(QString, QStringLiteral("查看当前状态"))));
+  QVERIFY(ok);
+
+  // While busy: the live activity bar shows, the phase text is live, and the
+  // message list stays pinned to the bottom (no reset-to-top fling).
+  auto *activityBar = find(QStringLiteral("aiLiveActivityBar"));
+  QTRY_VERIFY_WITH_TIMEOUT(activityBar != nullptr && activityBar->isVisible(), 5000);
+  auto *listView = find(QStringLiteral("aiMessageListView"));
+  QVERIFY(listView != nullptr);
+  // Same stickiness slack as ChatSidebar's stickToBottom (Theme.spacingXXL).
+  constexpr qreal kStickSlack = 24.0;
+  const auto pinnedToBottom = [&]() {
+    return listView->property("contentY").toReal()
+        >= listView->property("contentHeight").toReal()
+               - listView->height() - kStickSlack;
+  };
+  QVERIFY2(pinnedToBottom(), "message list must stay pinned while busy");
+  QVERIFY2(!aiVm->property("activityText").toString().isEmpty(),
+           "activity text must be live while busy");
+
+  // Thinking card streams, then the tool draft auto-collapses it. Rows are
+  // discovered dynamically (banner rows must never shift the assertions).
+  int thinkingRow = -1;
+  int toolRow = -1;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      [&]() {
+        for (int i = 0; i < model->rowCount(); ++i) {
+          const QString kind = entryAt(i).value(QStringLiteral("kind")).toString();
+          if (kind == QLatin1String("thinking"))
+            thinkingRow = i;
+          if (kind == QLatin1String("tool")
+              && entryAt(i).value(QStringLiteral("drafting")).toBool())
+            toolRow = i;
+        }
+        return thinkingRow >= 0 && toolRow >= 0;
+      }(),
+      5000);
+  auto *thinkingCard =
+      find(QStringLiteral("aiThinkingCard_%1").arg(thinkingRow));
+  QVERIFY(thinkingCard != nullptr && thinkingCard->isVisible());
+  // The tool card opens in the drafting state with live KB bytes.
+  auto *toolCard = find(QStringLiteral("aiToolCard_%1").arg(toolRow));
+  QVERIFY(toolCard != nullptr && toolCard->isVisible());
+  QTRY_VERIFY_WITH_TIMEOUT(
+      entryAt(toolRow).value(QStringLiteral("draftBytes")).toInt() >= 2000, 5000);
+  // The thinking row auto-collapsed the moment drafting started.
+  QVERIFY(entryAt(thinkingRow).value(QStringLiteral("collapsed")).toBool());
+  QVERIFY2(!entryAt(thinkingRow).value(QStringLiteral("streaming")).toBool(),
+           "thinking row must stop streaming once drafting starts");
+
+  // Still busy (the staged turn has not finished): bar remains visible.
+  QVERIFY(activityBar->isVisible());
+  QVERIFY2(pinnedToBottom(), "message list must stay pinned during drafting");
+
+  // Turn completes: bar hides, exactly ONE tool card upgraded in place, ok.
+  QTRY_VERIFY_WITH_TIMEOUT(!aiVm->property("busy").toBool(), 15000);
+  QTRY_VERIFY_WITH_TIMEOUT(!activityBar->isVisible(), 5000);
+  QTRY_VERIFY_WITH_TIMEOUT(entryAt(toolRow).value(QStringLiteral("toolOk")).toBool(), 5000);
+  QVERIFY2(!entryAt(toolRow).value(QStringLiteral("drafting")).toBool(),
+           "tool card must leave the drafting state after execution");
+  int toolRows = 0;
+  QString assistantText;
+  for (int i = 0; i < model->rowCount(); ++i) {
+    const QString kind = entryAt(i).value(QStringLiteral("kind")).toString();
+    if (kind == QLatin1String("tool"))
+      ++toolRows;
+    if (kind == QLatin1String("assistant"))
+      assistantText = entryAt(i).value(QStringLiteral("text")).toString();
+  }
+  QCOMPARE(toolRows, 1);
+  QCOMPARE(assistantText, QStringLiteral("状态良好，一切正常"));
+  QCOMPARE(resetSpy.size(), 0);
+  QVERIFY2(pinnedToBottom(), "message list must stay pinned after the turn");
+
+  // Click the thinking card header to expand, click again to fold. Heights
+  // are compared against the folded height measured after the auto-collapse.
+  const qreal foldedHeight = thinkingCard->height();
+  QVERIFY(foldedHeight > 0);
+  auto *thinkingToggle =
+      find(QStringLiteral("aiThinkingToggle_%1").arg(thinkingRow));
+  QVERIFY(thinkingToggle != nullptr);
+  QVERIFY(clickItemCenter(window, thinkingToggle));
+  QTRY_VERIFY_WITH_TIMEOUT(
+      !entryAt(thinkingRow).value(QStringLiteral("collapsed")).toBool(), 5000);
+  QVERIFY(thinkingCard->height() > foldedHeight);
+  QVERIFY(clickItemCenter(window, thinkingToggle));
+  QTRY_VERIFY_WITH_TIMEOUT(
+      entryAt(thinkingRow).value(QStringLiteral("collapsed")).toBool(), 5000);
+  QVERIFY(thinkingCard->height() <= foldedHeight + 1);
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
 }
 
 namespace {

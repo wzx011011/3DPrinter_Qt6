@@ -16,6 +16,14 @@ Rectangle {
     readonly property bool isAvailable: aiVm ? Boolean(aiVm.available) : false
     readonly property bool isEnabled: aiVm ? Boolean(aiVm.enabled) : false
     readonly property bool needsApiKey: !!(Backend && Backend.aiControlActive) && !root.isEnabled
+    // 忙碌起点（供底部活动条计时）；忙碌结束清零。
+    property real busyStartedAtMs: 0
+    onIsBusyChanged: {
+        if (root.isBusy)
+            root.busyStartedAtMs = Date.now()
+        else
+            root.busyStartedAtMs = 0
+    }
 
     function focusAssistant() {
         if (root.needsApiKey)
@@ -68,12 +76,21 @@ Rectangle {
                 spacing: Theme.spacingSM
 
                 Rectangle {
+                    id: headerStatusDot
                     width: Theme.spacingMD
                     height: Theme.spacingMD
                     radius: Theme.radiusSM
                     color: root.isBusy
                            ? Theme.statusWarning
                            : (root.isAvailable ? Theme.statusSuccess : Theme.textDisabled)
+                    // 呼吸提示：忙碌时状态点轻微脉动，静置时保持不透明。
+                    SequentialAnimation on opacity {
+                        running: root.isBusy
+                        loops: Animation.Infinite
+                        NumberAnimation { from: 1.0; to: 0.35; duration: 900; easing.type: Easing.InOutSine }
+                        NumberAnimation { from: 0.35; to: 1.0; duration: 900; easing.type: Easing.InOutSine }
+                        onRunningChanged: if (!running) headerStatusDot.opacity = 1.0
+                    }
                 }
 
                 ColumnLayout {
@@ -93,11 +110,12 @@ Rectangle {
                     Text {
                         Layout.fillWidth: true
                         text: root.isBusy
-                              ? qsTr("处理中...")
+                              ? ((root.aiVm && String(root.aiVm.activityText || "").length > 0)
+                                 ? root.aiVm.activityText : qsTr("处理中..."))
                               : (root.isAvailable ? qsTr("就绪") : qsTr("未配置"))
                         color: Theme.textTertiary
                         font.pixelSize: Theme.fontSizeSM
-                        wrapMode: Text.Wrap
+                        elide: Text.ElideRight
                     }
                 }
 
@@ -251,6 +269,7 @@ Rectangle {
             // Live conversation list
             ListView {
                 id: messageView
+                objectName: "aiMessageListView"
                 anchors.fill: parent
                 anchors.leftMargin: Theme.spacingMD
                 anchors.rightMargin: Theme.spacingMD
@@ -293,12 +312,19 @@ Rectangle {
                 delegate: Item {
                     id: msgRow
                     required property int index
-                    // 热路径（kind/text/streaming）用扁平角色直绑；其余字段
-                    // 走整行 entry 映射（toolOk 缺省保持 undefined 语义）。
+                    // 热路径（kind/text/streaming/thinking/drafting）用扁平角色
+                    // 直绑；其余字段走整行 entry 映射（toolOk 缺省保持
+                    // undefined 语义）。
                     required property var entry
                     required property string kind
                     required property string text
                     required property bool streaming
+                    required property bool collapsed
+                    required property real durationMs
+                    required property bool drafting
+                    required property int draftBytes
+                    required property string draftPreview
+                    required property string stageText
                     readonly property string entryKind: String(kind)
                     readonly property string entryText: String(text)
                     readonly property bool entryStreaming: Boolean(streaming)
@@ -373,15 +399,139 @@ Rectangle {
                             }
                         }
 
-                        // Tool execution card (collapsible details)
+                        // Streaming thinking / reasoning card（可折叠思考卡）
+                        // 生成中：内嵌实时滚动预览；结束：自动折叠为“已思考
+                        // X.Xs”一行，点击头部可展开完整推理文本。
+                        Rectangle {
+                            id: thinkingCard
+                            objectName: "aiThinkingCard_" + msgRow.index
+                            readonly property string headerLabel: msgRow.entryStreaming
+                                ? qsTr("正在思考...")
+                                : (msgRow.durationMs >= 100
+                                   ? qsTr("已思考 %1s").arg((msgRow.durationMs / 1000).toFixed(1))
+                                   : qsTr("思考过程"))
+
+                            visible: msgRow.entryKind === "thinking"
+                            Layout.fillWidth: true
+                            implicitHeight: thinkingCol.implicitHeight + Theme.spacingSM * 2
+                            radius: Theme.radiusMD
+                            color: Theme.bgInset
+                            border.width: 1
+                            border.color: msgRow.entryStreaming ? Theme.accent : Theme.borderSubtle
+
+                            ColumnLayout {
+                                id: thinkingCol
+                                anchors.fill: parent
+                                anchors.margins: Theme.spacingSM
+                                spacing: Theme.spacingXS
+
+                                Item {
+                                    objectName: "aiThinkingToggle_" + msgRow.index
+                                    Layout.fillWidth: true
+                                    implicitHeight: thinkingLabel.implicitHeight
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        spacing: Theme.spacingSM
+
+                                        Rectangle {
+                                            id: thinkingStatusDot
+                                            width: Theme.spacingSM
+                                            height: Theme.spacingSM
+                                            radius: width / 2
+                                            color: msgRow.entryStreaming ? Theme.accent : Theme.borderSubtle
+                                            SequentialAnimation on opacity {
+                                                running: msgRow.entryStreaming
+                                                loops: Animation.Infinite
+                                                NumberAnimation { to: 0.3; duration: 700; easing.type: Easing.InOutSine }
+                                                NumberAnimation { to: 1.0; duration: 700; easing.type: Easing.InOutSine }
+                                                onRunningChanged: if (!running) thinkingStatusDot.opacity = 1.0
+                                            }
+                                        }
+
+                                        Text {
+                                            id: thinkingLabel
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            text: thinkingCard.headerLabel
+                                            color: msgRow.entryStreaming ? Theme.textSecondary : Theme.textTertiary
+                                            font.pixelSize: Theme.fontSizeXS
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Text {
+                                            text: msgRow.collapsed ? "▸" : "▾"
+                                            color: Theme.textTertiary
+                                            font.pixelSize: Theme.fontSizeSM
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        enabled: !msgRow.entryStreaming
+                                        onClicked: if (root.aiVm) root.aiVm.toggleEntryExpanded(msgRow.index)
+                                    }
+                                }
+
+                                // 生成中：只保留尾部实时预览（≤72px、底对齐、
+                                // 不滚动不抖动）。
+                                TextEdit {
+                                    visible: msgRow.entryStreaming
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: Math.min(72, implicitHeight)
+                                    readOnly: true
+                                    text: msgRow.entryText
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontSizeXS
+                                    wrapMode: TextEdit.Wrap
+                                    verticalAlignment: TextEdit.AlignBottom
+                                    clip: true
+                                }
+
+                                // 已结束且展开：完整可读推理文本。
+                                TextEdit {
+                                    visible: !msgRow.entryStreaming && !msgRow.collapsed
+                                    Layout.fillWidth: true
+                                    readOnly: true
+                                    selectByMouse: true
+                                    text: msgRow.entryText
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontSizeXS
+                                    wrapMode: TextEdit.Wrap
+                                }
+                            }
+                        }
+
+                        // Tool execution card (collapsible details) — three
+                        // live states: drafting (args streaming in), running,
+                        // finished (with duration).
                         Rectangle {
                             id: toolCard
+                            objectName: "aiToolCard_" + msgRow.index
                             property bool expanded: false
+                            property bool previewExpanded: false
+                            readonly property bool isDrafting: msgRow.drafting
                             readonly property bool hasFinished: msgRow.entry.toolOk !== undefined
                             readonly property bool toolSucceeded: Boolean(msgRow.entry.toolOk)
                             readonly property string labelText: String(msgRow.entry.toolLabel || msgRow.entry.toolName || "")
                             readonly property string detailText: String(msgRow.entry.toolDetail || "")
                             readonly property string resultText: String(msgRow.entry.toolResult || msgRow.entry.toolSummary || "")
+                            readonly property string statusBadge: toolCard.isDrafting
+                                ? (msgRow.draftBytes > 0
+                                   ? qsTr("生成中 · %1 KB").arg((msgRow.draftBytes / 1024).toFixed(1))
+                                   : qsTr("生成中..."))
+                                : (!toolCard.hasFinished
+                                   ? qsTr("执行中")
+                                   : (!toolCard.toolSucceeded
+                                      ? qsTr("失败")
+                                      : (msgRow.durationMs >= 100
+                                         ? qsTr("完成 · %1s").arg((msgRow.durationMs / 1000).toFixed(1))
+                                         : qsTr("完成"))))
+                            readonly property color statusColor: toolCard.isDrafting
+                                ? Theme.accent
+                                : (!toolCard.hasFinished
+                                   ? Theme.statusWarning
+                                   : (toolCard.toolSucceeded ? Theme.statusSuccess : Theme.statusError))
 
                             visible: msgRow.entryKind === "tool"
                             Layout.fillWidth: true
@@ -389,9 +539,11 @@ Rectangle {
                             radius: Theme.radiusMD
                             color: Theme.bgInset
                             border.width: 1
-                            border.color: toolCard.hasFinished
-                                          ? (toolCard.toolSucceeded ? Theme.borderSubtle : Theme.statusError)
-                                          : Theme.statusWarning
+                            border.color: toolCard.isDrafting
+                                          ? Theme.accent
+                                          : (toolCard.hasFinished
+                                             ? (toolCard.toolSucceeded ? Theme.borderSubtle : Theme.statusError)
+                                             : Theme.statusWarning)
 
                             ColumnLayout {
                                 id: toolCol
@@ -404,12 +556,18 @@ Rectangle {
                                     spacing: Theme.spacingSM
 
                                     Rectangle {
+                                        id: toolStatusDot
                                         width: Theme.spacingSM
                                         height: Theme.spacingSM
                                         radius: Theme.radiusXS
-                                        color: toolCard.hasFinished
-                                               ? (toolCard.toolSucceeded ? Theme.statusSuccess : Theme.statusError)
-                                               : Theme.statusWarning
+                                        color: toolCard.statusColor
+                                        SequentialAnimation on opacity {
+                                            running: toolCard.isDrafting
+                                            loops: Animation.Infinite
+                                            NumberAnimation { to: 0.3; duration: 700; easing.type: Easing.InOutSine }
+                                            NumberAnimation { to: 1.0; duration: 700; easing.type: Easing.InOutSine }
+                                            onRunningChanged: if (!running) toolStatusDot.opacity = 1.0
+                                        }
                                     }
 
                                     Text {
@@ -422,13 +580,17 @@ Rectangle {
                                     }
 
                                     Text {
-                                        text: toolCard.hasFinished
-                                              ? (toolCard.toolSucceeded ? qsTr("完成") : qsTr("失败"))
-                                              : qsTr("执行中")
-                                        color: toolCard.hasFinished
-                                               ? (toolCard.toolSucceeded ? Theme.statusSuccess : Theme.statusError)
-                                               : Theme.statusWarning
+                                        text: toolCard.statusBadge
+                                        color: toolCard.statusColor
                                         font.pixelSize: Theme.fontSizeXS
+                                    }
+
+                                    CxButton {
+                                        visible: toolCard.isDrafting && msgRow.draftPreview.length > 0
+                                        text: toolCard.previewExpanded ? qsTr("收起") : qsTr("预览")
+                                        cxStyle: CxButton.Style.Chip
+                                        compact: true
+                                        onClicked: toolCard.previewExpanded = !toolCard.previewExpanded
                                     }
 
                                     CxButton {
@@ -447,6 +609,31 @@ Rectangle {
                                     color: Theme.textSecondary
                                     font.pixelSize: Theme.fontSizeXS
                                     wrapMode: Text.Wrap
+                                }
+
+                                // 执行中阶段行（CAD 沙盒构建 / 四视图渲染等）。
+                                Text {
+                                    visible: !toolCard.isDrafting && !toolCard.hasFinished
+                                             && msgRow.stageText.length > 0
+                                    Layout.fillWidth: true
+                                    text: msgRow.stageText
+                                    color: Theme.statusWarning
+                                    font.pixelSize: Theme.fontSizeXS
+                                    wrapMode: Text.Wrap
+                                }
+
+                                // 生成中：参数 JSON 尾部实时预览（等宽两行）。
+                                Text {
+                                    visible: toolCard.isDrafting && toolCard.previewExpanded
+                                             && msgRow.draftPreview.length > 0
+                                    Layout.fillWidth: true
+                                    text: msgRow.draftPreview
+                                    color: Theme.textTertiary
+                                    font.pixelSize: Theme.fontSizeXS
+                                    font.family: Theme.fontMono
+                                    maximumLineCount: 2
+                                    wrapMode: Text.Wrap
+                                    elide: Text.ElideRight
                                 }
 
                                 Text {
@@ -564,6 +751,87 @@ Rectangle {
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // ── Live activity bar（底部实时活动条）─────────────────────────────
+        // 发送即刻出现：呼吸陶土指示点 + 当前阶段文案 + 计时 + 紧凑停止。
+        Rectangle {
+            id: activityBar
+            objectName: "aiLiveActivityBar"
+            readonly property real busyStartedAtMs: root.busyStartedAtMs
+            property string elapsedText: "0.0s"
+
+            visible: root.isBusy && !root.needsApiKey
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spacingMD
+            Layout.rightMargin: Theme.spacingMD
+            Layout.bottomMargin: visible ? Theme.spacingSM : 0
+            implicitHeight: activityRow.implicitHeight + Theme.spacingSM * 2
+            radius: Theme.radiusMD
+            color: Theme.bgInset
+            border.width: 1
+            border.color: Theme.borderSubtle
+
+            Timer {
+                running: root.isBusy && activityBar.visible
+                interval: 200
+                repeat: true
+                triggeredOnStart: true
+                onTriggered: {
+                    if (activityBar.busyStartedAtMs > 0)
+                        activityBar.elapsedText =
+                            ((Date.now() - activityBar.busyStartedAtMs) / 1000).toFixed(1) + "s"
+                }
+            }
+
+            RowLayout {
+                id: activityRow
+                anchors.fill: parent
+                anchors.margins: Theme.spacingSM
+                anchors.leftMargin: Theme.spacingMD
+                anchors.rightMargin: Theme.spacingSM
+                spacing: Theme.spacingSM
+
+                Rectangle {
+                    id: activityStatusDot
+                    width: Theme.spacingSM
+                    height: Theme.spacingSM
+                    radius: width / 2
+                    color: Theme.accent
+                    SequentialAnimation on opacity {
+                        running: activityBar.visible
+                        loops: Animation.Infinite
+                        NumberAnimation { to: 0.3; duration: 700; easing.type: Easing.InOutSine }
+                        NumberAnimation { to: 1.0; duration: 700; easing.type: Easing.InOutSine }
+                        onRunningChanged: if (!running) activityStatusDot.opacity = 1.0
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: (root.aiVm && String(root.aiVm.activityText || "").length > 0)
+                          ? root.aiVm.activityText : qsTr("处理中...")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSizeSM
+                    elide: Text.ElideRight
+                }
+
+                Text {
+                    text: activityBar.elapsedText
+                    color: Theme.textTertiary
+                    font.pixelSize: Theme.fontSizeXS
+                    font.family: Theme.fontMono
+                }
+
+                CxButton {
+                    objectName: "aiLiveActivityStopButton"
+                    text: qsTr("停止")
+                    cxStyle: CxButton.Style.Danger
+                    compact: true
+                    onClicked: if (root.aiVm) root.aiVm.cancelTurn()
                 }
             }
         }

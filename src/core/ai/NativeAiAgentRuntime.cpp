@@ -2,6 +2,7 @@
 
 #include "core/ai/AppToolRegistry.h"
 #include "core/ai/AiEndpoint.h"
+#include "core/viewmodels/AiMessageDecorate.h"
 
 #include <QHostAddress>
 #include <QJsonDocument>
@@ -58,6 +59,19 @@ QJsonObject parseObjectOrWrapRaw(const QString &raw)
   if (err.error == QJsonParseError::NoError && doc.isObject())
     return doc.object();
   return {};
+}
+
+// Tool-argument draft progress throttling: emit the first chunk immediately,
+// then only every kDraftEmitByteInterval accumulated bytes, or at a newline
+// after at least kDraftEmitNewlineMinBytes, so streaming a large CAD script
+// produces a smooth KB counter without flooding Qt signals per token.
+constexpr int kDraftEmitByteInterval = 256;
+constexpr int kDraftEmitNewlineMinBytes = 128;
+constexpr int kDraftPreviewTailChars = 240;
+
+QString draftTailPreview(const QString &raw)
+{
+  return raw.length() > kDraftPreviewTailChars ? raw.right(kDraftPreviewTailChars) : raw;
 }
 
 // Some local servers ignore stream=true and send one complete message.
@@ -193,6 +207,13 @@ void AnthropicSseParser::reset()
 
 void AnthropicSseParser::feed(const QByteArray &chunk, const TextDeltaCallback &onTextDelta)
 {
+  SseStreamCallbacks callbacks;
+  callbacks.onTextDelta = onTextDelta;
+  feed(chunk, callbacks);
+}
+
+void AnthropicSseParser::feed(const QByteArray &chunk, const SseStreamCallbacks &callbacks)
+{
   if (chunk.isEmpty())
     return;
   m_buffer.append(chunk);
@@ -204,12 +225,12 @@ void AnthropicSseParser::feed(const QByteArray &chunk, const TextDeltaCallback &
     const QByteArray block = m_buffer.left(sep);
     m_buffer.remove(0, sep + 2);
     if (!block.trimmed().isEmpty())
-      processEventBlock(block, onTextDelta);
+      processEventBlock(block, callbacks);
   }
 }
 
 void AnthropicSseParser::processEventBlock(const QByteArray &block,
-                                           const TextDeltaCallback &onTextDelta)
+                                           const SseStreamCallbacks &callbacks)
 {
   QString eventType;
   QByteArray dataPayload;
@@ -233,7 +254,7 @@ void AnthropicSseParser::processEventBlock(const QByteArray &block,
   const QJsonDocument doc = QJsonDocument::fromJson(dataPayload, &parseErr);
   if (parseErr.error != QJsonParseError::NoError || !doc.isObject())
     return;
-  handleDataJson(eventType, doc.object(), onTextDelta);
+  handleDataJson(eventType, doc.object(), callbacks);
 }
 
 AnthropicSseParser::BlockState &AnthropicSseParser::ensureThinkingBlock(int index)
@@ -250,7 +271,7 @@ AnthropicSseParser::BlockState &AnthropicSseParser::ensureThinkingBlock(int inde
 
 void AnthropicSseParser::handleDataJson(const QString &eventType,
                                         const QJsonObject &obj,
-                                        const TextDeltaCallback &onTextDelta)
+                                        const SseStreamCallbacks &callbacks)
 {
   const QString type = !eventType.isEmpty()
       ? eventType
@@ -258,29 +279,38 @@ void AnthropicSseParser::handleDataJson(const QString &eventType,
 
   if (type == QLatin1String("content_block_start")) {
     const int index = obj.value(QStringLiteral("index")).toInt(m_blocks.size());
-    const QJsonObject cb = obj.value(QStringLiteral("content_block")).toObject();
+    const QJsonObject contentBlock = obj.value(QStringLiteral("content_block")).toObject();
     BlockState state;
-    state.type = cb.value(QStringLiteral("type")).toString();
+    state.type = contentBlock.value(QStringLiteral("type")).toString();
     if (state.type == QLatin1String("tool_use")) {
-      state.id = cb.value(QStringLiteral("id")).toString();
-      state.name = cb.value(QStringLiteral("name")).toString();
-      if (cb.value(QStringLiteral("input")).isObject())
-        state.initialInput = cb.value(QStringLiteral("input")).toObject();
+      state.id = contentBlock.value(QStringLiteral("id")).toString();
+      state.name = contentBlock.value(QStringLiteral("name")).toString();
+      // Pin a stable fallback id now so the live draft card and the finalized
+      // tool_use event always share one identity (no duplicate cards in UI).
+      if (state.id.isEmpty())
+        state.id = QStringLiteral("tool_block_%1").arg(index);
+      if (contentBlock.value(QStringLiteral("input")).isObject())
+        state.initialInput = contentBlock.value(QStringLiteral("input")).toObject();
       if (!m_toolBlockOrder.contains(index))
         m_toolBlockOrder.append(index);
+      // The tool name arrives in this frame: open the live drafting card.
+      if (!state.name.isEmpty() && callbacks.onToolDraftStarted)
+        callbacks.onToolDraftStarted(state.id, state.name);
     } else if (state.type == QLatin1String("text")) {
-      const QString initialText = cb.value(QStringLiteral("text")).toString();
+      const QString initialText = contentBlock.value(QStringLiteral("text")).toString();
       if (!initialText.isEmpty()) {
         m_assistantText.append(initialText);
-        if (onTextDelta)
-          onTextDelta(initialText);
+        if (callbacks.onTextDelta)
+          callbacks.onTextDelta(initialText);
       }
     } else if (state.type == QLatin1String("thinking")) {
-      state.thinking = cb.value(QStringLiteral("thinking")).toString();
+      state.thinking = contentBlock.value(QStringLiteral("thinking")).toString();
       if (!m_thinkingBlockOrder.contains(index))
         m_thinkingBlockOrder.append(index);
+      if (!state.thinking.isEmpty() && callbacks.onThinkingDelta)
+        callbacks.onThinkingDelta(state.thinking);
     } else if (state.type == QLatin1String("redacted_thinking")) {
-      state.redactedData = cb.value(QStringLiteral("data")).toString();
+      state.redactedData = contentBlock.value(QStringLiteral("data")).toString();
       if (!m_thinkingBlockOrder.contains(index))
         m_thinkingBlockOrder.append(index);
     }
@@ -293,17 +323,34 @@ void AnthropicSseParser::handleDataJson(const QString &eventType,
       const QString text = delta.value(QStringLiteral("text")).toString();
       if (!text.isEmpty()) {
         m_assistantText.append(text);
-        if (onTextDelta)
-          onTextDelta(text);
+        if (callbacks.onTextDelta)
+          callbacks.onTextDelta(text);
       }
     } else if (deltaType == QLatin1String("input_json_delta")) {
       const QString partial = delta.value(QStringLiteral("partial_json")).toString();
-      if (m_blocks.contains(index))
-        m_blocks[index].rawJson.append(partial);
+      if (m_blocks.contains(index)) {
+        BlockState &state = m_blocks[index];
+        state.rawJson.append(partial);
+        if (!partial.isEmpty() && callbacks.onToolDraftDelta && !state.name.isEmpty()) {
+          state.draftBytes += partial.toUtf8().size();
+          const int pending = state.draftBytes - state.draftBytesEmitted;
+          const bool newlineChunk = partial.contains(QLatin1Char('\n'))
+              || partial.contains(QLatin1Char('\r'));
+          if (state.draftBytesEmitted == 0 || pending >= kDraftEmitByteInterval
+              || (newlineChunk && pending >= kDraftEmitNewlineMinBytes)) {
+            state.draftBytesEmitted = state.draftBytes;
+            callbacks.onToolDraftDelta(state.id, state.name, state.draftBytes,
+                                       draftTailPreview(state.rawJson));
+          }
+        }
+      }
     } else if (deltaType == QLatin1String("thinking_delta")) {
       const QString thinking = delta.value(QStringLiteral("thinking")).toString();
-      if (!thinking.isEmpty())
+      if (!thinking.isEmpty()) {
         ensureThinkingBlock(index).thinking.append(thinking);
+        if (callbacks.onThinkingDelta)
+          callbacks.onThinkingDelta(thinking);
+      }
     } else if (deltaType == QLatin1String("signature_delta")) {
       const QString signature = delta.value(QStringLiteral("signature")).toString();
       if (!signature.isEmpty())
@@ -387,6 +434,13 @@ void OpenAiSseParser::reset()
 
 void OpenAiSseParser::feed(const QByteArray &chunk, const TextDeltaCallback &onTextDelta)
 {
+  SseStreamCallbacks callbacks;
+  callbacks.onTextDelta = onTextDelta;
+  feed(chunk, callbacks);
+}
+
+void OpenAiSseParser::feed(const QByteArray &chunk, const SseStreamCallbacks &callbacks)
+{
   if (chunk.isEmpty())
     return;
   m_buffer.append(chunk);
@@ -397,11 +451,11 @@ void OpenAiSseParser::feed(const QByteArray &chunk, const TextDeltaCallback &onT
     const QByteArray line = m_buffer.left(nl);
     m_buffer.remove(0, nl + 1);
     if (!line.trimmed().isEmpty())
-      processLine(line, onTextDelta);
+      processLine(line, callbacks);
   }
 }
 
-void OpenAiSseParser::processLine(const QByteArray &line, const TextDeltaCallback &onTextDelta)
+void OpenAiSseParser::processLine(const QByteArray &line, const SseStreamCallbacks &callbacks)
 {
   if (!line.startsWith("data:"))
     return;
@@ -436,13 +490,20 @@ void OpenAiSseParser::processLine(const QByteArray &line, const TextDeltaCallbac
   const QString content = delta.value(QStringLiteral("content")).toString();
   if (!content.isEmpty()) {
     m_assistantText.append(content);
-    if (onTextDelta)
-      onTextDelta(content);
+    if (callbacks.onTextDelta)
+      callbacks.onTextDelta(content);
   }
   // Reasoning models (e.g. GLM OpenAI-compatible endpoint) stream their chain
-  // of thought separately; track it so reasoning-only turns are diagnosable.
-  if (!delta.value(QStringLiteral("reasoning_content")).toString().isEmpty())
+  // of thought separately under `reasoning_content` (or plain `reasoning` on
+  // some providers); track it so reasoning-only turns are diagnosable.
+  QString reasoning = delta.value(QStringLiteral("reasoning_content")).toString();
+  if (reasoning.isEmpty())
+    reasoning = delta.value(QStringLiteral("reasoning")).toString();
+  if (!reasoning.isEmpty()) {
     m_hasReasoningContent = true;
+    if (callbacks.onThinkingDelta)
+      callbacks.onThinkingDelta(reasoning);
+  }
 
   const QJsonArray toolCalls = delta.value(QStringLiteral("tool_calls")).toArray();
   for (const QJsonValue &tcVal : toolCalls) {
@@ -452,7 +513,7 @@ void OpenAiSseParser::processLine(const QByteArray &line, const TextDeltaCallbac
       m_toolOrder.append(idx);
     ToolAccum &acc = m_tools[idx];
     const QString id = tc.value(QStringLiteral("id")).toString();
-    if (!id.isEmpty())
+    if (!id.isEmpty() && acc.id.isEmpty())
       acc.id = id;
     const QJsonObject fn = tc.value(QStringLiteral("function")).toObject();
     const QString name = fn.value(QStringLiteral("name")).toString();
@@ -461,6 +522,29 @@ void OpenAiSseParser::processLine(const QByteArray &line, const TextDeltaCallbac
     const QString args = fn.value(QStringLiteral("arguments")).toString();
     if (!args.isEmpty())
       acc.rawArguments.append(args);
+
+    // The function name just became known: open the live drafting card with a
+    // stable synthetic id so the finalized tool_use event upgrades the same
+    // card instead of duplicating it.
+    if (!acc.draftStarted && !acc.name.isEmpty()) {
+      acc.draftStarted = true;
+      if (acc.id.isEmpty())
+        acc.id = QStringLiteral("call_idx_%1").arg(idx);
+      if (callbacks.onToolDraftStarted)
+        callbacks.onToolDraftStarted(acc.id, acc.name);
+    }
+    if (!args.isEmpty() && acc.draftStarted && callbacks.onToolDraftDelta) {
+      acc.draftBytes += args.toUtf8().size();
+      const int pending = acc.draftBytes - acc.draftBytesEmitted;
+      const bool newlineChunk = args.contains(QLatin1Char('\n'))
+          || args.contains(QLatin1Char('\r'));
+      if (acc.draftBytesEmitted == 0 || pending >= kDraftEmitByteInterval
+          || (newlineChunk && pending >= kDraftEmitNewlineMinBytes)) {
+        acc.draftBytesEmitted = acc.draftBytes;
+        callbacks.onToolDraftDelta(acc.id, acc.name, acc.draftBytes,
+                                   draftTailPreview(acc.rawArguments));
+      }
+    }
   }
 }
 
@@ -590,6 +674,20 @@ bool NativeAiAgentRuntime::start()
   return true;
 }
 
+void NativeAiAgentRuntime::setActivityPhase(const QString &phase, const QString &text)
+{
+  if (phase == m_activityPhase && text == m_activityText)
+    return;
+  m_activityPhase = phase;
+  m_activityText = text;
+  emit activityChanged();
+}
+
+QString NativeAiAgentRuntime::friendlyToolLabel(const QString &toolName) const
+{
+  return AiMessageDecorate::toolLabel(AiMessageDecorate::prettyToolName(toolName));
+}
+
 void NativeAiAgentRuntime::stop()
 {
   abortActiveRequest();
@@ -597,8 +695,13 @@ void NativeAiAgentRuntime::stop()
   const bool wasActive = m_running || m_busy;
   m_running = false;
   m_busy = false;
-  if (wasActive)
+  m_turnDepth = 0;
+  m_sawThinkingDelta = false;
+  m_sawAssistantDelta = false;
+  if (wasActive) {
+    setActivityPhase(QString(), QString());
     emit stateChanged();
+  }
 }
 
 bool NativeAiAgentRuntime::sendMessage(const QString &text)
@@ -1036,6 +1139,15 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
   m_jsonResponse.clear();
   m_anthropicParser.reset();
   m_openAiParser.reset();
+  m_sawThinkingDelta = false;
+  m_sawAssistantDelta = false;
+  // Immediate live feedback: the activity bar switches to "connecting" the
+  // moment a request goes out instead of a silent wait.
+  if (m_turnDepth > 1)
+    setActivityPhase(QStringLiteral("connecting"),
+                     tr("第 %1 轮 · 正在分析结果...").arg(m_turnDepth));
+  else
+    setActivityPhase(QStringLiteral("connecting"), tr("正在连接 AI 服务..."));
 
   const QUrl url = resolvedEndpointUrl();
   const QByteArray body = buildRequestPayload(m_activeProtocol);
@@ -1071,14 +1183,42 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
       m_jsonResponse.append(chunk);
       return;
     }
-    auto deltaCb = [this, token](const QString &delta) {
-      if (token == m_requestToken && m_busy)
-        emit assistantDelta(delta);
+    SseStreamCallbacks callbacks;
+    callbacks.onTextDelta = [this, token](const QString &delta) {
+      if (token != m_requestToken || !m_busy)
+        return;
+      if (!m_sawAssistantDelta) {
+        m_sawAssistantDelta = true;
+        setActivityPhase(QStringLiteral("streaming_text"), tr("正在生成回复..."));
+      }
+      emit assistantDelta(delta);
+    };
+    callbacks.onThinkingDelta = [this, token](const QString &delta) {
+      if (token != m_requestToken || !m_busy)
+        return;
+      if (!m_sawThinkingDelta) {
+        m_sawThinkingDelta = true;
+        setActivityPhase(QStringLiteral("thinking"), tr("正在思考..."));
+      }
+      emit thinkingDelta(delta);
+    };
+    callbacks.onToolDraftStarted = [this, token](const QString &id, const QString &name) {
+      if (token != m_requestToken || !m_busy)
+        return;
+      setActivityPhase(QStringLiteral("drafting_tool"),
+                       tr("正在准备工具：%1...").arg(friendlyToolLabel(name)));
+      emit toolDraftStarted(id, name);
+    };
+    callbacks.onToolDraftDelta = [this, token](const QString &id, const QString &name,
+                                               int bytes, const QString &preview) {
+      if (token != m_requestToken || !m_busy)
+        return;
+      emit toolDraftProgress(id, name, bytes, preview);
     };
     if (m_activeProtocol == AiApiProtocol::Anthropic)
-      m_anthropicParser.feed(chunk, deltaCb);
+      m_anthropicParser.feed(chunk, callbacks);
     else
-      m_openAiParser.feed(chunk, deltaCb);
+      m_openAiParser.feed(chunk, callbacks);
   };
   auto onFinished = [this, token](int httpStatus, const QString &networkError) {
     if (token != m_requestToken || !m_busy)
@@ -1251,6 +1391,8 @@ void NativeAiAgentRuntime::processNextPendingTool()
 
   const ParsedToolCall call = m_pendingTools.at(m_pendingToolCursor);
   const quint64 token = m_requestToken;
+  setActivityPhase(QStringLiteral("executing_tool"),
+                   tr("正在执行：%1...").arg(friendlyToolLabel(call.name)));
   emit toolUseStarted(call.id, call.name, call.input);
   if (token != m_requestToken || !m_busy)
     return;
@@ -1258,6 +1400,7 @@ void NativeAiAgentRuntime::processNextPendingTool()
   if (isToolDestructive(call.name)) {
     m_waitingPermission = true;
     m_waitingPermissionCallId = m_nextPermissionCallId++;
+    setActivityPhase(QStringLiteral("waiting_permission"), tr("等待确认操作..."));
     emit permissionRequested(m_waitingPermissionCallId, call.name, call.input);
     return;
   }
@@ -1272,6 +1415,15 @@ void NativeAiAgentRuntime::executeToolAndAdvance(const ParsedToolCall &call, boo
   outcome.toolName = call.name;
   const quint64 token = m_requestToken;
   QString displayResult;
+
+  // CAD builds run the sandbox + 4-view capture synchronously on the GUI
+  // thread; surface the stage up front (no re-entrant processEvents) so the
+  // tool card carries an honest stage line, then report duration on finish.
+  if (!deniedByUser
+      && (call.name == QLatin1String("cad_build_parametric")
+          || call.name == QLatin1String("cad_update_params"))) {
+    emit toolProgressText(call.id, tr("正在运行参数化沙盒构建几何并渲染四视图..."));
+  }
 
   if (deniedByUser) {
     QJsonObject obj;
@@ -1312,6 +1464,10 @@ void NativeAiAgentRuntime::finishTurn(bool isError)
 {
   const int elapsed = m_turnTimer.isValid() ? int(m_turnTimer.elapsed()) : 0;
   m_busy = false;
+  m_turnDepth = 0;
+  m_sawThinkingDelta = false;
+  m_sawAssistantDelta = false;
+  setActivityPhase(QString(), QString());
   emit stateChanged();
   emit turnFinished(isError, elapsed, m_sessionId);
 }

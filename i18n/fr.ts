@@ -3587,6 +3587,34 @@ Activez les options nécessaires dans Paramètres de l’imprimante → Capacit�
     <context>
         <name>ChatSidebar</name>
         <message>
+            <source>预览</source>
+            <translation>Aperçu</translation>
+        </message>
+        <message>
+            <source>完成 · %1s</source>
+            <translation>Terminé · %1s</translation>
+        </message>
+        <message>
+            <source>生成中...</source>
+            <translation>Génération...</translation>
+        </message>
+        <message>
+            <source>生成中 · %1 KB</source>
+            <translation>Génération · %1 Ko</translation>
+        </message>
+        <message>
+            <source>思考过程</source>
+            <translation>Processus de réflexion</translation>
+        </message>
+        <message>
+            <source>已思考 %1s</source>
+            <translation>Réflexion : %1s</translation>
+        </message>
+        <message>
+            <source>正在思考...</source>
+            <translation>Réflexion...</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="71" />
             <source>AI 助手</source>
             <translation>Assistant IA</translation>
@@ -9842,6 +9870,38 @@ Instead de considering eux comme multiple objets, should le fichier être charg�
     </context>
     <context>
         <name>OWzx::NativeAiAgentRuntime</name>
+        <message>
+            <source>正在运行参数化沙盒构建几何并渲染四视图...</source>
+            <translation>Build du bac à sable paramétrique et rendu des 4 vues...</translation>
+        </message>
+        <message>
+            <source>等待确认操作...</source>
+            <translation>En attente de confirmation...</translation>
+        </message>
+        <message>
+            <source>正在执行：%1...</source>
+            <translation>Exécution : %1...</translation>
+        </message>
+        <message>
+            <source>正在准备工具：%1...</source>
+            <translation>Préparation de l'outil : %1...</translation>
+        </message>
+        <message>
+            <source>正在生成回复...</source>
+            <translation>Génération de la réponse...</translation>
+        </message>
+        <message>
+            <source>正在思考...</source>
+            <translation>Réflexion...</translation>
+        </message>
+        <message>
+            <source>第 %1 轮 · 正在分析结果...</source>
+            <translation>Tour %1 · Analyse des résultats...</translation>
+        </message>
+        <message>
+            <source>正在连接 AI 服务...</source>
+            <translation>Connexion au service d'IA...</translation>
+        </message>
         <message>
             <source>AI 服务返回了空白或无效的响应</source>
             <translation>Le service d’IA a renvoyé une réponse vide ou non valide.</translation>

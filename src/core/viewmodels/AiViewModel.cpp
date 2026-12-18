@@ -4,6 +4,8 @@
 
 #include "AiMessageDecorate.h"
 
+#include <QDateTime>
+
 AiMessageListModel::AiMessageListModel(QObject *parent) : QAbstractListModel(parent) {}
 
 int AiMessageListModel::rowCount(const QModelIndex &parent) const {
@@ -29,6 +31,12 @@ QVariant AiMessageListModel::data(const QModelIndex &index, int role) const {
     case CallIdRole: return entry.value(QStringLiteral("callId"));
     case PendingRole: return entry.value(QStringLiteral("pending"));
     case GrantedRole: return entry.value(QStringLiteral("granted"));
+    case CollapsedRole: return entry.value(QStringLiteral("collapsed"));
+    case DurationMsRole: return entry.value(QStringLiteral("durationMs"));
+    case DraftingRole: return entry.value(QStringLiteral("drafting"));
+    case DraftBytesRole: return entry.value(QStringLiteral("draftBytes"));
+    case DraftPreviewRole: return entry.value(QStringLiteral("draftPreview"));
+    case StageTextRole: return entry.value(QStringLiteral("stageText"));
     default: return {};
   }
 }
@@ -49,6 +57,12 @@ QHash<int, QByteArray> AiMessageListModel::roleNames() const {
       {CallIdRole, "callId"},
       {PendingRole, "pending"},
       {GrantedRole, "granted"},
+      {CollapsedRole, "collapsed"},
+      {DurationMsRole, "durationMs"},
+      {DraftingRole, "drafting"},
+      {DraftBytesRole, "draftBytes"},
+      {DraftPreviewRole, "draftPreview"},
+      {StageTextRole, "stageText"},
   };
 }
 
@@ -112,6 +126,9 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
           [this](const QString &delta) {
             if (delta.isEmpty())
               return;
+            // Visible reply text means the thinking phase is over: fold the
+            // reasoning card before the answer bubble starts.
+            finalizeStreamingThinking();
             const int last = messageModel_.count() - 1;
             if (last >= 0) {
               QVariantMap entry = messageModel_.entryAt(last);
@@ -130,6 +147,37 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
             QVariantMap entry;
             entry.insert(QStringLiteral("kind"), QStringLiteral("assistant"));
             entry.insert(QStringLiteral("streaming"), true);
+            entry.insert(QStringLiteral("text"), delta);
+            appendEntry(entry);
+          });
+
+  // Live reasoning: stream thinking deltas into ONE row via dataChanged only
+  // (same flicker-free contract as the assistant bubble). The card
+  // auto-collapses at the next turn boundary via finalizeStreamingThinking.
+  connect(service_, &OWzx::NativeAiAgentRuntime::thinkingDelta, this,
+          [this](const QString &delta) {
+            if (delta.isEmpty())
+              return;
+            const int last = messageModel_.count() - 1;
+            if (last >= 0) {
+              QVariantMap entry = messageModel_.entryAt(last);
+              if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("thinking")
+                  && entry.value(QStringLiteral("streaming")).toBool()) {
+                QString text = entry.value(QStringLiteral("text")).toString() + delta;
+                if (text.size() > kMaxThinkingChars)
+                  text = text.right(kMaxThinkingChars);
+                entry.insert(QStringLiteral("text"), text);
+                patchEntry(last, entry,
+                           {AiMessageListModel::EntryRole, AiMessageListModel::TextRole});
+                return;
+              }
+            }
+            QVariantMap entry;
+            entry.insert(QStringLiteral("kind"), QStringLiteral("thinking"));
+            entry.insert(QStringLiteral("streaming"), true);
+            entry.insert(QStringLiteral("collapsed"), false);
+            entry.insert(QStringLiteral("startedMs"),
+                         QDateTime::currentMSecsSinceEpoch());
             entry.insert(QStringLiteral("text"), delta);
             appendEntry(entry);
           });
@@ -158,12 +206,97 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
             appendEntry(entry);
           });
 
-  connect(service_, &OWzx::NativeAiAgentRuntime::toolUseStarted, this,
-          [this](const QString &id, const QString &name, const QJsonObject &input) {
+  // Live tool-call drafting: the model name arrives while its JSON arguments
+  // are still streaming. Open a decorated card immediately (friendly Chinese
+  // title) so the 10-30s CAD-script generation wait is never a blank gap.
+  connect(service_, &OWzx::NativeAiAgentRuntime::toolDraftStarted, this,
+          [this](const QString &id, const QString &name) {
+            finalizeStreamingThinking();
             finalizeStreamingBubble();
             QVariantMap entry;
             entry.insert(QStringLiteral("kind"), QStringLiteral("tool"));
             entry.insert(QStringLiteral("id"), id);
+            entry.insert(QStringLiteral("streaming"), false);
+            entry.insert(QStringLiteral("drafting"), true);
+            entry.insert(QStringLiteral("draftBytes"), 0);
+            entry.insert(QStringLiteral("draftPreview"), QString());
+            entry.insert(QStringLiteral("startedMs"), QDateTime::currentMSecsSinceEpoch());
+            entry = OWzx::AiMessageDecorate::decorateToolEntry(std::move(entry), name,
+                                                               QJsonObject{});
+            appendEntry(entry);
+          });
+
+  // Draft progress: throttled upstream; update the existing card's byte
+  // counter and preview tail via dataChanged only (no messagesChanged churn).
+  connect(service_, &OWzx::NativeAiAgentRuntime::toolDraftProgress, this,
+          [this](const QString &id, const QString &name, int bytes, const QString &preview) {
+            Q_UNUSED(name);
+            for (int i = messageModel_.count() - 1; i >= 0; --i) {
+              QVariantMap entry = messageModel_.entryAt(i);
+              if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("tool")
+                  && entry.value(QStringLiteral("id")).toString() == id
+                  && entry.value(QStringLiteral("drafting")).toBool()) {
+                entry.insert(QStringLiteral("draftBytes"), bytes);
+                entry.insert(QStringLiteral("draftPreview"), preview);
+                patchEntry(i, entry,
+                           {AiMessageListModel::EntryRole, AiMessageListModel::DraftBytesRole,
+                            AiMessageListModel::DraftPreviewRole});
+                return;
+              }
+            }
+          });
+
+  // Tool execution stage line (e.g. CAD sandbox build -> 4-view capture).
+  connect(service_, &OWzx::NativeAiAgentRuntime::toolProgressText, this,
+          [this](const QString &id, const QString &stageText) {
+            for (int i = messageModel_.count() - 1; i >= 0; --i) {
+              QVariantMap entry = messageModel_.entryAt(i);
+              if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("tool")
+                  && entry.value(QStringLiteral("id")).toString() == id) {
+                entry.insert(QStringLiteral("stageText"), stageText);
+                patchEntry(i, entry,
+                           {AiMessageListModel::EntryRole, AiMessageListModel::StageTextRole});
+                return;
+              }
+            }
+          });
+
+  connect(service_, &OWzx::NativeAiAgentRuntime::toolUseStarted, this,
+          [this](const QString &id, const QString &name, const QJsonObject &input) {
+            finalizeStreamingThinking();
+            finalizeStreamingBubble();
+            // Upgrade a streamed draft card IN PLACE (same call id): the row
+            // already exists from toolDraftStarted, so the card count never
+            // duplicates and the user watches draft -> execute in one card.
+            for (int i = messageModel_.count() - 1; i >= 0; --i) {
+              QVariantMap entry = messageModel_.entryAt(i);
+              if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("tool")
+                  && entry.value(QStringLiteral("id")).toString() == id
+                  && entry.value(QStringLiteral("drafting")).toBool()) {
+                entry.insert(QStringLiteral("drafting"), false);
+                entry.insert(QStringLiteral("draftPreview"), QString());
+                entry = OWzx::AiMessageDecorate::decorateToolEntry(std::move(entry), name,
+                                                                   input);
+                patchEntry(i, entry,
+                           {AiMessageListModel::EntryRole, AiMessageListModel::DraftingRole,
+                            AiMessageListModel::DraftPreviewRole,
+                            AiMessageListModel::ToolNameRole,
+                            AiMessageListModel::ToolLabelRole,
+                            AiMessageListModel::ToolDetailRole,
+                            AiMessageListModel::ToolResultRole,
+                            AiMessageListModel::ToolOkRole,
+                            AiMessageListModel::RiskTextRole,
+                            AiMessageListModel::ReadOnlyRole});
+                emit messagesChanged();
+                return;
+              }
+            }
+            QVariantMap entry;
+            entry.insert(QStringLiteral("kind"), QStringLiteral("tool"));
+            entry.insert(QStringLiteral("id"), id);
+            entry.insert(QStringLiteral("streaming"), false);
+            entry.insert(QStringLiteral("drafting"), false);
+            entry.insert(QStringLiteral("startedMs"), QDateTime::currentMSecsSinceEpoch());
             entry = OWzx::AiMessageDecorate::decorateToolEntry(std::move(entry), name, input);
             appendEntry(entry);
           });
@@ -174,13 +307,23 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
               QVariantMap entry = messageModel_.entryAt(i);
               if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("tool")
                   && entry.value(QStringLiteral("id")).toString() == id) {
+                const qint64 started = entry.value(QStringLiteral("startedMs")).toLongLong();
+                entry.insert(QStringLiteral("drafting"), false);
+                entry.insert(QStringLiteral("stageText"), QString());
                 entry.insert(QStringLiteral("toolOk"), ok);
                 entry.insert(QStringLiteral("toolSummary"), summary.left(200));
                 entry.insert(QStringLiteral("toolResult"),
                              OWzx::AiMessageDecorate::friendlyResult(ok, summary));
+                entry.insert(QStringLiteral("durationMs"),
+                             started > 0
+                                 ? QDateTime::currentMSecsSinceEpoch() - started
+                                 : 0);
                 patchEntry(i, entry,
-                           {AiMessageListModel::EntryRole, AiMessageListModel::ToolOkRole,
-                            AiMessageListModel::ToolResultRole});
+                           {AiMessageListModel::EntryRole, AiMessageListModel::DraftingRole,
+                            AiMessageListModel::StageTextRole,
+                            AiMessageListModel::ToolOkRole,
+                            AiMessageListModel::ToolResultRole,
+                            AiMessageListModel::DurationMsRole});
                 break;
               }
             }
@@ -189,6 +332,7 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
 
   connect(service_, &OWzx::NativeAiAgentRuntime::permissionRequested, this,
           [this](int callId, const QString &tool, const QJsonObject &input) {
+            finalizeStreamingThinking();
             finalizeStreamingBubble();
             QVariantMap entry;
             entry.insert(QStringLiteral("kind"), QStringLiteral("permission"));
@@ -200,7 +344,7 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
 
   connect(service_, &OWzx::NativeAiAgentRuntime::turnFinished, this,
           [this](bool isError, int durationMs, const QString &) {
-            finalizeStreamingBubble();
+            settleStreamingRows();
             if (isError) {
               QVariantMap entry;
               entry.insert(QStringLiteral("kind"), QStringLiteral("error"));
@@ -214,7 +358,7 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
 
   connect(service_, &OWzx::NativeAiAgentRuntime::chatError, this,
           [this](const QString &message) {
-            finalizeStreamingBubble();
+            settleStreamingRows();
             QVariantMap entry;
             entry.insert(QStringLiteral("kind"), QStringLiteral("error"));
             entry.insert(QStringLiteral("text"), message);
@@ -227,6 +371,10 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
   });
   connect(service_, &OWzx::NativeAiAgentRuntime::stateChanged,
           this, &AiViewModel::statusChanged);
+  // Live activity (phase/text/round) relays straight to QML for the header
+  // subtitle and bottom activity bar.
+  connect(service_, &OWzx::NativeAiAgentRuntime::activityChanged,
+          this, &AiViewModel::activityChanged);
 }
 
 QVariantList AiViewModel::messages() const {
@@ -315,6 +463,62 @@ void AiViewModel::finalizeStreamingBubble() {
     patchEntry(last, entry,
                {AiMessageListModel::EntryRole, AiMessageListModel::StreamingRole});
   }
+}
+
+void AiViewModel::finalizeStreamingThinking() {
+  // The active streaming thinking row is always the newest "thinking" row;
+  // collapse it to a quiet "thought for Xs" line at every turn boundary.
+  for (int i = messageModel_.count() - 1; i >= 0; --i) {
+    QVariantMap entry = messageModel_.entryAt(i);
+    if (entry.value(QStringLiteral("kind")).toString() != QLatin1String("thinking"))
+      continue;
+    if (!entry.value(QStringLiteral("streaming")).toBool())
+      return;
+    const qint64 started = entry.value(QStringLiteral("startedMs")).toLongLong();
+    entry.insert(QStringLiteral("streaming"), false);
+    entry.insert(QStringLiteral("collapsed"), true);
+    entry.insert(QStringLiteral("durationMs"),
+                 started > 0 ? QDateTime::currentMSecsSinceEpoch() - started : 0);
+    patchEntry(i, entry,
+               {AiMessageListModel::EntryRole, AiMessageListModel::StreamingRole,
+                AiMessageListModel::CollapsedRole, AiMessageListModel::DurationMsRole});
+    return;
+  }
+}
+
+void AiViewModel::settleStreamingRows() {
+  finalizeStreamingBubble();
+  finalizeStreamingThinking();
+  // Close any tool card left mid-draft (aborted/errored turn) so no card
+  // stays stuck in the pulsing "drafting" state forever.
+  for (int i = messageModel_.count() - 1; i >= 0; --i) {
+    QVariantMap entry = messageModel_.entryAt(i);
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("tool")
+        && entry.value(QStringLiteral("drafting")).toBool()) {
+      const qint64 started = entry.value(QStringLiteral("startedMs")).toLongLong();
+      entry.insert(QStringLiteral("drafting"), false);
+      entry.insert(QStringLiteral("draftPreview"), QString());
+      entry.insert(QStringLiteral("stageText"), QString());
+      entry.insert(QStringLiteral("durationMs"),
+                   started > 0 ? QDateTime::currentMSecsSinceEpoch() - started : 0);
+      patchEntry(i, entry,
+                 {AiMessageListModel::EntryRole, AiMessageListModel::DraftingRole,
+                  AiMessageListModel::DraftPreviewRole, AiMessageListModel::StageTextRole,
+                  AiMessageListModel::DurationMsRole});
+    }
+  }
+}
+
+void AiViewModel::toggleEntryExpanded(int row) {
+  if (row < 0 || row >= messageModel_.count())
+    return;
+  QVariantMap entry = messageModel_.entryAt(row);
+  if (entry.value(QStringLiteral("kind")).toString() != QLatin1String("thinking"))
+    return;
+  entry.insert(QStringLiteral("collapsed"),
+               !entry.value(QStringLiteral("collapsed")).toBool());
+  patchEntry(row, entry,
+             {AiMessageListModel::EntryRole, AiMessageListModel::CollapsedRole});
 }
 
 bool AiViewModel::patchEntry(int row, const QVariantMap &entry, const QList<int> &roles) {

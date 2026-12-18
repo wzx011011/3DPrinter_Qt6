@@ -3192,6 +3192,34 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <context>
         <name>ChatSidebar</name>
         <message>
+            <source>正在思考...</source>
+            <translation>正在思考...</translation>
+        </message>
+        <message>
+            <source>已思考 %1s</source>
+            <translation>已思考 %1s</translation>
+        </message>
+        <message>
+            <source>思考过程</source>
+            <translation>思考过程</translation>
+        </message>
+        <message>
+            <source>生成中 · %1 KB</source>
+            <translation>生成中 · %1 KB</translation>
+        </message>
+        <message>
+            <source>生成中...</source>
+            <translation>生成中...</translation>
+        </message>
+        <message>
+            <source>完成 · %1s</source>
+            <translation>完成 · %1s</translation>
+        </message>
+        <message>
+            <source>预览</source>
+            <translation>预览</translation>
+        </message>
+        <message>
             <location filename="../src/qml_gui/panels/ChatSidebar.qml" line="+71" />
             <source>AI 助手</source>
             <translation type="unfinished" />
@@ -19837,6 +19865,41 @@ Orca将自动限制加速度，以确保不超过打印机的速度限制。
         <message>
             <source>第 %1/%2 步</source>
             <translation>第 %1/%2 步</translation>
+        </message>
+    </context>
+    <context>
+        <name>OWzx::NativeAiAgentRuntime</name>
+        <message>
+            <source>正在连接 AI 服务...</source>
+            <translation>正在连接 AI 服务...</translation>
+        </message>
+        <message>
+            <source>第 %1 轮 · 正在分析结果...</source>
+            <translation>第 %1 轮 · 正在分析结果...</translation>
+        </message>
+        <message>
+            <source>正在思考...</source>
+            <translation>正在思考...</translation>
+        </message>
+        <message>
+            <source>正在生成回复...</source>
+            <translation>正在生成回复...</translation>
+        </message>
+        <message>
+            <source>正在准备工具：%1...</source>
+            <translation>正在准备工具：%1...</translation>
+        </message>
+        <message>
+            <source>正在执行：%1...</source>
+            <translation>正在执行：%1...</translation>
+        </message>
+        <message>
+            <source>等待确认操作...</source>
+            <translation>等待确认操作...</translation>
+        </message>
+        <message>
+            <source>正在运行参数化沙盒构建几何并渲染四视图...</source>
+            <translation>正在运行参数化沙盒构建几何并渲染四视图...</translation>
         </message>
     </context>
 </TS>

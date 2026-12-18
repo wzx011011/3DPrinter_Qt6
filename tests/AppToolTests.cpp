@@ -153,6 +153,13 @@ class AppToolTests final : public QObject {
   // streaming flag through dataChanged -- the ChatSidebar ListView relies on
   // this to stay pinned without rebuilding delegates per token.
   void aiMessageModelStreamsDeltasInPlaceWithoutReset();
+  // Live process experience: thinking deltas stream into a collapsible row,
+  // tool argument drafts open a live card that the finalized tool_use event
+  // upgrades IN PLACE (no duplicate card), and the activity phase walks
+  // connecting -> thinking -> drafting -> executing -> streaming -> idle.
+  void streamingThinkingAndToolDraftLifecycleAnthropic();
+  void streamingReasoningAndToolDraftOpenAi();
+  void cancelTurnCleansUpDraftingAndThinkingState();
   void nativeAiRuntimeGatesDestructiveToolsOnPermission();
   void nativeAiRuntimeCancelTurnAbortsCleanly();
   // AI Parametric CAD (build123d + OpenCASCADE B-Rep) tests:
@@ -1703,6 +1710,314 @@ void AppToolTests::aiMessageModelStreamsDeltasInPlaceWithoutReset() {
     QVERIFY(args.at(2).value<QList<int>>().contains(AiMessageListModel::StreamingRole));
   }
   QVERIFY(!model->index(rowsBefore, 0).data(AiMessageListModel::StreamingRole).toBool());
+}
+
+void AppToolTests::streamingThinkingAndToolDraftLifecycleAnthropic() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("glm-5.3-flash");
+  runtime.configure(cfg);
+  QVERIFY(runtime.start());
+  AiViewModel vm(&runtime);
+  vm.setEnabled(true);
+
+  QAbstractListModel *model = vm.messageModel();
+  QSignalSpy resetSpy(model, &QAbstractListModel::modelReset);
+
+  // Record every distinct activity phase in order for the final contract.
+  QStringList phaseLog;
+  connect(&runtime, &OWzx::NativeAiAgentRuntime::activityChanged, &runtime,
+          [&]() { phaseLog.append(runtime.activityPhase()); });
+  QSignalSpy draftStarted(&runtime,
+                          &OWzx::NativeAiAgentRuntime::toolDraftStarted);
+  QSignalSpy draftProgress(&runtime,
+                           &OWzx::NativeAiAgentRuntime::toolDraftProgress);
+
+  int round = 0;
+  runtime.setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+          -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        const int cur = ++round;
+        if (cur == 1) {
+          const QByteArray stream =
+              "event: content_block_start\n"
+              "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n"
+              "event: content_block_delta\n"
+              "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"先想清楚\"}}\n\n"
+              "event: content_block_delta\n"
+              "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"再动手\"}}\n\n"
+              "event: content_block_start\n"
+              "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_draft1\",\"name\":\"get_app_state\",\"input\":{}}}\n\n"
+              "event: content_block_delta\n"
+              "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"detail\\\":\"}}\n\n"
+              "event: content_block_delta\n"
+              "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"true}\"}}\n\n"
+              "event: message_delta\n"
+              "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n";
+          // Feed in 9-byte chunks to stress arbitrary SSE boundaries, and
+          // assert the live model state between stages.
+          int fed = 0;
+          const auto feedUntil = [&](const QByteArray &marker) {
+            const int end = stream.indexOf(marker) + marker.size();
+            for (; fed < end; fed += 9)
+              onChunk(stream.mid(fed, 9));
+          };
+
+          [&]() {
+            // Stage 1: thinking deltas stream into ONE row via dataChanged.
+            feedUntil("thinking\":\"先想清楚\"}");
+            QCOMPARE(model->rowCount(), 2); // user + thinking
+            QCOMPARE(resetSpy.size(), 0);
+            QCOMPARE(runtime.activityPhase(), QStringLiteral("thinking"));
+            QCOMPARE(model->index(1, 0).data(AiMessageListModel::KindRole).toString(),
+                     QStringLiteral("thinking"));
+            QVERIFY(model->index(1, 0).data(AiMessageListModel::StreamingRole).toBool());
+            QVERIFY(!model->index(1, 0).data(AiMessageListModel::CollapsedRole).toBool());
+
+            // Stage 2: more thinking appends to the same row (no insert).
+            feedUntil("thinking\":\"再动手\"}");
+            QCOMPARE(model->rowCount(), 2);
+            QCOMPARE(model->index(1, 0).data(AiMessageListModel::TextRole).toString(),
+                     QStringLiteral("先想清楚再动手"));
+
+            // Stage 3: the tool_use start frame opens the live drafting card
+            // and auto-collapses the thinking row.
+            feedUntil("\"name\":\"get_app_state\",\"input\":{}}");
+            QCOMPARE(draftStarted.size(), 1);
+            QCOMPARE(draftStarted.first().at(0).toString(), QStringLiteral("tu_draft1"));
+            QCOMPARE(model->rowCount(), 3); // user + thinking + tool draft
+            QCOMPARE(runtime.activityPhase(), QStringLiteral("drafting_tool"));
+            QVERIFY(model->index(1, 0).data(AiMessageListModel::KindRole).toString()
+                    == QStringLiteral("thinking"));
+            QVERIFY(!model->index(1, 0).data(AiMessageListModel::StreamingRole).toBool());
+            QVERIFY(model->index(1, 0).data(AiMessageListModel::CollapsedRole).toBool());
+            QCOMPARE(model->index(1, 0).data(AiMessageListModel::DurationMsRole).toLongLong() >= 0,
+                     true);
+            QCOMPARE(model->index(2, 0).data(AiMessageListModel::KindRole).toString(),
+                     QStringLiteral("tool"));
+            QVERIFY(model->index(2, 0).data(AiMessageListModel::DraftingRole).toBool());
+            QCOMPARE(model->index(2, 0).data(AiMessageListModel::DraftBytesRole).toInt(), 0);
+            // The friendly Chinese label decorates the draft card immediately.
+            QVERIFY2(model->index(2, 0).data(AiMessageListModel::ToolLabelRole).toString()
+                         .contains(QStringLiteral("状态")),
+                     qPrintable(QStringLiteral("draft card must carry the friendly tool label, got: %1")
+                                    .arg(model->index(2, 0)
+                                             .data(AiMessageListModel::ToolLabelRole)
+                                             .toString())));
+
+            // Stage 4: draft progress. First partial emits (>=0-byte rule);
+            // the tiny second partial stays below every threshold, so exactly
+            // ONE progress event with 10 accumulated bytes.
+            feedUntil("partial_json\":\"{\\\"detail\\\":\"}");
+            QCOMPARE(draftProgress.size(), 1);
+            QCOMPARE(draftProgress.first().at(0).toString(), QStringLiteral("tu_draft1"));
+            QCOMPARE(draftProgress.first().at(2).toInt(), 10);
+            QVERIFY(!draftProgress.first().at(3).toString().isEmpty());
+            QCOMPARE(model->index(2, 0).data(AiMessageListModel::DraftBytesRole).toInt(), 10);
+
+            // Stage 5: tail + stop_reason -> finalize -> tool executes ->
+            // round 2 dispatches synchronously inside onFinished below.
+            for (; fed < stream.size(); fed += 9)
+              onChunk(stream.mid(fed, 9));
+          }();
+          onFinished(200, {});
+          return {};
+        }
+        // Round 2: streaming text answer after the tool result.
+        onChunk("event: content_block_start\n"
+                "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+                "event: content_block_delta\n"
+                "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"状态良好\"}}\n\n"
+                "event: message_delta\n"
+                "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n");
+        onFinished(200, {});
+        return {};
+      });
+
+  QSignalSpy done(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+  QSignalSpy errors(&runtime, &OWzx::NativeAiAgentRuntime::chatError);
+  QVERIFY(vm.sendMessage(QStringLiteral("查看状态")));
+  QVERIFY(!runtime.busy());
+  QCOMPARE(round, 2); // the tool executed in-process and round 2 dispatched
+  QCOMPARE(done.size(), 1);
+  QVERIFY(errors.isEmpty());
+
+  // Phase contract: connecting -> thinking -> drafting_tool -> executing_tool
+  // -> connecting(round 2) -> streaming_text -> "" (idle at finish).
+  QCOMPARE(phaseLog,
+           (QStringList{QStringLiteral("connecting"), QStringLiteral("thinking"),
+                        QStringLiteral("drafting_tool"), QStringLiteral("executing_tool"),
+                        QStringLiteral("connecting"), QStringLiteral("streaming_text"),
+                        QString()}));
+  QCOMPARE(runtime.activityPhase(), QString());
+  QCOMPARE(runtime.activityText(), QString());
+  QCOMPARE(runtime.turnDepth(), 0);
+  QCOMPARE(resetSpy.size(), 0); // never reset during the whole turn
+
+  // The tool card was upgraded IN PLACE: exactly one tool row, finished ok.
+  int toolRows = 0;
+  int thinkingRows = 0;
+  for (int i = 0; i < model->rowCount(); ++i) {
+    const QString kind = model->index(i, 0).data(AiMessageListModel::KindRole).toString();
+    if (kind == QLatin1String("tool")) {
+      ++toolRows;
+      QVERIFY(!model->index(i, 0).data(AiMessageListModel::DraftingRole).toBool());
+      QCOMPARE(model->index(i, 0).data(AiMessageListModel::ToolOkRole).toBool(), true);
+      QVERIFY(model->index(i, 0).data(AiMessageListModel::DurationMsRole).toLongLong() >= 0);
+      QVERIFY(model->index(i, 0).data(AiMessageListModel::StageTextRole).toString().isEmpty());
+    } else if (kind == QLatin1String("thinking")) {
+      ++thinkingRows;
+      QVERIFY(!model->index(i, 0).data(AiMessageListModel::StreamingRole).toBool());
+      QVERIFY(model->index(i, 0).data(AiMessageListModel::CollapsedRole).toBool());
+    }
+  }
+  QCOMPARE(toolRows, 1); // zero duplicate tool cards
+  QCOMPARE(thinkingRows, 1);
+}
+
+void AppToolTests::streamingReasoningAndToolDraftOpenAi() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("http://127.0.0.1:8080/v1");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("reasoning-model");
+  runtime.configure(cfg);
+  QCOMPARE(runtime.resolvedProtocol(), OWzx::AiApiProtocol::OpenAi);
+  QVERIFY(runtime.start());
+  AiViewModel vm(&runtime);
+  vm.setEnabled(true);
+
+  QAbstractListModel *model = vm.messageModel();
+  QSignalSpy resetSpy(model, &QAbstractListModel::modelReset);
+  QSignalSpy draftStarted(&runtime,
+                          &OWzx::NativeAiAgentRuntime::toolDraftStarted);
+
+  int round = 0;
+  runtime.setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+          -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        if (++round == 1) {
+          // reasoning_content (no id on the tool_calls chunks: synthetic
+          // call_idx_0 must be stable from draft through finalized call).
+          onChunk("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"想想\"},\"finish_reason\":null}]}\n\n"
+                  "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"get_app_state\",\"arguments\":\"{\\\"detail\\\":\"}}]},\"finish_reason\":null}]}\n\n");
+          // Mid-stream assertions live in a void IIFE: QCOMPARE expands to a
+          // bare `return;` on failure, illegal in this AbortCallback lambda.
+          [&]() {
+            QCOMPARE(runtime.activityPhase(), QStringLiteral("drafting_tool"));
+            QCOMPARE(draftStarted.size(), 1);
+            QCOMPARE(draftStarted.first().at(0).toString(), QStringLiteral("call_idx_0"));
+            QCOMPARE(model->rowCount(), 3); // user + thinking + tool draft
+            QCOMPARE(model->index(1, 0).data(AiMessageListModel::KindRole).toString(),
+                     QStringLiteral("thinking"));
+            QCOMPARE(model->index(2, 0).data(AiMessageListModel::DraftingRole).toBool(), true);
+          }();
+          onChunk("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"true}\"}}]},\"finish_reason\":null}]}\n\n"
+                  "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n"
+                  "data: [DONE]\n\n");
+        } else {
+          onChunk("data: {\"choices\":[{\"delta\":{\"content\":\"好的\"},\"finish_reason\":null}]}\n\n"
+                  "data: [DONE]\n\n");
+        }
+        onFinished(200, {});
+        return {};
+      });
+
+  QSignalSpy done(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+  QSignalSpy errors(&runtime, &OWzx::NativeAiAgentRuntime::chatError);
+  QVERIFY(vm.sendMessage(QStringLiteral("查看状态")));
+  QCOMPARE(done.size(), 1);
+  QVERIFY(errors.isEmpty());
+  QCOMPARE(resetSpy.size(), 0);
+  QCOMPARE(runtime.activityPhase(), QString());
+
+  // Identical in-place upgrade contract: one tool row with the synthetic id,
+  // finished ok; the reasoning row collapsed; a single assistant bubble.
+  int toolRows = 0;
+  for (int i = 0; i < model->rowCount(); ++i) {
+    const QString kind = model->index(i, 0).data(AiMessageListModel::KindRole).toString();
+    if (kind == QLatin1String("tool")) {
+      ++toolRows;
+      QCOMPARE(model->index(i, 0).data(AiMessageListModel::ToolOkRole).toBool(), true);
+      QVERIFY(!model->index(i, 0).data(AiMessageListModel::DraftingRole).toBool());
+    } else if (kind == QLatin1String("thinking")) {
+      QVERIFY(model->index(i, 0).data(AiMessageListModel::CollapsedRole).toBool());
+    } else if (kind == QLatin1String("assistant")) {
+      QCOMPARE(model->index(i, 0).data(AiMessageListModel::TextRole).toString(),
+               QStringLiteral("好的"));
+      QCOMPARE(model->index(i, 0).data(AiMessageListModel::StreamingRole).toBool(), false);
+    }
+  }
+  QCOMPARE(toolRows, 1);
+}
+
+void AppToolTests::cancelTurnCleansUpDraftingAndThinkingState() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("glm-5.3-flash");
+  runtime.configure(cfg);
+  QVERIFY(runtime.start());
+  AiViewModel vm(&runtime);
+  vm.setEnabled(true);
+
+  QAbstractListModel *model = vm.messageModel();
+  OWzx::NativeAiAgentRuntime::ChunkCallback pendingChunk;
+  OWzx::NativeAiAgentRuntime::FinishedCallback pendingFinish;
+  runtime.setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+          -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        // Hold the stream mid-draft: thinking done, tool args streaming in,
+        // no finish callback yet (network still open).
+        onChunk("event: content_block_start\n"
+                "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n"
+                "event: content_block_delta\n"
+                "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"中断前\"}}\n\n"
+                "event: content_block_start\n"
+                "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_cancel\",\"name\":\"get_app_state\",\"input\":{}}}\n\n"
+                "event: content_block_delta\n"
+                "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"detail\\\":\"}}\n\n");
+        pendingChunk = std::move(onChunk);
+        pendingFinish = std::move(onFinished);
+        return [&runtime] { QCOMPARE(runtime.busy(), true); };
+      });
+
+  QVERIFY(vm.sendMessage(QStringLiteral("取消我")));
+  QVERIFY(runtime.busy());
+  QCOMPARE(runtime.activityPhase(), QStringLiteral("drafting_tool"));
+  QCOMPARE(model->rowCount(), 3);
+  QVERIFY(model->index(1, 0).data(AiMessageListModel::StreamingRole).toBool());
+  QVERIFY(model->index(2, 0).data(AiMessageListModel::DraftingRole).toBool());
+
+  vm.cancelTurn();
+  QVERIFY(!runtime.busy());
+  QCOMPARE(runtime.activityPhase(), QString());
+  QCOMPARE(runtime.activityText(), QString());
+  QCOMPARE(runtime.turnDepth(), 0);
+  for (int i = 0; i < model->rowCount(); ++i) {
+    QVERIFY2(!model->index(i, 0).data(AiMessageListModel::StreamingRole).toBool(),
+             qPrintable(QStringLiteral("row %1 stuck streaming after cancel").arg(i)));
+    QVERIFY2(!model->index(i, 0).data(AiMessageListModel::DraftingRole).toBool(),
+             qPrintable(QStringLiteral("row %1 stuck drafting after cancel").arg(i)));
+  }
+
+  // Stale callbacks after the cancel must be inert (token guard).
+  pendingChunk(QByteArray("data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"true}\"}}\n\n"));
+  pendingFinish(200, {});
+  QCOMPARE(model->rowCount(), 3);
+  QVERIFY(!runtime.busy());
 }
 
 void AppToolTests::nativeAiRuntimeGatesDestructiveToolsOnPermission() {
