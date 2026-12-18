@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QTemporaryFile>
 #ifdef Q_OS_MACOS
+#include <cerrno>
 #include <stdio.h>
 #endif
 
@@ -24,8 +25,20 @@ inline QString availableExportPath(const QDir &directory, const QString &stem, c
 inline bool publishNewFile(const QString &source, const QString &target)
 {
 #ifdef Q_OS_MACOS
-  return ::renamex_np(QFile::encodeName(source).constData(),
-                      QFile::encodeName(target).constData(), RENAME_EXCL) == 0;
+  const QByteArray src = QFile::encodeName(source);
+  const QByteArray dst = QFile::encodeName(target);
+  if (::renamex_np(src.constData(), dst.constData(), RENAME_EXCL) == 0)
+    return true;
+  // SMB, exFAT, FAT32, and NFS volumes on macOS do not support RENAME_EXCL
+  // and return ENOTSUP/EOPNOTSUPP/EINVAL; fall back to an existence check +
+  // rename so SD card, USB, and NAS exports succeed without overwriting.
+  if (errno == ENOTSUP || errno == EOPNOTSUPP || errno == EINVAL) {
+    const QFileInfo dstInfo(target);
+    if (dstInfo.exists() || dstInfo.isSymLink())
+      return false;
+    return ::rename(src.constData(), dst.constData()) == 0;
+  }
+  return false;
 #else
   return QFile::rename(source, target);
 #endif
