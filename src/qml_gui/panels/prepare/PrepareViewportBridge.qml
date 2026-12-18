@@ -133,6 +133,9 @@ Item {
                                 meshBatchInstanceTransforms: root.editorVm ? root.editorVm.meshBatchInstanceTransforms : []
                                 selectedSourceObjectIndex: root.editorVm ? root.editorVm.selectedSourceObjectIndex : -1
                                 selectedSourceObjectIndices: root.editorVm ? root.editorVm.selectedSourceObjectIndices : []
+                                // PER-INSTANCE-SEL: instance-scoped highlight + gizmo
+                                // pivot row of the selected object (-1 = object level).
+                                selectedInstanceIndex: root.editorVm ? root.editorVm.selectedInstanceIndex : -1
                                 cutAxis: root.editorVm ? root.editorVm.cutAxis : 2
                                 cutPosition: root.editorVm ? root.editorVm.cutPosition : 0.0
                                 cutPlaneFlipped: root.editorVm ? root.editorVm.cutPlaneFlipped : false
@@ -231,6 +234,17 @@ Item {
                             root.editorVm.clearObjectSelection()
                         else
                             root.editorVm.selectSourceObject(sourceIndex)
+                    }
+                    // PER-INSTANCE-SEL: plain click on a multi-instance object
+                    // routes the clicked instance row to the instance selection
+                    // (upstream Selection stores (object, instance) pairs).
+                    // Emitted AFTER objectPickedSource, only for rows > 0 —
+                    // instance 0 keeps the legacy object-level selection.
+                    function onObjectPickedInstance(sourceIndex, instanceIndex) {
+                        if (!root.editorVm || sourceIndex < 0 || instanceIndex <= 0)
+                            return
+                        if (root.editorVm.objectInstanceCountForSource(sourceIndex) > instanceIndex)
+                            root.editorVm.selectInstanceBySource(sourceIndex, instanceIndex)
                     }
                     function onObjectPickedSourceWithModifiers(sourceIndex, volumeIndex, modifiers) {
                         if (!root.editorVm)

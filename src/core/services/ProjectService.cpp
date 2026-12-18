@@ -1611,7 +1611,7 @@ QVector3D ProjectService::volumeLocalBoundingBoxSize(int objectIndex, int volume
 
 QVector3D ProjectService::composeAxisRotation(int objectIndex, int volumeIndex,
                                               float deltaDegX, float deltaDegY, float deltaDegZ,
-                                              int coordSystem) const
+                                              int coordSystem, int instanceIndex) const
 {
   const Slic3r::Transform3d deltaMat = Slic3r::Geometry::rotation_transform(Slic3r::Vec3d(
       qDegreesToRadians(deltaDegX), qDegreesToRadians(deltaDegY), qDegreesToRadians(deltaDegZ)));
@@ -1621,12 +1621,20 @@ QVector3D ProjectService::composeAxisRotation(int objectIndex, int volumeIndex,
         qDegreesToRadians(deg.x()), qDegreesToRadians(deg.y()), qDegreesToRadians(deg.z())));
   };
 
+  // PER-INSTANCE-SEL: the compose base is the SELECTED instance row's live
+  // rotation (upstream composes per selected instance); instanceIndex < 0 or
+  // out-of-range keeps the legacy first-instance-proxy base.
+  const int instCount =
+      (model_ && objectIndex >= 0 && size_t(objectIndex) < model_->objects.size() &&
+       model_->objects[size_t(objectIndex)])
+          ? int(model_->objects[size_t(objectIndex)]->instances.size()) : 0;
+  const int instRow = (instCount > 0 && instanceIndex >= 0 && instanceIndex < instCount)
+                          ? instanceIndex : (instCount > 0 ? 0 : -1);
   Slic3r::Transform3d instRotMat = Slic3r::Transform3d::Identity();
-  if (model_ && objectIndex >= 0 && size_t(objectIndex) < model_->objects.size() &&
-      model_->objects[size_t(objectIndex)] && !model_->objects[size_t(objectIndex)]->instances.empty() &&
-      model_->objects[size_t(objectIndex)]->instances.front())
+  if (instRow >= 0)
   {
-    instRotMat = model_->objects[size_t(objectIndex)]->instances.front()->get_transformation().get_rotation_matrix();
+    instRotMat = model_->objects[size_t(objectIndex)]->instances[size_t(instRow)]
+                     ->get_transformation().get_rotation_matrix();
   }
   else
   {

@@ -224,15 +224,20 @@ QVector<RhiViewportRenderer::Vertex> RhiViewportRenderer::buildHighlightVertices
   // P15.11 (MULTICENTER): the white corner-tick box wraps the union AABB of
   // ALL selected objects (upstream Selection::render_bounding_box draws the
   // box of the whole multi-selection, Selection.cpp:2567).
+  // PER-INSTANCE-SEL: an instance-scoped selection wraps only that instance
+  // row (upstream renders the bbox of the selected instance).
   const QList<int> selectedIndices = effectiveSelectedSourceIndices();
   if (selectedIndices.isEmpty())
     return vertices;
+  const int selectedInstance = m_prepareScene.selectedInstanceIndex();
 
   // Cumulative bounds of every batch of every selected object.
   PrepareSceneData::ModelBounds box;
   bool hasBox = false;
   for (const PrepareSceneData::ModelBatch &batch : m_prepareScene.modelBatches()) {
     if (!selectedIndices.contains(batch.sourceObjectIndex) || batch.vertexCount <= 0)
+      continue;
+    if (selectedInstance >= 0 && batch.instanceIndex != selectedInstance)
       continue;
     if (!hasBox) {
       box = batch.bounds;
@@ -327,9 +332,12 @@ QVector3D RhiViewportRenderer::computeGizmoCenter() const
   // P15.11 (MULTICENTER): union AABB center of ALL selected objects (upstream
   // Selection::get_bounding_box().center()) -- the gizmo pivot and the white
   // selection-center sphere both anchor here.
+  // PER-INSTANCE-SEL: an instance-scoped selection pivots on that instance's
+  // own world bbox, NOT instance 0's (or the object union's).
   return GizmoCenter::fromSelectedIndices(
       effectiveSelectedSourceIndices(),
-      m_prepareScene.modelBatches());
+      m_prepareScene.modelBatches(),
+      m_prepareScene.selectedInstanceIndex());
 }
 
 // ===========================================================================

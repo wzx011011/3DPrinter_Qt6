@@ -19,8 +19,12 @@ namespace GizmoCenter
 // unions the bounds of every selected volume before taking the center).
 // Returns origin (0,0,0) when the list is empty or no listed index is found in
 // `batches` (stale selection).
+// PER-INSTANCE-SEL: instanceIndex >= 0 unions only the batches of that
+// instance row (upstream pivots on the clicked instance's bbox); < 0 keeps
+// the object-level union.
 QVector3D fromSelectedIndices(const QList<int> &selectedSourceObjectIndices,
-                              const QList<PrepareSceneData::ModelBatch> &batches);
+                              const QList<PrepareSceneData::ModelBatch> &batches,
+                              int instanceIndex = -1);
 
 // Single-index convenience overload (kept for the picking-path callers and the
 // GWIRE-02 tests); delegates to fromSelectedIndices().
@@ -43,5 +47,6 @@ struct Sphere
   bool valid = false;
 };
 Sphere sphereFromSelectedIndices(const QList<int> &selectedSourceObjectIndices,
-                                 const QList<PrepareSceneData::ModelBatch> &batches);
+                                 const QList<PrepareSceneData::ModelBatch> &batches,
+                                 int instanceIndex = -1);
 }

@@ -1404,6 +1404,76 @@ bool VolumeTransformCommand::mergeWith(const QUndoCommand *other)
   return true;
 }
 
+// ── InstanceTransformCommand (PER-INSTANCE-SEL) ────────────────────────────
+// Per-instance twin of TransformCommand: undo/redo write exactly one
+// ModelInstance row through setObjectInstancePosition/Rotation/Scale, so an
+// instance-level move never disturbs sibling instances (instance 0 included).
+// Plate membership re-derives from the instance positions the same way the
+// object-level command reassigns (reassignPlateByPosition walks every
+// instance row).
+
+InstanceTransformCommand::InstanceTransformCommand(int objectIndex,
+                                                   int instanceIndex,
+                                                   const QVector3D &oldPos, const QVector3D &oldRot, const QVector3D &oldScale,
+                                                   ProjectService *service,
+                                                   QUndoCommand *parent)
+    : QUndoCommand(QObject::tr("Instance Transform")), m_objectIndex(objectIndex),
+      m_instanceIndex(instanceIndex), m_oldPos(oldPos), m_oldRot(oldRot), m_oldScale(oldScale),
+      m_service(service)
+{
+  Q_UNUSED(parent)
+}
+
+void InstanceTransformCommand::setNewTransform(const QVector3D &newPos, const QVector3D &newRot, const QVector3D &newScale)
+{
+  m_newPos = newPos;
+  m_newRot = newRot;
+  m_newScale = newScale;
+}
+
+void InstanceTransformCommand::undo()
+{
+  if (m_service && m_objectIndex >= 0 && m_instanceIndex >= 0)
+  {
+    m_service->setObjectInstancePosition(m_objectIndex, m_instanceIndex,
+                                         m_oldPos.x(), m_oldPos.y(), m_oldPos.z());
+    m_service->setObjectInstanceRotation(m_objectIndex, m_instanceIndex,
+                                         m_oldRot.x(), m_oldRot.y(), m_oldRot.z());
+    m_service->setObjectInstanceScale(m_objectIndex, m_instanceIndex,
+                                      m_oldScale.x(), m_oldScale.y(), m_oldScale.z());
+    // A move across plates is undone together with its plate membership
+    // (same contract as TransformCommand::undo).
+    m_service->reassignPlateByPosition(m_objectIndex);
+  }
+}
+
+void InstanceTransformCommand::redo()
+{
+  if (m_service && m_objectIndex >= 0 && m_instanceIndex >= 0)
+  {
+    m_service->setObjectInstancePosition(m_objectIndex, m_instanceIndex,
+                                         m_newPos.x(), m_newPos.y(), m_newPos.z());
+    m_service->setObjectInstanceRotation(m_objectIndex, m_instanceIndex,
+                                         m_newRot.x(), m_newRot.y(), m_newRot.z());
+    m_service->setObjectInstanceScale(m_objectIndex, m_instanceIndex,
+                                      m_newScale.x(), m_newScale.y(), m_newScale.z());
+    m_service->reassignPlateByPosition(m_objectIndex);
+  }
+}
+
+bool InstanceTransformCommand::mergeWith(const QUndoCommand *other)
+{
+  if (other->id() != id())
+    return false;
+  const auto *otherCmd = static_cast<const InstanceTransformCommand *>(other);
+  if (otherCmd->m_objectIndex != m_objectIndex || otherCmd->m_instanceIndex != m_instanceIndex)
+    return false;
+  m_newPos = otherCmd->m_newPos;
+  m_newRot = otherCmd->m_newRot;
+  m_newScale = otherCmd->m_newScale;
+  return true;
+}
+
 // ── BrimPointsCommand ─────────────────────────────────────────────────────
 
 BrimPointsCommand::BrimPointsCommand(int objectIndex, const QVariantList &before,

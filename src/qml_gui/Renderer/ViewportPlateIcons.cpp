@@ -832,11 +832,11 @@ ObjectPicking::Hit RhiViewport::pickSnapshotRay(const QVector3D &rayOrigin,
                     /*filterByActiveSources=*/true, allowAabbFallback);
 }
 
-int RhiViewport::pickSourceObjectAt(const QPointF &position, bool allowAabbFallback)
+ObjectPicking::Hit RhiViewport::pickHitAt(const QPointF &position, bool allowAabbFallback)
 {
   updatePickingMetadata();
   if (width() <= 1.0 || height() <= 1.0)
-    return -1;
+    return {};
 
   const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
   const float aspect = float(viewSize.width()) / float(viewSize.height());
@@ -846,7 +846,12 @@ int RhiViewport::pickSourceObjectAt(const QPointF &position, bool allowAabbFallb
       m_camera.projMatrix(aspect),
       m_camera.viewMatrix());
 
-  return pickSnapshotRay(rayOrigin, rayDirection, allowAabbFallback).sourceObjectIndex;
+  return pickSnapshotRay(rayOrigin, rayDirection, allowAabbFallback);
+}
+
+int RhiViewport::pickSourceObjectAt(const QPointF &position, bool allowAabbFallback)
+{
+  return pickHitAt(position, allowAabbFallback).sourceObjectIndex;
 }
 
 QVariantMap RhiViewport::pickSurfaceAt(qreal screenX, qreal screenY) const

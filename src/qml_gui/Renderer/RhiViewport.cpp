@@ -935,6 +935,18 @@ void RhiViewport::setSelectedSourceObjectIndex(int value)
   update();
 }
 
+// PER-INSTANCE-SEL: instance-scoped selection mirror. update() triggers
+// synchronize(), which pushes the row into PrepareSceneData and re-arms the
+// instanced-frame + highlight uploads so the new scope paints immediately
+// even under a stationary camera.
+void RhiViewport::setSelectedInstanceIndex(int value)
+{
+  if (m_selectedInstanceIndex == value)
+    return;
+  m_selectedInstanceIndex = value;
+  update();
+}
+
 // P15.11 (MULTICENTER): full multi-selection setter. update() triggers
 // synchronize() so the renderer re-unions the selection AABBs (gizmo pivot,
 // selection-center sphere, corner-tick highlight) on the next frame.

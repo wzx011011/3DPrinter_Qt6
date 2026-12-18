@@ -125,6 +125,36 @@ private:
   ProjectService *m_service;
 };
 
+// ── InstanceTransformCommand (PER-INSTANCE-SEL) ────────────────────────────
+/// Records before/after position/rotation/scale for ONE ModelInstance row of
+/// an object (upstream Selection moves the clicked instance, not instance 0).
+/// Distinct id (15) so mergeWith never crosses object/volume/assemble
+/// transforms; two instance commands merge only on the same
+/// (objectIndex, instanceIndex) pair.
+class InstanceTransformCommand : public QUndoCommand
+{
+public:
+  InstanceTransformCommand(int objectIndex,
+                           int instanceIndex,
+                           const QVector3D &oldPos, const QVector3D &oldRot, const QVector3D &oldScale,
+                           ProjectService *service,
+                           QUndoCommand *parent = nullptr);
+
+  void setNewTransform(const QVector3D &newPos, const QVector3D &newRot, const QVector3D &newScale);
+
+  void undo() override;
+  void redo() override;
+  int id() const override { return 15; }
+  bool mergeWith(const QUndoCommand *other) override;
+
+private:
+  int m_objectIndex;
+  int m_instanceIndex;
+  QVector3D m_oldPos, m_oldRot, m_oldScale;
+  QVector3D m_newPos, m_newRot, m_newScale;
+  ProjectService *m_service;
+};
+
 // ── MultiTransformCommand ───────────────────────────────────────────────────
 /// Records before/after transforms for multiple objects (e.g. uniform scale).
 class MultiTransformCommand : public QUndoCommand

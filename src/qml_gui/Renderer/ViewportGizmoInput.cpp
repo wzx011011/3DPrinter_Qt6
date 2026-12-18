@@ -27,13 +27,16 @@ QVector3D RhiViewport::currentGizmoCenter() const
   // (upstream Selection::get_bounding_box().center()), matching the center the
   // renderer draws the gizmo at. Falls back to the back-compat single index
   // when only that legacy property was written.
+  // PER-INSTANCE-SEL: an instance-scoped selection pivots on THAT instance's
+  // world bbox (m_pickBatches carry per-instance identities), not instance
+  // 0's — the drawn gizmo and the drag math stay on the same center.
   QList<int> indices;
   indices.reserve(m_selectedSourceObjectIndices.size());
   for (const QVariant &entry : m_selectedSourceObjectIndices)
     indices.append(entry.toInt());
   if (indices.isEmpty() && m_selectedSourceObjectIndex >= 0)
     indices.append(m_selectedSourceObjectIndex);
-  return GizmoCenter::fromSelectedIndices(indices, m_pickBatches);
+  return GizmoCenter::fromSelectedIndices(indices, m_pickBatches, m_selectedInstanceIndex);
 }
 
 int RhiViewport::pickGizmoAxisAt(const QPointF &position)

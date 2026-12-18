@@ -593,8 +593,13 @@ bool RhiViewportRenderer::prepareInstancedModelFrame(QRhiResourceUpdateBatch *up
     // and the preview ghost shells keep resolveGhostColor. Hidden assemble
     // volumes stay hidden (upstream !visible wins, 3DScene.cpp:404-406).
     float selectionParam = 0.0f;
+    // PER-INSTANCE-SEL: an instance-scoped selection brightens ONLY the
+    // selected instance's batches (upstream GLVolume::render_color carries
+    // the (object, instance) pair); -1 keeps the object-level brighten.
     if (b.volumeType == 0
         && effectiveSelectedSourceIndices().contains(b.sourceObjectIndex)
+        && (m_prepareScene.selectedInstanceIndex() < 0
+            || b.instanceIndex == m_prepareScene.selectedInstanceIndex())
         && !(a < 0.1f && r > 0.9f && g > 0.9f && bcol > 0.9f)) {
       brightenColorHsl(r, g, bcol, 1.25f);
       // Keep the alpha untouched (upstream brightens RGB only).

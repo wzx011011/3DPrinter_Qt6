@@ -387,10 +387,16 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
       selectedIndices.append(entry.toInt());
     m_prepareScene.setSelectedSourceObjectIndices(selectedIndices);
   }
+  // PER-INSTANCE-SEL: mirror the instance-scoped selection row (-1 = object
+  // level). The highlight box, gizmo pivot and the instanced-pass brighten
+  // filter batches by it.
+  const int prevSelectedInstanceIndex = m_prepareScene.selectedInstanceIndex();
+  m_prepareScene.setSelectedInstanceIndex(viewport->m_selectedInstanceIndex);
   // Instanced model buffer bakes per-instance selectionParam (1.25x brighten +
   // Fresnel rim); re-arm it whenever selection changes even with a stationary camera.
   if (prevSelectedSourceObjectIndex != m_prepareScene.selectedSourceObjectIndex()
-      || prevSelectedSourceObjectIndices != m_prepareScene.selectedSourceObjectIndices()) {
+      || prevSelectedSourceObjectIndices != m_prepareScene.selectedSourceObjectIndices()
+      || prevSelectedInstanceIndex != m_prepareScene.selectedInstanceIndex()) {
     m_instancedModelFrameDirty = true;
     m_highlightVertexBufferUploaded = false;
   }

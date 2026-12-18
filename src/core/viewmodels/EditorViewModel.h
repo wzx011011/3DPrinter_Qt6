@@ -239,6 +239,13 @@ class EditorViewModel final : public QObject, public OWzx::ICadStagingHost
   Q_PROPERTY(int pendingObjObjectIndex READ pendingObjObjectIndex NOTIFY sceneTopologyChanged)
   Q_PROPERTY(int selectedObjectIndex READ selectedObjectIndex NOTIFY selectionChanged)
   Q_PROPERTY(int selectedSourceObjectIndex READ selectedSourceObjectIndex NOTIFY selectionChanged)
+  // PER-INSTANCE-SEL: the instance row of selectedSourceObjectIndex the
+  // selection targets (upstream Selection carries (object, instance) pairs).
+  // -1 = object-level (all instances / first-instance proxy — the legacy
+  // behavior every pre-existing selection path keeps), >= 0 = that instance:
+  // the viewport highlight, gizmo pivot and every transform edit route to
+  // exactly that instance. Out-of-range writes resolve to -1.
+  Q_PROPERTY(int selectedInstanceIndex READ selectedInstanceIndex WRITE setSelectedInstanceIndex NOTIFY selectionChanged)
   // P15.11 (MULTICENTER): sorted list of ALL selected source object indices
   // (upstream Selection::get_bounding_box() unions every selected volume's
   // bounds). The gizmo pivot and the white selection-center sphere sit at the
@@ -1265,6 +1272,22 @@ public:
   int pendingObjObjectIndex() const { return m_pendingObjObjectIndex; }
   int selectedObjectIndex() const;
   int selectedSourceObjectIndex() const;
+  // PER-INSTANCE-SEL: getter backing the selectedInstanceIndex Q_PROPERTY.
+  // Derived from the primary selected object + the primary instance key
+  // (m_primarySelectedSourceIndex / m_primaryInstanceIndex + the
+  // m_selectedInstanceKeysSet trust chain paintInstanceIndex already uses),
+  // so every instance-scoped selection writer feeds it automatically and a
+  // selection that drops the primary instance scope reads as -1.
+  int selectedInstanceIndex() const;
+  /// PER-INSTANCE-SEL: instance-scoped selection write. instanceIndex within
+  /// [0, instanceCount(primary)) replaces the tree-instance selection with
+  /// that single row; anything else (out of range / no selection / negative)
+  /// clears the instance scope back to object-level. Emits the selection
+  /// cluster either way when the state changed.
+  void setSelectedInstanceIndex(int instanceIndex);
+  /// Shared scene service accessor (read-only use from the transform-gizmo
+  /// helpers and tests).
+  ProjectService *projectService() const { return projectService_; }
   /// "修复模型 (Fix Model)": CGAL-repairs the selected object's model-part
   /// volumes as ONE undoable ObjectSnapshotCommand, invalidates slice
   /// results, refreshes the mesh cache, and reports the repaired open-edge
@@ -1304,6 +1327,10 @@ public:
   Q_INVOKABLE void toggleObjectExpanded(int i);
   Q_INVOKABLE int objectVolumeCount(int i) const;
   Q_INVOKABLE int objectInstanceCount(int i) const;
+  // PER-INSTANCE-SEL: source-index twin of objectInstanceCount(i) — that one
+  // maps a FILTERED tree row through mapFilteredToSourceIndex, while the
+  // viewport pick carries SOURCE indices directly.
+  Q_INVOKABLE int objectInstanceCountForSource(int sourceIndex) const;
   Q_INVOKABLE QString objectVolumeName(int i, int volumeIndex) const;
   Q_INVOKABLE QString objectVolumeTypeLabel(int i, int volumeIndex) const;
   Q_INVOKABLE bool isVolumeSelected(int i, int volumeIndex) const;
@@ -3703,16 +3730,22 @@ private:
   QVector3D m_gizmoMoveDragStartPos;
   int m_gizmoMoveDragSourceIndex = -1;
   int m_gizmoMoveDragVolumeIndex = -1;
+  // PER-INSTANCE-SEL: instance row captured at drag begin (-1 = object level).
+  int m_gizmoMoveDragInstanceIndex = -1;
   QList<double> m_gizmoRotateStartBottoms;
   bool m_gizmoRotateDragActive = false;
   QVector3D m_gizmoRotateDragStartRot;
   int m_gizmoRotateDragSourceIndex = -1;
   int m_gizmoRotateDragVolumeIndex = -1;
+  // PER-INSTANCE-SEL: instance row captured at drag begin (-1 = object level).
+  int m_gizmoRotateDragInstanceIndex = -1;
   QList<double> m_gizmoScaleStartBottoms;
   bool m_gizmoScaleDragActive = false;
   QVector3D m_gizmoScaleDragStartScale;
   int m_gizmoScaleDragSourceIndex = -1;
   int m_gizmoScaleDragVolumeIndex = -1;
+  // PER-INSTANCE-SEL: instance row captured at drag begin (-1 = object level).
+  int m_gizmoScaleDragInstanceIndex = -1;
   // Cut connector editing toggle (upstream GLGizmoCut3D
   // m_connectors_editing, unified into the GizmoCut panel).
   bool m_advCutConnectors = false;

@@ -785,6 +785,8 @@ int EditorViewModel::objectInstanceCount(int i) const
   return (sourceIndex >= 0 && projectService_) ? projectService_->objectInstanceCount(sourceIndex) : 0;
 }
 
+// PER-INSTANCE-SEL: source-index twin of objectInstanceCount (see the header).
+
 QString EditorViewModel::objectVolumeName(int i, int volumeIndex) const
 {
   if (!projectService_)
@@ -1328,6 +1330,10 @@ bool EditorViewModel::selectSourceObject(int sourceIndex)
       m_selectedVolumeObjectSourceIndex = -1;
       m_selectedVolumeIndices.clear();
       m_selectedVolumeIndex = -1;
+      // PER-INSTANCE-SEL: object-level selection resets the instance scope
+      // (m_primaryInstanceIndex rides the primary instance key set).
+      m_selectedInstanceKeysSet.clear();
+      m_primaryInstanceIndex = -1;
       // S1: selection edits fan the transform cluster too -- the
         // manipulation panel re-reads the new selection's transform.
         emitSelectionClusterChanged();
@@ -1338,7 +1344,18 @@ bool EditorViewModel::selectSourceObject(int sourceIndex)
   if (m_selectedSourceIndices.size() == 1
       && m_selectedSourceIndices.contains(sourceIndex)
       && m_primarySelectedSourceIndex == sourceIndex)
+  {
+    // PER-INSTANCE-SEL: re-selecting the already-primary object's row still
+    // drops a live instance scope (the early return must not keep a stale
+    // instance row targeted next to an object-level selection).
+    if (!m_selectedInstanceKeysSet.isEmpty())
+    {
+      m_selectedInstanceKeysSet.clear();
+      m_primaryInstanceIndex = -1;
+      emitSelectionClusterChanged();
+    }
     return true;
+  }
 
   simplifyPreviewCancel();
   clearBrimEarHover();  // AU-3 review: hover belongs to the previous selection
@@ -1348,6 +1365,11 @@ bool EditorViewModel::selectSourceObject(int sourceIndex)
   m_selectedVolumeObjectSourceIndex = -1;
   m_selectedVolumeIndices.clear();
   m_selectedVolumeIndex = -1;
+  // PER-INSTANCE-SEL: an object-row selection leaves the previously targeted
+  // instance scope behind (the tree highlight would otherwise keep showing a
+  // stale instance row next to an object-level selection).
+  m_selectedInstanceKeysSet.clear();
+  m_primaryInstanceIndex = -1;
   if (m_coordinatesType == 2)
     m_coordinatesType = 0;
   // S1: selection edits fan the transform cluster too -- the
@@ -1399,6 +1421,9 @@ bool EditorViewModel::selectObjectsByNames(const QStringList &names)
   m_selectedVolumeObjectSourceIndex = -1;
   m_selectedVolumeIndices.clear();
   m_selectedVolumeIndex = -1;
+  // PER-INSTANCE-SEL: a name-based (multi-)selection is object-level.
+  m_selectedInstanceKeysSet.clear();
+  m_primaryInstanceIndex = -1;
   if (m_coordinatesType == 2)
     m_coordinatesType = 0;
   // S1: selection edits fan the transform cluster too -- the
@@ -1425,6 +1450,9 @@ void EditorViewModel::toggleObjectSelection(int i)
       m_selectedVolumeIndices.clear();
       m_selectedVolumeIndex = -1;
     }
+    // PER-INSTANCE-SEL: toggling leaves object-level scope.
+    m_selectedInstanceKeysSet.clear();
+    m_primaryInstanceIndex = -1;
     ensureValidObjectSelection(false);
   }
   else
@@ -1434,6 +1462,9 @@ void EditorViewModel::toggleObjectSelection(int i)
     m_selectedVolumeObjectSourceIndex = -1;
     m_selectedVolumeIndices.clear();
     m_selectedVolumeIndex = -1;
+    // PER-INSTANCE-SEL: toggling leaves object-level scope.
+    m_selectedInstanceKeysSet.clear();
+    m_primaryInstanceIndex = -1;
   }
 
   // S1: selection edits fan the transform cluster too -- the
@@ -1451,6 +1482,8 @@ void EditorViewModel::clearObjectSelection()
 
   m_selectedSourceIndices.clear();
   m_selectedInstanceKeysSet.clear();
+  // PER-INSTANCE-SEL: the primary instance index rides the key set.
+  m_primaryInstanceIndex = -1;
   m_primarySelectedSourceIndex = -1;
   m_selectedVolumeObjectSourceIndex = -1;
   m_selectedVolumeIndices.clear();
@@ -1480,6 +1513,9 @@ void EditorViewModel::toggleSourceObjectSelection(int sourceIndex)
       m_selectedVolumeIndices.clear();
       m_selectedVolumeIndex = -1;
     }
+    // PER-INSTANCE-SEL: toggling leaves object-level scope.
+    m_selectedInstanceKeysSet.clear();
+    m_primaryInstanceIndex = -1;
     ensureValidObjectSelection(false);
   }
   else
@@ -1489,76 +1525,14 @@ void EditorViewModel::toggleSourceObjectSelection(int sourceIndex)
     m_selectedVolumeObjectSourceIndex = -1;
     m_selectedVolumeIndices.clear();
     m_selectedVolumeIndex = -1;
+    // PER-INSTANCE-SEL: toggling leaves object-level scope.
+    m_selectedInstanceKeysSet.clear();
+    m_primaryInstanceIndex = -1;
   }
 
   // S1: selection edits fan the transform cluster too -- the
         // manipulation panel re-reads the new selection's transform.
         emitSelectionClusterChanged();
-}
-
-QStringList EditorViewModel::selectedInstanceKeys() const
-{
-  QStringList out = m_selectedInstanceKeysSet.values();
-  std::sort(out.begin(), out.end());
-  return out;
-}
-
-void EditorViewModel::selectInstanceBySource(int sourceObjectIndex, int instanceIndex)
-{
-  if (sourceObjectIndex < 0 || instanceIndex < 0)
-    return;
-  simplifyPreviewCancel();
-  m_selectedSourceIndices.clear();
-  m_selectedSourceIndices.insert(sourceObjectIndex);
-  m_primarySelectedSourceIndex = sourceObjectIndex;
-  m_selectedVolumeObjectSourceIndex = -1;
-  m_selectedVolumeIndices.clear();
-  m_selectedVolumeIndex = -1;
-  m_selectedInstanceKeysSet.clear();
-  m_selectedInstanceKeysSet.insert(QStringLiteral("%1:%2").arg(sourceObjectIndex).arg(instanceIndex));
-  m_primaryInstanceIndex = instanceIndex;
-  emitSelectionClusterChanged();
-}
-
-void EditorViewModel::toggleInstanceSelectionBySource(int sourceObjectIndex, int instanceIndex)
-{
-  if (sourceObjectIndex < 0 || instanceIndex < 0)
-    return;
-  simplifyPreviewCancel();
-  const QString key = QStringLiteral("%1:%2").arg(sourceObjectIndex).arg(instanceIndex);
-  if (m_selectedInstanceKeysSet.contains(key))
-  {
-    m_selectedInstanceKeysSet.remove(key);
-  }
-  else
-  {
-    m_selectedInstanceKeysSet.insert(key);
-  }
-  if (m_primaryInstanceIndex < 0)
-    m_primaryInstanceIndex = instanceIndex;
-  if (!m_selectedInstanceKeysSet.isEmpty())
-  {
-    m_selectedSourceIndices.clear();
-    for (const QString &k : m_selectedInstanceKeysSet)
-      m_selectedSourceIndices.insert(k.split(QLatin1Char(':')).at(0).toInt());
-    m_primarySelectedSourceIndex = sourceObjectIndex;
-    m_selectedVolumeObjectSourceIndex = -1;
-    m_selectedVolumeIndices.clear();
-    m_selectedVolumeIndex = -1;
-  }
-  else
-  {
-    m_selectedSourceIndices.clear();
-    m_primarySelectedSourceIndex = -1;
-  }
-  emitSelectionClusterChanged();
-}
-
-void EditorViewModel::selectInstance(int filteredObjectIndex, int instanceIndex)
-{
-  const int src = mapFilteredToSourceIndex(filteredObjectIndex);
-  if (src >= 0)
-    selectInstanceBySource(src, instanceIndex);
 }
 
 // SEL-MODIFIERS-RECT (upstream GLCanvas3D.cpp:4135 Alt = volume selection
@@ -1631,6 +1605,9 @@ void EditorViewModel::selectVolumeBySource(int sourceIndex, int volumeIndex)
   m_selectedVolumeIndices.clear();
   m_selectedVolumeIndices.insert(volumeIndex);
   m_selectedVolumeIndex = volumeIndex;
+  // PER-INSTANCE-SEL: volume scope is disjoint with the instance scope.
+  m_selectedInstanceKeysSet.clear();
+  m_primaryInstanceIndex = -1;
   // S1: selection edits fan the transform cluster too -- the
         // manipulation panel re-reads the new selection's transform.
         emitSelectionClusterChanged();

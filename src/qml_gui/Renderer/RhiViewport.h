@@ -163,6 +163,12 @@ class RhiViewport : public QQuickRhiItem
   Q_PROPERTY(QVariantList assembleHiddenVolumeKeys READ assembleHiddenVolumeKeys
              WRITE setAssembleHiddenVolumeKeys)
   Q_PROPERTY(int selectedSourceObjectIndex READ selectedSourceObjectIndex WRITE setSelectedSourceObjectIndex)
+  // PER-INSTANCE-SEL: instance row of the selected object the viewport
+  // highlight + gizmo pivot scope to (-1 = object level). Bound from
+  // editorVm.selectedInstanceIndex (PrepareViewportBridge); a change re-arms
+  // the instanced-frame + highlight uploads so a stationary camera still
+  // repaints the new scope.
+  Q_PROPERTY(int selectedInstanceIndex READ selectedInstanceIndex WRITE setSelectedInstanceIndex)
   // P15.11 (MULTICENTER): ALL selected source object indices (upstream
   // Selection::get_bounding_box() unions every selected volume's bounds). The
   // renderer unions the AABBs of every listed index for the gizmo pivot, the
@@ -695,6 +701,9 @@ public:
                                       int canvasType, int sourceObjectIndex,
                                       int volumeIndex);
   int selectedSourceObjectIndex() const { return m_selectedSourceObjectIndex; }
+  // PER-INSTANCE-SEL: instance row of the selected object (-1 = object level).
+  int selectedInstanceIndex() const { return m_selectedInstanceIndex; }
+  void setSelectedInstanceIndex(int value);
   void setSelectedSourceObjectIndex(int value);
   // P15.11 (MULTICENTER): full multi-selection list (see the Q_PROPERTY above).
   QVariantList selectedSourceObjectIndices() const { return m_selectedSourceObjectIndices; }
@@ -1179,6 +1188,13 @@ signals:
   void thumbnailCapturedForPlate(int plateIndex, const QString &data,
                                  int variant = 0);
   void objectPickedSource(int sourceIndex);
+  // PER-INSTANCE-SEL: plain-click pick carrying the instance row the hit
+  // landed on (upstream Selection stores (object, instance) pairs). Emitted
+  // right after objectPickedSource on every no-modifier object click, so
+  // legacy objectPickedSource consumers stay untouched; QML routes it to
+  // EditorViewModel::selectInstanceBySource (multi-instance clicks only —
+  // instance 0 keeps the legacy object-level selection). -1 = no hit.
+  void objectPickedInstance(int sourceIndex, int instanceIndex);
   // SEL-MODIFIERS-RECT (KBShortcutsDialog.cpp:235-236): click pick carrying
   // the press modifiers. Ctrl+click = additive toggle (GLCanvas3D.cpp:4152-4168),
   // Alt+click = volume-scope pick of the part under the cursor
@@ -1428,6 +1444,9 @@ private:
                                      const QVector3D &rayDirection,
                                      bool allowAabbFallback = false) const;
   bool activeToolCapturesContextGesture() const;
+  // PER-INSTANCE-SEL: full-hit workhorse behind pickSourceObjectAt — one
+  // snapshot raycast carrying (sourceObjectIndex, instanceIndex, volumeIndex).
+  ObjectPicking::Hit pickHitAt(const QPointF &position, bool allowAabbFallback = false);
   int pickSourceObjectAt(const QPointF &position, bool allowAabbFallback = false);
   ViewportContextHit classifyContextAt(const QPointF &position);
   // SEL-MODIFIERS-RECT: rectangle-selection drag helpers.
@@ -1618,6 +1637,9 @@ private:
   int m_selectedSourceObjectIndex = -1;
   // P15.11 (MULTICENTER): all selected source object indices (see the Q_PROPERTY).
   QVariantList m_selectedSourceObjectIndices;
+  // PER-INSTANCE-SEL: instance row of the selected object (-1 = object level;
+  // mirrored into PrepareSceneData by RhiViewportSync::synchronize).
+  int m_selectedInstanceIndex = -1;
   int m_hoveredSourceObjectIndex = -1;
   // Phase 92 (ASMMEASURE-02): the two volumes the overlay annotates. -1 = not set.
   int m_assemblyMeasureSelectedA = -1;
@@ -1815,6 +1837,9 @@ private:
   // index is only valid for Ctrl/Alt clicks (full ObjectPicking::pick hit).
   Qt::KeyboardModifiers m_pressModifiers = Qt::NoModifier;
   int m_pressPickedVolumeIndex = -1;
+  // PER-INSTANCE-SEL: instance row captured with the press pick (same
+  // single snapshot raycast; -1 = miss / object level).
+  int m_pressPickedInstanceIndex = -1;
   bool m_rectSelectActive = false;
   QPointF m_rectSelectStart;
   QRectF m_selectionRubberBand;

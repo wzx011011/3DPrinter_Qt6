@@ -1394,6 +1394,21 @@ public:
   bool setObjectScale(int index, float x, float y, float z);
   bool setObjectScaleUniform(int index, float s);
 
+  // ── PER-INSTANCE-SEL (upstream Selection carries (object, instance) pairs):
+  // per-instance transform accessors. instanceIndex < 0 or out of range
+  // resolves to instance 0, so every legacy call site keeps its exact
+  // first-instance-proxy behavior through these twins (objectPosition IS
+  // objectInstancePosition(obj, 0)). Instance 0 writes still sync the
+  // objectPositions_ mock mirror via setObjectPosition, so the mock-store
+  // dual-path convention is preserved; instance rows > 0 write the live
+  // ModelInstance only (the mock store carries no per-instance geometry).
+  QVector3D objectInstancePosition(int objectIndex, int instanceIndex = 0) const;
+  QVector3D objectInstanceRotation(int objectIndex, int instanceIndex = 0) const;  // degrees
+  QVector3D objectInstanceScale(int objectIndex, int instanceIndex = 0) const;
+  bool setObjectInstancePosition(int objectIndex, int instanceIndex, float x, float y, float z);
+  bool setObjectInstanceRotation(int objectIndex, int instanceIndex, float x, float y, float z);
+  bool setObjectInstanceScale(int objectIndex, int instanceIndex, float x, float y, float z);
+
   // P15.11 (SIDEBAR-LOCAL-AXES): Euler XYZ degrees (slic3r frame, radians
   // under the hood) backing the sidebar transform-hint orientation. Upstream
   // orients the hint arrows on the selected object's local axes via the
@@ -1428,9 +1443,12 @@ public:
   // Compose a delta Euler rotation (degrees) around the axes of coordSystem
   // (0 = World, 1 = Object/Instance, 2 = Part/Local) and return the new target
   // Euler XYZ degrees to store on the instance (volumeIndex < 0) or volume.
+  // PER-INSTANCE-SEL: instanceIndex >= 0 composes against that instance row's
+  // live rotation (upstream composes per selected instance); the default -1
+  // keeps the first-instance-proxy base.
   QVector3D composeAxisRotation(int objectIndex, int volumeIndex,
                                 float deltaDegX, float deltaDegY, float deltaDegZ,
-                                int coordSystem) const;
+                                int coordSystem, int instanceIndex = -1) const;
   // Convert a GL world-frame displacement into a parent-instance-local GL
   // displacement for moving a single ModelVolume interactively.
   QVector3D worldGlDeltaToVolumeGlDelta(int objectIndex, const QVector3D &glDelta) const;

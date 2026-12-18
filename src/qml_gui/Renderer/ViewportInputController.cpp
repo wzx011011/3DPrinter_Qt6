@@ -518,7 +518,14 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
       event->accept();
       return;
     }
-    m_pressPickedSourceObjectIndex = pickSourceObjectAt(event->position());
+    // PER-INSTANCE-SEL: one press raycast reports both the source object and
+    // the instance row the hit landed on (upstream Selection stores
+    // (object, instance) pairs; release-side click routing emits
+    // objectPickedInstance from the row). pickHitAt IS the pickSourceObjectAt
+    // workhorse, so this replaces the former source-only press raycast 1:1.
+    const ObjectPicking::Hit pressHit = pickHitAt(event->position());
+    m_pressPickedSourceObjectIndex = pressHit.sourceObjectIndex;
+    m_pressPickedInstanceIndex = pressHit.isValid() ? pressHit.instanceIndex : -1;
     // SEL-MODIFIERS-RECT (GLCanvas3D.cpp:4135/4152-4168): Ctrl+click toggles
     // the object, Alt+click picks the volume (part) under the cursor -- both
     // need the full hit with the volume index, not just the source index.
@@ -778,8 +785,13 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
         // Select the grabbed object first so the move chain (which operates
         // on the primary selection) drives it; a drag past the threshold is
         // not a click, so the release-side click-select stays suppressed.
-        if (m_bedDragSourceIndex != m_selectedSourceObjectIndex)
+        if (m_bedDragSourceIndex != m_selectedSourceObjectIndex) {
           emit objectPickedSource(m_bedDragSourceIndex);
+          // PER-INSTANCE-SEL: dragging a specific instance row selects that
+          // row (the move chain then routes deltas to it).
+          if (m_pressPickedInstanceIndex > 0)
+            emit objectPickedInstance(m_bedDragSourceIndex, m_pressPickedInstanceIndex);
+        }
         m_bedDragActive = true;
         emit bedDragMoveBegin();
       }
@@ -808,6 +820,7 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
         setHoveredSourceObjectIndex(m_pressPickedSourceObjectIndex);
       } else {
         m_pressPickedSourceObjectIndex = -1;
+        m_pressPickedInstanceIndex = -1;
         setHoveredSourceObjectIndex(pickSourceObjectAt(event->position(), /*allowAabbFallback=*/true));
         applyCameraAction(m_leftMouseDragAction, event->position(), event->modifiers());
       }
@@ -999,6 +1012,7 @@ void RhiViewport::mouseReleaseEvent(QMouseEvent *event)
         finishPinRectSelect();
       m_dragButton = Qt::NoButton;
       m_pressPickedSourceObjectIndex = -1;
+      m_pressPickedInstanceIndex = -1;
       m_pressPickedVolumeIndex = -1;
       event->accept();
       return;
@@ -1013,6 +1027,7 @@ void RhiViewport::mouseReleaseEvent(QMouseEvent *event)
     emit rectangleSelectionFinished(int(m_pressModifiers), rect, contained);
     m_dragButton = Qt::NoButton;
     m_pressPickedSourceObjectIndex = -1;
+    m_pressPickedInstanceIndex = -1;
     m_pressPickedVolumeIndex = -1;
     event->accept();
     return;
@@ -1029,6 +1044,7 @@ void RhiViewport::mouseReleaseEvent(QMouseEvent *event)
     m_bedDragSourceIndex = -1;
     m_bedDragLastWorldValid = false;
     m_pressPickedSourceObjectIndex = -1;
+    m_pressPickedInstanceIndex = -1;
   }
   m_bedDragCandidate = false;
   m_bedDragSourceIndex = -1;
@@ -1045,12 +1061,20 @@ void RhiViewport::mouseReleaseEvent(QMouseEvent *event)
       // route those through the modifier-carrying signal as well.
       const bool modifierClick = (m_pressModifiers & (Qt::ControlModifier | Qt::AltModifier)) != 0
           || m_gizmoMode == GizmoMeshBoolean;
-      if (modifierClick)
+      if (modifierClick) {
         emit objectPickedSourceWithModifiers(m_pressPickedSourceObjectIndex,
                                              m_pressPickedVolumeIndex,
                                              int(m_pressModifiers));
-      else
+      } else {
         emit objectPickedSource(m_pressPickedSourceObjectIndex);
+        // PER-INSTANCE-SEL: report the clicked instance row right after the
+        // legacy object-level signal (instance 0 keeps the object-level
+        // selection path; the QML bridge routes rows > 0 to the instance
+        // selection).
+        if (m_pressPickedInstanceIndex > 0)
+          emit objectPickedInstance(m_pressPickedSourceObjectIndex,
+                                    m_pressPickedInstanceIndex);
+      }
     }
   } else if (event->button() == Qt::LeftButton && m_pressPickedSourceObjectIndex < 0) {
     // Upstream GLCanvas3D.cpp LeftUp empty-canvas branch: a left click that
@@ -1089,6 +1113,7 @@ void RhiViewport::mouseReleaseEvent(QMouseEvent *event)
   m_dragButton = Qt::NoButton;
   m_paintButton = 0;
   m_pressPickedSourceObjectIndex = -1;
+  m_pressPickedInstanceIndex = -1;
   m_pressPickedVolumeIndex = -1;
   event->accept();
 }
@@ -1121,6 +1146,7 @@ void RhiViewport::mouseUngrabEvent()
   resetCameraGesture();
   m_cutPlaneGrab = 0;
   m_pressPickedSourceObjectIndex = -1;
+  m_pressPickedInstanceIndex = -1;
   m_pressPickedVolumeIndex = -1;
   if (m_rectSelectActive) {
     m_rectSelectActive = false;

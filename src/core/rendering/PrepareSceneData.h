@@ -791,6 +791,11 @@ public:
   int selectedSourceObjectIndex() const;
   // P15.11 (MULTICENTER): full multi-selection index list (sorted).
   const QList<int> &selectedSourceObjectIndices() const;
+  // PER-INSTANCE-SEL: instance row of the selected object the highlight +
+  // gizmo pivot scope to (-1 = object level). Consumed by the highlight box,
+  // gizmo center and the instanced-pass selection brighten.
+  int selectedInstanceIndex() const { return m_selectedInstanceIndex; }
+  void setSelectedInstanceIndex(int instanceIndex);
   int hoveredSourceObjectIndex() const;
   bool containsCurrentPlatePoint(float x, float z) const;
   // P15.3 (OUTOFBED): print volume uniforms for the current plate
@@ -943,6 +948,8 @@ private:
   QHash<quint64, QPair<quint64, quint64>> m_batchGeometryHashes;
   qint64 m_instanceTransformGeneration = 0;
   int m_selectedSourceObjectIndex = -1;
+  // PER-INSTANCE-SEL: instance row of the selected object (-1 = object level).
+  int m_selectedInstanceIndex = -1;
   // P15.11 (MULTICENTER): every selected source object (sorted ascending).
   QList<int> m_selectedSourceObjectIndices;
   int m_hoveredSourceObjectIndex = -1;

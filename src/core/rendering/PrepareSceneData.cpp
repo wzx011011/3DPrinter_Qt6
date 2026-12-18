@@ -1480,6 +1480,19 @@ void PrepareSceneData::setSelectedSourceObjectIndices(const QList<int> &sourceOb
   markDirty(DirtySelection);
 }
 
+// PER-INSTANCE-SEL: scope the selection highlight + gizmo pivot to one
+// instance row of the selected object. Like the object-level selection
+// setters this only touches the small selection path, never the resident
+// model vertex buffer.
+void PrepareSceneData::setSelectedInstanceIndex(int instanceIndex)
+{
+  if (m_selectedInstanceIndex == instanceIndex)
+    return;
+
+  m_selectedInstanceIndex = instanceIndex;
+  markDirty(DirtySelection);
+}
+
 void PrepareSceneData::setHoveredSourceObjectIndex(int sourceObjectIndex)
 {
   if (m_hoveredSourceObjectIndex == sourceObjectIndex)

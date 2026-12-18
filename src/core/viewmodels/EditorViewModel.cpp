@@ -400,6 +400,23 @@ void EditorViewModel::ensureValidObjectSelection(bool preferFirstVisible)
   }
   m_selectedSourceIndices = filteredSelection;
 
+  // PER-INSTANCE-SEL: prune the tree-instance selection to surviving objects
+  // (a deleted/reloaded object's keys must not keep an instance row targeted).
+  QSet<QString> prunedInstanceKeys;
+  prunedInstanceKeys.reserve(m_selectedInstanceKeysSet.size());
+  for (const QString &key : std::as_const(m_selectedInstanceKeysSet))
+  {
+    const int obj = key.section(QLatin1Char(':'), 0, 0).toInt();
+    if (visibleSet.contains(obj))
+      prunedInstanceKeys.insert(key);
+  }
+  m_selectedInstanceKeysSet = prunedInstanceKeys;
+  if (m_primaryInstanceIndex >= 0 && m_primarySelectedSourceIndex >= 0
+      && !m_selectedInstanceKeysSet.contains(
+             QStringLiteral("%1:%2").arg(m_primarySelectedSourceIndex)
+                 .arg(m_primaryInstanceIndex)))
+    m_primaryInstanceIndex = -1;
+
   if (visibleIndices.isEmpty())
   {
     m_selectedSourceIndices.clear();

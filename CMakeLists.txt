@@ -221,6 +221,7 @@ endif()
         src/core/services/project/ProjectServiceInternal.h
         src/core/services/project/ProjectServiceInternal.cpp
         src/core/services/project/ProjectConfigStore.cpp
+        src/core/services/project/ProjectInstanceTransforms.cpp
         src/core/services/project/PrimitiveGeometry.h
         src/core/services/project/PrimitiveGeometry.cpp
         src/core/services/project/ProjectModelStore.cpp
@@ -393,6 +394,8 @@ endif()
         src/core/viewmodels/editor/EditorDomainViewModels.h
         src/core/viewmodels/editor/EditorDomainViewModels.cpp
         src/core/viewmodels/editor/EditorTransformGizmo.cpp
+        src/core/viewmodels/editor/EditorTransformTargets.h
+        src/core/viewmodels/editor/EditorTransformPanelValues.cpp
         src/core/viewmodels/editor/EditorMeshTools.cpp
         # 5.2 batches B4/B5: connector per-pin select/delete/bulk edit +
         # non-manifold prompt / real ModelVolume::repair flow (PHASE-E-SIZE
@@ -405,6 +408,7 @@ endif()
         src/core/viewmodels/editor/EditorVariableLayerHeight.cpp
         src/core/viewmodels/editor/EditorPaintAndMeasure.cpp
         src/core/viewmodels/editor/EditorSceneSelection.cpp
+        src/core/viewmodels/editor/EditorInstanceSelection.cpp
         src/core/viewmodels/editor/EditorObjectActions.cpp
         src/core/viewmodels/editor/EditorAssembleActions.cpp
         src/core/viewmodels/editor/EditorCloneActions.cpp
@@ -1763,6 +1767,7 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/project/ProjectServiceInternal.cpp
         src/core/services/DynamicEnumCandidates.cpp
         src/core/services/project/ProjectConfigStore.cpp
+        src/core/services/project/ProjectInstanceTransforms.cpp
         src/core/services/project/PrimitiveGeometry.h
         src/core/services/project/PrimitiveGeometry.cpp
         src/core/services/project/ProjectModelStore.cpp

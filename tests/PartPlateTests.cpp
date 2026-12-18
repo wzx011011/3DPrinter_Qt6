@@ -32,6 +32,9 @@
 // renderer item (same construction pattern ViewportContextMenuTests uses --
 // owzx_app_core compiles RhiViewport.cpp, so no GPU is needed).
 #include "qml_gui/Renderer/RhiViewport.h"
+// PER-INSTANCE-SEL: SceneSnapshot::pick is the per-instance pick math the
+// viewport click routes through (instance row comes back on the Hit).
+#include "core/rendering/SceneRenderStore.h"
 
 #ifdef HAS_LIBSLIC3R
 #include "core/viewmodels/PreviewViewModel.h"
@@ -41,6 +44,7 @@
 #include <libslic3r/Format/stl.hpp>    // store_stl (sphere fixture writer)
 #include <libslic3r/PrintConfig.hpp>   // TimelapseType (PLATE batch 5 arrange gates)
 #include "core/services/project/ArrangeJob.h" // buildTempArrangeModel (HULL-DEFER lock)
+#include "core/services/UndoRedoManager.h"    // PER-INSTANCE-SEL transform undo
 #include "core/rendering/MeshRaycaster.h"
 #include "core/rendering/PaintEngine.h"
 #include "core/rendering/SceneRaycaster.h"
@@ -428,6 +432,17 @@ class PartPlateTests final : public QObject {
   void measureStashResetsOnSceneTopologyChange();
 #else
   void measureStashResetsOnSceneTopologyChange() { QSKIP("Requires HAS_LIBSLIC3R"); }
+#endif
+  // PER-INSTANCE-SEL: one object, three instances at distinct bed positions.
+  // Selecting instance 1 and dragging the move chain must translate exactly
+  // that row (0 and 2 stay put), undo/redo must restore instance 1 without
+  // touching siblings, the object-level accessors must keep their
+  // first-instance proxy, and the snapshot pick math must distinguish the
+  // three instance rows.
+#ifdef HAS_LIBSLIC3R
+  void multiInstanceIndependentSelectionAndMove();
+#else
+  void multiInstanceIndependentSelectionAndMove() { QSKIP("Requires HAS_LIBSLIC3R"); }
 #endif
 };
 
@@ -4492,6 +4507,139 @@ void PartPlateTests::measureStaleFacetIndexAndInvalidFeaturesNoCrash()
 // lazy sceneTopologyChanged -> clearMeasureReadout / invalidateMeasureEngine
 // wiring so a stale objectIndex/volumeIndex/facetIdx can never reach
 // MeasureEngine / SceneRaycaster / PaintEngine after a scene change.
+// ── PER-INSTANCE-SEL: single object, three independent instances ───────────
+// Locks the upstream-aligned per-instance contract end to end:
+//   1. objectInstancePosition/setObjectInstancePosition address ONE instance
+//      row (the object-level accessors stay the first-instance proxy);
+//   2. selecting instance 1 routes the gizmo move chain to that row (0/2 do
+//      not move) and undo/redo restores exactly the moved row;
+//   3. object-level selection keeps the legacy instance-0 move target;
+//   4. the SceneSnapshot pick math distinguishes instance 0 vs 1 vs 2.
+void PartPlateTests::multiInstanceIndependentSelectionAndMove()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QVERIFY2(QFileInfo::exists(kCubeObjPath),
+           qPrintable(QStringLiteral("cube fixture missing: %1").arg(kCubeObjPath)));
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(loadSpy.isValid());
+  QVERIFY(editor.loadFile(kCubeObjPath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY2(loadSpy.takeFirst().at(0).toBool(), "cube import should complete");
+  QCOMPARE(project.modelCount(), 1);
+
+  // Two more instances through the rawModel seam (same as the MP8 round-trip
+  // fixture): 3 copies of the one object at distinct bed positions.
+  Slic3r::Model *model = project.rawModel();
+  QVERIFY(model != nullptr && !model->objects.empty());
+  model->objects[0]->add_instance(*model->objects[0]->instances.front());
+  model->objects[0]->add_instance(*model->objects[0]->instances.front());
+  QCOMPARE(project.objectInstanceCount(0), 3);
+
+  // Bed positions slic3r (40,40) / (120,40) / (200,40). AXES-ROT: GL
+  // (x, y, z) = slic3r (x, z, -y) -> bed-plane slic3r y maps to -GL.z, and
+  // GL y (height) 0 keeps the authored offsets on the bed plane.
+  QVERIFY(project.setObjectInstancePosition(0, 0, 40.0f, 0.0f, -40.0f));
+  QVERIFY(project.setObjectInstancePosition(0, 1, 120.0f, 0.0f, -40.0f));
+  QVERIFY(project.setObjectInstancePosition(0, 2, 200.0f, 0.0f, -40.0f));
+  QCOMPARE(project.objectInstancePosition(0, 0), QVector3D(40.0f, 0.0f, -40.0f));
+  QCOMPARE(project.objectInstancePosition(0, 1), QVector3D(120.0f, 0.0f, -40.0f));
+  QCOMPARE(project.objectInstancePosition(0, 2), QVector3D(200.0f, 0.0f, -40.0f));
+  // Out-of-range rows resolve to instance 0 (the legacy first-instance proxy).
+  QCOMPARE(project.objectInstancePosition(0, 7), QVector3D(40.0f, 0.0f, -40.0f));
+  // The object-level accessors keep reading the FIRST instance (40,40).
+  QCOMPARE(project.objectPosition(0), QVector3D(40.0f, 0.0f, -40.0f));
+
+  // ── Select instance 1 and move it to (120,120) through the real gizmo move
+  // chain (the same begin/apply/end the viewport bed drag + move gizmo emit).
+  editor.selectInstanceBySource(0, 1);
+  QCOMPARE(editor.selectedSourceObjectIndex(), 0);
+  QCOMPARE(editor.selectedInstanceIndex(), 1);
+
+  editor.beginGizmoMoveDrag();
+  editor.applyGizmoMoveDelta(0.0f, 0.0f, -80.0f);  // GL z -80 = slic3r y +80
+  editor.endGizmoMoveDrag();
+
+  QCOMPARE(project.objectInstancePosition(0, 1), QVector3D(120.0f, 0.0f, -120.0f));
+  QVERIFY2(project.objectInstancePosition(0, 0) == QVector3D(40.0f, 0.0f, -40.0f),
+           "instance 0 must stay put when instance 1 moves");
+  QVERIFY2(project.objectInstancePosition(0, 2) == QVector3D(200.0f, 0.0f, -40.0f),
+           "instance 2 must stay put when instance 1 moves");
+  // The first-instance proxy is untouched by the sibling row's move.
+  QCOMPARE(project.objectPosition(0), QVector3D(40.0f, 0.0f, -40.0f));
+
+  // ── Undo restores instance 1 exactly, without touching 0 or 2; redo
+  // re-applies the move.
+  QVERIFY(undoManager.canUndo());
+  editor.undo();
+  QCOMPARE(project.objectInstancePosition(0, 1), QVector3D(120.0f, 0.0f, -40.0f));
+  QVERIFY2(project.objectInstancePosition(0, 0) == QVector3D(40.0f, 0.0f, -40.0f),
+           "undo must not move instance 0");
+  QVERIFY2(project.objectInstancePosition(0, 2) == QVector3D(200.0f, 0.0f, -40.0f),
+           "undo must not move instance 2");
+  QVERIFY(undoManager.canRedo());
+  editor.redo();
+  QCOMPARE(project.objectInstancePosition(0, 1), QVector3D(120.0f, 0.0f, -120.0f));
+  editor.undo();
+  QCOMPARE(project.objectInstancePosition(0, 1), QVector3D(120.0f, 0.0f, -40.0f));
+
+  // ── The selection-property write path: object-level first, then instance
+  // scope, then the out-of-range -> object-level clamp.
+  editor.selectSourceObject(0);
+  QCOMPARE(editor.selectedInstanceIndex(), -1);
+  editor.setSelectedInstanceIndex(1);
+  QCOMPARE(editor.selectedInstanceIndex(), 1);
+  editor.setSelectedInstanceIndex(7);  // out of range -> object level
+  QCOMPARE(editor.selectedInstanceIndex(), -1);
+
+  // ── Backward compat: an object-level move still targets instance 0 only
+  // (the pre-existing TransformCommand path, untouched semantics).
+  editor.setObjectPosX(editor.property("objectPosX").toFloat() + 10.0f);
+  QCOMPARE(project.objectInstancePosition(0, 0), QVector3D(50.0f, 0.0f, -40.0f));
+  QCOMPARE(project.objectInstancePosition(0, 1), QVector3D(120.0f, 0.0f, -40.0f));
+  QCOMPARE(project.objectInstancePosition(0, 2), QVector3D(200.0f, 0.0f, -40.0f));
+  editor.undo();  // TransformCommand (id 1), not an InstanceTransformCommand
+  QCOMPARE(project.objectInstancePosition(0, 0), QVector3D(40.0f, 0.0f, -40.0f));
+
+  // ── Per-instance pick math: the SceneSnapshot pick resolves (object 0,
+  // instance i) for a vertical ray through each instance's world bbox center.
+  // The AXES-ROT GL keys of instanceWorldBoundingBox give the exact footprint.
+  const auto snapshot = project.buildSceneSnapshot();
+  QVERIFY(snapshot != nullptr && !snapshot->isEmpty());
+  const QVector3D down(0.0f, -1.0f, 0.0f);
+  for (int inst = 0; inst < 3; ++inst)
+  {
+    const QVariantMap box = project.instanceWorldBoundingBox(0, inst);
+    QVERIFY2(!box.isEmpty(), "instance bbox must resolve for the pick probe");
+    const float rayX = float(0.5 * (box.value(QStringLiteral("minX")).toDouble()
+                                  + box.value(QStringLiteral("maxX")).toDouble()));
+    const float rayZ = float(0.5 * (box.value(QStringLiteral("minZ")).toDouble()
+                                  + box.value(QStringLiteral("maxZ")).toDouble()));
+    const ObjectPicking::Hit hit = snapshot->pick(
+        QVector3D(rayX, 100.0f, rayZ), down,
+        /*activeSourceObjectIndices=*/{0}, /*filterByActiveSources=*/true);
+    QVERIFY2(hit.isValid(),
+             qPrintable(QStringLiteral("vertical ray must hit instance %1").arg(inst)));
+    QCOMPARE(hit.sourceObjectIndex, 0);
+    QCOMPARE(hit.instanceIndex, inst);
+  }
+  // A ray between the three rows (85mm gaps, 20mm cubes) hits nothing.
+  const ObjectPicking::Hit miss = snapshot->pick(
+      QVector3D(80.0f, 100.0f, -40.0f), down, {0}, true);
+  QVERIFY2(!miss.isValid(), "the gap ray must miss every instance");
+
+  // ── Viewport property round-trip (the renderer mirror + QML binding target).
+  RhiViewport viewport;
+  viewport.setSelectedInstanceIndex(2);
+  QCOMPARE(viewport.selectedInstanceIndex(), 2);
+  viewport.setSelectedInstanceIndex(-1);
+  QCOMPARE(viewport.selectedInstanceIndex(), -1);
+}
+
 void PartPlateTests::measureStashResetsOnSceneTopologyChange()
 {
   ProjectService project;
