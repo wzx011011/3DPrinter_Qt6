@@ -1347,6 +1347,9 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
   connect(projectService_, &ProjectService::project3mfExportFinished, this,
           &EditorViewModel::onProject3mfExportFinished);
 
+  connect(projectService_, &ProjectService::plateDataLoaded, this, [this](int)
+          { emitPlateClusterChanged(); });
+
   connect(projectService_, &ProjectService::plateSelectionChanged, this, [this]()
           {
         if (sliceService_ && projectService_)

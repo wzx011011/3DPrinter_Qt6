@@ -1161,6 +1161,13 @@ int ProjectService::addObject(const QString &name)
     syncObjectMetadataMirrors();
 
     const int newIndex = int(model_->objects.size()) - 1;
+    if (m_plateList)
+    {
+      if (OWzx::PartPlate *cur = m_plateList->currentPlate())
+        cur->addInstance(newIndex, 0);
+      emit plateDataLoaded(m_plateList->plateCount());
+    }
+    modelCount_ = objectNames_.size();
     emit projectChanged();
     return newIndex;
   }

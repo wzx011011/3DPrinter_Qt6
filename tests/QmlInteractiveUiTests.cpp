@@ -451,6 +451,7 @@ private slots:
   // OWZX_UI_NATIVE_METAL=1 adds Cocoa/Metal pixel assertions to this flow.
   void paintClippingViewport();
   void cadModelingTimelineAndProviderPresets();
+  void multiModelLeftClickSelectionAndCheckboxAlignment();
 
 private:
   QQuickWindow *loadMainWindow();
@@ -12429,6 +12430,154 @@ void QmlInteractiveUiTests::cadModelingTimelineAndProviderPresets()
   QCOMPARE(updatedHook->revision, 2);
   QVERIFY(qAbs(updatedHook->geometry.sizeMm.y() - 45.0f) < 0.2f);
   QVERIFY(qAbs(updatedHook->geometry.sizeMm.z() - 50.0f) < 0.2f);
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+}
+
+void QmlInteractiveUiTests::multiModelLeftClickSelectionAndCheckboxAlignment()
+{
+  QmlScriptErrorCapture scriptErrors;
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->editorViewModel());
+  auto *project = backend_->findChild<ProjectService *>();
+  auto *viewport = window->findChild<RhiViewport *>();
+  QVERIFY(editor != nullptr);
+  QVERIFY(project != nullptr);
+  QVERIFY(viewport != nullptr);
+
+  viewport->selectView(QStringLiteral("top"));
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+
+  auto clickObjectSurface = [&](int targetSourceIndex) {
+    QCoreApplication::processEvents();
+    const auto snap = viewport->currentSceneSnapshot();
+    QVERIFY(snap != nullptr);
+    for (const OWzx::SceneBatchSnapshot &b : snap->batches) {
+      if (b.sourceObjectIndex != targetSourceIndex)
+        continue;
+      // Offset slightly off dead-center so an already-selected Move gizmo Z-cone
+      // does not swallow the surface click from top view.
+      const float x = b.worldBounds.minX + 0.28f * (b.worldBounds.maxX - b.worldBounds.minX);
+      const float z = b.worldBounds.minZ + 0.28f * (b.worldBounds.maxZ - b.worldBounds.minZ);
+      const float y = b.worldBounds.maxY - 1.0f;
+      const QPointF local = viewport->projectWorldToScreen(x, y, z);
+      const QPoint scenePt = viewport->mapToScene(local).toPoint();
+      QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, scenePt);
+      QCoreApplication::processEvents();
+      return;
+    }
+    QFAIL("Target sourceObjectIndex batch not found in SceneSnapshot");
+  };
+
+  // 1) Two distinct primitives on Plate 0: left-click switches selection both ways.
+  QVERIFY(editor->addPrimitiveToPlate(0, {28.0, 28.0, 28.0}, true));
+  QVERIFY(editor->addPrimitiveToPlate(1, {28.0, 28.0, 28.0}, true));
+  QVERIFY(editor->selectSourceObject(1));
+  editor->applyGizmoMoveDelta(60.0f, 0.0f, 0.0f);
+  QVERIFY(editor->selectSourceObject(0));
+  QTRY_COMPARE(viewport->activePlateObjectIndices().size(), 2);
+
+  clickObjectSurface(1);
+  QCOMPARE(editor->selectedSourceObjectIndex(), 1);
+  QCOMPARE(viewport->selectedSourceObjectIndex(), 1);
+
+  clickObjectSurface(0);
+  QCOMPARE(editor->selectedSourceObjectIndex(), 0);
+  QCOMPARE(viewport->selectedSourceObjectIndex(), 0);
+
+  // 2) Clone with auto-arrange: plate membership & viewport activePlateObjectIndices
+  //    stay synced via plateDataLoaded -> plateChanged, and all 3 objects are clickable.
+  QVERIFY(editor->cloneSelectedObjects(1, true));
+  QTRY_COMPARE(viewport->activePlateObjectIndices().size(), 3);
+  QVERIFY(editor->selectSourceObject(0));
+  clickObjectSurface(2);
+  QCOMPARE(editor->selectedSourceObjectIndex(), 2);
+  clickObjectSurface(1);
+  QCOMPARE(editor->selectedSourceObjectIndex(), 1);
+  clickObjectSurface(0);
+  QCOMPARE(editor->selectedSourceObjectIndex(), 0);
+
+  // 3) duplicateInstanceAsObject registers the new object on the active plate
+  //    so activePlateObjectIndices includes it immediately.
+  QVERIFY(project->duplicateInstanceAsObject(0, 0));
+  QTRY_COMPARE(viewport->activePlateObjectIndices().size(), 4);
+  QVERIFY(project->currentPlateObjectIndices().contains(3));
+
+  // 4) CxCheckBox alignment contract: zero horizontal platform padding,
+  //    symmetric vertical padding, indicator & text centers aligned within 1px
+  //    at both default and compact constrained heights, and compact empty-text width.
+  QQmlComponent checkProbe(engine_);
+  checkProbe.setData(R"(
+    import QtQuick
+    import QtQuick.Layouts
+    import OWzx
+    Rectangle {
+      width: 440; height: 220; color: Theme.bgPanel
+      ColumnLayout {
+        anchors.fill: parent; anchors.margins: 16; spacing: 8
+        CxCheckBox { id: c1; objectName: "probeCb1"; text: "克隆后自动排版"; checked: true }
+        CxCheckBox { id: c2; objectName: "probeCb2"; text: "Auto-Drop（自动落底）"; checked: false }
+        CxCheckBox { id: c3; objectName: "probeCb3"; text: "切割面放置"; checked: true; height: 22; Layout.preferredHeight: 22 }
+        RowLayout {
+          spacing: 12
+          CxCheckBox { id: c4; objectName: "probeCb4"; text: "翻转"; checked: true }
+          CxCheckBox { id: c5; objectName: "probeCb5"; text: "切割为零件"; checked: false }
+          Text { objectName: "probeRefText"; text: "对照文字"; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeMD }
+          CxCheckBox { id: c6; objectName: "probeCbEmpty"; text: ""; checked: true }
+        }
+      }
+    }
+  )", QUrl(QStringLiteral("qrc:/probe/CheckBoxProbe.qml")));
+  QVERIFY2(checkProbe.isReady(), qPrintable(checkProbe.errorString()));
+  std::unique_ptr<QQuickItem> probeItem(qobject_cast<QQuickItem *>(checkProbe.create()));
+  QVERIFY(probeItem != nullptr);
+  probeItem->setParentItem(window->contentItem());
+  probeItem->setZ(9999);
+  QCoreApplication::processEvents();
+  QTest::qWait(50);
+
+  for (const char *name : {"probeCb1", "probeCb2", "probeCb3", "probeCb4", "probeCb5"}) {
+    auto *cb = probeItem->findChild<QQuickItem *>(QString::fromLatin1(name));
+    QVERIFY(cb != nullptr);
+    auto *ind = cb->property("indicator").value<QQuickItem *>();
+    auto *cnt = cb->property("contentItem").value<QQuickItem *>();
+    QVERIFY(ind != nullptr);
+    QVERIFY(cnt != nullptr);
+    QCOMPARE(cb->property("leftPadding").toReal(), 0.0);
+    QCOMPARE(cb->property("rightPadding").toReal(), 0.0);
+    QCOMPARE(cb->property("topPadding").toReal(), cb->property("bottomPadding").toReal());
+    const qreal indCenterY = ind->y() + ind->height() * 0.5;
+    const qreal cntCenterY = cnt->y() + cnt->height() * 0.5;
+    QVERIFY2(qAbs(indCenterY - cntCenterY) <= 1.0,
+             qPrintable(QStringLiteral("%1 indicator centerY=%2 vs content centerY=%3")
+                            .arg(QString::fromLatin1(name)).arg(indCenterY).arg(cntCenterY)));
+    QVERIFY2(cnt->height() >= cnt->property("contentHeight").toReal() - 1.0,
+             qPrintable(QStringLiteral("%1 content height=%2 < text contentHeight=%3")
+                            .arg(QString::fromLatin1(name)).arg(cnt->height())
+                            .arg(cnt->property("contentHeight").toReal())));
+  }
+  auto *cbEmpty = probeItem->findChild<QQuickItem *>(QStringLiteral("probeCbEmpty"));
+  QVERIFY(cbEmpty != nullptr);
+  QCOMPARE(cbEmpty->implicitWidth(), 18.0);
+
+  const QString shotOut = qEnvironmentVariable("OWZX_CHECKBOX_SHOT_OUT");
+  if (!shotOut.isEmpty()) {
+    const QImage shot = window->grabWindow();
+    if (!shot.isNull()) {
+      const qreal dpr = window->devicePixelRatio();
+      shot.copy(0, 0, int(440 * dpr), int(220 * dpr)).save(shotOut);
+    }
+  }
+
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));

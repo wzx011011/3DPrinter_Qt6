@@ -697,7 +697,7 @@ CxDialog {
             Layout.fillWidth: true
             spacing: 8
 
-            CheckBox {
+            CxCheckBox {
                 id: lanSelfTestCheck
                 checked: false
                 onCheckedChanged: root.monitorVm.setLanSelfTest(checked)

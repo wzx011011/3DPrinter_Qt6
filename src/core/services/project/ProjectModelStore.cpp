@@ -967,6 +967,18 @@ bool ProjectService::duplicateInstanceAsObject(int objectIndex, int instanceInde
     auto *newInst = newObj->add_instance(*inst);
     (void)newInst;
 
+    syncObjectMetadataMirrors();
+    const int newIndex = int(model_->objects.size()) - 1;
+    if (m_plateList)
+    {
+      int targetPlateIdx = m_plateList->findInstanceBelongs(objectIndex, instanceIndex);
+      if (targetPlateIdx < 0)
+        targetPlateIdx = m_plateList->currentPlateIndex();
+      if (OWzx::PartPlate *plate = m_plateList->plate(targetPlateIdx))
+        plate->addInstance(newIndex, 0);
+      emit plateDataLoaded(m_plateList->plateCount());
+    }
+    modelCount_ = objectNames_.size();
     lastError_.clear();
     emit projectChanged();
     return true;

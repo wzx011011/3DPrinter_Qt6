@@ -1,6 +1,6 @@
 import QtQuick
 pragma ComponentBehavior: Bound
-import QtQuick.Controls
+import QtQuick.Templates as T
 import OWzx
 
 // ctl-7: upstream CheckBox renders three 18px bitmaps (CheckBox.cpp:11-13):
@@ -9,15 +9,30 @@ import OWzx
 // bar. The shapes are replicated with QML primitives (not the SVG bitmaps) so
 // the fill follows Theme.accent instead of the upstream hardcoded teal;
 // geometry and stroke layout match check_on/off/half.svg.
-CheckBox {
+// Built on Templates.CheckBox (not native platform CheckBox) so macOS/Fusion
+// platform defaults never inject asymmetric 6px padding that shifts labels off
+// the indicator center or indents checkboxes relative to sibling controls.
+T.CheckBox {
     id: root
 
     font.pixelSize: Theme.fontSizeMD
+    spacing: 6
+    padding: 0
+    verticalPadding: 2
+    horizontalPadding: 0
 
     // Half-selected state renders the check_half bar. Tristate cycling stays
     // off (upstream boxes are binary on click); consumers may still set
     // checkState: Qt.PartiallyChecked programmatically.
     readonly property bool partial: root.checkState === Qt.PartiallyChecked
+    readonly property bool hasText: root.text.length > 0
+
+    implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
+                            (root.hasText ? implicitContentWidth : implicitIndicatorWidth)
+                            + leftPadding + rightPadding)
+    implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
+                             Math.max(root.hasText ? implicitContentHeight : 0, implicitIndicatorHeight)
+                             + topPadding + bottomPadding)
 
     onCheckedChanged: checkMark.requestPaint()
     onPartialChanged: checkMark.requestPaint()
@@ -25,8 +40,10 @@ CheckBox {
     indicator: Item {
         implicitWidth: 18
         implicitHeight: 18
-        x: root.leftPadding
-        y: (root.height - height) / 2
+        x: root.hasText
+           ? (root.mirrored ? root.width - width - root.rightPadding : root.leftPadding)
+           : Math.round(root.leftPadding + (root.availableWidth - width) / 2)
+        y: Math.round(root.topPadding + (root.availableHeight - height) / 2)
         opacity: root.enabled ? 1.0 : 0.45
 
         // check_on/check_half rect 15x15 rx1.5; check_off rect 14x14 rx1 with
@@ -77,10 +94,17 @@ CheckBox {
     }
 
     contentItem: Text {
-        leftPadding: root.indicator.width + root.spacing
+        leftPadding: root.hasText && root.indicator && !root.mirrored
+                     ? root.indicator.width + root.spacing : 0
+        rightPadding: root.hasText && root.indicator && root.mirrored
+                      ? root.indicator.width + root.spacing : 0
+        topPadding: 0
+        bottomPadding: 0
         text: root.text
         color: root.enabled ? Theme.textPrimary : Theme.textDisabled
         font: root.font
+        elide: Text.ElideRight
+        horizontalAlignment: Text.AlignLeft
         verticalAlignment: Text.AlignVCenter
     }
 }

@@ -375,6 +375,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     }
   }
   const int prevSelectedSourceObjectIndex = m_prepareScene.selectedSourceObjectIndex();
+  const QList<int> prevSelectedSourceObjectIndices = m_prepareScene.selectedSourceObjectIndices();
   m_prepareScene.setSelectedSourceObjectIndex(viewport->m_selectedSourceObjectIndex);
   // P15.11 (MULTICENTER): mirror the full multi-selection so the renderer's
   // union paths (gizmo pivot, selection-center sphere, corner-tick highlight)
@@ -385,6 +386,13 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     for (const QVariant &entry : viewport->m_selectedSourceObjectIndices)
       selectedIndices.append(entry.toInt());
     m_prepareScene.setSelectedSourceObjectIndices(selectedIndices);
+  }
+  // Instanced model buffer bakes per-instance selectionParam (1.25x brighten +
+  // Fresnel rim); re-arm it whenever selection changes even with a stationary camera.
+  if (prevSelectedSourceObjectIndex != m_prepareScene.selectedSourceObjectIndex()
+      || prevSelectedSourceObjectIndices != m_prepareScene.selectedSourceObjectIndices()) {
+    m_instancedModelFrameDirty = true;
+    m_highlightVertexBufferUploaded = false;
   }
   m_prepareScene.setHoveredSourceObjectIndex(viewport->m_hoveredSourceObjectIndex);
   // P15.4 (SELBOX): mirror the gizmo-drag flag. Upstream skips the selection
