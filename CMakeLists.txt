@@ -578,6 +578,10 @@ endif()
         src/core/ai/McpHttpServer.cpp
         src/core/ai/NativeAiAgentRuntime.h
         src/core/ai/NativeAiAgentRuntime.cpp
+        src/core/ai/AiSseParsers.h
+        src/core/ai/AiSseParsers.cpp
+        src/core/ai/AiSystemPrompt.h
+        src/core/ai/AiSystemPrompt.cpp
         src/core/viewmodels/AiViewModel.h
         src/core/viewmodels/AiViewModel.cpp
     )
