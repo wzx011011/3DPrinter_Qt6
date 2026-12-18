@@ -555,6 +555,13 @@ endif()
     target_sources(owzx_app_core PRIVATE
         src/core/services/CadParametricService.h
         src/core/services/CadParametricService.cpp
+        # CAD sandbox subprocess layer + .3mf parametric-CAD persistence
+        # (extracted from CadParametricService.cpp; service stays the sole
+        # public entry point, header unchanged).
+        src/core/services/CadSandboxRunner.h
+        src/core/services/CadSandboxRunner.cpp
+        src/core/services/CadProjectPersistence.h
+        src/core/services/CadProjectPersistence.cpp
         src/core/services/CadQuadViewRenderer.h
         src/core/services/CadQuadViewRenderer.cpp
         src/core/ai/AppToolRegistry.h
@@ -566,7 +573,10 @@ endif()
         src/core/viewmodels/AiViewModel.h
         src/core/viewmodels/AiViewModel.cpp
     )
-    set_source_files_properties(src/core/services/CadParametricService.cpp PROPERTIES
+    # resolveRelativeCadAsset() (OWZX_CAD_SOURCE_DIR fallback) lives in
+    # CadSandboxRunner.cpp, so the source-tree override applies there too.
+    set_source_files_properties(src/core/services/CadParametricService.cpp
+                                src/core/services/CadSandboxRunner.cpp PROPERTIES
         COMPILE_DEFINITIONS "OWZX_CAD_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\""
     )
     if(APPLE)
