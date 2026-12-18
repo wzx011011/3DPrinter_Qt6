@@ -25187,6 +25187,38 @@ ABS など反りやすい材料を使うときは、ヒートベッドの温度�
             <source>AI 服务返回了空白或无效的响应</source>
             <translation>AI サービスからの応答が空か、無効です。</translation>
         </message>
+        <message>
+            <source>AI 服务返回了空白或无效的响应（%1）</source>
+            <translation>AIサービスが空または無効な応答を返しました（%1）</translation>
+        </message>
+        <message>
+            <source>输出在 stop_reason=%1 处被截断，未包含可见回复或工具调用</source>
+            <translation>出力が stop_reason=%1 で打ち切られ、表示可能な返信もツール呼び出しも含まれていません</translation>
+        </message>
+        <message>
+            <source>工具调用块缺少名称或参数</source>
+            <translation>ツール呼び出しブロックに名前または引数がありません</translation>
+        </message>
+        <message>
+            <source>模型仅返回了思考内容，未包含可见回复或工具调用</source>
+            <translation>モデルは思考内容のみを返し、表示可能な返信もツール呼び出しも含まれていません</translation>
+        </message>
+        <message>
+            <source>stop_reason=%1，未返回任何文本或工具调用</source>
+            <translation>stop_reason=%1、テキストもツール呼び出しも返されませんでした</translation>
+        </message>
+        <message>
+            <source>HTTP %1，未收到任何响应数据</source>
+            <translation>HTTP %1、応答データが一切受信されませんでした</translation>
+        </message>
+        <message>
+            <source>HTTP %1，响应体片段：%2</source>
+            <translation>HTTP %1、レスポンス本文の抜粋：%2</translation>
+        </message>
+        <message>
+            <source>未收到任何可见内容</source>
+            <translation>表示可能なコンテンツが受信されませんでした</translation>
+        </message>
     </context>
     <context>
         <name>SlicerEngine</name>

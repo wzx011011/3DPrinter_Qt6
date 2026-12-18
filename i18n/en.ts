@@ -25106,6 +25106,38 @@ When changing filament, flush into supports, objects or infill to reduce waste.<
             <source>AI 服务返回了空白或无效的响应</source>
             <translation>The AI service returned an empty or invalid response.</translation>
         </message>
+        <message>
+            <source>AI 服务返回了空白或无效的响应（%1）</source>
+            <translation>The AI service returned an empty or invalid response (%1)</translation>
+        </message>
+        <message>
+            <source>输出在 stop_reason=%1 处被截断，未包含可见回复或工具调用</source>
+            <translation>Output was truncated at stop_reason=%1 with no visible reply or tool call</translation>
+        </message>
+        <message>
+            <source>工具调用块缺少名称或参数</source>
+            <translation>Tool call block is missing a name or arguments</translation>
+        </message>
+        <message>
+            <source>模型仅返回了思考内容，未包含可见回复或工具调用</source>
+            <translation>The model returned only reasoning content, with no visible reply or tool call</translation>
+        </message>
+        <message>
+            <source>stop_reason=%1，未返回任何文本或工具调用</source>
+            <translation>stop_reason=%1, no text or tool call was returned</translation>
+        </message>
+        <message>
+            <source>HTTP %1，未收到任何响应数据</source>
+            <translation>HTTP %1, no response data was received</translation>
+        </message>
+        <message>
+            <source>HTTP %1，响应体片段：%2</source>
+            <translation>HTTP %1, response body snippet: %2</translation>
+        </message>
+        <message>
+            <source>未收到任何可见内容</source>
+            <translation>No visible content was received</translation>
+        </message>
     </context>
     <context>
         <name>SlicerEngine</name>

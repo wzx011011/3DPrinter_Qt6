@@ -136,6 +136,14 @@ class AppToolTests final : public QObject {
   // destructive permission gating, cancellation, AiViewModel delta merging).
   void anthropicSseParserReassemblesChunkedTextAndToolCalls();
   void openAiSseParserReassemblesChunkedTextAndToolCalls();
+  // GLM extended-thinking multi-turn contract: thinking blocks are captured,
+  // replayed in assistant history, and empty turns surface real diagnostics.
+  void anthropicSseParserCapturesThinkingBlocks();
+  void anthropicMultiTurnReplaysThinkingBlocksInHistory();
+  void anthropicThinkingOnlyTruncationSurfacesStopReason();
+  void anthropicMergesConsecutiveUserTurnsAfterFailedTurn();
+  void openAiReasoningOnlyTurnSurfacesDiagnostic();
+  void jsonResponsesSurfaceStatusSnippetAndKeepThinking();
   void nativeAiRuntimeAllowsKeylessLoopbackOnly();
   void nativeAiRuntimeAcceptsChunkedJson_data();
   void nativeAiRuntimeAcceptsChunkedJson();
@@ -930,6 +938,389 @@ void AppToolTests::openAiSseParserReassemblesChunkedTextAndToolCalls() {
   QCOMPARE(result.toolCalls.first().id, QStringLiteral("call_42"));
   QCOMPARE(result.toolCalls.first().name, QStringLiteral("get_app_state"));
   QCOMPARE(result.toolCalls.first().input.value(QStringLiteral("verbose")).toInt(), 1);
+}
+
+void AppToolTests::anthropicSseParserCapturesThinkingBlocks() {
+  // GLM-5.3-Flash on the Zhipu Anthropic endpoint interleaves a thinking
+  // block (thinking_delta + signature_delta), possibly a redacted block,
+  // then text and tool_use. Feed in 5-byte chunks to stress boundaries.
+  const QByteArray stream =
+      "event: content_block_start\n"
+      "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n"
+      "event: content_block_delta\n"
+      "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"推理A\"}}\n\n"
+      "event: content_block_delta\n"
+      "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"推理B\"}}\n\n"
+      "event: content_block_delta\n"
+      "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig==1\"}}\n\n"
+      "event: content_block_start\n"
+      "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"REDACTED-PAYLOAD\"}}\n\n"
+      "event: content_block_start\n"
+      "data: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+      "event: content_block_delta\n"
+      "data: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"答案\"}}\n\n"
+      "event: content_block_start\n"
+      "data: {\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_t\",\"name\":\"get_app_state\",\"input\":{}}}\n\n"
+      "event: message_delta\n"
+      "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n";
+
+  OWzx::AnthropicSseParser parser;
+  for (int i = 0; i < stream.size(); i += 5)
+    parser.feed(stream.mid(i, 5));
+  const OWzx::SseTurnParseResult result = parser.finalize();
+  QVERIFY(!result.hasError);
+  QCOMPARE(result.assistantText, QStringLiteral("答案"));
+  QCOMPARE(result.toolCalls.size(), 1);
+  QCOMPARE(result.thinkingBlocks.size(), 2);
+  const QJsonObject thinking = result.thinkingBlocks.at(0).toObject();
+  QCOMPARE(thinking.value(QStringLiteral("type")).toString(), QStringLiteral("thinking"));
+  QCOMPARE(thinking.value(QStringLiteral("thinking")).toString(), QStringLiteral("推理A推理B"));
+  QCOMPARE(thinking.value(QStringLiteral("signature")).toString(), QStringLiteral("sig==1"));
+  const QJsonObject redacted = result.thinkingBlocks.at(1).toObject();
+  QCOMPARE(redacted.value(QStringLiteral("type")).toString(), QStringLiteral("redacted_thinking"));
+  QCOMPARE(redacted.value(QStringLiteral("data")).toString(), QStringLiteral("REDACTED-PAYLOAD"));
+
+  // A thinking-only turn with no visible reply must be flagged for diagnosis.
+  OWzx::AnthropicSseParser thinkingOnly;
+  thinkingOnly.feed(
+      "event: content_block_start\n"
+      "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n"
+      "event: content_block_delta\n"
+      "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"只想不做\"}}\n\n"
+      "event: message_delta\n"
+      "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n");
+  const OWzx::SseTurnParseResult emptyTurn = thinkingOnly.finalize();
+  QVERIFY(!emptyTurn.hasError);
+  QVERIFY(emptyTurn.assistantText.isEmpty());
+  QVERIFY(emptyTurn.toolCalls.isEmpty());
+  QCOMPARE(emptyTurn.diagnostic, QStringLiteral("reasoning_only"));
+  QCOMPARE(emptyTurn.thinkingBlocks.size(), 1);
+
+  // Tolerate providers that stream thinking deltas without a start frame.
+  OWzx::AnthropicSseParser headless;
+  headless.feed(
+      "data: {\"type\":\"content_block_delta\",\"index\":4,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"无起始帧\"}}\n\n");
+  const OWzx::SseTurnParseResult headlessTurn = headless.finalize();
+  QCOMPARE(headlessTurn.thinkingBlocks.size(), 1);
+  QCOMPARE(headlessTurn.thinkingBlocks.at(0).toObject().value(QStringLiteral("thinking")).toString(),
+           QStringLiteral("无起始帧"));
+}
+
+void AppToolTests::anthropicMultiTurnReplaysThinkingBlocksInHistory() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("glm-5.3-flash");
+  runtime.configure(cfg);
+  QVERIFY(runtime.start());
+
+  int round = 0;
+  QList<QByteArray> bodies;
+  runtime.setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &body,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+          -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        bodies.append(body);
+        const int cur = ++round;
+        if (cur == 1) {
+          // First turn: thinking, then a tool call (the CAD-build pattern).
+          onChunk("event: content_block_start\n"
+                  "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n"
+                  "event: content_block_delta\n"
+                  "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"先查状态再回答\"}}\n\n"
+                  "event: content_block_delta\n"
+                  "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sigZ-ABC\"}}\n\n"
+                  "event: content_block_start\n"
+                  "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_glm1\",\"name\":\"get_app_state\",\"input\":{}}}\n\n"
+                  "event: message_delta\n"
+                  "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n");
+        } else if (cur == 2) {
+          // Second model step: thinking plus the final answer.
+          onChunk("event: content_block_start\n"
+                  "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n"
+                  "event: content_block_delta\n"
+                  "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"工具结果正常\"}}\n\n"
+                  "event: content_block_delta\n"
+                  "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sigZ-DEF\"}}\n\n"
+                  "event: content_block_start\n"
+                  "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+                  "event: content_block_delta\n"
+                  "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"状态良好\"}}\n\n"
+                  "event: message_delta\n"
+                  "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n");
+        } else {
+          // Follow-up question (the failing scenario): plain text answer.
+          onChunk("event: content_block_start\n"
+                  "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"可以\"}}\n\n"
+                  "event: message_delta\n"
+                  "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n");
+        }
+        onFinished(200, {});
+        return {};
+      });
+
+  QSignalSpy done(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+  QSignalSpy errors(&runtime, &OWzx::NativeAiAgentRuntime::chatError);
+
+  QVERIFY(runtime.sendMessage(QStringLiteral("查看当前状态")));
+  QCOMPARE(round, 2);
+  QCOMPARE(done.size(), 1);
+  QVERIFY(!done.takeFirst().first().toBool());
+  QVERIFY(errors.isEmpty());
+
+  // The second request must replay turn-1 thinking (with signature) ahead of
+  // its tool_use block, alongside the thinking config and tool_result.
+  const QByteArray body2 = bodies.at(1);
+  QVERIFY2(body2.contains("sigZ-ABC"),
+           "multi-turn request must replay the prior thinking block");
+  QVERIFY2(body2.contains("先查状态再回答"),
+           "replayed thinking must keep the reasoning text");
+  QVERIFY(body2.contains("\"budget_tokens\""));
+  QVERIFY(body2.contains("\"tool_result\""));
+  QVERIFY2(body2.indexOf("sigZ-ABC") < body2.indexOf("\"tool_use\""),
+           "thinking blocks must precede tool_use in the assistant message");
+
+  // Follow-up user turn (the reported failure): history thinking is replayed.
+  QVERIFY(runtime.sendMessage(QStringLiteral("能不能用相同的方法生成一个功夫熊猫")));
+  QCOMPARE(round, 3);
+  QCOMPARE(done.size(), 1);
+  QVERIFY(!done.takeFirst().first().toBool());
+  QVERIFY(errors.isEmpty());
+  const QByteArray body3 = bodies.at(2);
+  QVERIFY2(body3.contains("sigZ-ABC") && body3.contains("sigZ-DEF"),
+           "follow-up turn must still replay both prior thinking blocks");
+
+  // With extended thinking disabled for the model, no thinking blocks may be
+  // sent back to the endpoint.
+  cfg.model = QStringLiteral("text-only-model");
+  runtime.configure(cfg);
+  QVERIFY(runtime.sendMessage(QStringLiteral("换个模型再问一次")));
+  QCOMPARE(round, 4);
+  const QByteArray body4 = bodies.at(3);
+  QVERIFY2(!body4.contains("sigZ-"), "non-thinking models must not replay thinking blocks");
+  QVERIFY(!body4.contains("budget_tokens"));
+  QCOMPARE(done.size(), 1);
+  QVERIFY(!done.takeFirst().first().toBool());
+  QVERIFY(errors.isEmpty());
+}
+
+void AppToolTests::anthropicThinkingOnlyTruncationSurfacesStopReason() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("glm-5.3-flash");
+  runtime.configure(cfg);
+  QVERIFY(runtime.start());
+
+  runtime.setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+          -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        // GLM spent the whole budget inside thinking and produced no visible
+        // reply or tool call: stop_reason=max_tokens with an empty turn.
+        onChunk("event: message_start\n"
+                "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\"}}\n\n"
+                "event: content_block_start\n"
+                "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n"
+                "event: content_block_delta\n"
+                "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"长推理\"}}\n\n"
+                "event: message_delta\n"
+                "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\n");
+        onFinished(200, {});
+        return {};
+      });
+
+  QSignalSpy done(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+  QSignalSpy errors(&runtime, &OWzx::NativeAiAgentRuntime::chatError);
+  QVERIFY(runtime.sendMessage(QStringLiteral("复杂问题")));
+  QCOMPARE(done.size(), 1);
+  QVERIFY(done.takeFirst().first().toBool());
+  QCOMPARE(errors.size(), 1);
+  const QString message = errors.takeFirst().first().toString();
+  QVERIFY2(message.contains(QStringLiteral("max_tokens")),
+           qPrintable(QStringLiteral("error must surface the stop reason, got: %1").arg(message)));
+  QVERIFY(!message.isEmpty());
+  // The failed assistant turn must not enter history (no empty blocks).
+  QCOMPARE(runtime.historySize(), 1);
+}
+
+void AppToolTests::anthropicMergesConsecutiveUserTurnsAfterFailedTurn() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("glm-5.3-flash");
+  runtime.configure(cfg);
+  QVERIFY(runtime.start());
+
+  int round = 0;
+  QList<QByteArray> bodies;
+  runtime.setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &body,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+          -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        bodies.append(body);
+        if (++round == 1) {
+          // Empty stream: stop_reason only, no content blocks at all.
+          onChunk("event: message_delta\n"
+                  "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n");
+          onFinished(200, {});
+        } else {
+          onChunk("event: content_block_start\n"
+                  "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"好的\"}}\n\n"
+                  "event: message_delta\n"
+                  "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n");
+          onFinished(200, {});
+        }
+        return {};
+      });
+
+  QSignalSpy done(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+  QSignalSpy errors(&runtime, &OWzx::NativeAiAgentRuntime::chatError);
+  QVERIFY(runtime.sendMessage(QStringLiteral("第一次提问")));
+  QCOMPARE(done.size(), 1);
+  QVERIFY(done.takeFirst().first().toBool());
+  QCOMPARE(errors.size(), 1);
+  QVERIFY(errors.takeFirst().first().toString().contains(QStringLiteral("end_turn")));
+
+  // The failed turn left a user-role history tail; the follow-up must merge
+  // into ONE user message (strict Anthropic-compatible endpoints reject
+  // consecutive user messages).
+  QVERIFY(runtime.sendMessage(QStringLiteral("第二次提问")));
+  QCOMPARE(round, 2);
+  const QByteArray body = bodies.at(1);
+  int userMessages = 0;
+  for (int i = body.indexOf("\"role\":\"user\""); i >= 0;
+       i = body.indexOf("\"role\":\"user\"", i + 1))
+    ++userMessages;
+  QCOMPARE(userMessages, 1);
+  QVERIFY(body.contains("第一次提问"));
+  QVERIFY(body.contains("第二次提问"));
+  QCOMPARE(done.size(), 1);
+  QVERIFY(!done.takeFirst().first().toBool());
+  QVERIFY(errors.isEmpty());
+}
+
+void AppToolTests::openAiReasoningOnlyTurnSurfacesDiagnostic() {
+  // Parser level: a reasoning-only stream must flag the empty turn.
+  OWzx::OpenAiSseParser parser;
+  parser.feed(
+      "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"链式思考\"},\"finish_reason\":null}]}\n\n"
+      "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+      "data: [DONE]\n\n");
+  const OWzx::SseTurnParseResult result = parser.finalize();
+  QVERIFY(!result.hasError);
+  QVERIFY(result.assistantText.isEmpty());
+  QVERIFY(result.toolCalls.isEmpty());
+  QCOMPARE(result.stopReason, QStringLiteral("stop"));
+  QCOMPARE(result.diagnostic, QStringLiteral("reasoning_only"));
+
+  // Runtime level: the OpenAI-compatible endpoint path reports the failure.
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("http://localhost:8080/v1");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("reasoning-model");
+  runtime.configure(cfg);
+  QCOMPARE(runtime.resolvedProtocol(), OWzx::AiApiProtocol::OpenAi);
+  QVERIFY(runtime.start());
+  runtime.setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+          -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        onChunk("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"思考\"},\"finish_reason\":null}]}\n\n"
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+                "data: [DONE]\n\n");
+        onFinished(200, {});
+        return {};
+      });
+  QSignalSpy done(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+  QSignalSpy errors(&runtime, &OWzx::NativeAiAgentRuntime::chatError);
+  QVERIFY(runtime.sendMessage(QStringLiteral("推理-only 回复")));
+  QCOMPARE(done.size(), 1);
+  QVERIFY(done.takeFirst().first().toBool());
+  QCOMPARE(errors.size(), 1);
+  QVERIFY(!errors.takeFirst().first().toString().isEmpty());
+}
+
+void AppToolTests::jsonResponsesSurfaceStatusSnippetAndKeepThinking() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("http://localhost:8080/v1/messages");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("glm-5.3-flash");
+  runtime.configure(cfg);
+  QVERIFY(runtime.start());
+
+  int round = 0;
+  QList<QByteArray> bodies;
+  QByteArray response;
+  runtime.setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &body,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished)
+          -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        bodies.append(body);
+        for (char byte : response)
+          onChunk(QByteArray(1, byte));
+        onFinished(200, {});
+        return {};
+      });
+
+  QSignalSpy done(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+  QSignalSpy errors(&runtime, &OWzx::NativeAiAgentRuntime::chatError);
+
+  // 1. Non-SSE JSON with thinking + text succeeds and PRESERVES the thinking
+  //    block for multi-turn replay.
+  response = R"({"type":"message","content":[)"
+             R"({"type":"thinking","thinking":"静默推理","signature":"sigJSON"},)"
+             R"({"type":"text","text":"收到"}],"stop_reason":"end_turn"})";
+  QVERIFY(runtime.sendMessage(QStringLiteral("非流式回复")));
+  QCOMPARE(done.size(), 1);
+  QVERIFY(!done.takeFirst().first().toBool());
+  QVERIFY(errors.isEmpty());
+
+  // 2. Empty non-SSE content must surface HTTP status and a body snippet
+  //    instead of the bare generic message.
+  response = R"({"marker":"EMPTY_BODY_MARKER","type":"message","content":[]})";
+  QVERIFY(runtime.sendMessage(QStringLiteral("空回复")));
+  QCOMPARE(done.size(), 1);
+  QVERIFY(done.takeFirst().first().toBool());
+  QCOMPARE(errors.size(), 1);
+  const QString message = errors.takeFirst().first().toString();
+  QVERIFY2(message.contains(QStringLiteral("EMPTY_BODY_MARKER")),
+           qPrintable(QStringLiteral("error must carry a body snippet, got: %1").arg(message)));
+  QVERIFY2(message.contains(QStringLiteral("HTTP 200")),
+           qPrintable(QStringLiteral("error must carry the HTTP status, got: %1").arg(message)));
+
+  // 3. The follow-up request must replay the JSON-sourced thinking block.
+  response = R"({"type":"message","content":[{"type":"text","text":"继续"}],"stop_reason":"end_turn"})";
+  QVERIFY(runtime.sendMessage(QStringLiteral("追问一句")));
+  QCOMPARE(bodies.size(), 3);
+  QVERIFY2(bodies.at(2).contains("sigJSON"),
+           "follow-up request must replay thinking captured from a non-SSE response");
+  QCOMPARE(done.size(), 1);
+  QVERIFY(!done.takeFirst().first().toBool());
+
+  // 4. A malformed tool_use block (no name) must fail the turn with a
+  //    diagnostic rather than executing a substituted call.
+  response = R"({"type":"message","content":[{"type":"tool_use","id":"bad","input":{}}],"stop_reason":"tool_use"})";
+  QVERIFY(runtime.sendMessage(QStringLiteral("坏工具调用")));
+  QCOMPARE(done.size(), 1);
+  QVERIFY(done.takeFirst().first().toBool());
+  QCOMPARE(errors.size(), 1);
+  QVERIFY(!errors.takeFirst().first().toString().isEmpty());
 }
 
 void AppToolTests::nativeAiRuntimeAllowsKeylessLoopbackOnly() {

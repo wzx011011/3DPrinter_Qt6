@@ -50,6 +50,12 @@ struct SseTurnParseResult
   QList<ParsedToolCall> toolCalls;
   QString stopReason;
   QString errorMessage;
+  // Non-localized machine reason for an empty/invalid turn ("reasoning_only",
+  // "invalid_tool_call"); the runtime maps it to a translated diagnostic.
+  QString diagnostic;
+  // Anthropic thinking/redacted_thinking blocks in stream order. Extended
+  // thinking requires replaying them inside assistant history messages.
+  QJsonArray thinkingBlocks;
   bool hasError = false;
 };
 
@@ -72,16 +78,24 @@ private:
 
   struct BlockState
   {
-    QString type; // "text" or "tool_use"
+    QString type; // "text", "tool_use", "thinking" or "redacted_thinking"
     QString id;
     QString name;
     QString rawJson;
     QJsonObject initialInput;
+    QString thinking;
+    QString signature;
+    QString redactedData;
   };
+
+  // Creates an implicit "thinking" block for providers that emit thinking
+  // deltas without a preceding content_block_start frame.
+  BlockState &ensureThinkingBlock(int index);
 
   QByteArray m_buffer;
   QHash<int, BlockState> m_blocks;
   QList<int> m_toolBlockOrder;
+  QList<int> m_thinkingBlockOrder;
   QString m_assistantText;
   QString m_stopReason;
   QString m_errorMessage;
@@ -117,6 +131,7 @@ private:
   QString m_finishReason;
   QString m_errorMessage;
   bool m_hasError = false;
+  bool m_hasReasoningContent = false;
 };
 
 class NativeAiAgentRuntime final : public QObject
@@ -191,6 +206,9 @@ private:
     QString role; // "user" | "assistant" | "tool_results"
     QString text;
     QList<ParsedToolCall> toolCalls;
+    // Anthropic thinking blocks produced with this assistant turn; replayed
+    // while extended thinking is enabled so multi-turn tool loops stay valid.
+    QJsonArray thinkingBlocks;
     struct VisualAttachment
     {
       QString label;
@@ -209,11 +227,16 @@ private:
 
   void dispatchNextModelCall();
   QByteArray buildRequestPayload(AiApiProtocol proto) const;
+  // GLM reasoning models always emit thinking blocks; extended thinking is
+  // enabled for them and their thinking blocks must be replayed in history.
+  bool thinkingEnabledForModel() const;
   QJsonArray buildAnthropicTools() const;
   QJsonArray buildOpenAiTools() const;
   QJsonArray buildAnthropicMessages() const;
   QJsonArray buildOpenAiMessages() const;
   QString effectiveSystemPrompt() const;
+  QString composeInvalidResponseMessage(const SseTurnParseResult &parsed,
+                                        int httpStatus) const;
   void trimHistory();
   void onStreamCompleted(int httpStatus, const QString &networkError);
   void processNextPendingTool();

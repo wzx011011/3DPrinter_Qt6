@@ -9846,6 +9846,38 @@ Instead von considering sie als multiple Objekte, should der Datei sein geladen 
             <source>AI 服务返回了空白或无效的响应</source>
             <translation>Der KI-Dienst hat eine leere oder ungültige Antwort zurückgegeben.</translation>
         </message>
+        <message>
+            <source>AI 服务返回了空白或无效的响应（%1）</source>
+            <translation>Der KI-Dienst hat eine leere oder ungültige Antwort zurückgegeben (%1)</translation>
+        </message>
+        <message>
+            <source>输出在 stop_reason=%1 处被截断，未包含可见回复或工具调用</source>
+            <translation>Ausgabe wurde bei stop_reason=%1 abgeschnitten, ohne sichtbare Antwort oder Tool-Aufruf</translation>
+        </message>
+        <message>
+            <source>工具调用块缺少名称或参数</source>
+            <translation>Im Toolaufruf-Block fehlen Name oder Argumente</translation>
+        </message>
+        <message>
+            <source>模型仅返回了思考内容，未包含可见回复或工具调用</source>
+            <translation>Das Modell hat ausschließlich Denk-Inhalte zurückgegeben, ohne sichtbare Antwort oder Tool-Aufruf</translation>
+        </message>
+        <message>
+            <source>stop_reason=%1，未返回任何文本或工具调用</source>
+            <translation>stop_reason=%1, es wurde kein Text oder Tool-Aufruf zurückgegeben</translation>
+        </message>
+        <message>
+            <source>HTTP %1，未收到任何响应数据</source>
+            <translation>HTTP %1, es wurden keine Antwortdaten empfangen</translation>
+        </message>
+        <message>
+            <source>HTTP %1，响应体片段：%2</source>
+            <translation>HTTP %1, Ausschnitt des Antworttexts: %2</translation>
+        </message>
+        <message>
+            <source>未收到任何可见内容</source>
+            <translation>Es wurde kein sichtbarer Inhalt empfangen</translation>
+        </message>
     </context>
     <context>
         <name>OWzx::TextureDisplacementService</name>

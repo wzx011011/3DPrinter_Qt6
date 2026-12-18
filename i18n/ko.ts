@@ -25187,6 +25187,38 @@ ABS처럼 가장자리가 들뜨기 쉬운 재료를 출력할 때는 히팅 베
             <source>AI 服务返回了空白或无效的响应</source>
             <translation>AI 서비스에서 비어 있거나 유효하지 않은 응답을 반환했습니다.</translation>
         </message>
+        <message>
+            <source>AI 服务返回了空白或无效的响应（%1）</source>
+            <translation>AI 서비스가 비어 있거나 잘못된 응답을 반환했습니다(%1)</translation>
+        </message>
+        <message>
+            <source>输出在 stop_reason=%1 处被截断，未包含可见回复或工具调用</source>
+            <translation>출력이 stop_reason=%1에서 잘렸으며 표시되는 응답이나 도구 호출이 없습니다</translation>
+        </message>
+        <message>
+            <source>工具调用块缺少名称或参数</source>
+            <translation>도구 호출 블록에 이름이나 인수가 없습니다</translation>
+        </message>
+        <message>
+            <source>模型仅返回了思考内容，未包含可见回复或工具调用</source>
+            <translation>모델이 추론 내용만 반환했으며 표시되는 응답이나 도구 호출이 없습니다</translation>
+        </message>
+        <message>
+            <source>stop_reason=%1，未返回任何文本或工具调用</source>
+            <translation>stop_reason=%1, 텍스트나 도구 호출이 반환되지 않았습니다</translation>
+        </message>
+        <message>
+            <source>HTTP %1，未收到任何响应数据</source>
+            <translation>HTTP %1, 응답 데이터를 전혀 받지 못했습니다</translation>
+        </message>
+        <message>
+            <source>HTTP %1，响应体片段：%2</source>
+            <translation>HTTP %1, 응답 본문 발췌: %2</translation>
+        </message>
+        <message>
+            <source>未收到任何可见内容</source>
+            <translation>표시 가능한 콘텐츠를 받지 못했습니다</translation>
+        </message>
     </context>
     <context>
         <name>SlicerEngine</name>

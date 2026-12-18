@@ -82,13 +82,47 @@ SseTurnParseResult parseJsonResponse(const QByteArray &body, AiApiProtocol proto
     const auto choice = root.value(QStringLiteral("choices")).toArray().at(0).toObject();
     const auto message = choice.value(QStringLiteral("message")).toObject();
     result.stopReason = choice.value(QStringLiteral("finish_reason")).toString();
-    result.assistantText = message.value(QStringLiteral("content")).toString();
+    // Content may arrive as a plain string or as an array of typed parts.
+    const auto content = message.value(QStringLiteral("content"));
+    if (content.isString())
+      result.assistantText = content.toString();
+    else if (content.isArray()) {
+      for (const auto &part : content.toArray()) {
+        const auto partObj = part.toObject();
+        if (partObj.value(QStringLiteral("type")).toString() == QLatin1String("text"))
+          result.assistantText += partObj.value(QStringLiteral("text")).toString();
+      }
+    }
     blocks = message.value(QStringLiteral("tool_calls")).toArray();
   }
   for (const auto &value : std::as_const(blocks)) {
     const auto block = value.toObject();
     if (anthropic) {
       const auto type = block.value(QStringLiteral("type")).toString();
+      // Preserve reasoning blocks so extended-thinking history stays replayable.
+      if (type == QLatin1String("thinking")) {
+        const QString thinking = block.value(QStringLiteral("thinking")).toString();
+        if (!thinking.isEmpty()) {
+          QJsonObject tb;
+          tb.insert(QStringLiteral("type"), QStringLiteral("thinking"));
+          tb.insert(QStringLiteral("thinking"), thinking);
+          const QString signature = block.value(QStringLiteral("signature")).toString();
+          if (!signature.isEmpty())
+            tb.insert(QStringLiteral("signature"), signature);
+          result.thinkingBlocks.append(tb);
+        }
+        continue;
+      }
+      if (type == QLatin1String("redacted_thinking")) {
+        const QString data = block.value(QStringLiteral("data")).toString();
+        if (!data.isEmpty()) {
+          QJsonObject tb;
+          tb.insert(QStringLiteral("type"), QStringLiteral("redacted_thinking"));
+          tb.insert(QStringLiteral("data"), data);
+          result.thinkingBlocks.append(tb);
+        }
+        continue;
+      }
       if (type == QLatin1String("text"))
         result.assistantText += block.value(QStringLiteral("text")).toString();
       if (type != QLatin1String("tool_use"))
@@ -110,6 +144,7 @@ SseTurnParseResult parseJsonResponse(const QByteArray &body, AiApiProtocol proto
     // Never execute a malformed call with silently substituted default arguments.
     if (call.name.trimmed().isEmpty() || !input.isObject()) {
       result.hasError = true;
+      result.diagnostic = QStringLiteral("invalid_tool_call");
       return result;
     }
     call.input = input.toObject();
@@ -149,6 +184,7 @@ void AnthropicSseParser::reset()
   m_buffer.clear();
   m_blocks.clear();
   m_toolBlockOrder.clear();
+  m_thinkingBlockOrder.clear();
   m_assistantText.clear();
   m_stopReason.clear();
   m_errorMessage.clear();
@@ -200,6 +236,18 @@ void AnthropicSseParser::processEventBlock(const QByteArray &block,
   handleDataJson(eventType, doc.object(), onTextDelta);
 }
 
+AnthropicSseParser::BlockState &AnthropicSseParser::ensureThinkingBlock(int index)
+{
+  if (!m_blocks.contains(index)) {
+    BlockState state;
+    state.type = QStringLiteral("thinking");
+    m_blocks.insert(index, state);
+  }
+  if (!m_thinkingBlockOrder.contains(index))
+    m_thinkingBlockOrder.append(index);
+  return m_blocks[index];
+}
+
 void AnthropicSseParser::handleDataJson(const QString &eventType,
                                         const QJsonObject &obj,
                                         const TextDeltaCallback &onTextDelta)
@@ -227,6 +275,14 @@ void AnthropicSseParser::handleDataJson(const QString &eventType,
         if (onTextDelta)
           onTextDelta(initialText);
       }
+    } else if (state.type == QLatin1String("thinking")) {
+      state.thinking = cb.value(QStringLiteral("thinking")).toString();
+      if (!m_thinkingBlockOrder.contains(index))
+        m_thinkingBlockOrder.append(index);
+    } else if (state.type == QLatin1String("redacted_thinking")) {
+      state.redactedData = cb.value(QStringLiteral("data")).toString();
+      if (!m_thinkingBlockOrder.contains(index))
+        m_thinkingBlockOrder.append(index);
     }
     m_blocks.insert(index, std::move(state));
   } else if (type == QLatin1String("content_block_delta")) {
@@ -244,6 +300,14 @@ void AnthropicSseParser::handleDataJson(const QString &eventType,
       const QString partial = delta.value(QStringLiteral("partial_json")).toString();
       if (m_blocks.contains(index))
         m_blocks[index].rawJson.append(partial);
+    } else if (deltaType == QLatin1String("thinking_delta")) {
+      const QString thinking = delta.value(QStringLiteral("thinking")).toString();
+      if (!thinking.isEmpty())
+        ensureThinkingBlock(index).thinking.append(thinking);
+    } else if (deltaType == QLatin1String("signature_delta")) {
+      const QString signature = delta.value(QStringLiteral("signature")).toString();
+      if (!signature.isEmpty())
+        ensureThinkingBlock(index).signature.append(signature);
     }
   } else if (type == QLatin1String("message_delta")) {
     const QJsonObject delta = obj.value(QStringLiteral("delta")).toObject();
@@ -270,6 +334,24 @@ SseTurnParseResult AnthropicSseParser::finalize()
   res.stopReason = m_stopReason;
   res.errorMessage = m_errorMessage;
   res.hasError = m_hasError;
+  for (int index : m_thinkingBlockOrder) {
+    const BlockState st = m_blocks.value(index);
+    QJsonObject tb;
+    if (st.type == QLatin1String("redacted_thinking")) {
+      if (st.redactedData.isEmpty())
+        continue;
+      tb.insert(QStringLiteral("type"), QStringLiteral("redacted_thinking"));
+      tb.insert(QStringLiteral("data"), st.redactedData);
+    } else {
+      if (st.thinking.trimmed().isEmpty())
+        continue;
+      tb.insert(QStringLiteral("type"), QStringLiteral("thinking"));
+      tb.insert(QStringLiteral("thinking"), st.thinking);
+      if (!st.signature.isEmpty())
+        tb.insert(QStringLiteral("signature"), st.signature);
+    }
+    res.thinkingBlocks.append(tb);
+  }
   for (int index : m_toolBlockOrder) {
     const BlockState st = m_blocks.value(index);
     if (st.type != QLatin1String("tool_use") || st.name.isEmpty())
@@ -283,6 +365,9 @@ SseTurnParseResult AnthropicSseParser::finalize()
         : st.initialInput;
     res.toolCalls.append(std::move(call));
   }
+  if (res.assistantText.trimmed().isEmpty() && res.toolCalls.isEmpty()
+      && !res.thinkingBlocks.isEmpty() && !res.hasError)
+    res.diagnostic = QStringLiteral("reasoning_only");
   return res;
 }
 
@@ -297,6 +382,7 @@ void OpenAiSseParser::reset()
   m_finishReason.clear();
   m_errorMessage.clear();
   m_hasError = false;
+  m_hasReasoningContent = false;
 }
 
 void OpenAiSseParser::feed(const QByteArray &chunk, const TextDeltaCallback &onTextDelta)
@@ -353,6 +439,10 @@ void OpenAiSseParser::processLine(const QByteArray &line, const TextDeltaCallbac
     if (onTextDelta)
       onTextDelta(content);
   }
+  // Reasoning models (e.g. GLM OpenAI-compatible endpoint) stream their chain
+  // of thought separately; track it so reasoning-only turns are diagnosable.
+  if (!delta.value(QStringLiteral("reasoning_content")).toString().isEmpty())
+    m_hasReasoningContent = true;
 
   const QJsonArray toolCalls = delta.value(QStringLiteral("tool_calls")).toArray();
   for (const QJsonValue &tcVal : toolCalls) {
@@ -396,6 +486,9 @@ SseTurnParseResult OpenAiSseParser::finalize()
     call.input = parseObjectOrWrapRaw(acc.rawArguments);
     res.toolCalls.append(std::move(call));
   }
+  if (res.assistantText.trimmed().isEmpty() && res.toolCalls.isEmpty()
+      && m_hasReasoningContent && !res.hasError)
+    res.diagnostic = QStringLiteral("reasoning_only");
   return res;
 }
 
@@ -630,6 +723,13 @@ void NativeAiAgentRuntime::trimHistory()
   }
 }
 
+bool NativeAiAgentRuntime::thinkingEnabledForModel() const
+{
+  const QString lowerModel = m_config.model.toLower();
+  return lowerModel.contains(QLatin1String("glm-5"))
+      || lowerModel.contains(QLatin1String("glm-4.5"));
+}
+
 QJsonArray NativeAiAgentRuntime::buildAnthropicTools() const
 {
   QJsonArray out;
@@ -689,15 +789,53 @@ QJsonArray NativeAiAgentRuntime::buildAnthropicMessages() const
       }
     }
   }
+  // The Anthropic contract requires strictly alternating roles. After a
+  // failed turn the history can end in a user-role message, so merge any
+  // consecutive user messages instead of emitting them back to back (the
+  // official API merges them server-side; stricter compatible endpoints do not).
+  const auto appendUserMessage = [&msgs](QJsonObject msg) {
+    Q_ASSERT(msg.value(QStringLiteral("role")).toString() == QLatin1String("user"));
+    if (!msgs.isEmpty()
+        && msgs.last().toObject().value(QStringLiteral("role")).toString() == QLatin1String("user")) {
+      QJsonObject last = msgs.last().toObject();
+      const auto toBlocks = [](const QJsonValue &value) {
+        QJsonArray arr;
+        if (value.isArray()) {
+          arr = value.toArray();
+        } else if (value.isString()) {
+          QJsonObject text;
+          text.insert(QStringLiteral("type"), QStringLiteral("text"));
+          text.insert(QStringLiteral("text"), value.toString());
+          arr.append(text);
+        }
+        return arr;
+      };
+      QJsonArray merged = toBlocks(last.value(QStringLiteral("content")));
+      for (const QJsonValue &block : toBlocks(msg.value(QStringLiteral("content"))))
+        merged.append(block);
+      last.insert(QStringLiteral("content"), merged);
+      msgs.replace(msgs.size() - 1, last);
+      return;
+    }
+    msgs.append(msg);
+  };
+
   for (int turnIdx = 0; turnIdx < m_history.size(); ++turnIdx) {
     const ConversationTurn &turn = m_history[turnIdx];
     if (turn.role == QLatin1String("user")) {
       QJsonObject msg;
       msg.insert(QStringLiteral("role"), QStringLiteral("user"));
       msg.insert(QStringLiteral("content"), turn.text);
-      msgs.append(msg);
+      appendUserMessage(std::move(msg));
     } else if (turn.role == QLatin1String("assistant")) {
       QJsonArray blocks;
+      // Extended thinking requires replaying each assistant turn's thinking
+      // blocks (with signature) before its text and tool_use blocks; dropping
+      // them makes the next multi-turn request invalid on GLM endpoints.
+      if (thinkingEnabledForModel()) {
+        for (const QJsonValue &block : std::as_const(turn.thinkingBlocks))
+          blocks.append(block);
+      }
       if (!turn.text.isEmpty()) {
         QJsonObject tb;
         tb.insert(QStringLiteral("type"), QStringLiteral("text"));
@@ -755,7 +893,7 @@ QJsonArray NativeAiAgentRuntime::buildAnthropicMessages() const
       QJsonObject msg;
       msg.insert(QStringLiteral("role"), QStringLiteral("user"));
       msg.insert(QStringLiteral("content"), blocks);
-      msgs.append(msg);
+      appendUserMessage(std::move(msg));
     }
   }
   return msgs;
@@ -861,9 +999,7 @@ QByteArray NativeAiAgentRuntime::buildRequestPayload(AiApiProtocol proto) const
 
   if (proto == AiApiProtocol::Anthropic) {
     root.insert(QStringLiteral("max_tokens"), 16384);
-    const QString lowerModel = m_config.model.toLower();
-    if (lowerModel.contains(QLatin1String("glm-5"))
-        || lowerModel.contains(QLatin1String("glm-4.5"))) {
+    if (thinkingEnabledForModel()) {
       // Cap extended thinking budget on GLM reasoning models so CAD tool calls
       // stay fast (~25-40s) instead of exhausting max_tokens inside thinking.
       QJsonObject thinking;
@@ -983,6 +1119,38 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
   });
 }
 
+QString NativeAiAgentRuntime::composeInvalidResponseMessage(const SseTurnParseResult &parsed,
+                                                            int httpStatus) const
+{
+  if (!parsed.errorMessage.trimmed().isEmpty())
+    return parsed.errorMessage.trimmed();
+
+  QString detail;
+  const QString stop = parsed.stopReason.trimmed();
+  const bool truncated = stop == QLatin1String("max_tokens")
+      || stop == QLatin1String("length");
+  if (truncated)
+    detail = tr("输出在 stop_reason=%1 处被截断，未包含可见回复或工具调用").arg(stop);
+  else if (parsed.diagnostic == QLatin1String("invalid_tool_call"))
+    detail = tr("工具调用块缺少名称或参数");
+  else if (parsed.diagnostic == QLatin1String("reasoning_only"))
+    detail = tr("模型仅返回了思考内容，未包含可见回复或工具调用");
+  else if (!stop.isEmpty())
+    detail = tr("stop_reason=%1，未返回任何文本或工具调用").arg(stop);
+
+  if (detail.isEmpty() && m_responseFormat == ResponseFormat::Json) {
+    if (m_jsonResponse.trimmed().isEmpty())
+      detail = tr("HTTP %1，未收到任何响应数据").arg(httpStatus);
+    else
+      detail = tr("HTTP %1，响应体片段：%2")
+                   .arg(httpStatus)
+                   .arg(QString::fromUtf8(m_jsonResponse.left(240)));
+  } else if (detail.isEmpty()) {
+    detail = tr("未收到任何可见内容");
+  }
+  return tr("AI 服务返回了空白或无效的响应（%1）").arg(detail);
+}
+
 void NativeAiAgentRuntime::onStreamCompleted(int httpStatus, const QString &networkError)
 {
   if (!networkError.isEmpty() || (httpStatus > 0 && httpStatus >= 400)) {
@@ -998,7 +1166,18 @@ void NativeAiAgentRuntime::onStreamCompleted(int httpStatus, const QString &netw
       dispatchNextModelCall();
       return;
     }
-    emit chatError(extractHttpErrorMessage(m_jsonResponse, httpStatus, networkError));
+    QString serverMessage = extractHttpErrorMessage(m_jsonResponse, httpStatus, networkError);
+    if (m_jsonResponse.trimmed().isEmpty()) {
+      // SSE-framed failures carry their error event inside the stream parser,
+      // not in the buffered JSON body.
+      const SseTurnParseResult partial = m_activeProtocol == AiApiProtocol::Anthropic
+          ? m_anthropicParser.finalize() : m_openAiParser.finalize();
+      if (!partial.errorMessage.trimmed().isEmpty())
+        serverMessage = QStringLiteral("HTTP %1: %2")
+                            .arg(httpStatus)
+                            .arg(partial.errorMessage.trimmed());
+    }
+    emit chatError(serverMessage);
     finishTurn(true);
     return;
   }
@@ -1007,11 +1186,11 @@ void NativeAiAgentRuntime::onStreamCompleted(int httpStatus, const QString &netw
       ? parseJsonResponse(m_jsonResponse, m_activeProtocol)
       : (m_activeProtocol == AiApiProtocol::Anthropic
           ? m_anthropicParser.finalize() : m_openAiParser.finalize());
+  const QString invalidMessage = composeInvalidResponseMessage(parsed, httpStatus);
   m_jsonResponse.clear();
 
   if (parsed.hasError || (parsed.assistantText.trimmed().isEmpty() && parsed.toolCalls.isEmpty())) {
-    emit chatError(parsed.errorMessage.trimmed().isEmpty()
-                       ? tr("AI 服务返回了空白或无效的响应") : parsed.errorMessage);
+    emit chatError(invalidMessage);
     finishTurn(true);
     return;
   }
@@ -1027,6 +1206,7 @@ void NativeAiAgentRuntime::onStreamCompleted(int httpStatus, const QString &netw
   assistantTurn.role = QStringLiteral("assistant");
   assistantTurn.text = parsed.assistantText;
   assistantTurn.toolCalls = parsed.toolCalls;
+  assistantTurn.thinkingBlocks = parsed.thinkingBlocks;
   if (!assistantTurn.text.isEmpty() || !assistantTurn.toolCalls.isEmpty())
     m_history.append(std::move(assistantTurn));
 

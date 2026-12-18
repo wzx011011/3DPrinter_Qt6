@@ -9846,6 +9846,38 @@ Instead de considering eux comme multiple objets, should le fichier être charg�
             <source>AI 服务返回了空白或无效的响应</source>
             <translation>Le service d’IA a renvoyé une réponse vide ou non valide.</translation>
         </message>
+        <message>
+            <source>AI 服务返回了空白或无效的响应（%1）</source>
+            <translation>Le service d’IA a renvoyé une réponse vide ou non valide (%1)</translation>
+        </message>
+        <message>
+            <source>输出在 stop_reason=%1 处被截断，未包含可见回复或工具调用</source>
+            <translation>La sortie a été tronquée à stop_reason=%1, sans réponse visible ni appel d’outil</translation>
+        </message>
+        <message>
+            <source>工具调用块缺少名称或参数</source>
+            <translation>Le bloc d’appel d’outil n’a pas de nom ni d’arguments</translation>
+        </message>
+        <message>
+            <source>模型仅返回了思考内容，未包含可见回复或工具调用</source>
+            <translation>Le modèle n’a renvoyé que du contenu de réflexion, sans réponse visible ni appel d’outil</translation>
+        </message>
+        <message>
+            <source>stop_reason=%1，未返回任何文本或工具调用</source>
+            <translation>stop_reason=%1, aucun texte ni appel d’outil n’a été renvoyé</translation>
+        </message>
+        <message>
+            <source>HTTP %1，未收到任何响应数据</source>
+            <translation>HTTP %1, aucune donnée de réponse n’a été reçue</translation>
+        </message>
+        <message>
+            <source>HTTP %1，响应体片段：%2</source>
+            <translation>HTTP %1, extrait du corps de la réponse : %2</translation>
+        </message>
+        <message>
+            <source>未收到任何可见内容</source>
+            <translation>Aucun contenu visible n’a été reçu</translation>
+        </message>
     </context>
     <context>
         <name>OWzx::TextureDisplacementService</name>
