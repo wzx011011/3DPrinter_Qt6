@@ -172,6 +172,22 @@ def verify_metadata(contents, repair, target):
     print(f"Verified version {version}, macOS {target} and extensions {formats}")
 
 
+def verify_cad_scripts(contents):
+    """The Three.js AI CAD engine must work zero-setup out of the box."""
+    cad = contents / "Resources/scripts/cad"
+    required = [
+        "run_build123d_sandbox.py",
+        "run_threejs_sandbox.mjs",
+        "node_modules/three/build/three.module.js",
+        "node_modules/manifold-3d/manifold.js",
+        "node_modules/manifold-3d/manifold.wasm",
+    ]
+    for rel in required:
+        if not (cad / rel).is_file():
+            raise ValueError(f"Missing CAD sandbox runtime file: Resources/scripts/cad/{rel}")
+    print(f"Verified CAD sandbox runtime files in {cad}")
+
+
 def verify_bundle(contents, repair=False, qt_libs=None, runtime_cache=None):
     for name in ("OWzxSlicer", "owzx-cli"):
         if not os.access(contents / "MacOS" / name, os.X_OK):
@@ -219,6 +235,7 @@ def verify_bundle(contents, repair=False, qt_libs=None, runtime_cache=None):
     if failures:
         raise ValueError("arm64 audit failed:\n" + "\n".join(failures))
     verify_metadata(contents, repair, minimum)
+    verify_cad_scripts(contents)
     print(f"Verified {len(files)} arm64 Mach-O files in {contents.parent}")
 
 

@@ -12,7 +12,28 @@ DMG_PATH="$BUILD/EmberSlice-macos-arm64.dmg"
 fail() { echo "ERROR: $*" >&2; exit 1; }
 log() { echo "[package_mac] $*"; }
 
-for tool in xcrun macdeployqt qmake otool install_name_tool codesign hdiutil python3; do
+# Locates a provisioned three + manifold-3d node_modules directory for the
+# lean runtime bundle shipped inside the .app.
+find_threejs_node_modules() {
+  local candidate
+  for candidate in \
+    "${OWZX_THREEJS_NODE_MODULES:-}" \
+    "${OWZX_CAD_THREEJS_NODE_MODULES:-}" \
+    "${OWZX_THREEJS_SANDBOX_DIR:-}/node_modules" \
+    "$HOME/.cache/owzx-threejs-sandbox/node_modules" \
+    "$HOME/.cache/owzx-cad-threejs/node_modules" \
+    "$ROOT/node_modules"; do
+    [ -n "$candidate" ] || continue
+    if [ -f "$candidate/three/build/three.module.js" ] &&
+       [ -f "$candidate/manifold-3d/manifold.js" ]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+for tool in xcrun macdeployqt qmake otool install_name_tool codesign hdiutil python3 node; do
   command -v "$tool" >/dev/null || fail "$tool not found"
 done
 grep -q '^OWZX_QML_HOT_RELOAD:BOOL=OFF$' "$BUILD/CMakeCache.txt" || fail "Configure with OWZX_QML_HOT_RELOAD=OFF"
@@ -66,6 +87,73 @@ mkdir -p "$RES/data" "$RES/scripts/cad"
 cp "$ROOT/src/qml_gui/data/hints.json" "$RES/data/"
 cp "$ROOT/scripts/cad/run_build123d_sandbox.py" "$RES/scripts/cad/"
 cp "$ROOT/scripts/cad/run_threejs_sandbox.mjs" "$RES/scripts/cad/"
+
+# Bundle a lean runtime copy of three + manifold-3d next to the runner script
+# so the packaged app runs the Three.js CAD sandbox with zero user-side npm
+# setup (Node.js itself remains a runtime prerequisite).
+CAD_NM_SRC="$(find_threejs_node_modules)" || CAD_NM_SRC=""
+if [ -z "$CAD_NM_SRC" ]; then
+  log "three + manifold-3d not found; running scripts/cad/setup_threejs_sandbox.sh"
+  if ! bash "$ROOT/scripts/cad/setup_threejs_sandbox.sh"; then
+    fail "Cannot provision three + manifold-3d (offline?). Run scripts/cad/setup_threejs_sandbox.sh or point OWZX_THREEJS_NODE_MODULES at an existing node_modules directory."
+  fi
+  CAD_NM_SRC="$(find_threejs_node_modules)" ||
+    fail "setup_threejs_sandbox.sh succeeded but three/manifold-3d is still not locatable"
+fi
+CAD_NM_DST="$RES/scripts/cad/node_modules"
+log "bundling lean three + manifold-3d from $CAD_NM_SRC"
+rm -rf "$CAD_NM_DST"
+mkdir -p "$CAD_NM_DST/three/build" "$CAD_NM_DST/manifold-3d"
+cp "$CAD_NM_SRC/three/package.json" "$CAD_NM_DST/three/"
+cp "$CAD_NM_SRC/three/build/three.module.js" "$CAD_NM_DST/three/build/"
+# three.module.js imports ./three.core.js by relative path; keep both when the
+# upstream layout splits the runtime across the two files.
+if [ -f "$CAD_NM_SRC/three/build/three.core.js" ]; then
+  cp "$CAD_NM_SRC/three/build/three.core.js" "$CAD_NM_DST/three/build/"
+fi
+for file in package.json manifold.js manifold.wasm; do
+  [ -f "$CAD_NM_SRC/manifold-3d/$file" ] ||
+    fail "Missing manifold-3d runtime file: $CAD_NM_SRC/manifold-3d/$file"
+  cp "$CAD_NM_SRC/manifold-3d/$file" "$CAD_NM_DST/manifold-3d/"
+done
+# Keep only runtime code: no src/, examples/, docs, *.map or *.ts files.
+for extra in "$CAD_NM_SRC"/manifold-3d/*.mjs "$CAD_NM_SRC"/manifold-3d/*.cjs; do
+  if [ -f "$extra" ]; then
+    cp "$extra" "$CAD_NM_DST/manifold-3d/"
+  fi
+done
+
+# Prove the lean copy is complete: run the actual sandbox runner against it
+# using ONLY the bundled node_modules (never the user cache) and require a
+# watertight STL.
+CAD_SMOKE="$WORK/cad-smoke"
+mkdir -p "$CAD_SMOKE/out"
+cat > "$CAD_SMOKE/box.mjs" <<'EOF'
+const box = new THREE.Mesh(new THREE.BoxGeometry(20, 10, 5));
+RESULT = box;
+EOF
+log "smoke-testing bundled node_modules with run_threejs_sandbox.mjs"
+env -u OWZX_THREEJS_SANDBOX_DIR OWZX_THREEJS_NODE_MODULES="$CAD_NM_DST" \
+  node "$RES/scripts/cad/run_threejs_sandbox.mjs" \
+  --script "$CAD_SMOKE/box.mjs" --out-dir "$CAD_SMOKE/out" \
+  --name bundle_smoke --result-json "$CAD_SMOKE/result.json" \
+  --timeout-ms 30000 >/dev/null
+OWZX_SMOKE_JSON="$CAD_SMOKE/result.json" node --input-type=module -e '
+import fs from "node:fs";
+const r = JSON.parse(fs.readFileSync(process.env.OWZX_SMOKE_JSON, "utf8"));
+if (!r.ok) {
+  console.error("Bundled threejs smoke build failed: " + (r.error || "unknown"));
+  process.exit(1);
+}
+const g = r.geometry || {};
+if (!g.watertight) {
+  console.error("Bundled threejs smoke STL is not watertight: " + JSON.stringify(g));
+  process.exit(1);
+}
+console.log("bundled smoke ok: " + r.engineVersion + ", " +
+            g.triangleCount + " triangles, watertight");
+'
+log "lean node_modules adds $(du -sh "$CAD_NM_DST" | cut -f1) to the bundle"
 
 python3 "$ROOT/scripts/verify_mac_bundle.py" --repair --runtime-cache "$BUILD/mac-runtime-cache" --qt-libs "$QT_LIBS" "$APP"
 

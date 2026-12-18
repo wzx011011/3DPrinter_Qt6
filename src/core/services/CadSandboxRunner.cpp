@@ -237,6 +237,15 @@ QString resolveThreejsNodeModulesDir() {
   if (!envSandboxDir.isEmpty()) {
     candidates << QDir(envSandboxDir).filePath(QStringLiteral("node_modules"));
   }
+  // Packaged app: the lean three + manifold-3d runtime ships next to the
+  // runner script (EmberSlice.app/Contents/Resources/scripts/cad/node_modules)
+  // and must win over the shared user cache so the bundle is self-contained.
+  const QString runnerScript = resolveRelativeCadAsset(
+      QString(), nullptr, QStringLiteral("scripts/cad/run_threejs_sandbox.mjs"));
+  if (!runnerScript.isEmpty()) {
+    candidates << QDir(QFileInfo(runnerScript).absolutePath())
+                      .filePath(QStringLiteral("node_modules"));
+  }
   const QString appDir = QCoreApplication::applicationDirPath();
   candidates << QDir::homePath() + QStringLiteral("/.cache/owzx-threejs-sandbox/node_modules")
 #ifdef Q_OS_WIN

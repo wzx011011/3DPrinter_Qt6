@@ -147,6 +147,10 @@ function resolveNodeModulesDir() {
   if (process.env.OWZX_THREEJS_SANDBOX_DIR) {
     candidates.push(path.join(path.resolve(process.env.OWZX_THREEJS_SANDBOX_DIR), "node_modules"));
   }
+  // Packaged app: the lean node_modules ships next to this runner script
+  // (EmberSlice.app/Contents/Resources/scripts/cad/node_modules) and takes
+  // priority over the shared user cache.
+  candidates.push(path.join(__dirname, "node_modules"));
   candidates.push(path.join(os.homedir(), ".cache", "owzx-threejs-sandbox", "node_modules"));
   candidates.push(path.resolve(__dirname, "..", "threejs-sandbox", "node_modules"));
   candidates.push(path.resolve(__dirname, "..", "..", "node_modules"));
