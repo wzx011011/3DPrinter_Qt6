@@ -715,21 +715,25 @@ endif()
         src/qml_gui/qml_web.qrc
     )
     target_link_libraries(OWzxSlicer PRIVATE owzx_app_core owzx_qml)
-    # OWzx (macOS packaging): real .app bundle with the OWzx icon so the
-    # binary is double-clickable / Dock-visible / Finder-launchable instead
-    # of a bare executable. Windows/Linux keep the bare target.
+    # EmberSlice (macOS packaging): real .app bundle with the EmberSlice icon
+    # so the binary is double-clickable / Dock-visible / Finder-launchable
+    # instead of a bare executable. Windows/Linux keep the bare target. The
+    # bundle *directory* still follows the OWzxSlicer target name (no
+    # OUTPUT_NAME override), while CFBundleName/CFBundleDisplayName carry the
+    # EmberSlice brand; the GUI identifier stays com.owzx.OWzxSlicer so
+    # existing user settings keep working.
     if(APPLE)
-        set(OWZX_APP_ICON "${CMAKE_SOURCE_DIR}/resources/branding/OWzxSlicer.icns")
+        set(OWZX_APP_ICON "${CMAKE_SOURCE_DIR}/resources/branding/EmberSlice.icns")
         if(NOT OWZX_VERSION MATCHES "^([0-9]+[.][0-9]+[.][0-9]+)")
             message(FATAL_ERROR "OWZX_VERSION must start with a numeric macOS bundle version")
         endif()
         set(owzx_bundle_version "${CMAKE_MATCH_1}")
         set_target_properties(OWzxSlicer PROPERTIES
             MACOSX_BUNDLE TRUE
-            MACOSX_BUNDLE_BUNDLE_NAME "OWzxSlicer"
+            MACOSX_BUNDLE_BUNDLE_NAME "EmberSlice"
             MACOSX_BUNDLE_GUI_IDENTIFIER "com.owzx.OWzxSlicer"
             MACOSX_BUNDLE_BUNDLE_VERSION "${owzx_bundle_version}"
-            MACOSX_BUNDLE_ICON_FILE "OWzxSlicer.icns"
+            MACOSX_BUNDLE_ICON_FILE "EmberSlice.icns"
             MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/resources/branding/Info.plist.in"
         )
         target_sources(OWzxSlicer PRIVATE "${OWZX_APP_ICON}")

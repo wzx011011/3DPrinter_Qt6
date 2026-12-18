@@ -226,8 +226,8 @@
         <name>AboutDialog</name>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/AboutDialog.qml" line="89" />
-            <source>关于 OWzx</source>
-            <translation>OWzx について</translation>
+            <source>关于 EmberSlice</source>
+            <translation>EmberSlice について</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/AboutDialog.qml" line="122" />
@@ -745,8 +745,8 @@
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="216" />
-            <source>关于 OWzx</source>
-            <translation>OWzx について</translation>
+            <source>关于 EmberSlice</source>
+            <translation>EmberSlice について</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="347" />
@@ -4081,8 +4081,8 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
         <name>ConfigWizardDialog</name>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ConfigWizardDialog.qml" line="46" />
-            <source>OWzx - 配置向导</source>
-            <translation>OWzx - Setup Wizard</translation>
+            <source>EmberSlice - 配置向导</source>
+            <translation>EmberSlice - Setup Wizard</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ConfigWizardDialog.qml" line="222" />
@@ -6535,8 +6535,8 @@ Note: ノズル 温度, ベッド 温度 と 最大 volumetric 速度 significan
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="108" />
-            <source>也可导出到 OWzx 文件夹（分类 JSON 文件 + index.json）。</source>
-            <translation>OWzx フォルダー（カテゴリ別の JSON ファイルと index.json）にもエクスポートできます。</translation>
+            <source>也可导出到 EmberSlice 文件夹（分类 JSON 文件 + index.json）。</source>
+            <translation>EmberSlice フォルダー（カテゴリ別の JSON ファイルと index.json）にもエクスポートできます。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="114" />
@@ -7095,8 +7095,8 @@ Note: ノズル 温度, ベッド 温度 と 最大 volumetric 速度 significan
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/HomePage.qml" line="74" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/HomePage.qml" line="85" />
-            <source>登录 OWzx 账号</source>
-            <translation>サインイン で へ OWzx アカウント</translation>
+            <source>登录 EmberSlice 账号</source>
+            <translation>サインイン で へ EmberSlice アカウント</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/HomePage.qml" line="97" />
@@ -7299,8 +7299,8 @@ then 入力 それ below.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/HomePage.qml" line="1072" />
-            <source>版本 2.4.0-dev  |  Qt %1  |  OWzx</source>
-            <translation>バージョン 2.4.0-dev  |  Qt %1  |  OWzx</translation>
+            <source>版本 2.4.0-dev  |  Qt %1  |  EmberSlice</source>
+            <translation>バージョン 2.4.0-dev  |  Qt %1  |  EmberSlice</translation>
         </message>
         <message>
             <source>设备屏幕上显示的 PIN 码</source>
@@ -9748,8 +9748,8 @@ Instead の considering それら として multiple オブジェクト, should 
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/NetworkTestDialog.qml" line="98" />
-            <source>OWzx Slicer 版本</source>
-            <translation>OWzx Slicer バージョン</translation>
+            <source>EmberSlice 版本</source>
+            <translation>EmberSlice バージョン</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/NetworkTestDialog.qml" line="104" />
@@ -17767,8 +17767,8 @@ Note that saving します overwrite  現在 preset.</translation>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/Project3mfPersistence.cpp" line="528" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/Project3mfSidecars.cpp" line="802" />
-            <source>Unable to write OWzx plate state</source>
-            <translation>Unable へ 書き込み OWzx プレート state</translation>
+            <source>Unable to write EmberSlice plate state</source>
+            <translation>Unable へ 書き込み EmberSlice プレート state</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/Project3mfPersistence.cpp" line="630" />
@@ -21137,8 +21137,8 @@ Please note that saving will overwrite the current preset.</source>
         <name>SysInfoDialog</name>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SysInfoDialog.qml" line="27" />
-            <source>OWzx Slicer - 系统信息</source>
-            <translation>OWzx Slicer - システム 情報</translation>
+            <source>EmberSlice - 系统信息</source>
+            <translation>EmberSlice - システム 情報</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SysInfoDialog.qml" line="34" />
@@ -21723,8 +21723,8 @@ Please note that saving will overwrite the current preset.</source>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/TroubleshootDialog.qml" line="743" />
-            <source>请确保没有其他 OWzx 实例正在运行</source>
-            <translation>Make sure なし その他 OWzx インスタンス です running</translation>
+            <source>请确保没有其他 EmberSlice 实例正在运行</source>
+            <translation>Make sure なし その他 EmberSlice インスタンス です running</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/TroubleshootDialog.qml" line="743" />
@@ -21743,8 +21743,8 @@ Please note that saving will overwrite the current preset.</source>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/TroubleshootDialog.qml" line="768" />
-            <source>系统预设缓存目录不存在（OWzx 系统预设为只读内置资源），无需清理。</source>
-            <translation> システム プリセット cache ディレクトリ  ではありません 存在します (OWzx システム プリセット です read-only 組み込み resources); なし cleanup needed.</translation>
+            <source>系统预设缓存目录不存在（EmberSlice 系统预设为只读内置资源），无需清理。</source>
+            <translation> システム プリセット cache ディレクトリ  ではありません 存在します (EmberSlice システム プリセット です read-only 組み込み resources); なし cleanup needed.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/TroubleshootDialog.qml" line="771" />
@@ -22140,8 +22140,8 @@ Please note that saving will overwrite the current preset.</source>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="21" />
-            <source>OWzx Slicer</source>
-            <translation>OWzx Slicer</translation>
+            <source>EmberSlice</source>
+            <translation>EmberSlice</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="291" />
@@ -22678,8 +22678,8 @@ Please note that saving will overwrite the current preset.</source>
             <translation>偏好設定</translation>
         </message>
         <message>
-            <source>关于 OWzx</source>
-            <translation>OWzx について</translation>
+            <source>关于 EmberSlice</source>
+            <translation>EmberSlice について</translation>
         </message>
         <message>
             <source>快捷键一览</source>
@@ -24888,9 +24888,9 @@ Brim（裙边）可以增加模型与热床的附着力，防止翘边。</sourc
         </message>
         <message>
             <source>腔体温度
-OWzx 支持腔体温度设置，适用于 ABS/ASA 等需要封闭环境的耗材。</source>
+EmberSlice 支持腔体温度设置，适用于 ABS/ASA 等需要封闭环境的耗材。</source>
             <translation>チャンバー温度
-OWzx ではチャンバー温度を設定できます。ABS/ASA など、密閉された環境での印刷が必要なフィラメントに適しています。</translation>
+EmberSlice ではチャンバー温度を設定できます。ABS/ASA など、密閉された環境での印刷が必要なフィラメントに適しています。</translation>
         </message>
         <message>
             <source>打印机校准
@@ -24900,15 +24900,15 @@ OWzx ではチャンバー温度を設定できます。ABS/ASA など、密閉�
         </message>
         <message>
             <source>辅助风扇
-OWzx 支持辅助部件冷却风扇设置。</source>
+EmberSlice 支持辅助部件冷却风扇设置。</source>
             <translation>補助冷却ファン
-OWzx では造形物を冷却する補助ファンを設定できます。</translation>
+EmberSlice では造形物を冷却する補助ファンを設定できます。</translation>
         </message>
         <message>
             <source>空气净化/排气风扇
-OWzx 支持空气净化和排气风扇控制。</source>
+EmberSlice 支持空气净化和排气风扇控制。</source>
             <translation>空気清浄・排気ファン
-OWzx では空気清浄機能と排気ファンを制御できます。</translation>
+EmberSlice では空気清浄機能と排気ファンを制御できます。</translation>
         </message>
         <message>
             <source>键盘快捷键

@@ -214,7 +214,7 @@ Item {
             }
             Menu {
                 title: qsTr("帮助")
-                MenuItem { text: qsTr("关于 OWzx"); onTriggered: root.aboutRequested() }
+                MenuItem { text: qsTr("关于 EmberSlice"); onTriggered: root.aboutRequested() }
                 // "导出诊断日志..." (exportDiagnosticLogs): Save FileDialog,
                 // then Backend.exportDiagnosticLogs packs sanitized
                 // startup diagnostics + crash logs + system summary.

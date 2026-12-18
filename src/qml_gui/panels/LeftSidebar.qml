@@ -228,8 +228,8 @@ Rectangle {
     }
 
     // Preset-card cell chrome (Orca PanelColors, Plater.cpp:2537-2543):
-    // #DBDBDB resting border stepping to the #009688 sidebar accent on
-    // hover/focus.
+    // neutral resting border stepping to the EmberSlice terracotta accent
+    // (rebranded from the upstream #009688 teal) on hover/focus.
     component PresetCell: Rectangle {
         default property alias content: cellInner.data
         property alias hoverActive: cellHover.hovered
@@ -2180,8 +2180,9 @@ Rectangle {
     component ScopeSegment: CxButton {
         compact: true
         cxStyle: CxButton.Style.Segment
-        // Joined-capsule pills render the Orca #009688 sidebar accent, not
-        // the brand green; clicks must not leave a focus ring on the
+        // Joined-capsule pills render the sidebar accent (EmberSlice
+        // terracotta, rebranded from the upstream #009688 teal), not the
+        // brand fill; clicks must not leave a focus ring on the
         // selected segment (the reference SwitchButton has none).
         selectedColor: Theme.sidebarAccent
         focusPolicy: Qt.TabFocus

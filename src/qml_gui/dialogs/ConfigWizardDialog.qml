@@ -44,7 +44,7 @@ CxDialog {
 
     // U-TITLE (ConfigWizard.cpp:2631-2632): "<App> - Configuration Wizard"
     // two-segment title carrying the application name prefix.
-    dialogTitle: qsTr("OWzx - 配置向导")
+    dialogTitle: qsTr("EmberSlice - 配置向导")
 
     // ── U-GEO: init_dialog_size geometry constants ──
     // Upstream fixes em() to 10 (ConfigWizard_private.hpp:616).

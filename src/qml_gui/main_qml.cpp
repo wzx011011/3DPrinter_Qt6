@@ -284,7 +284,7 @@ static QVector<StartupDialogRoute> startupDialogRoutes()
 static StartupOpenRequest parseStartupOpenRequest(QCoreApplication &app)
 {
   QCommandLineParser parser;
-  parser.setApplicationDescription(QStringLiteral("OWzx Slicer GUI"));
+  parser.setApplicationDescription(QStringLiteral("EmberSlice GUI"));
   parser.addHelpOption();
   parser.addVersionOption();
 

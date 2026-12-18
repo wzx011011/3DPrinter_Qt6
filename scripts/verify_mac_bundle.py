@@ -228,7 +228,7 @@ def verify_installation(image, root):
     mount, jobs, home, temp, logs = (root / name for name in ("mount", "jobs", "home", "tmp", "logs"))
     for folder in (mount, jobs, home, temp, logs, root / "Applications"):
         folder.mkdir()
-    app = root / "Applications/OWzxSlicer.app"
+    app = root / "Applications/EmberSlice.app"
     subprocess.run(["hdiutil", "attach", "-readonly", "-noautoopen", "-nobrowse",
                     "-mountpoint", mount, image], check=True)
     try:

@@ -740,7 +740,7 @@ CxDialog {
             Text {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                text: qsTr("请确保没有其他 OWzx 实例正在运行") + "\n" + qsTr("是否继续？")
+                text: qsTr("请确保没有其他 EmberSlice 实例正在运行") + "\n" + qsTr("是否继续？")
                 color: Theme.textPrimary
                 font.pixelSize: Theme.fontSizeMD
                 wrapMode: Text.WordWrap
@@ -765,7 +765,7 @@ CxDialog {
                         var res = root.monitorVm ? root.monitorVm.diagnosticCleanSystemProfilesCache()
                                                  : { existed: false, removed: false }
                         if (!res.existed)
-                            root.notify(qsTr("系统预设缓存目录不存在（OWzx 系统预设为只读内置资源），无需清理。"),
+                            root.notify(qsTr("系统预设缓存目录不存在（EmberSlice 系统预设为只读内置资源），无需清理。"),
                                         qsTr("清理系统预设缓存"), 1)
                         else if (res.removed)
                             root.notify(qsTr("系统预设缓存已删除，重启应用后生效。"),

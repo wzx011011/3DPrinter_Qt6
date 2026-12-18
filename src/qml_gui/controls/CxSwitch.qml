@@ -7,7 +7,8 @@ Switch {
     id: root
 
     // Prepare-sidebar reference toggle (Orca ModeSwitchButton): the checked
-    // track renders the #009688 sidebar accent instead of the brand green.
+    // track renders the sidebar accent (EmberSlice terracotta, rebranded
+    // from the upstream #009688 teal) instead of the brand fill.
     // "transparent" keeps the default accent.
     property color checkedColor: "transparent"
 

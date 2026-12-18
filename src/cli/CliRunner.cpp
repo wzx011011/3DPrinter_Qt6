@@ -151,7 +151,7 @@ int CliRunner::run()
 {
     QCommandLineParser parser;
     parser.setApplicationDescription(
-        QStringLiteral("OWzx CLI — headless slicing pipeline"));
+        QStringLiteral("EmberSlice CLI — headless slicing pipeline"));
     parser.addHelpOption();
     parser.addVersionOption();
 

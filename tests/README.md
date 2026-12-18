@@ -240,7 +240,7 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 ```sh
 APPLE_SIGNING_IDENTITY=- bash scripts/package_mac_bundle.sh build
 root="$(mktemp -d "$PWD/build/dmg-XXXXXX")/suite"
-python3 -B scripts/verify_mac_bundle.py build/OWzxSlicer-macos-arm64.dmg --install-to "$root"
+python3 -B scripts/verify_mac_bundle.py build/EmberSlice-macos-arm64.dmg --install-to "$root"
 profile="$root/gui"
 mkdir -p "$profile/tmp" "$profile/logs"
 # 仅复制合成模型。保留安装目录及隔离配置，避免原生列视图展开整个 build。

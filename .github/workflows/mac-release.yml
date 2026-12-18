@@ -74,14 +74,14 @@ jobs:
       - name: Verify .dmg exists
         shell: bash
         run: |
-          test -f build/OWzxSlicer-macos-arm64.dmg
-          ls -lh build/OWzxSlicer-macos-arm64.dmg
+          test -f build/EmberSlice-macos-arm64.dmg
+          ls -lh build/EmberSlice-macos-arm64.dmg
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
           name: OWzxSlicer-${{ env.ARTIFACT_NAME }}-macos-arm64
-          path: build/OWzxSlicer-macos-arm64.dmg
+          path: build/EmberSlice-macos-arm64.dmg
           if-no-files-found: error
 
       - name: Attach .dmg to GitHub Release
@@ -94,4 +94,4 @@ jobs:
           fail_on_unmatched_files: false
           overwrite_files: true
           files: |
-            build/OWzxSlicer-macos-arm64.dmg
+            build/EmberSlice-macos-arm64.dmg

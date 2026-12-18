@@ -1295,7 +1295,7 @@ bool runStoreBbs3mf(ProjectSavePayload &payload, QString &errText, const std::at
     return !ec;
   }
   if (!publishProjectArchive(staged, destination, payload.sidecarBytes, payload.parametricCadBytes, cancel)) {
-    errText = ProjectService::tr("Unable to write OWzx plate state");
+    errText = ProjectService::tr("Unable to write EmberSlice plate state");
     return false;
   }
   return true;

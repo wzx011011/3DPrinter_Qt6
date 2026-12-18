@@ -24,7 +24,7 @@ CxDialog {
     id: root
     modal: true
     // Upstream SysInfoDialog.cpp:83: "<app full name> - System Information".
-    dialogTitle: qsTr("OWzx Slicer - 系统信息")
+    dialogTitle: qsTr("EmberSlice - 系统信息")
     width: 650
     height: 550
     padding: 0
@@ -72,7 +72,7 @@ CxDialog {
             }
 
             Text {
-                text: "OWzx Slicer"
+                text: "EmberSlice"
                 color: Theme.textPrimary
                 font.pixelSize: Theme.fontSizeDisplay
                 font.bold: true

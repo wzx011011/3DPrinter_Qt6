@@ -17,8 +17,9 @@ Button {
     // being re-drawn per page.
     property bool selected: false
     // Prepare-sidebar reference pill (Orca ParamsPanel SwitchButton
-    // Global/Objects): the segment fill is the #009688 sidebar accent, not
-    // the brand green. "transparent" keeps the default accent.
+    // Global/Objects): the segment fill is the sidebar accent (EmberSlice
+    // terracotta, rebranded from the upstream #009688 teal), not the brand
+    // fill. "transparent" keeps the default accent.
     property color selectedColor: "transparent"
     // Joined capsule (Orca ParamsPanel SwitchButton Global/Objects): the
     // segments sit on a shared track rectangle -- no per-segment chrome, the

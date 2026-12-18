@@ -1,4 +1,4 @@
-// main.qml — OWzx Slicer slim ApplicationWindow shell
+// main.qml — EmberSlice slim ApplicationWindow shell
 //
 // 顶层框架对齐：third_party/OrcaSlicer/src/slic3r/GUI/MainFrame.cpp + BBLTopbar.cpp
 // - BBLTopbar.qml 承载完整标题栏（Plan 02-02 Task 1）
@@ -18,7 +18,7 @@ ApplicationWindow {
     width: 1828
     height: 1000
     visible: true
-    title: Backend.projectViewModel ? Backend.projectViewModel.windowTitle : qsTr("OWzx Slicer")
+    title: Backend.projectViewModel ? Backend.projectViewModel.windowTitle : qsTr("EmberSlice")
     color: Theme.bgBase
     // Frameless + maximized by default for screenshot parity with OrcaSlicer.
     flags: Qt.Window | Qt.FramelessWindowHint

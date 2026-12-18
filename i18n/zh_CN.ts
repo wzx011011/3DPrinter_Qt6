@@ -198,8 +198,8 @@
         <name>AboutDialog</name>
         <message>
             <location filename="../src/qml_gui/dialogs/AboutDialog.qml" line="+89" />
-            <source>关于 OWzx</source>
-            <translation>关于 OWzx</translation>
+            <source>关于 EmberSlice</source>
+            <translation>关于 EmberSlice</translation>
         </message>
         <message>
             <location line="+95" />
@@ -624,8 +624,8 @@
         </message>
         <message>
             <location line="-1280" />
-            <source>关于 OWzx</source>
-            <translation>关于 OWzx</translation>
+            <source>关于 EmberSlice</source>
+            <translation>关于 EmberSlice</translation>
         </message>
         <message>
             <location line="+194" />
@@ -3610,7 +3610,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <name>ConfigWizardDialog</name>
         <message>
             <location filename="../src/qml_gui/dialogs/ConfigWizardDialog.qml" line="+46" />
-            <source>OWzx - 配置向导</source>
+            <source>EmberSlice - 配置向导</source>
             <translation type="unfinished" />
         </message>
         <message>
@@ -5608,8 +5608,8 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         </message>
         <message>
             <location line="+10" />
-            <source>也可导出到 OWzx 文件夹（分类 JSON 文件 + index.json）。</source>
-            <translation>也可导出到 OWzx 文件夹（分类 JSON 文件 + index.json）。</translation>
+            <source>也可导出到 EmberSlice 文件夹（分类 JSON 文件 + index.json）。</source>
+            <translation>也可导出到 EmberSlice 文件夹（分类 JSON 文件 + index.json）。</translation>
         </message>
         <message>
             <location line="+6" />
@@ -6030,8 +6030,8 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <message>
             <location line="-627" />
             <location line="+11" />
-            <source>登录 OWzx 账号</source>
-            <translation>登录 OWzx 账号</translation>
+            <source>登录 EmberSlice 账号</source>
+            <translation>登录 EmberSlice 账号</translation>
         </message>
         <message>
             <location line="+12" />
@@ -6124,7 +6124,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         </message>
         <message>
             <location line="+194" />
-            <source>版本 2.4.0-dev  |  Qt %1  |  OWzx</source>
+            <source>版本 2.4.0-dev  |  Qt %1  |  EmberSlice</source>
             <translation type="unfinished" />
         </message>
         <message>
@@ -8362,7 +8362,7 @@ Instead of considering them as multiple objects, should the file be loaded as a 
         </message>
         <message>
             <location line="+10" />
-            <source>OWzx Slicer 版本</source>
+            <source>EmberSlice 版本</source>
             <translation type="unfinished" />
         </message>
         <message>
@@ -13977,8 +13977,8 @@ This permanently removes the plugin folder.</source>
         <message>
             <location line="+388" />
             <location filename="../src/core/services/project/Project3mfSidecars.cpp" line="-328" />
-            <source>Unable to write OWzx plate state</source>
-            <translation>无法写入 OWzx 盘状态</translation>
+            <source>Unable to write EmberSlice plate state</source>
+            <translation>无法写入 EmberSlice 盘状态</translation>
         </message>
         <message>
             <location line="+102" />
@@ -17006,7 +17006,7 @@ Please note that saving will overwrite the current preset.</source>
         <name>SysInfoDialog</name>
         <message>
             <location filename="../src/qml_gui/dialogs/SysInfoDialog.qml" line="+27" />
-            <source>OWzx Slicer - 系统信息</source>
+            <source>EmberSlice - 系统信息</source>
             <translation type="unfinished" />
         </message>
         <message>
@@ -17505,7 +17505,7 @@ Please note that saving will overwrite the current preset.</source>
         </message>
         <message>
             <location line="+13" />
-            <source>请确保没有其他 OWzx 实例正在运行</source>
+            <source>请确保没有其他 EmberSlice 实例正在运行</source>
             <translation type="unfinished" />
         </message>
         <message>
@@ -17525,7 +17525,7 @@ Please note that saving will overwrite the current preset.</source>
         </message>
         <message>
             <location line="+7" />
-            <source>系统预设缓存目录不存在（OWzx 系统预设为只读内置资源），无需清理。</source>
+            <source>系统预设缓存目录不存在（EmberSlice 系统预设为只读内置资源），无需清理。</source>
             <translation type="unfinished" />
         </message>
         <message>
@@ -18225,8 +18225,8 @@ Please note that saving will overwrite the current preset.</source>
             <translation type="unfinished" />
         </message>
         <message>
-            <source>OWzx Slicer</source>
-            <translation>OWzx Slicer</translation>
+            <source>EmberSlice</source>
+            <translation>EmberSlice</translation>
         </message>
     </context>
     <context>
@@ -19248,9 +19248,9 @@ Brim（裙边）可以增加模型与热床的附着力，防止翘边。</trans
         </message>
         <message>
             <source>腔体温度
-OWzx 支持腔体温度设置，适用于 ABS/ASA 等需要封闭环境的耗材。</source>
+EmberSlice 支持腔体温度设置，适用于 ABS/ASA 等需要封闭环境的耗材。</source>
             <translation>腔体温度
-OWzx 支持腔体温度设置，适用于 ABS/ASA 等需要封闭环境的耗材。</translation>
+EmberSlice 支持腔体温度设置，适用于 ABS/ASA 等需要封闭环境的耗材。</translation>
         </message>
         <message>
             <source>打印机校准
@@ -19260,15 +19260,15 @@ OWzx 支持腔体温度设置，适用于 ABS/ASA 等需要封闭环境的耗材
         </message>
         <message>
             <source>辅助风扇
-OWzx 支持辅助部件冷却风扇设置。</source>
+EmberSlice 支持辅助部件冷却风扇设置。</source>
             <translation>辅助风扇
-OWzx 支持辅助部件冷却风扇设置。</translation>
+EmberSlice 支持辅助部件冷却风扇设置。</translation>
         </message>
         <message>
             <source>空气净化/排气风扇
-OWzx 支持空气净化和排气风扇控制。</source>
+EmberSlice 支持空气净化和排气风扇控制。</source>
             <translation>空气净化/排气风扇
-OWzx 支持空气净化和排气风扇控制。</translation>
+EmberSlice 支持空气净化和排气风扇控制。</translation>
         </message>
         <message>
             <source>键盘快捷键

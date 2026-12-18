@@ -120,7 +120,7 @@ CxDialog {
                     spacing: Theme.spacingLG
                     Text {
                         Layout.fillWidth: true
-                        text: qsTr("也可导出到 OWzx 文件夹（分类 JSON 文件 + index.json）。")
+                        text: qsTr("也可导出到 EmberSlice 文件夹（分类 JSON 文件 + index.json）。")
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeXS
                         wrapMode: Text.WordWrap

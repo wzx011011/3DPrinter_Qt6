@@ -95,7 +95,7 @@ CxDialog {
                     Layout.fillWidth: true
                     spacing: Theme.spacingSM
                     Text {
-                        text: qsTr("OWzx Slicer 版本")
+                        text: qsTr("EmberSlice 版本")
                         color: Theme.textTertiary
                         font.pixelSize: Theme.fontSizeSM
                     }

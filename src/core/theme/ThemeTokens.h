@@ -74,8 +74,8 @@ struct Palette
   const char *titleBandBottom;
   const char *sidebarHairline;
   const char *tabStripLine;
-  // Orca Sidebar PanelColors (Plater.cpp:2537-2543): preset card cell
-  // border, normal vs focused/hovered.
+  // EmberSlice sidebar preset-card bands (Orca Plater.cpp:2537-2543
+  // PanelColors layout): cell border, normal vs focused/hovered.
   const char *presetBorder;
   const char *presetBorderHover;
   // Notification severity palette, indexed by NotificationLevel
@@ -83,59 +83,64 @@ struct Palette
   const char *severityColors[10];
 };
 
-// Theme-independent brand/data values shared by both palettes.
+// Theme-independent brand/data values shared by both palettes. The EmberSlice
+// brand accent is Claude terracotta (#D97757) in every surface it fills.
 struct StaticTokens
 {
   const char *accent;
   const char *plateLabel;
-  // Orca sidebar accent (Plater.cpp PanelColors bd_hover/bd_focus #009688).
+  // Sidebar accent (Orca Plater.cpp PanelColors bd_hover/bd_focus, rebranded
+  // from the upstream #009688 teal to EmberSlice terracotta).
   const char *sidebarAccent;
-  // Orca preset-card focused background (Plater.cpp bg_focus #E5F0EE).
+  // Preset-card focused background (Orca bg_focus #E5F0EE, rebranded to a
+  // warm terracotta tint).
   const char *presetFocusBg;
-  // Orca modified-preset / dirty-tab marker (#F54A45 family).
+  // Modified-preset / dirty-tab marker (#E05246 family).
   const char *presetDirty;
 };
 
 inline const StaticTokens &staticTokens()
 {
-  static constexpr StaticTokens kStatic{"#18c75e", "#18c75e", "#009688",
-                                        "#e5f0ee", "#f54a45"};
+  static constexpr StaticTokens kStatic{"#d97757", "#d97757", "#d97757",
+                                        "#f7ebe6", "#e05246"};
   return kStatic;
 }
 
 inline const Palette &palette(bool dark)
 {
+  // Warm carbon charcoal (Claude Code dark): deep warm neutrals with a
+  // terracotta accent lift.
   static const Palette kDark{
-      "#2f3034", "#3a3a3c", "#4b4b4d", "#3a3a3c",
-      "#2d2d31", "#36363b", "#3e3e45", "#000000",
-      "#4b4b4d", "#262628", "#d94f4f51", "#555557", "#5f5f61", "#343436",
-      "#0e6636", "#0a4d28",
-      "#f5f5f5", "#c9c9c9", "#a3a3a3", "#6f6f6f", "#ababab",
-      "#5a5a5c", "#525254", "#666668", "#565658", "#6e6e70",
-      "#010101", "#0f0f10", "#1f2124", "#27292c", "#262628", "#fefefe",
-      "#b4b4b4",
-      "#18c75e", "#f5a623", "#e04040", "#3b9eff", "#4a1c1c", "#3a3420",
-      "#959595", "#7e7e80", "#171717",
-      "#3f3f41", "#f5f5f5", "#2d2d31", "#8e8e83", "#56564f",
-      "#2f3034", "#2a2b2e", "#3a3a3c", "#4b4b4d", "#5a5a5c", "#009688",
-      {"#18c75e", "#18c75e", "#c87840", "#f05545", "#e04848",
-       "#58a6ff", "#7c6aef", "#7c6aef", "#3b9cf0", "#18c75e"}};
-  // Light sidebar + light viewport while keeping top chrome dark.
+      "#1e1d1b", "#262522", "#2e2c29", "#2a2825",
+      "#191816", "#262421", "#3d3a35", "#121110",
+      "#33302c", "#181715", "#de282623", "#383530", "#423e39", "#22201e",
+      "#4a271b", "#3a1e15",
+      "#f5f3ee", "#c8c3ba", "#9e988e", "#6e6961", "#a6a096",
+      "#45423d", "#383530", "#59554e", "#47443e", "#d97757",
+      "#141312", "#1c1b19", "#2a2825", "#33302c", "#302d2a", "#f5f3ee",
+      "#b0aaa0",
+      "#2eb872", "#e8a23a", "#e05246", "#4b9cf0", "#4a1e1c", "#3d301d",
+      "#8c867d", "#b0a99f", "#171614",
+      "#3d3a35", "#f5f3ee", "#22201e", "#5c5851", "#8a847b",
+      "#262522", "#21201d", "#383530", "#45423d", "#45423d", "#d97757",
+      {"#d97757", "#2eb872", "#d98845", "#e85a4a", "#e05246",
+       "#58a6ff", "#8b78f2", "#8b78f2", "#4b9cf0", "#d97757"}};
+  // Warm alabaster sidebar + light viewport while keeping top chrome dark.
   static const Palette kLight{
-      "#e7e7e7", "#ffffff", "#ffffff", "#ffffff",
-      "#ffffff", "#eef1f4", "#d8dbe0", "#d5d8dd",
-      "#ffffff", "#e3e6ea", "#d9f5f7fa", "#e7eaee", "#dde1e6", "#fbfcfd",
-      "#dcf5e7", "#c3ecd5",
-      "#1b1d21", "#4d5157", "#6b7075", "#9a9fa6", "#7f858d",
-      "#c5c9d0", "#d3d6db", "#b3b8c0", "#c8ccd2", "#a3a9b1",
-      "#262e30", "#020202", "#3a4446", "#27292c", "#262628", "#fefefe",
-      "#b4b4b4",
-      "#0f9e48", "#b9790a", "#d13a3a", "#1e78d6", "#fbe9e9", "#faf0da",
-      "#7e8080", "#5f6161", "#ebecee",
-      "#c2c6cd", "#ffffff", "#ffffff", "#c6c8c0", "#6e7068",
-      "#f8f8f8", "#f1f1f1", "#eeeeee", "#cecece", "#dbdbdb", "#009688",
-      {"#0f9e48", "#0f9e48", "#a05f28", "#d63c2c", "#c23a3a",
-       "#2a7fd4", "#6355d6", "#6355d6", "#2379cc", "#0f9e48"}};
+      "#eae6df", "#faf8f5", "#ffffff", "#ffffff",
+      "#f4f1eb", "#f2ede6", "#d9d3c9", "#ded8ce",
+      "#ffffff", "#f0ece5", "#e6faf8f5", "#ede8e0", "#e3ddd3", "#fdfcfa",
+      "#f8e7df", "#f0d4c8",
+      "#1e1c1a", "#524d47", "#756e66", "#a39c93", "#857e75",
+      "#d6d0c7", "#e4dfd7", "#bdb6ac", "#cfc8be", "#c96442",
+      "#1e1d1b", "#141312", "#2e2c29", "#3a3733", "#302d2a", "#f5f3ee",
+      "#b0aaa0",
+      "#1e8e5a", "#b87314", "#cc3d33", "#2574cc", "#fbeae8", "#fbf1df",
+      "#999289", "#736c64", "#ede9e2",
+      "#cfc8be", "#ffffff", "#ffffff", "#d6d0c7", "#857e75",
+      "#f7f4ee", "#f0ece5", "#e4dfd7", "#d6d0c7", "#d6d0c7", "#d97757",
+      {"#c96442", "#1e8e5a", "#b86b2b", "#d64538", "#cc3d33",
+       "#2574cc", "#6858d6", "#6858d6", "#2574cc", "#c96442"}};
   return dark ? kDark : kLight;
 }
 

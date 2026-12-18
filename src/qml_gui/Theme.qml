@@ -13,7 +13,7 @@ pragma ComponentBehavior: Bound
 // display type rungs, data/mode palette; controls/ fully tokenized.
 // Phase 171 (P1): dual-theme. Every chrome color token is a conditional
 // binding on `theme` ("dark" default | "light"); token NAMES are stable so
-// the ~3900 existing Theme.* references need no change. Brand green fills
+// the ~3900 existing Theme.* references need no change. Brand terracotta fills
 // are theme-independent; text/border/status tokens pick contrast-safe light
 // variants. Upstream-measured literals (e.g. topbar-13 AddSpacer(10)) live
 // at their call sites and are exempt.
@@ -31,7 +31,7 @@ pragma ComponentBehavior: Bound
 // Token groups:
 //   Theme mode          — theme/isDark/setTheme (Phase 171; S6 projection)
 //   Background palette  — bg* (page/panel/card/elevated/inset/floating/hover/pressed/tooltip)
-//   Accent / Brand      — accent* (the OWzx green)
+//   Accent / Brand      — accent* (the EmberSlice terracotta)
 //   Text                — text* (primary/secondary/tertiary/disabled/muted/onAccent)
 //   Border              — border* (default/subtle/strong/focus/input/active)
 //   Chrome / Title bar  — chrome* (surface/hover/pressed/border/text/danger)
@@ -106,22 +106,24 @@ QtObject {
     readonly property color bgTooltip:   tokens.bgTooltip
 
     // ── Accent / Brand
-    // Brand fills are theme-independent; only the subtle *tint* surface tier
-    // flips (dark needs a deep green glass, light a pale mint wash).
+    // Brand fills are theme-independent (EmberSlice terracotta); only the
+    // subtle *tint* surface tier flips (dark needs a deep ember glass, light
+    // a pale terracotta wash).
     readonly property color accent:           tokens.accent
-    readonly property color accentLight:      "#1ed36b"
-    readonly property color accentDark:       "#14a34e"
+    readonly property color accentLight:      "#e48a6c"
+    readonly property color accentDark:       "#bf5f40"
     readonly property color accentSubtle:     tokens.accentSubtle
     // Phase 160 (DS-01): pressed-state accent for use in CxIconButton/CxButton
     // (replaces Qt.darker(accentSubtle, 1.2) at CxIconButton.qml:48).
     readonly property color accentSubtlePressed: tokens.accentSubtlePressed
 
     // ── Prepare sidebar reference tokens (Orca Plater.cpp Sidebar)
-    // sidebarAccent = PanelColors bd_hover/bd_focus #009688 (theme-fixed
-    // upstream): section pills, params tab underline, preset card hover
-    // border, mode switch. presetFocusBg = the card's focused fill.
-    // presetDirty = the orange modified-preset marker (revert arrow +
-    // modified tab label).
+    // sidebarAccent = PanelColors bd_hover/bd_focus, rebranded from the
+    // upstream #009688 teal to EmberSlice terracotta: section pills, params
+    // tab underline, preset card hover border, mode switch. presetFocusBg =
+    // the card's focused fill (warm terracotta tint).
+    // presetDirty = the modified-preset marker (revert arrow + modified tab
+    // label).
     readonly property color sidebarAccent:   tokens.sidebarAccent
     readonly property color presetFocusBg:   tokens.presetFocusBg
     readonly property color presetDirty:     tokens.presetDirty
@@ -144,11 +146,11 @@ QtObject {
     readonly property color textOnAccent:    "#ffffff"
 
     // ── Border
-    // ctl-1: neutral #5a5a5c family; borderFocus keeps the brand green.
+    // ctl-1: neutral #5a5a5c family; borderFocus keeps the brand terracotta.
     readonly property color borderDefault:   tokens.borderDefault
     readonly property color borderSubtle:    tokens.borderSubtle
     readonly property color borderStrong:    tokens.borderStrong
-    readonly property color borderFocus:     "#18c75e"
+    readonly property color borderFocus:     "#d97757"
     readonly property color borderInput:     tokens.borderInput
     // Phase 160 (DS-01): borderActive was referenced in QML but undefined
     // (silent undefined runtime). Sourced from the active-border usage in
@@ -394,7 +396,7 @@ QtObject {
     readonly property color caliInfoBlue:     "#3b9eff"    // calibration in-progress row tint base
     readonly property color tipGlassText:     "#f5f5f5"    // primary text on the pinned-dark glass overlays
     readonly property color tipGlassTextDim:  "#c9c9c9"    // secondary text on dark glass
-    readonly property color bedShapeFill:     "#1418c75e"  // bed-shape accent fill @8% (AARRGGBB)
+    readonly property color bedShapeFill:     "#14d97757"  // bed-shape accent fill @8% (AARRGGBB)
     readonly property color bedShapeFillAlt:  "#0f566070"  // bed-shape inactive fill (AARRGGBB)
 
     // Color math helpers — shared so controls stop re-implementing blends

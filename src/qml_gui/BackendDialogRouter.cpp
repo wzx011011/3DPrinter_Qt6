@@ -228,7 +228,7 @@ QVariantMap BackendContext::systemInfo() const
   // compile-time constants, graphics-API/GL strings (when an OpenGL context
   // is current), and the key config paths.
   QVariantMap info;
-  info.insert(QStringLiteral("appName"), QStringLiteral("OWzx Slicer"));
+  info.insert(QStringLiteral("appName"), QStringLiteral("EmberSlice"));
   info.insert(QStringLiteral("appVersion"), QStringLiteral("2.4.0-dev (Qt6 QML)"));
   info.insert(QStringLiteral("qtVersion"), QString::fromLatin1(qVersion()));
   info.insert(QStringLiteral("buildDate"), QString::fromLatin1(__DATE__));

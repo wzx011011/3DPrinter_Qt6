@@ -4,9 +4,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="$(cd "${1:-build}" && pwd)"
+# CMake names the bundle directory after the OWzxSlicer target; the staged
+# DMG payload carries the EmberSlice display name.
 SOURCE="$BUILD/OWzxSlicer.app/Contents"
 UPSTREAM="$ROOT/third_party/OrcaSlicer/resources"
-DMG_PATH="$BUILD/OWzxSlicer-macos-arm64.dmg"
+DMG_PATH="$BUILD/EmberSlice-macos-arm64.dmg"
 fail() { echo "ERROR: $*" >&2; exit 1; }
 log() { echo "[package_mac] $*"; }
 
@@ -23,11 +25,11 @@ grep -q '^CMAKE_BUILD_TYPE:STRING=Release$' "$BUILD/CMakeCache.txt" || fail "Con
 WORK="$(mktemp -d "$BUILD/package-stage.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 STAGE="$WORK/image"
-APP="$STAGE/OWzxSlicer.app"
+APP="$STAGE/EmberSlice.app"
 RES="$APP/Contents/Resources"
 mkdir -p "$RES" "$APP/Contents/MacOS"
 cp "$SOURCE/Info.plist" "$APP/Contents/"
-cp "$SOURCE/Resources/OWzxSlicer.icns" "$RES/"
+cp "$SOURCE/Resources/EmberSlice.icns" "$RES/"
 cp "$SOURCE/MacOS/OWzxSlicer" "$BUILD/owzx-cli" "$APP/Contents/MacOS/"
 
 log "deploying Qt, QML imports and CLI dependencies"
@@ -79,7 +81,7 @@ codesign --verify --deep --strict --verbose=1 "$APP" || fail "codesign verificat
 python3 "$ROOT/scripts/verify_mac_bundle.py" "$APP"
 ln -s /Applications "$STAGE/Applications"
 log "creating $DMG_PATH"
-hdiutil create -volname "OWzxSlicer" -srcfolder "$STAGE" -format UDZO "$WORK/package.dmg" >/dev/null
+hdiutil create -volname "EmberSlice" -srcfolder "$STAGE" -format UDZO "$WORK/package.dmg" >/dev/null
 hdiutil verify "$WORK/package.dmg" >/dev/null
 # Installation reads only the verified image. Release this run's staging
 # copy before ditto expands another full app, keeping the last good DMG.

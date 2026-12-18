@@ -71,7 +71,7 @@ Item {
         id: loginDialog
         anchors.centerIn: parent
         modal: true
-        title: qsTr("登录 OWzx 账号")
+        title: qsTr("登录 EmberSlice 账号")
         padding: Theme.spacingXL
 
         background: Rectangle {
@@ -82,7 +82,7 @@ Item {
         }
 
         header: Label {
-            text: qsTr("登录 OWzx 账号")
+            text: qsTr("登录 EmberSlice 账号")
             color: Theme.textPrimary
             font.bold: true
             font.pixelSize: Theme.fontSizeXL
@@ -485,7 +485,7 @@ Item {
 
                 Column {
                     spacing: 4
-                    Text { text: "OWzx Slicer"; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeDisplay; font.bold: true }
+                    Text { text: "EmberSlice"; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeDisplay; font.bold: true }
                     Text { text: qsTr("专业级 3D 打印切片软件"); color: Theme.textSecondary; font.pixelSize: Theme.fontSize13 }
                 }
 
@@ -1050,6 +1050,6 @@ Item {
 
         // G3 debt ③: Qt version is runtime truth (was hardcoded "Qt 6.10"
         // while the app ships 6.12).
-        Text { text: qsTr("版本 2.4.0-dev  |  Qt %1  |  OWzx").arg(Backend.qtVersion); color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS }
+        Text { text: qsTr("版本 2.4.0-dev  |  Qt %1  |  EmberSlice").arg(Backend.qtVersion); color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS }
     }
 }

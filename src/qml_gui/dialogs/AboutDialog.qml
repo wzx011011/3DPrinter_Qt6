@@ -86,7 +86,7 @@ CxDialog {
             ? Backend.systemInfo() : {}
     }
 
-    dialogTitle: qsTr("关于 OWzx")
+    dialogTitle: qsTr("关于 EmberSlice")
     titleIcon: "❓"
     showCloseButton: true
 
@@ -112,7 +112,7 @@ CxDialog {
 
             Text {
                 Layout.alignment: Qt.AlignHCenter
-                text: "OWzx Slicer"
+                text: "EmberSlice"
                 color: Theme.textPrimary; font.pixelSize: Theme.fontSizeXXL; font.bold: true
             }
 
