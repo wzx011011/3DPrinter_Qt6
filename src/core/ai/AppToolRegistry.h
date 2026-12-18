@@ -148,6 +148,34 @@ class AppToolRegistry final {
  private:
   void buildTools();
 
+  // Domain registration units — member implementations split across
+  // AiSceneTools.cpp, AiPresetSliceTools.cpp and AiCadTools.cpp (with shared
+  // helpers in AiToolHelpers.h). Each method registers one contiguous run of
+  // the historical buildTools() sequence; buildTools() calls them in that
+  // exact order so tools_ (and the MCP tools/list payload) keeps its original
+  // tool ordering.
+  void registerSceneQueryTools();
+  void registerSliceStatusTool();
+  void registerObjectInfoTool();
+  void registerConfigQueryTool();
+  void registerSceneActionTools();
+  void registerConfigTools();
+  void registerSliceJobTools();
+  void registerAppShellTools();
+  void registerMeshEditTools();
+  void registerPresetManageTools();
+  void registerPreviewTools();
+  void registerProjectFileTools();
+  void registerExternalGcodeTool();
+  void registerMonitorTools();
+  void registerCalibrationTools();
+  void registerPreferenceTools();
+  void registerNotificationTools();
+  void registerCloudTools();
+  void registerSystemTools();
+  void registerCadTools();
+  void registerClearProjectTool();
+
   ProjectService *project_ = nullptr;
   SliceService *slice_ = nullptr;
   ConfigViewModel *config_ = nullptr;

@@ -566,6 +566,10 @@ endif()
         src/core/services/CadQuadViewRenderer.cpp
         src/core/ai/AppToolRegistry.h
         src/core/ai/AppToolRegistry.cpp
+        src/core/ai/AiToolHelpers.h
+        src/core/ai/AiSceneTools.cpp
+        src/core/ai/AiPresetSliceTools.cpp
+        src/core/ai/AiCadTools.cpp
         src/core/ai/McpHttpServer.h
         src/core/ai/McpHttpServer.cpp
         src/core/ai/NativeAiAgentRuntime.h
