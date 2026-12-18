@@ -1,203 +1,261 @@
 <div align="center">
 
-# OWzx Slicer (`3DPrinter_Qt6`)
+<img src="resources/branding/EmberSlice_1024.png" width="120" height="120" alt="EmberSlice logo">
 
-**Native Qt 6.12 + QML + QRhi Desktop 3D Printing Slicer powered by OrcaSlicer `libslic3r`**  
-**基于 `Qt 6.12 + QML + QRhi` 与上游 `OrcaSlicer / libslic3r` 内核打造的高性能桌面 3D 打印切片软件**
+# EmberSlice（烬切）
 
-[![Qt](https://img.shields.io/badge/Qt-6.12.0-41CD52?logo=qt&logoColor=white)](#build--run--构建与运行)
-[![Graphics](https://img.shields.io/badge/QRhi-Metal%20%7C%20D3D11-0EA5E9)](#architecture--核心架构)
-[![Engine](https://img.shields.io/badge/Engine-OrcaSlicer%20v2.5.3-F59E0B)](#source-truth-migration--源码真值迁移)
-[![Benchmarks](https://img.shields.io/badge/Benchmarks-Historical%20measurements-10B981)](docs/benchmarks/README.md)
-[![Historical Dashboard](https://img.shields.io/badge/Dashboard-Historical%20data-8B5CF6)](https://wzx011011.github.io/3DPrinter_Qt6/benchmarks/)
+**A native Qt 6.12 + QRhi (Metal / D3D11) desktop 3D-printing slicer with a dual-engine AI parametric CAD sandbox — and toolpath-equivalent speedups over OrcaSlicer `libslic3r`.**
 
-[Showcase](#live-metal-showcase--实机效果展示) ·
-[Benchmarks](#performance-vs-orcaslicer-253--核心性能实测) ·
-[Architecture](#architecture--核心架构) ·
-[Build & Run](#build--run--构建与运行) ·
-[Docs](#documentation--项目文档) ·
-[Historical Dashboard](https://wzx011011.github.io/3DPrinter_Qt6/benchmarks/)
+[![Qt](https://img.shields.io/badge/Qt-6.12-D97757?logo=qt&logoColor=white)](#architecture)
+[![Graphics](https://img.shields.io/badge/QRhi-Metal%20%7C%20D3D11-475569)](#architecture)
+[![Engine](https://img.shields.io/badge/Slicer%20Core-OrcaSlicer%20v2.5.3%20libslic3r-D97757)](#verified-performance)
+[![License](https://img.shields.io/badge/License-AGPL--3.0-475569)](#license--acknowledgments)
+[![Languages](https://img.shields.io/badge/Languages-6%20·%20zh%20en%20ja%20ko%20de%20fr-D97757)](#why-emberslice)
+
+**English** | [简体中文](README.zh-CN.md)
+
+[Why EmberSlice?](#why-emberslice) ·
+[AI CAD](#dual-engine-ai-parametric-cad--in-process-slicer-agent) ·
+[Showcase](#visual-showcase) ·
+[Benchmarks](#verified-performance) ·
+[Architecture](#architecture) ·
+[Build & Run](#quick-start-build--run) ·
+[License](#license--acknowledgments)
 
 </div>
 
 ---
 
-OWzx Slicer pairs upstream **OrcaSlicer `v2.5.3` (`libslic3r`)** slicing accuracy with a **100% native Qt 6.12 QML + QRhi** architecture (`Metal` on macOS, `D3D11` on Windows) and an in-process C++ AI agent (`125` MCP tools).
+EmberSlice（烬切）pairs the battle-tested **OrcaSlicer `v2.5.3` (`libslic3r`)** slicing core — pinned at upstream `40c05129` and accelerated through our own patch series — with a **100% native Qt 6.12 / QML / QRhi** front end (**Metal** on macOS, **D3D11** on Windows), a **dual-engine AI parametric CAD sandbox** (build123d + Three.js/Manifold3D), and an **in-process C++ AI agent** with 125 WYSIWYG tools. No Python sidecar, no embedded browser, no OpenGL compatibility layer.
 
-OWzx Slicer 将上游 **OrcaSlicer `v2.5.3`（`libslic3r`）** 切片精度与 **Qt 6.12 QML + QRhi** 原生 GPU 渲染架构（macOS 原生 `Metal`、Windows 原生 `D3D11`）及进程内原生 C++ AI 助手（`125` 个 MCP 工具）融为一体。
+Every number in this README is traceable to a measurement recorded in the repository — see [Verified Performance](#verified-performance) for sources, hardware and methodology.
 
----
+<a id="why-emberslice"></a>
+## Why EmberSlice?
 
-## Live Metal Showcase · 实机效果展示
+### Native speed & zero-stall 3D viewport
 
-Historical captures from `OWzxSlicer` (`Release`, `QRhi Metal` on Apple Silicon):
+Pure C++ / Qt 6.12 / QML / **QRhi** — no WebEngine, no scene-graph shims. On macOS it renders on native **Metal**; the QRhi layer targets **D3D11** on Windows.
 
-| 5M-Triangle Sphere · QRhi Studio PBR | GPU-Instanced G-code Preview (373k+ segs) | Overhang Tower · Textured PEI Plate |
+- **Hardware-instanced G-code preview**: an `mmap` toolpath parser streams directly into **32 B/segment** GPU instance buffers, with O(1) color-mode switching via a single UBO LUT update — zero VBO rebuilds.
+- **Chunked GPU mesh cache** with frustum/backface culling, spatial LOD and Studio PBR + soft ground-contact shadows.
+- **Parallel Binned-SAH BVH picking**, `mmap` + TBB 64-bucket binary STL/3MF import.
+- **Big-model behavior** (5M-triangle STL, installed DMG, this machine & model only): import-to-geometry-ready **0.586 s** (median of 3), max GUI frame gap **25 ms** (median), final RSS **~1.6 GiB** — see [MAC-05](tests/README.md#mac-05-法线模型尺寸和安装版对照).
+- **Ember theme**: terracotta `#D97757` accent across warm-charcoal (dark) and warm-parchment (light) themes, 246 re-themed toolbar/sidebar/active-state icons.
+- **6 UI languages**: `zh_CN`, `en`, `ja`, `ko`, `de`, `fr` — strict six-language audit of every user-facing string (3,925/3,925 at the release gate).
+- **6-DOF FPV camera** with roll and wide-FOV control, verified with a 60 fps Metal screen capture.
+
+### Dual-engine AI parametric CAD & in-process slicer agent
+
+Model things that a slicer alone cannot, without leaving the app:
+
+| | Engine A — precision | Engine B — organic |
 |---|---|---|
-| ![5M Sphere Metal Viewport](docs/assets/showcase/prepare_5m_metal.png) | ![Instanced G-code Preview Metal](docs/assets/showcase/preview_instanced_metal.png) | ![Overhang Tower Metal Viewport](docs/assets/showcase/prepare_tower_metal.png) |
-| Chunked GPU cache + frustum culling + Studio PBR & soft ground shadow + spatial LOD1. | `mmap` parser + **32 B/seg** hardware instancing (`gcode_instanced`) + **O(1)** UBO LUT mode recolor. | Native QML workspace + textured K1C PEI plate + parallel Binned-SAH BVH picking. |
+| **Stack** | `build123d` 0.14 + OpenCASCADE (B-Rep) | `Three.js` + `Manifold3D` WASM CSG (isolated Node sandbox) |
+| **Best for** | mechanical & functional parts — brackets, enclosures, jigs | figurines, mecha, lamps, organic sculptures |
+| **Output** | exact `.step` + watertight `.stl` | 100% watertight `.stl` (`openEdges = 0`, `nonManifoldEdges = 0`) |
+| **Safety** | AST allowlist sandbox (no FS/network/process access) | isolated Node `vm` sandbox |
 
----
+The agent loop around both engines:
 
-## Performance vs OrcaSlicer 2.5.3 · 核心性能实测
+- **Closed-loop VLM self-check**: each modeling step is rendered as a deterministic 4-view offscreen image set and reviewed by the vision model before it is accepted; HTTP 400/422 endpoints automatically degrade to a text-only session.
+- **Interactive `PARAMS` sliders**: scripts expose a slider schema; you retune dimensions live in the sidebar and the model rebuilds.
+- **Step-by-step timeline HUD**: every modeling step replays in the central 3D viewport (`CadBuildTimelineBar`), with automatic restore of the final geometry before slicing or rebuilds.
+- **`.3mf` persistence**: parametric scripts and parameters travel inside the project (`Metadata/owzx_parametric_cad.json`).
+- **Bring your own model**: any **OpenAI-compatible or Anthropic-compatible HTTP endpoint** works, with 8 one-click provider presets (Zhipu GLM, DeepSeek, Qwen, Claude, OpenAI, Gemini, local Ollama). A loopback-only **MCP HTTP server** (Bearer-token auth) lets external clients such as Claude Code or Cursor drive the same tool registry.
+- **125 WYSIWYG in-process tools** (`AppToolRegistry`): selection, transforms, layout, presets, slicing, export — destructive operations require an in-chat confirmation card. All of it runs inside the app process: no Python sidecar, no WebEngine.
 
-[Historical measurements](docs/benchmarks/README.md) cover import, slicing, preview and rendering. The older comparison used a shared subset of parameters. Effective profiles still need to be reconciled before quoting a same-settings speedup for the current build.
+### Multi-brand LAN printing & honest Orca interop
 
-[性能对标说明](docs/performance-comparison.md)区分同机回归、跨产品对比和实机体验。旧报告对应提交 `9c0e923e`。复查发现两端生效的耗材流量、床形和支撑参数存在差异。等效性复验完成前，不将旧倍率用作当前版本的同配置宣传依据。
+- **12 of 17 upstream PrintHost protocols** have real asynchronous clients: Moonraker/Klipper, OctoPrint, PrusaLink, PrusaConnect, Duet (RRF + DSF), CrealityPrint, Repetier, Obico, AstroBox, MKS, ESP3D, FlashAir. The remaining 5 (UltiMaker, Flashforge, SimplyPrint, ElegooLink, 3DPrinterOS) are honestly listed as not yet implemented.
+- **Generic Klipper/Moonraker discovery**: mDNS scan with `/server/info` fallback probing, real-LAN mode on by default, and webcam auto-discovery via `/server/webcams/list`.
+- **Safe preset interchange**: importing official `.orca_bundle` / `.orca_printer` / JSON bundles strips executable `post_process` scripts (they never gain execution rights just by being loaded) while preserving `filament_colour` round-trips; exports strip print-host credentials.
+- **Cross-volume atomic export**: fixes the macOS `renamex_np(RENAME_EXCL)` failure on SMB/exFAT/FAT32 volumes, verified against a real mounted SMB volume.
+- **Honesty note**: every PrintHost client is verified against local loopback harnesses (real TCP servers, digest auth, WebSocket chains — `PrintHostServiceTests` 24/24). Real-hardware validation across community printers is **ongoing**, and physical-printer firmware testing is currently a deferred item — see [Status](#honest-status--roadmap).
 
----
+<a id="visual-showcase"></a>
+## Visual Showcase
 
-## Architecture · 核心架构
+Real captures from the Release build on QRhi **Metal** (Apple Silicon):
+
+| 5M-triangle sphere · QRhi Studio PBR | GPU-instanced G-code preview | Overhang tower · textured PEI plate |
+|---|---|---|
+| ![5M sphere on Metal viewport](docs/assets/showcase/prepare_5m_metal.png) | ![Instanced G-code preview on Metal](docs/assets/showcase/preview_instanced_metal.png) | ![Overhang tower on Metal viewport](docs/assets/showcase/prepare_tower_metal.png) |
+| Chunked GPU cache + frustum culling + Studio PBR & soft ground shadow + spatial LOD. | `mmap` parser → 32 B/seg hardware instancing + O(1) UBO LUT recolor. | Native QML workspace + textured K1C PEI plate + parallel Binned-SAH BVH picking. |
+
+<a id="verified-performance"></a>
+## Verified Performance
+
+Same-machine dual-CLI comparison against **official OrcaSlicer 2.5.3** — three alternating serial rounds, no warm-up, both sides slicing the identical fixed-plate 3MF on the same machine (Apple M6, macOS 27.0, 16 GiB, Release builds, 2026-12-17, after engine patches `0028`/`0029`). Ratios are computed **only** where toolpaths were verified equivalent; raw round-by-round JSON lives next to the docs.
+
+| Scenario | EmberSlice CLI | OrcaSlicer 2.5.3 CLI | Speedup | Toolpath equivalence | Peak RSS (Ember / Orca) |
+|---|---:|---:|---:|---|---|
+| 400k-face sphere · 500 layers | **949.2 ms** (min of 3) | 1,924.7 ms | **2.03×** | ✅ 334,155 machine instructions, 0 diff | **421** / 576 MiB |
+| Overhang tower · 500 layers + supports | **959.5 ms** (min of 3) | 1,749.3 ms | **1.82×** | ✅ `executable_sequence_equal=True` | **498** / 572 MiB |
+| 2M-face grid · 20 islands · 90 layers | **2,959.6 ms** (median) | 3,608.6 ms (median) | **1.22×** | ✅ 694,372 = 694,372 executable lines (24 M73/meta lines differ) | — |
+
+Supplementary single-side scenarios (same machine, EmberSlice CLI):
+
+- **20-shell split + supports** (`--split --enable_support 1`): 4,512.2 ms → **2,482.3 ms** (1.82× end-to-end).
+- **5M-face precision + parametric CAD combo 3MF** (75.7 MB, 500 layers): 28.43 s → **17.81 s** (load 18.77 s → 10.54 s).
+
+In-process stages (PerfBench, 3-round medians): 2M-face load **54 ms** · scene expand **10 ms** · BVH ray-pick parity **32/32** · 400k-face slice **497 ms** · preview parse **33 ms** · 250 layers. Re-measured at the release-QA gate with **zero regression** (slice 482 ms, load 53 ms, expand 9 ms).
+
+### Methodology & honesty notes
+
+- **Sources**: full measurement boundaries, per-round data and validation flow are documented in [`docs/performance-comparison.md`](docs/performance-comparison.md) (dual-CLI runs) and [`docs/perf-baseline.md`](docs/perf-baseline.md) (same-machine baselines). Big-model GUI numbers come from the installed-DMG comparison in [`tests/README.md` · MAC-05](tests/README.md#mac-05-法线模型尺寸和安装版对照) — that machine and that sphere only.
+- **Counting rule**: a speedup is only published when both sides produce parseable G-code with equivalent effective parameters and verified instruction sequences. Scenarios that differ (e.g. seam/travel paths) keep their timings but get **no ratio**.
+- **Historical honesty**: before patches `0028`/`0029` (2026-12-15 baseline), EmberSlice was *slightly slower* than official OrcaSlicer on the 400k sphere (~0.95×). The speedups above are properties of the current build and were re-measured after landing those patches.
+- **Scope**: all figures are single-machine (Apple M6) results. They are reproducible via the documented benchmark entry points, not lab-fabricated numbers — and they will vary on your hardware.
+
+<a id="architecture"></a>
+## Architecture
 
 ```mermaid
 flowchart LR
-  STL["mmap + TBB 64-Bucket Fast STL & 3MF Reader"] --> STORE["Immutable SceneRenderStore Snapshots"]
-  STORE --> QRHI["Dedicated QRhi Render Thread (Metal / D3D11)"]
-  STORE --> BVH["Parallel Binned-SAH BVH Picking"]
-  QRHI --> PBR["Chunked GPU Cache + Frustum Instancing + Studio PBR + LOD1"]
-  GCODE["mmap G-code Parser -> 32B/seg Instance Buffer"] --> INST["GPU-Instanced Preview + O(1) UBO LUT Recolor"]
-  SLICE["OrcaSlicer libslic3r (v2.5.3 + OWzx patches) + Multi-Plate Queue"] --> GCODE
-  PBR --> QML["100% Native Qt 6.12 QML UI + In-Process C++ AI Agent (125 MCP Tools)"]
-  INST --> QML
+  subgraph UI["100% native Qt 6.12 QML UI"]
+    PAGES["Prepare · Assemble · Preview · Monitor · Calibration"] --> VM["ViewModels (src/core/viewmodels)"]
+  end
+  subgraph RT["Dedicated QRhi render thread"]
+    RHI["QRhi — Metal (macOS) / D3D11 (Windows)"] --> GPU["Chunked GPU cache · 32 B/seg instanced toolpaths · Studio PBR · Binned-SAH BVH picking"]
+  end
+  VM -->|"immutable scene snapshots"| RT
+  subgraph CORE["Core services (src/core)"]
+    ENGINE["libslic3r slicing engine — OrcaSlicer v2.5.3 + patch series 0021–0029"]
+    CAD["Dual-engine CAD sandbox — build123d (B-Rep) · Three.js + Manifold3D (WASM CSG)"]
+    AI["Native AI runtime — 125 in-process tools · OpenAI/Anthropic HTTP · loopback MCP server"]
+    HOST["PrintHost & LAN — 12/17 protocols · mDNS · webcam probe"]
+    SVC["Preset · project · export services"]
+  end
+  VM --> CORE
+  AI --> CAD
+  CAD -->|"STL / STEP / 3MF"| ENGINE
+  ENGINE -->|"G-code"| GPU
+  HOST -->|"upload · start print"| SVC
 ```
 
-- **Modern Native GPU Backend (`QRhi` vs OpenGL 3.2)**: Runs natively on **Apple Metal** and **Direct3D 11** with chunked GPU caching, frustum/backface culling, spatial LOD1, and Studio PBR + soft ground contact shadows.
-- **32-Byte Hardware-Instanced Preview**: Streams `mmap` G-code directly into 32 B/seg GPU instances (`gcode_instanced.{vert,frag}`), switching color modes via a single UBO LUT update with zero VBO rebuilds.
-- **Parallel Import & Lock-Free Picking**: `mmap` + TBB 64-bucket binary STL loader with async Binned-SAH BVH picking.
-- **Engine-Level Slicing Acceleration (Patches `0021`–`0024`)**: Zero-alloc `CoolingBuffer` / `GCodeProcessor` / post-processing, 4-wide NEON BVH4 + `FastVisBVH` in `SeamPlacer`, Clipper2 sorted-scanbeam fast path + 2D AABB island clustering, separable/O(1) `SupportGridPattern`, and iterative `AABBTreeLines`.
-- **In-Process Native C++ AI Agent & MCP**: Pure C++ runtime (`NativeAiAgentRuntime`) exposing **125 WYSIWYG tools** (`AppToolRegistry`) and an optional local MCP HTTP server, paired with a native QtQuick chat sidebar (`ChatSidebar.qml`) — zero Python sidecar or WebEngine overhead.
+Key structural rules, enforced by guard tests at the release gate: `src/core` never includes `src/qml_gui` (zero reverse dependencies); heavy data crosses the QML boundary as immutable snapshots, never as live meshes in bindings; the render thread owns its QRhi context; the AI runtime, CAD sandboxes and print-host clients are separate subsystems with their own queues and cancellation paths. The full layering, threading and service-boundary map lives in [`docs/架构说明.md`](docs/架构说明.md).
 
----
+<a id="quick-start-build--run"></a>
+## Quick Start: Build & Run
 
-## Build & Run · 构建与运行
+The only build directory is `build/`. Do not create alternate build directories or hand-rolled CMake commands — the rules and platform gates live in [`.codex/rules/build-rules.md`](.codex/rules/build-rules.md).
 
-### Windows (Canonical Verify & Build)
+### macOS (Apple Silicon)
 
-先按[Windows 工作流](.github/workflows/tag-build.yml)构建固定版本的 OrcaSlicer 依赖。引擎使用同一前缀内的静态 OpenVDB、Blosc、IlmBase 和 TBB。Windows 发布验证统一输出到 `build/`。
+The upstream pin (`OrcaSlicer v2.5.3` @ `40c05129`) is applied automatically from [`patches/orcaslicer/`](patches/orcaslicer) during CMake configure — keep `BUILD_LIBSLIC3R=ON`. Dependencies follow the release workflow ([`.github/workflows/mac-release.yml`](.github/workflows/mac-release.yml)):
+
+```sh
+git clone --recursive https://github.com/wzx011011/3DPrinter_Qt6.git
+cd 3DPrinter_Qt6
+
+brew install cmake ninja qt@6 boost gmp mpfr eigen nlohmann-json libomp opencv openvdb
+
+cmake -S . -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_LIBSLIC3R=ON -DLIBSLIC3R_FROM_SOURCE=ON -DBUILD_CLI=ON \
+  -DCMAKE_PREFIX_PATH="$(brew --prefix qt@6)"
+cmake --build build --parallel
+
+./build/OWzxSlicer.app/Contents/MacOS/OWzxSlicer   # internal target names stay compatible
+```
+
+Run the offscreen test gate on the same `build/`:
+
+```sh
+QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure -E '^VisualRegressionTests$'
+```
+
+Headless slicing with the CLI (defaults match the GUI first-run profile — Creality K1C 0.4 nozzle, 0.20 mm Standard, Generic PLA):
+
+```sh
+./build/owzx-cli --load model.stl --arrange --slice --output-dir out/
+```
+
+Package a self-contained DMG (ad-hoc signed locally — **not** notarized, see [Status](#honest-status--roadmap)):
+
+```sh
+python3 -B tests/perf/test_mac_bundle.py
+bash scripts/package_mac_bundle.sh build   # → build/EmberSlice-macos-arm64.dmg
+```
+
+### Windows
+
+The canonical verify-and-build path (static OpenVDB/Blosc/IlmBase/TBB inside the deps prefix):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/auto_verify_with_vcvars.ps1
 ./build/OWzxSlicer.exe
 ```
 
-- 不要创建其他构建目录或手拼 CMake 命令，详见 [`.codex/rules/build-rules.md`](.codex/rules/build-rules.md)。
-- `BUILD_LIBSLIC3R` 必须保持 `ON`；启动异常可查看 `build/startup_diagnostics.log`。
+Note: Windows host verification is currently a **deferred** item — see [Status](#honest-status--roadmap).
 
-### macOS Apple Silicon (Development & Benchmarks)
+### Optional: AI CAD sandbox setup
 
-引擎需要 Homebrew 的 OpenVDB 和对应 CMake 配置。完整依赖见 [macOS 工作流](.github/workflows/mac-release.yml)。
-
-```bash
-git submodule update --init --depth 1 third_party/OrcaSlicer
-cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release \
-  -DDEPS_PREFIX=/opt/homebrew \
-  -DVCPKG_INSTALLED_DIR=/path/to/macdeps \
-  -DCMAKE_PREFIX_PATH="/opt/homebrew/opt/qt;/opt/homebrew;/path/to/macdeps" \
-  -DBUILD_LIBSLIC3R=ON -DBUILD_CLI=ON
-cmake --build build --parallel
-./build/OWzxSlicer.app/Contents/MacOS/OWzxSlicer
-```
-
-完成上述全目标构建后，在同一个 `build/` 上运行 CTest。
-
-```bash
-QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure -E '^VisualRegressionTests$'
-```
-
-像素截图基线在 Windows 采集。macOS 上的 QML 冒烟与交互用例仍通过 CTest 运行，原生性能测试命令见 [构建规范](.codex/rules/build-rules.md#macos-apple-silicon-development-verification)。
-
-要在本机生成隔离安装包，使用关闭 QML 热重载的 Release 构建，并运行下列命令。未指定 Apple 签名身份时，脚本使用本地临时签名，不适用于正式分发。
-
-```bash
-python3 -B tests/perf/test_mac_bundle.py
-bash scripts/package_mac_bundle.sh build
-```
-
-打包阶段核对主程序和每个随包 Mach-O 的 arm64 最低系统版本。部分 Homebrew 预编译库要求的系统比主程序新。对[已锁定的版本](scripts/mac_runtime.py)，仅在本机安装的库与待打包库 UUID 一致时，从 Homebrew 官方 GHCR 获取相同版本和修订号的 arm64 Tahoe 构建。需要 Homebrew、curl、nm 和 Apple 命令行工具。按 SHA-256 校验并缓存到 `build/mac-runtime-cache/`，再次打包可离线使用。打包前核对导出符号，并检查签名后的完整依赖和隔离安装结果。找不到兼容构建时停止，需为对应版本补齐依赖。开发程序和 Homebrew 安装保持原样。
-
-确认测试实例、配置和用户工程隔离后，在已登录的 macOS 图形桌面上，可单独运行涂装截面的 Cocoa + Metal 验收。用例会打开主窗口，检查实际图形后端、活动实例、截面像素、悬停命中和落笔结果。省略 `OWZX_UI_SHOTS_DIR` 可关闭帧存档。
+Engine B (Three.js + Manifold3D) runs in an isolated Node sandbox; Engine A needs `build123d` importable by the interpreter that launches the sandbox runner:
 
 ```sh
-OWZX_UI_NATIVE_METAL=1 OWZX_UI_SHOTS_DIR="$PWD/build/paint-frames" \
-  ./build/QmlInteractiveUiTests paintClippingViewport
+scripts/cad/setup_threejs_sandbox.sh          # installs `three` + `manifold-3d` into ~/.cache/owzx-threejs-sandbox
+python3 -m pip install "build123d>=0.14"      # Engine A (OpenCASCADE B-Rep)
+
+# smoke-check both sandboxes (5 + 6 cases):
+python3 -m unittest discover -s tests/cad -v
 ```
 
-验收区域为准备页视口中的活动实例和上方的涂装面板。`PreparePaintPanels.qml` 共用支撑、接缝和多耗材的截面控件。`RhiViewport` 按上游 `GLCanvas3D.cpp` 的规则保持首次裁剪方向，点击「设置视角」才重新对齐。`PaintSection` 和 `OverlayPass` 对照 `GLGizmosCommon.cpp` 与 `MeshUtils.cpp` 隔离实例并填充截面。`EditorPaintAndMeasure.cpp` 按 `GLGizmoPainterBase.cpp` 的规则处理拾取和落笔。
+Benchmark fixtures for the performance entry points:
 
-同一屏幕位置在 `paint-upper.png` 显示红色阻止区，裁掉上层并落笔后在 `paint-lower.png` 显示绿色强制区，切入实体后在 `paint-section.png` 显示不可涂装的灰色截面。重置后应恢复上层颜色。该用例检查局部像素和模型写入，Windows 整帧基线由 `VisualRegressionTests` 单独验证。
-
-### 备份和恢复用户预设
-
-在顶栏选择「导出预设包」，勾选用户创建的打印机、耗材和工艺。可选两种格式。
-
-- **保存预设包** 生成一个 `.orca_bundle` 文件，便于与 OrcaSlicer 交换。自定义床面模型和纹理随包保存。请确保源文件可读，格式为 STL、PNG 或 SVG。已有同名文件时，换名重试。需要保留用户预设之间的继承关系时，请同时勾选父项和子项。只选子项会将有效参数写入该项。内置父预设仍需在接收方安装。
-- **导出到文件夹** 保留 OWzx 的 JSON 目录格式。请按下面的步骤使用。
-
-1. 选择一个空文件夹。已有同名文件时，换一个目录重试。
-2. 保留整个文件夹，包括 `index.json` 和各分类子目录。仅复制清单无法恢复预设。打印主机地址和凭据不会随打印机预设导出。
-3. 在目标用户库选择「导入配置」，打开文件夹里的 `index.json`。程序只读取清单列出的预设。遇到同名用户预设，可逐个或全部选择跳过、覆盖。取消会放弃整批操作，包括之前选择的覆盖。内置预设受保护。
-
-「导入配置」可多选旧版 OWzx 单文件包、OrcaSlicer 单预设 JSON、ZIP、`.orca_printer`、`.orca_filament` 和 `.orca_bundle`。此入口会移除后处理脚本。如需使用，请先审核脚本，再手动添加。需要父预设时，请先安装父预设或一起选中。重名重复项、继承链错误或缺失的自定义床面附件会阻止本批导入。覆盖打印机预设会保留本机的打印主机连接信息。
-
-原生压缩包上限为 128 MiB、4,096 个条目。单个预设 JSON 上限为 4 MiB，包内 JSON 合计上限为 32 MiB，床面附件合计上限为 64 MiB。含自定义床面的打印机请使用附带模型或纹理的原生包。
-
-### CLI (`owzx-cli`)
-
-无头 CLI 默认采用 GUI 首启组合 `Creality K1C 0.4 nozzle`、`0.20mm Standard @Creality K1C` 和 `Generic PLA @K1C-all`。CLI 不读取或修改 GUI 用户预设库。打开 3MF 时会在内存中解析可用的系统和内嵌预设。之后追加 STL 会保留工程配置。
-
-工程里的 `post_process` 不能直接授权执行外部程序。载入 3MF 后，项目配置和内嵌预设携带的后处理命令会被停用，工程自动选中的本地工艺也不会带入脚本。本地预设原值保留。确需后处理时，请审核后在界面重新设置，或显式传入可信的 `--load-settings`。旧目录 JSON 和 INI 导入同样清除后处理脚本。
-
-同一参数按以下顺序覆盖，后者优先。出厂与工程预设 → 3MF 工程参数 → `--load-settings <json>` → 显式参数（如 `--layer_height`、`--wall_loops`）。设置文件使用 JSON 对象，`{}` 表示不覆盖。若参数名拼错或值无法解析，CLI 会在切片和导出前报错。
-
-```bash
-# 使用出厂默认预设直接切片
-./build/owzx-cli --load model.stl --arrange --slice --output-dir out/
-
-# 依次叠加 3MF 项目、JSON 设置文件与命令行显式参数
-./build/owzx-cli --load project.3mf --load-settings overrides.json --layer_height 0.15 --slice --output-dir out/
+```sh
+python3 scripts/perf/gen_benchmark_models.py build/perf_models
 ```
 
----
+<a id="honest-status--roadmap"></a>
+## Honest Status & Roadmap
 
-## Source-Truth Migration · 源码真值迁移
+**Verified and working today** (evidence links in [`docs/源码对照迁移任务追踪.md`](docs/源码对照迁移任务追踪.md), MAC-77 → MAC-81):
 
-子模块 [`third_party/OrcaSlicer`](third_party/OrcaSlicer) 钉死在上游 `v2.5.3`（`40c05129`）原样，所有 OWzx 兼容与性能优化均通过 [`patches/orcaslicer/`](patches/orcaslicer)（清单见[上游矩阵](docs/上游基线与功能矩阵.md)）在 CMake configure 期自动应用；前端与服务层严格对照上游源码真值在 Qt 6.12 / QML 中承接。
+- Full offline slicing stack: multi-plate projects, supports, per-object settings, height ranges, calibration suites (retraction / pressure advance / flow / input shaping / temperature), undo/redo, crash recovery, project save/reopen, headless CLI.
+- Dual-engine AI parametric CAD with VLM self-check, sliders, timeline HUD and `.3mf` persistence.
+- 12/17 PrintHost protocols (loopback-verified), generic Klipper/Moonraker discovery + webcam probe, preset round-trip with OrcaSlicer, SMB/exFAT atomic export.
+- Release gate at MAC-81: 30/30 CTest suites (1,417 QtTest cases, 0 failed / 0 skipped), CAD sandboxes 11/11, six-language strict audit 3,925/3,925, PerfBench zero-regression, isolated-install DMG verification (SHA-256-verified `EmberSlice-macos-arm64.dmg`, 283 arm64 Mach-O images, offline CLI end-to-end).
 
-- [研发入口与七项技能](AGENTS.md) · [证据约定](.agents/skills/evidence.md) · [验证规则](.codex/rules/build-rules.md)
-- 自动化发布：[`.github/workflows/tag-build.yml`](.github/workflows/tag-build.yml)（推送任意 `v*` tag 自动构建 Windows Release 包）
+**Deferred / known limitations**:
 
----
+- **Windows host & D3D11 parity** — the QRhi D3D11 backend path exists, but Windows adaptation, gates and acceptance are paused; visual baselines were captured on Windows and are not re-validated on the current build.
+- **Formal Apple signing & notarization** — current DMGs are ad-hoc signed; Gatekeeper will warn, which is expected. Notarization awaits a paid Apple Developer account.
+- **Real-printer hardware validation** — PrintHost clients are loopback-tested; firmware-level testing on physical community printers is pending hardware access.
+- **Proprietary cloud channels** — Bambu cloud/device binding, OTA and SLA resin pipelines are out of scope; hidden stub entries have no backend and are not advertised as features.
+- LAN protocol coverage beyond the 12 listed above; multi-machine fleet aggregation and batch sending.
 
-## Documentation · 项目文档
+<a id="docs"></a>
+## Documentation
 
-| 文档 / Document | 内容 / Scope |
+| Document | Scope |
 |---|---|
-| [Interactive Benchmark Dashboard](https://wzx011011.github.io/3DPrinter_Qt6/benchmarks/) | 历史性能仪表盘（本地：[docs/benchmarks/index.html](docs/benchmarks/index.html)） |
-| [docs/benchmarks/README.md](docs/benchmarks/README.md) | 历史场景实测、阶段耗时和图表，复测前先阅读对标说明 |
-| [docs/源码对照迁移任务追踪.md](docs/源码对照迁移任务追踪.md) | 各领域现状、未关闭缺陷、功能缺口与待决策项 |
-| [docs/上游基线与功能矩阵.md](docs/上游基线与功能矩阵.md) | 上游 pin、引擎补丁清单与模块对照矩阵 |
-| [docs/架构说明.md](docs/架构说明.md) | 分层架构、目录组织、服务边界与线程模型 |
-| [docs/ai-control.md](docs/ai-control.md) | 原生 C++ AI 引擎、125 个 MCP 工具与本地 HTTP 服务 |
-| [docs/services-status.md](docs/services-status.md) · [docs/依赖与协议边界审计.md](docs/依赖与协议边界审计.md) | 真实/Mock 服务状态与外部协议边界审计 |
-| [docs/LAN打印机接入.md](docs/LAN打印机接入.md) · [docs/创想云模型库接入.md](docs/创想云模型库接入.md) | 局域网 Moonraker 与创想云接入文档 |
+| [docs/performance-comparison.md](docs/performance-comparison.md) | Measurement boundaries, dual-CLI methodology, raw-record locations |
+| [docs/源码对照迁移任务追踪.md](docs/源码对照迁移任务追踪.md) | Per-domain status, milestone evidence (MAC-77 → MAC-81), deferred items |
+| [docs/架构说明.md](docs/架构说明.md) | Layering, directory organization, service boundaries, threading model |
+| [docs/ai-control.md](docs/ai-control.md) | Native AI runtime, 125-tool registry, MCP server, provider config |
+| [docs/LAN打印机接入.md](docs/LAN打印机接入.md) | LAN printer access (Moonraker/Creality protocols, discovery) |
+| [docs/上游基线与功能矩阵.md](docs/上游基线与功能矩阵.md) | Upstream pin, engine patch list, module comparison matrix |
+| [docs/benchmarks/README.md](docs/benchmarks/README.md) | Historical scenario measurements & stage timings |
 
----
+<a id="license--acknowledgments"></a>
+## License & Acknowledgments
 
-## License & Acknowledgments · 开源许可与致谢
+EmberSlice is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE) for the full terms. If you distribute the software or modified binary installers, AGPL-3.0 requires you to provide the corresponding source and license notices.
 
-OWzx Slicer 整体以 **GNU Affero General Public License v3.0 (AGPL-3.0)** 开源发布，完整许可正文见根目录 [LICENSE](LICENSE)。分发本软件或其修改版二进制安装包时，请遵循 AGPL-3.0 条款并提供对应源码与许可声明。
+### Upstream & third-party components
 
-OWzx Slicer is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE) for full terms.
-
-### 主要上游与第三方组件声明 · Upstream & Third-Party Components
-
-| 组件 / Component | 许可证 / License | 用途与来源 / Role & Source |
+| Component | License | Role & source |
 |---|---|---|
-| **OrcaSlicer** (`v2.5.3`, pin `40c05129`) | AGPL-3.0 | 切片引擎（`libslic3r`）、工程格式与预设基线（承接自 Bambu Studio / PrusaSlicer / Slic3r），见 `third_party/OrcaSlicer/LICENSE.txt` |
-| **Creality Print** | AGPL-3.0 | 局域网设备发现与创想云协议适配参考（见 [docs/依赖与协议边界审计.md](docs/依赖与协议边界审计.md)） |
-| **Qt 6** | LGPL-3.0 / GPL-3.0 | 桌面跨平台界面、QML、RHI/Metal 图形抽象层与网络运行时 |
-| **OpenCASCADE (OCCT)** | LGPL-2.1 (with OCCT exception) | STEP 工业 CAD 模型导入与三角化 |
-| **CGAL** | GPL-3.0 | 3D 网格布尔运算与几何修复 |
-| **OpenVDB** | MPL-2.0 | 抽壳与体素几何处理 |
-| **meshoptimizer** | MIT | 网格顶点缓存与索引优化，见 `vendor/meshoptimizer/LICENSE.md` |
-| **FFmpeg** | LGPL-2.1 / GPL | 摄像头视频流解码 |
+| **OrcaSlicer** (`v2.5.3`, pin `40c05129`) | AGPL-3.0 | Slicing engine (`libslic3r`), project format & preset baseline (carrying forward Bambu Studio / PrusaSlicer / Slic3r) — submodule `third_party/OrcaSlicer`, patched via [`patches/orcaslicer/`](patches/orcaslicer) |
+| **Creality Print** | AGPL-3.0 | Reference for LAN device discovery & Creality Cloud protocol adaptation |
+| **Qt 6** | LGPL-3.0 / GPL-3.0 | Cross-platform desktop UI, QML, RHI/Metal graphics abstraction, networking |
+| **OpenCASCADE (OCCT)** | LGPL-2.1 (with OCCT exception) | STEP CAD import & triangulation (behind Engine A's build123d) |
+| **build123d** (`0.14`) | Apache-2.0 | Parametric B-Rep CAD engine (Engine A, out-of-process sandbox) |
+| **Three.js** | MIT | Scene construction for Engine B (out-of-process Node sandbox) |
+| **Manifold3D** | Apache-2.0 | WASM CSG booleans & watertight guarantees (Engine B) |
+| **CGAL** | GPL-3.0 | 3D mesh booleans & geometry repair |
+| **OpenVDB** | MPL-2.0 | Hollowing & voxel geometry processing |
+| **meshoptimizer** | MIT | Vertex-cache & index optimization (`vendor/meshoptimizer`) |
+| **FFmpeg** | LGPL-2.1 / GPL | Webcam video stream decoding |
