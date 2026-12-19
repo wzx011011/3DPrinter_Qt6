@@ -18,7 +18,7 @@ import OWzx
 CxDialog {
     id: root
     modal: true
-    dialogTitle: qsTr("Multi-part object detected")
+    dialogTitle: qsTr("检测到多零件对象")
     width: 520
     padding: 20
     // QQC2 Dialog does not adopt a custom contentItem's implicit height
@@ -48,7 +48,7 @@ CxDialog {
             wrapMode: Text.WordWrap
             color: Theme.textPrimary
             font.pixelSize: Theme.fontSizeMD
-            text: qsTr("This file contains several objects positioned at multiple heights.\nInstead of considering them as multiple objects, should the file be loaded as a single object with multiple parts?")
+            text: qsTr("该文件包含多个位于不同高度的对象。\n是否不将其视为多个对象，而是作为含多个零件的单个对象载入？")
         }
 
         RowLayout {
@@ -56,7 +56,7 @@ CxDialog {
             spacing: 10
             Item { Layout.fillWidth: true }
             CxButton {
-                text: qsTr("Yes")
+                text: qsTr("是")
                 cxStyle: CxButton.Style.Primary
                 onClicked: {
                     root.answered = true
@@ -65,7 +65,7 @@ CxDialog {
                 }
             }
             CxButton {
-                text: qsTr("No")
+                text: qsTr("否")
                 cxStyle: CxButton.Style.Secondary
                 onClicked: {
                     root.answered = true

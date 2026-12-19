@@ -204,6 +204,11 @@ Item {
 
     // ── monitor-7 (ref y151-163, name col x≈36 / status col x≈133): sortable
     // "设备名称 ⇅" / "设备状态 ⇅" column headers; sorting is local.
+    // UI-review fix (2026-12-19): the arrow icon used a hardcoded
+    // anchors.leftMargin: 52, which only clears the 4-CJK-char header —
+    // "Device Name"/"Gerätename"/"Nom de l'appareil" ran under the arrow.
+    // Each cell is now a text+icon Row so the arrow always follows the
+    // actual text width.
     component MonitorColumnHeader: Rectangle {
         color: "transparent"
         implicitHeight: 24
@@ -211,24 +216,26 @@ Item {
             anchors.fill: parent
             anchors.leftMargin: Theme.spacingLG
             anchors.rightMargin: Theme.spacingLG
+            spacing: 4
 
             Item {
                 width: 110
                 height: parent.height
-                Text {
+                Row {
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("设备名称")
-                    color: root.deviceSortColumn === 0 ? Theme.textSecondary : Theme.textTertiary
-                    font.pixelSize: Theme.fontSizeMD
-                }
-                Image {
-                    anchors.left: parent.left
-                    anchors.leftMargin: 52
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 12; height: 12
-                    source: "qrc:/qml/assets/icons/sort-arrows.svg"
-                    opacity: root.deviceSortColumn === 0 ? 1.0 : 0.5
+                    spacing: 4
+                    Text {
+                        text: qsTr("设备名称")
+                        color: root.deviceSortColumn === 0 ? Theme.textSecondary : Theme.textTertiary
+                        font.pixelSize: Theme.fontSizeMD
+                    }
+                    Image {
+                        width: 12; height: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        source: "qrc:/qml/assets/icons/sort-arrows.svg"
+                        opacity: root.deviceSortColumn === 0 ? 1.0 : 0.5
+                    }
                 }
                 TapHandler {
                     onTapped: {
@@ -243,20 +250,21 @@ Item {
             Item {
                 width: parent.width - 110
                 height: parent.height
-                Text {
+                Row {
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("设备状态")
-                    color: root.deviceSortColumn === 1 ? Theme.textSecondary : Theme.textTertiary
-                    font.pixelSize: Theme.fontSizeMD
-                }
-                Image {
-                    anchors.left: parent.left
-                    anchors.leftMargin: 52
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 12; height: 12
-                    source: "qrc:/qml/assets/icons/sort-arrows.svg"
-                    opacity: root.deviceSortColumn === 1 ? 1.0 : 0.5
+                    spacing: 4
+                    Text {
+                        text: qsTr("设备状态")
+                        color: root.deviceSortColumn === 1 ? Theme.textSecondary : Theme.textTertiary
+                        font.pixelSize: Theme.fontSizeMD
+                    }
+                    Image {
+                        width: 12; height: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        source: "qrc:/qml/assets/icons/sort-arrows.svg"
+                        opacity: root.deviceSortColumn === 1 ? 1.0 : 0.5
+                    }
                 }
                 TapHandler {
                     onTapped: {
@@ -344,6 +352,55 @@ Item {
         onAccepted: {
             if (root.monitorVm)
                 root.monitorVm.disconnectDevice(0)
+        }
+    }
+
+    // UI-review fix (2026-12-19): stopping a print is destructive and used
+    // to fire immediately on tap; same Phase 171 confirm pattern as
+    // disconnect.
+    ConfirmDialog {
+        id: stopPrintConfirm
+        dialogTitle: qsTr("停止打印")
+        message: qsTr("确定要停止当前打印任务吗？打印将被中止。")
+        confirmText: qsTr("停止")
+        cancelText: qsTr("取消")
+        destructive: true
+        onAccepted: {
+            if (root.monitorVm)
+                root.monitorVm.stopPrint(0)
+        }
+    }
+
+    // UI-review fix (2026-12-19): deleting a printer SD-card file is
+    // destructive and used to fire immediately on tap.
+    ConfirmDialog {
+        id: deleteDeviceFileConfirm
+        dialogTitle: qsTr("删除文件")
+        message: qsTr("确定要从打印机的 SD 卡删除 %1 吗？此操作不可恢复。").arg(pendingDeleteFile)
+        confirmText: qsTr("删除")
+        cancelText: qsTr("取消")
+        destructive: true
+        property string pendingDeleteFile: ""
+        onAccepted: {
+            if (root.monitorVm && pendingDeleteFile.length > 0)
+                root.monitorVm.deleteDeviceFile(pendingDeleteFile)
+            pendingDeleteFile = ""
+        }
+        onRejected: pendingDeleteFile = ""
+    }
+
+    // UI-review fix (2026-12-19): removing the LAN device dropped it from the
+    // list immediately with no confirmation.
+    ConfirmDialog {
+        id: removeLanDeviceConfirm
+        dialogTitle: qsTr("移除设备")
+        message: qsTr("确定要从设备列表移除 %1 吗？此操作不会影响打印机本身。").arg(root.monitorVm.selectedDeviceName)
+        confirmText: qsTr("移除")
+        cancelText: qsTr("取消")
+        destructive: true
+        onAccepted: {
+            if (root.monitorVm)
+                root.monitorVm.removeLanDevice(root.monitorVm.selectedDeviceIndex)
         }
     }
 
@@ -1024,12 +1081,36 @@ Item {
                         // following the panel (Monitor.cpp:60-74). X2: the
                         // hand-drawn Rectangle became a system CxButton
                         // (Secondary) at the upstream 96x39 geometry.
-                        CxButton {
-                            width: 96; height: 39
+                        // UI-review fix (2026-12-19): width becomes a minimum
+                        // (Math.max) so long locales ("Geräte scannen") are
+                        // not clipped at 96px.
+                        Row {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            text: qsTr("扫描设备")
-                            cxStyle: CxButton.Style.Secondary
-                            onClicked: root.monitorVm.scanDevices()
+                            spacing: Theme.spacingMD
+
+                            CxButton {
+                                width: Math.max(96, implicitWidth)
+                                height: 39
+                                text: qsTr("扫描设备")
+                                cxStyle: CxButton.Style.Secondary
+                                onClicked: root.monitorVm.scanDevices()
+                            }
+
+                            // UI-review P0 fix (2026-12-19): the empty-state
+                            // guide text below tells users to click
+                            // 『+ 手动添加』, but that button lived only in
+                            // the 280px left sidebar, which is hidden while
+                            // monitorState === 0 — the guidance referenced a
+                            // control that did not exist on this screen.
+                            // Surface the manual-add entry here, next to the
+                            // scan button.
+                            CxButton {
+                                width: Math.max(96, implicitWidth)
+                                height: 39
+                                text: qsTr("+ 手动添加")
+                                cxStyle: CxButton.Style.Secondary
+                                onClicked: manualAddDialog.open()
+                            }
                         }
 
                         Text {
@@ -1161,15 +1242,20 @@ Item {
                         anchors.rightMargin: Theme.spacingXXL
                         spacing: Theme.spacingMD
 
-                        // Printer icon placeholder
+                        // Printer icon placeholder.
+                        // UI-review fix (2026-12-19): was a 🖥 emoji glyph —
+                        // replaced with the shared vector printer icon so it
+                        // matches the rest of the icon set and both themes.
                         Rectangle {
                             width: 36; height: 36; radius: Theme.radiusLG
                             color: Theme.bgElevated
                             border.width: 1; border.color: Theme.borderSubtle
-                            Text {
+                            Image {
                                 anchors.centerIn: parent
-                                text: "\u{1F5A5}"
-                                font.pixelSize: Theme.fontSizeXXL
+                                width: 22; height: 22
+                                source: "qrc:/qml/assets/icons/orca_printer.svg"
+                                fillMode: Image.PreserveAspectFit
+                                smooth: true
                             }
                         }
 
@@ -1201,9 +1287,11 @@ Item {
                                     compact: true
                                     cxStyle: CxButton.Style.Danger
                                     Layout.preferredHeight: 24
+                                    // UI-review fix (2026-12-19): removed the
+                                    // device from the list immediately; route
+                                    // through the destructive confirm first.
                                     onClicked: {
-                                        root.monitorVm.removeLanDevice(
-                                            root.monitorVm.selectedDeviceIndex)
+                                        removeLanDeviceConfirm.open()
                                     }
                                 }
                             }
@@ -1273,6 +1361,8 @@ Item {
                         spacing: 0
 
                         Repeater {
+                            id: detailTabRepeater
+
                             // monitor-4: upstream tab set is Status / Storage /
                             // Update(Firmware) / Assistant(HMS) (Monitor.cpp:188-199);
                             // the camera tab stays until monitor-3 is adjudicated,
@@ -1290,12 +1380,41 @@ Item {
                                 qsTr("控制台")
                             ]
 
+                            // UI-review fix (2026-12-19): the tab cells were
+                            // pointer-only (Rectangle+TapHandler) — no Tab
+                            // chain, no arrow-key switching, no accessible
+                            // role. Now focusable: Tab enters the row,
+                            // ←/→ move between tabs, Space/Return activates,
+                            // and VoiceOver reads PageTab/selected state.
                             delegate: Rectangle {
+                                id: detailTabCell
                                 required property var modelData
                                 required property int index
                                 width: tabText.implicitWidth + 24 + (index === 4 && root.monitorVm.selectedUnreadHmsCount > 0 ? 12 : 0)
                                 height: parent.height
                                 color: tabBar.currentIndex === index ? Theme.bgBase : "transparent"
+                                activeFocusOnTab: true
+                                border.width: activeFocus ? 1 : 0
+                                border.color: Theme.accent
+
+                                Accessible.role: Accessible.PageTab
+                                Accessible.name: modelData
+                                Accessible.selected: tabBar.currentIndex === index
+
+                                Keys.onPressed: function(event) {
+                                    if (event.key === Qt.Key_Space
+                                        || event.key === Qt.Key_Return
+                                        || event.key === Qt.Key_Enter) {
+                                        tabBar.currentIndex = index
+                                        event.accepted = true
+                                    } else if (event.key === Qt.Key_Left && index > 0) {
+                                        detailTabRepeater.itemAt(index - 1).forceActiveFocus()
+                                        event.accepted = true
+                                    } else if (event.key === Qt.Key_Right && index < detailTabRepeater.count - 1) {
+                                        detailTabRepeater.itemAt(index + 1).forceActiveFocus()
+                                        event.accepted = true
+                                    }
+                                }
 
                                 // Bottom highlight for active tab
                                 Rectangle {
@@ -1453,6 +1572,36 @@ Item {
                                         Text {
                                             text: root.monitorVm.selectedDeviceTemperature > 0
                                                   ? root.monitorVm.selectedDeviceTemperature + "\u00B0C"
+                                                  : "--"
+                                            color: root.monitorVm.selectedDeviceOnline
+                                                   ? Theme.textPrimary : Theme.textDisabled
+                                            font.pixelSize: Theme.fontSizeLG
+                                            font.bold: true
+                                        }
+                                    }
+
+                                    // Separator
+                                    Rectangle {
+                                        Layout.fillHeight: true
+                                        Layout.preferredWidth: 1
+                                        color: Theme.borderSubtle
+                                    }
+
+                                    // Bed temperature (current / target).
+                                    // UI-review fix (2026-12-19): the status
+                                    // header had no bed card at all.
+                                    Column {
+                                        spacing: Theme.spacingXXS
+                                        Text {
+                                            text: qsTr("热床温度")
+                                            color: Theme.textTertiary
+                                            font.pixelSize: Theme.fontSizeSM
+                                        }
+                                        Text {
+                                            text: root.monitorVm.selectedDeviceBedTemperature > 0
+                                                  ? (root.monitorVm.selectedDeviceBedTargetTemp > 0
+                                                     ? root.monitorVm.selectedDeviceBedTemperature + " / " + root.monitorVm.selectedDeviceBedTargetTemp + "°C"
+                                                     : root.monitorVm.selectedDeviceBedTemperature + "°C")
                                                   : "--"
                                             color: root.monitorVm.selectedDeviceOnline
                                                    ? Theme.textPrimary : Theme.textDisabled
@@ -1656,109 +1805,142 @@ Item {
                                 }
                             }
 
-                            // ── Print control row (对齐上游 Monitor StatusPanel 打印控制) ──
+                            // ── Print control card (对齐上游 Monitor StatusPanel 打印控制) ──
+                            // UI-review P0 fix (2026-12-19): was a fixed-40px
+                            // RowLayout cramming the stage line, five action
+                            // buttons, the LAN error banner AND the nine-slot
+                            // Moonraker control strip into one single 40px
+                            // line — on an online moonraker device the content
+                            // exceeded the card and squeezed/overlapped. The
+                            // card is now content-sized (implicitHeight) with
+                            // three stacked rows: status+actions / error
+                            // banner / Moonraker control strip.
                             Rectangle {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 40
+                                implicitHeight: printControlCol.implicitHeight + 24
                                 radius: Theme.radiusXL
                                 color: Theme.bgPanel
                                 border.width: 1; border.color: Theme.borderSubtle
                                 visible: root.monitorVm.selectedDeviceOnline
 
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: Theme.spacingLG
-                                    anchors.rightMargin: Theme.spacingLG
+                                ColumnLayout {
+                                    id: printControlCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 12
                                     spacing: Theme.spacingSM
 
-                                    // Print stage + layer info
-                                    Text {
-                                        text: {
-                                            var stage = root.monitorVm.selectedPrintStage
-                                            if (stage === "heating") return qsTr("加热中...")
-                                            if (stage === "mop_first_layer") return qsTr("首层打印中")
-                                            if (stage === "cooling") return qsTr("冷却中...")
-                                            if (stage) return qsTr("打印中")
-                                            return ""
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: Theme.spacingSM
+
+                                        // Print stage + layer info
+                                        Text {
+                                            text: {
+                                                var stage = root.monitorVm.selectedPrintStage
+                                                if (stage === "heating") return qsTr("加热中...")
+                                                if (stage === "mop_first_layer") return qsTr("首层打印中")
+                                                if (stage === "cooling") return qsTr("冷却中...")
+                                                if (stage) return qsTr("打印中")
+                                                return ""
+                                            }
+                                            color: Theme.accent
+                                            font.pixelSize: Theme.fontSizeMD
+                                            font.bold: true
+                                            visible: root.monitorVm.selectedDeviceStatus === "printing"
                                         }
-                                        color: Theme.accent
-                                        font.pixelSize: Theme.fontSizeMD
-                                        font.bold: true
-                                        visible: root.monitorVm.selectedDeviceStatus === "printing"
-                                    }
 
-                                    Text {
-                                        text: root.monitorVm.selectedPrintTimeLeft > 0
-                                              ? qsTr("剩余 %1").arg(formatTimeLeft(root.monitorVm.selectedPrintTimeLeft))
-                                              : ""
-                                        color: Theme.textSecondary
-                                        font.pixelSize: Theme.fontSizeSM
-                                        visible: root.monitorVm.selectedDeviceStatus === "printing"
-                                    }
+                                        Text {
+                                            text: root.monitorVm.selectedPrintTimeLeft > 0
+                                                  ? qsTr("剩余 %1").arg(formatTimeLeft(root.monitorVm.selectedPrintTimeLeft))
+                                                  : ""
+                                            color: Theme.textSecondary
+                                            font.pixelSize: Theme.fontSizeSM
+                                            visible: root.monitorVm.selectedDeviceStatus === "printing"
+                                        }
 
-                                    Text {
-                                        text: root.monitorVm.selectedPrintLayer > 0
-                                              ? qsTr("层 %1").arg(root.monitorVm.selectedPrintLayer)
-                                              : ""
-                                        color: Theme.textTertiary
-                                        font.pixelSize: Theme.fontSizeSM
-                                        visible: root.monitorVm.selectedDeviceStatus === "printing"
-                                    }
+                                        Text {
+                                            text: root.monitorVm.selectedPrintLayer > 0
+                                                  ? qsTr("层 %1").arg(root.monitorVm.selectedPrintLayer)
+                                                  : ""
+                                            color: Theme.textTertiary
+                                            font.pixelSize: Theme.fontSizeSM
+                                            visible: root.monitorVm.selectedDeviceStatus === "printing"
+                                        }
 
-                                    Item { Layout.fillWidth: true }
+                                        Item { Layout.fillWidth: true }
 
-                                    // Print-control buttons (X2: the six
-                                    // hand-drawn Rectangle+MouseArea buttons
-                                    // are system CxButtons; semantic styles
-                                    // Danger/Primary/Warning/Info from batch 1)
-                                    CxButton {
-                                        text: qsTr("断开")
-                                        compact: true
-                                        cxStyle: CxButton.Style.Danger
-                                        visible: root.monitorVm.selectedDeviceOnline && root.monitorVm.selectedDeviceStatus !== "printing"
-                                        onClicked: {
-                                            // Phase 171 (CL-01): confirm before disconnecting.
-                                            disconnectConfirm.open()
+                                        // Print-control buttons (X2: the six
+                                        // hand-drawn Rectangle+MouseArea buttons
+                                        // are system CxButtons; semantic styles
+                                        // Danger/Primary/Warning/Info from batch 1)
+                                        CxButton {
+                                            text: qsTr("断开")
+                                            compact: true
+                                            cxStyle: CxButton.Style.Danger
+                                            visible: root.monitorVm.selectedDeviceOnline && root.monitorVm.selectedDeviceStatus !== "printing"
+                                            onClicked: {
+                                                // Phase 171 (CL-01): confirm before disconnecting.
+                                                disconnectConfirm.open()
+                                            }
+                                        }
+
+                                        // Start print button
+                                        CxButton {
+                                            text: qsTr("打印")
+                                            compact: true
+                                            cxStyle: CxButton.Style.Primary
+                                            visible: root.monitorVm.selectedDeviceOnline && root.monitorVm.selectedDeviceStatus === "idle"
+                                            onClicked: root.monitorVm.startPrint(0, "")
+                                        }
+
+                                        // Pause button
+                                        CxButton {
+                                            text: qsTr("暂停")
+                                            compact: true
+                                            cxStyle: CxButton.Style.Warning
+                                            visible: root.monitorVm.selectedDeviceStatus === "printing"
+                                            onClicked: root.monitorVm.pausePrint(0)
+                                        }
+
+                                        // Resume button
+                                        CxButton {
+                                            text: qsTr("继续")
+                                            compact: true
+                                            cxStyle: CxButton.Style.Primary
+                                            visible: root.monitorVm.selectedDeviceStatus === "paused"
+                                            onClicked: root.monitorVm.resumePrint(0)
+                                        }
+
+                                        // Stop button.
+                                        // UI-review fix (2026-12-19): destructive
+                                        // stop used to fire immediately; same
+                                        // confirm pattern as 断开.
+                                        CxButton {
+                                            text: qsTr("停止")
+                                            compact: true
+                                            cxStyle: CxButton.Style.Danger
+                                            visible: root.monitorVm.selectedDeviceStatus === "printing" || root.monitorVm.selectedDeviceStatus === "paused"
+                                            onClicked: stopPrintConfirm.open()
+                                        }
+
+                                        // Connect offline device button.
+                                        // (Pre-existing quirk, kept: this card is
+                                        // hidden while the device is offline, so
+                                        // this button's own offline-visibility
+                                        // gate never shows it.)
+                                        CxButton {
+                                            text: qsTr("连接")
+                                            compact: true
+                                            cxStyle: CxButton.Style.Info
+                                            visible: !root.monitorVm.selectedDeviceOnline && root.monitorVm.selectedDeviceStatus === "offline"
+                                            onClicked: root.connectWithAccessCode()
                                         }
                                     }
 
-                                    // Start print button
-                                    CxButton {
-                                        text: qsTr("打印")
-                                        compact: true
-                                        cxStyle: CxButton.Style.Primary
-                                        visible: root.monitorVm.selectedDeviceOnline && root.monitorVm.selectedDeviceStatus === "idle"
-                                        onClicked: root.monitorVm.startPrint(0, "")
-                                    }
-
-                                    // Pause button
-                                    CxButton {
-                                        text: qsTr("暂停")
-                                        compact: true
-                                        cxStyle: CxButton.Style.Warning
-                                        visible: root.monitorVm.selectedDeviceStatus === "printing"
-                                        onClicked: root.monitorVm.pausePrint(0)
-                                    }
-
-                                    // Resume button
-                                    CxButton {
-                                        text: qsTr("继续")
-                                        compact: true
-                                        cxStyle: CxButton.Style.Primary
-                                        visible: root.monitorVm.selectedDeviceStatus === "paused"
-                                        onClicked: root.monitorVm.resumePrint(0)
-                                    }
-
-                                    // Stop button
-                                    CxButton {
-                                        text: qsTr("停止")
-                                        compact: true
-                                        cxStyle: CxButton.Style.Danger
-                                        visible: root.monitorVm.selectedDeviceStatus === "printing" || root.monitorVm.selectedDeviceStatus === "paused"
-                                        onClicked: root.monitorVm.stopPrint(0)
-                                    }
-
-                                    // LAN 收尾#1：设备错误横幅（ws err 呈现）
+                                    // LAN 收尾#1：设备错误横幅（ws err 呈现）。
+                                    // UI-review P0 fix: own full-width row.
                                     Rectangle {
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 30
@@ -1776,7 +1958,8 @@ Item {
                                     }
 
                                     // LAN 收尾#5：详细控制条（moonraker 后端 +
-                                    // 已连接时显示：速度四档/舱灯/喷嘴温度预设）
+                                    // 已连接时显示：速度四档/舱灯/喷嘴温度预设）。
+                                    // UI-review P0 fix: own full-width row.
                                     RowLayout {
                                         Layout.fillWidth: true
                                         spacing: 6
@@ -1800,11 +1983,16 @@ Item {
                                             }
                                         }
                                         Item { Layout.fillWidth: true }
+                                        // UI-review fix (2026-12-19): was a
+                                        // one-way switch that only ever sent
+                                        // setChamberLight(true); reflect the
+                                        // VM-reported lamp state as a toggle.
                                         CxButton {
                                             text: qsTr("灯光")
                                             compact: true
+                                            selected: root.monitorVm.selectedDeviceChamberLightOn
                                             Layout.preferredHeight: 26
-                                            onClicked: root.monitorVm.setChamberLight(true)
+                                            onClicked: root.monitorVm.setChamberLight(!root.monitorVm.selectedDeviceChamberLightOn)
                                         }
                                         CxButton {
                                             text: qsTr("预热 210°")
@@ -1830,15 +2018,6 @@ Item {
                                             Layout.preferredHeight: 26
                                             onClicked: root.monitorVm.setLanFanSpeed(0)
                                         }
-                                    }
-
-                                    // Connect offline device button
-                                    CxButton {
-                                        text: qsTr("连接")
-                                        compact: true
-                                        cxStyle: CxButton.Style.Info
-                                        visible: !root.monitorVm.selectedDeviceOnline && root.monitorVm.selectedDeviceStatus === "offline"
-                                        onClicked: root.connectWithAccessCode()
                                     }
                                 }
 
@@ -1875,18 +2054,31 @@ Item {
                                             color: Theme.textTertiary
                                             font.pixelSize: Theme.fontSizeSM
                                         }
+                                        // UI-review fix (2026-12-19): the card
+                                        // claimed "MQTT" for every backend;
+                                        // Moonraker LAN devices are not MQTT —
+                                        // report the actual transport per backend
+                                        // kind instead.
                                         Text {
-                                            text: root.monitorVm.mqttConnected
-                                                  ? qsTr("MQTT") : qsTr("不可用")
+                                            text: Backend.deviceBackendKind === "moonraker"
+                                                  ? (root.monitorVm.selectedDeviceOnline
+                                                     ? qsTr("WebSocket")
+                                                     : qsTr("不可用"))
+                                                  : (root.monitorVm.mqttConnected
+                                                     ? qsTr("MQTT") : qsTr("不可用"))
                                             color: Theme.textPrimary
                                             font.pixelSize: Theme.fontSizeXL
                                             font.bold: true
                                         }
                                         Item { Layout.fillHeight: true }
                                         Text {
-                                            text: root.monitorVm.mqttConnected
-                                                  ? qsTr("局域网 MQTT 连接")
-                                                  : qsTr("尚未建立 MQTT 连接")
+                                            text: Backend.deviceBackendKind === "moonraker"
+                                                  ? (root.monitorVm.selectedDeviceOnline
+                                                     ? qsTr("Moonraker 局域网连接（HTTP/WebSocket）")
+                                                     : qsTr("尚未连接"))
+                                                  : (root.monitorVm.mqttConnected
+                                                     ? qsTr("局域网 MQTT 连接")
+                                                     : qsTr("尚未建立 MQTT 连接"))
                                             color: Theme.textTertiary
                                             font.pixelSize: Theme.fontSizeXS
                                         }
@@ -1967,13 +2159,15 @@ Item {
                                             color: Theme.textPrimary
                                             font.pixelSize: Theme.fontSizeXL
                                             font.bold: true
+                                            elide: Text.ElideMiddle
+                                            Layout.fillWidth: true
                                         }
                                         Item { Layout.fillHeight: true }
-                                        Text {
-                                            text: qsTr("固件版本不可用")
-                                            color: Theme.textTertiary
-                                            font.pixelSize: Theme.fontSizeXS
-                                        }
+                                        // UI-review fix (2026-12-19): removed the
+                                        // hardcoded "固件版本不可用" line — the
+                                        // view-model exposes no firmware version,
+                                        // so the card claimed a state it cannot
+                                        // know instead of simply omitting it.
                                     }
                                 }
                             }
@@ -2216,7 +2410,10 @@ Item {
                                             text: qsTr("删除")
                                             compact: true
                                             cxStyle: CxButton.Style.Danger
-                                            onClicked: root.monitorVm.deleteDeviceFile(model.name)
+                                            onClicked: {
+                                                deleteDeviceFileConfirm.pendingDeleteFile = model.name
+                                                deleteDeviceFileConfirm.open()
+                                            }
                                         }
                                     }
                                     HoverHandler { id: fileHover }
@@ -2233,16 +2430,23 @@ Item {
 
                         }
 
+                        // SD fallback card.
+                        // UI-review fix (2026-12-19): this Item ALWAYS took
+                        // Layout.fillHeight — even when the moonraker online
+                        // file list was shown, splitting the tab height 50/50
+                        // and squeezing the list to half. Gate the whole
+                        // fallback item on the same condition as its content so
+                        // the online list gets the full tab height.
                         Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
+                            visible: Backend.deviceBackendKind !== "moonraker"
+                                     && !root.monitorVm.selectedDeviceFilesystemSupported
 
                             Column {
                                 anchors.centerIn: parent
                                 width: Math.min(parent.width, 360)
                                 spacing: Theme.spacingSM
-                                visible: Backend.deviceBackendKind !== "moonraker"
-                                         && !root.monitorVm.selectedDeviceFilesystemSupported
 
                                 Text {
                                     anchors.horizontalCenter: parent.horizontalCenter
@@ -2388,7 +2592,7 @@ Item {
                                             height: 24
                                             radius: Theme.radiusXL
                                             color: root.monitorVm.cameraRecordingStatus >= 3
-                                                    ? "rgba(239,68,68,0.85)" : "transparent"
+                                                    ? Qt.rgba(239/255, 68/255, 68/255, 0.85) : "transparent"
                                             visible: root.monitorVm.cameraRecordingStatus >= 3
 
                                             RowLayout {
@@ -2414,7 +2618,7 @@ Item {
                                             height: 24
                                             radius: Theme.radiusXL
                                             color: root.monitorVm.cameraTimelapseStatus >= 3
-                                                    ? "rgba(59,130,246,0.85)" : "transparent"
+                                                    ? Qt.rgba(59/255, 130/255, 246/255, 0.85) : "transparent"
                                             visible: root.monitorVm.cameraTimelapseStatus >= 3
 
                                             RowLayout {
@@ -2495,9 +2699,13 @@ Item {
                                             onClicked: root.monitorVm.switchCameraView()
                                         }
 
-                                        // Screenshot
+                                        // Screenshot.
+                                        // UI-review fix (2026-12-19): was an
+                                        // emoji-only label with no accessible
+                                        // name; a text label reads correctly in
+                                        // screen readers and every locale.
                                         CxButton {
-                                            text: "\u{1F4F7}"
+                                            text: qsTr("截图")
                                             compact: true
                                             cxStyle: CxButton.Style.Secondary
                                             visible: root.monitorVm.cameraStreamStatus === 3
@@ -2541,8 +2749,12 @@ Item {
                                             font.pixelSize: Theme.fontSizeSM
                                         }
                                         CxTextField {
-                                            Layout.preferredWidth: 180
-                                            Layout.preferredHeight: 22
+                                            // UI-review fix (2026-12-19): was
+                                            // 180x22 — too narrow for real rtsp
+                                            // URLs and shorter than the standard
+                                            // control height.
+                                            Layout.preferredWidth: 260
+                                            Layout.preferredHeight: Theme.controlHeightSM
                                             text: root.monitorVm.cameraUrl
                                             placeholderText: "rtsp://..."
                                             font.pixelSize: Theme.fontSizeSM
@@ -3044,30 +3256,28 @@ Item {
     }
 
 
-// 收尾#7：LAN 设备重命名对话框（内联，最小形态）
-Dialog {
+// 收尾#7：LAN 设备重命名对话框（内联）。
+// UI-review fix (2026-12-19): bare Dialog + TextField -> CxDialog +
+// CxTextField (themed chrome, centered by default); 确定 is disabled on an
+// empty/whitespace-only name instead of writing "" into the device list;
+// the draft is reset from the current name on every open.
+CxDialog {
     id: lanRenameDialog
-    anchors.centerIn: parent
     modal: true
-    title: qsTr("重命名设备")
-    padding: 12
-
-    background: Rectangle {
-        radius: Theme.radiusLG
-        color: Theme.bgPanel
-        border.color: Theme.borderSubtle
-    }
+    dialogTitle: qsTr("重命名设备")
 
     ColumnLayout {
         spacing: 8
-        TextField {
+        CxTextField {
             id: lanRenameInput
             Layout.preferredWidth: 260
             text: root.monitorVm.selectedDeviceName
             placeholderText: qsTr("输入新名称")
             onAccepted: {
-                root.monitorVm.renameLanDevice(root.monitorVm.selectedDeviceIndex, text)
-                lanRenameDialog.close()
+                if (text.trim().length > 0) {
+                    root.monitorVm.renameLanDevice(root.monitorVm.selectedDeviceIndex, text)
+                    lanRenameDialog.close()
+                }
             }
         }
         RowLayout {
@@ -3080,10 +3290,11 @@ Dialog {
             }
             CxButton {
                 text: qsTr("确定")
-                highlighted: true
+                cxStyle: CxButton.Style.Primary
+                enabled: lanRenameInput.text.trim().length > 0
                 onClicked: {
                     root.monitorVm.renameLanDevice(
-                        root.monitorVm.selectedDeviceIndex, lanRenameInput.text)
+                        root.monitorVm.selectedDeviceIndex, lanRenameInput.text.trim())
                     lanRenameDialog.close()
                 }
             }

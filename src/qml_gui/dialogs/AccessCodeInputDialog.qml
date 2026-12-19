@@ -18,6 +18,16 @@ CxDialog {
 
     property string deviceIp: ""        // 预填 IP（从设备列表传入）
     property string deviceName: ""      // 设备名（显示用）
+
+    // UI-review fix (2026-12-19, P2): stale input from the previous session
+    // (name / access code) persisted across reopens. The port field re-seeds
+    // from the same expression as its declaration (a bare "" would both
+    // break its binding and hide the default port).
+    onOpened: {
+        nameField.text = ""
+        accessCodeField.text = ""
+        portField.text = (root.mqttPort > 0 ? root.mqttPort : root.defaultPort).toString()
+    }
     property string accessCode: ""      // 用户输入的 access code（结果）
     property int mqttPort: 0            // 连接端口（0 = 未选择，展示 defaultPort）
     property bool accepted_: false      // 是否确认连接

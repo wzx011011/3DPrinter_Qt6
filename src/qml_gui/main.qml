@@ -1415,6 +1415,13 @@ ApplicationWindow {
     // the command palette BENEATH the overlay and its (invisible) search
     // field would swallow every following keystroke.
     readonly property bool popupHoldsFocus: {
+        // UI-review-helium P1: the command palette is a plain Rectangle
+        // (z: 9000), not a Popup, so the Overlay walk below never sees it
+        // and the window-level Esc shortcut fired THROUGH the open palette
+        // (closing the AI chat / clearing the selection underneath while the
+        // palette stayed up). It gates the same chords as a dialog.
+        if (commandPalette.visible)
+            return true
         var overlay = shell.Overlay.overlay
         if (!overlay)
             return false
@@ -1676,7 +1683,10 @@ ApplicationWindow {
                             onOpenProjectRequested: function(filePath) {
                                 root.requestOpenProject(filePath)
                             }
-                            onCrealityLoginRequested: crealityLoginLoader.active = true
+                            onCrealityLoginRequested: {
+                                if (Backend.webEngineEnabled)
+                                    crealityLoginLoader.active = true
+                            }
                         }
                     }
                 }
@@ -1836,8 +1846,23 @@ ApplicationWindow {
             // driven by QML_DEBUG_LOG / OWZX_DEBUG_OVERLAY in main_qml.cpp).
         }
 
-        // Floating Info toast (severity=0), z-stacked over shell content
-        ErrorToast { }
+        // Floating Info toast (severity=0), z-stacked over shell content.
+        // UI-review-helium P0: the stack dodges the AI chat sidebar (same
+        // width GLToolbars/CadBuildTimelineBar clear) and lifts above the
+        // bottom-right chrome of Preview (move bar + rail badges) and
+        // Assemble (control bar / info box) instead of covering them.
+        ErrorToast {
+            // Preview reserves an 8px inset plus the 38px vertical layer rail.
+            rightClearWidth: ((root.aiEntryEnabled && root.aiChatOpen) ? aiChatPanelLoader.width : 0)
+                             + (Backend.currentPage === Backend.tpPreview ? 46 : 0)
+            bottomClearHeight: Backend.currentPage === Backend.tpPreview ? 84
+                             : Backend.currentPage === Backend.tp3DEditor && Backend.cadParametricService
+                               && Backend.cadParametricService.timelineVisible ? 96
+                             : (Backend.currentViewMode === Backend.vmAssembleView
+                                ? (Backend.editorViewModel
+                                   && Backend.editorViewModel.selectedObjectCount > 0 ? 124 : 64)
+                                : 0)
+        }
 
         // Debug-only latency overlay (layout-1): replaces the latency text the
         // removed StatusBar used to carry. Visible only when the process was

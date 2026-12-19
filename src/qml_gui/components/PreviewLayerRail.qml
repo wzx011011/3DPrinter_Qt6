@@ -395,7 +395,10 @@ Item {
                     anchors.centerIn: parent
                     font.pixelSize: Theme.fontSizeXS
                     font.bold: true
-                    color: isActive ? "#FFFFFF" : Theme.textPrimary
+                    // UI-review-helium P2: the active handle badge rode a
+                    // hardcoded #FFFFFF; the on-accent token carries the same
+                    // role (white-on-accent) through the token table.
+                    color: isActive ? Theme.textOnAccent : Theme.textPrimary
                     text: root.previewVm && root.totalLayers > 0 && handleItem
                           ? root.previewVm.layerRailBadgeText(
                                 Math.round(activeWhenLower

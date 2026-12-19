@@ -207,27 +207,25 @@ Item {
                 // lives on the table head buttons :306-359). Block is fixed to
                 // DEVICE_ITEM_MAX_WIDTH 900, centered (MultiMachine.hpp:12).
                 RowLayout {
-                    Layout.preferredWidth: 900
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 900
                     Layout.alignment: Qt.AlignHCenter
                     Layout.bottomMargin: Theme.spacingMD
                     Item { Layout.fillWidth: true }
-                    // Edit Printers (aligns with upstream m_button_edit:
-                    // Confirm/Window style, 90x36 fully rounded,
-                    // MultiMachineManagerPage.cpp:287-288/:715-717;
-                    // btn_confirm #009688 hover #26A69A -> accent/accentLight)
-                    Rectangle {
-                        width: 90
-                        height: 36
-                        radius: Theme.radiusXXL
-                        color: editPrintersArea.hovered ? Theme.accentLight : Theme.accent
-                        Text {
-                            anchors.centerIn: parent
-                            text: qsTr("Edit Printers")
-                            color: Theme.textOnAccent
-                            font.pixelSize: Theme.fontSizeMD
-                        }
-                        HoverHandler { id: editPrintersArea }
-                        TapHandler { onTapped: _vm.editPrinters() }
+                    // Edit Printers (aligns with upstream m_button_edit,
+                    // MultiMachineManagerPage.cpp:287-288/:715-717).
+                    // UI-review fix (2026-12-19): was a fixed-90px
+                    // Rectangle+TapHandler pseudo-button with solid accent —
+                    // (a) fixed width truncated long locales, (b) it competed
+                    // with the empty-state "Add" as a second Primary button.
+                    // Migrated to CxButton Secondary: adaptive width, hover,
+                    // press and keyboard focus for free; "Add" stays the only
+                    // Primary action on this tab.
+                    CxButton {
+                        text: qsTr("Edit Printers")
+                        compact: true
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: _vm.editPrinters()
                     }
                 }
 
@@ -238,7 +236,8 @@ Item {
                 // Sorting lives on the head buttons with a double-directional
                 // arrow icon (MultiMachineManagerPage.cpp:306-359).
                 Rectangle {
-                    Layout.preferredWidth: 900
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 900
                     Layout.alignment: Qt.AlignHCenter
                     Layout.preferredHeight: 50
                     color: Theme.bgElevated
@@ -247,7 +246,11 @@ Item {
                         anchors.fill: parent
                         anchors.leftMargin: Theme.insetLG  // DEVICE_LEFT_PADDING_LEFT
                         spacing: 0
-                        // Device Name head button toggles name sort asc/desc
+                        // Device Name head button toggles name sort asc/desc.
+                        // UI-review fix (2026-12-19): the sort tap target was
+                        // only the 14px arrow icon; the whole header cell is
+                        // clickable now, and the arrow margin keeps the arrow from
+                        // touching the next column's text.
                         RowLayout {
                             Layout.preferredWidth: 180
                             Layout.fillHeight: true
@@ -257,19 +260,22 @@ Item {
                                 color: Theme.textTertiary
                                 font.pixelSize: Theme.fontSize13
                                 elide: Text.ElideRight
-                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                             }
                             Image {
                                 width: 14
                                 height: 14
+                                Layout.rightMargin: Theme.spacingMD
                                 source: "qrc:/qml/assets/icons/toolbar_double_directional_arrow.svg"
                                 sourceSize: Qt.size(14, 14)
                                 fillMode: Image.PreserveAspectFit
-                                TapHandler { onTapped: _vm.sortDevicesByName() }
                             }
+                            Item { Layout.fillWidth: true }
+                            TapHandler { onTapped: _vm.sortDevicesByName() }
                         }
                         Text { text: qsTr("Task Name"); color: Theme.textTertiary; font.pixelSize: Theme.fontSize13; elide: Text.ElideRight; Layout.preferredWidth: 180 }
                         // Device Status head button toggles state sort asc/desc
+                        // (whole cell clickable, see Device Name above).
                         RowLayout {
                             Layout.preferredWidth: 320
                             Layout.fillHeight: true
@@ -279,16 +285,18 @@ Item {
                                 color: Theme.textTertiary
                                 font.pixelSize: Theme.fontSize13
                                 elide: Text.ElideRight
-                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                             }
                             Image {
                                 width: 14
                                 height: 14
+                                Layout.rightMargin: Theme.spacingMD
                                 source: "qrc:/qml/assets/icons/toolbar_double_directional_arrow.svg"
                                 sourceSize: Qt.size(14, 14)
                                 fillMode: Image.PreserveAspectFit
-                                TapHandler { onTapped: _vm.sortDevicesByStatus() }
                             }
+                            Item { Layout.fillWidth: true }
+                            TapHandler { onTapped: _vm.sortDevicesByStatus() }
                         }
                         Text { text: qsTr("Actions"); color: Theme.textTertiary; font.pixelSize: Theme.fontSize13; elide: Text.ElideRight; Layout.preferredWidth: 180 }
                         Item { Layout.fillWidth: true }
@@ -299,7 +307,8 @@ Item {
                 // Fixed DEVICE_ITEM_MAX_WIDTH 900 block, centered
                 // (MultiMachine.hpp:12, MultiMachineManagerPage.cpp:492).
                 ScrollView {
-                    Layout.preferredWidth: 900
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 900
                     Layout.alignment: Qt.AlignHCenter
                     Layout.fillHeight: true
                     clip: true
@@ -320,7 +329,8 @@ Item {
                 // Upstream tip uses Head_20 with colour (50,58,61)
                 // (MultiMachineManagerPage.cpp:380-386) -> textSecondary.
                 Item {
-                    Layout.preferredWidth: 900
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 900
                     Layout.alignment: Qt.AlignHCenter
                     Layout.fillHeight: parent.height * 0.4
                     visible: !_vm.hasDevices
@@ -335,23 +345,17 @@ Item {
                             Layout.preferredWidth: 500
                             wrapMode: Text.Wrap
                         }
-                        // Add button (aligns with upstream m_button_add:
-                        // Confirm/Window, 90x36 fully rounded,
-                        // MultiMachineManagerPage.cpp:388-389/:724-726)
-                        Rectangle {
+                        // Add button (aligns with upstream m_button_add,
+                        // MultiMachineManagerPage.cpp:388-389/:724-726).
+                        // UI-review fix (2026-12-19): fixed-90px pseudo-button
+                        // -> CxButton Primary (adaptive width, keyboard focus);
+                        // stays the single Primary action of this tab.
+                        CxButton {
                             Layout.alignment: Qt.AlignHCenter
-                            width: 90
-                            height: 36
-                            radius: Theme.radiusXXL
-                            color: addBtnArea.hovered ? Theme.accentLight : Theme.accent
-                            Text {
-                                anchors.centerIn: parent
-                                text: qsTr("Add")
-                                color: Theme.textOnAccent
-                                font.pixelSize: Theme.fontSizeMD
-                            }
-                            HoverHandler { id: addBtnArea }
-                            TapHandler { onTapped: _vm.addDevice() }
+                            text: qsTr("Add")
+                            compact: true
+                            cxStyle: CxButton.Style.Primary
+                            onClicked: _vm.addDevice()
                         }
                     }
                 }
@@ -362,7 +366,8 @@ Item {
                 // 25x25 "Go" (:457-471). Hidden when total pages <= 1
                 // (MultiTaskManagerPage.cpp:1317 same rule).
                 RowLayout {
-                    Layout.preferredWidth: 900
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 900
                     Layout.alignment: Qt.AlignHCenter
                     Layout.topMargin: Theme.spacingSM
                     visible: _vm.totalPages > 1
@@ -531,7 +536,12 @@ Item {
                                 deviceRow._editingName = false
                             }
                         }
-                        Component.onCompleted: if (visible) forceActiveFocus()
+                        // UI-review fix (2026-12-19): the editor is created
+                        // invisible, so a Component.onCompleted focus grab
+                        // never fired; focus on the visible transition
+                        // instead (double-click rename now gets a live
+                        // caret immediately).
+                        onVisibleChanged: if (visible) forceActiveFocus()
                     }
                 }
                 // Double-click rename moved into the row-level hover
@@ -621,7 +631,11 @@ Item {
                 }
             }
 
-            // Remove button (small X on hover, top-right)
+            // Remove button (small X, top-right).
+            // UI-review fix (2026-12-19): was visible ONLY while hovered, so
+            // the destructive action was undiscoverable and unreachable
+            // without precise hovering; now persistent with a dimmed rest
+            // state (it still opens the Phase 171 confirm dialog first).
             Rectangle {
                 anchors.right: parent.right
                 anchors.top: parent.top
@@ -630,7 +644,7 @@ Item {
                 height: 16
                 radius: Theme.radiusLG
                 color: _hovered ? Theme.bgPressed : "transparent"
-                visible: _hovered
+                opacity: _hovered ? 1.0 : 0.55
                 Text {
                     anchors.centerIn: parent
                     text: "x"
@@ -669,7 +683,8 @@ Item {
                 // Task blocks use CLOUD_TASK_ITEM_MAX_WIDTH 1100, centered
                 // (MultiTaskManagerPage.hpp:20).
                 RowLayout {
-                    Layout.preferredWidth: 1100
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 1100
                     Layout.alignment: Qt.AlignHCenter
                     Layout.bottomMargin: Theme.spacingMD
                     Item { Layout.fillWidth: true }
@@ -680,62 +695,44 @@ Item {
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeSM
                     }
-                    // Send All button (对齐上游 SendMultiMachinePage send all)
-                    Rectangle {
+                    // UI-review fix (2026-12-19): the three toolbar buttons
+                    // were fixed-width Rectangle+TapHandler pseudo-buttons.
+                    // "Send All" was INVISIBLE: its color binding read
+                    // `sendAllBtnArea.containsMouse`, but a HoverHandler has
+                    // no such property (that is MouseArea API) — the binding
+                    // errored every tick and the button rendered white-on-
+                    // white with its bold white label. All three migrate to
+                    // CxButton: adaptive width (no long-locale truncation),
+                    // working hover/press, keyboard focus, disabled states.
+                    CxButton {
                         visible: _vm.hasLocalTasks && _vm.onlineMachineCount > 0
-                        width: 80
-                        height: Theme.controlHeightSM
-                        radius: Theme.radiusSM
-                        color: sendAllBtnArea.containsMouse ? Theme.accentSubtle : Theme.accent
-                        Text {
-                            anchors.centerIn: parent
-                            text: qsTr("Send All")
-                            color: Theme.textOnAccent
-                            font.pixelSize: Theme.fontSizeSM
-                            font.bold: true
-                        }
-                        HoverHandler { id: sendAllBtnArea }
-                        TapHandler { onTapped: _vm.sendAllTasksToDevice() }
+                        text: qsTr("Send All")
+                        compact: true
+                        cxStyle: CxButton.Style.Primary
+                        onClicked: _vm.sendAllTasksToDevice()
                     }
-                    // Send to Device button (aligns with upstream SendMultiMachinePage)
-                    Rectangle {
+                    CxButton {
                         visible: _vm.hasLocalTasks && _vm.onlineMachineCount > 0
-                        width: 110
-                        height: Theme.controlHeightSM
-                        radius: Theme.radiusSM
-                        color: Theme.accent
-                        Text {
-                            anchors.centerIn: parent
-                            text: qsTr("Send to Device")
-                            color: Theme.textOnAccent
-                            font.pixelSize: Theme.fontSizeSM
-                        }
-                        TapHandler { onTapped: sendToDeviceDialog.open() }
+                        text: qsTr("Send to Device")
+                        compact: true
+                        cxStyle: CxButton.Style.Primary
+                        onClicked: sendToDeviceDialog.open()
                     }
-                    // Stop All button (aligns with upstream btn_stop_all)
-                    Rectangle {
+                    CxButton {
                         visible: _vm.localSelectedCount > 0
-                        width: 80
-                        height: Theme.controlHeightSM
-                        radius: Theme.radiusSM
-                        color: Theme.statusError
-                        Text {
-                            anchors.centerIn: parent
-                            text: qsTr("Stop All")
-                            color: Theme.textOnAccent
-                            font.pixelSize: Theme.fontSizeSM
-                        }
-                        TapHandler {
-                            // Phase 171 (CL-01): confirm before stopping all local tasks.
-                            onTapped: stopLocalTasksConfirm.open()
-                        }
+                        text: qsTr("Stop All")
+                        compact: true
+                        cxStyle: CxButton.Style.Danger
+                        // Phase 171 (CL-01): confirm before stopping all local tasks.
+                        onClicked: stopLocalTasksConfirm.open()
                     }
                     Item { Layout.fillWidth: true }
                 }
 
                 // ── Table header ──
                 Rectangle {
-                    Layout.preferredWidth: 1100
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 1100
                     Layout.alignment: Qt.AlignHCenter
                     Layout.preferredHeight: 34
                     color: Theme.bgElevated
@@ -757,7 +754,8 @@ Item {
 
                 // ── Task list ──
                 ScrollView {
-                    Layout.preferredWidth: 1100
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 1100
                     Layout.alignment: Qt.AlignHCenter
                     Layout.fillHeight: true
                     clip: true
@@ -779,7 +777,8 @@ Item {
                 // colour (50,58,61) (MultiTaskManagerPage.cpp:668-674)
                 // -> qsTr Chinese + 24px + textSecondary.
                 Item {
-                    Layout.preferredWidth: 1100
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 1100
                     Layout.alignment: Qt.AlignHCenter
                     Layout.fillHeight: parent.height * 0.4
                     visible: !_vm.hasLocalTasks
@@ -998,7 +997,8 @@ Item {
                 // Task blocks use CLOUD_TASK_ITEM_MAX_WIDTH 1100, centered
                 // (MultiTaskManagerPage.hpp:20).
                 Rectangle {
-                    Layout.preferredWidth: 1100
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 1100
                     Layout.alignment: Qt.AlignHCenter
                     Layout.preferredHeight: 34
                     color: Theme.bgElevated
@@ -1020,7 +1020,8 @@ Item {
 
                 // ── Cloud task list (page-aware, aligns with upstream m_count_page_item=10) ──
                 ScrollView {
-                    Layout.preferredWidth: 1100
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 1100
                     Layout.alignment: Qt.AlignHCenter
                     Layout.fillHeight: true
                     clip: true
@@ -1042,7 +1043,8 @@ Item {
                 // (50,58,61) (MultiTaskManagerPage.cpp:1040-1046)
                 // -> qsTr Chinese + 24px + textSecondary.
                 Item {
-                    Layout.preferredWidth: 1100
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 1100
                     Layout.alignment: Qt.AlignHCenter
                     Layout.fillHeight: parent.height * 0.4
                     visible: !_vm.hasCloudTasks
@@ -1063,7 +1065,8 @@ Item {
                 // page input + 25x25 r5 "Go" (MultiTaskManagerPage.cpp:
                 // 1083-1147). Hidden when total pages <= 1 (:1317).
                 RowLayout {
-                    Layout.preferredWidth: 1100
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 1100
                     Layout.alignment: Qt.AlignHCenter
                     Layout.topMargin: Theme.spacingSM
                     visible: _vm.cloudTotalPages > 1
@@ -1151,7 +1154,8 @@ Item {
                 // m_ctrl_btn_panel: "n selected" + neutral Pause/Resume/Stop,
                 // MultiTaskManagerPage.cpp:1154-1182) ──
                 RowLayout {
-                    Layout.preferredWidth: 1100
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 1100
                     Layout.alignment: Qt.AlignHCenter
                     Layout.topMargin: Theme.spacingMD
                     visible: _vm.hasCloudTasks
@@ -1255,10 +1259,15 @@ Item {
             // — the cloudTaskList id is not in the delegate Component's scope
             // (ReferenceError per delegate tick, row width broken in the app
             // too). Masked until the pagedCloudTaskCount Q_PROPERTY twin made
-            // the model real and these delegates actually instantiate. Same
-            // fix the QmlSmoke allowlist prescribes for the deviceList /
-            // localTaskList twins: the ListView.view attached property.
-            width: ListView.view ? ListView.view.width : 0
+            // the model real and these delegates actually instantiate.
+            // UI-review P0 fix (2026-12-19): the previous `ListView.view`
+            // attached property is ALWAYS null here — this delegate comes
+            // from a Repeater inside a plain Column (like the deviceList /
+            // localTaskList twins), so every cloud row collapsed to width 0
+            // and was invisible. parent IS the cloudTaskList Column at
+            // instantiation time (same fix as deviceRowDelegate:463 /
+            // localTaskRowDelegate:830), with a null guard for safety.
+            width: parent ? parent.width : 0
             height: 50
             // Hover draws a 1px accent outline only (upstream
             // MultiTaskManagerPage.cpp:453-457); selected state shows on the
@@ -1494,6 +1503,16 @@ Item {
 
             // Online device list
             Text { text: qsTr("Online Devices:"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD }
+            // UI-review fix (2026-12-19): with no online device the list was
+            // just blank — say why instead, so the disabled Send is explained.
+            Text {
+                visible: root.multiMachineVm.onlineMachineCount === 0
+                text: qsTr("没有在线设备，请先在设备页连接打印机。")
+                color: Theme.textTertiary
+                font.pixelSize: Theme.fontSizeSM
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+            }
             ScrollView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -1556,11 +1575,13 @@ Item {
                     text: qsTr("Send")
                     compact: true
                     cxStyle: CxButton.Style.Primary
+                    // UI-review fix (2026-12-19): Send used to look enabled
+                    // with no selection and silently no-op on click; gate it
+                    // on both selections instead.
+                    enabled: taskSelector.currentIndex >= 0 && sendToDeviceDialog.selectedDeviceIndex >= 0
                     onClicked: {
-                        if (taskSelector.currentIndex >= 0 && sendToDeviceDialog.selectedDeviceIndex >= 0) {
-                            root.multiMachineVm.sendTaskToDevice(taskSelector.currentIndex, sendToDeviceDialog.selectedDeviceIndex)
-                            sendToDeviceDialog.close()
-                        }
+                        root.multiMachineVm.sendTaskToDevice(taskSelector.currentIndex, sendToDeviceDialog.selectedDeviceIndex)
+                        sendToDeviceDialog.close()
                     }
                 }
             }

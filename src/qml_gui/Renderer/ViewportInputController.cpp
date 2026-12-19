@@ -238,10 +238,10 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
     // active the right button paints instead of opening the context menu.
     // MMU disables the right button entirely (upstream
     // GLGizmoMmuSegmentation.hpp:94 returns -1 and the event is dropped).
-    if ((m_gizmoMode == GizmoSupportPaint ||
-         m_gizmoMode == GizmoSeamPaint ||
-         m_gizmoMode == GizmoMmuSegmentation ||
-         m_gizmoMode == GizmoFuzzySkin) &&
+    // texture displacement (22) is in the family too --
+    // upstream get_right_button_state_type paints the opposite Paint/Erase
+    // state on the right button (GLGizmoTextureDisplacement.hpp:291-294).
+    if (isPaintGizmoMode(m_gizmoMode) &&
         m_gizmoMode != GizmoMmuSegmentation) {
       m_dragButton = Qt::RightButton;
       m_paintButton = 2;
@@ -442,10 +442,11 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
   // sets the brush-cursor button state to left so renderBrushCursor paints the
   // cursor blue while painting.
   if (event->button() == Qt::LeftButton &&
-      (m_gizmoMode == GizmoSupportPaint ||
-       m_gizmoMode == GizmoSeamPaint ||
-       m_gizmoMode == GizmoMmuSegmentation ||
-       m_gizmoMode == GizmoFuzzySkin)) {
+      isPaintGizmoMode(m_gizmoMode)) {
+    // unified paint-family gate -- texture displacement
+    // (22) paints through the same left-button stroke path as the other
+    // painters (upstream GLGizmoTextureDisplacement.cpp:858 forwards to
+    // GLGizmoPainterBase::on_mouse outside seam/adjust modes).
     updateBrushCursorState(event->position(), 1 /*left*/);
     // P11.B2.3 (upstream m_last_mouse_click, GLGizmoPainterBase.cpp:715):
     // remember the press point so an axis-locked drag can clamp to it.
@@ -621,10 +622,10 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
   // move-while-LeftDown). mousePressEvent already accept()-ed the initial
   // click for paint gizmos, so m_gizmoDragging stays false here.
   if ((m_dragButton == Qt::LeftButton || m_dragButton == Qt::RightButton) &&
-      (m_gizmoMode == GizmoSupportPaint ||
-       m_gizmoMode == GizmoSeamPaint ||
-       m_gizmoMode == GizmoMmuSegmentation ||
-       m_gizmoMode == GizmoFuzzySkin)) {
+      isPaintGizmoMode(m_gizmoMode)) {
+    // the brush drag stream covers texture displacement
+    // (22) as well -- every mouse-move drives the shared TriangleSelector
+    // brush (upstream GLGizmoPainterBase on_mouse move-while-down).
     // P11.B2.3 (upstream GLGizmoPainterBase.cpp:738-742): during a brush
     // drag, Vertical lock clamps the screen X to the press column and
     // Horizontal lock clamps the screen Y to the press row, so the stroke
@@ -1290,9 +1291,7 @@ void RhiViewport::wheelEvent(QWheelEvent *event)
   const bool mmuPointerBrush =
       mmuTool && m_mmuPaintTool == 0 && m_brushCursorType == 2;
   if (event->modifiers() & Qt::ControlModifier &&
-      (m_gizmoMode == GizmoSupportPaint ||
-       m_gizmoMode == GizmoSeamPaint ||
-       m_gizmoMode == GizmoMmuSegmentation)) {
+      isPaintGizmoMode(m_gizmoMode)) {
     const float delta = float(event->angleDelta().y()) / 120.0f;
     if (delta != 0.f && !mmuPointerBrush) {
       const bool down = delta < 0.f;
@@ -1319,12 +1318,18 @@ void RhiViewport::wheelEvent(QWheelEvent *event)
         const float next = down ? m_gapArea - 0.2f : m_gapArea + 0.2f;
         m_gapArea = qBound(0.0f, next, 5.0f);
         emit gapAreaTuned(double(m_gapArea));
-      } else if (m_paintToolType == 2 || (mmuTool && m_mmuPaintTool == 1)) {
+      } else if ((m_paintToolType == 2 && m_gizmoMode == GizmoSupportPaint)
+                 || (mmuTool && m_mmuPaintTool == 1)) {
+        // the SmartFill channel is tool-chip-driven on
+        // the support panel only; the texture-displacement panel carries no
+        // such chip, so a stale paintToolType must not steal the wheel from
+        // the mask brush radius.
         const float next = down ? m_smartFillAngle - 1.f : m_smartFillAngle + 1.f;
         m_smartFillAngle = qBound(0.0f, next, 90.0f);
       } else {
         const float next = down ? m_brushRadius - 0.2f : m_brushRadius + 0.2f;
         m_brushRadius = qBound(0.4f, next, 8.0f);
+        emit brushRadiusTuned(m_brushRadius);
       }
       event->accept();
       update();
@@ -1340,9 +1345,7 @@ void RhiViewport::wheelEvent(QWheelEvent *event)
   // clipped-side pick rejection + the panel sliders follow the wheel (same
   // write-back contract as gapAreaTuned).
   else if (event->modifiers() & Qt::AltModifier &&
-           (m_gizmoMode == GizmoSupportPaint ||
-            m_gizmoMode == GizmoSeamPaint ||
-            m_gizmoMode == GizmoMmuSegmentation)) {
+           isPaintGizmoMode(m_gizmoMode)) {
     const float delta = float(event->angleDelta().y()) / 120.0f;
     if (delta != 0.f) {
       const double next = (delta < 0.f)
@@ -1551,15 +1554,12 @@ void RhiViewport::finishBrimRectSelect()
 void RhiViewport::emitPaintPickIfActive(const QPointF &position,
                                         Qt::KeyboardModifiers modifiers)
 {
-  // Only the three paint gizmos drive this path. Other gizmos (move/rotate/
+  // Only the paint-family gizmos drive this path. Other gizmos (move/rotate/
   // scale/measure/cut/flatten/...) keep their existing mouse handling.
-  // TS-06: gate on m_gizmoMode in {GizmoSupportPaint, GizmoSeamPaint,
-  // GizmoMmuSegmentation}.
-  const bool isPaintGizmo =
-      (m_gizmoMode == GizmoSupportPaint ||
-       m_gizmoMode == GizmoSeamPaint ||
-       m_gizmoMode == GizmoMmuSegmentation ||
-       m_gizmoMode == GizmoFuzzySkin);
+  // TS-06: gate on the GLGizmoPainterBase family (support/seam/MMU/fuzzy/
+  // texture displacement). 22 used to fall through here,
+  // so the mask brush never emitted a single pick.
+  const bool isPaintGizmo = isPaintGizmoMode(m_gizmoMode);
   if (!isPaintGizmo)
     return;
 
@@ -1583,27 +1583,18 @@ void RhiViewport::emitPaintPickIfActive(const QPointF &position,
       viewSize,
       m_camera.projMatrix(aspect), m_camera.viewMatrix());
 
-  // Phase 240 (GIZ-02): when the SmartFill tool is active OR Shift is held on
-  // CLICK, the pick routes to the smart-fill path instead (upstream
-  // ToolType::SMART_FILL seed fill; Phase 240 spec maps Shift+click to smart
-  // fill). Smart fill only fires on press -- a shift-DRAG keeps the brush
-  // path so a drag does not spam seed fills (upstream SMART_FILL is
-  // click-driven).
   const double brushRadius = double(m_brushRadius);
-  const int    cursorType  = m_brushCursorType;
-  const bool   shiftHeld   = (modifiers & Qt::ShiftModifier) != 0;
-  // P11 (upstream GLGizmoPainterBase.cpp:662-671): Shift holds new_state at
-  // NONE, i.e. Shift is a temporary ERASER for every painter gizmo (the
-  // earlier smart-fill mapping inverted this). The right button paints the
-  // alternate state (PainterBase default right=BLOCKER; the complement of
-  // the active tool keeps the Enforcer/Blocker pair symmetric).
-  int paintState;
-  if (m_paintButton == 2)
-    paintState = (m_paintState == 2) ? 1 : 2;
-  else if (shiftHeld)
+  const int cursorType = m_brushCursorType;
+  const bool shiftHeld = (modifiers & Qt::ShiftModifier) != 0;
+  // GLGizmoPainterBase::gizmo_event leaves NONE for either button with Shift.
+  // Texture masks alternate between paint and erase, with no blocker state.
+  int paintState = m_paintState;
+  if (shiftHeld)
     paintState = 0;
-  else
-    paintState = m_paintState;
+  else if (m_paintButton == 2 && m_gizmoMode == GizmoTextureDisplacement)
+    paintState = m_paintState == 1 ? 0 : 1;
+  else if (m_paintButton == 2)
+    paintState = (m_paintState == 2) ? 1 : 2;
   // PAINT-MMU-TOOLS: the MMU gizmo routes its own tool set BEFORE the shared
   // channels (upstream GLGizmoMmuSegmentation keeps its own m_current_tool
   // independent of the other painter gizmos). Press-only like the smart fill
@@ -1652,9 +1643,12 @@ void RhiViewport::emitPaintPickIfActive(const QPointF &position,
   }
   // Phase 240 (GIZ-02): SmartFill is the tool chip (paintToolType==2) firing
   // on PRESS only -- a shift-DRAG keeps the brush path and the right button
-  // never smart-fills.
+  // never smart-fills. texture displacement (22) carries
+  // no SmartFill chip; a paintToolType left over from the support panel must
+  // not reroute its clicks away from the mask brush.
   const bool   smartFill   = (m_paintToolType == 2) && !shiftHeld &&
-                             m_paintButton != 2 && m_paintClickPress;
+                             m_paintButton != 2 && m_paintClickPress &&
+                             m_gizmoMode == GizmoSupportPaint;
 
   if (smartFill) {
     emit smartFillPickRequested(rayOrigin, rayDirection,
@@ -1885,11 +1879,9 @@ QPointF RhiViewport::screenToBedPoint(qreal screenX, qreal screenY) const
 void RhiViewport::updateBrushCursorState(const QPointF &position, int buttonState)
 {
   m_brushHoverPending = false;
-  const bool isPaintGizmo =
-      (m_gizmoMode == GizmoSupportPaint ||
-       m_gizmoMode == GizmoSeamPaint ||
-       m_gizmoMode == GizmoMmuSegmentation ||
-       m_gizmoMode == GizmoFuzzySkin);
+  // the shared family gate -- the mask brush cursor of
+  // texture displacement (22) follows the mouse like the other painters.
+  const bool isPaintGizmo = isPaintGizmoMode(m_gizmoMode);
   if (!isPaintGizmo)
   {
     // Clear the cursor when not painting so it does not linger.

@@ -278,8 +278,11 @@ CxDialog {
             CxButton {
                 objectName: "sendToHostUploadButton"
                 text: qsTr("上传")
-                cxStyle: CxButton.Style.Primary
-                implicitWidth: 100
+                // UI-review fix (2026-12-19): both 上传 and 上传并打印 were
+                // solid Primary — two competing final actions. Plain upload
+                // becomes Secondary; the print-capable host keeps exactly
+                // one Primary. Fixed 100px widths dropped (long locales).
+                cxStyle: CxButton.Style.Secondary
                 implicitHeight: 32
                 onClicked: root.collectAndSend(0) // PostActionNone
             }
@@ -290,7 +293,6 @@ CxDialog {
                 visible: root.canStartPrint
                 text: qsTr("上传并打印")
                 cxStyle: CxButton.Style.Primary
-                implicitWidth: 120
                 implicitHeight: 32
                 onClicked: root.collectAndSend(1) // PostActionStartPrint
             }

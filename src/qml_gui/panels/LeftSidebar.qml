@@ -440,7 +440,7 @@ Rectangle {
 
                     Text {
                         Layout.alignment: Qt.AlignHCenter
-                        Layout.topMargin: 6
+                        Layout.topMargin: 2
                         text: qsTr("喷嘴")
                         color: Theme.textTertiary
                         font.pixelSize: Theme.fontSizeXS
@@ -451,7 +451,9 @@ Rectangle {
                         Layout.fillWidth: true
                         Layout.leftMargin: 2
                         Layout.rightMargin: 2
-                        Layout.preferredHeight: 26
+                        Layout.preferredHeight: 22
+                        Layout.minimumHeight: 22
+                        Layout.maximumHeight: 22
                         frameless: true
                         font.pixelSize: Theme.fontSizeMD
                         font.bold: true
@@ -475,7 +477,8 @@ Rectangle {
 
                     Text {
                         Layout.alignment: Qt.AlignHCenter
-                        Layout.bottomMargin: 6
+                        Layout.bottomMargin: 2
+                        Layout.maximumWidth: printerVariantCell.width - 6
                         text: root.nozzleTypeLabelText
                         color: Theme.textTertiary
                         font.pixelSize: Theme.fontSizeXS

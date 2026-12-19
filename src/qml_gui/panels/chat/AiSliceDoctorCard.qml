@@ -58,9 +58,23 @@ Rectangle {
         return arr
     }
 
+    // UI-review fix (2026-12-19): rows carry the transaction outcome flag
+    // (applied = per-row result.ok, AiViewModel DoctorRowResult patch), so
+    // this is the truthful number of settings actually written — the applied
+    // state line used to report changes.length (the whole proposal) even for
+    // a partial batch.
+    readonly property int appliedCount: {
+        let n = 0
+        for (let i = 0; i < changes.length; ++i) {
+            if (Boolean(changes[i].applied))
+                ++n
+        }
+        return n
+    }
+
     function stateLine() {
         if (cardState === "applied")
-            return qsTranslate("ChatSidebar", "已应用全部所选参数改动（%1 项），可一键撤销。").arg(changes.length)
+            return qsTranslate("ChatSidebar", "已应用全部所选参数改动（%1 项），可一键撤销。").arg(appliedCount)
         if (cardState === "partial")
             return qsTranslate("ChatSidebar", "已应用部分改动，其余失败；详情见各行结果。")
         if (cardState === "failed")
@@ -129,6 +143,43 @@ Rectangle {
                               ? Theme.statusSuccess
                               : (doctorCard.isPending && modelData.checked
                                  ? Theme.borderActive : Theme.borderSubtle)
+                // UI-review fix (2026-12-19): review rows were pointer-only.
+                // Now tab-focusable with an inner focus ring, Space/Return
+                // toggles, and VoiceOver reads CheckBox + checked state.
+                activeFocusOnTab: doctorCard.isPending && !changeRow.isApplied
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: changeRow.radius
+                    color: "transparent"
+                    border.width: 1
+                    border.color: Theme.accent
+                    visible: changeRow.activeFocus
+                }
+
+                Accessible.role: Accessible.CheckBox
+                Accessible.name: {
+                    const key = String(modelData.key || "")
+                    const current = String(modelData.current || "")
+                    const suggested = String(modelData.suggested || "")
+                    return current.length > 0
+                           ? key + "：" + current + " → " + suggested
+                           : key + " → " + suggested
+                }
+                Accessible.checked: Boolean(modelData.checked)
+
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Space
+                        || event.key === Qt.Key_Return
+                        || event.key === Qt.Key_Enter) {
+                        if (doctorCard.isPending && !changeRow.isApplied && doctorCard.aiVm) {
+                            doctorCard.aiVm.setDoctorChangeChecked(
+                                doctorCard.doctorId, changeRow.index,
+                                !Boolean(changeRow.modelData.checked))
+                        }
+                        event.accepted = true
+                    }
+                }
 
                 readonly property bool isApplied: Boolean(modelData.applied)
 
@@ -169,7 +220,9 @@ Rectangle {
                                 anchors.centerIn: parent
                                 visible: Boolean(changeRow.modelData.checked)
                                 text: "✓"
-                                color: "#ffffff"
+                                // UI-review fix (2026-12-19): hardcoded
+                                // "#ffffff" -> semantic token.
+                                color: Theme.textOnAccent
                                 font.pixelSize: Theme.fontSizeXS
                                 font.bold: true
                             }
@@ -279,12 +332,20 @@ Rectangle {
         }
 
         // Resolved state line (in-place dataChanged patch).
+        // UI-review fix (2026-12-19): "failed" (grey) and "partial" (green)
+        // used success/neutral colours — failure reads as an error, a partial
+        // batch as a warning, dismissal stays neutral.
         Text {
             visible: !doctorCard.isPending
             Layout.fillWidth: true
             text: doctorCard.stateLine()
-            color: doctorCard.cardState === "dismissed" || doctorCard.cardState === "failed"
-                   ? Theme.textTertiary : Theme.statusSuccess
+            color: doctorCard.cardState === "failed"
+                   ? Theme.statusError
+                   : doctorCard.cardState === "partial"
+                     ? Theme.statusWarning
+                     : doctorCard.cardState === "applied"
+                       ? Theme.statusSuccess
+                       : Theme.textTertiary
             font.pixelSize: Theme.fontSizeSM
             font.bold: true
             wrapMode: Text.Wrap

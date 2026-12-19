@@ -136,6 +136,10 @@ void EditorViewModel::bindCadParametricService(OWzx::CadParametricService *cad)
   m_cadConnections.append(connect(
       cad, &OWzx::CadParametricService::asyncBuildCompleted, this,
       [this, cad](const QString &cadId, const OWzx::CadBuildResult &res) {
+        // 拒绝失效请求：resolveObjectIndex 只认登记时的 stableId（删除后
+        // 同名替换不重绑）；产物临时文件被清时也不落笔。
+        if (res.stlPath.isEmpty() || !QFileInfo::exists(res.stlPath))
+          return;
         if (const auto rec = cad->recordByCadId(cadId))
           if (const int idx = cad->resolveObjectIndex(*rec); idx >= 0)
             applyCadParametricMeshUpdate(idx, res.stlPath, cadId, cad, res);
@@ -375,8 +379,17 @@ bool EditorViewModel::applyCadParametricMeshUpdate(
   if (!beforeRecordOpt.has_value())
     return false;
   const OWzx::CadParametricRecord beforeRecord = *beforeRecordOpt;
+  // 拒绝失效写入：只允许把重建写回登记时的那个逻辑对象（undoObjectId 是
+  // 撤销深恢复后仍稳定的身份）。删除原件后新来的同名对象绝不能顶替绑定，
+  // 否则参数化重建会覆盖无关网格。
+  const quint64 stableId = projectService_->undoObjectId(objectIndex);
+  if (beforeRecord.stableId != 0 && stableId != beforeRecord.stableId)
+  {
+    statusText_ = tr("参数化模型已失效：原对象已删除或被同名对象替换");
+    emit stateChanged();
+    return false;
+  }
   const QByteArray beforeMesh = projectService_->captureObjectMeshSnapshot(objectIndex);
-  const quint64 stableId = projectService_->objectStableId(objectIndex);
 
   if (!projectService_->replaceVolume(objectIndex, 0, stlPath))
   {

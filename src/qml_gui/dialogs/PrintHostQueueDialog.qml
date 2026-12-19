@@ -124,6 +124,7 @@ CxDialog {
                         }
                     }
                     Text {
+                        id: queueStatusText
                         text: row.modelData.status === 1
                                   ? row.modelData.progress + "%" : root.statusText(row.modelData.status)
                         color: row.modelData.status === 2 ? Theme.statusError
@@ -131,7 +132,10 @@ CxDialog {
                                                             : Theme.textSecondary
                         font.pixelSize: Theme.fontSizeXS
                         font.family: Theme.fontMono
-                        Layout.preferredWidth: 56
+                        // UI-review fix (2026-12-19): fixed 56px clipped the
+                        // status text in longer locales ("Hochgeladen",
+                        // "Supprimé" 等) — content-sized now.
+                        Layout.preferredWidth: Math.max(56, queueStatusText.implicitWidth + 8)
                         horizontalAlignment: Text.AlignRight
                     }
                     CxButton {

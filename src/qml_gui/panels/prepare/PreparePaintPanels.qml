@@ -10,6 +10,18 @@ Item {
     required property var viewport3d
     required property int gizmoPanelTopOffset
 
+    // 2026-12-19 UI review (P1): the three paint panels used to reach the
+    // page shell's deleteConfirm through a dynamic-scope bare id, and seam /
+    // MMU clear-all fired with no confirmation at all (support paint was
+    // the only confirmed one). The dialog is self-hosted now: destructive
+    // clears retitle this shared instance per action (same contract as the
+    // page shell's ConfirmDialog) and the page shell keeps its own dialog
+    // for its own triggers.
+    ConfirmDialog {
+        id: paintClearConfirm
+        destructive: true
+    }
+
     // GLCanvas3D::SectionView is shared across the painter gizmos.
     component SectionControls: RowLayout {
         spacing: 6
@@ -95,20 +107,27 @@ Item {
                 // Tool selector (对齐上游 GLGizmoFdmSupports m_current_tool):
                 // 1=Enforcer (green), 2=Blocker (red). Bound to supportPaintTool.
                 // X2: hand-drawn chips → system CxButton Segment pills.
+                // 2026-12-19 UI review (P1): the enforcer/blocker state used
+                // to share the plain accent fill with the brush-type pills,
+                // flattening the two selector tiers into one green mass.
+                // Upstream paints enforcer green / blocker red
+                // (GLGizmoFdmSupports), so the selected fill is tinted per
+                // tool while the brush pills stay neutral accent.
                 Row {
                     spacing: 4
                     Layout.alignment: Qt.AlignHCenter
                     Repeater {
-                        model: [qsTr("强制"), qsTr("阻止")]
+                        model: [{label: qsTr("强制"), val: 1, fill: Theme.accent},
+                                {label: qsTr("阻止"), val: 2, fill: Theme.statusError}]
                         delegate: CxButton {
                             required property var modelData
-                            required property int index
-                            width: 72
+                            width: Math.max(72, implicitWidth)
                             compact: true
                             cxStyle: CxButton.Style.Segment
-                            selected: root.editorVm && root.editorVm.supportPaintTool === (index + 1)
-                            text: modelData
-                            onClicked: if (root.editorVm) root.editorVm.supportPaintTool = index + 1
+                            selectedColor: modelData.fill
+                            selected: root.editorVm && root.editorVm.supportPaintTool === modelData.val
+                            text: modelData.label
+                            onClicked: if (root.editorVm) root.editorVm.supportPaintTool = modelData.val
                         }
                     }
                 }
@@ -126,7 +145,10 @@ Item {
                         model: [{label: qsTr("笔刷"), val: 0}, {label: qsTr("智能填充"), val: 2}, {label: qsTr("缝隙填充"), val: 3}]
                         delegate: CxButton {
                             required property var modelData
-                            width: 76
+                            // 2026-12-19 UI review (P1): fixed widths clipped
+                            // six-language labels; pills size to content with
+                            // the former width as the minimum.
+                            width: Math.max(76, implicitWidth)
                             compact: true
                             cxStyle: CxButton.Style.Segment
                             selected: root.editorVm && root.editorVm.supportPaintToolType === modelData.val
@@ -243,7 +265,7 @@ Item {
                         model: [{label: qsTr("球体"), val: 1}, {label: qsTr("圆形"), val: 0}]
                         delegate: CxButton {
                             required property var modelData
-                            width: 56
+                            width: Math.max(56, implicitWidth)
                             compact: true
                             cxStyle: CxButton.Style.Segment
                             selected: root.editorVm && root.editorVm.supportPaintCursorType === modelData.val
@@ -261,11 +283,13 @@ Item {
                     cxStyle: CxButton.Style.Secondary
                     // v5.14: confirm before wiping all painted facets
                     // (UI-REVIEW blocker: fired instantly before).
+                    // 2026-12-19 UI review (P1): routes through the panel's
+                    // own dialog instead of the page shell's bare-id dialog.
                     onClicked: {
-                        deleteConfirm.dialogTitle = qsTr("清除全部绘制数据")
-                        deleteConfirm.message = qsTr("确定要清除当前对象的全部绘制数据吗？")
-                        deleteConfirm.confirmText = qsTr("清除")
-                        deleteConfirm.openWithAction(function() {
+                        paintClearConfirm.dialogTitle = qsTr("清除全部绘制数据")
+                        paintClearConfirm.message = qsTr("确定要清除当前对象的全部绘制数据吗？")
+                        paintClearConfirm.confirmText = qsTr("清除")
+                        paintClearConfirm.openWithAction(function() {
                             if (root.editorVm) root.editorVm.clearSupportPaintOnSelection()
                         })
                     }
@@ -305,20 +329,23 @@ Item {
 
                 // 工具选择（对齐上游 GLGizmoSeam m_current_tool）
                 // X2: hand-drawn chips → system CxButton Segment pills.
+                // 2026-12-19 UI review (P1): enforcer/blocker fill tint
+                // mirrors the support panel's tool tier.
                 Row {
                     spacing: 4
                     Layout.alignment: Qt.AlignHCenter
                     Repeater {
-                        model: [qsTr("强制缝线"), qsTr("阻止缝线")]
+                        model: [{label: qsTr("强制缝线"), val: 1, fill: Theme.accent},
+                                {label: qsTr("阻止缝线"), val: 2, fill: Theme.statusError}]
                         delegate: CxButton {
                             required property var modelData
-                            required property int index
-                            width: 72
+                            width: Math.max(72, implicitWidth)
                             compact: true
                             cxStyle: CxButton.Style.Segment
-                            selected: root.editorVm && root.editorVm.seamPaintTool === (index + 1)
-                            text: modelData
-                            onClicked: if (root.editorVm) root.editorVm.seamPaintTool = index + 1
+                            selectedColor: modelData.fill
+                            selected: root.editorVm && root.editorVm.seamPaintTool === modelData.val
+                            text: modelData.label
+                            onClicked: if (root.editorVm) root.editorVm.seamPaintTool = modelData.val
                         }
                     }
                 }
@@ -355,12 +382,23 @@ Item {
                 }
 
                 // 清除按钮 (X2: hand-drawn → CxButton)
+                // 2026-12-19 UI review (P1): seam clear-all used to fire
+                // instantly while support paint confirmed — destructive paint
+                // wipes now share the one confirm contract (undoable via
+                // Ctrl+Z, noted in the dialog copy).
                 CxButton {
                     Layout.alignment: Qt.AlignHCenter
                     text: qsTr("清除全部")
                     compact: true
                     cxStyle: CxButton.Style.Secondary
-                    onClicked: if (root.editorVm) root.editorVm.clearSeamPaintOnSelection()
+                    onClicked: {
+                        paintClearConfirm.dialogTitle = qsTr("清除全部缝线")
+                        paintClearConfirm.message = qsTr("确定要清除当前对象的全部缝线数据吗？可通过撤销（Ctrl+Z）恢复。")
+                        paintClearConfirm.confirmText = qsTr("清除")
+                        paintClearConfirm.openWithAction(function() {
+                            if (root.editorVm) root.editorVm.clearSeamPaintOnSelection()
+                        })
+                    }
                 }
             }
         }
@@ -416,7 +454,15 @@ Item {
                                              Theme.statusInfo, Theme.extruderPalette[7], Theme.statusWarning, Theme.accentLight];
                                 var c = index < cfgColors.length ? cfgColors[index]
                                      : (index < fallback.length ? fallback[index] : Theme.textMuted);
-                                root.editorVm && root.editorVm.mmuSelectedExtruder === index ? c : c + "66"
+                                // 2026-12-19 UI review (P1): the unselected
+                                // dimming used to concatenate "66" onto the
+                                // color string. Qt reads 8-digit hex as
+                                // #AARRGGBB, so "#rrggbb66" parked the red
+                                // channel bytes in the alpha slot (and a
+                                // fallback color object + "66" degraded to an
+                                // invalid string). Qt.alpha is channel-safe.
+                                return root.editorVm && root.editorVm.mmuSelectedExtruder === index
+                                       ? c : Qt.alpha(c, 0.4)
                             }
                             border.width: root.editorVm && root.editorVm.mmuSelectedExtruder === index ? 2 : 0
                             border.color: Theme.textOnAccent
@@ -471,7 +517,9 @@ Item {
                         model: [{label: qsTr("笔刷"), val: 0}, {label: qsTr("桶填充"), val: 1}, {label: qsTr("高度范围"), val: 4}, {label: qsTr("缝隙填充"), val: 3}]
                         delegate: CxButton {
                             required property var modelData
-                            width: 64
+                            // 2026-12-19 UI review (P1): content-adaptive with
+                            // the former width as the minimum (six languages).
+                            width: Math.max(64, implicitWidth)
                             compact: true
                             cxStyle: CxButton.Style.Segment
                             selected: root.editorVm && root.editorVm.mmuPaintTool === modelData.val
@@ -495,7 +543,7 @@ Item {
                         model: [{label: qsTr("圆"), val: 0}, {label: qsTr("球"), val: 1}, {label: qsTr("指针"), val: 2}]
                         delegate: CxButton {
                             required property var modelData
-                            width: 48
+                            width: Math.max(48, implicitWidth)
                             compact: true
                             cxStyle: CxButton.Style.Segment
                             selected: root.editorVm && root.editorVm.supportPaintCursorType === modelData.val
@@ -607,16 +655,31 @@ Item {
 
                 // 清除分段按钮（对齐上游 reset triangle painting）
                 // X2: hand-drawn → CxButton.
+                // 2026-12-19 UI review (P1): confirm before wiping all
+                // segmentation, matching the support/seam clear contract
+                // (undoable via Ctrl+Z).
                 CxButton {
                     Layout.alignment: Qt.AlignHCenter
                     text: qsTr("清除分段")
                     compact: true
                     cxStyle: CxButton.Style.Secondary
-                    onClicked: if (root.editorVm) root.editorVm.clearMmuSegmentation()
+                    onClicked: {
+                        paintClearConfirm.dialogTitle = qsTr("清除全部分段")
+                        paintClearConfirm.message = qsTr("确定要清除当前对象的全部多色分段数据吗？可通过撤销（Ctrl+Z）恢复。")
+                        paintClearConfirm.confirmText = qsTr("清除")
+                        paintClearConfirm.openWithAction(function() {
+                            if (root.editorVm) root.editorVm.clearMmuSegmentation()
+                        })
+                    }
                 }
             }
         }
 
-        // Drill control panel (对齐上游 GLGizmoDrill)
-
+        PrepareFuzzySkinPanel {
+            anchors.fill: parent
+            editorVm: root.editorVm
+            viewport3d: root.viewport3d
+            gizmoPanelTopOffset: root.gizmoPanelTopOffset
+            sectionControls: Component { SectionControls {} }
+        }
 }

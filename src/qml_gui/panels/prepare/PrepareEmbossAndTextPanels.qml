@@ -34,12 +34,17 @@ Item {
                 // that volume's TextConfiguration (upstream GLGizmoEmboss
                 // on_activate loads the selected volume's configuration); the
                 // button then re-generates the SAME volume instead of adding
-                // a new one.
+                // a new one. The typed text is pushed into the field here
+                // too: a user-edited CxTextField has broken its declarative
+                // text binding, so a viewmodel-side value change alone would
+                // leave a stale string from the previously edited volume.
                 Connections {
                     target: viewport3d
                     function onGizmoModeChanged() {
-                        if (root.viewport3d.gizmoMode === GLViewport.GizmoEmboss && root.editorVm)
+                        if (root.viewport3d.gizmoMode === GLViewport.GizmoEmboss && root.editorVm) {
                             root.editorVm.loadEmbossFromSelectedVolume()
+                            embossTextField.text = root.editorVm.embossText
+                        }
                     }
                 }
                 Text {
@@ -51,7 +56,14 @@ Item {
                 }
 
                 Text { text: qsTr("文本"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
-                CxTextField { Layout.preferredWidth: 120; implicitHeight: 22; font.pixelSize: Theme.fontSizeXS; text: root.editorVm ? root.editorVm.embossText : ""; onEditingFinished: if (root.editorVm) root.editorVm.embossText = text }
+                CxTextField {
+                    id: embossTextField
+                    Layout.preferredWidth: 120
+                    implicitHeight: 22
+                    font.pixelSize: Theme.fontSizeXS
+                    text: root.editorVm ? root.editorVm.embossText : ""
+                    onEditingFinished: if (root.editorVm) root.editorVm.embossText = text
+                }
 
                 // Phase 145 (EMB-04): font selector. Populated from the system
                 // font list via embossFontList(); user selection stores the path
@@ -125,33 +137,29 @@ Item {
                 RowLayout {
                     Layout.alignment: Qt.AlignHCenter
                     spacing: Theme.spacingSM
-                    // Phase 173 (CL-03): 同步执行 migrated from pseudo-button to CxButton.
-                    // Phase 240 (GIZ-06): when a text volume is selected this
-                    // re-generates it in place (updateEmbossVolume falls back to
-                    // embossSelected in create mode).
+                    // 2026-12-19 UI review (P0/P2): the former "执行" +
+                    // "异步执行" pair leaked the sync/async implementation
+                    // split into the UI. One primary button now commits the
+                    // typed text (an uncommitted field edit used to be lost
+                    // when the click did not move focus first), then either
+                    // regenerates the selected volume in place (GIZ-06) or
+                    // runs the async off-GUI-thread path (EMB-03) for a new
+                    // volume. The spinner + status line cover the running
+                    // state (Phase 196 FEAT-01).
                     CxButton {
-                        Layout.preferredWidth: 70
+                        Layout.preferredWidth: 90
                         text: root.editorVm && root.editorVm.embossEditingExistingVolume
-                              ? qsTr("重新生成") : qsTr("执行")
+                              ? qsTr("重新生成") : qsTr("应用")
                         compact: true
-                        cxStyle: CxButton.Style.Secondary
+                        cxStyle: CxButton.Style.Primary
+                        enabled: root.editorVm && !root.editorVm.embossRunning
                         onClicked: if (root.editorVm) {
+                            root.editorVm.embossText = embossTextField.text
                             if (root.editorVm.embossEditingExistingVolume)
                                 root.editorVm.updateEmbossVolume()
                             else
-                                root.editorVm.embossSelected()
+                                root.editorVm.embossSelectedAsync()
                         }
-                    }
-                    // Phase 145 (EMB-03): async 执行 — 长文本不阻塞 UI.
-                    // Phase 173 (CL-03): migrated from pseudo-button to CxButton (Primary).
-                    // Phase 196 (FEAT-01): spinner bound to embossRunning.
-                    CxButton {
-                        Layout.preferredWidth: 90
-                        text: qsTr("异步执行")
-                        compact: true
-                        cxStyle: CxButton.Style.Primary
-                        enabled: !(root.editorVm && root.editorVm.embossRunning)
-                        onClicked: if (root.editorVm) root.editorVm.embossSelectedAsync()
                     }
                     CxBusyIndicator {
                         Layout.preferredWidth: 18
@@ -167,7 +175,7 @@ Item {
                     Layout.alignment: Qt.AlignHCenter
                     text: (root.editorVm && root.editorVm.embossRunning)
                           ? qsTr("生成中…")
-                          : qsTr("(输入文本后点异步执行)")
+                          : qsTr("(输入文本后点应用)")
                     color: (root.editorVm && root.editorVm.embossRunning)
                            ? Theme.accent : Theme.textMuted
                     font.pixelSize: Theme.fontSizeXS
@@ -188,43 +196,16 @@ Item {
             }
         }
 
-        // MeshBoolean control panel (对齐上游 GLGizmoMeshBoolean)
-
-        Rectangle {
-            anchors.top: parent.top
-            anchors.topMargin: root.gizmoPanelTopOffset
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: txtContent.implicitWidth + 24
-            height: txtContent.implicitHeight + 16
-            radius: Theme.radiusMD
-            color: Theme.bgFloating
-            border.color: Theme.borderSubtle
-            visible: Boolean(root.viewport3d) && root.viewport3d.gizmoMode === GLViewport.GizmoText && root.editorVm
-
-            ColumnLayout {
-                id: txtContent
-                anchors.centerIn: parent
-                spacing: 6
-
-                Text { text: qsTr("文字工具"); color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSM; font.bold: true; Layout.alignment: Qt.AlignHCenter }
-
-                Text { text: qsTr("文本内容"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
-                CxTextField { Layout.preferredWidth: 120; implicitHeight: 22; font.pixelSize: Theme.fontSizeXS; text: root.editorVm ? root.editorVm.textContent : ""; onEditingFinished: if (root.editorVm) root.editorVm.textContent = text }
-
-                Text { text: qsTr("字号"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
-                CxSpinBox { Layout.preferredWidth: 80; value: root.editorVm ? root.editorVm.textSize : 20; from: 1; to: 200; onValueModified: if (root.editorVm) root.editorVm.textSize = value }
-
-                // Phase 173 (CL-03): migrated from Rectangle+Text+MouseArea
-                // pseudo-button to CxButton (compact Secondary).
-                CxButton {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: qsTr("添加文字")
-                    compact: true
-                    cxStyle: CxButton.Style.Secondary
-                    onClicked: if (root.editorVm) root.editorVm.addTextObject()
-                }
-            }
-        }
+        // 2026-12-19 UI review (P0): the former "文字工具" panel (the
+        // Qt6-only GizmoText mode 16) is removed together with its last
+        // entry point — the T key and the Add Part > Text submenu now open
+        // the single upstream Emboss gizmo, matching upstream where
+        // GLGizmosManager carries exactly one text tool (GLGizmoEmboss).
+        // Mode 16 stays registered in RhiViewport.h (published enum values
+        // must not shift) pending the OWzx-only product decision, like the
+        // retired Hollow/FaceDetector toolbar entries. Direct text-object
+        // creation without a gizmo still exists via addTextObjectToContextPlate
+        // on the bed/plate Add menus.
 
         // SVG import control panel (对齐上游 GLGizmoSVG)
         Rectangle {
@@ -248,8 +229,10 @@ Item {
                 Text { text: qsTr("文件路径"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
                 RowLayout {
                     spacing: 4
+                    // 2026-12-19 UI review (P2): 120px truncated real paths;
+                    // 200px shows a usable path prefix in every locale.
                     CxTextField {
-                        Layout.preferredWidth: 120
+                        Layout.preferredWidth: 200
                         implicitHeight: 22
                         font.pixelSize: Theme.fontSizeXS
                         text: root.editorVm ? root.editorVm.svgFilePath : ""
@@ -273,13 +256,14 @@ Item {
                 Text { text: qsTr("缩放"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
                 CxSpinBox { Layout.preferredWidth: 80; value: root.editorVm ? root.editorVm.svgScale : 1; from: 1; to: 100; onValueModified: if (root.editorVm) root.editorVm.svgScale = value }
 
-                // Phase 173 (CL-03): migrated from Rectangle+Text+MouseArea
-                // pseudo-button to CxButton (compact Secondary).
+                // 2026-12-19 UI review (P2): importing with no file picked
+                // can only fail — disable the entry until a path exists.
                 CxButton {
                     Layout.alignment: Qt.AlignHCenter
                     text: qsTr("导入 SVG")
                     compact: true
                     cxStyle: CxButton.Style.Secondary
+                    enabled: root.editorVm && root.editorVm.svgFilePath.length > 0
                     onClicked: if (root.editorVm) root.editorVm.importSVG()
                 }
             }

@@ -38,7 +38,7 @@ CxDialog {
     objectName: "fileArchiveDialog"
     dialogTitle: qsTr("压缩包导入")
     width: 450   // upstream 45 * em_unit() (FileArchiveDialog.cpp:174)
-    height: 400
+    height: 440  // 400 + the split two-row footer (UI-review-helium P1)
     padding: Theme.spacingMD
 
     required property var editorVm
@@ -231,11 +231,44 @@ CxDialog {
                     width: entryList.width
                     height: 30
                     radius: Theme.radiusSM
-                    color: rowHover.hovered ? Theme.bgHover : "transparent"
+                    // UI-review-helium P1: the tree was mouse-only; rows now
+                    // join the focus chain and toggle via Return/Space.
+                    activeFocusOnTab: true
+                    color: activeFocus ? Theme.bgHover
+                         : rowHover.hovered ? Theme.bgHover : "transparent"
+                    border.width: activeFocus ? 1 : 0
+                    border.color: Theme.borderFocus
 
                     readonly property bool isChecked: modelData.isFolder
                         ? root.folderChecked[modelData.path] === true
                         : root.checkedEntries[modelData.path] === true
+
+                    Keys.onReturnPressed: {
+                        if (entryRow.modelData.isFolder)
+                            root.toggleFolderExpanded(entryRow.modelData.path)
+                        else
+                            root.setEntryChecked(entryRow.modelData.path, false, !entryRow.isChecked)
+                    }
+                    Keys.onEnterPressed: {
+                        if (entryRow.modelData.isFolder)
+                            root.toggleFolderExpanded(entryRow.modelData.path)
+                        else
+                            root.setEntryChecked(entryRow.modelData.path, false, !entryRow.isChecked)
+                    }
+                    Keys.onSpacePressed:
+                        root.setEntryChecked(entryRow.modelData.path,
+                                             entryRow.modelData.isFolder,
+                                             !entryRow.isChecked)
+
+                    Accessible.role: entryRow.modelData.isFolder ? Accessible.ListItem : Accessible.CheckBox
+                    Accessible.name: entryRow.modelData.name
+                    Accessible.checked: entryRow.isChecked
+                    Accessible.onPressAction: {
+                        if (entryRow.modelData.isFolder)
+                            root.toggleFolderExpanded(entryRow.modelData.path)
+                        else
+                            root.setEntryChecked(entryRow.modelData.path, false, !entryRow.isChecked)
+                    }
 
                     MouseArea {
                         id: rowArea
@@ -314,6 +347,9 @@ CxDialog {
             }
         }
 
+        // UI-review-helium P1: the footer used to squeeze 全部/无/计数/取消/导入
+        // into one 450px row -- long DE/FR labels overflowed it. Split into a
+        // selection row and a right-aligned action row so nothing can clip.
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spacingMD
@@ -332,10 +368,19 @@ CxDialog {
 
             Text {
                 Layout.fillWidth: true
+                horizontalAlignment: Text.AlignRight
                 text: qsTr("已选择 %1 / %2").arg(root.checkedCount).arg(root.entries.length)
                 color: Theme.textTertiary
                 font.pixelSize: Theme.fontSizeXS
+                elide: Text.ElideMiddle
             }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spacingMD
+
+            Item { Layout.fillWidth: true }
 
             CxButton {
                 text: qsTr("取消")

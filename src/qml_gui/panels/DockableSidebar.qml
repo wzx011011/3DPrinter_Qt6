@@ -50,8 +50,11 @@ Item {
     required property int maxWidth
     signal exportRequested()
 
-    // 宽度：折叠时为 0（viewportArea 独占），展开时为 sidebarWidth
-    implicitWidth: collapsed ? 0 : sidebarWidth
+    // 宽度：折叠时保留 collapsedWidth 的展开把手热区（UI-review-helium P0：
+    // 折叠后整列归 0 使 anchors.fill 的展开把手同为 0px，Shift+Tab 收起后
+    // 没有任何可见的鼠标展开入口），展开时为 sidebarWidth
+    readonly property int collapsedWidth: 16
+    implicitWidth: collapsed ? collapsedWidth : sidebarWidth
     Behavior on implicitWidth { NumberAnimation { duration: Theme.motionNormal; easing.type: Theme.easingStandard } }
 
     // 对外 alias（供外部访问内部 LeftSidebar）
@@ -95,12 +98,13 @@ Item {
     }
 
     // ── 折叠后的展开按钮（贴在窗口边缘的窄条）──
-    // 对齐上游折叠后 GLCanvas 边缘的展开 handle
+    // 对齐上游折叠后 GLCanvas 边缘的展开 handle。折叠态根宽度为
+    // collapsedWidth（16px），本把手占满该列并提供悬停反馈。
     Rectangle {
         id: collapsedHandle
         anchors.fill: parent
         visible: root.collapsed
-        color: Theme.bgPanel
+        color: handleMa.containsMouse ? Theme.bgHover : Theme.bgPanel
         radius: Theme.radiusSM
 
         Rectangle {
@@ -109,16 +113,26 @@ Item {
             width: 6
             height: 48
             radius: Theme.radiusSM
-            color: Theme.borderStrong
+            color: handleMa.containsMouse ? Theme.sidebarAccent : Theme.borderStrong
         }
 
         MouseArea {
+            id: handleMa
             anchors.fill: parent
+            hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: {
                 if (root.toggleRequested)
                     root.toggleRequested()
             }
+        }
+
+        // 展开把手有可访问名称（UI-review-helium：折叠热区不可发现）。
+        Accessible.role: Accessible.PushButton
+        Accessible.name: qsTr("展开侧栏")
+        Accessible.onPressAction: {
+            if (root.toggleRequested)
+                root.toggleRequested()
         }
     }
 

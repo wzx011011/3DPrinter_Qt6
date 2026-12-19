@@ -27,6 +27,7 @@
 #include <QTcpSocket>
 #include <QTimer>
 #include <functional>
+#include <atomic>
 
 #include "IsolatedTestProfile.h"
 #include "core/ai/AiCliAdapter.h"
@@ -201,6 +202,16 @@ class AppToolTests final : public QObject {
   void nativeAiRuntimeRunsCadBuildAsyncOnEmptyPlate();
   void cadStagingCardPlacementRoundTrip();
   void cadStagingNewPlateAndDismissRoundTrip();
+  // 暂存放置丢脚本回归：放置后的记录必须携带原始脚本并真能按参数重建
+  // （需 build123d venv，缺席跳过）。
+  void cadStagingCardScriptRebuildRoundTrip();
+  // 真实 3MF 双同名不同网格：保存→重开后每条记录按保存索引各归各位
+  // （改名/重名都不串），修改指定 cadId 只动自己的对象。
+  void cad3mfDuplicateNamesBindIndependently_data();
+  void cad3mfDuplicateNamesBindIndependently();
+  // 删除原件后同名替换：记录拒绝重绑、update 拒绝、序列化剔除；
+  // restore/清空推进 epoch 使在途异步请求失效。
+  void cadDeletedOriginalRejectsSameNameRebind();
   // 打印失败照片排障 (informed photo submission, docs/ai-control.md): local
   // fixture images only, injected sender, zero real network. Request
   // contract + structured diagnosis parse; honest capability/error/cancel
@@ -226,8 +237,13 @@ class AppToolTests final : public QObject {
   void sliceDoctorReSliceSupersedesInFlightAudit();
   void sliceDoctorFailureBeforePreflightPublishes();
   void sliceDoctorBackfillsMissingPreSliceOnCompletion();
+  // W3 独立补丁：双盘真实切片任务 — 按盘坐标（盘原点平移）、每盘几何
+  // 签名、非当前盘不误判过期、复用不重物化。依赖控制器侧的按盘坐标/
+  // 每盘签名改动与 SliceService::activeSlicePlateIndices() 集成后实跑。
+  void sliceDoctorTwoPlateTaskCoordinatesAndReuse();
 
  private:
+  void resetSingleModel();
   std::unique_ptr<PresetService> preset_;
   std::unique_ptr<ProjectService> project_;
   std::unique_ptr<SliceService> slice_;
@@ -3845,6 +3861,11 @@ void AppToolTests::cadStagingCardPlacementRoundTrip() {
   }
   QVERIFY(newIdx >= 0);
   QCOMPARE(project_->plateIndexForObject(newIdx), currentPlate);
+  // 暂存放置丢脚本回归：放置后的参数化记录必须携带原始暂存脚本（历史缺陷
+  // 在这里把对象名当脚本登记，PARAMS 滑杆与 cad_update_params 全部失效）。
+  const auto placedRec = cad_->recordForObject(newIdx);
+  QVERIFY(placedRec.has_value());
+  QCOMPARE(placedRec->script, QStringLiteral("PARAMS = {}"));
   // Selection follows the freshly placed model; the card flipped in place.
   QCOMPARE(editor_->selectedSourceObjectIndex(), newIdx);
   int resolvedRows = 0;
@@ -3967,6 +3988,270 @@ void AppToolTests::cadStagingNewPlateAndDismissRoundTrip() {
   QVERIFY(!cad_->placeStagedBuild(QStringLiteral("bogus-staged-id"), false));
   QVERIFY(!cad_->dismissStagedBuild(QStringLiteral("bogus-staged-id")));
   QCOMPARE(cad_->stagedBuildCount(), 0);
+}
+
+// 暂存后脚本可重建：staged 卡片携带真实 build123d 脚本，放置后记录保留
+// 该脚本，cad_update_params 按参数真实重建几何（w 20 -> 45）。
+void AppToolTests::cadStagingCardScriptRebuildRoundTrip() {
+  if (!cad_->isEnvironmentAvailable(nullptr, true))
+    QSKIP("build123d venv not available on this host");
+
+  const int modelCountBefore = project_->modelCount();
+  const int currentPlate = project_->currentPlateIndex();
+
+  const QString script = QStringLiteral(
+      "from build123d import *\n"
+      "PARAMS = {'w': 20.0, 'd': 20.0, 'h': 10.0}\n"
+      "RESULT = Box(PARAMS['w'], PARAMS['d'], PARAMS['h'])\n");
+
+  const auto build = cad_->executeScript(script, QStringLiteral("可重建盒"));
+  QVERIFY2(build.ok, qPrintable(build.error));
+  QCOMPARE(build.params.value(QStringLiteral("w")).toDouble(), 20.0);
+  const QString stagedId = cad_->stageBuildResult(build, script, currentPlate);
+  QVERIFY(!stagedId.isEmpty());
+  QVERIFY(cad_->stagedBuild(stagedId)->script == script);
+  QVERIFY(cad_->placeStagedBuild(stagedId, false));
+  QCOMPARE(cad_->stagedBuildCount(), 0);
+
+  int newIdx = -1;
+  const QStringList names = project_->objectNames();
+  for (int i = 0; i < names.size(); ++i) {
+    if (names.at(i) == QStringLiteral("可重建盒"))
+      newIdx = i;
+  }
+  QVERIFY(newIdx >= 0);
+
+  const auto rec = cad_->recordForObject(newIdx);
+  QVERIFY(rec.has_value());
+  QCOMPARE(rec->script, script);  // 历史缺陷在这里存的是对象名
+
+  // 用暂存的脚本真实重建：w 20 -> 45，几何必须真的变宽。
+  const OWzx::AppToolResult updated = registry_->execute(
+      QStringLiteral("cad_update_params"),
+      QJsonObject{{QStringLiteral("cadId"), rec->cadId},
+                  {QStringLiteral("params"), QJsonObject{{QStringLiteral("w"), 45.0}}}});
+  QVERIFY2(updated.ok,
+           qPrintable(QStringLiteral("cad_update_params failed: %1").arg(updated.error)));
+  const QJsonObject sizeMm = updated.data.value(QStringLiteral("geometry"))
+                                 .toObject()
+                                 .value(QStringLiteral("sizeMm"))
+                                 .toObject();
+  QVERIFY(qAbs(sizeMm.value(QStringLiteral("x")).toDouble() - 45.0) < 0.05);
+
+  cad_->ensureFinalGeometryActive();
+  QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);  // 撤销参数更新
+  QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);  // 撤销暂存放置导入
+  QCOMPARE(project_->modelCount(), modelCountBefore);
+  cad_->clearRecords();
+}
+
+// 真实 3MF 双同名不同网格往返：两个同名参数化对象（不同脚本→不同网格）
+// 保存后重开，记录按保存索引精确重绑（改名对象名字跟随），修改指定
+// cadId 只动自己的对象，另一个的网格与记录原样不动。
+void AppToolTests::resetSingleModel() {
+  editor_->clearWorkspace();
+  QSignalSpy loaded(project_.get(), &ProjectService::loadFinished);
+  QVERIFY(project_->loadFile(kStlPath));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 15000);
+  QVERIFY(loaded.first().first().toBool());
+  QCOMPARE(project_->modelCount(), 1);
+  editor_->clearUndoStack();
+}
+
+void AppToolTests::cad3mfDuplicateNamesBindIndependently_data() {
+  QTest::addColumn<bool>("renameFirst");
+  QTest::newRow("same-name") << false;
+  QTest::newRow("renamed") << true;
+}
+
+void AppToolTests::cad3mfDuplicateNamesBindIndependently() {
+  QFETCH(bool, renameFirst);
+  resetSingleModel();
+  if (QTest::currentTestFailed())
+    return;
+  if (!cad_->isEnvironmentAvailable(nullptr, true))
+    QSKIP("build123d venv not available on this host");
+
+  const QString dupName = QStringLiteral("同名盒");
+  const QString smallScript = QStringLiteral(
+      "from build123d import *\n"
+      "PARAMS = {'w': 20.0, 'd': 20.0, 'h': 10.0}\n"
+      "RESULT = Box(PARAMS['w'], PARAMS['d'], PARAMS['h'])\n");
+  const QString bigScript = QStringLiteral(
+      "from build123d import *\n"
+      "PARAMS = {'w': 40.0, 'd': 30.0, 'h': 15.0}\n"
+      "RESULT = Box(PARAMS['w'], PARAMS['d'], PARAMS['h'])\n");
+
+  const OWzx::AppToolResult builtA = registry_->execute(
+      QStringLiteral("cad_build_parametric"),
+      QJsonObject{{QStringLiteral("script"), smallScript},
+                  {QStringLiteral("name"), dupName}});
+  QVERIFY2(builtA.ok,
+           qPrintable(QStringLiteral("build A failed: %1\n%2")
+                          .arg(builtA.error,
+                               builtA.data.value(QStringLiteral("stderr")).toString())));
+  const OWzx::AppToolResult builtB = registry_->execute(
+      QStringLiteral("cad_build_parametric"),
+      QJsonObject{{QStringLiteral("script"), bigScript},
+                  {QStringLiteral("name"), dupName}});
+  QVERIFY2(builtB.ok, qPrintable(builtB.error));
+
+  const QString cadIdA = builtA.data.value(QStringLiteral("cadId")).toString();
+  const QString cadIdB = builtB.data.value(QStringLiteral("cadId")).toString();
+  QVERIFY(!cadIdA.isEmpty() && !cadIdB.isEmpty() && cadIdA != cadIdB);
+  const int idxA = builtA.data.value(QStringLiteral("objectIndex")).toInt(-1);
+  const int idxB = builtB.data.value(QStringLiteral("objectIndex")).toInt(-1);
+  QVERIFY(idxA >= 0 && idxB >= 0 && idxA != idxB);
+  QCOMPARE(project_->objectNames().value(idxA), dupName);
+  QCOMPARE(project_->objectNames().value(idxB), dupName);
+  QVERIFY(project_->objectVolume(idxB) > project_->objectVolume(idxA) * 2.0f);
+  QCOMPARE(cad_->resolveObjectIndex(*cad_->recordByCadId(cadIdA)), idxA);
+  QCOMPARE(cad_->resolveObjectIndex(*cad_->recordByCadId(cadIdB)), idxB);
+
+  // 保存前把 A 改名：序列化按 stableId 解析索引，改名不影响写档绑定。
+  const QString expectedA = renameFirst ? QStringLiteral("改名盒") : dupName;
+  if (renameFirst)
+    QVERIFY(project_->renameObject(idxA, expectedA));
+
+  QTemporaryDir projectDir;
+  const QString projectPath = projectDir.filePath(QStringLiteral("dup_names.3mf"));
+  QVERIFY(project_->saveProject(projectPath));
+
+  QSignalSpy loadSpy(project_.get(), &ProjectService::loadFinished);
+  QVERIFY(project_->loadProject(projectPath));
+  QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 15000);
+
+  // 重开后：两条记录都在，各绑定各自对象（按保存索引，重名不串）。
+  const auto restoredA = cad_->recordByCadId(cadIdA);
+  const auto restoredB = cad_->recordByCadId(cadIdB);
+  QVERIFY(restoredA.has_value());
+  QVERIFY(restoredB.has_value());
+  QCOMPARE(restoredA->name, expectedA);  // 记录名字跟随对象
+  QCOMPARE(restoredB->name, dupName);
+  const int rIdxA = cad_->resolveObjectIndex(*restoredA);
+  const int rIdxB = cad_->resolveObjectIndex(*restoredB);
+  QVERIFY(rIdxA >= 0 && rIdxB >= 0 && rIdxA != rIdxB);
+  QCOMPARE(project_->objectNames().value(rIdxA), expectedA);
+  QCOMPARE(project_->objectNames().value(rIdxB), dupName);
+  QVERIFY2(project_->objectVolume(rIdxB) > project_->objectVolume(rIdxA) * 2.0f,
+           "the big box must stay bound to its own (larger) object");
+
+  // 重开后只修改指定 cadId：A 的 w 20 -> 55，B 的网格与记录不得被牵连。
+  const float volBBefore = project_->objectVolume(rIdxB);
+  const OWzx::AppToolResult updated = registry_->execute(
+      QStringLiteral("cad_update_params"),
+      QJsonObject{{QStringLiteral("cadId"), cadIdA},
+                  {QStringLiteral("params"), QJsonObject{{QStringLiteral("w"), 55.0}}}});
+  QVERIFY2(updated.ok,
+           qPrintable(QStringLiteral("cad_update_params failed: %1").arg(updated.error)));
+  QCOMPARE(updated.data.value(QStringLiteral("objectIndex")).toInt(-1), rIdxA);
+  QVERIFY(qAbs(project_->objectVolume(rIdxB) - volBBefore) < 1e-3f);
+  const auto recBAfter = cad_->recordByCadId(cadIdB);
+  QVERIFY(recBAfter.has_value());
+  QCOMPARE(cad_->resolveObjectIndex(*recBAfter), rIdxB);
+
+  resetSingleModel();
+}
+
+// 删除原件后同名替换必须拒绝绑定：resolveObjectIndex 只认登记时的
+// stableId；cad_update_params 拒绝失效请求；序列化剔除死记录；
+// restore/清空推进 projectEpoch 使在途异步结果可被丢弃。
+void AppToolTests::cadDeletedOriginalRejectsSameNameRebind() {
+  resetSingleModel();
+  if (QTest::currentTestFailed())
+    return;
+  const int modelCountBefore = project_->modelCount();
+  QVERIFY(modelCountBefore >= 1);
+  const QString origName = project_->objectNames().value(0);
+  QVERIFY(!origName.isEmpty());
+  const quint64 origSid = project_->undoObjectId(0);
+  QVERIFY(origSid != 0);
+
+  // 直接登记一条针对当前对象的参数化记录（沙箱机制已在其他用例覆盖）。
+  OWzx::CadBuildResult build;
+  build.ok = true;
+  build.engine = QStringLiteral("build123d");
+  build.name = origName;
+  build.stlPath = kStlPath;
+  build.geometry.valid = true;
+  build.geometry.watertight = true;
+  build.geometry.fitsBed = true;
+  const QString cadId = cad_->registerRecord(build, QStringLiteral("PARAMS = {}"),
+                                             origSid, 0);
+  QVERIFY(!cadId.isEmpty());
+  QCOMPARE(cad_->resolveObjectIndex(*cad_->recordByCadId(cadId)), 0);
+
+  const auto originalSidecar = cad_->serializeRecordsToJson();
+  QVERIFY(!originalSidecar.isEmpty());
+  // 删除原件，再导入同名替换（同 STL 自然同名，强制改名以保证语义）。
+  QVERIFY(editor_->selectSourceObject(0));
+  editor_->deleteSelectedObjects();
+  QCOMPARE(project_->modelCount(), modelCountBefore - 1);
+  QVERIFY(project_->addFilesToPlate(project_->currentPlateIndex(), {kStlPath}));
+  const int replacementIdx = project_->modelCount() - 1;
+  QVERIFY(project_->renameObject(replacementIdx, origName));
+
+  // 拒绝绑定：记录不得认领替换对象。
+  const auto rec = cad_->recordByCadId(cadId);
+  QVERIFY(rec.has_value());
+  QCOMPARE(cad_->resolveObjectIndex(*rec), -1);
+  QVERIFY(!cad_->recordForObject(replacementIdx).has_value());
+  QCOMPARE(cad_->parametricInfoForObject(replacementIdx).isEmpty(), true);
+
+  // 工具层：info 如实报告不在场景中；update 拒绝失效请求。
+  const OWzx::AppToolResult info = registry_->execute(
+      QStringLiteral("cad_get_parametric_info"),
+      QJsonObject{{QStringLiteral("cadId"), cadId}});
+  QVERIFY(info.ok);
+  QCOMPARE(info.data.value(QStringLiteral("presentInScene")).toBool(true), false);
+  const OWzx::AppToolResult update = registry_->execute(
+      QStringLiteral("cad_update_params"),
+      QJsonObject{{QStringLiteral("cadId"), cadId},
+                  {QStringLiteral("params"), QJsonObject{{QStringLiteral("w"), 30.0}}}});
+  QVERIFY2(!update.ok, "cad_update_params must reject a deleted-object record");
+  QVERIFY(update.error.contains(QStringLiteral("no longer present")));
+
+  // 序列化剔除死记录：删除对象的记录绝不写入 3MF（杜绝错绑入档）。
+  QVERIFY(cad_->serializeRecordsToJson().isEmpty());
+
+  QVERIFY(project_->renameObject(replacementIdx, QStringLiteral("unrelated")));
+  QSignalSpy unresolved(cad_.get(), &OWzx::CadParametricService::restoreIncomplete);
+  QCOMPARE(cad_->restoreRecordsFromJson(originalSidecar), 0);
+  QCOMPARE(unresolved.size(), 1);
+  QCOMPARE(unresolved.first().first().toInt(), 1);
+  QVERIFY(!cad_->recordForObject(replacementIdx).has_value());
+
+  QVERIFY(project_->addPlate());
+  const int target = project_->plateCount() - 1;
+  const int key = project_->platePrintIndex(target);
+  const QString pending = cad_->stageBuildResult(build, QStringLiteral("PARAMS = {}"), target);
+  QVERIFY(project_->movePlate(target, 0));
+  QCOMPARE(project_->plateIndexForPrintIndex(key), 0);
+  QVERIFY(cad_->placeStagedBuild(pending, false));
+  QCOMPARE(project_->plateObjectCount(0), 1);
+  const QString removed = cad_->stageBuildResult(build, QStringLiteral("PARAMS = {}"), 0);
+  QVERIFY(project_->deletePlate(0));
+  QVERIFY(project_->addPlate());
+  QCOMPARE(project_->plateCount(), target + 1);
+  const int count = project_->modelCount();
+  QVERIFY(!cad_->placeStagedBuild(removed, false));
+  QCOMPARE(project_->modelCount(), count);
+  QVERIFY(cad_->dismissStagedBuild(removed));
+
+  // epoch 推进：restore（含空 JSON）与清空都使在途异步结果可被丢弃。
+  const quint64 epochBefore = cad_->projectEpoch();
+  QCOMPARE(cad_->restoreRecordsFromJson(QByteArrayLiteral("{}")), 0);
+  QVERIFY(cad_->projectEpoch() > epochBefore);
+  const quint64 epochMid = cad_->projectEpoch();
+  const QString staged = cad_->stageBuildResult(build, QStringLiteral("PARAMS = {}"), 0);
+  QVERIFY(!staged.isEmpty());
+  editor_->clearWorkspace();
+  QVERIFY(cad_->projectEpoch() > epochMid);
+  QCOMPARE(cad_->stagedBuildCount(), 0);
+  QVERIFY(!cad_->placeStagedBuild(staged, false));
+  QCOMPARE(project_->modelCount(), 0);
+
+  resetSingleModel();
 }
 
 // ── 打印失败照片排障 (photo troubleshoot) ─────────────────────────────────────
@@ -4921,6 +5206,42 @@ void AppToolTests::sliceDoctorControllerPreflightCard() {
               .isEmpty());
   QVERIFY(secondCard.value(QStringLiteral("reportId")).toString()
               != card.value(QStringLiteral("reportId")).toString());
+
+  // Opt-in stage measurement with its own project, independent of the fixture.
+  const QString model = qEnvironmentVariable("OWZX_DOCTOR_BENCH_STL");
+  if (!model.isEmpty()) {
+    ProjectService benchProject;
+    SliceService benchSlice(&benchProject);
+    QObject scope;
+    auto *bench = OWzx::SliceDoctorController::attach(
+        &benchSlice, &benchProject, config_.get(), &vm, &scope);
+    QVERIFY(bench);
+    QSignalSpy loaded(&benchProject, &ProjectService::loadFinished);
+    QVERIFY(benchProject.loadFile(model));
+    QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 60000);
+    QCOMPARE(benchProject.modelCount(), 1);
+    QSignalSpy ready(bench, &OWzx::SliceDoctorController::reportPublished);
+    QElapsedTimer clock;
+    QTimer pulse;
+    pulse.setTimerType(Qt::PreciseTimer);
+    qint64 last = 0, longest = 0;
+    const auto tick = [&] {
+      const auto now = clock.nsecsElapsed();
+      longest = qMax(longest, now - last);
+      last = now;
+    };
+    connect(&pulse, &QTimer::timeout, &pulse, tick);
+    clock.start();
+    pulse.start(5);
+    QVERIFY(bench->runPreflightNow(benchProject.currentPlateIndex()));
+    const qint64 dispatch = clock.nsecsElapsed();
+    QVERIFY(ready.wait(120000));
+    tick();
+    pulse.stop();
+    qInfo() << "doctor benchmark" << QFileInfo(model).fileName()
+            << "dispatch_ms" << dispatch / 1e6 << "max_pulse_gap_ms" << longest / 1e6
+            << "report_ms" << last / 1e6;
+  }
 }
 
 // ── 切片医生竞态与状态修复：真实切片→审计→正确盘号/resultId ────────────────
@@ -5118,7 +5439,7 @@ void AppToolTests::sliceDoctorFailureBeforePreflightPublishes() {
   // destroyed stack object).
   auto preflightGate = std::make_shared<QSemaphore>();
   controller->setPreflightFunctionForTest(
-      [&preflightGate](const std::vector<OWzx::SlicePreflight::PreflightObject> &,
+      [preflightGate](const std::vector<OWzx::SlicePreflight::PreflightObject> &,
                        const OWzx::SlicePreflight::ConfigSnapshot &)
           -> OWzx::SlicePreflight::Report {
         if (!preflightGate->tryAcquire(1, 60000))
@@ -5215,6 +5536,229 @@ void AppToolTests::sliceDoctorBackfillsMissingPreSliceOnCompletion() {
   QCOMPARE(after.value(QStringLiteral("resultId")).toString(),
            QString::number(resultId));
   QCOMPARE(after.value(QStringLiteral("gcodePath")).toString(), outputPath);
+}
+
+// ── W3 双盘真实切片任务：按盘坐标 / 每盘签名 / 复用不重物化 ────────────────
+// 两个真实盘口同批切片：clone 出的第二盘对象位于其盘位的世界坐标；体检
+// 必须按盘原点平移（否则整盘读到 printable_area 之外）；每盘 before 段
+// 携带各自 plateGeometrySignature 且非当前盘不被误判过期；未改动的盘重切
+// 时复用缓存段（preflight 计数不增长 = 无重复物化），审计对新 resultId
+// 重跑并按盘归属。
+void AppToolTests::sliceDoctorTwoPlateTaskCoordinatesAndReuse() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config runtimeCfg;
+  runtimeCfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  runtimeCfg.apiKey = QStringLiteral("test-key");
+  runtimeCfg.model = QStringLiteral("glm-5.3-flash");
+  runtime.configure(runtimeCfg);
+  QVERIFY(runtime.start());
+  AiViewModel vm(&runtime);
+
+  // Function-scoped parent: the controller must die with the test — a
+  // test-object parent would keep it connected to the shared SliceService
+  // across tests, firing into dead stack view models.
+  QObject controllerScope;
+  auto *controller = OWzx::SliceDoctorController::attach(
+      slice_.get(), project_.get(), config_.get(), &vm, &controllerScope);
+  QVERIFY(controller);
+  QSignalSpy published(controller, &OWzx::SliceDoctorController::reportPublished);
+
+  // Count + pass-through: the REAL module runs (findings stay authoritative
+  // for the coordinate assertion below) while the counter observes every
+  // materialization+run cycle. Heap-anchored counter: worker lambdas may
+  // still execute after this test function exits.
+  auto preflightRuns = std::make_shared<std::atomic<int>>(0);
+  // One object with two instances. Counting both on either plate would
+  // put a sampled vertex outside the local bed even after the origin shift.
+  slice_->clearResults();
+  const int plate0 = project_->currentPlateIndex();
+  QCOMPARE(plate0, 0);
+  QVERIFY(project_->addPlate());
+  const int plate1 = project_->plateCount() - 1;
+  QVERIFY(plate1 > plate0);
+  QVERIFY(project_->setCurrentPlateIndex(plate0));
+  QCOMPARE(project_->objectInstanceCount(0), 1);
+  QVERIFY(project_->setObjectInstanceCount(0, 2));
+  auto transform = project_->objectInstanceMatrixAt(0, 0);
+  const auto origin = project_->plateOrigin(plate1);
+  transform[3] += origin.x();
+  transform[7] += origin.y();
+  QVERIFY(project_->setObjectInstanceMatrixAt(0, 1, transform));
+  auto *plates = project_->plateListMut();
+  plates->plate(plate0)->removeInstance(0, 1);
+  plates->plate(plate1)->addInstance(0, 1);
+  QVERIFY(project_->isPlateReadyForSlice(plate0));
+  QVERIFY(project_->isPlateReadyForSlice(plate1));
+  QVERIFY(project_->platePrintIndex(plate0) != project_->platePrintIndex(plate1));
+  const quint64 sig0 = project_->plateGeometrySignature(plate0);
+  const quint64 sig1 = project_->plateGeometrySignature(plate1);
+  QVERIFY(sig0 != 0);
+  QVERIFY(sig1 != 0);
+  QVERIFY(sig0 != sig1);
+
+  // Keep an earlier job alive while the real batch supersedes its snapshot.
+  auto gate = std::make_shared<QSemaphore>();
+  auto entered = std::make_shared<QSemaphore>();
+  controller->setPreflightFunctionForTest([gate, entered](const auto &, const auto &) {
+    entered->release();
+    gate->tryAcquire(1, 15000);
+    return OWzx::SlicePreflight::Report{};
+  });
+  controller->startSliceStartPreflightForTest(plate0);
+  QTRY_VERIFY_WITH_TIMEOUT(entered->available() > 0, 5000);
+  controller->setPreflightFunctionForTest(
+      [preflightRuns](
+          const std::vector<OWzx::SlicePreflight::PreflightObject> &objects,
+          const OWzx::SlicePreflight::ConfigSnapshot &config)
+          -> OWzx::SlicePreflight::Report {
+        preflightRuns->fetch_add(1);
+        return OWzx::SlicePreflight::run(objects, config);
+      });
+
+  // Batch task over both plates; the current plate stays plate0.
+  QSignalSpy completed(slice_.get(), &SliceService::plateSliceCompleted);
+  slice_->startSliceAllPlates(QList<int>{plate0, plate1});
+  gate->release();
+  QTRY_VERIFY_WITH_TIMEOUT(completed.count() >= 2, 240000);
+  QTRY_VERIFY_WITH_TIMEOUT(published.count() >= 2, 60000);
+  QCOMPARE(published.count(), 2);
+  // Both task plates start preflight before either slice finishes.
+  QCOMPARE(preflightRuns->load(), 2);
+
+  // Exactly one combined card per task plate.
+  QVariantMap card0, card1;
+  int reportCards = 0;
+  for (const QVariant &m : vm.sliceDoctorReports()->property("reports").toList()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() != QLatin1String("slice_report"))
+      continue;
+    ++reportCards;
+    if (entry.value(QStringLiteral("plateIndex")).toInt() == plate0)
+      card0 = entry;
+    else if (entry.value(QStringLiteral("plateIndex")).toInt() == plate1)
+      card1 = entry;
+  }
+  QCOMPARE(reportCards, 2);
+  QVERIFY(!card0.isEmpty());
+  QVERIFY(!card1.isEmpty());
+  // The last stage to complete publishes the combined report.
+  for (const auto &card : {card0, card1}) {
+    const auto source = card.value(QStringLiteral("source")).toString();
+    QVERIFY(source == QStringLiteral("audit") || source == QStringLiteral("slice_start"));
+    QCOMPARE(card.value(QStringLiteral("before")).toMap()
+                 .value(QStringLiteral("backfilled")).toBool(), false);
+  }
+
+  // Per-plate capture: each before section carries ITS plate's signature,
+  // and a fresh non-current section is NOT marked stale (非当前盘不误判).
+  const QVariantMap before0 = card0.value(QStringLiteral("before")).toMap();
+  const QVariantMap before1 = card1.value(QStringLiteral("before")).toMap();
+  QCOMPARE(before0.value(QStringLiteral("available")).toBool(), true);
+  QCOMPARE(before1.value(QStringLiteral("available")).toBool(), true);
+  QCOMPARE(before0.value(QStringLiteral("geometrySignature")).toString(),
+           QString::number(sig0));
+  QCOMPARE(before1.value(QStringLiteral("geometrySignature")).toString(),
+           QString::number(sig1));
+  QCOMPARE(before0.value(QStringLiteral("stale")).toBool(), false);
+  QCOMPARE(before1.value(QStringLiteral("stale")).toBool(), false);
+
+  // 按盘坐标: plate1's object sits at plate1's grid offset in the world
+  // frame; against the plate-local printable area it must be INSIDE. A
+  // broken origin shift reports plate1's vertices outside the bed.
+  const auto hasFinding = [](const QVariantMap &section, const QString &id) {
+    for (const QVariant &f : section.value(QStringLiteral("findings")).toList())
+      if (f.toMap().value(QStringLiteral("id")).toString() == id)
+        return true;
+    return false;
+  };
+  QVERIFY2(!hasFinding(before0, QStringLiteral("geometry.outside_printable_area")),
+           "plate0 must not report outside-printable-area findings");
+  QVERIFY2(!hasFinding(before1, QStringLiteral("geometry.outside_printable_area")),
+           "plate1 must not report outside-printable-area findings (origin shift)");
+
+  // Audit sections are keyed to each plate's own result.
+  QCOMPARE(card0.value(QStringLiteral("after")).toMap()
+               .value(QStringLiteral("resultId")).toString(),
+           QString::number(slice_->plateResultId(plate0)));
+  const QVariantMap after1 = card1.value(QStringLiteral("after")).toMap();
+  QCOMPARE(after1.value(QStringLiteral("available")).toBool(), true);
+  QCOMPARE(after1.value(QStringLiteral("resultId")).toString(),
+           QString::number(slice_->plateResultId(plate1)));
+  QCOMPARE(after1.value(QStringLiteral("stale")).toBool(), false);
+
+  // Re-slice the unchanged task plate (startSlicePlate switches the current
+  // plate to plate1): the fresh captured section must be REUSED — no third
+  // preflight run, no re-materialization — while the audit re-runs for the
+  // new result and the combined card carries that new resultId.
+  completed.clear();
+  published.clear();
+  slice_->startSlicePlate(plate1);
+  QTRY_VERIFY_WITH_TIMEOUT(completed.count() > 0, 120000);
+  QTRY_VERIFY_WITH_TIMEOUT(published.count() >= 1, 60000);
+  QCOMPARE(published.count(), 1);
+  QCOMPARE(preflightRuns->load(), 2); // 复用：无重复物化
+  QVariantMap card1b;
+  for (const QVariant &m : vm.sliceDoctorReports()->property("reports").toList()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("slice_report")
+        && entry.value(QStringLiteral("plateIndex")).toInt() == plate1)
+      card1b = entry; // keep the LAST (newest) card for plate1
+  }
+  QVERIFY(!card1b.isEmpty());
+  const quint64 newResultId = slice_->plateResultId(plate1);
+  QVERIFY(newResultId != 0);
+  QCOMPARE(card1b.value(QStringLiteral("after")).toMap()
+               .value(QStringLiteral("resultId")).toString(),
+           QString::number(newResultId));
+  QCOMPARE(card1b.value(QStringLiteral("before")).toMap()
+               .value(QStringLiteral("geometrySignature")).toString(),
+           QString::number(sig1));
+  QCOMPARE(card1b.value(QStringLiteral("before")).toMap()
+               .value(QStringLiteral("stale")).toBool(), false);
+
+  // Cleanup: restore the shared fixture (single plate, current plate0, no
+  // results) for the tests that follow.
+  slice_->clearResults();
+  QVERIFY(project_->setCurrentPlateIndex(plate0));
+  QVERIFY(project_->setObjectInstanceCount(0, 1));
+  QVERIFY(registry_->execute(QStringLiteral("delete_plate"),
+                             QJsonObject{{QStringLiteral("plateIndex"), plate1}})
+               .ok);
+  QCOMPARE(project_->plateCount(), plate1);
+  QCOMPARE(project_->currentPlateIndex(), plate0);
+
+  // Keep the real preflight alive while deleting an empty earlier plate.
+  // Completion must follow the surviving plate, without a backfill snapshot.
+  QVERIFY(project_->addPlate());
+  QVERIFY(project_->movePlate(0, 1));
+  const int key = project_->platePrintIndex(1);
+  QVERIFY(project_->isPlateReadyForSlice(1));
+  published.clear();
+  completed.clear();
+  auto started = std::make_shared<QSemaphore>();
+  auto release = std::make_shared<QSemaphore>();
+  controller->setPreflightFunctionForTest([started, release](const auto &objects, const auto &config) {
+    started->release();
+    release->tryAcquire(1, 15000);
+    return OWzx::SlicePreflight::run(objects, config);
+  });
+  slice_->startSlicePlate(1);
+  QVERIFY(started->tryAcquire(1, 5000));
+  QVERIFY(project_->deletePlate(0));
+  QCOMPARE(project_->plateIndexForPrintIndex(key), 0);
+  QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 10000);
+  release->release();
+  QTRY_COMPARE_WITH_TIMEOUT(published.size(), 1, 10000);
+  QCOMPARE(started->available(), 0);
+  const auto reports = vm.sliceDoctorReports()->property("reports").toList();
+  QVERIFY(!reports.isEmpty());
+  const auto moved = reports.last().toMap();
+  QCOMPARE(moved.value("printIndex").toInt(), key);
+  QCOMPARE(moved.value("plateIndex").toInt(), 0);
+  QVERIFY(!moved.value("before").toMap().value("backfilled").toBool());
+  QCOMPARE(moved.value("after").toMap().value("resultId").toString(),
+           QString::number(slice_->plateResultId(0)));
+  slice_->clearResults();
 }
 
 QTEST_MAIN(AppToolTests)

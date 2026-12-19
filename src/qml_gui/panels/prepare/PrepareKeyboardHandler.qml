@@ -9,6 +9,15 @@ Item {
     required property var setGizmoIfAvailable
     required property var confirmDeleteFn
 
+    // 2026-12-19 UI review (P1): Esc must be able to leave the active tool.
+    // RhiViewport publishes no GizmoNone enum value and the shared renderer
+    // header is outside this wave's reach, so the "no tool" value is a named
+    // constant here: every renderer/input consumer gates on exact GizmoMode
+    // equality, and -1 matches none (no gizmo overlay, no tool pick path,
+    // plain object selection). Mirrors upstream GLGizmosManager::on_esc_key
+    // deactivating the current gizmo back to Undefined.
+    readonly property int gizmoNoneMode: -1
+
     // Shared by the window shortcut (including object tree focus) and
     // canvas events. Active tool selections take priority over the object.
     function handleDeleteKey() {
@@ -109,11 +118,21 @@ Item {
                 event.accepted = true
                 return
             }
-            root.editorVm.clearObjectSelection()
-            // Phase 115 REVIEW M2: also reset the two-click measure flow
-            // so Escape cancels a pending A->B measurement cleanly.
-            if (viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoMeasure)
-                root.editorVm.clearMeasureReadout()
+            // 2026-12-19 UI review (P1): the first Escape clears the
+            // selection (and a pending A->B measure, Phase 115 REVIEW M2);
+            // a second Escape — or one with nothing selected — also leaves
+            // the active tool so the floating tool panel closes (upstream
+            // GLGizmosManager::on_esc_key deactivates when its gizmo does
+            // not consume the key). Move stays as the resting tool: it has
+            // no floating panel and is the strip's default.
+            if (root.editorVm.hasSelection) {
+                root.editorVm.clearObjectSelection()
+                if (viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoMeasure)
+                    root.editorVm.clearMeasureReadout()
+            } else if (viewport3d
+                       && root.viewport3d.gizmoMode !== GLViewport.GizmoMove) {
+                root.viewport3d.gizmoMode = root.gizmoNoneMode
+            }
             event.accepted = true
             break
         case Qt.Key_A:
@@ -224,8 +243,13 @@ Item {
             }
             break
         case Qt.Key_T:
-            // Upstream "T": text emboss / engrave gizmo.
-            event.accepted = root.setGizmoIfAvailable(GLViewport.GizmoText)
+            // Upstream "T": text emboss / engrave gizmo. 2026-12-19 UI
+            // review (P0): this key used to open the retired Qt6-only
+            // GizmoText panel while the toolbar's Emboss button opened the
+            // upstream GLGizmoEmboss — two different panels for one letter.
+            // Both entries now open the single upstream Emboss gizmo
+            // (GLGizmosManager EType::Text carries exactly one gizmo).
+            event.accepted = root.setGizmoIfAvailable(GLViewport.GizmoEmboss)
             break
         case Qt.Key_I:
             // Upstream "I": zoom in.

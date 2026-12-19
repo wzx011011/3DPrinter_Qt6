@@ -178,17 +178,36 @@ Item {
 
     implicitHeight: 70
 
-    // macOS 系统菜单栏（TOPBAR-07）：仅 macOS 激活，Windows/Linux 保持 inactive
+    // macOS 系统菜单栏（TOPBAR-07）：仅 macOS 激活，Windows/Linux 保持 inactive。
+    // UI-review-helium P1: the menu tree used to stop at a trimmed
+    // File/Edit/Help set with no view/calibration/tools/preferences entries —
+    // far below the in-window menus' capability. It now mirrors the same
+    // signal surface the CxMenu tree dispatches to.
     Loader {
         id: macOSMenuBarLoader
         active: Qt.platform.os === "osx"
         anchors.fill: parent
         sourceComponent: MenuBar {
-            // TODO(cross-platform): full macOS MenuBar content validated when cross-platform build supported
             Menu {
                 title: qsTr("文件")
                 MenuItem { text: qsTr("新建项目"); onTriggered: root.newProjectRequested() }
                 MenuItem { text: qsTr("打开项目..."); onTriggered: root.openProjectRequested("") }
+                Menu {
+                    title: qsTr("导入")
+                    MenuItem { enabled: Backend.canImport; text: qsTr("导入 STL"); onTriggered: root.importModelRequested(qsTr("STL 文件 (*.stl)")) }
+                    MenuItem { enabled: Backend.canImport; text: qsTr("导入 3MF"); onTriggered: root.importModelRequested(qsTr("3MF 文件 (*.3mf)")) }
+                    MenuItem { enabled: Backend.canImport; text: qsTr("导入 STEP"); onTriggered: root.importModelRequested(qsTr("STEP 文件 (*.step *.stp)")) }
+                    MenuItem { enabled: Backend.canImport; text: qsTr("导入压缩包..."); onTriggered: root.importZipRequested() }
+                    MenuItem { text: qsTr("导入配置..."); onTriggered: root.importConfigsRequested() }
+                }
+                Menu {
+                    title: qsTr("导出")
+                    MenuItem { enabled: Backend.canExport; text: qsTr("导出 G-code"); onTriggered: root.exportGcodeRequested() }
+                    MenuItem { enabled: Backend.editorViewModel && Backend.editorViewModel.canExportGCode; text: qsTr("导出切片文件..."); onTriggered: root.exportSlicedFileRequested() }
+                    MenuItem { enabled: Backend.canExport; text: qsTr("导出项目 (.3mf)..."); onTriggered: root.exportProjectRequested() }
+                    MenuItem { enabled: Backend.canSave && !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0; text: qsTr("导出模型"); onTriggered: root.exportModelRequested() }
+                }
+                MenuSeparator {}
                 MenuItem {
                     text: qsTr("保存项目")
                     // R-P1.I: gated while slicing (topbarSaveProject posts the
@@ -196,6 +215,10 @@ Item {
                     enabled: Backend.canSave
                     onTriggered: if (Backend.canSave && !Backend.topbarSaveProject()) root.saveAsRequested()
                 }
+                MenuItem { text: qsTr("项目另存为..."); onTriggered: root.saveAsRequested() }
+                MenuSeparator {}
+                MenuItem { text: qsTr("偏好设置..."); onTriggered: root.preferencesRequested() }
+                MenuSeparator {}
                 MenuItem { text: qsTr("退出"); onTriggered: root.quitRequested() }
             }
             Menu {
@@ -212,8 +235,89 @@ Item {
                 MenuItem { text: qsTr("克隆选中"); onTriggered: root.editCloneRequested() }
                 MenuItem { text: qsTr("克隆当前平板"); onTriggered: root.editDuplicatePlateRequested() }
             }
+            // Phase 237 (VIEW-01) parity: the same camera presets / projection
+            // / toggles the in-window View menu carries (MainFrame.cpp:2213-
+            // 2235 + :2601-2638), routed through the shared active-viewport
+            // helper.
+            Menu {
+                title: qsTr("视图")
+                MenuItem { text: qsTr("默认视图"); onTriggered: root.selectViewOnActiveViewport("default") }
+                MenuItem { text: qsTr("平板视图"); onTriggered: root.selectViewOnActiveViewport("plate") }
+                MenuItem { text: qsTr("顶部视图"); onTriggered: root.selectViewOnActiveViewport("top") }
+                MenuItem { text: qsTr("底部视图"); onTriggered: root.selectViewOnActiveViewport("bottom") }
+                MenuItem { text: qsTr("前部视图"); onTriggered: root.selectViewOnActiveViewport("front") }
+                MenuItem { text: qsTr("后部视图"); onTriggered: root.selectViewOnActiveViewport("rear") }
+                MenuItem { text: qsTr("左侧视图"); onTriggered: root.selectViewOnActiveViewport("left") }
+                MenuItem { text: qsTr("右侧视图"); onTriggered: root.selectViewOnActiveViewport("right") }
+                MenuSeparator {}
+                MenuItem { text: qsTr("重置视图"); onTriggered: if (root.preparePageRef) root.preparePageRef.applyFitHintIfReady() }
+                MenuItem { text: qsTr("重置窗口布局"); onTriggered: Backend.resetWindowLayout() }
+                MenuSeparator {}
+                MenuItem {
+                    text: qsTr("使用透视投影")
+                    onTriggered: if (root.activeViewport) root.activeViewport.orthographicCamera = false
+                }
+                MenuItem {
+                    text: qsTr("使用正交投影")
+                    onTriggered: if (root.activeViewport) root.activeViewport.orthographicCamera = true
+                }
+                MenuSeparator {}
+                MenuItem {
+                    text: qsTr("显示 G-code 窗口")
+                    enabled: Backend.currentPage === Backend.tpPreview && Backend.previewViewModel !== null
+                             && Backend.previewViewModel.previewReady
+                    onTriggered: if (Backend.previewViewModel)
+                        Backend.previewViewModel.setShowGcodeWindow(!Backend.previewViewModel.showGcodeWindow)
+                }
+                MenuItem {
+                    text: qsTr("显示 3D 导航器")
+                    enabled: Backend.settingsViewModel !== null
+                    onTriggered: if (Backend.settingsViewModel)
+                        Backend.settingsViewModel.setShow3DNavigator(!Backend.settingsViewModel.show3DNavigator)
+                }
+                MenuSeparator {}
+                MenuItem {
+                    text: qsTr("装配视图")
+                    enabled: Backend.currentPage === Backend.tp3DEditor
+                    onTriggered: Backend.requestChangeViewMode(Backend.vmAssembleView)
+                }
+            }
+            // Same calibration surface as the topbar calib popup (upstream
+            // BBLTopbar::GetCalibMenu entries).
+            Menu {
+                title: qsTr("校准")
+                MenuItem { text: qsTr("校准中心"); onTriggered: root.calibrationRequested() }
+                MenuSeparator {}
+                MenuItem { text: qsTr("温度塔 (Temperature)"); onTriggered: { Backend.calibrationViewModel.selectItemById("temp_tower"); root.calibrationRequested() } }
+                MenuItem { text: qsTr("最大流量 (Max flowrate)"); onTriggered: { Backend.calibrationViewModel.selectItemById("max_volumetric_speed"); root.calibrationRequested() } }
+                MenuItem { text: qsTr("压力前进 (Pressure advance)"); onTriggered: { Backend.calibrationViewModel.selectItemById("pa_tower"); root.calibrationRequested() } }
+                MenuItem { text: qsTr("流量比 (Flow ratio)"); onTriggered: { Backend.calibrationViewModel.selectItemById("flow_rate"); root.calibrationRequested() } }
+                MenuItem { text: qsTr("回抽 (Retraction)"); onTriggered: { Backend.calibrationViewModel.selectItemById("retraction_tune"); root.calibrationRequested() } }
+            }
+            // Phase 236 tool dialogs (same entries as the in-window 工具 menu).
+            Menu {
+                title: qsTr("工具")
+                MenuItem { text: qsTr("AMS 设置..."); onTriggered: Backend.showAMSSettingsDialog() }
+                MenuItem { text: qsTr("固件..."); onTriggered: Backend.showFirmwareDialog() }
+                MenuItem { text: qsTr("擦料塔..."); onTriggered: Backend.showWipeTowerDialog() }
+                MenuItem { text: qsTr("插件管理..."); onTriggered: Backend.showPluginManagerDialog() }
+                MenuItem { text: qsTr("精简模式..."); onTriggered: Backend.showEnableLiteModeDialog() }
+            }
             Menu {
                 title: qsTr("帮助")
+                MenuItem { text: qsTr("快捷键概览"); onTriggered: root.shortcutOverviewRequested() }
+                MenuItem { text: qsTr("设置向导"); onTriggered: Backend.showConfigWizard() }
+                MenuSeparator {}
+                MenuItem { text: qsTr("显示配置文件夹"); onTriggered: Backend.openConfigFolder() }
+                MenuItem { text: qsTr("每日提示"); onTriggered: root.dailyTipRequested() }
+                MenuItem {
+                    text: root.updateCheckRunning ? qsTr("正在检查更新…") : qsTr("检查更新")
+                    enabled: !root.updateCheckRunning
+                    onTriggered: Backend.checkForUpdates()
+                }
+                MenuItem { text: qsTr("网络测试"); onTriggered: root.networkTestRequested() }
+                MenuItem { text: qsTr("系统信息"); onTriggered: Backend.showSysInfoDialog() }
+                MenuSeparator {}
                 MenuItem { text: qsTr("关于 EmberSlice"); onTriggered: root.aboutRequested() }
                 // "导出诊断日志..." (exportDiagnosticLogs): Save FileDialog,
                 // then Backend.exportDiagnosticLogs packs sanitized
@@ -734,6 +838,7 @@ Item {
             anchors.topMargin: 32
             height: 38
             color: Theme.chromeSurface
+            clip: true
 
             RowLayout {
                 anchors.fill: parent
@@ -748,7 +853,12 @@ Item {
                         objectName: "workflowTab" + modelData.pos
                         Accessible.selected: Backend.currentPage === modelData.pos
                         required property var modelData
-                        Layout.preferredWidth: Math.max(112, workflowLabel.implicitWidth + 48)
+                        // Reserve only the label and its insets when the strip
+                        // is tight. Short tabs release space for longer translations.
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: Math.ceil(workflowLabel.implicitWidth) + 8
+                        Layout.preferredWidth: Math.max(112, Math.ceil(workflowLabel.implicitWidth) + 48)
+                        Layout.maximumWidth: Layout.preferredWidth
                         Layout.fillHeight: true
                         activeFocusOnTab: true
                         padding: 0
@@ -785,10 +895,13 @@ Item {
                                 id: workflowLabel
                                 objectName: "workflowLabel"
                                 anchors.centerIn: parent
+                                width: Math.min(implicitWidth, parent.width - 8)
                                 text: workflowTab.modelData.label
                                 color: Backend.currentPage === workflowTab.modelData.pos ? Theme.textOnAccent : Theme.chromeText
                                 font.pixelSize: Theme.fontSizeMD
                                 font.bold: Backend.currentPage === workflowTab.modelData.pos
+                                elide: Text.ElideRight
+                                horizontalAlignment: Text.AlignHCenter
                             }
                         }
                     }
@@ -827,7 +940,9 @@ Item {
 
                 Rectangle {
                     id: prepareSliceButton
-                    property string toolTipText: Backend.editorViewModel ? Backend.editorViewModel.sliceActionHint : qsTr("Backend unavailable")
+                    objectName: "prepareSliceButton"
+                    Layout.minimumWidth: Math.ceil(implicitWidth)
+                    property string toolTipText: Backend.editorViewModel ? Backend.editorViewModel.sliceActionHint : qsTr("后端不可用")
                     Layout.alignment: Qt.AlignVCenter
                     implicitWidth: sliceGroupRow.implicitWidth
                     implicitHeight: 24
@@ -906,11 +1021,13 @@ Item {
                     }
                 }
 
-                Item { width: 15; height: 1 }
+                Item { Layout.preferredWidth: 15; Layout.minimumWidth: 15 }
 
                 Rectangle {
                     id: prepareExportGcodeButton
-                    property string toolTipText: Backend.editorViewModel ? Backend.editorViewModel.exportActionHint : qsTr("Backend unavailable")
+                    objectName: "prepareExportGcodeButton"
+                    Layout.minimumWidth: Math.ceil(implicitWidth)
+                    property string toolTipText: Backend.editorViewModel ? Backend.editorViewModel.exportActionHint : qsTr("后端不可用")
                     readonly property bool exportReady: Boolean(Backend.editorViewModel && Backend.editorViewModel.canExportGCode)
                     Layout.alignment: Qt.AlignVCenter
                     implicitWidth: exportGroupRow.implicitWidth
@@ -981,7 +1098,7 @@ Item {
 
                 // Upstream create_side_tools trailing spacer
                 // (MainFrame.cpp:1958-1961 -- 15DIP between groups, 19DIP tail).
-                Item { width: 19; height: 1 }
+                Item { Layout.preferredWidth: 19; Layout.minimumWidth: 19 }
             }
         }
 
@@ -1123,27 +1240,27 @@ Item {
             title: qsTr("导入")
             CxMenuItem {
                 enabled: Backend.canImport
-                text: qsTr("Import 3MF")
+                text: qsTr("导入 3MF")
                 onTriggered: root.importModelRequested(qsTr("3MF 文件 (*.3mf)"))
             }
             CxMenuItem {
                 enabled: Backend.canImport
-                text: qsTr("Import STL")
+                text: qsTr("导入 STL")
                 onTriggered: root.importModelRequested(qsTr("STL 文件 (*.stl)"))
             }
             CxMenuItem {
                 enabled: Backend.canImport
-                text: qsTr("Import OBJ")
+                text: qsTr("导入 OBJ")
                 onTriggered: root.importModelRequested(qsTr("OBJ 文件 (*.obj)"))
             }
             CxMenuItem {
                 enabled: Backend.canImport
-                text: qsTr("Import STEP")
+                text: qsTr("导入 STEP")
                 onTriggered: root.importModelRequested(qsTr("STEP 文件 (*.step *.stp)"))
             }
             CxMenuItem {
                 enabled: Backend.canImport
-                text: qsTr("Import AMF")
+                text: qsTr("导入 AMF")
                 onTriggered: root.importModelRequested(qsTr("AMF 文件 (*.amf)"))
             }
             // Phase 237 (VIEW-02): Import Zip Archive (upstream
@@ -1152,7 +1269,7 @@ Item {
             // (Phase 236), so this reuses the same file dialog + routing.
             CxMenuItem {
                 enabled: Backend.canImport
-                text: qsTr("Import Zip Archive")
+                text: qsTr("导入压缩包...")
                 onTriggered: root.importZipRequested()
             }
             // Phase 237 (VIEW-02): Import Configs (upstream MainFrame::
@@ -1171,7 +1288,7 @@ Item {
             title: qsTr("导出")
             CxMenuItem {
                 enabled: Backend.canExport
-                text: qsTr("Export G-code")
+                text: qsTr("导出 G-code")
                 onTriggered: root.exportGcodeRequested()
             }
             // Phase 237 (VIEW-06): Export plate sliced file as .gcode.3mf
@@ -1201,7 +1318,7 @@ Item {
             }
             CxMenuItem {
                 enabled: Backend.canSave && !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0
-                text: qsTr("Export Model")
+                text: qsTr("导出模型")
                 onTriggered: root.exportModelRequested()
             }
             // The model exports below follow upstream can_export_model()
@@ -1211,19 +1328,19 @@ Item {
             // export gate (a valid current-plate slice).
             CxMenuItem {
                 enabled: !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0
-                text: qsTr("Export all objects as STLs...")
+                text: qsTr("全部对象导出为 STL...")
                 onTriggered: root.exportStlsRequested()
             }
             // Upstream export family (MainFrame.cpp:2895-2906): every model
             // object, as one Draco-compressed DRC or one DRC per object.
             CxMenuItem {
                 enabled: !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0
-                text: qsTr("Export all objects as one DRC...")
+                text: qsTr("全部对象导出为单个 DRC...")
                 onTriggered: root.exportOneDrcRequested()
             }
             CxMenuItem {
                 enabled: !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0
-                text: qsTr("Export all objects as DRCs...")
+                text: qsTr("全部对象导出为多个 DRC...")
                 onTriggered: root.exportDrcsRequested()
             }
             // Upstream "Export toolpaths as OBJ..." (MainFrame.cpp:3164-3167).
@@ -1317,9 +1434,13 @@ Item {
             }
             MenuSeparator {}
             CxMenuItem {
+                // UI-review-helium P1: this entry used to fire
+                // deleteSelection() directly, bypassing the confirm dialog
+                // every other delete route goes through (main.qml routes the
+                // signal to preparePage.confirmDeleteSelection()).
                 text: qsTr("删除选中")
                 enabled: Backend.editorViewModel && Backend.editorViewModel.hasSelection
-                onTriggered: Backend.editorViewModel.deleteSelection()
+                onTriggered: root.editDeleteRequested()
             }
             // Phase 237 (VIEW-02): Delete All (upstream Ctrl+D, KBShortcuts
             // .cpp:256 "Delete all"; GLCanvas3D.cpp:3210-3213 posts
@@ -1374,8 +1495,10 @@ Item {
             CxMenuItem {
                 // Upstream ViewPlate (Shortcuts.cpp:148, Ctrl+7): the same
                 // oblique orientation aimed at the current plate, camera
-                // distance kept (select_plate_view).
-                text: qsTr("") + "\tCtrl+7"
+                // distance kept (select_plate_view). UI-review-helium P0: the
+                // label used to be an empty qsTr("") and rendered as a blank
+                // row carrying only its shortcut.
+                text: qsTr("平板视图") + "\tCtrl+7"
                 enabled: viewMenu.viewEnabled && root.activeViewport !== null
                 onTriggered: root.selectViewOnActiveViewport("plate")
             }
@@ -1537,36 +1660,38 @@ Item {
         MenuSeparator {}
 
         // Calibration submenu aligned with upstream BBLTopbar::GetCalibMenu.
+        // UI-review-helium P1: the labels were the lone English submenu in the
+        // Chinese menu tree, and the disabled "Hardware calibration pending"
+        // placeholder contradicted the live CalibrationPage + the topbar's
+        // own calib popup -- removed with the labels unified.
         CxMenu {
-            title: qsTr("Calibration")
+            title: qsTr("校准")
             CxMenuItem {
-                text: qsTr("Calibration Center")
+                text: qsTr("校准中心")
                 onTriggered: root.calibrationRequested()
             }
             MenuSeparator {}
             CxMenuItem {
-                text: qsTr("Flow Dynamics")
+                text: qsTr("流道动力学")
                 onTriggered: {
                     Backend.calibrationViewModel.selectItemById("flow_dynamics")
                     root.calibrationRequested()
                 }
             }
             CxMenuItem {
-                text: qsTr("Flow Rate")
+                text: qsTr("流量比")
                 onTriggered: {
                     Backend.calibrationViewModel.selectItemById("flow_rate")
                     root.calibrationRequested()
                 }
             }
             CxMenuItem {
-                text: qsTr("Temp Tower")
+                text: qsTr("温度塔")
                 onTriggered: {
                     Backend.calibrationViewModel.selectItemById("temp_tower")
                     root.calibrationRequested()
                 }
             }
-            MenuSeparator {}
-            CxMenuItem { text: qsTr("Hardware calibration pending"); enabled: false }
         }
 
         MenuSeparator {}
@@ -1607,7 +1732,7 @@ Item {
                 text: qsTr("系统信息")
                 onTriggered: Backend.showSysInfoDialog()
             }
-            CxMenuItem { text: qsTr("About"); onTriggered: root.aboutRequested() }
+            CxMenuItem { text: qsTr("关于 EmberSlice"); onTriggered: root.aboutRequested() }
         }
     }
 

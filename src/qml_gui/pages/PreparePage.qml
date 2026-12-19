@@ -56,25 +56,17 @@ Item {
         onTriggered: root.forceActiveFocus()
     }
 
-    // Phase 169 (XD-01): shared destructive-action confirm dialog. Used by
-    // deleteSelection (Delete/Backspace key) and other destructive triggers
-    // to confirm before firing. See dialogs/ConfirmDialog.qml.
+    readonly property string undoKey: Qt.platform.os === "osx" ? "⌘Z" : "Ctrl+Z"
     ConfirmDialog {
         id: deleteConfirm
         objectName: "prepareDeleteConfirm"
-        dialogTitle: qsTr("删除选中")
-        message: qsTr("确定要删除选中的对象吗？可通过撤销（Ctrl+Z）恢复。")
-        confirmText: qsTr("删除")
         cancelText: qsTr("取消")
         destructive: true
     }
 
-    // All destructive triggers set the dialog copy imperatively before
-    // opening, so the shared dialog must be re-titled per action (the
-    // declaration-time bindings are only defaults).
     function confirmDeleteSelection() {
         deleteConfirm.dialogTitle = qsTr("删除选中")
-        deleteConfirm.message = qsTr("确定要删除选中的对象吗？可通过撤销（Ctrl+Z）恢复。")
+        deleteConfirm.message = qsTr("确定要删除选中的对象吗？可通过撤销（%1）恢复。").arg(root.undoKey)
         deleteConfirm.confirmText = qsTr("删除")
         deleteConfirm.openWithAction(function() {
             if (root.editorVm) root.editorVm.deleteSelection()
@@ -87,7 +79,7 @@ Item {
     // Backend API (editorVm.deletePlate).
     function confirmDeletePlateAt(plateIdx) {
         deleteConfirm.dialogTitle = qsTr("删除平板")
-        deleteConfirm.message = qsTr("确定要删除该平板吗？其上对象将一并移除，可通过撤销（Ctrl+Z）恢复。")
+        deleteConfirm.message = qsTr("确定要删除该平板吗？其上对象将一并移除，可通过撤销（%1）恢复。").arg(root.undoKey)
         deleteConfirm.confirmText = qsTr("删除")
         deleteConfirm.openWithAction(function() {
             if (root.editorVm) root.editorVm.deletePlate(plateIdx)
@@ -134,7 +126,7 @@ Item {
         // instantly with no confirm step).
         onRequestConfirmClearPlate: {
             deleteConfirm.dialogTitle = qsTr("清空平板")
-            deleteConfirm.message = qsTr("确定要清空该平板上的全部对象吗？可通过撤销（Ctrl+Z）恢复。")
+            deleteConfirm.message = qsTr("确定要清空该平板上的全部对象吗？可通过撤销（%1）恢复。").arg(root.undoKey)
             deleteConfirm.confirmText = qsTr("清空")
             deleteConfirm.openWithAction(function() {
                 if (root.editorVm) root.editorVm.removeAllOnPlate(root.editorVm.contextPlateIndex)
@@ -250,6 +242,9 @@ Item {
             return root.editorVm.mmuSelectedExtruder + 1
         if (viewport3d && viewport3d.gizmoMode === GLViewport.GizmoSeamPaint)
             return root.editorVm.seamPaintTool
+        if (viewport3d && (viewport3d.gizmoMode === GLViewport.GizmoFuzzySkin
+                           || viewport3d.gizmoMode === GLViewport.GizmoTextureDisplacement))
+            return 1 // left paints, right blocks, independent of support selection
         // GizmoSupportPaint: supportPaintTool (1=Enforcer, 2=Blocker).
         return root.editorVm.supportPaintTool
     }
@@ -397,7 +392,9 @@ Item {
             DockableSidebar {
                 id: leftSidebar
                 Layout.fillHeight: true
-                Layout.preferredWidth: root.sidebarCollapsed ? 0 : root.sidebarWidth
+                // UI-review-helium P0: keep the collapsed expand-handle strip
+                // clickable (was 0 -> the anchors.fill handle had no width).
+                Layout.preferredWidth: root.sidebarCollapsed ? leftSidebar.collapsedWidth : root.sidebarWidth
                 Layout.topMargin: 0
                 Layout.bottomMargin: 0
                 // 折叠时完全收起 (宽度 0 + 隐藏), viewportArea 独占
@@ -480,7 +477,7 @@ Item {
                     const sliced = root.editorVm.isPlateSliced(plateIndex)
                     root.editorVm.setCurrentPlateIndex(plateIndex)
                     if (sliced)
-                        Backend.setCurrentPage(2)
+                        Backend.setCurrentPage(Backend.tpPreview)
                     else if (root.editorVm.plateObjectCount(plateIndex) > 0)
                         root.editorVm.requestSlice()
                 }
@@ -550,22 +547,24 @@ Item {
                     readonly property string hoverText: {
                         // Q2: same GLViewport-exposed PlateIconId names as the
                         // activation switch -- no magic icon numbers.
+                        // UI-review-helium P2: the tooltips were the only
+                        // remaining English source copy on this page.
                         switch (hoverIcon) {
                         case GLViewport.PlateIconDelete:
-                            return qsTr("Remove current plate (if not last one)")
+                            return qsTr("移除当前平板（若非最后一个）")
                         case GLViewport.PlateIconOrient:
-                            return qsTr("Auto orient objects on current plate")
+                            return qsTr("自动摆放当前平板上的对象")
                         case GLViewport.PlateIconArrange:
-                            return qsTr("Arrange objects on current plate")
+                            return qsTr("排列当前平板上的对象")
                         case GLViewport.PlateIconLock:
-                            return hoverPlateLocked ? qsTr("Unlock plate")
-                                                    : qsTr("Lock plate")
+                            return hoverPlateLocked ? qsTr("解锁平板")
+                                                    : qsTr("锁定平板")
                         case GLViewport.PlateIconSettings:
-                            return qsTr("Customize current plate")
+                            return qsTr("自定义当前平板")
                         case GLViewport.PlateIconMoveFront:
-                            return qsTr("Move plate to the front")
+                            return qsTr("将该平板移到最前")
                         case GLViewport.PlateIconNameEdit:
-                            return qsTr("Rename plate")
+                            return qsTr("重命名平板")
                         default: return ""
                         }
                     }
@@ -727,12 +726,8 @@ Item {
                 }
                 CadBuildTimelineBar {
                     z: 15
-                    readonly property real toastClearance:
-                        (typeof Backend !== "undefined" && Backend && Backend.notificationStack
-                         && Backend.notificationStack.length > 0) ? 464 : 0
                     readonly property real safeRight: Math.max(
-                        Theme.spacingMD,
-                        parent.width - Math.max(root.rightOverlayWidth, toastClearance) - Theme.spacingLG)
+                        Theme.spacingMD, parent.width - root.rightOverlayWidth - Theme.spacingLG)
                     readonly property real freeLeft: Math.min(156, Math.max(Theme.spacingMD, safeRight - 380))
                     availableWidth: Math.max(220, safeRight - freeLeft)
                     x: Math.max(Theme.spacingMD, Math.min(Math.round(freeLeft + (availableWidth - width) * 0.5),
@@ -748,7 +743,7 @@ Item {
         // 转发预览请求到页面导航（对齐上游 Plater::priv::on_preview）
         Connections {
             target: root.editorVm
-            function onPreviewRequested() { Backend.setCurrentPage(2) }
+            function onPreviewRequested() { Backend.setCurrentPage(Backend.tpPreview) }
             // 平板切换或对象变更时请求 GL 缩略图更新（对齐上游 Plater::update_plate_thumbnails）
             function onCurrentPlateIndexChanged() { root.requestGLThumbnail() }
             // MP5 (dev plan 多盘 2026-10-20): slice-all advance hands the

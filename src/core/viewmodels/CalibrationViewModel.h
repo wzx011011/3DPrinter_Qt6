@@ -273,6 +273,7 @@ public:
     /// Unified parameter accessors for the selected mode (service storage,
     /// plus the RRF X=Y sync on write).
     Q_INVOKABLE QVariant calibParam(const QString &fieldId) const;
+    Q_INVOKABLE bool setPatternInputs(const QString &speeds, const QString &accelerations);
     Q_INVOKABLE bool setCalibParam(const QString &fieldId, const QVariant &value);
     /// Dialog parameter metadata of the selected mode (service pass-through).
     Q_INVOKABLE int paramFieldCount() const;

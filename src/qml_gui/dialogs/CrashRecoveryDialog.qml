@@ -13,7 +13,11 @@ CxDialog {
     id: root
     modal: true
     width: 440
-    height: 220
+    // UI-review-helium P2: the fixed 220 grew cramped once the project line
+    // wrapped (long project names / translations). Height now follows the
+    // content (header + body column + both margins), capped for sanity.
+    height: Math.min(400, Math.max(220, Theme.dialogHeaderHeight
+                     + bodyColumn.implicitHeight + 2 * Theme.spacingXL))
     padding: 0
     dialogTitle: qsTr("恢复项目")
     showCloseButton: false
@@ -28,6 +32,7 @@ CxDialog {
     }
 
     ColumnLayout {
+        id: bodyColumn
         anchors.fill: parent
         anchors.margins: Theme.spacingXL
         spacing: Theme.spacingLG

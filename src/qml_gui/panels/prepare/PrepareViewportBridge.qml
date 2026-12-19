@@ -355,6 +355,14 @@ Item {
                         if (root.editorVm)
                             root.editorVm.paintHeightRange = height
                     }
+                    function onBrushRadiusTuned(radius) {
+                        if (!root.editorVm)
+                            return
+                        if (root.viewport3d.gizmoMode === GLViewport.GizmoSeamPaint)
+                            root.editorVm.seamPaintCursorRadius = radius
+                        else
+                            root.editorVm.supportPaintCursorRadius = radius
+                    }
                     function onGapAreaTuned(gapArea) {
                         if (root.editorVm)
                             root.editorVm.supportPaintGapArea = gapArea

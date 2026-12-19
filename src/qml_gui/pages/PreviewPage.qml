@@ -12,6 +12,11 @@ Item {
     required property var configVm
     property var sharedViewport: null
     property string processCategory: ""
+    // UI-review-helium P1: same shell contracts Prepare already honors --
+    // the AI chat overlay width (right-side chrome dodges it) and the
+    // persisted sidebar collapse state (Shift+Tab works on this page too).
+    property real rightOverlayWidth: 0
+    property bool sidebarCollapsed: false
     readonly property alias viewportHost: previewViewportHost
     readonly property var previewViewport: root.sharedViewport ? root.sharedViewport : standalonePreviewViewportLoader.item
     focus: true
@@ -218,6 +223,39 @@ Item {
         color: Theme.borderStrong
     }
 
+    // UI-review-helium P0 parity with the Prepare dock handle: when the
+    // sidebar is collapsed (Shift+Tab / Backend.sidebarCollapsed), this
+    // 16px strip at the canvas left edge is the visible mouse re-entry.
+    Rectangle {
+        objectName: "previewSidebarExpandHandle"
+        visible: root.sidebarCollapsed
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: 16
+        z: 30
+        color: previewExpandMa.containsMouse ? Theme.bgHover : Theme.bgPanel
+
+        Text {
+            anchors.centerIn: parent
+            text: "»"
+            color: previewExpandMa.containsMouse ? Theme.sidebarAccent : Theme.textTertiary
+            font.pixelSize: Theme.fontSizeMD
+        }
+
+        MouseArea {
+            id: previewExpandMa
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: Backend.requestToggleSidebar()
+        }
+
+        Accessible.role: Accessible.PushButton
+        Accessible.name: qsTr("展开侧栏")
+        Accessible.onPressAction: Backend.requestToggleSidebar()
+    }
+
     // Reference-aligned full-bleed Preview layout (shotScreen/预览页.png):
     // LeftSidebar + 100%-area 3D viewport with floating overlays (plate card
     // top-left, legend/stats + G-code window top-right, layer rail right edge,
@@ -230,7 +268,9 @@ Item {
         Rectangle {
             id: leftPanel
             objectName: "previewSidebar"
-            Layout.preferredWidth: root.leftPanelWidth
+            // UI-review-helium P1: honor the global sidebar collapse (the
+            // bare LeftSidebar used to ignore Shift+Tab entirely).
+            Layout.preferredWidth: root.sidebarCollapsed ? 0 : root.leftPanelWidth
             Layout.fillHeight: true
             color: Theme.bgCard
             border.width: 1
@@ -247,6 +287,7 @@ Item {
 
                     LeftSidebar {
                         anchors.fill: parent
+                        visible: !root.sidebarCollapsed
                         editorVm: root.editorVm
                         configVm: root.configVm
                         viewportRef: root.previewViewport
@@ -398,6 +439,8 @@ Item {
                     readonly property bool isCurrent:
                         root.editorVm
                         && root.editorVm.currentPlateIndex === plateIndex
+                    // UI-review-helium P2: the cards were mouse-only.
+                    activeFocusOnTab: true
                     // MP-THUMB: plateThumbnailBase64() is a Q_INVOKABLE with
                     // zero QML property dependency — the binding must
                     // reference plateThumbnailRevision so EVERY non-current
@@ -419,9 +462,20 @@ Item {
                     height: 112
                     radius: Theme.radiusMD
                     color: Theme.glassWindow
-                    border.width: 1.5
-                    border.color: isCurrent ? Theme.sidebarAccent : Theme.borderSubtle
+                    border.width: isCurrent ? 1.5 : (activeFocus ? 2 : 1)
+                    border.color: isCurrent ? Theme.sidebarAccent
+                                : activeFocus ? Theme.borderFocus : Theme.borderSubtle
                     clip: true
+
+                    Keys.onReturnPressed:
+                        if (root.editorVm) root.editorVm.setCurrentPlateIndex(plateIndex)
+                    Keys.onEnterPressed:
+                        if (root.editorVm) root.editorVm.setCurrentPlateIndex(plateIndex)
+                    Keys.onSpacePressed:
+                        if (root.editorVm) root.editorVm.setCurrentPlateIndex(plateIndex)
+
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("盘 %1").arg(plateIndex + 1)
 
                     MouseArea {
                         anchors.fill: parent
@@ -519,6 +573,7 @@ Item {
                 anchors.top: parent.top
                 anchors.topMargin: 10
                 anchors.horizontalCenter: parent.horizontalCenter
+                anchors.horizontalCenterOffset: -root.rightOverlayWidth / 2
                 width: Math.min(Math.max(280, parent.width - 560), conflictBannerRow.implicitWidth + 24)
                 height: 38
                 radius: Theme.radiusMD
@@ -598,6 +653,7 @@ Item {
                 anchors.top: parent.top
                 anchors.topMargin: conflictBanner.visible ? conflictBanner.anchors.topMargin + conflictBanner.height + 10 : 10
                 anchors.horizontalCenter: parent.horizontalCenter
+                anchors.horizontalCenterOffset: -root.rightOverlayWidth / 2
                 width: toolpathsExportRow.implicitWidth + 24
                 height: 38
                 radius: Theme.radiusMD
@@ -635,7 +691,15 @@ Item {
             Rectangle {
                 visible: !root.hasPreviewData
                 anchors.centerIn: parent
-                width: Math.min(parent.width - 32, emptyStateText.implicitWidth + 28)
+                // Capture-review P0#3 (2026-12-19): the pill centered on the
+                // FULL viewport width, so with the AI chat overlay open at
+                // 1100px its right half ran under the sidebar and the text
+                // read "请先切片或" (viewport_preview_1100x720_ai). Center on
+                // the unobscured area and bound the pill to it, like the
+                // other right-side chrome here.
+                anchors.horizontalCenterOffset: -root.rightOverlayWidth / 2
+                width: Math.min(parent.width - 32 - root.rightOverlayWidth,
+                                emptyStateText.implicitWidth + 28)
                 height: 40
                 radius: Theme.radiusMD
                 color: Theme.glassWindowHover
@@ -663,7 +727,9 @@ Item {
                 anchors.top: parent.top
                 anchors.bottom: moveSliderBar.top
                 anchors.topMargin: 10
-                anchors.rightMargin: 8
+                // UI-review-helium P1: dodge the AI chat overlay (the rail,
+                // legend, G-code window and badges used to run under it).
+                anchors.rightMargin: 8 + root.rightOverlayWidth
                 anchors.bottomMargin: 10
                 width: root.targetPreviewLayerRailWidth
                 radius: Theme.radiusMD
@@ -739,7 +805,9 @@ Item {
                         radius: Theme.radiusSM
                         color: Theme.bgWarningSubtle
                         border.width: 1
-                        border.color: Theme.statusErrorPressed
+                        // UI-review-helium P2: a warning notice carried the error
+                        // pressed-state border; the pair now matches its amber text.
+                        border.color: Theme.statusWarning
 
                         Text {
                             anchors.centerIn: parent
@@ -929,14 +997,19 @@ Item {
 
                                     Label {
                                         text: qsTr("G-code")
-                                        color: Theme.textPrimary
+                                        // UI-review-helium P0: the panel floor is the
+                                        // pinned-dark glass token, so the header and line
+                                        // readouts use the pinned-light glass text pair
+                                        // (they used to flip dark with the theme and went
+                                        // near-invisible on the dark glass in light mode).
+                                        color: Theme.tipGlassText
                                         font.bold: true
                                         font.pixelSize: Theme.fontSizeSM
                                     }
                                     Item { Layout.fillWidth: true }
                                     Label {
                                         text: root.previewVm ? qsTr("行 %1 / %2").arg(root.previewVm.currentGcodeLine).arg(root.previewVm.gcodeLineCount) : qsTr("行 -- / --")
-                                        color: Theme.textTertiary
+                                        color: Theme.tipGlassTextDim
                                         font.pixelSize: Theme.fontSizeXS
                                     }
                                 }
@@ -1042,14 +1115,16 @@ Item {
                                                           && gcodeCommandText.visible
                                                           ? " " + gcodeRow.modelData.parameters : ""
                                                     visible: text.length > 0
-                                                    color: Theme.textPrimary
+                                                    // Pinned-light glass text: parameters sit on
+                                                    // the fixed-dark G-code glass (upstream white).
+                                                    color: Theme.tipGlassText
                                                     font.pixelSize: Theme.fontSizeXS
                                                     font.family: Theme.fontMono
                                                 }
                                                 Text {
                                                     text: gcodeRow.modelData.comment
                                                     visible: text.length > 0
-                                                    color: Theme.textTertiary
+                                                    color: Theme.tipGlassTextDim
                                                     font.pixelSize: Theme.fontSizeXS
                                                     font.family: Theme.fontMono
                                                 }
@@ -1070,9 +1145,18 @@ Item {
                 objectName: "previewMoveBar"
                 visible: root.hasPreviewData
                 anchors.horizontalCenter: parent.horizontalCenter
+                // UI-review-helium P1: keep the playback bar centered on the
+                // unobscured area when the AI chat overlay is open.
+                anchors.horizontalCenterOffset: -root.rightOverlayWidth / 2
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 10
-                width: Math.max(320, Math.min(parent.width - 140, 760))
+                // Capture-review P0#3 follow-up (2026-12-19): the width
+                // formula reserved chrome for the window edges only — with
+                // the overlay open at 1100px the 570px bar kept its full
+                // width, and after the -overlay/2 recentering its left end
+                // ran under the settings sidebar. Reserve the overlay in the
+                // width too.
+                width: Math.max(320, Math.min(parent.width - 140 - root.rightOverlayWidth, 760))
                 height: root.targetPreviewMoveBarHeight
                 radius: Theme.radiusLG
                 color: Theme.bgFloating
@@ -1113,13 +1197,17 @@ Item {
         spacing: 6
 
         // [fold] glyph button (upstream GCodeViewer.cpp:3511-3514).
+        // UI-review-helium P2: keyboard focus + tooltip + accessible name on
+        // the two bare glyph rectangles.
         Rectangle {
+            id: foldButton
             Layout.preferredWidth: 26
             Layout.preferredHeight: 26
             radius: 4
-            color: headerMouse.containsMouse ? Theme.bgHover : Theme.bgElevated
-            border.width: 1
-            border.color: Theme.borderSubtle
+            activeFocusOnTab: true
+            color: headerMouse.containsMouse || foldButton.activeFocus ? Theme.bgHover : Theme.bgElevated
+            border.width: foldButton.activeFocus ? 2 : 1
+            border.color: foldButton.activeFocus ? Theme.borderFocus : Theme.borderSubtle
 
             Text {
                 anchors.centerIn: parent
@@ -1135,17 +1223,30 @@ Item {
                 cursorShape: Qt.PointingHandCursor
                 onClicked: sidePanelHeaderRoot.toggleRequested()
             }
+
+            Keys.onReturnPressed: sidePanelHeaderRoot.toggleRequested()
+            Keys.onEnterPressed: sidePanelHeaderRoot.toggleRequested()
+            Keys.onSpacePressed: sidePanelHeaderRoot.toggleRequested()
+
+            ToolTip.visible: headerMouse.containsMouse || foldButton.activeFocus
+            ToolTip.text: sidePanelHeaderRoot.expanded ? qsTr("折叠面板") : qsTr("展开面板")
+            ToolTip.delay: 450
+
+            Accessible.role: Accessible.Button
+            Accessible.name: sidePanelHeaderRoot.expanded ? qsTr("折叠面板") : qsTr("展开面板")
         }
 
         // [</>] G-code window toggle (upstream GCodeViewer.cpp:3517-3521
         // gCodeButtonIcon glyph button -> toggle_show_gcode_window).
         Rectangle {
+            id: gcodeToggleButton
             Layout.preferredWidth: 26
             Layout.preferredHeight: 26
             radius: 4
-            color: gcodeToggleMouse.containsMouse ? Theme.bgHover : Theme.bgElevated
-            border.width: 1
-            border.color: Theme.borderSubtle
+            activeFocusOnTab: true
+            color: gcodeToggleMouse.containsMouse || gcodeToggleButton.activeFocus ? Theme.bgHover : Theme.bgElevated
+            border.width: gcodeToggleButton.activeFocus ? 2 : 1
+            border.color: gcodeToggleButton.activeFocus ? Theme.borderFocus : Theme.borderSubtle
 
             Text {
                 anchors.centerIn: parent
@@ -1162,6 +1263,17 @@ Item {
                 cursorShape: Qt.PointingHandCursor
                 onClicked: sidePanelHeaderRoot.gcodeWindowToggled()
             }
+
+            Keys.onReturnPressed: sidePanelHeaderRoot.gcodeWindowToggled()
+            Keys.onEnterPressed: sidePanelHeaderRoot.gcodeWindowToggled()
+            Keys.onSpacePressed: sidePanelHeaderRoot.gcodeWindowToggled()
+
+            ToolTip.visible: gcodeToggleMouse.containsMouse || gcodeToggleButton.activeFocus
+            ToolTip.text: qsTr("显示 / 隐藏 G-code 窗口")
+            ToolTip.delay: 450
+
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("显示 / 隐藏 G-code 窗口")
         }
 
         // [view mode] combo (upstream GCodeViewer.cpp:3532-3557 BBLBeginCombo

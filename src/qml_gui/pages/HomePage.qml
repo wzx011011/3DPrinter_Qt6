@@ -67,27 +67,12 @@ Item {
     // content ColumnLayout they got layout-managed positioning plus
     // qmllint/runtime "anchors on layout-managed item" warnings.
     // ── Login dialog (对齐上游 WebUserLoginDialog) ──
-    Dialog {
+    // UI-review fix (2026-12-19): bare Dialog with hand-rolled chrome →
+    // CxDialog (themed chrome, Esc close, centered by default).
+    CxDialog {
         id: loginDialog
-        anchors.centerIn: parent
         modal: true
-        title: qsTr("登录 EmberSlice 账号")
-        padding: Theme.spacingXL
-
-        background: Rectangle {
-            radius: Theme.radiusXL
-            color: Theme.bgElevated
-            border.color: Theme.borderSubtle
-            border.width: 1
-        }
-
-        header: Label {
-            text: qsTr("登录 EmberSlice 账号")
-            color: Theme.textPrimary
-            font.bold: true
-            font.pixelSize: Theme.fontSizeXL
-            padding: 12
-        }
+        dialogTitle: qsTr("登录 EmberSlice 账号")
 
         ColumnLayout {
             spacing: 12
@@ -184,27 +169,11 @@ Item {
     // page 2 = "Binding..." + "Please confirm on the printer screen" +
     // Close. Dark-mode mapping: white panel -> Theme.bgPanel. The extra
     // "device name" input is a mock-flow addition kept per the page brief.
-    Dialog {
+    // UI-review fix (2026-12-19): bare Dialog → CxDialog.
+    CxDialog {
         id: bindDialog
-        anchors.centerIn: parent
         modal: true
-        title: qsTr("通过 PIN 码绑定")
-        padding: Theme.spacingXL
-
-        background: Rectangle {
-            radius: Theme.radiusXL
-            color: Theme.bgPanel
-            border.color: Theme.borderSubtle
-            border.width: 1
-        }
-
-        header: Label {
-            text: qsTr("通过 PIN 码绑定")
-            color: Theme.textPrimary
-            font.bold: true
-            font.pixelSize: Theme.fontSizeXL
-            padding: 12
-        }
+        dialogTitle: qsTr("通过 PIN 码绑定")
 
         // Upstream simplebook page index (BindDialog.cpp:163/303):
         // 0 = request page, 1 = binding page.
@@ -330,13 +299,20 @@ Item {
                             // Qt 6.10 Keys has no backspacePressed signal;
                             // match Key_Backspace manually (upstream
                             // on_key_backspace, BindDialog.cpp:255-268).
+                            // UI-review fix (2026-12-19): backspace only moved
+                            // focus and deleted nothing — clear the current
+                            // cell first, then step back and clear the
+                            // previous one (upstream semantics).
                             Keys.onPressed: function(event) {
                                 if (event.key !== Qt.Key_Backspace)
                                     return
                                 event.accepted = true
-                                // Move focus to the previous cell.
-                                if (pinCell.index > 0)
+                                if (pinCell.text.length > 0) {
+                                    pinCell.text = ""
+                                } else if (pinCell.index > 0) {
                                     bindDialog.pinCells[pinCell.index - 1].forceActiveFocus()
+                                    bindDialog.pinCells[pinCell.index - 1].text = ""
+                                }
                             }
                             Keys.onReturnPressed: if (bindDialog.pinComplete) bindDialog.doBind()
                             Keys.onEnterPressed: if (bindDialog.pinComplete) bindDialog.doBind()
@@ -496,7 +472,15 @@ Item {
                     spacing: Theme.spacingSM
                     visible: !root.homeVm.cloudLoggedIn
 
+                    Label {
+                        visible: Backend.cloudBackendKind === "creality" && !Backend.webEngineEnabled
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: Theme.textSecondary
+                        text: qsTranslate("main", "当前构建未启用 QtWebEngine，核心 3D 切片与 AI 助手均不受影响。")
+                    }
                     CxButton {
+                        enabled: Backend.cloudBackendKind !== "creality" || Backend.webEngineEnabled
                         text: Backend.cloudBackendKind === "creality" ? qsTr("登录创想账号") : qsTr("登录账号")
                         cxStyle: CxButton.Style.Primary
                         onClicked: {

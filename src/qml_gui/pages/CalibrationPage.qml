@@ -300,14 +300,21 @@ Item {
                     }
                 }
 
-                // Category filter pills
+                // Category filter pills.
+                // UI-review fix (2026-12-19): this item previously set
+                // Layout.fillWidth AFTER a Layout.fillWidth spacer, so the
+                // header's free space was split ~50/50 and the pills floated
+                // mid-header instead of hugging the right edge (matches the
+                // historical paPattern screenshot). Content-sized now: the
+                // spacer takes ALL free space and the pills sit right.
                 Item {
                     id: catFilterRow
-                    Layout.fillWidth: true
+                    implicitWidth: filterPillsRow.implicitWidth
                     Layout.preferredHeight: 26
 
                     Row {
-                        anchors.fill: parent
+                        id: filterPillsRow
+                        anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.spacingSM
 
                         Repeater {
@@ -359,6 +366,7 @@ Item {
             // === Left sidebar: Calibration type list (aligned with upstream Tabbook tabs) ===
             Rectangle {
                 Layout.preferredWidth: 260
+                Layout.minimumWidth: 230
                 Layout.fillHeight: true
                 color: Theme.bgSurface
 
@@ -387,12 +395,14 @@ Item {
 
                     ScrollView {
                         width: parent.width
-                        Layout.fillHeight: true
+                        id: calibrationScroll
+                        height: Math.max(0, parent.height - y)
+                        contentWidth: availableWidth
                         clip: true
                         ScrollBar.vertical.policy: _sliceRepeater.count > 3 ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
 
                         Column {
-                            width: parent.width
+                            width: calibrationScroll.availableWidth
                             spacing: Theme.spacingXXS
 
                             Repeater {
@@ -404,7 +414,14 @@ Item {
                                     required property var modelData
                                     width: parent.width - 8
                                     x: 4
-                                    height: modelData.startable ? 52 : 66
+                                    // UI-review fix (2026-12-19): the row height
+                                    // used to be a hard 52/66 while the
+                                    // description/reason lines were fixed-width —
+                                    // long German/French reasons wrapped past the
+                                    // row edge. Height now follows the wrapped
+                                    // text column (52/66 stay as the minimums).
+                                    height: Math.max(modelData.startable ? 52 : 66,
+                                                     calibTextCol.implicitHeight + 24)
                                     radius: Theme.radiusMD
                                     color: {
                                         if (root.calibrationVm.selectedIndex === modelData.sourceIndex)
@@ -454,6 +471,7 @@ Item {
                                         spacing: Theme.spacingMD
 
                                         Text {
+                                            id: calibIconGlyph
                                             text: modelData.icon || "\u2699"
                                             font.pixelSize: Theme.fontSizeXXL
                                             color: modelData.startable ? Theme.textSecondary : Theme.textDisabled
@@ -461,9 +479,19 @@ Item {
                                         }
 
                                         Column {
+                                            id: calibTextCol
                                             spacing: Theme.spacingXXS
                                             anchors.verticalCenter: parent.verticalCenter
+                                            // UI-review fix (2026-12-19): text
+                                            // lines wrap inside the row instead
+                                            // of clipping at a hardcoded 190px.
+                                            readonly property real textMaxWidth:
+                                                calibRow.width - Theme.spacingLG
+                                                - Theme.spacingMD - calibIconGlyph.width
+                                                - Theme.spacingMD - Theme.spacingMD
                                             Text {
+                                                width: calibTextCol.textMaxWidth
+                                                wrapMode: Text.Wrap
                                                 text: modelData.name
                                                 color: modelData.startable ? Theme.textPrimary : Theme.textDisabled
                                                 font.pixelSize: Theme.fontSizeMD
@@ -472,14 +500,16 @@ Item {
                                                 text: modelData.desc || ""
                                                 color: Theme.textDisabled
                                                 font.pixelSize: Theme.fontSizeXS
+                                                width: calibTextCol.textMaxWidth
+                                                wrapMode: Text.Wrap
                                             }
                                             Text {
                                                 text: modelData.unavailableReason || ""
                                                 color: Theme.statusWarning
                                                 font.pixelSize: Theme.fontSizeXS
                                                 visible: !modelData.startable && modelData.unavailableReason !== ""
-                                                width: 190
-                                                elide: Text.ElideRight
+                                                width: calibTextCol.textMaxWidth
+                                                wrapMode: Text.Wrap
                                             }
                                         }
                                     }
@@ -803,7 +833,19 @@ Item {
                                                 color: kFineDec.containsMouse ? Theme.bgHover : Theme.bgPanel
                                                 border.color: Theme.borderSubtle
                                                 border.width: 1
-                                                Text { anchors.centerIn: parent; text: "--"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS }
+                                                // UI-review fix (2026-12-19): the
+                                                // minus glyph was a double hyphen
+                                                // ("--"); a proper minus reads
+                                                // correctly and carries an
+                                                // accessible name.
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    text: "−"
+                                                    color: Theme.textSecondary
+                                                    font.pixelSize: Theme.fontSizeXS
+                                                }
+                                                Accessible.name: qsTr("减小")
+                                                Accessible.role: Accessible.Button
                                                 HoverHandler { id: kFineDec }
                                                 TapHandler { onTapped: root.adjustPrimaryValue(-0.001) }
                                             }
@@ -865,7 +907,16 @@ Item {
                                                 color: nFineDec.containsMouse ? Theme.bgHover : Theme.bgPanel
                                                 border.color: Theme.borderSubtle
                                                 border.width: 1
-                                                Text { anchors.centerIn: parent; text: "--"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS }
+                                                // UI-review fix (2026-12-19): "--" → "−"
+                                                // plus accessible name (同上).
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    text: "−"
+                                                    color: Theme.textSecondary
+                                                    font.pixelSize: Theme.fontSizeXS
+                                                }
+                                                Accessible.name: qsTr("减小")
+                                                Accessible.role: Accessible.Button
                                                 HoverHandler { id: nFineDec }
                                                 TapHandler { onTapped: root.adjustNozzleDiameter(-0.01) }
                                             }
@@ -1100,6 +1151,12 @@ Item {
                                             CxButton {
                                                 visible: root.calibrationVm.printerResultApplied
                                                          && root.calibrationVm.printerPresetTarget !== ""
+                                                         // UI-review fix (2026-12-19):
+                                                         // configVm may be null
+                                                         // (standalone/offline
+                                                         // instantiation) — guard
+                                                         // like the chip model at :1268.
+                                                         && root.configVm
                                                          && !root.configVm.presetIsReadOnly(root.calibrationVm.printerPresetTarget)
                                                 text: qsTr("保存打印机预设")
                                                 cxStyle: CxButton.Style.Primary
@@ -1112,6 +1169,7 @@ Item {
                                             CxButton {
                                                 visible: root.calibrationVm.printerResultApplied
                                                          && root.calibrationVm.printerPresetTarget !== ""
+                                                         && root.configVm
                                                          && root.configVm.presetIsReadOnly(root.calibrationVm.printerPresetTarget)
                                                 text: qsTr("另存为…")
                                                 cxStyle: CxButton.Style.Primary
@@ -1187,6 +1245,13 @@ Item {
                                                 Text {
                                                     anchors.left: parent.left
                                                     anchors.leftMargin: Theme.insetMD
+                                                    // UI-review fix (2026-12-19):
+                                                    // no right anchor — elide
+                                                    // never engaged and long
+                                                    // preset names ran past the
+                                                    // box edge.
+                                                    anchors.right: parent.right
+                                                    anchors.rightMargin: Theme.insetMD
                                                     anchors.verticalCenter: parent.verticalCenter
                                                     text: root.calibrationVm.selectedFilamentPreset
                                                     color: Theme.textPrimary
@@ -1315,7 +1380,10 @@ Item {
                             Text {
                                 visible: !root.isToleranceTest
                                 text: qsTr("Preview area - connect printer to see real data")
-                                color: Theme.bgHover
+                                // UI-review fix (2026-12-19): was
+                                // Theme.bgHover — a background token used as
+                                // text colour, nearly invisible on both themes.
+                                color: Theme.textTertiary
                                 font.pixelSize: Theme.fontSizeXS
                                 horizontalAlignment: Text.AlignHCenter
                                 width: parent.width

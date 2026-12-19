@@ -140,7 +140,13 @@ CxDialog {
                     }
                     Text {
                         text: modelData.status
-                        color: modelData.ok ? Theme.statusSuccess : Theme.textTertiary
+                        // UI-review fix (2026-12-19): failure rendered as a
+                        // neutral grey (textTertiary) — same weight as the
+                        // initial "N/A", easy to miss. A measured 失败 reads
+                        // as an error now; the untouched "N/A" stays neutral.
+                        color: modelData.ok ? Theme.statusSuccess
+                              : modelData.status === "N/A" ? Theme.textTertiary
+                                                           : Theme.statusError
                         font.pixelSize: Theme.fontSizeSM
                     }
                     // Per-row Regular test button (upstream rows carry a per
@@ -188,9 +194,21 @@ CxDialog {
                         text: root.logText
                         background: null
                         persistentSelection: false
+                        // UI-review fix (2026-12-19): the autoscroll gate
+                        // compared cursorPosition === length AFTER the new
+                        // text landed — appended text shifts neither unless
+                        // the caret already sits at the end, and a caret
+                        // parked at the old end fails the check, so the log
+                        // never followed. Track "was at bottom" across the
+                        // change instead.
+                        property bool _followTail: true
                         onTextChanged: {
-                            if (logArea.cursorPosition === logArea.length)
-                                logArea.cursorPosition = logArea.length
+                            if (_followTail) {
+                                cursorPosition = length
+                            }
+                        }
+                        onCursorPositionChanged: {
+                            _followTail = cursorPosition === length
                         }
                     }
                 }

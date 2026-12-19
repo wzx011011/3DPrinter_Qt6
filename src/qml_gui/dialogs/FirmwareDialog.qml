@@ -11,7 +11,9 @@ CxDialog {
     closePolicy: Popup.CloseOnEscape
     dialogTitle: qsTr("固件升级")
 
-    anchors.centerIn: Overlay.overlay
+    // UI-review fix (2026-12-19): redundant anchors.centerIn removed —
+    // centering comes from the CxDialog default (per-instance anchors on a
+    // popup can fight the shared centering helper).
     width: 460
     height: 210
 

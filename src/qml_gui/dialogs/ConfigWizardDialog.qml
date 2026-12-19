@@ -711,7 +711,14 @@ CxDialog {
                             readonly property var group: modelData
                             readonly property string modelName: group.model
 
-                            Layout.preferredWidth: 150
+                            // UI-review fix (2026-12-19): the fixed 150px cell
+                            // width overflowed 4 columns on narrow wizard pages
+                            // (horizontal scrollbar in the historical
+                            // wizard-covers capture). Cells now shrink with the
+                            // grid, capped at the upstream 150px.
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: 150
+                            Layout.minimumWidth: 0
                             // Top-align cells: GridLayout centers shorter
                             // cells vertically by default, which staggered
                             // the thumbnails across a row (upstream
@@ -850,7 +857,10 @@ CxDialog {
 
                 CxTextField {
                     id: tcProfileName
-                    Layout.preferredWidth: 8 * root.emUnit
+                    // UI-review fix (2026-12-19): 8 * emUnit = 80px clipped any
+                    // real profile name (and worse in de/fr); give the name
+                    // field usable width.
+                    Layout.preferredWidth: Math.max(180, 8 * root.emUnit)
                     enabled: root.customWanted
                     text: root.customProfileName
                     // KILL_FOCUS: empty input falls back to the previous value or
@@ -1049,8 +1059,11 @@ CxDialog {
                     CxTextField {
                         id: diamNozzleField
                         // DiamTextCtrl width = Field::def_width_thinner() * em
-                        // (ConfigWizard.cpp:1307-1321).
-                        width: 4 * root.emUnit
+                        // (ConfigWizard.cpp:1307-1321). UI-review fix
+                        // (2026-12-19): 4 * emUnit = 40px clipped the value
+                        // with padding and caret; 64px still matches the
+                        // thinner-field intent but fits "1.75" + caret.
+                        width: Math.max(64, 4 * root.emUnit)
                         leftPadding: 4
                         rightPadding: 4
                         text: root.nozzleDiameter
@@ -1100,7 +1113,8 @@ CxDialog {
                     }
                     CxTextField {
                         id: diamFilamField
-                        width: 4 * root.emUnit
+                        // UI-review fix (2026-12-19): 40px → min 64px (同上).
+                        width: Math.max(64, 4 * root.emUnit)
                         leftPadding: 4
                         rightPadding: 4
                         text: root.filamentDiameter

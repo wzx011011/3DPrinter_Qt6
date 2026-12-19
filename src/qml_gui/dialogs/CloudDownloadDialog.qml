@@ -22,28 +22,36 @@ CxDialog {
     closePolicy: Popup.NoAutoClose
 
     readonly property QtObject downloads: Backend ? Backend.modelDownloadService : null
+    // UI-review fix (2026-12-19): the dialog used to flash "下载完成" for a
+    // failed OR cancelled download and auto-close 400ms later. Track the
+    // terminal state from the service signals instead: success auto-closes,
+    // failure/cancel stay readable until the user closes.
+    property string lastError: ""
+    property bool lastCanceled: false
 
-    onOpened: progressTimer.restart()
-    // Self-close when the queue drains (success, failure or cancel — the
-    // failure toast rides the bridge/panel status surface in M5).
+    onOpened: {
+        lastError = ""
+        lastCanceled = false
+    }
+
     Connections {
         target: root.downloads
+        function onDownloadFailed(fileId, error) {
+            root.lastError = String(error || "")
+            root.lastCanceled = false
+        }
+        function onDownloadCanceled(fileId) {
+            root.lastCanceled = true
+            root.lastError = ""
+        }
         function onStateChanged() {
-            if (root.downloads && !root.downloads.busy && root.visible)
-                closeTimer.restart()
+            if (root.downloads && !root.downloads.busy && root.visible) {
+                if (!root.lastError && !root.lastCanceled)
+                    closeTimer.restart()
+            }
         }
     }
 
-    Timer {
-        id: progressTimer
-        interval: 200
-        repeat: true
-        running: false
-        onTriggered: if (root.downloads) root.downloads.progressPercent
-        // property-read poll keeps the binding honest for indeterminate
-        // totals (server without Content-Length); the signal path covers
-        // the normal case.
-    }
     Timer {
         id: closeTimer
         interval: 400
@@ -59,15 +67,24 @@ CxDialog {
 
         Label {
             Layout.fillWidth: true
-            text: root.downloads && root.downloads.busy
-                      ? qsTr("正在下载：%1").arg(root.downloads.currentName)
-                      : qsTr("下载完成")
-            color: Theme.textPrimary
+            text: {
+                if (root.downloads && root.downloads.busy)
+                    return qsTr("正在下载：%1").arg(root.downloads.currentName)
+                if (root.lastCanceled)
+                    return qsTr("已取消下载")
+                if (root.lastError.length > 0)
+                    return qsTr("下载失败：%1").arg(root.lastError)
+                return qsTr("下载完成")
+            }
+            color: !root.lastCanceled && root.lastError.length > 0
+                       ? Theme.statusError : Theme.textPrimary
             font.pixelSize: Theme.fontSizeMD
             elide: Text.ElideRight
+            wrapMode: Text.Wrap
         }
 
-        ProgressBar {
+        // UI-review fix (2026-12-19): bare ProgressBar → CxProgressBar.
+        CxProgressBar {
             Layout.fillWidth: true
             from: 0
             to: 100

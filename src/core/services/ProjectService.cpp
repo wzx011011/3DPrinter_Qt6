@@ -1914,6 +1914,8 @@ void ProjectService::clearProject()
 {
   if (loading_)
     cancelLoad();
+  if (m_parametricCadDeserializer)
+    m_parametricCadDeserializer({});
 
   projectName_.clear();
   modelCount_ = 0;

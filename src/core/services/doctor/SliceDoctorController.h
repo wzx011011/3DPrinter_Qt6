@@ -8,22 +8,29 @@
 //
 // Wiring (attach() from the composition root, one line):
 //   * 切前 (pre-slice): when a slice job starts (SliceService::slicingChanged
-//     -> true) the controller snapshots the CURRENT plate once on the GUI
-//     thread (meshes materialized exactly once into the payload, then moved
-//     through a shared_ptr — no second copy of large meshes) and runs
-//     SlicePreflight::run on the worker pool, concurrently with — never
-//     blocking — the slice worker. Re-slicing an unchanged plate reuses the
-//     stored payload's report (same geometry signature + config fingerprint,
-//     no mesh re-conversion).
+//     -> true) the controller takes ONLY cheap handles on the GUI thread —
+//     the engine's immutable, refcounted mesh pointers
+//     (shared_ptr<const TriangleMesh>) plus per-(instance, volume) matrices,
+//     zero vertex work — and the worker pool performs the single
+//     materialization (vertex transform into 按盘坐标 plate-local world
+//     space) and SlicePreflight::run, concurrently with — never blocking —
+//     the slice worker. 大模型不阻塞 GUI, meshes are never copied twice.
+//     Re-slicing an unchanged plate reuses the stored report (same per-plate
+//     geometry signature + print identity + config fingerprint), so an
+//     unchanged plate is never re-materialized.
 //   * 切后 (post-slice): on plateSliceCompleted the controller audits the
 //     produced G-code file on the worker (GCodeProcessAudit, read-only open,
 //     pure statistics). The audit result NEVER blocks export/preview of the
 //     slice result it inspected.
-//   * 报告过期 / 换盘 / 重新切片: reports are keyed per plate and carry
-//     (geometrySignature, configFingerprint, resultId). Reads re-validate:
-//     a plate switch marks other-plate reports stale, geometry or config
-//     edits invalidate the pre-slice report, a re-slice supersedes the
-//     resultId of the stored audit. sliceResultCleared drops everything.
+//   * 报告过期 / 换盘 / 重排 / 重新切片: reports are keyed per plate and
+//     carry (platePrintIndex, geometrySignature, configFingerprint,
+//     resultId). Reads re-validate per plate — identity first (重排/删除),
+//     then the plate's own geometry signature, then the config fingerprint —
+//     so a plate is NOT marked stale merely for being non-current (非当前盘
+//     不误判过期), while any real edit invalidates the pre-slice report and a
+//     re-slice supersedes the stored audit's resultId.
+//     sliceResultCleared (user/project-initiated) and loadFinished drop
+//     everything and invalidate in-flight workers through the epoch.
 //   * Delivery: each completed cycle appends ONE "slice_report" card
 //     (Before/After) to the OFFLINE SliceDoctorViewModel — never to the AI
 //     conversation transcript. The store survives AI enable/disable and
@@ -39,7 +46,6 @@
 
 #include <QHash>
 #include <QObject>
-#include <QSet>
 #include <QString>
 #include <QVariantMap>
 
@@ -115,8 +121,10 @@ private:
   struct StoredReport
   {
     QVariantMap before;         ///< pre-slice section payload (empty = none)
-    bool beforeFromSliceStart = false;
     QVariantMap after;          ///< post-slice section payload (empty = none)
+    int printIndex = -1;        ///< stable plate identity at capture time
+                                ///< (ProjectService::platePrintIndex) — reorders
+                                ///< and deletions invalidate through it
     quint64 resultId = 0;       ///< audit key (SliceService::plateResultId)
     QString gcodePath;          ///< audited file (supersede/reuse checks)
     QString failureNote;        ///< recorded plateSliceFailed of the open cycle
@@ -139,9 +147,9 @@ private:
   ConfigViewModel *m_config = nullptr;
   AiViewModel *m_ai = nullptr;
 
-  QHash<int, StoredReport> m_reports;     ///< by plate index (latest wins)
-  QSet<int> m_preflightInFlight;
-  QSet<int> m_auditInFlight;
+  QHash<int, StoredReport> m_reports;     ///< keyed by stable printIndex, never by display order
+  QHash<int, quint64> m_preflightInFlight;
+  quint64 m_nextPreflight = 0;
   /// Per-plate audit generation: a newer completion supersedes an in-flight
   /// audit — the late worker result is dropped through the token instead of
   /// overwriting or double-publishing (同盘重切竞态).

@@ -43,7 +43,9 @@ Item {
                 Layout.fillWidth: true
                 spacing: 8
                 Text { text: qsTr("质量 / 速度"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS }
-                Slider {
+                // 2026-12-19 UI review (P1): the two bare QtQuick Sliders join
+                // the Cx system (peer gizmo panels already use CxSlider).
+                CxSlider {
                     id: qualitySlider
                     Layout.fillWidth: true
                     from: 0.0; to: 1.0
@@ -56,9 +58,12 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
+                // 2026-12-19 UI review (P1): the bilingual "(Adaptive)" /
+                // "(Smooth)" / "(Reset)" suffixes duplicated the catalog's
+                // job; labels are the zh source text now.
                 CxButton {
                     objectName: "vlhAdaptiveBtn"
-                    text: qsTr("自适应 (Adaptive)")
+                    text: qsTr("自适应")
                     compact: true
                     cxStyle: CxButton.Style.Primary
                     enabled: root.editorVm && root.editorVm.variableLayerHeightAvailable
@@ -66,7 +71,7 @@ Item {
                 }
                 CxButton {
                     objectName: "vlhSmoothBtn"
-                    text: qsTr("平滑 (Smooth)")
+                    text: qsTr("平滑")
                     compact: true
                     cxStyle: CxButton.Style.Secondary
                     enabled: root.editorVm && root.editorVm.variableLayerHeightAvailable
@@ -74,10 +79,15 @@ Item {
                 }
                 CxButton {
                     objectName: "vlhResetBtn"
-                    text: qsTr("重置 (Reset)")
+                    text: qsTr("重置")
                     compact: true
                     cxStyle: CxButton.Style.Danger
                     enabled: root.editorVm && root.editorVm.variableLayerHeightAvailable
+                    // 2026-12-19 UI review (P1): instead of a confirm dialog,
+                    // surface that the reset is an undoable profile command
+                    // (EditorVariableLayerHeight.cpp pushes VlhProfileCommand
+                    // "Reset layer height") — Ctrl+Z restores it.
+                    toolTipText: qsTr("恢复默认层高分布，可通过撤销（Ctrl+Z）恢复")
                     onClicked: root.editorVm.resetVariableLayerHeight()
                 }
             }
@@ -86,7 +96,7 @@ Item {
                 Layout.fillWidth: true
                 spacing: 8
                 Text { text: qsTr("平滑半径"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS }
-                Slider {
+                CxSlider {
                     id: smoothSlider
                     Layout.fillWidth: true
                     from: 1; to: 10; stepSize: 1
@@ -117,6 +127,12 @@ Item {
                     onHoverZChanged: requestPaint()
                     onWidthChanged: requestPaint()
                     onHeightChanged: requestPaint()
+                    // Theme tokens repainted live (the 2026-12-19 review fix
+                    // replaced four hardcoded hexes with Theme colors).
+                    Connections {
+                        target: Theme
+                        function onThemeChanged() { curve.requestPaint() }
+                    }
 
                     function xForHeight(h) {
                         const minH = Math.max(0.01, curve.minH)
@@ -135,10 +151,15 @@ Item {
                     onPaint: {
                         var ctx = getContext("2d")
                         ctx.clearRect(0, 0, width, height)
-                        ctx.fillStyle = "#1a1f26"
+                        // 2026-12-19 UI review (P1): the canvas painted four
+                        // hardcoded dark-theme hexes, so light mode showed a
+                        // near-black panel inside a light surface. Everything
+                        // resolves through Theme tokens now (the band data
+                        // color stays data-driven from the VM profile).
+                        ctx.fillStyle = Theme.bgPanel
                         ctx.fillRect(0, 0, width, height)
                         // nominal line
-                        ctx.strokeStyle = "#8892a0"
+                        ctx.strokeStyle = Theme.borderStrong
                         ctx.lineWidth = 1
                         ctx.beginPath()
                         const nx = xForHeight(defH)
@@ -150,19 +171,19 @@ Item {
                             const y1 = yForZ(b.zMax)
                             const y2 = yForZ(b.zMin)
                             const x = xForHeight(b.height)
-                            ctx.strokeStyle = b.color || "#66cc88"
+                            ctx.strokeStyle = b.color || Theme.accent
                             ctx.lineWidth = 2
                             ctx.beginPath()
                             ctx.moveTo(nx, (y1+y2)/2)
                             ctx.lineTo(x, (y1+y2)/2)
                             ctx.stroke()
-                            ctx.fillStyle = b.color || "#66cc88"
+                            ctx.fillStyle = b.color || Theme.accent
                             ctx.fillRect(Math.min(nx, x), y1, Math.max(2, Math.abs(x-nx)), Math.max(1, y2-y1))
                         }
                         // hover
                         if (hoverZ >= 0) {
                             const hy = yForZ(hoverZ)
-                            ctx.strokeStyle = "#ffffff"
+                            ctx.strokeStyle = Theme.textPrimary
                             ctx.lineWidth = 1
                             ctx.beginPath(); ctx.moveTo(0, hy); ctx.lineTo(width, hy); ctx.stroke()
                         }

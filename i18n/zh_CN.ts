@@ -8065,6 +8065,10 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <source>默认</source>
         <translation>默认</translation>
     </message>
+        <message>
+            <source>WebSocket</source>
+            <translation>WebSocket</translation>
+        </message>
 </context>
     <context>
         <name>MoveSlider</name>

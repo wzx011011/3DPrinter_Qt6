@@ -33,9 +33,16 @@ CxDialog {
     closePolicy: Popup.CloseOnEscape
 
     readonly property QtObject auth: Backend ? Backend.crealityAuthService : null
+    // UI-review fix (2026-12-19): no loading/failure feedback for the
+    // embedded page — track the WebEngine load state.
+    property bool pageLoading: false
 
     onOpened: {
         if (auth) auth.beginLogin()
+        // UI-review fix: a stale error from the previous session stayed
+        // visible when the dialog was reopened.
+        errorLabel.text = ""
+        errorLabel.visible = false
         // (Re)start from the library home every time the dialog opens; the
         // user completes login through the site's own 登录/注册 entry.
         webView.url = auth ? auth.loginUrl() : ""
@@ -70,6 +77,15 @@ CxDialog {
             wrapMode: Text.Wrap
         }
 
+        // UI-review fix: thin indeterminate strip while the page loads.
+        ProgressBar {
+            Layout.fillWidth: true
+            Layout.topMargin: root.pageLoading ? 0 : -6
+            height: root.pageLoading ? 3 : 0
+            visible: root.pageLoading
+            indeterminate: true
+        }
+
         WebEngineView {
             id: webView
             Layout.fillWidth: true
@@ -79,10 +95,23 @@ CxDialog {
 
             // SPA 会恢复上次滚动位置，把含 登录/注册 的页头留在视口外——
             // 每次加载完成强制回顶。
+            // UI-review fix (2026-12-19): LoadStarted/LoadFailed were
+            // unhandled — no progress feedback and page failures surfaced
+            // as a blank view with no explanation.
             onLoadingChanged: function (loadRequest) {
-                if (loadRequest.status === WebEngineView.LoadSucceededStatus)
+                if (loadRequest.status === WebEngineView.LoadStartedStatus) {
+                    root.pageLoading = true
+                } else if (loadRequest.status === WebEngineView.LoadSucceededStatus) {
+                    root.pageLoading = false
                     webView.runJavaScript("window.scrollTo(0, 0); "
                                           + "document.documentElement.scrollTop = 0;")
+                } else if (loadRequest.status === WebEngineView.LoadFailedStatus) {
+                    root.pageLoading = false
+                    errorLabel.text = qsTr("页面加载失败（%1）。可检查网络后重试，或使用下方系统浏览器打开。").arg(loadRequest.errorString)
+                    errorLabel.visible = true
+                } else {
+                    root.pageLoading = false
+                }
             }
 
             onNavigationRequested: function (request) {

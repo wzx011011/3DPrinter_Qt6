@@ -53,9 +53,20 @@ CadParametricService::CadParametricService(ProjectService *project,
   setProjectService(project);
 }
 
+void CadParametricService::invalidateCrossProjectState() {
+  // 工程上下文切换（3MF 加载 / 清空 / 换 ProjectService 实例）：一切在途
+  // 异步结果与暂存卡片都描述旧工程的盘与对象索引，写回去就是错绑。统一在
+  // 这里失效（拒绝过期请求），并把 epoch 推给尚未抵达的完成回调自查。
+  ++projectEpoch_;
+  cancelAsyncUpdate();
+  closeTimeline(false);
+  staged_.clear();
+}
+
 void CadParametricService::setProjectService(ProjectService *project) {
   if (project_ == project)
     return;
+  invalidateCrossProjectState();
   if (projectDestroyedConn_)
     disconnect(projectDestroyedConn_);
   if (project_)
@@ -298,12 +309,17 @@ void CadParametricService::setStagingHost(ICadStagingHost *host) {
 QString CadParametricService::stageBuildResult(const CadBuildResult &buildRes,
                                                const QString &script,
                                                int targetPlateIndex) {
-  Q_UNUSED(script);
   StagedCadBuild staged;
   staged.stagedId = QUuid::createUuid().toString(QUuid::WithoutBraces).left(12);
   staged.targetPlateIndex = targetPlateIndex;
+  if (project_ && targetPlateIndex >= 0)
+    staged.targetPrintIndex = project_->platePrintIndex(targetPlateIndex);
   staged.createdAtMs = QDateTime::currentMSecsSinceEpoch();
   staged.build = buildRes;
+  // The original script rides the staged card: placing it later registers a
+  // fully parametric record (PARAMS sliders + cad_update_params keep working
+  // exactly like the synchronous import path).
+  staged.script = script;
   // Offscreen 4-view snapshot straight from the STL artifact: the AI's
   // multimodal VLM self-check keeps working even though the model is NOT
   // imported onto any plate yet, and the confirmation card gets its
@@ -370,8 +386,25 @@ bool CadParametricService::placeStagedBuild(const QString &stagedId,
   }
 
   const StagedCadBuild staged = it.value();
+  // 拒绝失效请求：暂存的 STL 产物是会话内临时文件；缺失时该卡片永远无法
+  // 放置，直接丢弃而不是留下一个必然失败的入口。
+  if (staged.build.stlPath.isEmpty() || !QFileInfo::exists(staged.build.stlPath)) {
+    staged_.remove(stagedId);
+    lastError_ =
+        QStringLiteral("Staged CAD build artifacts are gone (temp files "
+                       "cleaned); the card was discarded");
+    emit lastErrorChanged();
+    emit stagedBuildResolved(stagedId, QStringLiteral("dismissed"));
+    return false;
+  }
+  const int target = project_ ? project_->plateIndexForPrintIndex(staged.targetPrintIndex) : -1;
+  if (!onNewPlate && target < 0) {
+    lastError_ = QStringLiteral("Original CAD target plate no longer exists");
+    emit lastErrorChanged();
+    return false;
+  }
   const int newIdx = stagingHost_->placeCadModelOnPlate(
-      staged.build.stlPath, staged.build.name, staged.targetPlateIndex,
+      staged.build.stlPath, staged.build.name, target,
       onNewPlate);
   if (newIdx < 0) {
     lastError_ = project_ ? project_->lastError()
@@ -384,9 +417,10 @@ bool CadParametricService::placeStagedBuild(const QString &stagedId,
 
   // Register the parametric record (renderStlQuadViews cache + recordsChanged)
   // and auto-start the step-by-step timeline replay -- registerRecord does
-  // both, exactly matching the synchronous import path.
-  const quint64 stableId = project_ ? project_->objectStableId(newIdx) : 0;
-  registerRecord(staged.build, staged.build.name, stableId, newIdx);
+  // both, exactly matching the synchronous import path. The ORIGINAL script
+  // rides the staged entry, so the placed object stays fully parametric.
+  const quint64 stableId = project_ ? project_->undoObjectId(newIdx) : 0;
+  registerRecord(staged.build, staged.script, stableId, newIdx);
 
   staged_.remove(stagedId);
   emit stagedBuildResolved(stagedId,
@@ -462,13 +496,21 @@ int CadParametricService::resolveObjectIndex(
     const CadParametricRecord &record) const {
   if (!project_)
     return -1;
+  // undoObjectId（而非裸 objectStableId）才是撤销深恢复后仍指向同一逻辑
+  // 对象的身份：restoreFullObjectSnapshot 会给恢复出的对象分配新裸 id，并
+  // 在 restoredObjectOrigins_ 里保留原 id 映射。
   if (record.stableId != 0) {
     const int n = project_->modelCount();
     for (int i = 0; i < n; ++i) {
-      if (project_->objectStableId(i) == record.stableId)
+      if (project_->undoObjectId(i) == record.stableId)
         return i;
     }
+    // 登记过的对象已删除（或被同名对象替换）：绝不允许按名字重绑——那会
+    // 把参数化重建写到无关对象上。宁缺毋滥，返回 -1。
+    return -1;
   }
+  // 没有 stableId 的记录（旧版持久化 / 外来文件）才允许名字兜底：
+  // 索引+名字，再退到唯一名字匹配（重名一律拒绝，避免错绑）。
   const QStringList names = project_->objectNames();
   if (record.lastObjectIndex >= 0 && record.lastObjectIndex < names.size() &&
       names.at(record.lastObjectIndex) == record.name) {
@@ -497,7 +539,7 @@ std::optional<CadParametricRecord> CadParametricService::recordForObject(
     int objectIndex) const {
   if (!project_ || objectIndex < 0 || objectIndex >= project_->modelCount())
     return std::nullopt;
-  const quint64 sid = project_->objectStableId(objectIndex);
+  const quint64 sid = project_->undoObjectId(objectIndex);
   if (sid != 0) {
     for (const QString &id : recordOrder_) {
       const CadParametricRecord &rec = records_.value(id);
@@ -527,9 +569,16 @@ QList<CadParametricRecord> CadParametricService::allRecords() const {
 }
 
 void CadParametricService::clearRecords() {
-  closeTimeline(false);
-  if (records_.isEmpty() && quadViewCache_.isEmpty())
+  // 换工程 / 清空记录：先失效跨工程状态（epoch、在途异步、暂存卡片），
+  // 再清记录本身。即使记录本来为空也必须执行——在途异步完成回调不看
+  // records_，只认 epoch 与 asyncGeneration。
+  const bool hadStaged = !staged_.isEmpty();
+  invalidateCrossProjectState();
+  if (records_.isEmpty() && quadViewCache_.isEmpty()) {
+    if (hadStaged)
+      emit recordsChanged();  // 暂存卡片被清也要让面板知道
     return;
+  }
   records_.clear();
   recordOrder_.clear();
   quadViewCache_.clear();
@@ -664,45 +713,65 @@ void CadParametricService::resetParamsToInitial(const QString &cadId) {
 QByteArray CadParametricService::serializeRecordsToJson() const {
   QList<CadParametricRecord> ordered;
   ordered.reserve(recordOrder_.size());
+  const QStringList names = project_ ? project_->objectNames() : QStringList{};
   for (const QString &id : recordOrder_) {
     const auto it = records_.constFind(id);
-    if (it != records_.constEnd())
-      ordered.append(it.value());
+    if (it == records_.constEnd())
+      continue;
+    auto rec = it.value();
+    rec.lastObjectIndex = resolveObjectIndex(rec);
+    if (project_ && rec.lastObjectIndex < 0)
+      continue;
+    if (rec.lastObjectIndex >= 0 && rec.lastObjectIndex < names.size())
+      rec.name = names.at(rec.lastObjectIndex);
+    ordered.append(rec);
   }
   return CadProjectPersistence::serializeRecordsJson(
       ordered,
-      [this](const CadParametricRecord &rec) -> std::optional<int> {
-        const int idx = resolveObjectIndex(rec);
-        if (project_ && idx < 0)
-          return std::nullopt;  // Skip deleted objects when saving 3MF.
-        return idx;
-      });
+      [](const CadParametricRecord &rec) { return rec.lastObjectIndex; });
 }
 
 int CadParametricService::restoreRecordsFromJson(const QByteArray &jsonBytes) {
-  clearRecords();
+  clearRecords();  // 顺带失效跨工程状态（epoch / 在途异步 / 暂存卡片）
   QList<CadParametricRecord> parsed;
   if (!CadProjectPersistence::parseRecordsJson(jsonBytes, &parsed))
     return 0;
   int restored = 0;
   for (CadParametricRecord &rec : parsed) {
     if (project_) {
+      // 3MF 保存/加载保持 model.objects 顺序（写入按对象表顺序产出
+      // <object> 元素，读取按文档顺序 add_object），而保存侧的 objectIndex
+      // 是按 stableId 精确解析的——因此同工程重开时保存的索引就是权威绑
+      // 定，即使对象被改名或与他人重名也能各归各位（双同名不同网格不串）。
+      // 名字匹配只兜底索引越界的异常文件，且仅接受唯一名字。
       int matchedIdx = -1;
       const QStringList names = project_->objectNames();
-      if (rec.lastObjectIndex >= 0 && rec.lastObjectIndex < names.size() &&
-          names.at(rec.lastObjectIndex) == rec.name) {
+      if (rec.lastObjectIndex >= 0 && rec.lastObjectIndex < names.size()) {
+        // Old sidecars may reference a slot now occupied by another object.
+        if (names.at(rec.lastObjectIndex) != rec.name)
+          continue;
         matchedIdx = rec.lastObjectIndex;
       } else {
+        int matchCount = 0;
         for (int i = 0; i < names.size(); ++i) {
           if (names.at(i) == rec.name) {
             matchedIdx = i;
-            break;
+            ++matchCount;
           }
         }
+        if (matchCount != 1)
+          matchedIdx = -1;
       }
       if (matchedIdx >= 0) {
         rec.lastObjectIndex = matchedIdx;
-        rec.stableId = project_->objectStableId(matchedIdx);
+        // 跨进程的旧 stableId 不可信（id 计数器每进程重置），一律用当前
+        // 工程的 undoObjectId 重写；名字跟随对象，保持改名后的显示与兜底
+        // 匹配一致。
+        rec.stableId = project_->undoObjectId(matchedIdx);
+        if (!names.at(matchedIdx).isEmpty())
+          rec.name = names.at(matchedIdx);
+      } else {
+        continue;  // Never let an ambiguous record bind to a future object.
       }
     }
 
@@ -712,6 +781,8 @@ int CadParametricService::restoreRecordsFromJson(const QByteArray &jsonBytes) {
   }
   if (restored > 0)
     emit recordsChanged();
+  if (restored < parsed.size())
+    emit restoreIncomplete(int(parsed.size()) - restored);
   return restored;
 }
 

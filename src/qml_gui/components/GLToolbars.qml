@@ -56,6 +56,15 @@ Item {
     // editor on this signal.
     signal layersEditingRequested()
 
+    // 2026-12-19 UI review (P0): the fit-by-scale fallback had no floor, so a
+    // 1100px window with the AI sidebar open scaled the strip to ~0.3x
+    // (13px icons, unusable hit targets). Upstream guards only the degenerate
+    // case (GLCanvas3D.cpp:10223 "for protect"), but its window has no
+    // overlay occupying the canvas. The strip now floors at 0.8 (32px
+    // buttons) and the surplus scrolls horizontally inside the visible area
+    // instead of shrinking the artwork further.
+    readonly property real minToolbarScale: 0.8
+
     function canUseGizmo(mode) {
         return !!root.editorVm && ((root.editorVm.availableGizmoMask & (1 << mode)) !== 0)
     }
@@ -65,8 +74,12 @@ Item {
     }
 
     function gizmoTip(text, mode) {
+        // The "tool unusable" reason is only meaningful when the tool can't
+        // activate. canUseGizmo reads the same VM gate whose "Ready" status
+        // gizmoStatusText encodes, so the tooltip never string-compares the
+        // backend's English literal (it broke under translation).
         var status = root.gizmoStatus(mode)
-        return status === "Ready" ? text : text + " - " + status
+        return root.canUseGizmo(mode) ? text : text + " - " + status
     }
 
     function activateGizmo(mode) {
@@ -181,16 +194,28 @@ Item {
         }
     }
 
+    // 2026-12-19 W8 capture review (P0): the overflow indicator. The stock
+    // attached ScrollBar was AsNeeded + transient — it only paints during an
+    // active drag and the strip is click-driven, so a clipped strip showed no
+    // affordance at all (viewport_prepare_1100x720_ai.png). The viewport is
+    // now the strip height plus a transparent 12px band reserved below the
+    // capsule: the indicator lives in that band, so it never covers a button
+    // and the canvas clicks pass straight through the empty area. The strip
+    // Rectangle itself stays viewportToolbarHeight (58).
+    readonly property int scrollIndicatorZone: 12
+
     // The single floating strip: upstream nine-button main toolbar, then the
     // separator toolbar (GLCanvas3D.cpp:6938 _init_separator_toolbar), then
-    // the gizmo row.
-    Rectangle {
-        id: viewportActionToolbar
-        objectName: "prepareActionToolbar"
-        // GLCanvas3D::_check_and_update_toolbar_icon_scale fits the whole
-        // row to the available canvas. Scale hit targets with the artwork.
-        transformOrigin: Item.Top
-        scale: Math.min(1, Math.max(0, root.width - 16 - root.rightOverlayWidth) / width)
+    // the gizmo row. The Flickable hosts the strip inside the visible area
+    // (viewport minus the AI chat overlay): up to the 0.8 scale floor the
+    // strip keeps the upstream fit-to-canvas behavior
+    // (GLCanvas3D::_check_and_update_toolbar_icon_scale); past the floor the
+    // surplus scrolls instead of shrinking icons into unusable targets.
+    Flickable {
+        id: toolbarFlick
+        // 2026-12-19 UI review (P0): visible-viewport probe carrier for the
+        // shell's toolbar reachability checks.
+        objectName: "prepareToolbarViewport"
         anchors.top: parent.top
         anchors.topMargin: 8
         anchors.horizontalCenter: parent.horizontalCenter
@@ -198,12 +223,65 @@ Item {
         // anchor center left by half the overlay lands the strip exactly in
         // the visible area's center (viewport minus the chat panel).
         anchors.horizontalCenterOffset: -root.rightOverlayWidth / 2
-        width: stripRow.implicitWidth + 16
-        height: root.viewportToolbarHeight
-        radius: Theme.radiusXL
-        border.width: 1
-        border.color: Theme.borderSubtle
-        color: root.actionToolbarSurface
+        width: Math.max(0, Math.min(root.width - 16,
+                                    root.width - 16 - root.rightOverlayWidth))
+        height: root.viewportToolbarHeight + root.scrollIndicatorZone
+        contentHeight: height
+        // Displayed strip width drives both the scrollable extent and the
+        // centering slot; at least the viewport width so the strip centers
+        // when it fits.
+        contentWidth: Math.max(width, viewportActionToolbar.width * viewportActionToolbar.scale)
+        interactive: viewportActionToolbar.width * viewportActionToolbar.scale > width
+        flickableDirection: Flickable.HorizontalFlick
+        clip: true
+
+        // W8 capture review (P0): persistent while the strip overflows
+        // (AlwaysOn), styled from the theme's scrollbar tokens, and docked
+        // into the reserved transparent band below the capsule — never over
+        // the buttons.
+        ScrollBar.horizontal: ScrollBar {
+            id: stripScrollBar
+            policy: toolbarFlick.interactive ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+            height: 4
+            minimumSize: Math.min(1, 32 / Math.max(1, width))
+            background: Rectangle {
+                implicitHeight: 4
+                radius: 2
+                color: Theme.scrollBarTrackColor
+            }
+            contentItem: Rectangle {
+                radius: 2
+                color: stripScrollBar.pressed ? Theme.scrollBarHoverColor
+                                              : Theme.scrollBarColor
+            }
+        }
+
+        Rectangle {
+            id: viewportActionToolbar
+            objectName: "prepareActionToolbar"
+            // GLCanvas3D::_check_and_update_toolbar_icon_scale fits the whole
+            // row to the available canvas. Scale hit targets with the artwork.
+            transformOrigin: Item.Top
+            scale: width > 0
+                   ? Math.min(1, Math.max(root.minToolbarScale,
+                                          (root.width - 16 - root.rightOverlayWidth) / width))
+                   : 1
+            // Center the DISPLAYED strip inside the scrollable extent.
+            // transformOrigin Item.Top scales around the item's horizontal
+            // center, so the visual rect is x + W/2 ± W*scale/2: solving for
+            // a centered visual rect gives x = (contentWidth - W) / 2 (the
+            // scale term cancels; x itself may go negative, the visual rect
+            // never leaves [0, contentWidth], so scrolling reaches every
+            // button — the former scale-aware formula pinned the visual
+            // right edge at (contentWidth + W) / 2 and pushed the last
+            // buttons past the scrollable range).
+            x: (toolbarFlick.contentWidth - width) / 2
+            width: stripRow.implicitWidth + 16
+            height: root.viewportToolbarHeight
+            radius: Theme.radiusXL
+            border.width: 1
+            border.color: Theme.borderSubtle
+            color: root.actionToolbarSurface
 
         RowLayout {
             id: stripRow
@@ -297,14 +375,15 @@ Item {
                 onClicked: if (root.editorVm) root.editorVm.splitSelectedToParts()
             }
 
-            ActionToolButton {
-                iconName: "toolbar_variable_layer_height.svg"
-                toolTipText: root.editorVm && root.editorVm.hasSelection
-                             ? qsTr("Variable layer height")
-                             : qsTr("Select one or more objects")
-                enabled: root.editorVm && root.editorVm.hasSelection
-                onClicked: root.layersEditingRequested()
-            }
+            // 2026-12-19 UI review (P1): the former main-toolbar
+            // layersediting duplicate of the gizmo-row Variable layer height
+            // button is consolidated onto the gizmo-row carrier below — it
+            // had no active-state highlight while the editor was open, so the
+            // two entries could disagree on which one was "on". Upstream
+            // keeps layersediting on the main toolbar (GLCanvas3D.cpp:
+            // 6970-6990), but its main and gizmo toolbars never render the
+            // same tool twice; the Qt6 strip does now that the gizmo row
+            // carries the real layer-height editor mode.
 
             // Upstream separator toolbar between the main toolbar and the
             // gizmo row (GLCanvas3D.cpp:6938-6984; the gizmo overlay x
@@ -321,8 +400,12 @@ Item {
             // PrepareContextMenus.qml. P3 (2026-10-15) registered FuzzySkin
             // (hpp:82): mode 20 routes to the per-object fuzzy_skin config
             // channel (EditorViewModel fuzzySkin* API, upstream
-            // GLGizmoFuzzySkin.cpp:326-359); the facet-painting half is not
-            // ported, so the mode renders no overlay yet. Assembly (hpp:87)
+            // GLGizmoFuzzySkin.cpp:326-359). W8 review (2026-12-19) added the
+            // PrepareFuzzySkinPanel — effective-mode read + the
+            // disabled-state enable link + the shared brush radius; the
+            // stroke half is live through the shared painter path
+            // (PrepareViewportBridge routes mode 20 to activePaintKind 3,
+            // MeshEditService writes fuzzy_skin_facets). Assembly (hpp:87)
             // and BrimEars (hpp:89) still have no Qt6 gizmo mode
             // (RhiViewport.h) -- registered gap, no fabricated buttons. The
             // former separate Text button duplicated the single upstream
@@ -355,6 +438,7 @@ Item {
             // registered in the strip after Emboss, matching upstream order.
             GizmoToolButton { toolId: GLViewport.GizmoBrimEars; textTip: qsTr("Brim ears") }
             GizmoToolButton { objectName: "prepareMeasureButton"; toolId: GLViewport.GizmoMeasure; textTip: qsTr("Measure") }
+        }
         }
     }
 

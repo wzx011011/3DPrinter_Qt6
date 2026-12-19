@@ -205,6 +205,10 @@ CxDialog {
     // Name + Factor K editable (160x24 inputs), Filament shown read-only,
     // K range validation + duplicate-name interception (:666-686).
     property int _editSrcIndex: -1
+    // UI-review fix (2026-12-19): identity snapshot (filament + name + K) of
+    // the record under edit, so a background history update can re-target the
+    // editor to the same row in the new list instead of silently closing it.
+    property var _editIdentity: null
     CxDialog {
         id: editEntryDialog
         dialogTitle: qsTr("编辑流动动力学校准")
@@ -317,6 +321,7 @@ CxDialog {
         var item = root._allItems[srcIndex]
         if (!item || !item.canEditK) return
         root._editSrcIndex = srcIndex
+        root._editIdentity = { filamentId: item.filamentId, name: item.name, k: item.kValue }
         editNameField.text = item.name
         editKField.text = item.kValue.toFixed(4)
         editFilamentText.text = root.calibrationVm
@@ -364,11 +369,36 @@ CxDialog {
     Connections {
         target: root.calibrationVm
         function onHistoryChanged() {
-            // New records prepend. An open editor would now target a different row.
-            if (editEntryDialog.visible)
-                editEntryDialog.close()
             root.writeFailed = false
             root.reloadHistory()
+            // UI-review fix (2026-12-19): an open editor used to be closed
+            // SILENTLY on any background history update (its index could
+            // shift when new records prepend). Re-target it to the same
+            // record — matched by the identity snapshot (filament + name +
+            // K) — and close only when that record really no longer exists.
+            // In-progress edits in the name/K fields are preserved.
+            if (editEntryDialog.visible) {
+                var found = -1
+                if (root._editIdentity) {
+                    for (var i = 0; i < root._allItems.length; ++i) {
+                        var it = root._allItems[i]
+                        if (it.filamentId === root._editIdentity.filamentId
+                                && it.name === root._editIdentity.name
+                                && Math.abs(it.kValue - root._editIdentity.k) < 1e-9) {
+                            found = i
+                            break
+                        }
+                    }
+                }
+                if (found >= 0 && root._allItems[found].canEditK) {
+                    root._editSrcIndex = found
+                    editFilamentText.text = root.calibrationVm
+                                            ? root.calibrationVm.historyFilamentName(found)
+                                            : root._allItems[found].filamentId
+                } else {
+                    editEntryDialog.close()
+                }
+            }
         }
         function onHistoryFilterChanged() { applyFilter() }
     }
@@ -396,10 +426,14 @@ CxDialog {
         return qsTr("成功获取校准历史记录（共 %1 条）").arg(root._allItems.length)
     }
 
-    // Fixed column widths shared by the header row and the delegates
+    // Fixed column widths shared by the header row and the delegates.
+    // UI-review fix (2026-12-19): the action column was 190px to fit three
+    // hard-52px buttons — "Löschen"/"Bearbeiten"/"Supprimer"/"Modifier"
+    // clipped in de/fr. Buttons are content-sized now and the column gets
+    // the headroom they need.
     readonly property int _filamentColWidth: 120
     readonly property int _kColWidth: 80
-    readonly property int _actionColWidth: 190
+    readonly property int _actionColWidth: 230
 
     contentItem: ColumnLayout {
         id: contentCol
@@ -412,7 +446,9 @@ CxDialog {
             CxButton {
                 text: qsTr("新建")
                 cxStyle: CxButton.Style.Primary
-                width: 64; height: 26
+                // UI-review fix (2026-12-19): drop the hardcoded width —
+                // CxButton sizes to its label, no more clipping.
+                height: 26
                 onClicked: newEntryDialog.open()
             }
             Item { Layout.fillWidth: true }
@@ -485,7 +521,9 @@ CxDialog {
         Rectangle {
             Layout.fillWidth: true
             height: 1
-            color: Theme.bgCard
+            // UI-review fix (2026-12-19): bgCard-on-bgCard separator was
+            // invisible; borders use the border token.
+            color: Theme.borderSubtle
             visible: root._historyItems.length > 0
         }
 
@@ -603,7 +641,7 @@ CxDialog {
                             text: qsTr("加载")
                             enabled: modelData.hasResult
                             cxStyle: CxButton.Style.Secondary
-                            width: 52; height: 24
+                            height: 24
                             toolTipText: qsTr("将此记录载入校准参数")
                             onClicked: {
                                 // index = the record's index in the full
@@ -617,7 +655,7 @@ CxDialog {
                         CxButton {
                             text: qsTr("删除")
                             cxStyle: CxButton.Style.Danger
-                            width: 52; height: 24
+                            height: 24
                             onClicked: {
                                 var index = modelData.srcIndex
                                 root.writeFailed = !root.calibrationVm.deleteHistoryEntry(index)
@@ -627,7 +665,7 @@ CxDialog {
                             text: qsTr("编辑")
                             enabled: modelData.canEditK
                             cxStyle: CxButton.Style.Primary
-                            width: 52; height: 24
+                            height: 24
                             onClicked: {
                                 var index = modelData.srcIndex
                                 root.openEditDialog(index)
@@ -642,7 +680,8 @@ CxDialog {
 
         // Footer with clear button
         Rectangle {
-            Layout.fillWidth: true; height: 1; color: Theme.bgCard
+            // UI-review fix (2026-12-19): bgCard-on-bgCard separator → border token.
+            Layout.fillWidth: true; height: 1; color: Theme.borderSubtle
             visible: root._historyItems.length > 0
         }
 
@@ -652,7 +691,9 @@ CxDialog {
 
             Text {
                 text: qsTr("共 %1 条记录").arg(root._historyItems.length)
-                color: Theme.borderActive
+                // UI-review fix (2026-12-19): borderActive (an interactive
+                // border token) as body text colour; use a text token.
+                color: Theme.textTertiary
                 font.pixelSize: Theme.fontSizeXS
             }
 

@@ -61,9 +61,19 @@ CxDialog {
         root.open()
     }
 
+    // The confirmed destructive action (shared by click + Enter/Return).
+    function runAction() {
+        if (root._action) {
+            try { root._action() } catch (e) { console.warn("ConfirmDialog action threw:", e) }
+        }
+        root.accept()
+    }
+
     onRejected: {
         root._action = null
     }
+
+    onAboutToShow: confirmButton.forceActiveFocus()
 
     ColumnLayout {
         anchors.fill: parent
@@ -91,14 +101,17 @@ CxDialog {
                 onClicked: root.reject()
             }
             CxButton {
+                id: confirmButton
+                // U17 (UI-review-helium P2): upstream focuses the default
+                // button so Enter confirms it (MsgDialog.cpp:186-187). The
+                // button takes active focus on open; Return/Enter then run
+                // the confirm action.
                 text: root.confirmText
                 cxStyle: root.destructive ? CxButton.Style.Danger : CxButton.Style.Primary
-                onClicked: {
-                    if (root._action) {
-                        try { root._action() } catch (e) { console.warn("ConfirmDialog action threw:", e) }
-                    }
-                    root.accept()
-                }
+                activeFocusOnTab: true
+                onClicked: root.runAction()
+                Keys.onReturnPressed: root.runAction()
+                Keys.onEnterPressed: root.runAction()
             }
         }
     }

@@ -647,6 +647,10 @@ zu assemble sie together.</translation>
             <source>对象: %1</source>
             <translation>Objekt: %1</translation>
         </message>
+        <message>
+            <source>确定要删除选中的对象吗？可通过撤销（%1）恢复。</source>
+            <translation>Ausgewählte Objekte löschen? Dies lässt sich rückgängig machen (%1).</translation>
+        </message>
     </context>
     <context>
         <name>BBLTopbar</name>
@@ -925,12 +929,12 @@ zu assemble sie together.</translation>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="850" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="978" />
             <source>切片单盘</source>
-            <translation>Schneiden Einzel Platte</translation>
+            <translation>Platte slicen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="923" />
             <source>导出G-code文件</source>
-            <translation>Exportieren G-Code Datei</translation>
+            <translation>G-Code exportieren</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="983" />
@@ -940,7 +944,7 @@ zu assemble sie together.</translation>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="993" />
             <source>导出 G-code 文件</source>
-            <translation>Exportieren G-Code Datei</translation>
+            <translation>G-Code exportieren</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="998" />
@@ -1240,7 +1244,7 @@ zu assemble sie together.</translation>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="1486" />
             <source>插件管理...</source>
-            <translation>Plugin Management…</translation>
+            <translation>Plugins verwalten…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="1490" />
@@ -1377,6 +1381,74 @@ zu assemble sie together.</translation>
             <location filename="../src/qml_gui/BBLTopbar.qml" line="1599" />
             <source>Zip (*.zip)</source>
             <translation>Zip (*.zip)</translation>
+        </message>
+        <message>
+            <source>导入 STL</source>
+            <translation>STL importieren</translation>
+        </message>
+        <message>
+            <source>导入 3MF</source>
+            <translation>3MF importieren</translation>
+        </message>
+        <message>
+            <source>导入 STEP</source>
+            <translation>STEP importieren</translation>
+        </message>
+        <message>
+            <source>导入压缩包...</source>
+            <translation>Archiv importieren...</translation>
+        </message>
+        <message>
+            <source>导出 G-code</source>
+            <translation>G-Code exportieren</translation>
+        </message>
+        <message>
+            <source>导出模型</source>
+            <translation>Modell exportieren</translation>
+        </message>
+        <message>
+            <source>平板视图</source>
+            <translation>Plattenansicht</translation>
+        </message>
+        <message>
+            <source>校准中心</source>
+            <translation>Kalibrierzentrum</translation>
+        </message>
+        <message>
+            <source>后端不可用</source>
+            <translation>Backend nicht verfügbar</translation>
+        </message>
+        <message>
+            <source>导入 OBJ</source>
+            <translation>OBJ importieren</translation>
+        </message>
+        <message>
+            <source>导入 AMF</source>
+            <translation>AMF importieren</translation>
+        </message>
+        <message>
+            <source>全部对象导出为 STL...</source>
+            <translation>Alle Objekte als STL exportieren...</translation>
+        </message>
+        <message>
+            <source>全部对象导出为单个 DRC...</source>
+            <translation>Alle Objekte als einzelne DRC exportieren...</translation>
+        </message>
+        <message>
+            <source>全部对象导出为多个 DRC...</source>
+            <translation>Alle Objekte als mehrere DRCs exportieren...</translation>
+        </message>
+        <message>
+            <source>流道动力学</source>
+            <translation>Flussdynamik</translation>
+        </message>
+        <message>
+            <source>流量比</source>
+            <translation>Fließrate</translation>
+        </message>
+        <message>
+            <source>温度塔</source>
+            <translation>Temperaturturm</translation>
         </message>
     </context>
     <context>
@@ -1792,6 +1864,10 @@ zu assemble sie together.</translation>
             <location filename="../src/qml_gui/BackendContext.cpp" line="763" />
             <source>修复模型失败</source>
             <translation>Modellreparatur fehlgeschlagen</translation>
+        </message>
+        <message>
+            <source>无法确认 %1 条 CAD 记录对应的对象。已保留模型，未恢复这些记录的参数。</source>
+            <translation>%1 CAD-Einträge konnten keinen Objekten zugeordnet werden. Die Modelle bleiben ohne diese Parameter erhalten.</translation>
         </message>
     </context>
     <context>
@@ -2653,6 +2729,10 @@ Es keeps der Gerät performing bei sein best.</translation>
         <message>
             <source>点击下方按钮切换预设</source>
             <translation>Auf die Schaltfläche unten klicken, um die Voreinstellung zu wechseln</translation>
+        </message>
+        <message>
+            <source>减小</source>
+            <translation>Verringern</translation>
         </message>
     </context>
     <context>
@@ -4305,6 +4385,10 @@ Aktivieren Sie die erforderlichen Optionen unter Druckereinstellungen → Bewegu
 
 
 
+        <message>
+            <source>AI 切片助手</source>
+            <translation>KI-Slicing-Assistent</translation>
+        </message>
     </context>
     <context>
         <name>CloneDialog</name>
@@ -4366,6 +4450,14 @@ Aktivieren Sie die erforderlichen Optionen unter Druckereinstellungen → Bewegu
             <source>关闭</source>
             <translation>Schließen</translation>
         </message>
+        <message>
+            <source>已取消下载</source>
+            <translation>Download abgebrochen</translation>
+        </message>
+        <message>
+            <source>下载失败：%1</source>
+            <translation>Download fehlgeschlagen: %1</translation>
+        </message>
     </context>
     <context>
         <name>CommandPalette</name>
@@ -4378,6 +4470,10 @@ Aktivieren Sie die erforderlichen Optionen unter Druckereinstellungen → Bewegu
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/CommandPalette.qml" line="155" />
             <source>↑↓ 选择 · Enter 执行 · Esc 关闭</source>
             <translation>↑↓ Auswählen · Eingeben Apply · Esc Close</translation>
+        </message>
+        <message>
+            <source>未找到匹配命令</source>
+            <translation>Kein passender Befehl</translation>
         </message>
     </context>
     <context>
@@ -5102,6 +5198,10 @@ Aktivieren Sie die erforderlichen Optionen unter Druckereinstellungen → Bewegu
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/CrealityLoginDialog.qml" line="136" />
             <source>系统浏览器打开</source>
             <translation>Öffnen in System Browser</translation>
+        </message>
+        <message>
+            <source>页面加载失败（%1）。可检查网络后重试，或使用下方系统浏览器打开。</source>
+            <translation>Seite konnte nicht geladen werden (%1). Netzwerk prüfen und erneut versuchen, oder unten im Systembrowser öffnen.</translation>
         </message>
     </context>
     <context>
@@ -6930,6 +7030,14 @@ Zu hinzufügen Profile für mehr Drucker, gehen zu Drucker Auswahl</translation>
         <source>Scale instance</source>
         <translation>Scale Instanz</translation>
     </message>
+        <message>
+            <source>参数化模型已失效：原对象已删除或被同名对象替换</source>
+            <translation>Parametrisches Modell ist veraltet: das Originalobjekt wurde gelöscht oder durch ein gleichnamiges ersetzt</translation>
+        </message>
+        <message>
+            <source>%1 个三角面</source>
+            <translation>%1 Dreiecke</translation>
+        </message>
 </context>
     <context>
         <name>EnableLiteModeDialog</name>
@@ -7025,6 +7133,10 @@ Zu hinzufügen Profile für mehr Drucker, gehen zu Drucker Auswahl</translation>
             <source>关闭</source>
             <translation>Schließen</translation>
         </message>
+        <message>
+            <source>更多</source>
+            <translation>Mehr</translation>
+        </message>
     </context>
     <context>
         <name>ErrorToast</name>
@@ -7078,6 +7190,10 @@ Zu hinzufügen Profile für mehr Drucker, gehen zu Drucker Auswahl</translation>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/ErrorToast.qml" line="612" />
             <source>复制详情</source>
             <translation>Kopieren Details</translation>
+        </message>
+        <message>
+            <source>更多</source>
+            <translation>Mehr</translation>
         </message>
     </context>
     <context>
@@ -9883,6 +9999,50 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <source>默认</source>
         <translation>Standard</translation>
     </message>
+        <message>
+            <source>停止打印</source>
+            <translation>Druck stoppen</translation>
+        </message>
+        <message>
+            <source>确定要停止当前打印任务吗？打印将被中止。</source>
+            <translation>Aktuellen Druckauftrag stoppen? Der Druck wird abgebrochen.</translation>
+        </message>
+        <message>
+            <source>删除文件</source>
+            <translation>Datei löschen</translation>
+        </message>
+        <message>
+            <source>确定要从打印机的 SD 卡删除 %1 吗？此操作不可恢复。</source>
+            <translation>%1 von der SD-Karte des Druckers löschen? Dies kann nicht rückgängig gemacht werden.</translation>
+        </message>
+        <message>
+            <source>移除设备</source>
+            <translation>Gerät entfernen</translation>
+        </message>
+        <message>
+            <source>确定要从设备列表移除 %1 吗？此操作不会影响打印机本身。</source>
+            <translation>%1 aus der Geräteliste entfernen? Der Drucker selbst bleibt unbeeinflusst.</translation>
+        </message>
+        <message>
+            <source>热床温度</source>
+            <translation>Betttemperatur</translation>
+        </message>
+        <message>
+            <source>WebSocket</source>
+            <translation>WebSocket</translation>
+        </message>
+        <message>
+            <source>Moonraker 局域网连接（HTTP/WebSocket）</source>
+            <translation>Moonraker-LAN-Verbindung (HTTP/WebSocket)</translation>
+        </message>
+        <message>
+            <source>尚未连接</source>
+            <translation>Nicht verbunden</translation>
+        </message>
+        <message>
+            <source>截图</source>
+            <translation>Screenshot</translation>
+        </message>
 </context>
     <context>
         <name>MoveSlider</name>
@@ -10146,6 +10306,10 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
             <source>Send</source>
             <translation>Senden</translation>
         </message>
+        <message>
+            <source>没有在线设备，请先在设备页连接打印机。</source>
+            <translation>Keine Geräte online. Verbinden Sie zuerst einen Drucker auf der Geräteseite.</translation>
+        </message>
     </context>
     <context>
         <name>MultiMachineViewModel</name>
@@ -10276,6 +10440,24 @@ Instead von considering sie als multiple Objekte, should der Datei sein geladen 
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/MultipartPromptDialog.qml" line="68" />
             <source>No</source>
             <translation>Kein</translation>
+        </message>
+        <message>
+            <source>检测到多零件对象</source>
+            <translation>Mehrteiliges Objekt erkannt</translation>
+        </message>
+        <message>
+            <source>该文件包含多个位于不同高度的对象。
+是否不将其视为多个对象，而是作为含多个零件的单个对象载入？</source>
+            <translation>Diese Datei enthält mehrere Objekte auf unterschiedlichen Höhen.
+Statt als einzelne Objekte als ein Objekt mit mehreren Teilen laden?</translation>
+        </message>
+        <message>
+            <source>是</source>
+            <translation>Ja</translation>
+        </message>
+        <message>
+            <source>否</source>
+            <translation>Nein</translation>
         </message>
     </context>
     <context>
@@ -10640,6 +10822,10 @@ Instead von considering sie als multiple Objekte, should der Datei sein geladen 
 
 
 
+        <message>
+            <source>打印盘已重排或已删除</source>
+            <translation>Platten wurden umgeordnet oder gelöscht</translation>
+        </message>
     </context>
     <context>
         <name>OWzx::TextureDisplacementService</name>
@@ -11015,7 +11201,7 @@ Instead von considering sie als multiple Objekte, should der Datei sein geladen 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="51" />
             <source>墙壁和表面</source>
-            <translation>Walls und Surfaces</translation>
+            <translation>Wände und Oberflächen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="52" />
@@ -12418,7 +12604,7 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="902" />
             <source>插件管理…</source>
-            <translation>Plugin Management…</translation>
+            <translation>Plugins verwalten…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="906" />
@@ -12443,7 +12629,7 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="929" />
             <source>文件关联和单实例运行依赖未迁移的平台服务，当前不可用。</source>
-            <translation>Datei associations und single-instance running depend auf unmigrated platform services und sind derzeit unavailable.</translation>
+            <translation>Dateizuordnungen und der Betrieb mit nur einer Instanz sind derzeit nicht verfügbar. Die erforderlichen Plattformdienste fehlen noch.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="941" />
@@ -12759,6 +12945,46 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
         <source>设备后端</source>
         <translation>Geräte-Backend</translation>
     </message>
+        <message>
+            <source>键盘打开 Speed Dial（命令面板）</source>
+            <translation>Speed Dial (Befehlspalette) per Tastatur öffnen</translation>
+        </message>
+        <message>
+            <source>网格变更后保留涂装</source>
+            <translation>Bemalung nach Mesh-Änderung beibehalten</translation>
+        </message>
+        <message>
+            <source>深色</source>
+            <translation>Dunkel</translation>
+        </message>
+        <message>
+            <source>浅色 (默认)</source>
+            <translation>Hell (Standard)</translation>
+        </message>
+        <message>
+            <source>API 端点无效：请填写完整的服务地址（协议 + 主机，如 http://localhost:11434/v1）。修正前无法填写 API Key。</source>
+            <translation>Ungültiger API-Endpunkt: vollständige Dienstadresse angeben (Schema + Host, z. B. http://localhost:11434/v1). Vorher kann kein API-Key eingetragen werden.</translation>
+        </message>
+        <message>
+            <source>关于 EmberSlice</source>
+            <translation>Über EmberSlice</translation>
+        </message>
+        <message>
+            <source>EmberSlice 是基于 OrcaSlicer 上游基线的 Qt6 桌面切片软件。完整的版本信息、运行时环境与开源组件清单见「关于」对话框。</source>
+            <translation>EmberSlice ist ein Qt6-Desktop-Slicer auf Basis des OrcaSlicer-Upstreams. Vollständige Versionsinformationen, Laufzeitumgebung und Open-Source-Komponenten finden Sie im Dialog „Über“.</translation>
+        </message>
+        <message>
+            <source>打开关于对话框…</source>
+            <translation>Über-Dialog öffnen...</translation>
+        </message>
+        <message>
+            <source>当前版本：%1</source>
+            <translation>Aktuelle Version: %1</translation>
+        </message>
+        <message>
+            <source>✓ 已保存</source>
+            <translation>✓ Gespeichert</translation>
+        </message>
 </context>
     <context>
         <name>PrepareContextMenus</name>
@@ -13807,6 +14033,26 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
             <source>(Ctrl+Shift+X)</source>
             <translation>(Strg+Umschalt+X)</translation>
         </message>
+        <message>
+            <source>插销</source>
+            <translation>Stift</translation>
+        </message>
+        <message>
+            <source>销钉</source>
+            <translation>Dübel</translation>
+        </message>
+        <message>
+            <source>卡扣</source>
+            <translation>Schnappverschluss</translation>
+        </message>
+        <message>
+            <source>棱柱</source>
+            <translation>Prisma</translation>
+        </message>
+        <message>
+            <source>棱台</source>
+            <translation>Kegelstumpf</translation>
+        </message>
     </context>
     <context>
         <name>PrepareDialogHosts</name>
@@ -13986,6 +14232,14 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareEmbossAndTextPanels.qml" line="257" />
             <source>导入 SVG</source>
             <translation>SVG importieren</translation>
+        </message>
+        <message>
+            <source>应用</source>
+            <translation>Anwenden</translation>
+        </message>
+        <message>
+            <source>(输入文本后点应用)</source>
+            <translation>(nach der Texteingabe auf Anwenden klicken)</translation>
         </message>
     </context>
     <context>
@@ -14505,6 +14759,10 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareMeasureAndMeshPanels.qml" line="710" />
             <source>（需 SLA 切片配置）</source>
             <translation>(SLA-Slice-Konfiguration erforderlich)</translation>
+        </message>
+        <message>
+            <source>Shift = 点测量</source>
+            <translation>Shift = Punkt messen</translation>
         </message>
     </context>
     <context>
@@ -15709,6 +15967,38 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
 
 
 
+        <message>
+            <source>确定要删除选中的对象吗？可通过撤销（%1）恢复。</source>
+            <translation>Ausgewählte Objekte löschen? Dies lässt sich rückgängig machen (%1).</translation>
+        </message>
+        <message>
+            <source>确定要删除该平板吗？其上对象将一并移除，可通过撤销（%1）恢复。</source>
+            <translation>Diese Platte löschen? Ihre Objekte werden mit entfernt; Rückgängig stellt sie wieder her (%1).</translation>
+        </message>
+        <message>
+            <source>确定要清空该平板上的全部对象吗？可通过撤销（%1）恢复。</source>
+            <translation>Alle Objekte von dieser Platte entfernen? Rückgängig stellt sie wieder her (%1).</translation>
+        </message>
+        <message>
+            <source>移除当前平板（若非最后一个）</source>
+            <translation>Aktuelle Platte entfernen (außer es ist die letzte)</translation>
+        </message>
+        <message>
+            <source>自动摆放当前平板上的对象</source>
+            <translation>Objekte auf der aktuellen Platte automatisch platzieren</translation>
+        </message>
+        <message>
+            <source>排列当前平板上的对象</source>
+            <translation>Objekte auf der aktuellen Platte anordnen</translation>
+        </message>
+        <message>
+            <source>自定义当前平板</source>
+            <translation>Aktuelle Platte anpassen</translation>
+        </message>
+        <message>
+            <source>将该平板移到最前</source>
+            <translation>Diese Platte nach vorn verschieben</translation>
+        </message>
     </context>
     <context>
         <name>SliceDoctorPanel</name>
@@ -15930,6 +16220,22 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePaintPanels.qml" line="612" />
             <source>清除分段</source>
             <translation>Segmentierung löschen</translation>
+        </message>
+        <message>
+            <source>清除全部缝线</source>
+            <translation>Alle Nähte löschen</translation>
+        </message>
+        <message>
+            <source>确定要清除当前对象的全部缝线数据吗？可通过撤销（Ctrl+Z）恢复。</source>
+            <translation>Alle Nahtdaten des aktuellen Objekts löschen? Dies lässt sich rückgängig machen (Ctrl+Z).</translation>
+        </message>
+        <message>
+            <source>清除全部分段</source>
+            <translation>Alle Segmente löschen</translation>
+        </message>
+        <message>
+            <source>确定要清除当前对象的全部多色分段数据吗？可通过撤销（Ctrl+Z）恢复。</source>
+            <translation>Alle Mehrfarben-Segmentdaten des aktuellen Objekts löschen? Dies lässt sich rückgängig machen (Ctrl+Z).</translation>
         </message>
     </context>
     <context>
@@ -16517,6 +16823,26 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
             <source>颜色映射</source>
             <translation>Farbzuordnung</translation>
         </message>
+        <message>
+            <source>删除纹理层</source>
+            <translation>Texturebene löschen</translation>
+        </message>
+        <message>
+            <source>确定要删除纹理层“%1”吗？其已绘制数据与 UV 设置将一并移除。</source>
+            <translation>Texturebene „%1“ löschen? Bemalung und UV-Einstellungen werden ebenfalls entfernt.</translation>
+        </message>
+        <message>
+            <source>笔刷半径</source>
+            <translation>Pinselradius</translation>
+        </message>
+        <message>
+            <source>图层设置</source>
+            <translation>Ebeneneinstellungen</translation>
+        </message>
+        <message>
+            <source>绘制蒙版</source>
+            <translation>Maske malen</translation>
+        </message>
     </context>
     <context>
         <name>PrepareTransformPanels</name>
@@ -16660,6 +16986,50 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="602" />
             <source> | %1 errors repaired</source>
             <translation>| %1 Fehler repariert</translation>
+        </message>
+        <message>
+            <source>Y前</source>
+            <translation>Y vorn</translation>
+        </message>
+        <message>
+            <source>Y中</source>
+            <translation>Y Mitte</translation>
+        </message>
+        <message>
+            <source>Y后</source>
+            <translation>Y hinten</translation>
+        </message>
+        <message>
+            <source>Y分布</source>
+            <translation>Y verteilen</translation>
+        </message>
+        <message>
+            <source>Z底</source>
+            <translation>Z unten</translation>
+        </message>
+        <message>
+            <source>Z中</source>
+            <translation>Z Mitte</translation>
+        </message>
+        <message>
+            <source>Z顶</source>
+            <translation>Z oben</translation>
+        </message>
+        <message>
+            <source>Z分布</source>
+            <translation>Z verteilen</translation>
+        </message>
+        <message>
+            <source>(F)</source>
+            <translation>(F)</translation>
+        </message>
+        <message>
+            <source> | %1 条非流形边</source>
+            <translation> | %1 nicht-mannigfaltige Kanten</translation>
+        </message>
+        <message>
+            <source> | %1 处已自动修复</source>
+            <translation> | %1 automatisch repariert</translation>
         </message>
     </context>
     <context>
@@ -17366,6 +17736,22 @@ Note: nach closing dies Dialog, der newly geändert Profil wird sein ausgewählt
         <message>
             <source>分析</source>
             <translation>Analysieren</translation>
+        </message>
+        <message>
+            <source>展开侧栏</source>
+            <translation>Expand Sidebar</translation>
+        </message>
+        <message>
+            <source>折叠面板</source>
+            <translation>Panel ausblenden</translation>
+        </message>
+        <message>
+            <source>展开面板</source>
+            <translation>Panel einblenden</translation>
+        </message>
+        <message>
+            <source>显示 / 隐藏 G-code 窗口</source>
+            <translation>G-Code-Fenster ein-/ausblenden</translation>
         </message>
     </context>
     <context>
@@ -18415,6 +18801,38 @@ Note that saving wird overwrite der aktuell preset.</translation>
         <message>
             <source>大小</source>
             <translation>Größe</translation>
+        </message>
+        <message>
+            <source>类型</source>
+            <translation>Typ</translation>
+        </message>
+        <message>
+            <source>目录</source>
+            <translation>Ordner</translation>
+        </message>
+        <message>
+            <source>文件</source>
+            <translation>Datei</translation>
+        </message>
+        <message>
+            <source>格式</source>
+            <translation>Format</translation>
+        </message>
+        <message>
+            <source>所属项目</source>
+            <translation>Zugehöriges Projekt</translation>
+        </message>
+        <message>
+            <source>未保存</source>
+            <translation>Nicht gespeichert</translation>
+        </message>
+        <message>
+            <source>路径</source>
+            <translation>Pfad</translation>
+        </message>
+        <message>
+            <source>修改时间</source>
+            <translation>Geändert</translation>
         </message>
     </context>
     <context>
@@ -20853,6 +21271,24 @@ Hinweis: FlashAir mit Firmware 2.00.02 oder neuer und aktivierter Upload-Funktio
             <source>Close</source>
             <translation>Schließen</translation>
         </message>
+        <message>
+            <source>对象超出热床</source>
+            <translation>Objekte außerhalb des Druckbetts</translation>
+        </message>
+        <message>
+            <source>检测到部分对象位于热床打印范围之外。是否将它们移动到打印板中心？
+超出范围的对象无法正常切片，也可能导致打印越界。</source>
+            <translation>Einige Objekte liegen außerhalb des druckbaren Bettbereichs. In die Mitte der Platte verschieben?
+Außerhalb liegende Objekte lassen sich nicht korrekt slicen und können über die Platte hinauslaufen.</translation>
+        </message>
+        <message>
+            <source>居中对象</source>
+            <translation>Objekte zentrieren</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>Abbrechen</translation>
+        </message>
     </context>
     <context>
         <name>SavePresetDialog</name>
@@ -21366,6 +21802,10 @@ Bitte note that saving wird overwrite der aktuell preset.</translation>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/SelectPlateRail.qml" line="188" />
             <source>切片失败</source>
             <translation>Schneiden fehlgeschlagen</translation>
+        </message>
+        <message>
+            <source>切片进行中</source>
+            <translation>Slicing läuft</translation>
         </message>
     </context>
     <context>
@@ -22362,6 +22802,62 @@ Setzen es zu 100% zu aktivieren Firmware retraction?</translation>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/StepMeshDialog.qml" line="241" />
             <source>Cancel</source>
+            <translation>Abbrechen</translation>
+        </message>
+        <message>
+            <source>STEP 导入参数</source>
+            <translation>STEP-Importparameter</translation>
+        </message>
+        <message>
+            <source>请输入有效值（0.001 &lt; 线性偏差 &lt; 0.1）</source>
+            <translation>Gültigen Wert eingeben (0.001 &lt; lineare Abweichung &lt; 0.1)</translation>
+        </message>
+        <message>
+            <source>请输入有效值（0.01 &lt; 角度偏差 &lt; 1.0）</source>
+            <translation>Gültigen Wert eingeben (0.01 &lt; Winkelabweichung &lt; 1.0)</translation>
+        </message>
+        <message>
+            <source>更小的线性和角度偏差会带来更高的转换质量，但会增加处理时间。</source>
+            <translation>Kleinere lineare und Winkelabweichungen liefern eine höhere Konvertierungsqualität, verlängern aber die Bearbeitungszeit.</translation>
+        </message>
+        <message>
+            <source>Wiki 指南</source>
+            <translation>Wiki-Anleitung</translation>
+        </message>
+        <message>
+            <source>线性偏差</source>
+            <translation>Lineare Abweichung</translation>
+        </message>
+        <message>
+            <source>角度偏差</source>
+            <translation>Winkelabweichung</translation>
+        </message>
+        <message>
+            <source>将复合体与组合体拆分为多个对象</source>
+            <translation>Verbünde und Zusammenführungen in einzelne Objekte aufteilen</translation>
+        </message>
+        <message>
+            <source>三角面片数</source>
+            <translation>Dreieckszahl</translation>
+        </message>
+        <message>
+            <source>计算中，请稍候...</source>
+            <translation>Berechnung läuft, bitte warten...</translation>
+        </message>
+        <message>
+            <source>保存为默认设置</source>
+            <translation>Als Standard speichern</translation>
+        </message>
+        <message>
+            <source>不再显示</source>
+            <translation>Nicht mehr anzeigen</translation>
+        </message>
+        <message>
+            <source>确定</source>
+            <translation>OK</translation>
+        </message>
+        <message>
+            <source>取消</source>
             <translation>Abbrechen</translation>
         </message>
     </context>
@@ -25929,6 +26425,22 @@ Bitte Modell über das obere Menü importieren</translation>
             <source>重置 (Reset)</source>
             <translation>Zurücksetzen</translation>
         </message>
+        <message>
+            <source>自适应</source>
+            <translation>Adaptiv</translation>
+        </message>
+        <message>
+            <source>平滑</source>
+            <translation>Glätten</translation>
+        </message>
+        <message>
+            <source>重置</source>
+            <translation>Zurücksetzen</translation>
+        </message>
+        <message>
+            <source>恢复默认层高分布，可通过撤销（Ctrl+Z）恢复</source>
+            <translation>Standard-Schichthöhenverteilung wiederherstellen; dies lässt sich rückgängig machen (Ctrl+Z)</translation>
+        </message>
     </context>
     <context>
         <name>NewProjectPresetDialog</name>
@@ -26668,5 +27180,94 @@ Sie können den Wert von machine_max_acceleration_travel in der Konfiguration Ih
         <translation>Seite konnte nicht geladen werden</translation>
     </message>
 </context>
+    <context>
+        <name>DockableSidebar</name>
+        <message>
+            <source>展开侧栏</source>
+            <translation>Expand Sidebar</translation>
+        </message>
+    </context>
+    <context>
+        <name>ModelLibraryPanel</name>
+        <message>
+            <source>模型库页面加载失败（%1），可检查网络后重试。</source>
+            <translation>Modellbibliothek-Seite konnte nicht geladen werden (%1). Netzwerk prüfen und erneut versuchen.</translation>
+        </message>
+        <message>
+            <source>模型库</source>
+            <translation>Modellbibliothek</translation>
+        </message>
+        <message>
+            <source>模型下载失败：%1</source>
+            <translation>Modell-Download fehlgeschlagen: %1</translation>
+        </message>
+        <message>
+            <source>创想云登录已过期，请重新登录。</source>
+            <translation>Creality-Cloud-Anmeldung abgelaufen. Bitte neu anmelden.</translation>
+        </message>
+        <message>
+            <source>关闭模型库</source>
+            <translation>Modellbibliothek schließen</translation>
+        </message>
+    </context>
+    <context>
+        <name>PrepareFuzzySkinPanel</name>
+        <message>
+            <source>为该对象启用绘制模糊皮肤</source>
+            <translation>Bemalte raue Oberfläche für dieses Objekt aktivieren</translation>
+        </message>
+        <message>
+            <source>仅绘制</source>
+            <translation>Nur bemalte Bereiche</translation>
+        </message>
+        <message>
+            <source>全局预设</source>
+            <translation>Globales Profil</translation>
+        </message>
+        <message>
+            <source>半径:</source>
+            <translation>Radius:</translation>
+        </message>
+        <message>
+            <source>外轮廓</source>
+            <translation>Außenkontur</translation>
+        </message>
+        <message>
+            <source>孔</source>
+            <translation>Löcher</translation>
+        </message>
+        <message>
+            <source>对象覆盖</source>
+            <translation>Objekteinstellung</translation>
+        </message>
+        <message>
+            <source>所有墙</source>
+            <translation>Alle Wände</translation>
+        </message>
+        <message>
+            <source>未知</source>
+            <translation>Unbekannt</translation>
+        </message>
+        <message>
+            <source>模糊皮肤</source>
+            <translation>Raue Oberfläche</translation>
+        </message>
+        <message>
+            <source>生效模式: %1（%2）</source>
+            <translation>Aktiver Modus: %1 (%2)</translation>
+        </message>
+        <message>
+            <source>禁用</source>
+            <translation>Deaktiviert</translation>
+        </message>
+        <message>
+            <source>警告：模糊皮肤已禁用，绘制的模糊皮肤将不生效！</source>
+            <translation>Raue Oberfläche ist deaktiviert. Bemalte Bereiche bleiben ohne Wirkung.</translation>
+        </message>
+        <message>
+            <source>轮廓和孔</source>
+            <translation>Konturen und Löcher</translation>
+        </message>
+    </context>
 </TS>
 

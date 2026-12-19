@@ -178,7 +178,7 @@ Rectangle {
 
                     Text {
                         Layout.fillWidth: true
-                        text: qsTr("原生 C++ AI 切片助手")
+                        text: qsTr("AI 切片助手")
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontSizeLG
                         font.bold: true
@@ -243,16 +243,24 @@ Rectangle {
 
                     Repeater {
                         model: root.aiVm ? root.aiVm.suggestionPrompts : []
+                        // UI-review fix (2026-12-19): when the assistant is
+                        // unavailable (no API key / disabled), the chips looked
+                        // fully clickable — same tint, hover border, pointing
+                        // cursor — while the MouseArea silently ignored the
+                        // click. Dim them and drop the pointer cursor so the
+                        // disabled state reads before the click.
                         delegate: Rectangle {
                             id: suggestionCard
                             required property int index
                             required property var modelData
+                            readonly property bool _clickable: root.isAvailable && !root.isBusy
                             Layout.fillWidth: true
                             implicitHeight: suggestionText.implicitHeight + Theme.spacingMD * 2
                             radius: Theme.radiusMD
-                            color: suggestionMa.containsMouse ? Theme.bgHover : Theme.bgCard
+                            opacity: _clickable ? 1.0 : 0.45
+                            color: suggestionMa.containsMouse && _clickable ? Theme.bgHover : Theme.bgCard
                             border.width: 1
-                            border.color: suggestionMa.containsMouse ? Theme.borderActive : Theme.borderSubtle
+                            border.color: suggestionMa.containsMouse && _clickable ? Theme.borderActive : Theme.borderSubtle
 
                             Text {
                                 id: suggestionText
@@ -269,8 +277,8 @@ Rectangle {
                                 id: suggestionMa
                                 anchors.fill: parent
                                 hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                enabled: root.isAvailable && !root.isBusy
+                                cursorShape: suggestionCard._clickable ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                enabled: suggestionCard._clickable
                                 onClicked: root.sendPrompt(suggestionCard.modelData)
                             }
                         }

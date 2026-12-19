@@ -27,7 +27,16 @@ CxDialog {
     dialogTitle: qsTr("克隆")
     width: 340
     height: 230
-    padding: 0
+    // 2026-12-19 W8 capture review (P1): padding was 0, so the Dialog placed
+    // the contentItem at body x=0 — "份数:" hugged the dialog's left border
+    // and the spin box ran to the right edge. The inset comes from the
+    // Dialog's own padding (Qt Quick Controls positions the contentItem at
+    // leftPadding/topPadding and sizes nothing), which keeps the contentItem
+    // free of anchors.fill (the CXDIALOG-LAYOUT guard: anchors on a Dialog
+    // contentItem fight the Controls layout and overlap the 44px header).
+    // The header and background stay full-bleed: Dialog lays both outside
+    // the padded content area.
+    padding: Theme.spacingXL
 
     function commit() {
         if (root.editorVm)
@@ -43,7 +52,9 @@ CxDialog {
     }
 
     contentItem: ColumnLayout {
-        width: root.width - 32
+        // width mirrors the padding inset (root.width - 2 * spacingXL): the
+        // Dialog positions the contentItem but does not resize it.
+        width: root.width - 2 * Theme.spacingXL
         spacing: Theme.spacingMD
 
         RowLayout {

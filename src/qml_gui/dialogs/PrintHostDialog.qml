@@ -140,7 +140,10 @@ CxDialog {
     // Constructor preseed (:69-71): is_default -> "Untitled", is_system ->
     // "<name> - Copy", else the plain name. OWzx derives the system case from
     // the preset's inheritance parent.
-    Component.onCompleted: {
+    // UI-review fix (2026-12-19): the seed ran only at construction, so
+    // reopening the dialog after switching printer presets kept a STALE
+    // name; re-run the seed on every open.
+    function seedPresetName() {
         const current = configVm ? configVm.currentPrinterPreset : ""
         if (current === "")
             presetNameField.text = "Untitled"
@@ -149,6 +152,8 @@ CxDialog {
         else
             presetNameField.text = current
     }
+
+    Component.onCompleted: seedPresetName()
 
     // ── Preset read/write binding (5.2 Print Host batch A) ────────────────
     // Open hydrates all nine print-host keys from the current printer preset
@@ -184,7 +189,10 @@ CxDialog {
         portCombo.model = [cfg.printhost_port]
         portCombo.currentIndex = 0
     }
-    onOpened: hydrateFromPreset()
+    onOpened: {
+        seedPresetName()
+        hydrateFromPreset()
+    }
 
     // update() host-type switch branches, data-driven off the capability
     // rows (:613-699): a stale preconfigured default clears from the URL
@@ -246,26 +254,17 @@ CxDialog {
         }
         // m_input_area RoundedRectangle: radius 3, 1px border, min 360x32
         // (:76-77); the text ctrl is inset 12px left/right (:84).
-        Rectangle {
+        // UI-review fix (2026-12-19): hand-rolled Rectangle + bare TextField
+        // → the system CxTextField (same chrome everywhere, focus/hover/
+        // disabled states for free).
+        CxTextField {
+            id: presetNameField
+            objectName: "printHostPresetNameField"
             Layout.fillWidth: true
-            implicitHeight: 32
-            radius: Theme.radiusSM
-            color: Theme.bgPanel
-            border.width: 1
-            border.color: Theme.borderDefault
-            TextField {
-                id: presetNameField
-                objectName: "printHostPresetNameField"
-                anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
-                background: null
-                color: Theme.textPrimary
-                font.pixelSize: Theme.fontSizeMD
-                selectByMouse: true
-                verticalAlignment: TextInput.AlignVCenter
-                onTextEdited: root.saveError = ""
-            }
+            Layout.preferredHeight: 32
+            font.pixelSize: Theme.fontSizeMD
+            selectByMouse: true
+            onTextEdited: root.saveError = ""
         }
         // m_valid_label, orange (upstream wxColour(255,111,0) :89); hidden
         // while the name is clean (:585-587).

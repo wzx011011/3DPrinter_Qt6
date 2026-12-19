@@ -398,11 +398,17 @@ Item {
         CxMenuItem { text: qsTr("Torus"); onTriggered: root.requestAddPrimitive(4, addVolMenu.volumeType) }
         MenuSeparator { visible: addVolMenu.volumeType <= 2 }
         CxMenuItem {
+            // 2026-12-19 UI review (P0): upstream Add > Text opens the single
+            // text gizmo (GLGizmoEmboss — GUI_Factories.cpp:689-697 appends
+            // the Text row to every add-volume menu). The Qt6 menu used to
+            // activate the retired Qt6-only GizmoText (mode 16), whose panel
+            // is gone; the row now gates and opens the upstream Emboss
+            // gizmo (mode 12) like the text menu's "Edit text" entry.
             visible: addVolMenu.volumeType <= 2
                      && !!root.editorVm
-                     && (root.editorVm.availableGizmoMask & (1 << 16)) !== 0
+                     && (root.editorVm.availableGizmoMask & (1 << 12)) !== 0
             text: qsTr("Text")
-            onTriggered: root.requestActivateGizmo(16)
+            onTriggered: root.requestActivateGizmo(12)
         }
         CxMenuItem {
             visible: addVolMenu.volumeType <= 2
@@ -546,9 +552,10 @@ Item {
         }
         MenuSeparator { }
         // Clone with the upstream Ctrl+K annotation (append_menu_item_clone,
-        // :2084-2099).
+        // :2084-2099). UI-review-helium P1: the chord renders the platform
+        // glyph (⌘K) on macOS instead of the literal Ctrl+.
         CxMenuItem {
-            text: qsTr("Clone") + "\t" + qsTr("Ctrl+") + "K"
+            text: qsTr("Clone") + "\t" + (Qt.platform.os === "osx" ? "⌘K" : "Ctrl+K")
             enabled: root.ctxAvail("duplicate")
             onTriggered: root.editorVm.requestCloneDialog()
         }
@@ -680,7 +687,15 @@ Item {
             text: qsTr("Simplify Model")
             enabled: root.ctxAvail("simplify")
                      && (root.editorVm.availableGizmoMask & (1 << 9)) !== 0
-            onTriggered: root.editorVm.simplifyMeshSelected()
+            // 2026-12-19 UI review (P1): this entry fired
+            // simplifyMeshSelected() directly — an immediate, undoable-but
+            // unreviewed decimation — while the Simplify gizmo panel is a
+            // three-stage preview flow (Phase 240 GIZ-06). Upstream opens
+            // the simplify gizmo from the context menu too
+            // (GUI_Factories.cpp:2105 -> GUI_ObjectList.cpp:6255), so every
+            // carrier routes through requestActivateGizmo(GizmoSimplify)
+            // and the user confirms face count and error in the panel.
+            onTriggered: root.requestActivateGizmo(9)
         }
         CxMenuItem {
             text: qsTr("Subdivision mesh") + qsTr("(Lost color)")
@@ -856,7 +871,15 @@ Item {
             text: qsTr("Simplify Model")
             enabled: root.ctxAvail("simplify")
                      && (root.editorVm.availableGizmoMask & (1 << 9)) !== 0
-            onTriggered: root.editorVm.simplifyMeshSelected()
+            // 2026-12-19 UI review (P1): this entry fired
+            // simplifyMeshSelected() directly — an immediate, undoable-but
+            // unreviewed decimation — while the Simplify gizmo panel is a
+            // three-stage preview flow (Phase 240 GIZ-06). Upstream opens
+            // the simplify gizmo from the context menu too
+            // (GUI_Factories.cpp:2105 -> GUI_ObjectList.cpp:6255), so every
+            // carrier routes through requestActivateGizmo(GizmoSimplify)
+            // and the user confirms face count and error in the panel.
+            onTriggered: root.requestActivateGizmo(9)
         }
         CxMenuItem {
             text: qsTr("Subdivision mesh") + qsTr("(Lost color)")
@@ -1012,7 +1035,15 @@ Item {
             text: qsTr("Simplify Model")
             enabled: root.ctxAvail("simplify")
                      && (root.editorVm.availableGizmoMask & (1 << 9)) !== 0
-            onTriggered: root.editorVm.simplifyMeshSelected()
+            // 2026-12-19 UI review (P1): this entry fired
+            // simplifyMeshSelected() directly — an immediate, undoable-but
+            // unreviewed decimation — while the Simplify gizmo panel is a
+            // three-stage preview flow (Phase 240 GIZ-06). Upstream opens
+            // the simplify gizmo from the context menu too
+            // (GUI_Factories.cpp:2105 -> GUI_ObjectList.cpp:6255), so every
+            // carrier routes through requestActivateGizmo(GizmoSimplify)
+            // and the user confirms face count and error in the panel.
+            onTriggered: root.requestActivateGizmo(9)
         }
         CxMenuItem {
             text: qsTr("Center")
@@ -1081,7 +1112,15 @@ Item {
             text: qsTr("Simplify Model")
             enabled: root.ctxAvail("simplify")
                      && (root.editorVm.availableGizmoMask & (1 << 9)) !== 0
-            onTriggered: root.editorVm.simplifyMeshSelected()
+            // 2026-12-19 UI review (P1): this entry fired
+            // simplifyMeshSelected() directly — an immediate, undoable-but
+            // unreviewed decimation — while the Simplify gizmo panel is a
+            // three-stage preview flow (Phase 240 GIZ-06). Upstream opens
+            // the simplify gizmo from the context menu too
+            // (GUI_Factories.cpp:2105 -> GUI_ObjectList.cpp:6255), so every
+            // carrier routes through requestActivateGizmo(GizmoSimplify)
+            // and the user confirms face count and error in the panel.
+            onTriggered: root.requestActivateGizmo(9)
         }
         CxMenu {
             title: qsTr("Mirror")

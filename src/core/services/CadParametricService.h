@@ -212,9 +212,15 @@ class ICadStagingHost {
 /// until the user places or dismisses it.
 struct StagedCadBuild {
   QString stagedId;
+  int targetPrintIndex = -1;
   int targetPlateIndex = -1;  // plate the AI originally targeted
   qint64 createdAtMs = 0;
   CadBuildResult build;
+  /// The original build123d / Three.js script that produced `build`. Kept
+  /// through staging so placeStagedBuild() can register a fully parametric
+  /// record — placing a staged card must behave exactly like the synchronous
+  /// import path (PARAMS sliders + cad_update_params keep working).
+  QString script;
   CadQuadViewSnapshot quadView;  // rendered straight from build.stlPath
 
   QVariantMap toCardMap() const;
@@ -271,6 +277,13 @@ class CadParametricService final : public QObject {
   bool busy() const { return busy_; }
   int recordCount() const { return records_.size(); }
   QString lastError() const { return lastError_; }
+
+  /// Monotonic counter bumped whenever the surrounding project context is
+  /// swapped (3MF load / restoreRecordsFromJson / clearRecords /
+  /// setProjectService to another instance). Async workers capture it at
+  /// dispatch; a completion whose epoch no longer matches belongs to a scene
+  /// that no longer exists and must be discarded instead of written.
+  quint64 projectEpoch() const { return projectEpoch_; }
 
   QString activeTimelineCadId() const { return activeTimelineCadId_; }
   int activeTimelineStep() const { return activeTimelineStep_; }
@@ -375,6 +388,13 @@ class CadParametricService final : public QObject {
 
   std::optional<CadParametricRecord> recordByCadId(const QString &cadId) const;
   std::optional<CadParametricRecord> recordForObject(int objectIndex) const;
+  /// Resolves the live scene index a record is bound to. Records registered
+  /// with a stable id match ONLY that object (undo-aware identity, survives
+  /// deep undo restores); when the object is gone the record resolves to -1 —
+  /// never re-bound by name, so deleting an object and importing a same-named
+  /// replacement cannot hijack the record's updates. Name fallbacks apply
+  /// solely to stable-id-less legacy records (index+name, then unique name;
+  /// duplicate names stay unresolved).
   int resolveObjectIndex(const CadParametricRecord &record) const;
   QList<CadParametricRecord> allRecords() const;
   void clearRecords();
@@ -417,6 +437,7 @@ class CadParametricService final : public QObject {
   void recordsChanged();
   void recordUpdated(const QString &cadId);
   void lastErrorChanged();
+  void restoreIncomplete(int unresolvedCount);
   void asyncBuildCompleted(const QString &cadId,
                            const OWzx::CadBuildResult &result);
   void asyncBuildFailed(const QString &cadId, const QString &error);
@@ -432,6 +453,10 @@ class CadParametricService final : public QObject {
  private:
   void advanceTimelineStep();
   QString allocateRunDirectory() const;
+  /// Drops every piece of state that belongs to a previous project context:
+  /// bumps projectEpoch_, cancels in-flight async work, closes the timeline
+  /// without a restore emission, and discards staged confirmation cards.
+  void invalidateCrossProjectState();
   static QVariantMap effectiveMergedParams(const QVariantMap &baseParams,
                                            const QVariantMap &overrides,
                                            QString *errorOut);
@@ -460,6 +485,9 @@ class CadParametricService final : public QObject {
   bool busy_ = false;
   QString lastError_;
   std::atomic<quint64> asyncGeneration_{0};
+  /// Project-context epoch (see projectEpoch()); bumped on every 3MF load /
+  /// record restore / record clear so stale async completions are dropped.
+  std::atomic<quint64> projectEpoch_{1};
 
   QTimer *timelineTimer_ = nullptr;
   QString activeTimelineCadId_;

@@ -28,7 +28,7 @@ import OWzx
 CxDialog {
     id: root
     modal: true
-    dialogTitle: qsTr("Step file import parameters")
+    dialogTitle: qsTr("STEP 导入参数")
     width: 520
     padding: 20
     // QQC2 Dialog does not adopt a custom contentItem's implicit height
@@ -41,6 +41,12 @@ CxDialog {
     property string angleText: "0.50"
     property string warningText: ""
     property bool answered: false
+
+    // UI-review-helium P2: European locales enter decimals with a comma
+    // ("0,005"); Number() rejects that outright, so normalize before parsing.
+    function parseNumber(text) {
+        return Number(String(text).trim().replace(",", "."))
+    }
 
     function formatLinear(v) { return Number(v).toFixed(3) }
     function formatAngle(v) { return Number(v).toFixed(2) }
@@ -56,29 +62,29 @@ CxDialog {
     }
 
     function recount() {
-        prompt.requestFacetCount(Number(linearText), Number(angleText))
+        prompt.requestFacetCount(parseNumber(linearText), parseNumber(angleText))
     }
 
     function commitLinear(text) {
-        var v = Number(text)
+        var v = parseNumber(text)
         if (text.length > 0 && !isNaN(v) && prompt.linearInRange(v)) {
             linearText = text
             warningText = ""
             recount()
         } else {
-            warningText = qsTr("Please input a valid value (0.001 < linear deflection < 0.1)")
+            warningText = qsTr("请输入有效值（0.001 < 线性偏差 < 0.1）")
             linearInput.text = linearText
         }
     }
 
     function commitAngle(text) {
-        var v = Number(text)
+        var v = parseNumber(text)
         if (text.length > 0 && !isNaN(v) && prompt.angleInRange(v)) {
             angleText = text
             warningText = ""
             recount()
         } else {
-            warningText = qsTr("Please input a valid value (0.01 < angle deflection < 1.0)")
+            warningText = qsTr("请输入有效值（0.01 < 角度偏差 < 1.0）")
             angleInput.text = angleText
         }
     }
@@ -87,7 +93,7 @@ CxDialog {
     onClosed: {
         // Esc / close box == Cancel (upstream wxEVT_CLOSE_WINDOW).
         if (!answered && prompt.active)
-            prompt.finish(false, Number(linearText), Number(angleText), splitBox.checked, false, false)
+            prompt.finish(false, parseNumber(linearText), parseNumber(angleText), splitBox.checked, false, false)
     }
 
     contentItem: ColumnLayout {
@@ -106,13 +112,13 @@ CxDialog {
                 spacing: 8
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("Smaller linear and angular deflections result in higher-quality transformations but increase the processing time.")
+                    text: qsTr("更小的线性和角度偏差会带来更高的转换质量，但会增加处理时间。")
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontSizeLG
                     wrapMode: Text.WordWrap
                 }
                 Text {
-                    text: "<a href=\"https://www.orcaslicer.com/wiki/import_export#step\">" + qsTr("Wiki Guide") + "</a>"
+                    text: "<a href=\"https://www.orcaslicer.com/wiki/import_export#step\">" + qsTr("Wiki 指南") + "</a>"
                     textFormat: Text.RichText
                     color: Theme.accent
                     linkColor: Theme.accent
@@ -126,7 +132,7 @@ CxDialog {
             Layout.fillWidth: true
             spacing: 8
             Text {
-                text: qsTr("Linear Deflection") + ": "
+                text: qsTr("线性偏差") + ": "
                 color: Theme.textPrimary
                 font.pixelSize: Theme.fontSizeLG
                 Layout.fillWidth: true
@@ -135,7 +141,7 @@ CxDialog {
                 id: linearSlider
                 Layout.preferredWidth: 220
                 from: 1; to: 100; stepSize: 1
-                value: Math.round(Number(root.linearText) / 0.001)
+                value: Math.round(parseNumber(root.linearText) / 0.001)
                 onMoved: {
                     root.linearText = root.formatLinear(value * 0.001)
                     linearInput.text = root.linearText
@@ -156,7 +162,7 @@ CxDialog {
             Layout.fillWidth: true
             spacing: 8
             Text {
-                text: qsTr("Angle Deflection") + ": "
+                text: qsTr("角度偏差") + ": "
                 color: Theme.textPrimary
                 font.pixelSize: Theme.fontSizeLG
                 Layout.fillWidth: true
@@ -165,7 +171,7 @@ CxDialog {
                 id: angleSlider
                 Layout.preferredWidth: 220
                 from: 1; to: 100; stepSize: 1
-                value: Math.round(Number(root.angleText) / 0.01)
+                value: Math.round(parseNumber(root.angleText) / 0.01)
                 onMoved: {
                     root.angleText = root.formatAngle(value * 0.01)
                     angleInput.text = root.angleText
@@ -193,19 +199,19 @@ CxDialog {
 
         CxCheckBox {
             id: splitBox
-            text: qsTr("Split compound and compsolid into multiple objects")
+            text: qsTr("将复合体与组合体拆分为多个对象")
         }
 
         RowLayout {
             spacing: 4
             Text {
-                text: qsTr("Number of triangular facets") + ": "
+                text: qsTr("三角面片数") + ": "
                 color: Theme.textPrimary
                 font.pixelSize: Theme.fontSizeLG
             }
             Text {
                 objectName: "stepFacetCount"
-                text: root.prompt.facetCount < 0 ? qsTr("Calculating, please wait...")
+                text: root.prompt.facetCount < 0 ? qsTr("计算中，请稍候...")
                                                  : String(root.prompt.facetCount)
                 color: Theme.textPrimary
                 font.pixelSize: Theme.fontSizeLG
@@ -214,7 +220,7 @@ CxDialog {
 
         CxCheckBox {
             id: saveDefaultBox
-            text: qsTr("Save these settings as default")
+            text: qsTr("保存为默认设置")
         }
 
         RowLayout {
@@ -223,14 +229,14 @@ CxDialog {
             spacing: 10
             CxCheckBox {
                 id: dontShowBox
-                text: qsTr("Don't show again")
+                text: qsTr("不再显示")
             }
             Item { Layout.fillWidth: true }
             CxButton {
-                text: qsTr("OK")
+                text: qsTr("确定")
                 cxStyle: CxButton.Style.Primary
                 onClicked: {
-                    if (root.prompt.finish(true, Number(root.linearText), Number(root.angleText),
+                    if (root.prompt.finish(true, parseNumber(root.linearText), parseNumber(root.angleText),
                                            splitBox.checked, saveDefaultBox.checked, dontShowBox.checked)) {
                         root.answered = true
                         root.close()
@@ -238,10 +244,10 @@ CxDialog {
                 }
             }
             CxButton {
-                text: qsTr("Cancel")
+                text: qsTr("取消")
                 cxStyle: CxButton.Style.Secondary
                 onClicked: {
-                    root.prompt.finish(false, Number(root.linearText), Number(root.angleText),
+                    root.prompt.finish(false, parseNumber(root.linearText), parseNumber(root.angleText),
                                        splitBox.checked, false, false)
                     root.answered = true
                     root.close()

@@ -546,6 +546,10 @@ BackendContext::BackendContext(QObject *parent)
   // tool-calling loop in-process over HTTP/2 SSE; McpHttpServer remains
   // available on 127.0.0.1 for external MCP clients (Claude Code / Cursor).
   cadParametricService_ = new OWzx::CadParametricService(projectService_, this);
+  connect(cadParametricService_, &OWzx::CadParametricService::restoreIncomplete, this,
+          [this](int count) {
+            postError(tr("无法确认 %1 条 CAD 记录对应的对象。已保留模型，未恢复这些记录的参数。").arg(count), NotiWarning);
+          });
   editorViewModel_->bindCadParametricService(cadParametricService_);
   aiRegistry_ = new OWzx::AppToolRegistry(
       projectService_, sliceService_, configViewModel_, editorViewModel_, this,

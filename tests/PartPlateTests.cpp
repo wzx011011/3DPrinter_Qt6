@@ -1936,6 +1936,7 @@ void PartPlateTests::parallelMultiPlateSlicing() {
   QSignalSpy failedSpy(&sliceService, &SliceService::sliceFailed);
 
   sliceService.startSliceAllPlates({0, 1});
+  QCOMPARE(sliceService.activeSlicePlateIndices(), QList<int>({0, 1}));
   QTRY_VERIFY_WITH_TIMEOUT(allDoneSpy.count() >= 1 || failedSpy.count() > 0, 240000);
   if (failedSpy.count() > 0)
     QSKIP(qPrintable(QStringLiteral("parallel slice failed (env-dependent): %1")
@@ -1946,6 +1947,7 @@ void PartPlateTests::parallelMultiPlateSlicing() {
   QCOMPARE(plateDoneSpy.count(), 2);
   QCOMPARE(finishedSpy.count(), 2);
   QVERIFY(!sliceService.slicing());
+  QVERIFY(sliceService.activeSlicePlateIndices().isEmpty());
   QVERIFY(sliceService.hasPlateResult(0));
   QVERIFY(sliceService.hasPlateResult(1));
 
@@ -2320,6 +2322,8 @@ void PartPlateTests::sliceAllPreservesActiveCachedResult() {
   slice.removePlateResult(1);
   batchDone.clear();
   slice.startSliceAllPlates({0, 1});
+  QCOMPARE(project.currentPlateIndex(), 0);
+  QCOMPARE(slice.activeSlicePlateIndices(), QList<int>{1});
   QTRY_VERIFY_WITH_TIMEOUT(!batchDone.isEmpty() || !failed.isEmpty(), 60000);
   QVERIFY2(failed.isEmpty(), qPrintable(slice.statusLabel()));
   QCOMPARE(batchDone.count(), 1);

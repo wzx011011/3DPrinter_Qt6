@@ -56,7 +56,14 @@ Item {
     // Upstream collapse toolbar toggles the settings sidebar
     // (GLCanvas3D.cpp:8671 _render_collapse_toolbar overlay). Collapsing frees
     // the canvas width; the viewport re-anchors via the sidebar width binding.
+    // UI-review-helium P1: the value is injected by Plater from
+    // Backend.sidebarCollapsed, so Prepare/Preview/Assemble share one collapse
+    // state instead of this page holding a private copy.
     property bool sidebarCollapsed: false
+    // UI-review-helium P1: AI chat overlay width — the right-side chrome
+    // (measure panel, info box, bottom bar) dodges it like Preview does.
+    property real rightOverlayWidth: 0
+    readonly property real canvasWidth: Math.max(0, assembleViewportHost.width - rightOverlayWidth)
 
     // Light canvas-overlay surface tokens. Theme carries only dark tokens;
     // values below are sampled from shotScreen/装配页.png:
@@ -219,7 +226,8 @@ Item {
         configVm: root.configVm
         onRequestConfirmDelete: {
             assembleDeleteConfirm.dialogTitle = qsTr("删除选中")
-            assembleDeleteConfirm.message = qsTr("确定要删除选中的对象吗？可通过撤销（Ctrl+Z）恢复。")
+            assembleDeleteConfirm.message = qsTr("确定要删除选中的对象吗？可通过撤销（%1）恢复。")
+                .arg(Qt.platform.os === "osx" ? "⌘Z" : "Ctrl+Z")
             assembleDeleteConfirm.confirmText = qsTr("删除")
             assembleDeleteConfirm.openWithAction(function() {
                 if (root.editorVm) root.editorVm.deleteSelection()
@@ -234,6 +242,7 @@ Item {
     // ── Region 3: central CanvasAssembleView host ──
     Item {
         id: assembleViewportHost
+        objectName: "assemblyCanvasHost"
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.left: leftSidebar.right
@@ -373,7 +382,8 @@ Item {
             radius: Theme.radiusSM
             color: collapseToggle.hovered ? root.lightBorder : "transparent"
         }
-        onClicked: root.sidebarCollapsed = !root.sidebarCollapsed
+        onClicked: if (typeof Backend !== "undefined" && Backend)
+                       Backend.requestToggleSidebar()
     }
 
     // ── Canvas overlay: "< 返回" white pill (upstream return toolbar) ──
@@ -417,7 +427,10 @@ Item {
         id: plateBadge
         anchors.top: assembleViewportHost.top
         anchors.topMargin: 8
-        anchors.horizontalCenter: assembleViewportHost.horizontalCenter
+        objectName: "assemblyPlateBadge"
+        x: Math.max(backPill.x + backPill.width + 8,
+                    Math.min(assembleViewportHost.x + (root.canvasWidth - width) / 2,
+                             assembleViewportHost.x + root.canvasWidth - width - gizmoStrip.width - 24))
         width: 56
         height: 48
         radius: Theme.radiusSM
@@ -457,9 +470,11 @@ Item {
     Rectangle {
         id: gizmoStrip
         anchors.top: assembleViewportHost.top
-        anchors.topMargin: 8
-        anchors.left: plateBadge.right
-        anchors.leftMargin: 24
+        objectName: "assemblyGizmoStrip"
+        readonly property real rightLimit: assembleViewportHost.x + root.canvasWidth - Theme.spacingMD
+        readonly property bool secondRow: plateBadge.x + plateBadge.width + 8 + width > rightLimit
+        anchors.topMargin: secondRow ? 64 : 8
+        x: secondRow ? rightLimit - width : Math.min(plateBadge.x + plateBadge.width + 24, rightLimit - width)
         width: stripRow.implicitWidth + 20
         height: 48
         radius: Theme.radiusSM
@@ -532,8 +547,9 @@ Item {
         anchors.top: assembleViewportHost.top
         anchors.bottom: assembleViewportHost.bottom
         anchors.right: assembleViewportHost.right
-        anchors.rightMargin: Theme.spacingMD
-        anchors.topMargin: 64
+        // UI-review-helium P1: dodge the AI chat overlay.
+        anchors.rightMargin: Theme.spacingMD + root.rightOverlayWidth
+        anchors.topMargin: gizmoStrip.secondRow ? 120 : 64
         anchors.bottomMargin: 64
         width: 220
         visible: root.editorVm && root.editorVm.assemblyMeasureGizmoActive
@@ -782,7 +798,9 @@ Item {
                     }
                     background: Rectangle {
                         radius: width / 2
-                        color: root.selectFirst
+                        // Capture-review P1#5: teal → brand accent (same as
+                        // the control-bar help chip above).
+                        color: Theme.accent
                         opacity: panelHelpButton.hovered ? 1.0 : 0.9
                     }
                 }
@@ -805,6 +823,9 @@ Item {
     Label {
         anchors.bottom: bottomBar.top
         anchors.horizontalCenter: assembleViewportHost.horizontalCenter
+        // Same capped dodge as the bar below (left edge stays in the viewport).
+        anchors.horizontalCenterOffset: -Math.min(root.rightOverlayWidth / 2,
+                                                  Math.max(0, (assembleViewportHost.width - width) / 2))
         anchors.bottomMargin: Theme.spacingMD
         padding: Theme.spacingSM
         visible: root.editorVm && !root.editorVm.assemblyMeasureGizmoActive
@@ -833,7 +854,9 @@ Item {
         anchors.bottom: assembleViewportHost.bottom
         anchors.bottomMargin: Theme.insetMD
         anchors.horizontalCenter: assembleViewportHost.horizontalCenter
-        width: controlRow.implicitWidth + 24
+        objectName: "assemblyBottomBar"
+        anchors.horizontalCenterOffset: -root.rightOverlayWidth / 2
+        width: Math.min(controlRow.implicitWidth + 24, Math.max(0, root.canvasWidth - 16))
         height: 38
         radius: Theme.radiusLG
         color: root.floatSurface
@@ -844,7 +867,8 @@ Item {
         RowLayout {
             id: controlRow
             anchors.centerIn: parent
-            spacing: Theme.spacingMD
+            width: parent.width - 24
+            spacing: root.canvasWidth < 440 ? Theme.spacingXS : Theme.spacingMD
 
             // "?" shortcut-help button (25px, GLCanvas3D.cpp:9856
             // button_size = 25*scale) listing the assemble-view shortcuts.
@@ -866,7 +890,11 @@ Item {
                 }
                 background: Rectangle {
                     radius: width / 2
-                    color: root.selectFirst
+                    // Capture-review P1#5 (2026-12-19): the teal #009688
+                    // family (selectFirst) is the upstream MEASURE-panel
+                    // accent; as the control-bar help chip it fought the
+                    // terracotta theme. Brand accent now.
+                    color: Theme.accent
                     opacity: barHelpButton.hovered ? 1.0 : 0.9
                 }
             }
@@ -893,6 +921,8 @@ Item {
                 stepSize: 0.01
                 value: root.editorVm ? root.editorVm.explosionRatio : 1.0
                 implicitWidth: 160
+                Layout.fillWidth: true
+                Layout.minimumWidth: 48
                 onMoved: if (root.editorVm) root.editorVm.explosionRatio = value
             }
             Label {
@@ -902,10 +932,33 @@ Item {
                 font.family: Theme.fontMono
                 Layout.preferredWidth: 36
             }
-            CxButton {
-                cxStyle: CxButton.Style.Ghost
-                compact: true
-                text: qsTr("重置")
+            // Capture-review P0#1 (2026-12-19): this reset affordance was a
+            // CxButton Ghost, whose label uses the theme-flipping
+            // Theme.textPrimary — on this PINNED-LIGHT overlay bar it turned
+            // near-white in dark mode and vanished (重置 invisible in
+            // page_assemble_dark_1440). The canvas overlays are pinned light
+            // by design (see token block at the top), so the button carries
+            // pinned-dark text with hover/focus states, like its neighbors.
+            AbstractButton {
+                id: resetRatioButton
+                focusPolicy: Qt.StrongFocus
+                hoverEnabled: true
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("重置")
+                contentItem: Text {
+                    text: qsTr("重置")
+                    color: root.darkText
+                    font.pixelSize: Theme.fontSizeMD
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    radius: Theme.radiusSM
+                    color: resetRatioButton.hovered ? root.lightBorder : "transparent"
+                    border.width: resetRatioButton.activeFocus ? 1 : 0
+                    border.color: Theme.borderFocus
+                }
                 onClicked: if (root.editorVm) root.editorVm.resetExplosionRatio()
             }
         }
@@ -922,7 +975,8 @@ Item {
         id: assemblyInfoBox
         anchors.right: assembleViewportHost.right
         anchors.bottom: assembleViewportHost.bottom
-        anchors.rightMargin: Theme.insetMD
+        // UI-review-helium P1: dodge the AI chat overlay.
+        anchors.rightMargin: Theme.insetMD + root.rightOverlayWidth
         anchors.bottomMargin: Theme.insetMD
         width: infoColumn.implicitWidth + 24
         height: infoColumn.implicitHeight + 16

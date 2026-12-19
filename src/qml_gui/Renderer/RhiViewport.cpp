@@ -174,9 +174,7 @@ bool RhiViewport::event(QEvent *event)
 bool RhiViewport::orbitsScene() const
 {
   return m_canvasType == CanvasAssembleView ||
-         (m_canvasType == CanvasView3D && (m_gizmoMode == GizmoSupportPaint ||
-          m_gizmoMode == GizmoSeamPaint || m_gizmoMode == GizmoMmuSegmentation ||
-          m_gizmoMode == GizmoFuzzySkin));
+         (m_canvasType == CanvasView3D && isPaintGizmoMode(m_gizmoMode));
 }
 
 QVector3D RhiViewport::cameraOrbitPivot(bool nativeGesture)
@@ -1317,8 +1315,7 @@ void RhiViewport::setActivePaintInstanceIndex(int instance)
 bool RhiViewport::paintTargetActive() const
 {
   return m_canvasType == CanvasView3D && m_selectedSourceObjectIndex >= 0
-      && m_activePaintInstanceIndex >= 0 && (m_gizmoMode == GizmoSupportPaint
-          || m_gizmoMode == GizmoSeamPaint || m_gizmoMode == GizmoMmuSegmentation);
+      && m_activePaintInstanceIndex >= 0 && isPaintGizmoMode(m_gizmoMode);
 }
 
 void RhiViewport::schedulePaintRefresh()

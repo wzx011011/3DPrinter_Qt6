@@ -68,7 +68,7 @@ void AppToolRegistry::registerCadTools() {
                                         .arg(project_->lastError()));
     }
 
-    const quint64 stableId = project_->objectStableId(newIdx);
+    const quint64 stableId = project_->undoObjectId(newIdx);
     // Cross-check mesh open edges via libslic3r after import when available.
     const int slicerOpenEdges = project_->objectOpenEdges(newIdx);
     if (slicerOpenEdges > 0) {
@@ -106,6 +106,15 @@ void AppToolRegistry::registerCadTools() {
     QVariantMap overrides;
     double stlTol = 0.005;
     int plate = -1;
+    // Scene identity captured at ASYNC dispatch (sync path leaves defaults):
+    // the GUI-thread completion compares it against the live scene and
+    // rejects / degrades the request when the ground moved underneath
+    // (project switch, or any plate/object topology change mid-run).
+    quint64 cadEpoch = 0;
+    int targetPrintIndex = -1;
+    int plateCountAtDispatch = -1;
+    int modelCountAtDispatch = -1;
+    int plateObjectCountAtDispatch = -1;
   };
   auto validateCadBuildArgs = [this](const QJsonObject &args,
                                      ValidatedCadBuildArgs *out) -> std::optional<QString> {
@@ -137,34 +146,59 @@ void AppToolRegistry::registerCadTools() {
     return std::nullopt;
   };
 
-  // Case A/B resolver for the ASYNC runtime path (AI chat): on an empty plate
-  // the build imports immediately (Case A, identical to the synchronous
-  // path); a busy plate is never touched — the build is staged instead and a
-  // kind:"cad_stage" confirmation card lands in the chat (Case B). The
-  // 4-view offscreen snapshot renders straight from the staged STL so the
-  // multimodal VLM self-check still works without importing.
+  // Case A/B resolver for the ASYNC runtime path (AI chat): on an empty,
+  // untouched plate the build imports immediately (Case A, identical to the
+  // synchronous path); anything else is never auto-imported — the build is
+  // staged instead and a kind:"cad_stage" confirmation card lands in the
+  // chat (Case B). The dispatch snapshot decides which: a project switch
+  // (cad epoch) rejects the stale build outright, and a mid-run topology
+  // change (user reshaped the scene while the sandbox ran) degrades to
+  // staging so the user keeps full control. The 4-view offscreen snapshot
+  // renders straight from the staged STL so the multimodal VLM self-check
+  // still works without importing.
   auto resolveFinishedBuild = [this, importFinishedBuild, buildVisualInspection](
                                   const CadBuildResult &buildRes, const QString &script,
-                                  int plate) -> AppToolResult {
+                                  int plate,
+                                  const ValidatedCadBuildArgs &dispatch) -> AppToolResult {
     if (!buildRes.ok) {
       AppToolResult fail = AppToolResult::failure(buildRes.error);
       fail.data = buildRes.toJson();
       return fail;
     }
-    if (project_->plateObjectCount(plate) == 0) {
-      // Case A — empty plate: zero extra clicks.
+    if (cad_->projectEpoch() != dispatch.cadEpoch) {
+      // 失效请求拒绝：沙箱运行期间切了工程，派发时的盘/对象索引描述的是
+      // 已不存在的场景，旧工程的产物绝不能落进新工程。
+      AppToolResult fail = AppToolResult::failure(QStringLiteral(
+          "Project changed while the CAD build was running; the stale build "
+          "was discarded"));
+      fail.data = buildRes.toJson();
+      return fail;
+    }
+    const int target = project_->plateIndexForPrintIndex(dispatch.targetPrintIndex);
+    const bool plateAlive = target >= 0;
+    const bool sceneUnchanged =
+        plateAlive && target == plate && project_->plateCount() == dispatch.plateCountAtDispatch &&
+        project_->modelCount() == dispatch.modelCountAtDispatch &&
+        project_->plateObjectCount(plate) == dispatch.plateObjectCountAtDispatch;
+    if (sceneUnchanged && project_->plateObjectCount(plate) == 0) {
+      // Case A — empty plate, scene untouched since dispatch: zero extra clicks.
       AppToolResult res = importFinishedBuild(buildRes, script, plate);
       res.data.insert(QStringLiteral("staged"), false);
       return res;
     }
     // Case B — non-intrusive staging; the plate, selection and camera stay
-    // exactly as the user left them.
-    const QString stagedId = cad_->stageBuildResult(buildRes, script, plate);
+    // exactly as the user left them (also the safe landing for a mid-run
+    // scene change or a removed target plate).
+    const QString stagedReason =
+        !plateAlive ? QStringLiteral("target_plate_removed")
+                    : (sceneUnchanged ? QStringLiteral("plate_not_empty")
+                                      : QStringLiteral("scene_changed_during_build"));
+    const QString stagedId = cad_->stageBuildResult(buildRes, script, target);
     QJsonObject out = buildRes.toJson();
     out.insert(QStringLiteral("staged"), true);
     out.insert(QStringLiteral("stagedId"), stagedId);
-    out.insert(QStringLiteral("targetPlateIndex"), plate);
-    out.insert(QStringLiteral("stagedReason"), QStringLiteral("plate_not_empty"));
+    out.insert(QStringLiteral("targetPlateIndex"), target);
+    out.insert(QStringLiteral("stagedReason"), stagedReason);
     AppToolResult res = AppToolResult::success(out);
     QList<AppToolResult::ImageAttachment> attachments;
     if (const auto staged = cad_->stagedBuild(stagedId);
@@ -253,6 +287,15 @@ void AppToolRegistry::registerCadTools() {
         cad_->setBedDimensions(double(editor_->bedWidth()),
                                double(editor_->bedDepth()),
                                editor_->property("printableHeight").toDouble());
+        // Capture the scene identity at dispatch; the completion rejects
+        // (project switch) or degrades to staging (mid-run topology change)
+        // when it no longer matches, so a finished build can never land in
+        // a scene its caller did not see.
+        parsed.cadEpoch = cad_->projectEpoch();
+        parsed.targetPrintIndex = project_->platePrintIndex(parsed.plate);
+        parsed.plateCountAtDispatch = project_->plateCount();
+        parsed.modelCountAtDispatch = project_->modelCount();
+        parsed.plateObjectCountAtDispatch = project_->plateObjectCount(parsed.plate);
         const std::shared_ptr<std::atomic_bool> alive = registryAliveFlag();
         cad_->executeScriptAsync(
             parsed.script, parsed.name, parsed.overrides, parsed.stlTol, 0.1,
@@ -260,7 +303,8 @@ void AppToolRegistry::registerCadTools() {
             [this, alive, resolveFinishedBuild, done, parsed](const CadBuildResult &buildRes) {
               if (!alive->load(std::memory_order_acquire))
                 return;
-              done(resolveFinishedBuild(buildRes, parsed.script, parsed.plate));
+              done(resolveFinishedBuild(buildRes, parsed.script, parsed.plate,
+                                        parsed));
             });
       }});
 
@@ -284,7 +328,14 @@ void AppToolRegistry::registerCadTools() {
     }
 
     const auto updatedOpt = cad_->recordByCadId(rec.cadId);
-    const quint64 stableId = project_->objectStableId(objIdx);
+    // Report the record's own (undo-aware) identity — applyCadParametricMeshUpdate
+    // stores undoObjectId in the record so binding survives deep restores.
+    const quint64 stableId =
+        updatedOpt.has_value() && updatedOpt->stableId != 0
+            ? updatedOpt->stableId
+            : (objIdx >= 0 && objIdx < project_->modelCount()
+                   ? project_->undoObjectId(objIdx)
+                   : 0);
     QJsonObject out = buildRes.toJson();
     out.insert(QStringLiteral("cadId"), rec.cadId);
     out.insert(QStringLiteral("objectIndex"), objIdx);
@@ -400,12 +451,38 @@ void AppToolRegistry::registerCadTools() {
         cad_->setBedDimensions(double(editor_->bedWidth()),
                                double(editor_->bedDepth()),
                                editor_->property("printableHeight").toDouble());
+        // 失效请求拒绝：捕获派发时的工程 epoch 与目标对象的裸 stableId，
+        // 完成回调里复核——切了工程一律丢弃；对象索引底下换了对（用户在
+        // 沙箱运行期间删除/重排了对象）也拒绝，绝不把重建写到隔壁对象上。
+        const quint64 cadEpochAtDispatch = cad_->projectEpoch();
+        const quint64 sceneSidAtDispatch =
+            (objIdx >= 0 && objIdx < project_->modelCount())
+                ? project_->objectStableId(objIdx)
+                : 0;
         const std::shared_ptr<std::atomic_bool> alive = registryAliveFlag();
         cad_->executeScriptAsync(
             rec.script, rec.name, merged, 0.005, 0.1, false, rec.engine,
-            [this, alive, applyCadUpdate, rec, objIdx, done](const CadBuildResult &buildRes) {
+            [this, alive, applyCadUpdate, rec, objIdx, cadEpochAtDispatch,
+             sceneSidAtDispatch, done](const CadBuildResult &buildRes) {
               if (!alive->load(std::memory_order_acquire))
                 return;
+              if (cad_->projectEpoch() != cadEpochAtDispatch) {
+                done(AppToolResult::failure(QStringLiteral(
+                    "Project changed while the parametric recompute was "
+                    "running; the stale result was discarded")));
+                return;
+              }
+              if (sceneSidAtDispatch == 0 || objIdx < 0 ||
+                  objIdx >= project_->modelCount() ||
+                  project_->objectStableId(objIdx) != sceneSidAtDispatch) {
+                done(AppToolResult::failure(
+                    QStringLiteral("Scene changed while the parametric "
+                                   "recompute was running; objectIndex %1 no "
+                                   "longer holds the target object — re-resolve "
+                                   "and retry")
+                        .arg(objIdx)));
+                return;
+              }
               done(applyCadUpdate(rec, objIdx, buildRes));
             });
       }});

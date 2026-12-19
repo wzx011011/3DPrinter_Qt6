@@ -550,7 +550,7 @@ QString EditorViewModel::selectedObjectInfoText() const
 
   const int triangles = selectedObjectTriangles();
   if (triangles > 0)
-    info += QStringLiteral(" | %1 triangles").arg(triangles);
+    info += QStringLiteral(" | ") + tr("%1 个三角面").arg(triangles);
 
   const float vol = projectService_->objectVolume(idx);
   if (vol > 0.f)

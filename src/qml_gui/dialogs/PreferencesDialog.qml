@@ -7,9 +7,14 @@ import OWzx
 // PreferencesDialog.qml — upstream hosts Preferences as a modal dialog opened
 // from the menu (Preferences.cpp / MainFrame), NOT as a workflow tab (the
 // upstream TAB_ID set has 7 tabs). Converted from the former PreferencesPage
-// (2026-10-19): same body, CxDialog chrome. Settings apply immediately via
-// settingsVm (no upstream OK/Cancel deferred-apply plumbing — noted deviation,
-// consistent with the other Cx* tool dialogs).
+// (2026-10-19): same body, CxDialog chrome.
+// UI-review fix (2026-12-19): the old header comment claimed settings "apply
+// immediately with no transaction" — that is NOT how it works. The
+// SettingsViewModel keeps a DRAFT: edits mutate draft properties, 应用
+// (applyPreferences) persists them, 取消 (cancelPreferences) reloads the
+// store (rolling the draft back, without closing). The three AppSettings-
+// backed switches below are folded into the same semantics via the
+// _direct* draft helpers.
 CxDialog {
     id: root
     objectName: "preferencesDialog"
@@ -34,14 +39,11 @@ CxDialog {
         visible: false
     }
 
-    // 切换到《关于》分类时自动弹出
-    Connections {
-        target: root.settingsVm
-        function onPrefCategoryChanged() {
-            if (root.settingsVm.prefCategory === 10)
-                aboutDlg.open()
-        }
-    }
+    // UI-review fix (2026-12-19): switching to the 《关于》 category used to
+    // AUTO-OPEN the About modal — arrow-key/Tab browsing through the sidebar
+    // detonated a dialog mid-navigation, and closing it left the content area
+    // blank. The category now renders an inline summary plus an explicit
+    // launcher button (see prefCategory === 10 below).
 
     // Advanced-category diagnostics entries (upstream MainFrame hosts these
     // launchers in Preferences). NetworkTestDialog drives the real Backend
@@ -63,6 +65,40 @@ CxDialog {
     // Update, MainFrame.cpp:2950-2953); the result lands here.
     property string updateCheckMessage: qsTr("点击“检查更新”获取最新版本信息。")
     property bool updateCheckOk: false
+
+    // ── UI-review P1 fix (2026-12-19): transaction for the direct switches ──
+    // enable_multi_machine / enable_speed_dial / keep_painting used to write
+    // AppSettings IMMEDIATELY on toggle — outside the settingsVm draft→apply/
+    // cancel transaction, so 取消 and 恢复默认 could not roll them back. They
+    // now bind to QML drafts that commit on 应用 and reload from the store on
+    // 取消 (exactly what cancelPreferences does for VM-managed keys).
+    property bool _mmEnabled: false
+    property bool _sdEnabled: true
+    property bool _kpEnabled: false
+
+    function _readDirectSettings() {
+        function asBool(v, dflt) {
+            return v === true || v === "true" ? true
+                 : v === false || v === "false" ? false : dflt
+        }
+        _mmEnabled = asBool(AppSettings.value("enable_multi_machine", false), false)
+        _sdEnabled = asBool(AppSettings.value("enable_speed_dial", true), true)
+        _kpEnabled = asBool(AppSettings.value("keep_painting", false), false)
+    }
+
+    function _commitDirectSettings() {
+        AppSettings.setValue("enable_multi_machine", _mmEnabled)
+        AppSettings.setValue("enable_speed_dial", _sdEnabled)
+        AppSettings.setValue("keep_painting", _kpEnabled)
+    }
+
+    // Same rollback semantics as SettingsViewModel::cancelPreferences: reload
+    // the last committed store state into the draft.
+    function _rollbackDirectSettings() {
+        _readDirectSettings()
+    }
+
+    onOpened: _readDirectSettings()
 
     Connections {
         target: Backend
@@ -188,16 +224,14 @@ CxDialog {
                     // Multi-device tab (upstream enable_multi_machine, default
                     // off: MainFrame.cpp:1330 gates TAB_ID_MULTI_DEVICE the
                     // same way; default experience shows the Device tab only).
+                    // UI-review P1 fix: drafts through the apply/cancel
+                    // transaction instead of writing the store per toggle.
                     RowLayout {
                         spacing: 16
-                        Text { text: qsTr("启用多设备页签"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
+                        Text { text: qsTr("启用多设备页签"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180; wrapMode: Text.WordWrap }
                         CxSwitch {
-                            function isEnabled() {
-                                const v = AppSettings.value("enable_multi_machine", false)
-                                return v === true || v === "true"
-                            }
-                            checked: isEnabled()
-                            onToggled: AppSettings.setValue("enable_multi_machine", checked)
+                            checked: root._mmEnabled
+                            onToggled: root._mmEnabled = checked
                         }
                     }
 
@@ -208,14 +242,10 @@ CxDialog {
                     // page while enabled (main.qml window Shortcut).
                     RowLayout {
                         spacing: 16
-                        Text { text: qsTr("Open the Speed Dial from the keyboard"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
+                        Text { text: qsTr("键盘打开 Speed Dial（命令面板）"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180; wrapMode: Text.WordWrap }
                         CxSwitch {
-                            function isEnabled() {
-                                const v = AppSettings.value("enable_speed_dial", true)
-                                return v === true || v === "true"
-                            }
-                            checked: isEnabled()
-                            onToggled: AppSettings.setValue("enable_speed_dial", checked)
+                            checked: root._sdEnabled
+                            onToggled: root._sdEnabled = checked
                         }
                     }
 
@@ -224,14 +254,10 @@ CxDialog {
                     // remap after mesh-changing operations (boolean etc.).
                     RowLayout {
                         spacing: 16
-                        Text { text: qsTr("Keep painted feature after mesh change"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
+                        Text { text: qsTr("网格变更后保留涂装"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180; wrapMode: Text.WordWrap }
                         CxSwitch {
-                            function isEnabled() {
-                                const v = AppSettings.value("keep_painting", false)
-                                return v === true || v === "true"
-                            }
-                            checked: isEnabled()
-                            onToggled: AppSettings.setValue("keep_painting", checked)
+                            checked: root._kpEnabled
+                            onToggled: root._kpEnabled = checked
                         }
                     }
 
@@ -260,18 +286,17 @@ CxDialog {
                             spacing: 4
                             Repeater {
                                 model: [qsTr("主页"), qsTr("准备")]
-                                delegate: Rectangle {
+                                // UI-review fix (2026-12-19): fixed-width
+                                // Rectangle+MouseArea chip → CxButton Segment
+                                // (content-sized, keyboard focus, hover and
+                                // disabled states).
+                                delegate: CxButton {
                                     required property var modelData
                                     required property int index
-                                    width: 70; height: 28; radius: 4
-                                    color: root.settingsVm.defaultPage === index ? Theme.chromePressed : Theme.bgFloating
-                                    border.color: root.settingsVm.defaultPage === index ? Theme.accent : Theme.bgHover
-                                    border.width: 1
-                                    Text { anchors.centerIn: parent; text: modelData; color: root.settingsVm.defaultPage === index ? Theme.accent : Theme.textMuted; font.pixelSize: Theme.fontSizeSM }
-                                    MouseArea {
-                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.settingsVm.setDefaultPage(index)
-                                    }
+                                    cxStyle: CxButton.Style.Segment
+                                    selected: root.settingsVm.defaultPage === index
+                                    text: modelData
+                                    onClicked: root.settingsVm.setDefaultPage(index)
                                 }
                             }
                         }
@@ -285,18 +310,14 @@ CxDialog {
                             spacing: 4
                             Repeater {
                                 model: [qsTr("公制 (mm)"), qsTr("英制 (inch)")]
-                                delegate: Rectangle {
+                                // UI-review fix (2026-12-19): → CxButton Segment.
+                                delegate: CxButton {
                                     required property var modelData
                                     required property int index
-                                    width: 90; height: 28; radius: 4
-                                    color: root.settingsVm.units === index ? Theme.chromePressed : Theme.bgFloating
-                                    border.color: root.settingsVm.units === index ? Theme.accent : Theme.bgHover
-                                    border.width: 1
-                                    Text { anchors.centerIn: parent; text: modelData; color: root.settingsVm.units === index ? Theme.accent : Theme.textMuted; font.pixelSize: Theme.fontSizeSM }
-                                    MouseArea {
-                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.settingsVm.setUnits(index)
-                                    }
+                                    cxStyle: CxButton.Style.Segment
+                                    selected: root.settingsVm.units === index
+                                    text: modelData
+                                    onClicked: root.settingsVm.setUnits(index)
                                 }
                             }
                         }
@@ -322,11 +343,14 @@ CxDialog {
                         }
                         Text { text: qsTr("每"); color: Theme.textTertiary; font.pixelSize: Theme.fontSizeSM }
                         CxComboBox {
-                            model: ["5", "10", "15", "30"]
-                            currentIndex: {
-                                var intervals = [5, 10, 15, 30]
-                                return intervals.indexOf(root.settingsVm.autoSaveInterval)
+                            objectName: "preferencesBackupInterval"
+                            Layout.preferredWidth: 96
+                            model: {
+                                const values = ["5", "10", "15", "30"]
+                                const current = String(root.settingsVm.autoSaveInterval)
+                                return values.includes(current) ? values : values.concat(current)
                             }
+                            currentIndex: model.indexOf(String(root.settingsVm.autoSaveInterval))
                             enabled: root.settingsVm.autoSave
                             onActivated: root.settingsVm.setAutoSaveInterval(parseInt(model[currentIndex]))
                         }
@@ -508,19 +532,19 @@ CxDialog {
                         // palettes with no light-mode story). themeIndex
                         // highlight/set below is unchanged.
                         Repeater {
-                            model: [qsTr("深色 (默认)"), qsTr("浅色")]
-                            delegate: Rectangle {
+                            // UI-review fix (2026-12-19): index 0 was labelled
+                            // "(默认)" but SettingsViewModel::resetPreferences
+                            // restores themeIndex 1 (light, "2026-10-26:
+                            // factory default is light") — the default tag
+                            // belongs on 浅色. Chips → CxButton Segment.
+                            model: [qsTr("深色"), qsTr("浅色 (默认)")]
+                            delegate: CxButton {
                                 required property var modelData
                                 required property int index
-                                width: 100; height: 32; radius: 4
-                                color: root.settingsVm.themeIndex === index ? Theme.chromePressed : Theme.bgFloating
-                                border.color: root.settingsVm.themeIndex === index ? Theme.accent : Theme.bgHover; border.width: 1
-                                Text { anchors.centerIn: parent; text: modelData; color: root.settingsVm.themeIndex === index ? Theme.accent : Theme.textMuted; font.pixelSize: Theme.fontSizeSM }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.settingsVm.setThemeIndex(index)
-                                }
+                                cxStyle: CxButton.Style.Segment
+                                selected: root.settingsVm.themeIndex === index
+                                text: modelData
+                                onClicked: root.settingsVm.setThemeIndex(index)
                             }
                         }
                     }
@@ -660,7 +684,13 @@ CxDialog {
                                         Text {
                                             width: 180; elide: Text.ElideRight
                                             text: modelData.key
-                                            color: Theme.chromeTextMuted; font.pixelSize: Theme.fontSizeXS; font.family: "monospace"
+                                            // UI-review fix (2026-12-19): chrome
+                                            // tokens + a hardcoded "monospace" in
+                                            // the content area — content text uses
+                                            // content tokens and Theme.fontMono.
+                                            color: Theme.textSecondary
+                                            font.pixelSize: Theme.fontSizeXS
+                                            font.family: Theme.fontMono
                                             anchors.verticalCenter: parent.verticalCenter
                                         }
                                         Text {
@@ -734,18 +764,14 @@ CxDialog {
                             spacing: 4
                             Repeater {
                                 model: ["0.2", "0.4", "0.6", "0.8"]
-                                delegate: Rectangle {
+                                // UI-review fix (2026-12-19): → CxButton Segment.
+                                delegate: CxButton {
                                     required property var modelData
                                     required property int index
-                                    width: 56; height: 28; radius: 4
-                                    color: root.settingsVm.defaultNozzleIndex === index ? Theme.chromePressed : Theme.bgFloating
-                                    border.color: root.settingsVm.defaultNozzleIndex === index ? Theme.accent : Theme.bgHover
-                                    border.width: 1
-                                    Text { anchors.centerIn: parent; text: modelData; color: root.settingsVm.defaultNozzleIndex === index ? Theme.accent : Theme.textMuted; font.pixelSize: Theme.fontSizeSM }
-                                    MouseArea {
-                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.settingsVm.setDefaultNozzleIndex(index)
-                                    }
+                                    cxStyle: CxButton.Style.Segment
+                                    selected: root.settingsVm.defaultNozzleIndex === index
+                                    text: modelData
+                                    onClicked: root.settingsVm.setDefaultNozzleIndex(index)
                                 }
                             }
                         }
@@ -759,18 +785,14 @@ CxDialog {
                             spacing: 4
                             Repeater {
                                 model: [qsTr("矩形"), qsTr("圆形")]
-                                delegate: Rectangle {
+                                // UI-review fix (2026-12-19): → CxButton Segment.
+                                delegate: CxButton {
                                     required property var modelData
                                     required property int index
-                                    width: 70; height: 28; radius: 4
-                                    color: root.settingsVm.defaultBedShape === index ? Theme.chromePressed : Theme.bgFloating
-                                    border.color: root.settingsVm.defaultBedShape === index ? Theme.accent : Theme.bgHover
-                                    border.width: 1
-                                    Text { anchors.centerIn: parent; text: modelData; color: root.settingsVm.defaultBedShape === index ? Theme.accent : Theme.textMuted; font.pixelSize: Theme.fontSizeSM }
-                                    MouseArea {
-                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.settingsVm.setDefaultBedShape(index)
-                                    }
+                                    cxStyle: CxButton.Style.Segment
+                                    selected: root.settingsVm.defaultBedShape === index
+                                    text: modelData
+                                    onClicked: root.settingsVm.setDefaultBedShape(index)
                                 }
                             }
                         }
@@ -893,7 +915,10 @@ CxDialog {
                     // Current version info
                     Rectangle {
                         Layout.fillWidth: true; Layout.preferredHeight: 60; radius: 6
-                        color: Theme.bgPanel; border.color: Theme.chromePressed; border.width: 1
+                        // UI-review fix (2026-12-19): chromePressed (a pressed-
+                        // state chrome token) as a content-card border → border
+                        // token.
+                        color: Theme.bgPanel; border.color: Theme.borderSubtle; border.width: 1
 
                         ColumnLayout {
                             anchors.fill: parent; anchors.margins: 12
@@ -929,18 +954,14 @@ CxDialog {
                             spacing: 4
                             Repeater {
                                 model: [qsTr("稳定版"), qsTr("测试版"), qsTr("开发版")]
-                                delegate: Rectangle {
+                                // UI-review fix (2026-12-19): → CxButton Segment.
+                                delegate: CxButton {
                                     required property var modelData
                                     required property int index
-                                    width: 80; height: 28; radius: 4
-                                    color: root.settingsVm.updateChannel === index ? Theme.chromePressed : Theme.bgFloating
-                                    border.color: root.settingsVm.updateChannel === index ? Theme.accent : Theme.bgHover
-                                    border.width: 1
-                                    Text { anchors.centerIn: parent; text: modelData; color: root.settingsVm.updateChannel === index ? Theme.accent : Theme.textMuted; font.pixelSize: Theme.fontSizeSM }
-                                    MouseArea {
-                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.settingsVm.setUpdateChannel(index)
-                                    }
+                                    cxStyle: CxButton.Style.Segment
+                                    selected: root.settingsVm.updateChannel === index
+                                    text: modelData
+                                    onClicked: root.settingsVm.setUpdateChannel(index)
                                 }
                             }
                         }
@@ -999,37 +1020,49 @@ CxDialog {
                         color: Theme.textPrimary; font.pixelSize: Theme.fontSize13; font.bold: true
                     }
 
-                    RowLayout {
+                    // UI-review fix (2026-12-19): the five launchers sat in a
+                    // non-wrapping RowLayout — long de/fr labels overflowed
+                    // the content edge. Flow wraps instead.
+                    Flow {
+                        Layout.fillWidth: true
                         spacing: Theme.spacingSM
                         CxButton {
+                            cxStyle: CxButton.Style.Secondary
                             text: qsTr("AMS 设置…")
                             onClicked: Backend.showAMSSettingsDialog()
                         }
                         CxButton {
+                            cxStyle: CxButton.Style.Secondary
                             text: qsTr("固件…")
                             onClicked: Backend.showFirmwareDialog()
                         }
                         CxButton {
+                            cxStyle: CxButton.Style.Secondary
                             text: qsTr("插件管理…")
                             onClicked: Backend.showPluginManagerDialog()
                         }
                         CxButton {
+                            cxStyle: CxButton.Style.Secondary
                             text: qsTr("精简模式…")
                             onClicked: Backend.showEnableLiteModeDialog()
                         }
                         CxButton {
+                            cxStyle: CxButton.Style.Secondary
                             text: qsTr("擦料塔…")
                             onClicked: Backend.showWipeTowerDialog()
                         }
                     }
 
-                    RowLayout {
+                    Flow {
+                        Layout.fillWidth: true
                         spacing: Theme.spacingSM
                         CxButton {
+                            cxStyle: CxButton.Style.Secondary
                             text: qsTr("网络测试…")
                             onClicked: networkTestDialog.open()
                         }
                         CxButton {
+                            cxStyle: CxButton.Style.Secondary
                             text: qsTr("设备排错…")
                             onClicked: troubleshootDialog.open()
                         }
@@ -1054,19 +1087,14 @@ CxDialog {
                             spacing: 4
                             Repeater {
                                 model: [20, 50, 100, 200]
-                                delegate: Rectangle {
+                                // UI-review fix (2026-12-19): → CxButton Segment.
+                                delegate: CxButton {
                                     required property var modelData
                                     required property int index
-                                    width: 56; height: 28; radius: 4
-                                    color: root.settingsVm.undoLimit === modelData ? Theme.chromePressed : Theme.bgFloating
-                                    border.color: root.settingsVm.undoLimit === modelData ? Theme.accent : Theme.bgHover
-                                    border.width: 1
-                                    Text { anchors.centerIn: parent; text: modelData; color: root.settingsVm.undoLimit === modelData ? Theme.accent : Theme.textMuted; font.pixelSize: Theme.fontSizeSM }
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.settingsVm.setUndoLimit(modelData)
-                                    }
+                                    cxStyle: CxButton.Style.Segment
+                                    selected: root.settingsVm.undoLimit === modelData
+                                    text: modelData
+                                    onClicked: root.settingsVm.setUndoLimit(modelData)
                                 }
                             }
                         }
@@ -1154,6 +1182,8 @@ CxDialog {
                         Text { text: qsTr("日志级别"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
                         CxComboBox {
                             model: [qsTr("Error"), qsTr("Warning"), qsTr("Info"), qsTr("Debug"), qsTr("Trace")]
+                            objectName: "preferencesLogLevel"
+                            Layout.preferredWidth: 168
                             currentIndex: root.settingsVm.logLevel
                             onActivated: root.settingsVm.setLogLevel(currentIndex)
                         }
@@ -1191,12 +1221,17 @@ CxDialog {
                         spacing: 16
                         Text { text: qsTr("最大日志大小 (MB)"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
                         CxComboBox {
-                            model: ["10", "25", "50", "100", "200"]
-                            currentIndex: {
-                                var sizes = [10, 25, 50, 100, 200]
-                                return sizes.indexOf(root.settingsVm.maxLogSizeMb)
+                            objectName: "preferencesLogSize"
+                            Layout.preferredWidth: 168
+                            model: {
+                                const sizes = [10, 25, 50, 100, 200]
+                                const current = root.settingsVm.maxLogSizeMb
+                                if (!sizes.includes(current))
+                                    sizes.push(current)
+                                return sizes.sort((a, b) => a - b).map(String)
                             }
-                            onActivated: root.settingsVm.setMaxLogSizeMb(parseInt(model[currentIndex]))
+                            currentIndex: model.indexOf(String(root.settingsVm.maxLogSizeMb))
+                            onActivated: root.settingsVm.setMaxLogSizeMb(Number(model[currentIndex]))
                         }
                     }
 
@@ -1337,6 +1372,19 @@ CxDialog {
                         }
                     }
 
+                    // UI-review fix (2026-12-19): an invalid endpoint silently
+                    // disabled the API-Key field with no explanation anywhere;
+                    // surface the state inline.
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 500
+                        visible: !aiSection.cliMode && !root.settingsVm.aiEndpointValid
+                        text: qsTr("API 端点无效：请填写完整的服务地址（协议 + 主机，如 http://localhost:11434/v1）。修正前无法填写 API Key。")
+                        color: Theme.statusError
+                        font.pixelSize: Theme.fontSizeXS
+                        wrapMode: Text.Wrap
+                    }
+
                     // API Key (HTTP only — CLI protocols use the logged-in local binary)
                     RowLayout {
                         spacing: 16
@@ -1459,6 +1507,44 @@ CxDialog {
                     }
                 }
 
+                // About (index=10). UI-review fix (2026-12-19): this category
+                // had NO page content — selecting it auto-opened the About
+                // modal and left the content area blank after closing. Inline
+                // summary + explicit launcher now.
+                ColumnLayout {
+                    visible: root.settingsVm.prefCategory === 10
+                    Layout.fillWidth: true; spacing: 16
+
+                    Text {
+                        text: qsTr("关于 EmberSlice")
+                        color: Theme.textPrimary; font.pixelSize: Theme.fontSize13; font.bold: true
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 500
+                        text: qsTr("EmberSlice 是基于 OrcaSlicer 上游基线的 Qt6 桌面切片软件。完整的版本信息、运行时环境与开源组件清单见「关于」对话框。")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSizeSM
+                        wrapMode: Text.Wrap
+                    }
+
+                    RowLayout {
+                        spacing: Theme.spacingSM
+                        CxButton {
+                            objectName: "preferenceAboutOpenButton"
+                            text: qsTr("打开关于对话框…")
+                            cxStyle: CxButton.Style.Primary
+                            onClicked: aboutDlg.open()
+                        }
+                        Text {
+                            text: qsTr("当前版本：%1").arg(Backend.appVersion)
+                            color: Theme.textTertiary
+                            font.pixelSize: Theme.fontSizeSM
+                        }
+                    }
+                }
+
                     }
                 }
 
@@ -1467,10 +1553,13 @@ CxDialog {
                     spacing: 12
                     Item { Layout.fillWidth: true }
 
-                    // 实时生效提示
+                    // 应用结果提示.
+                    // UI-review fix (2026-12-19): said "已实时生效"
+                    // (instantly applied) although 应用 runs the deferred
+                    // draft→store persist; the honest wording is "已保存".
                     Text {
                         id: appliedHint
-                        text: qsTr("✓ 已实时生效")
+                        text: qsTr("✓ 已保存")
                         color: Theme.accent
                         font.pixelSize: Theme.fontSizeSM
                         opacity: 0
@@ -1479,18 +1568,32 @@ CxDialog {
 
                     CxButton {
                         text: qsTr("恢复默认")
-                        onClicked: root.settingsVm.resetPreferences()
+                        cxStyle: CxButton.Style.Secondary
+                        // UI-review fix: factory defaults for the three
+                        // direct switches ride the same reset (upstream
+                        // defaults: multi-machine off, Speed Dial on,
+                        // keep-painting off).
+                        onClicked: {
+                            root.settingsVm.resetPreferences()
+                            root._mmEnabled = false
+                            root._sdEnabled = true
+                            root._kpEnabled = false
+                        }
                     }
                     CxButton {
                         text: qsTr("取消")
                         cxStyle: CxButton.Style.Secondary
-                        onClicked: root.settingsVm.cancelPreferences()
+                        onClicked: {
+                            root.settingsVm.cancelPreferences()
+                            root._rollbackDirectSettings()
+                        }
                     }
                     CxButton {
                         text: qsTr("应用")
                         cxStyle: CxButton.Style.Primary
                         onClicked: {
                             root.settingsVm.applyPreferences()
+                            root._commitDirectSettings()
                             appliedHint.opacity = 1
                             appliedHintTimer.restart()
                         }

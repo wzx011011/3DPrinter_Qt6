@@ -1,6 +1,7 @@
 // Include libslic3r headers BEFORE Qt so Qt's `emit` macro cannot collide
 // with identifiers inside OrcaSlicer headers.
 #include <libslic3r/GCode/GCodeProcessor.hpp>
+#include <libslic3r/GCodeWriter.hpp>
 #include <libslic3r/I18N.hpp>
 #include <libslic3r/Model.hpp>
 #include <libslic3r/Print.hpp>
@@ -369,6 +370,10 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
       cp.nozzle_based_resize = job.calibNozzleBasedResize;
       cp.vfa_layer_height = job.calibVfaLayerHeight;
       if (cp.mode == Slic3r::CalibMode::Calib_PA_Pattern) {
+        // The overlay writes pattern G-code before _do_export initializes
+        // these engine flags. Use this job's dialect under slic3rEngineMutex.
+        Slic3r::GCodeWriter::full_gcode_comment = config.opt_bool("gcode_comments");
+        Slic3r::GCodeProcessor::s_IsBBLPrinter = job.configInputs.isBblPrinter;
         cp.speeds.assign(job.calibSpeeds.cbegin(), job.calibSpeeds.cend());
         cp.accelerations.assign(job.calibAccelerations.cbegin(), job.calibAccelerations.cend());
       }
@@ -712,6 +717,22 @@ int SliceService::resultKeyForPlateIndex(int plateIndex) const
 int SliceService::plateIndexForResultKey(int resultKey) const
 {
   return projectService_ ? projectService_->plateIndexForPrintIndex(resultKey) : resultKey;
+}
+
+QList<int> SliceService::activeSlicePlateIndices() const
+{
+  QList<int> indices;
+  if (!activeRequest_)
+    return indices;
+  const auto &plates = activeRequest_->plates;
+  indices.reserve(plates.size());
+  for (auto it = plates.cbegin(); it != plates.cend(); ++it) {
+    const int index = plateIndexForResultKey(it.key());
+    if (index >= 0)
+      indices.append(index);
+  }
+  std::sort(indices.begin(), indices.end());
+  return indices;
 }
 
 const PlateSliceResult *SliceService::resultForPlateIndex(int plateIndex) const

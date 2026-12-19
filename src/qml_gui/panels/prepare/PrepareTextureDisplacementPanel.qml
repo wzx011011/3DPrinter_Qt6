@@ -20,6 +20,8 @@ Item {
     readonly property bool active: Boolean(viewport3d)
         && viewport3d.gizmoMode === GLViewport.GizmoTextureDisplacement
         && Boolean(editorVm)
+    property bool painting: false
+    onHasLayersChanged: if (!hasLayers) painting = false
     // The active layer's summary row (slot-sorted; the paint target).
     readonly property var activeLayer: {
         if (!active || !editorVm.textureDisplacementLayers.length)
@@ -33,6 +35,15 @@ Item {
     }
     readonly property bool hasLayers: active && editorVm.textureDisplacementLayers.length > 0
     readonly property bool jobBusy: active && editorVm.textureDisplacementBusy
+
+    // 2026-12-19 UI review (P1): deleting a texture layer discards its
+    // painted facets; the destructive clear now confirms like the paint
+    // panels' clears (self-hosted — the page shell's dialog stays the page
+    // shell's).
+    ConfirmDialog {
+        id: removeLayerConfirm
+        destructive: true
+    }
 
     // Shared small parameter label (used by both GroupBoxes).
     component ParamLabel: Text {
@@ -55,24 +66,57 @@ Item {
         anchors.top: parent.top
         anchors.topMargin: root.gizmoPanelTopOffset
         anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.min(parent.width - 24, 720)
+        width: Math.max(0, Math.min(parent.width - 24, root.painting ? 360 : 720))
         height: Math.min(parent.height - root.gizmoPanelTopOffset - 12,
-                         panelContent.implicitHeight + 20)
+                         maskBar.height + (root.painting ? 0 : panelContent.implicitHeight + 20))
         radius: Theme.radiusMD
         color: Theme.bgFloating
         border.color: Theme.borderSubtle
         visible: root.active
 
+        RowLayout {
+            id: maskBar
+            visible: root.hasLayers
+            height: visible ? implicitHeight + 12 : 0
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: parent.width - 20
+            Text {
+                color: Theme.textPrimary
+                text: qsTr("笔刷半径")
+            }
+            CxSlider {
+                Layout.fillWidth: true
+                from: 0.4
+                to: 8
+                stepSize: 0.2
+                value: root.editorVm ? root.editorVm.supportPaintCursorRadius : 2
+                onMoved: root.editorVm.supportPaintCursorRadius = value
+            }
+            Text {
+                color: Theme.textPrimary
+                text: root.editorVm ? root.editorVm.supportPaintCursorRadius.toFixed(1) : ""
+            }
+            CxButton {
+                objectName: "texDispMaskMode"
+                compact: true
+                text: root.painting ? qsTr("图层设置") : qsTr("绘制蒙版")
+                onClicked: root.painting = !root.painting
+            }
+        }
+
         Flickable {
+            visible: !root.painting
             anchors.fill: parent
             anchors.margins: 10
+            anchors.topMargin: maskBar.height + 10
+            contentWidth: panelContent.width
             contentHeight: panelContent.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
 
             ColumnLayout {
                 id: panelContent
-                width: panel.width - 20
+                width: Math.max(520, panel.width - 20)
                 spacing: 8
 
                 // ── Header ──
@@ -91,7 +135,8 @@ Item {
                         text: qsTr("导入图片")
                         compact: true
                         cxStyle: CxButton.Style.Secondary
-                        enabled: root.hasLayers || true
+                        // 2026-12-19 UI review (P1): removed the dead
+                        // `enabled: root.hasLayers || true` (always true).
                         onClicked: imageDlg.open()
                     }
                     CxButton {
@@ -112,9 +157,13 @@ Item {
                 }
 
                 // Layer add from the built-in library (file-scoped popup).
+                // 2026-12-19 UI review (P1): the popup declared the overlay
+                // as parent but no position, so it opened at the top-left
+                // corner (0,0); it opens centered over the window now.
                 Popup {
                     id: libraryPopup
                     parent: Overlay.overlay
+                    anchors.centerIn: Overlay.overlay
                     width: 320
                     height: Math.min(360, libraryList.count * 40 + 32)
                     modal: true
@@ -243,8 +292,23 @@ Item {
                                 text: qsTr("删除")
                                 compact: true
                                 cxStyle: CxButton.Style.Danger
-                                onClicked: if (root.editorVm)
-                                    root.editorVm.removeTextureLayer(layerRow.index)
+                                // 2026-12-19 UI review (P1): deleting a layer
+                                // discards its painted facets and UV setup;
+                                // confirm first like the paint-panel clears.
+                                onClicked: {
+                                    removeLayerConfirm.dialogTitle = qsTr("删除纹理层")
+                                    // removeTextureLayer carries no undo command
+                                    // (EditorTextureDisplacement.cpp:234), so
+                                    // the copy states the loss plainly instead
+                                    // of promising Ctrl+Z.
+                                    removeLayerConfirm.message = qsTr("确定要删除纹理层“%1”吗？其已绘制数据与 UV 设置将一并移除。").arg(modelData.name)
+                                    removeLayerConfirm.confirmText = qsTr("删除")
+                                    const layerIndex = layerRow.index
+                                    removeLayerConfirm.openWithAction(function() {
+                                        if (root.editorVm)
+                                            root.editorVm.removeTextureLayer(layerIndex)
+                                    })
+                                }
                             }
                             CxButton {
                                 text: qsTr("选为绘制层")
@@ -554,14 +618,14 @@ Item {
                                 root.editorVm.requestTexturePreview()
                             }
                         }
-                        CxButton {
-                            objectName: "texDispProjectFromView"
-                            text: qsTr("从当前视角投影")
-                            compact: true
-                            cxStyle: CxButton.Style.Secondary
-                            visible: root.activeLayer && root.activeLayer.projectionMode === 4
-                            onClicked: root.projectFromViewRequested()
-                        }
+                        // 2026-12-19 UI review (P1): the former
+                        // "从当前视角投影" panel button called the undeclared
+                        // root.projectFromViewRequested() — a TypeError on
+                        // every click. The real capture lives in the
+                        // projector frame overlay (TextureProjectorOverlay's
+                        // texDispProjectorApply button, upstream places it
+                        // under the gate too), so the dead duplicate is
+                        // removed rather than rewired.
 
                         CxButton {
                             objectName: "texDispBake"

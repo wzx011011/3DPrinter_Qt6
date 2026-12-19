@@ -465,9 +465,7 @@ void RhiViewportRenderer::render(QRhiCommandBuffer *cb)
   frame.pendingChannels = channels;
   frame.lookingDown = cameraLookingDown();
   frame.paintGizmoHidesPlate =
-      m_gizmoMode == 6 /*GizmoSupportPaint*/ || m_gizmoMode == 7 /*GizmoSeamPaint*/
-      || m_gizmoMode == 10 /*GizmoMmuSegmentation*/
-      || m_gizmoMode == 20 /*GizmoFuzzySkin (Batch 4B)*/;
+      RhiViewport::isPaintGizmoMode(m_gizmoMode);
   frame.pipelinesReady = ensurePipelines();
   frame.sceneGeneration = m_sceneGeneration;
 
@@ -1237,8 +1235,10 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates)
 
   // GPU real-time paint clipping plane + support overhang highlight (Prepare/Assemble only).
   // Batch 4B: GizmoFuzzySkin (20) paints through the shared overlay path.
-  const bool isPaintMode = (m_gizmoMode == 6 || m_gizmoMode == 7
-                            || m_gizmoMode == 10 || m_gizmoMode == 20);
+  // texture displacement (22) rides the same plane --
+  // its mask brush uses the shared cross-section (upstream PainterBase
+  // clipping plane, Alt+wheel).
+  const bool isPaintMode = RhiViewport::isPaintGizmoMode(m_gizmoMode);
   if (m_canvasType != RhiViewport::CanvasPreview && isPaintMode) {
     std::memcpy(packed.clippingPlane, m_paintPlane.data(), sizeof(packed.clippingPlane));
     if (m_gizmoMode == 6 && m_paintOverhangAngle > 0.0f) {

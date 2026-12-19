@@ -52,14 +52,27 @@ Rectangle {
         spacing: 6
 
         // Header: Slice All (upstream EVT_GLTOOLBAR_SLICE_ALL stats button).
+        // UI-review-helium P2: the button stayed live during slicing and was
+        // mouse-only; now gated on canRequestSlice like every other slice
+        // trigger, with focus-chain entry + accessible metadata.
         Rectangle {
+            id: sliceAllButton
             width: parent.width
             height: 30
             radius: Theme.radiusMD
+            // NOTE: not the built-in `enabled` — the gating flag needs its own
+            // name so the MouseArea/focus handlers can read it unshadowed.
+            readonly property bool sliceAllEnabled: root.editorVm && root.editorVm.canRequestSlice
+            enabled: sliceAllEnabled
             readonly property bool hovered: sliceAllMouse.containsMouse
             readonly property bool pressed: sliceAllMouse.pressed
-            color: pressed ? Theme.accentDark
-                 : hovered ? Theme.accentLight : Theme.accent
+            activeFocusOnTab: true
+            opacity: sliceAllEnabled ? 1.0 : 0.5
+            color: pressed && sliceAllEnabled ? Theme.accentDark
+                 : hovered && sliceAllEnabled ? Theme.accentLight : Theme.accent
+            border.width: activeFocus ? 2 : 0
+            border.color: Theme.textOnAccent
+
             Text {
                 anchors.centerIn: parent
                 text: qsTr("全部切片")
@@ -71,9 +84,20 @@ Rectangle {
                 id: sliceAllMouse
                 anchors.fill: parent
                 hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: if (root.editorVm) root.editorVm.requestSliceAll()
+                cursorShape: sliceAllButton.sliceAllEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: if (sliceAllButton.sliceAllEnabled && root.editorVm) root.editorVm.requestSliceAll()
             }
+            Keys.onReturnPressed: if (sliceAllButton.sliceAllEnabled && root.editorVm) root.editorVm.requestSliceAll()
+            Keys.onEnterPressed: if (sliceAllButton.sliceAllEnabled && root.editorVm) root.editorVm.requestSliceAll()
+            Keys.onSpacePressed: if (sliceAllButton.sliceAllEnabled && root.editorVm) root.editorVm.requestSliceAll()
+
+            ToolTip.visible: hovered && !sliceAllEnabled
+            ToolTip.text: qsTr("切片进行中")
+            ToolTip.delay: 400
+
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("全部切片")
+            Accessible.onPressAction: if (sliceAllButton.sliceAllEnabled && root.editorVm) root.editorVm.requestSliceAll()
         }
 
         Text {
@@ -115,11 +139,25 @@ Rectangle {
                     radius: 6
                     // Upstream dims empty plates (no printable instances).
                     opacity: plateButton.modelData.objectCount > 0 ? 1.0 : 0.55
+                    activeFocusOnTab: true
                     color: plateMouse.pressed ? Theme.bgHover
                          : plateMouse.containsMouse ? Theme.bgElevated : "transparent"
-                    border.width: plateButton.modelData.current ? 2 : 1
-                    border.color: plateButton.modelData.current
-                                  ? Theme.accent : Theme.borderSubtle
+                    border.width: activeFocus ? 2
+                                : plateButton.modelData.current ? 2 : 1
+                    border.color: activeFocus ? Theme.borderFocus
+                                : plateButton.modelData.current ? Theme.accent : Theme.borderSubtle
+
+                    Keys.onReturnPressed:
+                        if (root.plateActivated) root.plateActivated(plateButton.modelData.index)
+                    Keys.onEnterPressed:
+                        if (root.plateActivated) root.plateActivated(plateButton.modelData.index)
+                    Keys.onSpacePressed:
+                        if (root.plateActivated) root.plateActivated(plateButton.modelData.index)
+
+                    Accessible.role: Accessible.Button
+                    Accessible.name: plateButton.modelData.name
+                    Accessible.onPressAction:
+                        if (root.plateActivated) root.plateActivated(plateButton.modelData.index)
 
                     Image {
                         id: thumb

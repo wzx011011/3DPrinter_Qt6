@@ -3621,7 +3621,9 @@ void QmlUiAuditTests::notificationSurfacesStayNonOverlapping()
   // main.qml keeps all 3 surfaces mounted so none is silently dropped.
   QVERIFY2(mainQml.contains(QStringLiteral("ErrorBanner { }")),
            "main.qml must mount ErrorBanner");
-  QVERIFY2(mainQml.contains(QStringLiteral("ErrorToast { }")),
+  QVERIFY2(mainQml.contains(QStringLiteral("ErrorToast {"))
+               && mainQml.contains(QStringLiteral("rightClearWidth:"))
+               && mainQml.contains(QStringLiteral("bottomClearHeight:")),
            "main.qml must mount ErrorToast");
   QVERIFY2(mainQml.contains(QStringLiteral("NotificationCenter {")),
            "main.qml must mount NotificationCenter");
@@ -5608,11 +5610,10 @@ void QmlUiAuditTests::p3FuzzySkinGizmoRegisteredWithConfigChannel()
   QVERIFY2(editorSource.contains(QStringLiteral("case 20: // FuzzySkin (P3)")),
            "EditorViewModel.cpp canActivateGizmo must gate mode 20");
 
-  // (4) Config-only scope honesty: the gizmo row comment must keep stating
-  // that the facet-painting half is not ported (no overlay) — the comment is
-  // the carrier of that scope ruling.
-  QVERIFY2(glToolbars.contains(QStringLiteral("facet-painting half is not")),
-           "GLToolbars.qml must keep documenting the config-only P3 scope");
+  // The panel must ship in the module. Real facet writes are exercised
+  // by QmlInteractiveUiTests::textureDisplacementBrushInput.
+  const auto module = readSource(QStringLiteral("src/qml_gui/CMakeLists.txt"));
+  QVERIFY(module.contains(QStringLiteral("panels/prepare/PrepareFuzzySkinPanel.qml")));
 }
 
 void QmlUiAuditTests::assembleViewPlaceholderArtifactsStayAbsent()
@@ -7391,19 +7392,17 @@ void QmlUiAuditTests::triangleSelectorEnginePorted()
            "PAINT-01/TS-05: EditorViewModel.h must keep setTriangleSupportState as a back-compat alias");
 
   // TS-06: RhiViewport must emit paintPickRequested + expose
-  // emitPaintPickIfActive gated on the three paint gizmos.
+  // emitPaintPickIfActive gated on the shared painter family.
   QVERIFY2(rhiHeader.contains(QStringLiteral("paintPickRequested")),
            "PAINT-01/TS-06: RhiViewport.h must declare the paintPickRequested signal");
   QVERIFY2(rhiHeader.contains(QStringLiteral("emitPaintPickIfActive")),
            "PAINT-01/TS-06: RhiViewport.h must declare emitPaintPickIfActive");
   QVERIFY2(rhiSource.contains(QStringLiteral("void RhiViewport::emitPaintPickIfActive")),
            "PAINT-01/TS-06: RhiViewport.cpp must implement emitPaintPickIfActive");
-  QVERIFY2(rhiSource.contains(QStringLiteral("GizmoSupportPaint")),
-           "PAINT-01/TS-06: emitPaintPickIfActive must gate on GizmoSupportPaint");
-  QVERIFY2(rhiSource.contains(QStringLiteral("GizmoSeamPaint")),
-           "PAINT-01/TS-06: emitPaintPickIfActive must gate on GizmoSeamPaint");
-  QVERIFY2(rhiSource.contains(QStringLiteral("GizmoMmuSegmentation")),
-           "PAINT-01/TS-06: emitPaintPickIfActive must gate on GizmoMmuSegmentation");
+  const auto pickStart = rhiSource.indexOf(QStringLiteral("void RhiViewport::emitPaintPickIfActive"));
+  const auto pickEnd = rhiSource.indexOf(QStringLiteral("\n}"), pickStart);
+  QVERIFY(pickEnd > pickStart);
+  QVERIFY(rhiSource.mid(pickStart, pickEnd - pickStart).contains(QStringLiteral("isPaintGizmoMode(")));
 
   // CMake registration (mirrors MR-05): PaintEngine.{cpp,h} must be in the
   // owzx_app_core target source list. A drop silently leaves the class
@@ -7464,9 +7463,10 @@ void QmlUiAuditTests::triangleSelectorEnginePorted()
            "P11: RhiViewport must paint the alternate state on the right button");
   QVERIFY2(rhiSource.contains(QStringLiteral("m_gizmoMode != GizmoMmuSegmentation")),
            "P11: MMU right button must stay disabled (upstream returns -1)");
-  QVERIFY2(rhiSource.contains(QStringLiteral("else if (shiftHeld)")) &&
-           rhiSource.contains(QStringLiteral("paintState = 0;")),
-           "P11: Shift must act as a temporary eraser (paintState NONE), not smart fill");
+  // Shift takes precedence over both buttons, including right-click.
+  // textureDisplacementBrushInput verifies the emitted state through QTest.
+  QVERIFY(rhiSource.mid(pickStart, pickEnd - pickStart).contains(
+      QRegularExpression(QStringLiteral("if\\s*\\(shiftHeld\\)\\s*paintState\\s*=\\s*0;"))));
 
   // VIEW-ARROW-NUDGE (upstream GLCanvas3D.cpp:3360-3457): arrow keys must
   // nudge the selection through the ViewModel with Shift=1mm scaling.
@@ -12885,9 +12885,15 @@ void QmlUiAuditTests::allReferencedToolbarAndDarkIconsExistInQrc()
   QSet<QString> railIcons;
   for (auto it = iconNameRef.globalMatch(glToolbars); it.hasNext();)
     railIcons.insert(it.next().captured(1));
-  QVERIFY2(stripIcons.size() >= 16 && railIcons.size() >= 9,
-           "ICON-QRC: the GLToolbars family extraction regressed (expected "
-           "16 gizmo-strip icons and 9 left-rail icons)");
+  // Variable layer height is a single gizmo, never a duplicate rail action.
+  QVERIFY(stripIcons.contains(QStringLiteral("toolbar_variable_layer_height.svg")));
+  QVERIFY(stripIcons.size() >= 16);
+  const QSet<QString> expectedRail{
+      QStringLiteral("toolbar_open.svg"), QStringLiteral("toolbar_add_plate.svg"),
+      QStringLiteral("toolbar_orient.svg"), QStringLiteral("toolbar_arrange.svg"),
+      QStringLiteral("toolbar_instance_add.svg"), QStringLiteral("toolbar_instance_remove.svg"),
+      QStringLiteral("toolbar_split_objects.svg"), QStringLiteral("toolbar_split_parts.svg")};
+  QCOMPARE(railIcons, expectedRail);
   bool allVariantsShipped = true;
   for (const QString &name : stripIcons) {
     allVariantsShipped = iconVariantShipped(guiRoot, registered,

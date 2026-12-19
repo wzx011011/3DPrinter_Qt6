@@ -145,6 +145,12 @@ CxDialog {
         _paramWarning = root.calibrationVm ? root.calibrationVm.startParamWarning() : ""
     }
 
+    // Accessibility edits can update text without emitting textEdited.
+    function commitPatternFields() {
+        return !root.paPattern || (root.calibrationVm
+                && root.calibrationVm.setPatternInputs(paSpeeds.text, paAccelerations.text))
+    }
+
     // Step indicator snapshot, rebuilt on every VM step/run/state change
     // (Q_INVOKABLE step accessors do not auto-refresh bindings).
     property var _stepItems: []
@@ -766,7 +772,8 @@ CxDialog {
                     Accessible.name: accelerationLabel.text
                     Layout.fillWidth: true
                     placeholderText: "1000,2000"
-                    onTextEdited: root.calibrationVm.setCalibParam("accelerations", text)
+                    onTextEdited: root.commitPatternFields()
+                    onEditingFinished: root.commitPatternFields()
                 }
                 Text {
                     id: speedLabel
@@ -780,7 +787,8 @@ CxDialog {
                     Accessible.name: speedLabel.text
                     Layout.fillWidth: true
                     placeholderText: "60,100"
-                    onTextEdited: root.calibrationVm.setCalibParam("speeds", text)
+                    onTextEdited: root.commitPatternFields()
+                    onEditingFinished: root.commitPatternFields()
                 }
                 Text {
                     Layout.columnSpan: 2
@@ -835,6 +843,8 @@ CxDialog {
                 cxStyle: CxButton.Style.Primary
                 enabled: root.inputsValid && root._paramError === "" && !root.caliRunning
                 onClicked: {
+                    if (!root.commitPatternFields())
+                        return
                     if (root.paPattern && !root.calibrationVm.calibParam("print_numbers")
                         && !root.calibrationVm.setCalibParam("print_numbers", true))
                         return

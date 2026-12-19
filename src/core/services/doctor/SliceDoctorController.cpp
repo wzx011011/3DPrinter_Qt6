@@ -27,21 +27,33 @@ namespace OWzx
 namespace
 {
 
-// ── Pre-slice payload (built ONCE on the GUI thread, moved to the worker) ──
+// ── Pre-slice payload (GUI thread takes only handles; the worker
+// materializes) ──
 //
-// The mesh conversion is the only materialization: every vertex is written
-// once from the shared, refcounted engine triangle set into the payload's
-// own vector; the payload travels by shared_ptr so nothing is ever copied
-// again (worker -> report -> card payload are all moves). 大网格不多次拷贝.
+// The GUI thread collects, per (instance, model-part volume), the engine's
+// IMMUTABLE, refcounted mesh pointer (shared_ptr<const TriangleMesh>, one
+// refcount bump — no vertex data is read or written on the GUI thread) plus
+// the composed plate-local matrix. The worker performs the ONLY
+// materialization (vertex transform + index copy) exactly once per object
+// and hands it to the module by const reference; nothing is copied again.
+// 大模型不再阻塞 GUI, and an unchanged plate reuses the stored report
+// instead of re-materializing (avoid duplicate materialization).
+struct PreflightMeshSource
+{
+  std::string name;
+  std::shared_ptr<const Slic3r::TriangleMesh> mesh;
+  QMatrix4x4 world;  // plate-local: translate(-plateOrigin) * instance * volume
+};
+
 struct PreflightPayload
 {
   int plateIndex = -1;
-  bool fromSliceStart = false;
+  int printIndex = -1;
   quint64 geometrySignature = 0;
   QString configFingerprint;
   SlicePreflight::ConfigSnapshot config;
   SlicePreflight::Thresholds thresholds;
-  std::vector<SlicePreflight::PreflightObject> objects;
+  std::vector<PreflightMeshSource> sources;
 };
 
 // ── Post-slice payload (cheap key/value snapshot; the audit reads the file
@@ -49,6 +61,7 @@ struct PreflightPayload
 struct AuditPayload
 {
   int plateIndex = -1;
+  int printIndex = -1;
   quint64 resultId = 0;
   QString gcodePath;
   Doctor::AuditOptions options;
@@ -58,6 +71,55 @@ template <typename Opt>
 const Opt *engineOption(const Slic3r::DynamicPrintConfig &cfg, const char *key)
 {
   return cfg.option<Opt>(key);
+}
+
+// 仅实体体检: solid-part predicate over ProjectService::objectVolumeType
+// codes. Model parts carry printed material — including the TextEmboss /
+// SvgEmboss tags, which objectVolumeType returns for model parts with those
+// configs. Negative volumes, parameter modifiers, support blockers/enforcers
+// and precise-seam guide volumes do not exist as print geometry (upstream
+// Print::apply consumes is_model_part() volumes only), so examining them
+// would fabricate overhang/height/footprint evidence for geometry that is
+// never printed.
+bool volumeIsSolidPart(int volumeType)
+{
+  return volumeType == int(ProjectVolumeType::ModelPart)
+      || volumeType == int(ProjectVolumeType::TextEmboss)
+      || volumeType == int(ProjectVolumeType::SvgEmboss);
+}
+
+// The single materialization step, run on the worker: write each vertex once
+// in plate-local world space (bed z=0, +Z up — the frame the engine slices
+// in and the frame printable_area is expressed in) and copy the indices.
+// Qt matrix/vector math here is value-type work — no GUI affinity.
+std::vector<SlicePreflight::PreflightObject> materializeObjects(
+    const std::vector<PreflightMeshSource> &sources)
+{
+  std::vector<SlicePreflight::PreflightObject> objects;
+  objects.reserve(sources.size());
+  for (const PreflightMeshSource &source : sources) {
+    if (!source.mesh)
+      continue;
+    const ::indexed_triangle_set &its = source.mesh->its;
+    SlicePreflight::PreflightObject object;
+    object.name = source.name;
+    object.mesh.vertices.reserve(its.vertices.size());
+    for (const Slic3r::Vec3f &vertex : its.vertices) {
+      const QVector3D mapped =
+          source.world.map(QVector3D(vertex.x(), vertex.y(), vertex.z()));
+      object.mesh.vertices.push_back(
+          SlicePreflight::Vec3{double(mapped.x()), double(mapped.y()),
+                               double(mapped.z())});
+    }
+    object.mesh.triangles.reserve(its.indices.size() * 3);
+    for (const Slic3r::Vec3i32 &triangle : its.indices) {
+      object.mesh.triangles.push_back(triangle.x());
+      object.mesh.triangles.push_back(triangle.y());
+      object.mesh.triangles.push_back(triangle.z());
+    }
+    objects.push_back(std::move(object));
+  }
+  return objects;
 }
 
 QString fingerprintOptionText(const Slic3r::DynamicPrintConfig &cfg,
@@ -227,62 +289,67 @@ SlicePreflight::ConfigSnapshot buildConfigSnapshot(
   return snap;
 }
 
+// GUI-thread handle collection (refcounts + matrices only — no vertex work).
+// `resolved` is passed in: startPreflight builds it once for both the reuse
+// check and this snapshot instead of resolving the plate config twice.
 std::shared_ptr<const PreflightPayload> buildPreflightPayload(
-    ProjectService &project, ConfigViewModel &config, SliceService &slice,
-    int plateIndex, bool fromSliceStart)
+    ProjectService &project, const Slic3r::DynamicPrintConfig &resolved,
+    int plateIndex)
 {
   auto payload = std::make_shared<PreflightPayload>();
   payload->plateIndex = plateIndex;
-  payload->fromSliceStart = fromSliceStart;
-  // Geometry signature only exists for the current plate; other plates run
-  // unstamped and are reported stale on plate switches.
-  if (plateIndex == project.currentPlateIndex())
-    payload->geometrySignature = project.currentPlateGeometrySignature();
-
-  const Slic3r::DynamicPrintConfig resolved = SliceService::makeResolvedPlateConfig(
-      config.mergedConfigValues(), project.plateDynamicConfig(plateIndex));
+  payload->printIndex = project.platePrintIndex(plateIndex);
+  // Per-plate geometry signature (plate origin + membership + mesh bytes +
+  // plate config timestamps, ProjectPlateSlicing.cpp): EVERY plate in a task
+  // is stamped, not just the current one, so reuse/backfill/staleness work
+  // per plate and an unchanged non-current plate keeps its cached report
+  // (非当前盘不再误判过期, 旧缓存正确失效).
+  payload->geometrySignature = project.plateGeometrySignature(plateIndex);
   payload->configFingerprint = configFingerprint(resolved);
   payload->config = buildConfigSnapshot(resolved);
 
-  // One materialization per (instance, volume): world = instance * volume
-  // (slic3r frame, bed z=0, +Z up — the frame the engine slices in).
+  // 按盘坐标: instance matrices live in the multi-plate world frame; the
+  // module (and printable_area) work in the plate-local bed frame
+  // (SliceService composes the world bed polygon as printable_area + plate
+  // origin), so world vertices are shifted by -plate origin before checks.
+  const Slic3r::Vec3d origin = project.plateOrigin(plateIndex);
+  QMatrix4x4 originShift;
+  originShift.translate(float(-origin.x()), float(-origin.y()),
+                        float(-origin.z()));
+
+  const auto *plates = project.plateListConst();
+  const auto *plate = plates ? plates->plate(plateIndex) : nullptr;
   const QList<int> objectIndices = project.plateObjectIndices(plateIndex);
   for (const int objectIndex : objectIndices) {
     if (!project.objectPrintable(objectIndex))
       continue;
+    const bool tracked = plate && plate->hasObject(objectIndex);
     const int volumeCount = project.objectVolumeCount(objectIndex);
     const int instanceCount = project.objectInstanceCountForFrame(objectIndex);
     for (int instance = 0; instance < instanceCount; ++instance) {
-      if (!project.instancePrintable(objectIndex, instance))
+      if (!project.instancePrintable(objectIndex, instance)
+          || (tracked && !plate->containsInstance(objectIndex, instance)))
         continue;
       const QMatrix4x4 instanceMatrix =
           project.objectInstanceMatrix(objectIndex, instance);
       for (int volume = 0; volume < volumeCount; ++volume) {
+        if (!volumeIsSolidPart(project.objectVolumeType(objectIndex, volume)))
+          continue;
+        // Immutable shared engine mesh: one refcount bump here, the mesh is
+        // kept alive by the payload until the worker finished reading it.
         const std::shared_ptr<const Slic3r::TriangleMesh> mesh =
             project.volumeMeshTriangleMesh(objectIndex, volume);
         if (!mesh)
           continue;
-        SlicePreflight::PreflightObject object;
-        object.name = "obj" + std::to_string(objectIndex) + "-vol"
+        PreflightMeshSource source;
+        source.name = "obj" + std::to_string(objectIndex) + "-vol"
                       + std::to_string(volume) + "-inst" + std::to_string(instance);
-        const QMatrix4x4 world =
-            instanceMatrix * project.objectVolumeMatrix(objectIndex, volume);
-        const ::indexed_triangle_set &its = mesh->its;
-        object.mesh.vertices.reserve(its.vertices.size());
-        for (const Slic3r::Vec3f &vertex : its.vertices) {
-          const QVector3D mapped =
-              world.map(QVector3D(vertex.x(), vertex.y(), vertex.z()));
-          object.mesh.vertices.push_back(
-              SlicePreflight::Vec3{double(mapped.x()), double(mapped.y()),
-                                   double(mapped.z())});
-        }
-        object.mesh.triangles.reserve(its.indices.size() * 3);
-        for (const Slic3r::Vec3i32 &triangle : its.indices) {
-          object.mesh.triangles.push_back(triangle.x());
-          object.mesh.triangles.push_back(triangle.y());
-          object.mesh.triangles.push_back(triangle.z());
-        }
-        payload->objects.push_back(std::move(object));
+        source.mesh = std::move(mesh);
+        // 实例归属: one source per (instance, volume), so every finding the
+        // module reports attributes to exactly that instance's geometry.
+        source.world = originShift * instanceMatrix
+                       * project.objectVolumeMatrix(objectIndex, volume);
+        payload->sources.push_back(std::move(source));
       }
     }
   }
@@ -460,6 +527,7 @@ AuditPayload buildAuditPayload(ProjectService &project, ConfigViewModel &config,
 {
   AuditPayload payload;
   payload.plateIndex = plateIndex;
+  payload.printIndex = project.platePrintIndex(plateIndex);
   payload.resultId = resultId;
   payload.gcodePath = gcodePath;
 
@@ -589,12 +657,18 @@ SliceDoctorController::SliceDoctorController(SliceService *slice,
       m_config(config),
       m_ai(aiViewModel)
 {
+  connect(m_project, &ProjectService::plateRemoved, this, [this](int key) {
+    m_reports.remove(key);
+    m_preflightInFlight.remove(key);
+    m_auditGeneration.remove(key);
+  });
   // 切前: the snapshot+preflight runs as an advisory background stage
   // alongside the slice worker; it never gates the job.
   connect(m_slice, &SliceService::slicingChanged, this, [this] {
     if (!m_slice->slicing())
       return;
-    startPreflight(m_project->currentPlateIndex(), PreflightSource::SliceStart);
+    for (int plate : m_slice->activeSlicePlateIndices())
+      startPreflight(plate, PreflightSource::SliceStart);
   });
   // 切后: audit the produced G-code (read-only, worker thread). Publishing
   // the audit card never blocks export or preview of the same result.
@@ -603,23 +677,28 @@ SliceDoctorController::SliceDoctorController(SliceService *slice,
             const quint64 resultId = m_slice->plateResultId(plateIndex);
             if (gcodePath.isEmpty() || resultId == 0)
               return;
-            startAudit(plateIndex, gcodePath, resultId);
             // 多盘按本次任务盘口: a job plate without a fresh pre-slice
             // section (e.g. a batch plate other than the current one) gets
             // its health check backfilled so the combined card carries a
-            // real before/after pair. The section records its capture
-            // signature/fingerprint; edits since the slice start surface
-            // through the staleness marks, and the payload labels the
-            // backfill honestly.
-            StoredReport &report = m_reports[plateIndex];
-            const quint64 liveSignature =
-                plateIndex == m_project->currentPlateIndex()
-                    ? m_project->currentPlateGeometrySignature()
-                    : 0;
+            // real before/after pair. Freshness is per plate — print
+            // identity + that plate's own geometry signature — so a
+            // different current plate never forces a re-run of an unchanged
+            // plate (不重复物化) and an edited plate never reuses a stale
+            // section (旧缓存失效). The bound is the live task's plate list
+            // (SliceService::activeSlicePlateIndices); an empty list means
+            // no task context (e.g. a test replay), which keeps the old
+            // accept-any-completion behavior.
+            const QList<int> taskPlates = m_slice->activeSlicePlateIndices();
+            if (!taskPlates.isEmpty() && !taskPlates.contains(plateIndex))
+              return;
+            startAudit(plateIndex, gcodePath, resultId);
+            StoredReport &report = m_reports[m_project->platePrintIndex(plateIndex)];
             const bool beforeFresh =
-                !report.before.isEmpty()
+                report.printIndex == m_project->platePrintIndex(plateIndex)
+                && !report.before.isEmpty()
                 && report.before.value(QStringLiteral("geometrySignature"))
-                       .toString().toULongLong() == liveSignature;
+                       .toString().toULongLong()
+                       == m_project->plateGeometrySignature(plateIndex);
             if (!beforeFresh)
               startPreflight(plateIndex, PreflightSource::Backfill);
           });
@@ -629,7 +708,7 @@ SliceDoctorController::SliceDoctorController(SliceService *slice,
   // and therefore no audit to wait for).
   connect(m_slice, &SliceService::plateSliceFailed, this,
           [this](int plateIndex, const QString &message) {
-            StoredReport &report = m_reports[plateIndex];
+            StoredReport &report = m_reports[m_project->platePrintIndex(plateIndex)];
             if (report.published || report.manualPublished)
               return;
             report.failureNote = message;
@@ -653,8 +732,8 @@ SliceDoctorController::SliceDoctorController(SliceService *slice,
   // 结构性生命周期信号这里再兜一层，保证任何到达顺序下报告都不跨工程
   // 残留、在途结果一并失效。
   connect(m_project, &ProjectService::loadFinished, this, [this](bool success) {
-    Q_UNUSED(success);
-    resetForStructuralChange();
+    if (success)
+      resetForStructuralChange();
   });
 }
 
@@ -663,7 +742,7 @@ void SliceDoctorController::resetForStructuralChange()
   ++m_epoch;
   m_reports.clear();
   m_preflightInFlight.clear();
-  m_auditInFlight.clear();
+  m_auditGeneration.clear();
   // 存储同清：控制器缓存只是协调面，用户可见的报告队列在
   // AiViewModel 自持的 SliceDoctorViewModel 里；漏清即跨工程残留。
   if (m_ai)
@@ -692,47 +771,70 @@ bool SliceDoctorController::runPreflightNow(int plateIndex)
 void SliceDoctorController::startPreflight(int plateIndex,
                                            PreflightSource source)
 {
-  if (!m_ai || m_preflightInFlight.contains(plateIndex))
+  if (!m_ai || plateIndex < 0 || plateIndex >= m_project->plateCount())
     return;
-  if (plateIndex < 0 || plateIndex >= m_project->plateCount())
+  const int printIndex = m_project->platePrintIndex(plateIndex);
+  if (printIndex < 0 || (source != PreflightSource::SliceStart && m_preflightInFlight.contains(printIndex)))
     return;
   if (m_project->plateObjectCount(plateIndex) == 0)
     return;
 
-  StoredReport &report = m_reports[plateIndex];
-  // Re-slice without edits: reuse the stored pre-slice section (same
-  // geometry + config => same deterministic report; no mesh re-conversion).
-  // Backfill only runs when the section is missing/stale (its caller checks),
-  // Manual always re-runs (explicit user action).
+  // One resolved-config build serves both the reuse check and the snapshot
+  // (the previous code resolved the plate config twice per dispatch).
+  const Slic3r::DynamicPrintConfig resolved = SliceService::makeResolvedPlateConfig(
+      m_config->mergedConfigValues(), m_project->plateDynamicConfig(plateIndex));
+
+  StoredReport &report = m_reports[printIndex];
+  // A slice attempt opens a new report cycle for this plate even when the
+  // pre-slice section is reused below: the previous cycle's published flag
+  // must not suppress THIS attempt's failure card (a failed plate has no
+  // audit, so the before-only card is its only report).
+  if (source == PreflightSource::SliceStart) {
+    // Supersede both halves even if the new cycle reuses a cached snapshot.
+    m_preflightInFlight.remove(printIndex);
+    ++m_auditGeneration[printIndex];
+    report.auditWaiting = false;
+    report.published = false;
+    report.manualPublished = false;
+    report.failureNote.clear();
+    report.after.clear();
+    report.resultId = 0;
+  }
+  // Re-slice without edits: reuse the stored pre-slice section (same plate
+  // identity + per-plate geometry + config => the deterministic module would
+  // return the identical report; no mesh re-materialization). The per-plate
+  // signature and print identity make the reuse valid for EVERY task plate
+  // and for every capture origin (slice-start or backfill), so a re-slice of
+  // an unchanged plate never re-converts its meshes. Manual always re-runs
+  // (explicit user action: a repeated press must produce a fresh card).
   const bool reusable =
-      !report.before.isEmpty() && report.beforeFromSliceStart
+      !report.before.isEmpty()
+      && report.printIndex == m_project->platePrintIndex(plateIndex)
       && report.before.value(QStringLiteral("geometrySignature")).toULongLong()
-             == (plateIndex == m_project->currentPlateIndex()
-                     ? m_project->currentPlateGeometrySignature()
-                     : 0)
+             == m_project->plateGeometrySignature(plateIndex)
       && report.before.value(QStringLiteral("configFingerprint"))
-             == configFingerprint(SliceService::makeResolvedPlateConfig(
-                 m_config->mergedConfigValues(),
-                 m_project->plateDynamicConfig(plateIndex)));
-  if (reusable && (source == PreflightSource::SliceStart
-                   || source == PreflightSource::Backfill))
+             == configFingerprint(resolved);
+  if (reusable && source != PreflightSource::Manual)
     return;
 
-  // GUI-thread snapshot (single mesh materialization), then a worker run.
-  std::shared_ptr<const PreflightPayload> payload = buildPreflightPayload(
-      *m_project, *m_config, *m_slice, plateIndex,
-      source == PreflightSource::SliceStart);
-  if (payload->objects.empty())
+  report.before.clear();
+  // GUI-thread handle collection (mesh refcounts + matrices only), then one
+  // background materialization + module run.
+  std::shared_ptr<const PreflightPayload> payload =
+      buildPreflightPayload(*m_project, resolved, plateIndex);
+  if (payload->sources.empty())
     return; // nothing printable to assess; no card
 
   // A dispatched preflight opens a new cycle: a failure note from an older,
-  // superseded cycle is moot now. A note recorded AFTER this point (the
-  // slice failing while this preflight is in flight) survives until the
-  // completion publishes it.
+  // superseded cycle is moot now, and a manual flag from a PREVIOUS cycle
+  // must not suppress this cycle's failure-card publication. A note recorded
+  // AFTER this point (the slice failing while this preflight is in flight)
+  // survives until the completion publishes it.
   report.failureNote = QString();
-  m_preflightInFlight.insert(plateIndex);
+  report.manualPublished = false;
+  const quint64 ticket = ++m_nextPreflight;
+  m_preflightInFlight.insert(printIndex, ticket);
   const quint64 epoch = m_epoch;
-  const bool fromSliceStart = payload->fromSliceStart;
   const bool backfilled = source == PreflightSource::Backfill;
   const QString sourceLabel =
       source == PreflightSource::SliceStart
@@ -745,16 +847,20 @@ void SliceDoctorController::startPreflight(int plateIndex,
 
   auto *watcher = new QFutureWatcher<SlicePreflight::Report>(this);
   connect(watcher, &QFutureWatcher<SlicePreflight::Report>::finished, this,
-          [this, watcher, plateIndex, epoch, fromSliceStart, backfilled,
+          [this, watcher, epoch, ticket, printIndex, backfilled,
            sourceLabel, signature, fingerprint] {
             watcher->deleteLater();
             // A user/project wipe while this was running invalidates the
             // whole cycle: drop without touching any state.
-            if (epoch != m_epoch)
+            if (epoch != m_epoch || m_preflightInFlight.value(printIndex) != ticket)
               return;
-            m_preflightInFlight.remove(plateIndex);
+            m_preflightInFlight.remove(printIndex);
+            const int plateIndex = m_project->plateIndexForPrintIndex(printIndex);
+            if (plateIndex < 0)
+              return;
             const SlicePreflight::Report preflight = watcher->result();
-            StoredReport &report = m_reports[plateIndex];
+            StoredReport &report = m_reports[printIndex];
+            report.printIndex = printIndex;
             QVariantMap before = preflightToSection(preflight);
             before.insert(QStringLiteral("geometrySignature"),
                           signature ? QString::number(signature) : QString());
@@ -762,7 +868,6 @@ void SliceDoctorController::startPreflight(int plateIndex,
             before.insert(QStringLiteral("stale"), false);
             before.insert(QStringLiteral("backfilled"), backfilled);
             report.before = before;
-            report.beforeFromSliceStart = fromSliceStart;
             if (report.after.isEmpty())
               report.published = false;
             // A stale audit section (superseded resultId) is dropped: the
@@ -800,9 +905,12 @@ void SliceDoctorController::startPreflight(int plateIndex,
           });
   watcher->setFuture(QtConcurrent::run(
       [payload, preflightFn]() -> SlicePreflight::Report {
-        return preflightFn ? preflightFn(payload->objects, payload->config)
-                           : SlicePreflight::run(payload->objects,
-                                                 payload->config,
+        // The only materialization: plain value conversion of the immutable
+        // engine meshes into plate-local world space, on this worker.
+        const std::vector<SlicePreflight::PreflightObject> objects =
+            materializeObjects(payload->sources);
+        return preflightFn ? preflightFn(objects, payload->config)
+                           : SlicePreflight::run(objects, payload->config,
                                                  payload->thresholds);
       }));
 }
@@ -812,7 +920,10 @@ void SliceDoctorController::startAudit(int plateIndex, const QString &gcodePath,
 {
   if (!m_ai)
     return;
-  StoredReport &report = m_reports[plateIndex];
+  const int printIndex = m_project->platePrintIndex(plateIndex);
+  if (printIndex < 0)
+    return;
+  StoredReport &report = m_reports[printIndex];
   // Same resultId already audited: the stored section is still exact.
   if (!report.after.isEmpty() && report.resultId == resultId
       && report.gcodePath == gcodePath)
@@ -821,32 +932,38 @@ void SliceDoctorController::startAudit(int plateIndex, const QString &gcodePath,
   // generation so the old worker's late completion is dropped instead of
   // being discarded wholesale or double-publishing (同盘重切竞态). The new
   // audit starts right away.
-  const int generation = ++m_auditGeneration[plateIndex];
-  m_auditInFlight.insert(plateIndex);
+  const int generation = ++m_auditGeneration[printIndex];
   report.published = false;
   report.auditWaiting = false;
+  report.manualPublished = false; // a fresh result opens a new cycle
   report.failureNote = QString(); // a fresh result makes the old note moot
 
   AuditPayload payload =
       buildAuditPayload(*m_project, *m_config, plateIndex, gcodePath, resultId);
   auto shared = std::make_shared<AuditPayload>(std::move(payload));
 
+  const quint64 epoch = m_epoch;
   auto *watcher = new QFutureWatcher<Doctor::FileAuditResult>(this);
   connect(watcher, &QFutureWatcher<Doctor::FileAuditResult>::finished, this,
-          [this, watcher, plateIndex, generation, shared] {
+          [this, watcher, printIndex, epoch, generation, shared] {
             watcher->deleteLater();
-            if (generation != m_auditGeneration.value(plateIndex))
+            // A structural reset (project open / user wipe) invalidates the
+            // whole in-flight stage even before the generation check.
+            if (epoch != m_epoch)
+              return;
+            if (generation != m_auditGeneration.value(printIndex))
               return; // superseded by a newer completion for this plate
-            m_auditInFlight.remove(plateIndex);
             const Doctor::FileAuditResult audit = watcher->result();
             if (!audit.ok)
               return; // unreadable/missing file: no card, output untouched
             // The result vanished (idle clear / project switch) or was
             // already re-sliced: the audited file no longer belongs to any
             // live result — drop the section instead of publishing it.
-            if (m_slice->plateResultId(plateIndex) != shared->resultId)
+            const int plateIndex = m_project->plateIndexForPrintIndex(printIndex);
+            if (plateIndex < 0 || m_slice->plateResultId(plateIndex) != shared->resultId)
               return;
-            StoredReport &report = m_reports[plateIndex];
+            StoredReport &report = m_reports[printIndex];
+            report.printIndex = shared->printIndex;
             report.after = auditToSection(audit.report, shared->resultId,
                                           shared->gcodePath);
             report.resultId = shared->resultId;
@@ -854,7 +971,7 @@ void SliceDoctorController::startAudit(int plateIndex, const QString &gcodePath,
             if (report.published)
               return; // this cycle already emitted its card
             if (report.before.isEmpty()
-                && m_preflightInFlight.contains(plateIndex)) {
+                && m_preflightInFlight.contains(printIndex)) {
               // Hold: the pending preflight publishes the combined card.
               report.auditWaiting = true;
               return;
@@ -876,7 +993,7 @@ void SliceDoctorController::startAudit(int plateIndex, const QString &gcodePath,
 void SliceDoctorController::publishCard(int plateIndex, const QString &source,
                                         const QString &failureNote)
 {
-  const auto it = m_reports.constFind(plateIndex);
+  const auto it = m_reports.constFind(m_project->platePrintIndex(plateIndex));
   if (it == m_reports.constEnd() || !m_ai)
     return;
   const StoredReport &report = it.value();
@@ -887,6 +1004,7 @@ void SliceDoctorController::publishCard(int plateIndex, const QString &source,
 
   QVariantMap card;
   card.insert(QStringLiteral("plateIndex"), plateIndex);
+  card.insert(QStringLiteral("printIndex"), report.printIndex);
   const QStringList plateNames = m_project->plateNames();
   card.insert(QStringLiteral("plateLabel"),
               plateIndex >= 0 && plateIndex < plateNames.size()
@@ -894,23 +1012,22 @@ void SliceDoctorController::publishCard(int plateIndex, const QString &source,
                   : QString());
   card.insert(QStringLiteral("source"), source);
 
-  // 报告过期 / 换盘 re-validation at publish time: the audit section is
-  // stale when its resultId is no longer the plate's live result; the
-  // pre-slice section is stale when the plate switched away, geometry or
-  // the consumed config moved after capture.
+  // 报告过期 re-validation at publish time, per plate: print identity first
+  // (重排/删除 swaps or removes the positional index), then the plate's own
+  // geometry signature, then the consumed config fingerprint. Being the
+  // non-current plate is NOT a staleness reason — its own
+  // identity/geometry/config decide whether the captured evidence still
+  // matches the live plate (非当前盘不误判过期). The audit section is stale
+  // on identity loss or when its resultId is no longer the plate's live
+  // result.
   QVariantMap beforeOut = before;
   if (!before.isEmpty()) {
-    const quint64 capturedSignature =
-        before.value(QStringLiteral("geometrySignature")).toString().toULongLong();
-    const bool plateSwitched = plateIndex != m_project->currentPlateIndex();
-    const bool geometryMoved =
-        capturedSignature != 0
-        && capturedSignature
-               != m_project->currentPlateGeometrySignature();
     QString staleReason;
-    if (plateSwitched)
-      staleReason = tr("已切换到其他打印盘");
-    else if (geometryMoved)
+    if (report.printIndex != m_project->platePrintIndex(plateIndex))
+      staleReason = tr("打印盘已重排或已删除");
+    else if (before.value(QStringLiteral("geometrySignature"))
+                 .toString().toULongLong()
+                 != m_project->plateGeometrySignature(plateIndex))
       staleReason = tr("几何在体检后已修改");
     else if (before.value(QStringLiteral("configFingerprint")).toString()
                  != configFingerprint(SliceService::makeResolvedPlateConfig(
@@ -922,11 +1039,13 @@ void SliceDoctorController::publishCard(int plateIndex, const QString &source,
   }
   QVariantMap afterOut = after;
   if (!after.isEmpty()) {
-    const bool superseded =
-        report.resultId != m_slice->plateResultId(plateIndex);
-    afterOut.insert(QStringLiteral("stale"), superseded);
-    afterOut.insert(QStringLiteral("staleReason"),
-                    superseded ? tr("已有更新的切片结果") : QString());
+    QString staleReason;
+    if (report.printIndex != m_project->platePrintIndex(plateIndex))
+      staleReason = tr("打印盘已重排或已删除");
+    else if (report.resultId != m_slice->plateResultId(plateIndex))
+      staleReason = tr("已有更新的切片结果");
+    afterOut.insert(QStringLiteral("stale"), !staleReason.isEmpty());
+    afterOut.insert(QStringLiteral("staleReason"), staleReason);
   }
   card.insert(QStringLiteral("before"), beforeOut);
   card.insert(QStringLiteral("after"), afterOut);

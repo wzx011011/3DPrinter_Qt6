@@ -431,7 +431,10 @@ void PaPatternMultiPlateTests::singlePlateSweepStaysOnOnePlate()
     QVERIFY(stack.slice->hasPlateResult(0));
     QVERIFY(stack.slice->plateOutputPath(0).isEmpty() == false);
 
-    const PatternFacts facts = parsePatternGcode(readGcode(stack.slice->plateOutputPath(0)));
+    const QString gcode = readGcode(stack.slice->plateOutputPath(0));
+    QVERIFY(gcode.contains(QStringLiteral(";TYPE:Outer wall")));
+    QVERIFY(!gcode.contains(QStringLiteral("; FEATURE: Outer wall")));
+    const PatternFacts facts = parsePatternGcode(gcode);
     QVERIFY(facts.hasBlocks);
     // All four combos ran on this plate: both sweep speeds are present, the
     // PA range covers the whole requested sweep.

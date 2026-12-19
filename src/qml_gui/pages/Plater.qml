@@ -245,6 +245,10 @@ Item {
         editorVm: root.editorVm
         configVm: root.configVm
         processCategory: root.processCategory
+        // UI-review-helium P1: the AI chat overlay and the persisted sidebar
+        // collapse state reach Preview like they already reach Prepare.
+        rightOverlayWidth: root.rightOverlayWidth
+        sidebarCollapsed: root.sidebarCollapsed
     }
 
     // ═══ AssembleView slot ═══════════════════════════════════════════════════
@@ -257,5 +261,8 @@ Item {
         editorVm: root.editorVm
         configVm: root.configVm
         processCategory: root.processCategory
+        // UI-review-helium P1: same overlays, same avoidance contract.
+        rightOverlayWidth: root.rightOverlayWidth
+        sidebarCollapsed: root.sidebarCollapsed
     }
 }

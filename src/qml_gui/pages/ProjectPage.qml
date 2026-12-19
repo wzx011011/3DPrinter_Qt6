@@ -13,6 +13,18 @@ Item {
     /// Viewmodel used by project import/save actions. Passed through from main.qml.
     property var editorVm: null
     property var _fileTree: []
+    // UI-review fix (2026-12-19): the tree delegates had NO click handling —
+    // selecting a resource was impossible and the center panel stayed in its
+    // empty state forever. ProjectViewModel.selectedFile is read-only, so the
+    // selection lives locally (cleared whenever the tree reloads).
+    property int _selectedTreeRow: -1
+    readonly property var _selectedTreeEntry:
+        _selectedTreeRow >= 0 && _selectedTreeRow < _fileTree.length
+            ? _fileTree[_selectedTreeRow] : null
+
+    function selectTreeRow(row) {
+        _selectedTreeRow = row
+    }
 
     Component.onCompleted: {
         root.reloadFileTree()
@@ -34,7 +46,12 @@ Item {
     // and object edits (ProjectViewModel emits projectChanged on refresh).
     Connections {
         target: root.projectVm
-        function onProjectChanged() { root.reloadFileTree() }
+        function onProjectChanged() {
+            root.reloadFileTree()
+            // UI-review fix: the selection indexes the OLD tree; drop it so a
+            // stale row is never highlighted after a reload.
+            root._selectedTreeRow = -1
+        }
     }
 
     Rectangle { anchors.fill: parent; color: Theme.bgBase }
@@ -105,10 +122,16 @@ Item {
                         { label: qsTr("导出"), action: "export" }
                     ]
                     delegate: CxButton {
+                        id: projectActionButton
                         required property var modelData
                         text: modelData.label
                         compact: true
                         cxStyle: CxButton.Style.Secondary
+                        // UI-review fix (2026-12-19): 导出 used to open the
+                        // export dialog with nothing on the plate — an action
+                        // that can only fail. Gate it on real content.
+                        enabled: modelData.action !== "export"
+                                 || (root.editorVm && root.editorVm.modelCount > 0)
                         onClicked: {
                             switch (modelData.action) {
                                 case "new":
@@ -118,6 +141,18 @@ Item {
                                     root.openProjectDialogRequested()
                                     break
                                 case "save":
+                                    // UI-review fix (2026-12-19): 保存 previously
+                                    // opened the Save-As dialog even when the
+                                    // project already had a writable path —
+                                    // 保存 and 另存为 were literally the same
+                                    // button. Overwrite in place first (upstream
+                                    // MainFrame save semantics), fall back to the
+                                    // dialog for a new/unsaved project.
+                                    if (root.projectVm.hasWritableProjectPath)
+                                        Backend.topbarSaveProject()
+                                    else
+                                        saveProjectDlg.open()
+                                    break
                                 case "saveAs":
                                     saveProjectDlg.open()
                                     break
@@ -188,21 +223,76 @@ Item {
                             spacing: 0
 
                             Repeater {
+                                id: projectTreeRepeater
                                 model: root._fileTree
+                                // UI-review fix (2026-12-19): rows were
+                                // pointer-dead (no TapHandler) — no resource
+                                // could ever be selected and the center panel
+                                // stayed empty forever. Click selects, Tab
+                                // focuses, ↑/↓ move, Return/Space activates.
                                 delegate: Rectangle {
+                                    id: treeRow
                                     required property var modelData
+                                    required property int index
                                     width: parent.width; height: 32
                                     radius: Theme.radiusLG
-                                    color: itemHov.hovered ? Theme.bgHover : "transparent"
+                                    color: root._selectedTreeRow === index
+                                           ? Theme.bgElevated
+                                           : (rowHover.hovered ? Theme.bgHover : "transparent")
+                                    border.width: (root._selectedTreeRow === index || activeFocus) ? 1 : 0
+                                    border.color: root._selectedTreeRow === index ? Theme.accent
+                                                 : (activeFocus ? Theme.borderFocus : "transparent")
+                                    activeFocusOnTab: true
+
                                     Row {
                                         anchors.verticalCenter: parent.verticalCenter
                                         anchors.left: parent.left
-                                        anchors.leftMargin: 12 + (modelData.depth || 0) * 16
+                                        anchors.leftMargin: 12 + (treeRow.modelData.depth || 0) * 16
                                         spacing: 6
-                                        Text { text: modelData.isDir ? "📁" : "📄"; font.pixelSize: Theme.fontSizeMD }
-                                        Text { text: modelData.name; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSM; elide: Text.ElideRight; width: 160 }
+                                        // Icon note (UI review 2026-12-19): the
+                                        // 📁/📄 emoji stay for now — the only
+                                        // registered candidates are hardcoded
+                                        // white/#dce5f1 stroked (topbar_file /
+                                        // folder-open), invisible on light
+                                        // panels, and qml_assets.qrc is shared
+                                        // registration this batch must not touch.
+                                        // Needs a themed file/folder icon pair.
+                                        Text {
+                                            text: treeRow.modelData.isDir ? "📁" : "📄"
+                                            font.pixelSize: Theme.fontSizeMD
+                                            anchors.verticalCenter: parent.verticalCenter
+                                        }
+                                        Text {
+                                            text: treeRow.modelData.name
+                                            color: Theme.textPrimary
+                                            font.pixelSize: Theme.fontSizeSM
+                                            elide: Text.ElideRight
+                                            // UI-review fix: hardcoded width 160
+                                            // clipped long names; derive from the
+                                            // row width instead.
+                                            width: treeRow.width
+                                                   - 12 - (treeRow.modelData.depth || 0) * 16
+                                                   - 16 - 6 - 12
+                                        }
                                     }
-                                    HoverHandler { id: itemHov }
+                                    TapHandler { onTapped: root.selectTreeRow(treeRow.index) }
+                                    HoverHandler { id: rowHover }
+                                    Keys.onPressed: function(event) {
+                                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Space) {
+                                            root.selectTreeRow(treeRow.index)
+                                            event.accepted = true
+                                        } else if (event.key === Qt.Key_Down
+                                                   && treeRow.index < root._fileTree.length - 1
+                                                   && projectTreeRepeater.itemAt(treeRow.index + 1)) {
+                                            projectTreeRepeater.itemAt(treeRow.index + 1).forceActiveFocus()
+                                            event.accepted = true
+                                        } else if (event.key === Qt.Key_Up
+                                                   && treeRow.index > 0
+                                                   && projectTreeRepeater.itemAt(treeRow.index - 1)) {
+                                            projectTreeRepeater.itemAt(treeRow.index - 1).forceActiveFocus()
+                                            event.accepted = true
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -219,11 +309,66 @@ Item {
                 border.color: Theme.borderSubtle
 
                 // Phase 172 (P2): shared empty-state component.
+                // UI-review fix (2026-12-19): with a tree row selected, the
+                // center area now renders the honest, locally derivable
+                // details of that entry (name / type / format / owning
+                // project). Per-file size / triangle-count stats need a
+                // ProjectViewModel API that does not exist yet — the panel
+                // does not fake them (zero-fake-data contract).
                 CxEmptyState {
                     anchors.centerIn: parent
-                    visible: root.projectVm.selectedFile === ""
+                    visible: root.projectVm.selectedFile === "" && !root._selectedTreeEntry
                     glyph: "📋"
                     title: qsTr("选择文件查看详情")
+                }
+
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width - 48, 420)
+                    visible: root._selectedTreeEntry !== null
+                    spacing: Theme.spacingSM
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: root._selectedTreeEntry ? root._selectedTreeEntry.name : ""
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeLG
+                        font.bold: true
+                        elide: Text.ElideMiddle
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true; height: 1; color: Theme.borderSubtle
+                    }
+
+                    Repeater {
+                        model: root._selectedTreeEntry ? [
+                            [qsTr("类型"), root._selectedTreeEntry.isDir ? qsTr("目录") : qsTr("文件")],
+                            [qsTr("格式"), root._selectedTreeEntry.isDir
+                                           ? "—"
+                                           : (String(root._selectedTreeEntry.name).split('.').pop().toUpperCase() || "—")],
+                            [qsTr("所属项目"), root.projectVm.currentProjectPath || qsTr("未保存")]
+                        ] : []
+                        delegate: RowLayout {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: Theme.spacingMD
+                            Text {
+                                text: modelData[0]
+                                color: Theme.textDisabled
+                                font.pixelSize: Theme.fontSizeSM
+                                Layout.preferredWidth: 80
+                            }
+                            Text {
+                                text: String(modelData[1])
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontSizeSM
+                                elide: Text.ElideMiddle
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
                 }
             }
 
@@ -254,16 +399,20 @@ Item {
                             // Size/Modified read real QFileInfo data through
                             // ProjectViewModel (no more permanent "-").
                             model: {
+                              // UI-review fix (2026-12-19): row labels were
+                              // mixed English ("Path"/"Format"/"Size"/
+                              // "Modified") against the Chinese page copy.
                               var p = root.projectVm.currentProjectPath
                               var fmt = p ? p.split('.').pop().toUpperCase() : "—"
                               return [
-                                [qsTr("Path"), p || qsTr("No project")],
-                                [qsTr("Format"), p ? fmt : "—"],
-                                [qsTr("Size"), p ? (root.projectVm.projectFileSizeText() || "—") : "—"],
-                                [qsTr("Modified"), p ? (root.projectVm.projectLastModifiedText() || "—") : "—"],
+                                [qsTr("路径"), p || qsTr("无项目")],
+                                [qsTr("格式"), p ? fmt : "—"],
+                                [qsTr("大小"), p ? (root.projectVm.projectFileSizeText() || "—") : "—"],
+                                [qsTr("修改时间"), p ? (root.projectVm.projectLastModifiedText() || "—") : "—"],
                               ]
                             }
                             delegate: Rectangle {
+                                id: treePropDelegate
                                 required property var modelData
                                 width: parent.width
                                 height: 52
@@ -276,8 +425,16 @@ Item {
                                     anchors.fill: parent
                                     anchors.margins: Theme.spacingMD
                                     spacing: 4
-                                    Text { text: modelData[0]; color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS }
-                                    Text { text: modelData[1]; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSM }
+                                    Text { text: treePropDelegate.modelData[0]; color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS }
+                                    // UI-review fix: long paths overflowed the
+                                    // card — middle-elide inside the card width.
+                                    Text {
+                                        width: parent.width
+                                        text: treePropDelegate.modelData[1]
+                                        color: Theme.textPrimary
+                                        font.pixelSize: Theme.fontSizeSM
+                                        elide: Text.ElideMiddle
+                                    }
                                 }
                             }
                         }

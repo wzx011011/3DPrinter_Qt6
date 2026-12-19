@@ -43,7 +43,9 @@ Item {
                         delegate: CxButton {
                             required property var modelData
                             required property int index
-                            width: 58
+                            // 2026-12-19 UI review (P1): content-adaptive
+                            // minimum (six-language labels never clip).
+                            width: Math.max(58, implicitWidth)
                             compact: true
                             cxStyle: CxButton.Style.Segment
                             selected: root.editorVm && root.editorVm.cutAxis === index
@@ -64,7 +66,9 @@ Item {
                         delegate: CxButton {
                             required property var modelData
                             required property int index
-                            width: 70
+                            // 2026-12-19 UI review (P1): content-adaptive
+                            // minimum (six-language labels never clip).
+                            width: Math.max(70, implicitWidth)
                             compact: true
                             cxStyle: CxButton.Style.Segment
                             selected: root.editorVm && root.editorVm.cutMode === index
@@ -92,8 +96,11 @@ Item {
                                     .arg(root.editorVm.cutContourPartCount)
                                     .arg(root.editorVm.cutContourSelectedCount)
                               : qsTr("右键点击模型切换轮廓归属")
+                        // 2026-12-19 UI review (P1): the warning state hardcoded
+                        // "#E5484D" instead of the theme's error token, so it
+                        // stopped tracking dark-theme error colors.
                         color: root.editorVm && root.editorVm.cutContourIsOneObject
-                                   ? "#E5484D" : Theme.textMuted
+                                   ? Theme.statusError : Theme.textMuted
                         font.pixelSize: Theme.fontSizeXS
                     }
                     CxButton {
@@ -110,17 +117,22 @@ Item {
                 // Plug/Dowel/Snap). Upstream keeps the connector rows in the
                 // Planar mode only (:2938-2944, "Add connectors" is a
                 // planar-mode affordance).
+                // 2026-12-19 UI review (P1): the row labels were untranslated
+                // English ("Plug/Dowel/Snap") in a zh identity-fill panel;
+                // sources are the zh display text now (upstream po: 插销 /
+                // 销钉 / 卡扣), and the pills size to content with the
+                // former width as the minimum.
                 Row {
                     spacing: 4
                     Layout.alignment: Qt.AlignHCenter
                     visible: root.editorVm ? (root.editorVm.cutMode === 0 && root.editorVm.advCutConnectors) : false
                     Text { text: qsTr("类型:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS; anchors.verticalCenter: parent.verticalCenter }
                     Repeater {
-                        model: [qsTr("Plug"), qsTr("Dowel"), qsTr("Snap")]
+                        model: [qsTr("插销"), qsTr("销钉"), qsTr("卡扣")]
                         delegate: CxButton {
                             required property var modelData
                             required property int index
-                            width: 52
+                            width: Math.max(52, implicitWidth)
                             compact: true
                             cxStyle: CxButton.Style.Segment
                             selected: root.editorVm && root.editorVm.connectorType === index
@@ -139,11 +151,11 @@ Item {
                     opacity: enabled ? 1.0 : 0.45
                     Text { text: qsTr("样式:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS; anchors.verticalCenter: parent.verticalCenter }
                     Repeater {
-                        model: [qsTr("Prism"), qsTr("Frustum")]
+                        model: [qsTr("棱柱"), qsTr("棱台")]
                         delegate: CxButton {
                             required property var modelData
                             required property int index
-                            width: 56
+                            width: Math.max(56, implicitWidth)
                             compact: true
                             cxStyle: CxButton.Style.Segment
                             enabled: root.editorVm ? root.editorVm.connectorType === 0 : false
@@ -167,7 +179,7 @@ Item {
                         delegate: CxButton {
                             required property var modelData
                             required property int index
-                            width: 28
+                            width: Math.max(28, implicitWidth)
                             compact: true
                             cxStyle: CxButton.Style.Segment
                             enabled: root.editorVm ? root.editorVm.connectorType !== 2 : false
@@ -331,7 +343,9 @@ Item {
                         delegate: CxButton {
                             required property var modelData
                             required property int index
-                            width: 70
+                            // 2026-12-19 UI review (P1): content-adaptive
+                            // minimum (six-language labels never clip).
+                            width: Math.max(70, implicitWidth)
                             compact: true
                             cxStyle: CxButton.Style.Segment
                             selected: root.editorVm && root.editorVm.cutKeepMode === index

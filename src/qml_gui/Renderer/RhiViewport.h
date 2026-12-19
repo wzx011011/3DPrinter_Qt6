@@ -476,15 +476,7 @@ public:
     // GLGizmoMeasure (GLGizmoAssembly.hpp:9). The AssembleView mask returns
     // (1 << 19); the renderer gates the overlay on m_gizmoMode == 19.
     GizmoAssemblyMeasure = 19,
-    // P3 (dev plan 2026-10-10 §6): FuzzySkin gizmo — upstream
-    // EType::FuzzySkin (GLGizmosManager.hpp:82, GLGizmoFuzzySkin). The Qt
-    // port carries the per-object fuzzy_skin config channel (EditorViewModel
-    // fuzzySkin* API) + the GLToolbars registration; the facet-painting half
-    // (TriangleSelector -> fuzzy_skin_facets, GLGizmoFuzzySkin.cpp:367-413)
-    // is not ported, so this mode renders no brush/facet overlay — there is
-    // no paint cursor to draw and no facets to show. Activation =
-    // single-object selection like the upstream painter family
-    // (GLGizmoPainterBase.cpp:1098-1102 is_single_full_instance).
+    // Per-facet fuzzy skin painting (GLGizmoFuzzySkin).
     GizmoFuzzySkin = 20,
     // AU-3: Brim ears gizmo (upstream GLGizmoBrimEars, EType::BrimEars).
     // Click places/selects ear points; markers render via the translucent
@@ -502,6 +494,14 @@ public:
     GizmoVariableLayerHeight = 23
   };
   Q_ENUM(GizmoMode)
+
+  // Keep input, cursor, clipping and overlay passes on the same painter set.
+  static constexpr bool isPaintGizmoMode(int mode)
+  {
+    return mode == GizmoSupportPaint || mode == GizmoSeamPaint
+        || mode == GizmoMmuSegmentation || mode == GizmoFuzzySkin
+        || mode == GizmoTextureDisplacement;
+  }
 
   enum GCodeViewMode
   {
@@ -1396,6 +1396,7 @@ signals:
   // writes it into EditorViewModel.supportPaintGapArea so the -3 fragment
   // overlay + the panel slider follow the wheel.
   void gapAreaTuned(double gapArea);
+  void brushRadiusTuned(float radius);
   // PAINT-ALT-WHEEL-CLIP: Alt+wheel swept the cross-section (clipping) plane
   // ratio +-0.01 within [0, 1] (upstream GLGizmoPainterBase.cpp:632-641 --
   // ObjectClipper::set_position_by_ratio). Carries the clamped value; QML

@@ -19,9 +19,16 @@ Item {
             width: transformMiniStack.implicitWidth + 24
             height: transformMiniStack.implicitHeight + 14
             radius: Theme.radiusMD
-            color: Theme.tipGlassBg
+            // 2026-12-19 W8 capture review (P1): this HUD pinned the
+            // theme-independent dark-glass tokens (tipGlassBg/Text), so light
+            // mode floated a charcoal card over the light viewport and the
+            // deep-blue Z accents sank into it. Every sibling gizmo panel
+            // rides the theme-following floating surface, and the axis
+            // accents (X statusError / Y accentLight / Z statusInfo) resolve
+            // per-theme on it, so the HUD joined them.
+            color: Theme.bgFloating
             border.width: 1
-            border.color: Theme.tipGlassBorder
+            border.color: Theme.borderSubtle
             // Only show the numeric transform HUD when an object is selected
             // (matches upstream GizmoObjectManipulation & shotScreen/准备页.png:
             // an empty bed never floats a dangling Move X/Y/Z bar).
@@ -35,7 +42,11 @@ Item {
             readonly property bool isRotateMode: !!root.viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoRotate
             readonly property bool isScaleMode: !!root.viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoScale
             readonly property string lengthUnit: root.settingsVm ? root.settingsVm.lengthUnitLabel() : "mm"
-            readonly property int activeGizmoMode: root.viewport3d ? root.viewport3d.gizmoMode : GLViewport.GizmoNone
+            // 2026-12-19 UI review: the fallback used to read
+            // GLViewport.GizmoNone, which no RhiViewport enum member defines
+            // (undefined lookup). The renderer's resting mode is Move
+            // (RhiViewport.h m_gizmoMode = GizmoMove), so fall back to that.
+            readonly property int activeGizmoMode: root.viewport3d ? root.viewport3d.gizmoMode : GLViewport.GizmoMove
             onActiveGizmoModeChanged: {
                 if (root.editorVm && (activeGizmoMode === GLViewport.GizmoMove
                                       || activeGizmoMode === GLViewport.GizmoRotate
@@ -65,7 +76,7 @@ Item {
 
                     Text {
                         text: qsTr("坐标系")
-                        color: Theme.tipGlassText
+                        color: Theme.textPrimary
                         font.pixelSize: Theme.fontSizeXS
                         font.bold: true
                     }
@@ -111,7 +122,7 @@ Item {
                                 ? qsTr("相对")
                                 : qsTr("缩放")
                         // R1B-19: pinned-light text on the pinned-dark glass.
-                        color: Theme.tipGlassText
+                        color: Theme.textPrimary
                         font.pixelSize: Theme.fontSizeSM
                         font.bold: true
                     }
@@ -193,7 +204,7 @@ Item {
                         text: transformMiniPanel.isMoveMode
                               ? transformMiniPanel.lengthUnit
                               : (transformMiniPanel.isRotateMode ? "°" : "%")
-                        color: Theme.tipGlassTextDim
+                        color: Theme.textMuted
                         font.pixelSize: Theme.fontSizeXS
                     }
 
@@ -267,7 +278,7 @@ Item {
 
                     Text {
                         text: qsTr("相对")
-                        color: Theme.tipGlassText
+                        color: Theme.textPrimary
                         font.pixelSize: Theme.fontSizeSM
                         font.bold: true
                     }
@@ -311,7 +322,7 @@ Item {
 
                     Text {
                         text: transformMiniPanel.lengthUnit
-                        color: Theme.tipGlassTextDim
+                        color: Theme.textMuted
                         font.pixelSize: Theme.fontSizeXS
                     }
                 }
@@ -324,7 +335,7 @@ Item {
 
                     Text {
                         text: qsTr("绝对")
-                        color: Theme.tipGlassText
+                        color: Theme.textPrimary
                         font.pixelSize: Theme.fontSizeSM
                         font.bold: true
                     }
@@ -356,48 +367,85 @@ Item {
 
                     Text {
                         text: "°"
-                        color: Theme.tipGlassTextDim
+                        color: Theme.textMuted
                         font.pixelSize: Theme.fontSizeXS
                     }
                 }
 
+                // Upstream GizmoObjectManipulation Move align quick actions.
+                // 2026-12-19 UI review (P2): the row used to render in every
+                // mode and only carried X — aligning positions is a Move-mode
+                // affordance, so it is Move-only now, and Y/Z match the
+                // object context menu's full align/distribute set
+                // (alignSelected(axis, mode, toParent), axis 0/1/2). The
+                // chip components live at document root (inline components
+                // cannot nest inside non-root objects).
                 RowLayout {
                     spacing: 6
-                    visible: !!root.editorVm && root.editorVm.hasSelection
+                    visible: transformMiniPanel.isMoveMode
+                             && !!root.editorVm && root.editorVm.hasSelection
 
                     Text {
                         text: qsTr("对齐")
-                        color: Theme.tipGlassText
+                        color: Theme.textPrimary
                         font.pixelSize: Theme.fontSizeXS
                         font.bold: true
                     }
-                    CxButton {
+                    AlignChip {
                         objectName: "alignXMinButton"
                         text: qsTr("X左")
-                        compact: true
-                        enabled: !!root.editorVm && root.editorVm.canAlignSelected(0, false)
-                        onClicked: if (root.editorVm) root.editorVm.alignSelected(0, 0, false)
                     }
-                    CxButton {
+                    AlignChip {
                         objectName: "alignXCenterButton"
                         text: qsTr("X中")
-                        compact: true
-                        enabled: !!root.editorVm && root.editorVm.canAlignSelected(1, false)
-                        onClicked: if (root.editorVm) root.editorVm.alignSelected(0, 1, false)
+                        mode: 1
                     }
-                    CxButton {
+                    AlignChip {
                         objectName: "alignXMaxButton"
                         text: qsTr("X右")
-                        compact: true
-                        enabled: !!root.editorVm && root.editorVm.canAlignSelected(2, false)
-                        onClicked: if (root.editorVm) root.editorVm.alignSelected(0, 2, false)
+                        mode: 2
                     }
-                    CxButton {
+                    DistributeChip {
                         objectName: "distributeXButton"
                         text: qsTr("X分布")
-                        compact: true
-                        enabled: !!root.editorVm && root.editorVm.canDistributeSelected()
-                        onClicked: if (root.editorVm) root.editorVm.distributeSelected(0)
+                    }
+                    AlignChip {
+                        objectName: "alignYMinButton"
+                        text: qsTr("Y前")
+                    }
+                    AlignChip {
+                        objectName: "alignYCenterButton"
+                        text: qsTr("Y中")
+                        mode: 1
+                    }
+                    AlignChip {
+                        objectName: "alignYMaxButton"
+                        text: qsTr("Y后")
+                        mode: 2
+                    }
+                    DistributeChip {
+                        objectName: "distributeYButton"
+                        text: qsTr("Y分布")
+                        axis: 1
+                    }
+                    AlignChip {
+                        objectName: "alignZMinButton"
+                        text: qsTr("Z底")
+                    }
+                    AlignChip {
+                        objectName: "alignZCenterButton"
+                        text: qsTr("Z中")
+                        mode: 1
+                    }
+                    AlignChip {
+                        objectName: "alignZMaxButton"
+                        text: qsTr("Z顶")
+                        mode: 2
+                    }
+                    DistributeChip {
+                        objectName: "distributeZButton"
+                        text: qsTr("Z分布")
+                        axis: 2
                     }
                 }
 
@@ -410,7 +458,7 @@ Item {
 
                     Text {
                         text: qsTr("尺寸")
-                        color: Theme.tipGlassText
+                        color: Theme.textPrimary
                         font.pixelSize: Theme.fontSizeSM
                         font.bold: true
                     }
@@ -454,7 +502,7 @@ Item {
 
                     Text {
                         text: transformMiniPanel.lengthUnit
-                        color: Theme.tipGlassTextDim
+                        color: Theme.textMuted
                         font.pixelSize: Theme.fontSizeXS
                     }
                 }
@@ -516,10 +564,17 @@ Item {
                         text: qsTr("平放")
                         compact: true
                         cxStyle: CxButton.Style.Primary
+                        // 2026-12-19 UI review (P1): the action needs the
+                        // selection (flattenSelected targets it), so the
+                        // button states that gate instead of no-oping.
+                        enabled: !!root.editorVm && root.editorVm.hasSelection
                         onClicked: root.editorVm.flattenSelected()
                     }
+                    // 2026-12-19 UI review (P1): the hint said (G) but the
+                    // real binding is F (PrepareKeyboardHandler Key_F ->
+                    // GizmoFlatten, upstream Shortcuts.cpp PlaceFaceOnBed).
                     Text {
-                        text: qsTr("(G)")
+                        text: qsTr("(F)")
                         color: Theme.textTertiary
                         font.pixelSize: Theme.fontSizeXS
                         anchors.verticalCenter: parent.verticalCenter
@@ -541,9 +596,16 @@ Item {
             visible: root.editorVm && root.editorVm.selectedObjectCount === 1
                      && root.editorVm.selectedObjectInfoText !== ""
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 52
+            // 2026-12-19 UI review (P0): the bottom-left corner belongs to
+            // the 3D navigator stack (NavigatorCube 128x128 at bottom
+            // offset 50, x 0..128, plus the NavigatorLabels quick-button
+            // capsule at x 126..156, y 20..81). At leftMargin 12 the info
+            // bar ran under both — paint-initial.png shows the capsule
+            // covering the Y dimension readout. The bar now starts right of
+            // the whole stack (x >= 168) and rides the same bottom row.
+            anchors.bottomMargin: 58
             anchors.left: parent.left
-            anchors.leftMargin: 12
+            anchors.leftMargin: 168
             height: infoRow.implicitHeight + 10
             width: infoRow.implicitWidth + 16
             radius: Theme.radiusSM
@@ -587,10 +649,14 @@ Item {
                 }
 
                 // 非流形边警告（对齐上游 get_mesh_errors_info remaining errors）
+                // 2026-12-19 UI review (P0): the source strings were English
+                // ("non-manifold edges") in a zh identity-fill catalog — the
+                // bar leaked English into the zh UI. Sources are the zh
+                // display text now (catalog resync is owned elsewhere).
                 Label {
                     visible: root.editorVm && root.editorVm.selectedObjectOpenEdges > 0
                     anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr(" | %1 non-manifold edges").arg(root.editorVm.selectedObjectOpenEdges)
+                    text: qsTr(" | %1 条非流形边").arg(root.editorVm.selectedObjectOpenEdges)
                     color: Theme.statusErrorDark
                     font.pixelSize: Theme.fontSizeSM
                 }
@@ -599,12 +665,36 @@ Item {
                 Label {
                     visible: root.editorVm && root.editorVm.selectedObjectRepairedErrors > 0
                     anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr(" | %1 errors repaired").arg(root.editorVm.selectedObjectRepairedErrors)
+                    text: qsTr(" | %1 处已自动修复").arg(root.editorVm.selectedObjectRepairedErrors)
                     color: Theme.statusWarning
                     font.pixelSize: Theme.fontSizeSM
                 }
             }
         }
+
+    // 2026-12-19 UI review (P2): Move-mode align/distribute chips matching
+    // the object context menu's full axis set. Content-sized with a small
+    // floor so six-language labels never clip. W8 capture review (P1): the
+    // disabled capsules kept the full Secondary fill (bright card white),
+    // which read louder than the enabled actions on the HUD — a disabled
+    // chip fades to half opacity so the row's actionable chips lead.
+    component AlignChip: CxButton {
+        property int axis: 0
+        property int mode: 0
+        implicitWidth: Math.max(36, contentItem.implicitWidth + leftPadding + rightPadding)
+        compact: true
+        opacity: enabled ? 1.0 : 0.55
+        enabled: !!root.editorVm && root.editorVm.canAlignSelected(mode, false)
+        onClicked: if (root.editorVm) root.editorVm.alignSelected(axis, mode, false)
+    }
+    component DistributeChip: CxButton {
+        property int axis: 0
+        implicitWidth: Math.max(36, contentItem.implicitWidth + leftPadding + rightPadding)
+        compact: true
+        opacity: enabled ? 1.0 : 0.55
+        enabled: !!root.editorVm && root.editorVm.canDistributeSelected()
+        onClicked: if (root.editorVm) root.editorVm.distributeSelected(axis)
+    }
 
     // one TransformCommand per character.
     component TransformMetricField: Row {
@@ -628,7 +718,10 @@ Item {
 
         CxTextField {
             id: valueInput
-            width: 52
+            // 2026-12-19 UI review (P1): 52px clipped large/negative values
+            // ("1024.00", "-170.0"); 68px fits the mono-font extremes while
+            // keeping the HUD compact.
+            width: 68
             implicitHeight: 22
             font.pixelSize: Theme.fontSizeXS
             font.family: Theme.fontMono

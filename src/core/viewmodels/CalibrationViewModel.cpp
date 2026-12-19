@@ -1063,6 +1063,23 @@ QVariant CalibrationViewModel::calibParam(const QString &fieldId) const
                : QVariant();
 }
 
+bool CalibrationViewModel::setPatternInputs(const QString &speeds, const QString &accelerations)
+{
+    if (!m_service || m_selectedIndex < 0
+        || m_service->calibTypeMode(m_selectedIndex) != CalibrationService::calibModePaPattern())
+        return false;
+    if (calibParam(QStringLiteral("speeds")).toString() == speeds
+        && calibParam(QStringLiteral("accelerations")).toString() == accelerations)
+        return true;
+    // Both PA fields are free-form until start validation. Notify once so a
+    // synchronous dialog refresh cannot replace the other uncommitted edit.
+    if (!m_service->setCalibParam(m_selectedIndex, QStringLiteral("speeds"), speeds)
+        || !m_service->setCalibParam(m_selectedIndex, QStringLiteral("accelerations"), accelerations))
+        return false;
+    emit calibrationParamsChanged();
+    return true;
+}
+
 bool CalibrationViewModel::setCalibParam(const QString &fieldId, const QVariant &value)
 {
     if (!m_service || m_selectedIndex < 0)

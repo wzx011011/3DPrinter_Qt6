@@ -3,6 +3,8 @@
 #include <QSet>
 #include <QVector>
 
+#include <boost/container_hash/hash.hpp>
+
 #include <algorithm>
 #include <cstring>
 
@@ -121,30 +123,26 @@ quint64 ProjectService::plateGeometrySignature(int plateIndex) const
       const auto &its = vol->mesh().its;
       fnvMix(h, quint64(its.vertices.size()));
       fnvMix(h, quint64(its.indices.size()));
-      // Review P2-3: hash raw vertex/index bytes to catch in-place same-size
-      // mesh swaps that metadata-only checks miss.
-      {
-        const unsigned char *vertexBytes =
-            its.vertices.empty()
-                ? nullptr
-                : reinterpret_cast<const unsigned char *>(its.vertices.front().data());
-        const size_t vertexByteCount = its.vertices.size() * sizeof(its.vertices.front());
-        for (size_t b = 0; b < vertexByteCount; ++b)
-          fnvMix(h, quint64(vertexBytes[b]));
-        const unsigned char *indexBytes =
-            its.indices.empty()
-                ? nullptr
-                : reinterpret_cast<const unsigned char *>(its.indices.front().data());
-        const size_t indexByteCount = its.indices.size() * sizeof(its.indices.front());
-        for (size_t b = 0; b < indexByteCount; ++b)
-          fnvMix(h, quint64(indexBytes[b]));
-      }
+      // Hash every byte, including same-size in-place edits. Boost's contiguous
+      // byte-range implementation mixes machine words instead of serializing
+      // one multiplication per byte. Signatures only live within this process.
+      const auto hashBuffer = [&h](const auto &buffer) {
+        if (buffer.empty())
+          return;
+        const auto *first = reinterpret_cast<const unsigned char *>(buffer.data());
+        fnvMix(h, boost::hash_range(first, first + buffer.size() * sizeof(buffer.front())));
+      };
+      hashBuffer(its.vertices);
+      hashBuffer(its.indices);
       fnvMix(h, quint64(int(vol->type())));
       fnvMix(h, quint64(vol->extruder_id()));
       fnvMix(h, quint64(vol->config.ModelConfig::timestamp()));
       fnvMix(h, quint64(vol->supported_facets.timestamp()));
       fnvMix(h, quint64(vol->seam_facets.timestamp()));
       fnvMix(h, quint64(vol->mmu_segmentation_facets.timestamp()));
+      fnvMix(h, quint64(vol->fuzzy_skin_facets.timestamp()));
+      for (int slot = 0; slot < 8; ++slot)
+        fnvMix(h, quint64(vol->texture_displacement_facet(slot).timestamp()));
       const Slic3r::Transform3d m = vol->get_transformation().get_matrix();
       for (int r = 0; r < 4; ++r)
         for (int c = 0; c < 4; ++c)

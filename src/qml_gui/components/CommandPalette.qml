@@ -56,7 +56,9 @@ Rectangle {
         anchors.top: parent.top
         anchors.topMargin: Math.max(96, parent.height * 0.12)
         width: Math.min(560, parent.width - Theme.spacingXXL * 2)
-        height: Math.min(440, searchField.height + listView.height + footerRow.height + Theme.spacingMD * 2)
+        height: Math.min(440, searchField.height
+                         + (root.filteredCommands.length > 0 ? listView.height : emptyHint.height)
+                         + footerRow.height + Theme.spacingMD * 2)
         radius: Theme.radiusXL
         color: Theme.menuBackground
         border.color: Theme.borderDefault
@@ -92,6 +94,19 @@ Rectangle {
                 Keys.onReturnPressed: root.runCurrent()
                 Keys.onEnterPressed: root.runCurrent()
                 Keys.onEscapePressed: root.close()
+            }
+
+            // Empty state: a zero-match filter used to collapse the window to
+            // search + footer with no feedback (UI-review-helium P1).
+            Text {
+                width: parent.width
+                height: visible ? Math.max(40, implicitHeight + 16) : 0
+                visible: root.filteredCommands.length === 0
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                text: qsTr("未找到匹配命令")
+                color: Theme.textTertiary
+                font.pixelSize: Theme.fontSizeMD
             }
 
             ListView {

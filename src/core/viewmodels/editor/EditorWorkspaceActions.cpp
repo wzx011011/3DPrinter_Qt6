@@ -1237,6 +1237,8 @@ bool EditorViewModel::canActivateGizmo(int gizmoMode) const
     return hasSingleObject || hasSelectedVolume();
   case 3: // Measure
     return projectService_->modelCount() > 0;
+  case 22: // Texture displacement uses the painter gate outside Assemble.
+    return m_activeCanvasType != 2 && kViewportTrianglePickingAvailable && hasSingleObject;
   case 6: // Support paint
   case 7: // Seam paint
     return kViewportTrianglePickingAvailable && hasSingleObject;
@@ -1310,6 +1312,7 @@ QString EditorViewModel::gizmoStatusText(int gizmoMode) const
   case 6:
   case 7:
     return QStringLiteral("Requires one selected object");
+  case 22: // Texture displacement
   case 20: // FuzzySkin (P3) — same painter-family selection gate.
   case 21: // BrimEars (AU-3) — same single-object gate.
   case 23: // Variable layer height

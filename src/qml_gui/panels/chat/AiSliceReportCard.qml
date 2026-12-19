@@ -148,6 +148,10 @@ Rectangle {
                           + String(reportCard.before.staleReason || "")
                     color: Theme.textTertiary
                     font.pixelSize: Theme.fontSizeXS
+                    // UI-review fix (2026-12-19): unconstrained in a
+                    // RowLayout — long stale reasons overflowed narrow hosts.
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     wrapMode: Text.Wrap
                 }
 
@@ -161,6 +165,8 @@ Rectangle {
                                       "本盘体检为切片完成后补测；若切片期间有改动，可能与本次切片不完全对应。")
                     color: Theme.textTertiary
                     font.pixelSize: Theme.fontSizeXS
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     wrapMode: Text.Wrap
                 }
 
@@ -276,6 +282,8 @@ Rectangle {
                           + String(reportCard.after.staleReason || "")
                     color: Theme.textTertiary
                     font.pixelSize: Theme.fontSizeXS
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     wrapMode: Text.Wrap
                 }
 

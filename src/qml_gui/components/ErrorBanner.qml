@@ -53,8 +53,11 @@ Rectangle {
 
     // Inner text geometry (count_spaces :483,:493): the text starts one line
     // height in (left_indentation) and stops three line heights before the
-    // right edge (window_width_offset).
-    readonly property real contentX: lineHeight
+    // right edge (window_width_offset). UI-review-helium P1: a historic
+    // screenshot showed the first glyph clipped under the left level sign
+    // (8px bar + 1px border = 9px) when the font metrics produced a small
+    // line height — floor the indent so the text always clears the sign.
+    readonly property real contentX: Math.max(lineHeight, 22)
     readonly property real contentWidth: width - contentX - 3 * lineHeight
 
     readonly property string message: Backend.lastErrorMessage
@@ -185,7 +188,7 @@ Rectangle {
             anchors.bottom: parent.bottom
             height: root.lineHeight
             verticalAlignment: Text.AlignVCenter
-            text: qsTr("More")
+            text: qsTr("更多")
             color: moreArea.containsMouse ? Theme.accentDark : Theme.accent
             font.pixelSize: Theme.fontSizeMD
             font.bold: true
@@ -215,8 +218,16 @@ Rectangle {
         y: root.height - height - 5
         width: root.buttonSize
         height: root.buttonSize
-        source: minimizeZone.hovered ? "qrc:/qml/assets/icons/notification_minimalize_hover_dark.svg"
-                                     : "qrc:/qml/assets/icons/notification_minimalize_dark.svg"
+        // UI-review-helium P2: the glyph pair followed the banner background
+        // (Theme.bgBase flips with the theme); the hardcoded _dark pair went
+        // near-invisible on the pale light-mode surface.
+        readonly property string minimizeBase: Theme.isDark
+            ? "qrc:/qml/assets/icons/notification_minimalize_dark.svg"
+            : "qrc:/qml/assets/icons/notification_minimalize.svg"
+        readonly property string minimizeHover: Theme.isDark
+            ? "qrc:/qml/assets/icons/notification_minimalize_hover_dark.svg"
+            : "qrc:/qml/assets/icons/notification_minimalize_hover.svg"
+        source: minimizeZone.hovered ? minimizeHover : minimizeBase
         TapHandler {
             onTapped: {
                 root.overrideMessage = root.message
@@ -248,8 +259,14 @@ Rectangle {
         y: minimizeButton.visible ? 0 : root.height / 2 - root.buttonSize
         width: root.buttonSize
         height: root.buttonSize
-        source: closeZone.hovered ? "qrc:/qml/assets/icons/notification_close_hover_dark.svg"
-                                  : "qrc:/qml/assets/icons/notification_close_dark.svg"
+        // Same theme-matched pair as the minimize glyph above.
+        readonly property string closeBase: Theme.isDark
+            ? "qrc:/qml/assets/icons/notification_close_dark.svg"
+            : "qrc:/qml/assets/icons/notification_close.svg"
+        readonly property string closeHover: Theme.isDark
+            ? "qrc:/qml/assets/icons/notification_close_hover_dark.svg"
+            : "qrc:/qml/assets/icons/notification_close_hover.svg"
+        source: closeZone.hovered ? closeHover : closeBase
         TapHandler { onTapped: Backend.dismissNotification() }
     }
 

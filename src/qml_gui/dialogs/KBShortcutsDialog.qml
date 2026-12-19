@@ -235,13 +235,31 @@ CxDialog {
 
     property string currentGroup: "global"
 
+    // UI-review fix (2026-12-19): most rows hardcoded "Ctrl+…" while the real
+    // bindings fire on Qt.ControlModifier — which macOS maps to ⌘ — so the
+    // table showed Windows-style chords on a Mac. Every key now renders
+    // through keyLabel(): Ctrl→⌘, Shift→⇧, Alt→⌥ on osx, unchanged
+    // elsewhere. Entries already carrying Apple glyphs (⌘, / ⌃Tab / ⌫)
+    // contain no "Ctrl+"/"Shift+"/"Alt+" and pass through untouched.
+    function keyLabel(k) {
+        const s = String(k)
+        if (Qt.platform.os !== "osx")
+            return s
+        return s.replace(/Ctrl\+Shift\+/g, "⌘⇧")
+                .replace(/Ctrl\+Alt\+/g, "⌘⌥")
+                .replace(/Ctrl\+/g, "⌘")
+                .replace(/Shift\+/g, "⇧")
+                .replace(/Alt\+/g, "⌥")
+    }
+
     function shortcutsForGroup(groupId) {
-        if (groupId === "global") return root.globalShortcuts
-        if (groupId === "prepare") return root.prepareShortcuts
-        if (groupId === "toolbar") return root.toolbarShortcuts
-        if (groupId === "objects") return root.objectsShortcuts
-        if (groupId === "preview") return root.previewShortcuts
-        return []
+        const rows = groupId === "global" ? root.globalShortcuts
+                   : groupId === "prepare" ? root.prepareShortcuts
+                   : groupId === "toolbar" ? root.toolbarShortcuts
+                   : groupId === "objects" ? root.objectsShortcuts
+                   : groupId === "preview" ? root.previewShortcuts
+                   : []
+        return rows.map(function(r) { return { key: keyLabel(r.key), desc: r.desc } })
     }
 
     contentItem: Item {

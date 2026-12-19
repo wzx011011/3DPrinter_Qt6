@@ -74,12 +74,23 @@ Item {
     readonly property var stack: Backend.notificationStack
     readonly property bool shouldShow: stack.length > 0
     visible: shouldShow
+    // UI-review-helium P0: dynamic avoidance for the surfaces this stack used
+    // to cover. rightClearWidth is the AI chat sidebar width (main.qml feeds
+    // the same value GLToolbars/CadBuildTimelineBar already clear);
+    // bottomClearHeight raises the stack above the page's bottom-right chrome
+    // (Preview move bar + layer-rail badges, Assemble control bar / info box)
+    // instead of floating over them. 0 = dock to the raw canvas corner
+    // (upstream SLIDER_DEFAULT_RIGHT_MARGIN / BOTTOM_MARGIN = 10).
+    property real rightClearWidth: 0
+    property real bottomClearHeight: 0
     // Docked bottom-right (upstream canvas bottom-right corner), 10px
-    // right/bottom margins (SLIDER_DEFAULT_RIGHT_MARGIN / BOTTOM_MARGIN).
+    // right/bottom margins plus the injected clearances.
     anchors.bottom: parent.bottom
     anchors.right: parent.right
-    anchors.rightMargin: Theme.insetMD
-    anchors.bottomMargin: Theme.insetMD
+    anchors.rightMargin: Theme.insetMD + rightClearWidth
+    anchors.bottomMargin: Theme.insetMD + bottomClearHeight
+    Behavior on anchors.rightMargin { NumberAnimation { duration: Theme.motionNormal; easing.type: Theme.easingStandard } }
+    Behavior on anchors.bottomMargin { NumberAnimation { duration: Theme.motionNormal; easing.type: Theme.easingStandard } }
     // Size from the column itself, NOT childrenRect: the column is anchored
     // right/bottom, so its x/y depend on root.width/height and a childrenRect
     // binding loops (the startup "Binding loop detected for width/height").
@@ -201,7 +212,11 @@ Item {
         readonly property color bgColor: entry.isBlock ? entry.currentColor
                                         : sev === 2 ? Theme.bgWarningSubtle
                                         : sev === 8 || sev === 9 ? Theme.bgTooltip
-                                        : Theme.bgFloating
+                                        // UI-review-helium P0: the floating surface keeps its
+                                        // token hue but drops to ~3% transparency -- the historic
+                                        // 87-90% alpha let the G-code text underneath bleed through
+                                        // and made the toast unreadable (plate-a.png).
+                                        : Theme.tint(Theme.bgFloating, 0.97)
         // Block notifications force white text (push Text {1,1,1,1} :420).
         // Non-block body uses textPrimary (content token): chromeText follows
         // the TOP CHROME (white since the kLight recalibration) and went
@@ -364,7 +379,7 @@ Item {
                         anchors.bottom: parent.bottom
                         height: entry.lineHeight
                         verticalAlignment: Text.AlignVCenter
-                        text: qsTr("More")
+                        text: qsTr("更多")
                         color: Theme.accent
                         font.pixelSize: Theme.fontSizeMD
                         font.bold: true
@@ -618,9 +633,16 @@ Item {
             // back to 2 lines + "More".
             Image {
                 visible: entry.minimizeVisible
-                source: minimizeMA.containsMouse
-                        ? "qrc:/qml/assets/icons/notification_minimalize_hover.svg"
-                        : "qrc:/qml/assets/icons/notification_minimalize.svg"
+                // Theme-matched glyph pair: dark stroke on the pale light-mode
+                // surface, light stroke on the dark-mode glass (the hardcoded
+                // non-dark pair went near-invisible on dark toasts).
+                readonly property string minimizeBase: Theme.isDark
+                    ? "qrc:/qml/assets/icons/notification_minimalize_dark.svg"
+                    : "qrc:/qml/assets/icons/notification_minimalize.svg"
+                readonly property string minimizeHover: Theme.isDark
+                    ? "qrc:/qml/assets/icons/notification_minimalize_hover_dark.svg"
+                    : "qrc:/qml/assets/icons/notification_minimalize_hover.svg"
+                source: minimizeMA.containsMouse ? minimizeHover : minimizeBase
                 width: 22
                 height: 22
                 x: entry.windowWidth - entry.lineHeight * 1.8
@@ -640,6 +662,9 @@ Item {
             // vertically centered (bbl_render_block_notif_buttons :877-933).
             Image {
                 visible: entry.isBlock
+                // Block form sits on the solid severity fill (white text both
+                // themes), so its dedicated glyph keeps the dark-box/light-line
+                // pair that reads on the saturated error/warning fill.
                 source: blockCloseMA.containsMouse
                         ? "qrc:/qml/assets/icons/block_notification_close_hover.svg"
                         : "qrc:/qml/assets/icons/block_notification_close.svg"
@@ -662,9 +687,15 @@ Item {
             // render_close_button :856-863), hover swaps the glyph.
             Image {
                 visible: !entry.isBlock
+                // Same theme-matched pair as the minimize glyph above.
+                readonly property string closeBase: Theme.isDark
+                    ? "qrc:/qml/assets/icons/notification_close_dark.svg"
+                    : "qrc:/qml/assets/icons/notification_close.svg"
+                readonly property string closeHover: Theme.isDark
+                    ? "qrc:/qml/assets/icons/notification_close_hover_dark.svg"
+                    : "qrc:/qml/assets/icons/notification_close_hover.svg"
                 source: (closeMA.containsMouse || closeStrip.containsMouse)
-                        ? "qrc:/qml/assets/icons/notification_close_hover.svg"
-                        : "qrc:/qml/assets/icons/notification_close.svg"
+                        ? closeHover : closeBase
                 width: 22
                 height: 22
                 x: entry.windowWidth - entry.lineHeight * 2.75

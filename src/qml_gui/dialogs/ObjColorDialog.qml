@@ -117,6 +117,17 @@ CxDialog {
                 model: root.extruderCount
                 spacing: Theme.spacingXXS
                 currentIndex: root.selectedExtruder
+                // UI-review-helium P2: the list was mouse-only; give it a
+                // focus chain entry plus arrow-key selection.
+                activeFocusOnTab: true
+                Keys.onUpPressed: extruderList.decrementCurrentIndex()
+                Keys.onDownPressed: extruderList.incrementCurrentIndex()
+                Keys.onReturnPressed:
+                    root.selectedExtruder = extruderList.currentIndex
+                Keys.onEnterPressed:
+                    root.selectedExtruder = extruderList.currentIndex
+                Keys.onSpacePressed:
+                    root.selectedExtruder = extruderList.currentIndex
 
                 delegate: Rectangle {
                     required property int index
@@ -125,6 +136,17 @@ CxDialog {
                     radius: Theme.radiusSM
                     color: extruderList.currentIndex === index ? Theme.accentSubtle
                            : (extruderHover.hovered ? Theme.bgHover : "transparent")
+                    border.width: extruderList.activeFocus
+                                  && extruderList.currentIndex === index ? 1 : 0
+                    border.color: Theme.borderFocus
+
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: root.extruderLabel(index)
+                    Accessible.selected: extruderList.currentIndex === index
+                    Accessible.onPressAction: {
+                        root.selectedExtruder = index
+                        extruderList.currentIndex = index
+                    }
 
                     Row {
                         anchors.verticalCenter: parent.verticalCenter

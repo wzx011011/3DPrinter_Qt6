@@ -53,6 +53,10 @@ Rectangle {
     border.width: 1
     border.color: Theme.borderSubtle
 
+    // UI-review fix (2026-12-19): loading/failure feedback for the embedded
+    // page (was a bare view with no progress or error surface).
+    property bool pageLoading: false
+
     Component.onCompleted: {
         if (Backend)
             Backend.attachModelLibraryChannel(libChannel)
@@ -82,24 +86,25 @@ Rectangle {
         settings.focusOnNavigationEnabled: true
 
         onLoadingChanged: function (loadRequest) {
-            if (loadRequest.status === WebEngineView.LoadStartedStatus
-                || loadRequest.status === WebEngineView.LoadSucceededStatus)
+            if (loadRequest.status === WebEngineView.LoadStartedStatus) {
+                root.pageLoading = true
                 webView.injectBridgeScripts()
-            if (loadRequest.status === WebEngineView.LoadSucceededStatus) {
+            } else if (loadRequest.status === WebEngineView.LoadSucceededStatus) {
+                root.pageLoading = false
+                webView.injectBridgeScripts()
                 webView.runJavaScript("window.scrollTo(0, 0); "
                                       + "document.documentElement.scrollTop = 0;")
-                // TEMP probe (remove after login-entry investigation)
-                webView.runJavaScript(
-                    "JSON.stringify({"
-                    + "navBar: !!document.querySelector('.nav-bar'),"
-                    + "navLogin: (function(){var e=document.querySelector('.nav-bar .login');"
-                    + "  if(!e) return 'absent'; var r=e.getBoundingClientRect();"
-                    + "  return Math.round(r.width)+'x'+Math.round(r.height)+'@y'+Math.round(r.top);})(),"
-                    + "loginWord: (document.body.innerText.match(/登录\\/注册|登录/g)||[]).slice(0,3).join(','),"
-                    + "scrollY: window.scrollY,"
-                    + "docH: document.documentElement.scrollHeight,"
-                    + "vpW: window.innerWidth})",
-                    function (result) { console.log("[ModelLibraryPanel][probe]", result) })
+            } else if (loadRequest.status === WebEngineView.LoadFailedStatus) {
+                // UI-review fix (2026-12-19): page failures were a blank view;
+                // TEMP debug probe removed (its login-entry investigation
+                // concluded — plain-UA mode renders the site header).
+                root.pageLoading = false
+                if (Backend)
+                    Backend.postNotification(
+                        qsTr("模型库页面加载失败（%1），可检查网络后重试。").arg(loadRequest.errorString),
+                        qsTr("模型库"), 1)
+            } else {
+                root.pageLoading = false
             }
         }
 
@@ -159,9 +164,27 @@ Rectangle {
         id: libChannel
     }
 
+    // UI-review fix (2026-12-19): thin indeterminate strip while loading.
+    Rectangle {
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 3
+        z: 10
+        visible: root.pageLoading
+        color: Theme.bgSurface
+
+        ProgressBar {
+            anchors.fill: parent
+            indeterminate: true
+        }
+    }
+
     // 浏览器式下载路径（Qt 6.8+：下载信号在 Profile 上，不在 View 上）：
     // 页面（普通 UA 模式）的下载按钮触发原生下载，重定向到配置的下载目录；
     // 完成后按扩展名自动入板（3mf → 打开项目，stl/obj 等 → 导入模型）。
+    // UI-review fix (2026-12-19): DownloadInterrupted surfaced a toast —
+    // a failed download used to vanish silently.
     Connections {
         target: WebEngine.defaultProfile
         function onDownloadRequested(download) {
@@ -174,6 +197,11 @@ Rectangle {
                     Backend.importDownloadedFile(
                         download.downloadDirectory + "/"
                         + download.downloadFileName)
+                else if (download.state === WebEngineDownloadRequest.DownloadInterrupted
+                         && Backend)
+                    Backend.postNotification(
+                        qsTr("模型下载失败：%1").arg(download.interruptReasonString),
+                        qsTr("模型库"), 1)
             })
         }
     }
@@ -189,8 +217,11 @@ Rectangle {
             Qt.openUrlExternally(url)
         }
         function onTokenExpired() {
-            // The frontend shows its own 登录/注册 after this; nothing to do
-            // beyond surfacing the event (M5 status line).
+            // UI-review fix (2026-12-19): was an empty stub — tell the user
+            // why the page suddenly shows a logged-out state.
+            if (Backend)
+                Backend.postNotification(
+                    qsTr("创想云登录已过期，请重新登录。"), qsTr("模型库"), 1)
         }
     }
 
@@ -198,12 +229,17 @@ Rectangle {
     // header (plain-UA mode renders it); the former chrome 登录 button
     // overlapped the site header and duplicated it. The loginRequested
     // signal / login dialog stay available for the HomePage entry.
+    // UI-review fix (2026-12-19): the bare ✕ had no backing (invisible over
+    // light/dark page content) and no accessible name.
     Rectangle {
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.margins: 6
         width: 26; height: 26; radius: width / 2
-        color: closeMA.containsMouse ? Theme.bgHover : "transparent"
+        color: closeMA.containsMouse ? Theme.bgHover : Theme.bgPanel
+        border.width: 1
+        border.color: Theme.borderSubtle
+        opacity: 0.92
         Text { anchors.centerIn: parent; text: "✕"; color: Theme.textSecondary }
         MouseArea {
             id: closeMA
@@ -212,5 +248,8 @@ Rectangle {
             cursorShape: Qt.PointingHandCursor
             onClicked: root.closed()
         }
+        Accessible.role: Accessible.Button
+        Accessible.name: qsTr("关闭模型库")
+        Accessible.onPressAction: root.closed()
     }
 }

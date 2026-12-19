@@ -30,6 +30,22 @@
 )
 ```
 
+在上面的隔离环境中复查页面布局时，另建空的 `"$run/shots"`，给测试进程设置 `OWZX_UI_VISUAL_MATRIX=1 OWZX_UI_SHOTS_DIR="$run/shots"`，用例改为 `viewportToolbarClearsTopbarAndAiSidebar`。测试会切换窗口尺寸、主题、语言和 AI 侧栏，逐个点击几何按钮并核对工具状态。仅在全部截图成功后写入 `manifest.json`。按清单目视检查遮挡、文字截断和对比度，离屏图中的 3D 视口留待 Metal 验证。
+
+| 复查范围 | 行为用例 |
+|---|---|
+| CAD 记录归属 | `AppToolTests::cad3mfDuplicateNamesBindIndependently` 对同名模型执行真实 3MF 往返和单对象更新。`cadDeletedOriginalRejectsSameNameRebind` 验证删除后同名替代不能接管参数。 |
+| 多盘体检 | `AppToolTests::sliceDoctorTwoPlateTaskCoordinatesAndReuse` 核对盘局部坐标、异步报告归属、盘序变化及重切复用。 |
+| PA 参数 | `QmlInteractiveUiTests towerDialogValidatesAndStarts:paPattern` 验证键盘和无逐键通知的提交路径。`PaPatternMultiPlateTests` 检查实际刀路和分盘清理。 |
+| 笔刷 | `QmlInteractiveUiTests textureDisplacementBrushInput` 检查视口拾取、绘制、擦除、滚轮和跨工具状态。 |
+
+体检专项可在已有 `bench_sphere_5m.stl` 夹具的机器上单独运行。记录派发耗时、5 ms 定时器最长间隔和报告完成时间，独占机器串行比较同一输入。
+
+```sh
+OWZX_DOCTOR_BENCH_STL="$PWD/build/perf_models/bench_sphere_5m.stl" QT_QPA_PLATFORM=offscreen \
+  ./build/AppToolTests sliceDoctorControllerPreflightCard
+```
+
 ## 回归用例
 
 - 先按入口、测试名和断言搜索。已有测试能发现故障时直接复用。同一流程仅输入不同，优先增加数据行。缺少关键观察点时补断言。新的行为、失败路径或隔离要求才单列用例。单元、集成和窗口测试各自说明独有风险，避免逐层重复同一断言。

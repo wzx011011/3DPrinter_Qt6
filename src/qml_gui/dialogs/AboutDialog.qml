@@ -168,7 +168,9 @@ CxDialog {
         // "6.10.0"/"V4 / JavaScript"/"Debug"/"Windows x64 (MSVC)"/
         // "2026-03-03" were removed or rebound).
         Rectangle {
-            Layout.fillWidth: true; radius: Theme.radiusMD; color: Theme.bgSurface; border.color: Theme.bgCard; height: infoCols.implicitHeight + 16
+            // UI-review fix (2026-12-19): bgCard as border → border token
+            // (surface-on-surface border was invisible).
+            Layout.fillWidth: true; radius: Theme.radiusMD; color: Theme.bgSurface; border.color: Theme.borderSubtle; height: infoCols.implicitHeight + 16
 
             ColumnLayout {
                 id: infoCols
@@ -178,7 +180,11 @@ CxDialog {
                     required property string value
                     Layout.fillWidth: true; spacing: Theme.spacingXS
                     Text { text: parent.label; color: Theme.textDisabled; font.pixelSize: Theme.fontSizeSM; Layout.preferredWidth: 120 }
-                    Text { text: parent.value; color: Theme.chromeText; font.pixelSize: Theme.fontSizeSM; Layout.fillWidth: true; elide: Text.ElideRight }
+                    // UI-review fix (2026-12-19): chromeText is the pinned-white
+                    // top-chrome text token — on the bgSurface info card in
+                    // light mode it rendered near-invisible. Content text uses
+                    // the content token.
+                    Text { text: parent.value; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSM; Layout.fillWidth: true; elide: Text.ElideRight }
                 }
 
                 InfoRow { label: qsTr("Qt 版本");     value: root.sysInfo.qtVersion || "" }
@@ -255,7 +261,8 @@ CxDialog {
         }
 
         // Divider
-        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.bgCard }
+        // UI-review fix (2026-12-19): bgCard-on-bg separator → border token.
+        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
 
         // Footer — upstream bottom-left copyright + website link
         // (AboutDialog.cpp:311-341); confirm button kept on the right.

@@ -11,6 +11,43 @@ Item {
     required property int gizmoPanelTopOffset
     required property var settingsVm
 
+    // 2026-12-19 UI review (P2): the unit suffix and the volume readout used
+    // to hardcode mm; read the Phase 241 units preference reactively (the
+    // `units` Q_PROPERTY, SettingsViewModel) so the row tracks the same
+    // mm <-> inch toggle the transform fields use.
+    readonly property bool imperialUnits: root.settingsVm ? root.settingsVm.units === 1 : false
+
+    // Volume display: the settings VM only converts lengths, so the cubic
+    // factor is derived from the same displayLength(1mm) conversion the
+    // length rows use (mm³ -> in³ divides by 25.4³).
+    function displayVolume(volMm3) {
+        if (!root.settingsVm)
+            return { value: Number(volMm3).toFixed(0), unit: "mm³" }
+        const factor = Math.pow(root.settingsVm.displayLength(1.0), 3)
+        return {
+            value: (volMm3 * factor).toFixed(factor < 1.0 ? 3 : 0),
+            unit: root.settingsVm.lengthUnitLabel() + "³"
+        }
+    }
+
+    // 2026-12-19 UI review (P1): the context-menu Simplify entry now opens
+    // this panel (GizmoSimplify). Seed the target like upstream
+    // GLGizmoSimplify on_activate (m_wanted_count defaults to the current
+    // triangle count, :116-120) so the slider does not sit at the 100 floor.
+    Connections {
+        target: root.viewport3d
+        function onGizmoModeChanged() {
+            if (!root.editorVm
+                    || root.viewport3d.gizmoMode !== GLViewport.GizmoSimplify)
+                return
+            if (root.editorVm.simplifyWantedCount > 0)
+                return
+            const current = root.editorVm.selectedObjectTriangleCount()
+            if (current > 0)
+                root.editorVm.simplifyWantedCount = current
+        }
+    }
+
         Repeater {
             model: root.editorVm && Boolean(root.viewport3d) && root.viewport3d.gizmoMode === GLViewport.GizmoMeasure
                    ? root.editorVm.measureOverlayLabels : []
@@ -62,7 +99,9 @@ Item {
                         delegate: CxButton {
                             required property var modelData
                             required property int index
-                            width: 60
+                            // 2026-12-19 UI review (P2): content-adaptive
+                            // minimum (six-language labels never clip).
+                            width: Math.max(60, implicitWidth)
                             compact: true
                             cxStyle: CxButton.Style.Segment
                             selected: root.editorVm && root.editorVm.measureSelectionMode === index
@@ -77,19 +116,29 @@ Item {
                     // Phase 241 (PAGE-04): measure dimensions convert mm ->
                     // inch for display when the units preference is Imperial
                     // (upstream use_inches); the stored value stays mm.
-                    Label { text: qsTr("X:"); color: Theme.extruderPalette[1]; font.pixelSize: Theme.fontSizeSM; font.bold: true; font.family: Theme.fontMono }
+                    // 2026-12-19 UI review (P2): X/Y axis colors now match
+                    // the transform panel's axis accents (X statusError /
+                    // Y accentLight / Z statusInfo) instead of the off-palette
+                    // extruder/textTertiary pair.
+                    Label { text: qsTr("X:"); color: Theme.statusError; font.pixelSize: Theme.fontSizeSM; font.bold: true; font.family: Theme.fontMono }
                     Label { text: root.editorVm ? (root.settingsVm ? root.settingsVm.displayLength(root.editorVm.measureDimensions.x) : root.editorVm.measureDimensions.x).toFixed(1) : "0.0"; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSM; font.family: Theme.fontMono }
-                    Label { text: qsTr("Y:"); color: Theme.textTertiary; font.pixelSize: Theme.fontSizeSM; font.bold: true; font.family: Theme.fontMono }
+                    Label { text: qsTr("Y:"); color: Theme.accentLight; font.pixelSize: Theme.fontSizeSM; font.bold: true; font.family: Theme.fontMono }
                     Label { text: root.editorVm ? (root.settingsVm ? root.settingsVm.displayLength(root.editorVm.measureDimensions.y) : root.editorVm.measureDimensions.y).toFixed(1) : "0.0"; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSM; font.family: Theme.fontMono }
                     Label { text: qsTr("Z:"); color: Theme.statusInfo; font.pixelSize: Theme.fontSizeSM; font.bold: true; font.family: Theme.fontMono }
                     Label { text: root.editorVm ? (root.settingsVm ? root.settingsVm.displayLength(root.editorVm.measureDimensions.z) : root.editorVm.measureDimensions.z).toFixed(1) : "0.0"; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSM; font.family: Theme.fontMono }
-                    // Unit suffix for the converted readout.
-                    Label { text: root.settingsVm ? root.settingsVm.lengthUnitLabel() : "mm"; color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    // Unit suffix for the converted readout (tracks the
+                    // units preference reactively via imperialUnits).
+                    Label { text: root.imperialUnits ? "in" : "mm"; color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
                 }
                 Label {
-                    text: root.editorVm
-                        ? (qsTr("体积: ") + root.editorVm.measureDimensions.w.toFixed(0) + qsTr(" mm³"))
-                        : ""
+                    // 2026-12-19 UI review (P2): the volume row hardcoded
+                    // mm³; it converts through the same length unit now.
+                    text: {
+                        if (!root.editorVm)
+                            return ""
+                        const v = root.displayVolume(root.editorVm.measureDimensions.w)
+                        return qsTr("体积: ") + v.value + " " + v.unit
+                    }
                     color: Theme.textMuted
                     font.pixelSize: Theme.fontSizeXS
                     font.family: Theme.fontMono
@@ -161,7 +210,9 @@ Item {
                 }
                 Label {
                     visible: Boolean(root.viewport3d) && root.viewport3d.gizmoMode === GLViewport.GizmoMeasure
-                    text: qsTr("Shift = 点测量 (对齐上游 GLGizmoMeasure)")
+                    // 2026-12-19 UI review (P2): dropped the developer
+                    // annotation that leaked into the user-visible hint.
+                    text: qsTr("Shift = 点测量")
                     color: Theme.textTertiary
                     font.pixelSize: Theme.fontSizeXS
                     Layout.alignment: Qt.AlignHCenter
@@ -452,12 +503,28 @@ Item {
                 }
 
                 // 当前三角面数（对齐上游 GLGizmoSimplify m_triangles_count）
+                // 2026-12-19 UI review: selectedObjectTriangleCount is a
+                // Q_INVOKABLE, not a Q_PROPERTY — the old bare read rendered
+                // the function source instead of a count. Call it against a
+                // selection-driven tick so the readout refreshes with the
+                // selection and after mesh edits (stateChanged).
+                property int triangleCountTick: 0
+                Connections {
+                    target: root.editorVm
+                    function onSelectionChanged() { simplifyContent.triangleCountTick++ }
+                    function onStateChanged() { simplifyContent.triangleCountTick++ }
+                }
                 RowLayout {
                     spacing: 6
                     Layout.alignment: Qt.AlignHCenter
                     Text { text: qsTr("当前面数:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
                     Text {
-                        text: root.editorVm ? root.editorVm.selectedObjectTriangleCount.toLocaleString() : "0"
+                        text: {
+                            if (!root.editorVm)
+                                return "0"
+                            void simplifyContent.triangleCountTick
+                            return root.editorVm.selectedObjectTriangleCount().toLocaleString()
+                        }
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontSizeXS
                         font.family: Theme.fontMono
@@ -634,15 +701,19 @@ Item {
                     onToggled: if (root.editorVm) root.editorVm.booleanDeleteInputInter = checked
                 }
 
-                Text { text: qsTr("需选中 2 个以上对象"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS; Layout.alignment: Qt.AlignHCenter }
+                Text { visible: !root.editorVm || root.editorVm.selectedObjectCount < 2; text: qsTr("需选中 2 个以上对象"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS; Layout.alignment: Qt.AlignHCenter }
 
                 // Phase 173 (CL-03): migrated from Rectangle+Text+MouseArea
                 // pseudo-button to CxButton (compact Secondary).
+                // 2026-12-19 UI review (P2): the execute button used to stay
+                // clickable under a <2-object selection (only the hint text
+                // explained the gate) — the button now carries the gate.
                 CxButton {
                     Layout.alignment: Qt.AlignHCenter
                     text: qsTr("执行运算")
                     compact: true
                     cxStyle: CxButton.Style.Secondary
+                    enabled: root.editorVm && root.editorVm.selectedObjectCount >= 2
                     onClicked: if (root.editorVm) root.editorVm.booleanExecute()
                 }
             }

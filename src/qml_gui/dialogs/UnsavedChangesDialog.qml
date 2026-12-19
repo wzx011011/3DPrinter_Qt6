@@ -42,7 +42,10 @@ CxDialog {
   // Content 490DIP wide + 20px side margins (:767, :954). Height follows the
   // content like upstream SetSizerAndFit (:1086-1088); the diff list itself
   // is fixed at 374DIP and scrolls internally (:767, :944).
-  width: 530
+  // UI-review-helium P2: the footer (help link + 转移/丢弃/保存) squeezed into
+  // the fixed 530px width for long DE/FR button labels — the dialog now grows
+  // (up to 700px) to fit the footer row before falling back to clipping.
+  width: Math.min(700, Math.max(530, footerRow.implicitWidth + 60))
   height: Theme.dialogHeaderHeight + 20 + mainColumn.implicitHeight + 18
   padding: 0
 
@@ -406,6 +409,7 @@ CxDialog {
       // (:1053-1062) — the header close box / Esc path keeps action
       // "cancel" (openDialog default + CxDialog reject).
       RowLayout {
+        id: footerRow
         Layout.fillWidth: true
         Layout.topMargin: Theme.insetLG
         spacing: Theme.spacingMD

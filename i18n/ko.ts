@@ -647,6 +647,10 @@
             <source>对象: %1</source>
             <translation>객체: %1</translation>
         </message>
+        <message>
+            <source>确定要删除选中的对象吗？可通过撤销（%1）恢复。</source>
+            <translation>선택한 객체를 삭제할까요? 실행 취소로 복구할 수 있습니다(%1).</translation>
+        </message>
     </context>
     <context>
         <name>BBLTopbar</name>
@@ -1378,6 +1382,74 @@
             <source>Zip (*.zip)</source>
             <translation>Zip (*.zip)</translation>
         </message>
+        <message>
+            <source>导入 STL</source>
+            <translation>STL 가져오기</translation>
+        </message>
+        <message>
+            <source>导入 3MF</source>
+            <translation>3MF 가져오기</translation>
+        </message>
+        <message>
+            <source>导入 STEP</source>
+            <translation>STEP 가져오기</translation>
+        </message>
+        <message>
+            <source>导入压缩包...</source>
+            <translation>압축 파일 가져오기...</translation>
+        </message>
+        <message>
+            <source>导出 G-code</source>
+            <translation>G-code 내보내기</translation>
+        </message>
+        <message>
+            <source>导出模型</source>
+            <translation>모델 내보내기</translation>
+        </message>
+        <message>
+            <source>平板视图</source>
+            <translation>플레이트 보기</translation>
+        </message>
+        <message>
+            <source>校准中心</source>
+            <translation>캘리브레이션 센터</translation>
+        </message>
+        <message>
+            <source>后端不可用</source>
+            <translation>백엔드를 사용할 수 없음</translation>
+        </message>
+        <message>
+            <source>导入 OBJ</source>
+            <translation>OBJ 가져오기</translation>
+        </message>
+        <message>
+            <source>导入 AMF</source>
+            <translation>AMF 가져오기</translation>
+        </message>
+        <message>
+            <source>全部对象导出为 STL...</source>
+            <translation>모든 객체를 STL로 내보내기...</translation>
+        </message>
+        <message>
+            <source>全部对象导出为单个 DRC...</source>
+            <translation>모든 객체를 단일 DRC로 내보내기...</translation>
+        </message>
+        <message>
+            <source>全部对象导出为多个 DRC...</source>
+            <translation>모든 객체를 여러 DRC로 내보내기...</translation>
+        </message>
+        <message>
+            <source>流道动力学</source>
+            <translation>유동 다이내믹스</translation>
+        </message>
+        <message>
+            <source>流量比</source>
+            <translation>유량 비율</translation>
+        </message>
+        <message>
+            <source>温度塔</source>
+            <translation>온도 타워</translation>
+        </message>
     </context>
     <context>
         <name>BackendContext</name>
@@ -1792,6 +1864,10 @@
             <location filename="../src/qml_gui/BackendContext.cpp" line="763" />
             <source>修复模型失败</source>
             <translation>모델 복구 실패</translation>
+        </message>
+        <message>
+            <source>无法确认 %1 条 CAD 记录对应的对象。已保留模型，未恢复这些记录的参数。</source>
+            <translation>CAD 기록 %1개에 해당하는 객체를 찾지 못했습니다. 모델은 유지되지만 해당 매개변수는 복원되지 않았습니다.</translation>
         </message>
     </context>
     <context>
@@ -2653,6 +2729,10 @@
         <message>
             <source>点击下方按钮切换预设</source>
             <translation>아래 버튼을 클릭하여 사전 설정 전환</translation>
+        </message>
+        <message>
+            <source>减小</source>
+            <translation>줄이기</translation>
         </message>
     </context>
     <context>
@@ -4305,6 +4385,10 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
 
 
 
+        <message>
+            <source>AI 切片助手</source>
+            <translation>AI 슬라이싱 도우미</translation>
+        </message>
     </context>
     <context>
         <name>CloneDialog</name>
@@ -4366,6 +4450,14 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
             <source>关闭</source>
             <translation>닫기</translation>
         </message>
+        <message>
+            <source>已取消下载</source>
+            <translation>다운로드가 취소됨</translation>
+        </message>
+        <message>
+            <source>下载失败：%1</source>
+            <translation>다운로드 실패: %1</translation>
+        </message>
     </context>
     <context>
         <name>CommandPalette</name>
@@ -4378,6 +4470,10 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/CommandPalette.qml" line="155" />
             <source>↑↓ 选择 · Enter 执行 · Esc 关闭</source>
             <translation>↑↓ 선택 · 입력 Apply · Esc Close</translation>
+        </message>
+        <message>
+            <source>未找到匹配命令</source>
+            <translation>일치하는 명령 없음</translation>
         </message>
     </context>
     <context>
@@ -5102,6 +5198,10 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/CrealityLoginDialog.qml" line="136" />
             <source>系统浏览器打开</source>
             <translation>열기 에서 시스템 Browser</translation>
+        </message>
+        <message>
+            <source>页面加载失败（%1）。可检查网络后重试，或使用下方系统浏览器打开。</source>
+            <translation>페이지를 불러오지 못했습니다(%1). 네트워크를 확인하고 다시 시도하거나 아래 시스템 브라우저로 여세요.</translation>
         </message>
     </context>
     <context>
@@ -6930,6 +7030,14 @@ Note: 노즐 온도, 베드 온도 및 최대 volumetric 속도 significantly af
         <source>Scale instance</source>
         <translation>Scale 인스턴스</translation>
     </message>
+        <message>
+            <source>参数化模型已失效：原对象已删除或被同名对象替换</source>
+            <translation>파라메트릭 모델이 무효화됨: 원본 객체가 삭제되었거나 같은 이름의 객체로 교체됨</translation>
+        </message>
+        <message>
+            <source>%1 个三角面</source>
+            <translation>삼각형 %1개</translation>
+        </message>
 </context>
     <context>
         <name>EnableLiteModeDialog</name>
@@ -7025,6 +7133,10 @@ Note: 노즐 온도, 베드 온도 및 최대 volumetric 속도 significantly af
             <source>关闭</source>
             <translation>닫기</translation>
         </message>
+        <message>
+            <source>更多</source>
+            <translation>더 보기</translation>
+        </message>
     </context>
     <context>
         <name>ErrorToast</name>
@@ -7078,6 +7190,10 @@ Note: 노즐 온도, 베드 온도 및 최대 volumetric 속도 significantly af
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/ErrorToast.qml" line="612" />
             <source>复制详情</source>
             <translation>복사 Details</translation>
+        </message>
+        <message>
+            <source>更多</source>
+            <translation>더 보기</translation>
         </message>
     </context>
     <context>
@@ -9883,6 +9999,50 @@ Deleting 그것 합니다 break those components 및 mark  혼합 rows 으로 in
         <source>默认</source>
         <translation>기본값</translation>
     </message>
+        <message>
+            <source>停止打印</source>
+            <translation>인쇄 중지</translation>
+        </message>
+        <message>
+            <source>确定要停止当前打印任务吗？打印将被中止。</source>
+            <translation>현재 인쇄 작업을 중지할까요? 인쇄가 중단됩니다.</translation>
+        </message>
+        <message>
+            <source>删除文件</source>
+            <translation>파일 삭제</translation>
+        </message>
+        <message>
+            <source>确定要从打印机的 SD 卡删除 %1 吗？此操作不可恢复。</source>
+            <translation>프린터의 SD 카드에서 %1을(를) 삭제할까요? 이 작업은 되돌릴 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>移除设备</source>
+            <translation>장치 제거</translation>
+        </message>
+        <message>
+            <source>确定要从设备列表移除 %1 吗？此操作不会影响打印机本身。</source>
+            <translation>장치 목록에서 %1을(를) 제거할까요? 프린터 본체에는 영향이 없습니다.</translation>
+        </message>
+        <message>
+            <source>热床温度</source>
+            <translation>베드 온도</translation>
+        </message>
+        <message>
+            <source>WebSocket</source>
+            <translation>WebSocket</translation>
+        </message>
+        <message>
+            <source>Moonraker 局域网连接（HTTP/WebSocket）</source>
+            <translation>Moonraker LAN 연결(HTTP/WebSocket)</translation>
+        </message>
+        <message>
+            <source>尚未连接</source>
+            <translation>연결 안 됨</translation>
+        </message>
+        <message>
+            <source>截图</source>
+            <translation>스크린샷</translation>
+        </message>
 </context>
     <context>
         <name>MoveSlider</name>
@@ -10146,6 +10306,10 @@ Deleting 그것 합니다 break those components 및 mark  혼합 rows 으로 in
             <source>Send</source>
             <translation>보내기</translation>
         </message>
+        <message>
+            <source>没有在线设备，请先在设备页连接打印机。</source>
+            <translation>온라인 장치가 없습니다. 먼저 장치 페이지에서 프린터에 연결하세요.</translation>
+        </message>
     </context>
     <context>
         <name>MultiMachineViewModel</name>
@@ -10276,6 +10440,24 @@ Instead 의 considering 그것들 으로 multiple 개체, should  파일 입니�
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/MultipartPromptDialog.qml" line="68" />
             <source>No</source>
             <translation>없음</translation>
+        </message>
+        <message>
+            <source>检测到多零件对象</source>
+            <translation>다중 파트 객체 감지됨</translation>
+        </message>
+        <message>
+            <source>该文件包含多个位于不同高度的对象。
+是否不将其视为多个对象，而是作为含多个零件的单个对象载入？</source>
+            <translation>이 파일에는 높이가 다른 여러 객체가 포함되어 있습니다.
+개별 객체가 아니라 여러 파트를 포함한 단일 객체로 불러올까요?</translation>
+        </message>
+        <message>
+            <source>是</source>
+            <translation>예</translation>
+        </message>
+        <message>
+            <source>否</source>
+            <translation>아니요</translation>
         </message>
     </context>
     <context>
@@ -10565,6 +10747,10 @@ Instead 의 considering 그것들 으로 multiple 개체, should  파일 입니�
 
 
 
+        <message>
+            <source>打印盘已重排或已删除</source>
+            <translation>플레이트가 재배열되었거나 삭제됨</translation>
+        </message>
     </context>
     <context>
         <name>OWzx::TextureDisplacementService</name>
@@ -12684,6 +12870,46 @@ This permanently removes the plugin folder.</source>
         <source>设备后端</source>
         <translation>장치 백엔드</translation>
     </message>
+        <message>
+            <source>键盘打开 Speed Dial（命令面板）</source>
+            <translation>키보드로 Speed Dial(명령 팔레트) 열기</translation>
+        </message>
+        <message>
+            <source>网格变更后保留涂装</source>
+            <translation>메시 변경 후 페인트 유지</translation>
+        </message>
+        <message>
+            <source>深色</source>
+            <translation>다크</translation>
+        </message>
+        <message>
+            <source>浅色 (默认)</source>
+            <translation>라이트(기본)</translation>
+        </message>
+        <message>
+            <source>API 端点无效：请填写完整的服务地址（协议 + 主机，如 http://localhost:11434/v1）。修正前无法填写 API Key。</source>
+            <translation>API 엔드포인트가 잘못되었습니다: 전체 서비스 주소(프로토콜 + 호스트, 예: http://localhost:11434/v1)를 입력하세요. 수정 전에는 API 키를 입력할 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>关于 EmberSlice</source>
+            <translation>EmberSlice 정보</translation>
+        </message>
+        <message>
+            <source>EmberSlice 是基于 OrcaSlicer 上游基线的 Qt6 桌面切片软件。完整的版本信息、运行时环境与开源组件清单见「关于」对话框。</source>
+            <translation>EmberSlice는 OrcaSlicer 업스트림 기반의 Qt6 데스크톱 슬라이서입니다. 전체 버전 정보, 런타임 환경 및 오픈소스 구성 요소는 «정보» 대화상자를 참조하세요.</translation>
+        </message>
+        <message>
+            <source>打开关于对话框…</source>
+            <translation>정보 대화상자 열기...</translation>
+        </message>
+        <message>
+            <source>当前版本：%1</source>
+            <translation>현재 버전: %1</translation>
+        </message>
+        <message>
+            <source>✓ 已保存</source>
+            <translation>✓ 저장됨</translation>
+        </message>
 </context>
     <context>
         <name>PrepareContextMenus</name>
@@ -13732,6 +13958,26 @@ This permanently removes the plugin folder.</source>
             <source>(Ctrl+Shift+X)</source>
             <translation>(Ctrl+Shift+X)</translation>
         </message>
+        <message>
+            <source>插销</source>
+            <translation>핀</translation>
+        </message>
+        <message>
+            <source>销钉</source>
+            <translation>다우엘</translation>
+        </message>
+        <message>
+            <source>卡扣</source>
+            <translation>스냅 핏</translation>
+        </message>
+        <message>
+            <source>棱柱</source>
+            <translation>프리즘</translation>
+        </message>
+        <message>
+            <source>棱台</source>
+            <translation>절두체</translation>
+        </message>
     </context>
     <context>
         <name>PrepareDialogHosts</name>
@@ -13911,6 +14157,14 @@ This permanently removes the plugin folder.</source>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareEmbossAndTextPanels.qml" line="257" />
             <source>导入 SVG</source>
             <translation>SVG 가져오기</translation>
+        </message>
+        <message>
+            <source>应用</source>
+            <translation>적용</translation>
+        </message>
+        <message>
+            <source>(输入文本后点应用)</source>
+            <translation>(텍스트 입력 후 적용 클릭)</translation>
         </message>
     </context>
     <context>
@@ -14430,6 +14684,10 @@ This permanently removes the plugin folder.</source>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareMeasureAndMeshPanels.qml" line="710" />
             <source>（需 SLA 切片配置）</source>
             <translation>(SLA 슬라이스 설정 필요)</translation>
+        </message>
+        <message>
+            <source>Shift = 点测量</source>
+            <translation>Shift = 점 측정</translation>
         </message>
     </context>
     <context>
@@ -15634,6 +15892,38 @@ This permanently removes the plugin folder.</source>
 
 
 
+        <message>
+            <source>确定要删除选中的对象吗？可通过撤销（%1）恢复。</source>
+            <translation>선택한 객체를 삭제할까요? 실행 취소로 복구할 수 있습니다(%1).</translation>
+        </message>
+        <message>
+            <source>确定要删除该平板吗？其上对象将一并移除，可通过撤销（%1）恢复。</source>
+            <translation>이 플레이트를 삭제할까요? 그 위의 객체도 함께 제거되며 실행 취소로 복구할 수 있습니다(%1).</translation>
+        </message>
+        <message>
+            <source>确定要清空该平板上的全部对象吗？可通过撤销（%1）恢复。</source>
+            <translation>이 플레이트의 모든 객체를 비울까요? 실행 취소로 복구할 수 있습니다(%1).</translation>
+        </message>
+        <message>
+            <source>移除当前平板（若非最后一个）</source>
+            <translation>현재 플레이트 제거(마지막 플레이트인 경우 제외)</translation>
+        </message>
+        <message>
+            <source>自动摆放当前平板上的对象</source>
+            <translation>현재 플레이트의 객체 자동 배치</translation>
+        </message>
+        <message>
+            <source>排列当前平板上的对象</source>
+            <translation>현재 플레이트의 객체 정렬</translation>
+        </message>
+        <message>
+            <source>自定义当前平板</source>
+            <translation>현재 플레이트 사용자 지정</translation>
+        </message>
+        <message>
+            <source>将该平板移到最前</source>
+            <translation>이 플레이트를 맨 앞으로</translation>
+        </message>
     </context>
     <context>
         <name>SliceDoctorPanel</name>
@@ -15855,6 +16145,22 @@ This permanently removes the plugin folder.</source>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePaintPanels.qml" line="612" />
             <source>清除分段</source>
             <translation>세그먼트 지우기</translation>
+        </message>
+        <message>
+            <source>清除全部缝线</source>
+            <translation>모든 심 지우기</translation>
+        </message>
+        <message>
+            <source>确定要清除当前对象的全部缝线数据吗？可通过撤销（Ctrl+Z）恢复。</source>
+            <translation>현재 객체의 모든 심 데이터를 지울까요? 실행 취소로 복구할 수 있습니다(Ctrl+Z).</translation>
+        </message>
+        <message>
+            <source>清除全部分段</source>
+            <translation>모든 구간 지우기</translation>
+        </message>
+        <message>
+            <source>确定要清除当前对象的全部多色分段数据吗？可通过撤销（Ctrl+Z）恢复。</source>
+            <translation>현재 객체의 모든 다색 구간 데이터를 지울까요? 실행 취소로 복구할 수 있습니다(Ctrl+Z).</translation>
         </message>
     </context>
     <context>
@@ -16442,6 +16748,26 @@ This permanently removes the plugin folder.</source>
             <source>颜色映射</source>
             <translation>색상 매핑</translation>
         </message>
+        <message>
+            <source>删除纹理层</source>
+            <translation>텍스처 레이어 삭제</translation>
+        </message>
+        <message>
+            <source>确定要删除纹理层“%1”吗？其已绘制数据与 UV 设置将一并移除。</source>
+            <translation>텍스처 레이어 “%1”을 삭제하시겠습니까? 페인팅 데이터와 UV 설정도 삭제됩니다.</translation>
+        </message>
+        <message>
+            <source>笔刷半径</source>
+            <translation>브러시 반경</translation>
+        </message>
+        <message>
+            <source>图层设置</source>
+            <translation>레이어 설정</translation>
+        </message>
+        <message>
+            <source>绘制蒙版</source>
+            <translation>마스크 칠하기</translation>
+        </message>
     </context>
     <context>
         <name>PrepareTransformPanels</name>
@@ -16585,6 +16911,50 @@ This permanently removes the plugin folder.</source>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="602" />
             <source> | %1 errors repaired</source>
             <translation>| %1개 오류 수리됨</translation>
+        </message>
+        <message>
+            <source>Y前</source>
+            <translation>Y 앞</translation>
+        </message>
+        <message>
+            <source>Y中</source>
+            <translation>Y 중앙</translation>
+        </message>
+        <message>
+            <source>Y后</source>
+            <translation>Y 뒤</translation>
+        </message>
+        <message>
+            <source>Y分布</source>
+            <translation>Y 분산</translation>
+        </message>
+        <message>
+            <source>Z底</source>
+            <translation>Z 아래</translation>
+        </message>
+        <message>
+            <source>Z中</source>
+            <translation>Z 중앙</translation>
+        </message>
+        <message>
+            <source>Z顶</source>
+            <translation>Z 위</translation>
+        </message>
+        <message>
+            <source>Z分布</source>
+            <translation>Z 분산</translation>
+        </message>
+        <message>
+            <source>(F)</source>
+            <translation>(F)</translation>
+        </message>
+        <message>
+            <source> | %1 条非流形边</source>
+            <translation> | 비다양체 모서리 %1개</translation>
+        </message>
+        <message>
+            <source> | %1 处已自动修复</source>
+            <translation> | %1곳 자동 복구됨</translation>
         </message>
     </context>
     <context>
@@ -17291,6 +17661,22 @@ Note: 후 closing 이 대화상자,  newly 수정됨 프리셋 합니다 입니�
         <message>
             <source>分析</source>
             <translation>분석</translation>
+        </message>
+        <message>
+            <source>展开侧栏</source>
+            <translation>Expand Sidebar</translation>
+        </message>
+        <message>
+            <source>折叠面板</source>
+            <translation>패널 접기</translation>
+        </message>
+        <message>
+            <source>展开面板</source>
+            <translation>패널 펼치기</translation>
+        </message>
+        <message>
+            <source>显示 / 隐藏 G-code 窗口</source>
+            <translation>G-code 창 표시 / 숨기기</translation>
         </message>
     </context>
     <context>
@@ -18340,6 +18726,38 @@ Note that saving 합니다 overwrite  현재 preset.</translation>
         <message>
             <source>大小</source>
             <translation>크기</translation>
+        </message>
+        <message>
+            <source>类型</source>
+            <translation>유형</translation>
+        </message>
+        <message>
+            <source>目录</source>
+            <translation>디렉터리</translation>
+        </message>
+        <message>
+            <source>文件</source>
+            <translation>파일</translation>
+        </message>
+        <message>
+            <source>格式</source>
+            <translation>형식</translation>
+        </message>
+        <message>
+            <source>所属项目</source>
+            <translation>소속 프로젝트</translation>
+        </message>
+        <message>
+            <source>未保存</source>
+            <translation>저장되지 않음</translation>
+        </message>
+        <message>
+            <source>路径</source>
+            <translation>경로</translation>
+        </message>
+        <message>
+            <source>修改时间</source>
+            <translation>수정 시간</translation>
         </message>
     </context>
     <context>
@@ -20778,6 +21196,24 @@ Note: FlashAir with firmware 2.00.02 or newer and activated upload function is r
             <source>Close</source>
             <translation>닫기</translation>
         </message>
+        <message>
+            <source>对象超出热床</source>
+            <translation>객체가 베드를 벗어남</translation>
+        </message>
+        <message>
+            <source>检测到部分对象位于热床打印范围之外。是否将它们移动到打印板中心？
+超出范围的对象无法正常切片，也可能导致打印越界。</source>
+            <translation>일부 객체가 베드의 인쇄 범위 밖에 있습니다. 플레이트 중앙으로 이동할까요?
+범위 밖의 객체는 정상적으로 슬라이스되지 않고 인쇄가 벗어날 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>居中对象</source>
+            <translation>객체 중앙 정렬</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>취소</translation>
+        </message>
     </context>
     <context>
         <name>SavePresetDialog</name>
@@ -21291,6 +21727,10 @@ Please note that saving will overwrite the current preset.</source>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/SelectPlateRail.qml" line="188" />
             <source>切片失败</source>
             <translation>슬라이싱 중 실패</translation>
+        </message>
+        <message>
+            <source>切片进行中</source>
+            <translation>슬라이싱 중</translation>
         </message>
     </context>
     <context>
@@ -22287,6 +22727,62 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/StepMeshDialog.qml" line="241" />
             <source>Cancel</source>
+            <translation>취소</translation>
+        </message>
+        <message>
+            <source>STEP 导入参数</source>
+            <translation>STEP 가져오기 설정</translation>
+        </message>
+        <message>
+            <source>请输入有效值（0.001 &lt; 线性偏差 &lt; 0.1）</source>
+            <translation>유효한 값을 입력하세요(0.001 &lt; 선형 편차 &lt; 0.1)</translation>
+        </message>
+        <message>
+            <source>请输入有效值（0.01 &lt; 角度偏差 &lt; 1.0）</source>
+            <translation>유효한 값을 입력하세요(0.01 &lt; 각도 편차 &lt; 1.0)</translation>
+        </message>
+        <message>
+            <source>更小的线性和角度偏差会带来更高的转换质量，但会增加处理时间。</source>
+            <translation>선형·각도 편차가 작을수록 변환 품질이 높아지지만 처리 시간이 길어집니다.</translation>
+        </message>
+        <message>
+            <source>Wiki 指南</source>
+            <translation>Wiki 가이드</translation>
+        </message>
+        <message>
+            <source>线性偏差</source>
+            <translation>선형 편차</translation>
+        </message>
+        <message>
+            <source>角度偏差</source>
+            <translation>각도 편차</translation>
+        </message>
+        <message>
+            <source>将复合体与组合体拆分为多个对象</source>
+            <translation>복합체와 결합체를 개별 객체로 분할</translation>
+        </message>
+        <message>
+            <source>三角面片数</source>
+            <translation>삼각형 수</translation>
+        </message>
+        <message>
+            <source>计算中，请稍候...</source>
+            <translation>계산 중입니다. 잠시만 기다려 주세요...</translation>
+        </message>
+        <message>
+            <source>保存为默认设置</source>
+            <translation>기본값으로 저장</translation>
+        </message>
+        <message>
+            <source>不再显示</source>
+            <translation>다시 표시 안 함</translation>
+        </message>
+        <message>
+            <source>确定</source>
+            <translation>확인</translation>
+        </message>
+        <message>
+            <source>取消</source>
             <translation>취소</translation>
         </message>
     </context>
@@ -25854,6 +26350,22 @@ Please note that saving will overwrite the current preset.</source>
             <source>重置 (Reset)</source>
             <translation>초기화</translation>
         </message>
+        <message>
+            <source>自适应</source>
+            <translation>적응형</translation>
+        </message>
+        <message>
+            <source>平滑</source>
+            <translation>스무딩</translation>
+        </message>
+        <message>
+            <source>重置</source>
+            <translation>초기화</translation>
+        </message>
+        <message>
+            <source>恢复默认层高分布，可通过撤销（Ctrl+Z）恢复</source>
+            <translation>기본 층 높이 분포를 복원합니다. 실행 취소로 복구할 수 있습니다(Ctrl+Z)</translation>
+        </message>
     </context>
     <context>
         <name>NewProjectPresetDialog</name>
@@ -26668,5 +27180,94 @@ Orca는 이동 가속 속도를 자동으로 제한하여 프린터의 성능을
         <translation>페이지를 불러오지 못했습니다</translation>
     </message>
 </context>
+    <context>
+        <name>DockableSidebar</name>
+        <message>
+            <source>展开侧栏</source>
+            <translation>Expand Sidebar</translation>
+        </message>
+    </context>
+    <context>
+        <name>ModelLibraryPanel</name>
+        <message>
+            <source>模型库页面加载失败（%1），可检查网络后重试。</source>
+            <translation>모델 라이브러리 페이지를 불러오지 못했습니다(%1). 네트워크를 확인하고 다시 시도하세요.</translation>
+        </message>
+        <message>
+            <source>模型库</source>
+            <translation>모델 라이브러리</translation>
+        </message>
+        <message>
+            <source>模型下载失败：%1</source>
+            <translation>모델 다운로드 실패: %1</translation>
+        </message>
+        <message>
+            <source>创想云登录已过期，请重新登录。</source>
+            <translation>Creality Cloud 로그인이 만료되었습니다. 다시 로그인하세요.</translation>
+        </message>
+        <message>
+            <source>关闭模型库</source>
+            <translation>모델 라이브러리 닫기</translation>
+        </message>
+    </context>
+    <context>
+        <name>PrepareFuzzySkinPanel</name>
+        <message>
+            <source>为该对象启用绘制模糊皮肤</source>
+            <translation>이 객체에 페인트한 퍼지 스킨 활성화</translation>
+        </message>
+        <message>
+            <source>仅绘制</source>
+            <translation>페인트한 부분만</translation>
+        </message>
+        <message>
+            <source>全局预设</source>
+            <translation>전역 프리셋</translation>
+        </message>
+        <message>
+            <source>半径:</source>
+            <translation>반경:</translation>
+        </message>
+        <message>
+            <source>外轮廓</source>
+            <translation>외곽선</translation>
+        </message>
+        <message>
+            <source>孔</source>
+            <translation>구멍</translation>
+        </message>
+        <message>
+            <source>对象覆盖</source>
+            <translation>객체 설정</translation>
+        </message>
+        <message>
+            <source>所有墙</source>
+            <translation>모든 벽</translation>
+        </message>
+        <message>
+            <source>未知</source>
+            <translation>알 수 없음</translation>
+        </message>
+        <message>
+            <source>模糊皮肤</source>
+            <translation>퍼지 스킨</translation>
+        </message>
+        <message>
+            <source>生效模式: %1（%2）</source>
+            <translation>활성 모드: %1 (%2)</translation>
+        </message>
+        <message>
+            <source>禁用</source>
+            <translation>비활성화</translation>
+        </message>
+        <message>
+            <source>警告：模糊皮肤已禁用，绘制的模糊皮肤将不生效！</source>
+            <translation>퍼지 스킨이 꺼져 있어 페인트한 영역에 적용되지 않습니다.</translation>
+        </message>
+        <message>
+            <source>轮廓和孔</source>
+            <translation>윤곽선 및 구멍</translation>
+        </message>
+    </context>
 </TS>
 

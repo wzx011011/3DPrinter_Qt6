@@ -440,6 +440,9 @@ public:
   double resultTotalFilamentMm() const;
 
   /// Per-plate result accessors
+  /// Current indices of the active request's plates, sorted and excluding
+  /// removed plates and cache hits. Available from the first slicingChanged.
+  QList<int> activeSlicePlateIndices() const;
   Q_INVOKABLE bool hasPlateResult(int plateIndex) const;
   Q_INVOKABLE QString plateEstimatedTime(int plateIndex) const;
   Q_INVOKABLE QString plateWeight(int plateIndex) const;

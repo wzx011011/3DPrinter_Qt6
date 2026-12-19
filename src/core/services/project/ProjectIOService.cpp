@@ -1081,6 +1081,10 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
         else
         {
           receiver->m_lastImportMergedIntoScene = false;
+          // A successful mesh replacement has no CAD sidecar. Failed or
+          // appended imports must keep the current document's CAD records.
+          if (receiver->m_parametricCadDeserializer)
+            receiver->m_parametricCadDeserializer({});
         if (receiver->model_)
           delete receiver->model_;
         receiver->model_ = loadedModel.release();

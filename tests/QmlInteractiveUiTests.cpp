@@ -87,6 +87,7 @@
 #include "qml_gui/TextureThumbnailProvider.h"        // B5-B thumbnail provider
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 #include "core/viewmodels/ProjectViewModel.h"
+#include "core/viewmodels/SettingsViewModel.h"
 #include "core/services/PresetService.h"
 #include "core/model/ConfigOptionModel.h"
 #include "core/services/ProjectService.h"
@@ -422,6 +423,9 @@ private slots:
   // undo/redo, UV editor dialog + projector overlay instantiation -- zero
   // QML script errors along the way.
   void textureDisplacementPanelFlow();
+  // UI-review-helium task 747aa5250621: the texture-displacement (22) mask
+  // brush drives the shared painter input path (press/drag/wheel/cursor).
+  void textureDisplacementBrushInput();
   void variableLayerHeightPanelFlow();
   // 5.2 batch B6: the real cut panel shows the contour status line + the
   // 重置轮廓选择 entry while a contour selection is live; the collapsed
@@ -490,6 +494,7 @@ private:
                            const QRect &crop = QRect());
   void verifyDialogHeaderClearance(QObject *dialogObj, const QString &label);
   void dismissInheritedNotifications();
+  void runVisualAcceptanceMatrix(QQuickWindow *window);
 
   BackendContext *backend_ = nullptr;
   std::unique_ptr<QTemporaryDir> tempDir_;
@@ -4421,7 +4426,7 @@ void QmlInteractiveUiTests::batchExportDialogsDecodeUrls()
   QVERIFY(project->currentProjectPath().isEmpty());
 
   // One STL per object, into the picked folder.
-  QVERIFY2(exportThrough("exportStlsFolderDialog", QStringLiteral("Export all objects as STLs..."),
+  QVERIFY2(exportThrough("exportStlsFolderDialog", QStringLiteral("全部对象导出为 STL..."),
                          QUrl::fromLocalFile(stlDir)),
            "the STLs entry must open the folder dialog with the pick");
   QVERIFY2(isNonEmptyFile(QDir(stlDir).filePath(objectName + QStringLiteral(".stl"))),
@@ -4429,14 +4434,14 @@ void QmlInteractiveUiTests::batchExportDialogsDecodeUrls()
 
   // Every object as one DRC, at the picked file.
   const QString oneDrc = QDir(outDir).filePath(QStringLiteral("全部 对象 空格.drc"));
-  QVERIFY2(exportThrough("exportOneDrcFileDialog", QStringLiteral("Export all objects as one DRC..."),
+  QVERIFY2(exportThrough("exportOneDrcFileDialog", QStringLiteral("全部对象导出为单个 DRC..."),
                          QUrl::fromLocalFile(oneDrc)),
            "the one-DRC entry must open the save dialog with the pick");
   QVERIFY2(isNonEmptyFile(oneDrc),
            qPrintable(QStringLiteral("one DRC missing at the picked path: %1").arg(oneDrc)));
 
   // One DRC per object, into the picked folder.
-  QVERIFY2(exportThrough("exportDrcsFolderDialog", QStringLiteral("Export all objects as DRCs..."),
+  QVERIFY2(exportThrough("exportDrcsFolderDialog", QStringLiteral("全部对象导出为多个 DRC..."),
                          QUrl::fromLocalFile(drcDir)),
            "the DRCs entry must open the folder dialog with the pick");
   QVERIFY2(isNonEmptyFile(QDir(drcDir).filePath(objectName + QStringLiteral(".drc"))),
@@ -7516,6 +7521,41 @@ void QmlInteractiveUiTests::towerDialogValidatesAndStarts()
     QTRY_VERIFY(!start->isEnabled());
     enterCalibrationNumber(&win, accels, "1100");
     QTRY_VERIFY(start->isEnabled());
+    // 859ed862 acceptance gap: text delivered without textEdited (macOS AX
+    // value writes, IME-only commits) never reached the catalog while the
+    // visible field kept the edit. The fields must also commit on
+    // editingFinished: programmatic text + Return lands in the service.
+    speeds->setProperty("text", QStringLiteral("13,37,61,97"));
+    speeds->forceActiveFocus();
+    QTest::keyClick(&win, Qt::Key_Return);
+    QTRY_COMPARE(vm.calibParam("speeds").toString(), QStringLiteral("13,37,61,97"));
+    accels->setProperty("text", QStringLiteral("500,1000"));
+    accels->forceActiveFocus();
+    QTest::keyClick(&win, Qt::Key_Return);
+    QTRY_COMPARE(vm.calibParam("accelerations").toString(), QStringLiteral("500,1000"));
+    QTRY_VERIFY(start->isEnabled());
+    // The start click flushes the visible text itself: this invalid edit is
+    // never committed by any signal, yet the VM must refuse the combination
+    // and no run may start.
+    speeds->setProperty("text", QStringLiteral("25,75"));
+    accels->setProperty("text", QStringLiteral("60"));
+    QSignalSpy rejected(&vm, &CalibrationViewModel::calibrationStartRejected);
+    QVERIFY(clickItemCenter(&win, start));
+    QTRY_COMPARE(rejected.count(), 1);
+    QCOMPARE(vm.calibParam("speeds").toString(), QStringLiteral("25,75"));
+    QCOMPARE(vm.calibParam("accelerations").toString(), QStringLiteral("60"));
+    QVERIFY(!vm.isRunning());
+    // The refused start re-ran reloadParams against the flushed catalog: the
+    // field shows the rejected "60" and start stays disabled until the edit
+    // is committed again. Restore the original final-slice parameters.
+    accels->setProperty("text", QStringLiteral("1100"));
+    accels->forceActiveFocus();
+    QTest::keyClick(&win, Qt::Key_Return);
+    QTRY_VERIFY(start->isEnabled());
+    speeds->setProperty("text", QStringLiteral("60,80"));
+    speeds->forceActiveFocus();
+    QTest::keyClick(&win, Qt::Key_Return);
+    QTRY_COMPARE(vm.calibParam("speeds").toString(), QStringLiteral("60,80"));
   }
   QSignalSpy done(&service, &CalibrationService::calibrationFinished);
   QVERIFY(clickItemCenter(&win, start));
@@ -9502,7 +9542,11 @@ void QmlInteractiveUiTests::measureViewportSignalChainRealWindow()
   QTRY_VERIFY(stripFits() && strip->scale() == 1);
   window->resize(window->minimumWidth(), 900);
   QTRY_VERIFY(stripFits() && strip->scale() < 1);
-  QCOMPARE(strip->parentItem()->property("viewport3d").value<QObject *>(), viewport);
+  auto *scroll = window->findChild<QQuickItem *>(QStringLiteral("prepareToolbarViewport"));
+  QVERIFY(scroll && scroll->parentItem() && scroll->clip());
+  QCOMPARE(scroll->parentItem()->property("viewport3d").value<QObject *>(), viewport);
+  QVERIFY(scroll->setProperty("contentX", scroll->property("contentWidth").toReal() - scroll->width()));
+  QTRY_VERIFY(scroll->boundingRect().contains(measure->mapRectToItem(scroll, measure->boundingRect())));
   QTRY_VERIFY(measure->isEnabled());
   QSignalSpy clicked(measure, SIGNAL(clicked()));
   QVERIFY(clickItemCenter(window, measure));
@@ -9577,6 +9621,8 @@ void QmlInteractiveUiTests::viewportToolbarClearsTopbarAndAiSidebar()
       (strip = window->findChild<QQuickItem *>(QStringLiteral("prepareActionToolbar"))) != nullptr,
       30000);
   QVERIFY(strip && strip->parentItem());
+  auto *barViewport = window->findChild<QQuickItem *>(QStringLiteral("prepareToolbarViewport"));
+  QVERIFY(barViewport && barViewport->clip() && barViewport->property("contentWidth").isValid());
 
   // Open the AI chat overlay the way the shell does (aiControlActive gates
   // the entry, the window property flips it open like the topbar toggle).
@@ -9606,7 +9652,7 @@ void QmlInteractiveUiTests::viewportToolbarClearsTopbarAndAiSidebar()
     QTest::qWait(80);
     QCoreApplication::processEvents();
     const QRectF stripWin =
-        strip->mapRectToItem(window->contentItem(), strip->boundingRect());
+        barViewport->mapRectToItem(window->contentItem(), barViewport->boundingRect());
     QVERIFY2(stripWin.width() > 0,
              qPrintable(QStringLiteral("strip vanished at %1x%2").arg(width).arg(height)));
     // Closing the chat unloads the Loader item, so the overlay probe runs
@@ -9625,6 +9671,14 @@ void QmlInteractiveUiTests::viewportToolbarClearsTopbarAndAiSidebar()
     QVERIFY2(stripWin.top() >= kChromeHeight - 1,
              qPrintable(QStringLiteral("viewport toolbar top %1 climbs into the topbar at %2x%3")
                             .arg(stripWin.top()).arg(width).arg(height)));
+    QVERIFY(strip->scale() >= 0.8);
+    // A clipped row can be wider than the view, but both ends must scroll
+    // fully into it. Test mapped bounds after applying the actual QML scale.
+    const qreal end = barViewport->property("contentWidth").toReal() - barViewport->width();
+    QVERIFY(barViewport->setProperty("contentX", end));
+    QVERIFY(strip->mapRectToItem(barViewport, strip->boundingRect()).right() <= barViewport->width() + 0.01);
+    QVERIFY(barViewport->setProperty("contentX", 0.0));
+    QVERIFY(strip->mapRectToItem(barViewport, strip->boundingRect()).left() >= -0.01);
     const QRectF local = strip->mapRectToItem(strip->parentItem(), strip->boundingRect());
     QVERIFY2(strip->parentItem()->boundingRect().contains(local),
              qPrintable(QStringLiteral("strip escapes its viewport at %1x%2").arg(width)
@@ -9641,6 +9695,9 @@ void QmlInteractiveUiTests::viewportToolbarClearsTopbarAndAiSidebar()
   assertClear(1440, 900, false);
   assertClear(1920, 900, false);
   QCOMPARE(strip->scale(), 1.0);
+
+  if (qEnvironmentVariable("OWZX_UI_VISUAL_MATRIX") == QLatin1String("1"))
+    runVisualAcceptanceMatrix(window);
 
   settings->setProperty("aiEnabled", prevEnabled);
   QVERIFY2(scriptErrors.messages().isEmpty(),
@@ -9669,6 +9726,8 @@ void QmlInteractiveUiTests::aiChatDrawerResizeHandleClampsAndKeepsToolbarClear()
       (strip = window->findChild<QQuickItem *>(QStringLiteral("prepareActionToolbar"))) != nullptr,
       30000);
   QVERIFY(strip && strip->parentItem());
+  auto *barViewport = window->findChild<QQuickItem *>(QStringLiteral("prepareToolbarViewport"));
+  QVERIFY(barViewport && barViewport->clip() && barViewport->property("contentWidth").isValid());
 
   settings->setProperty("aiEnabled", true);
   window->setProperty("aiChatOpen", true);
@@ -9705,7 +9764,7 @@ void QmlInteractiveUiTests::aiChatDrawerResizeHandleClampsAndKeepsToolbarClear()
     QTest::qWait(80);
     QCoreApplication::processEvents();
     const QRectF stripWin =
-        strip->mapRectToItem(window->contentItem(), strip->boundingRect());
+        barViewport->mapRectToItem(window->contentItem(), barViewport->boundingRect());
     QVERIFY2(stripWin.width() > 0, phase);
     QVERIFY2(strip->parentItem()->boundingRect().contains(
                  strip->mapRectToItem(strip->parentItem(), strip->boundingRect())),
@@ -14258,6 +14317,667 @@ void QmlInteractiveUiTests::comboBoxOpticalVerticalAlignment()
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
 }
 
+
+// Opt-in real-click offscreen screenshot matrix for independent visual
+// acceptance. Triggered from viewportToolbarClearsTopbarAndAiSidebar() ONLY
+// when OWZX_UI_VISUAL_MATRIX=1 (no new slot, so regular ctest adds zero
+// skips). Requires OWZX_UI_SHOTS_DIR=<dir> and fails on any missing target,
+// failed assertion, or unsaved PNG (never silently skips).
+//
+// Run:
+//   OWZX_UI_VISUAL_MATRIX=1 OWZX_UI_SHOTS_DIR=<dir> \
+//   QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_SCALE_FACTOR=1 \
+//   ./build/QmlInteractiveUiTests viewportToolbarClearsTopbarAndAiSidebar
+void QmlInteractiveUiTests::runVisualAcceptanceMatrix(QQuickWindow *window)
+{
+  QVERIFY2(window != nullptr, "runVisualAcceptanceMatrix: window is null");
+  QVERIFY2(!shotsDir_.isEmpty(),
+           "runVisualAcceptanceMatrix: OWZX_UI_SHOTS_DIR must be set when OWZX_UI_VISUAL_MATRIX=1");
+  QVERIFY2(QDir().mkpath(shotsDir_),
+           qPrintable(QStringLiteral("cannot create OWZX_UI_SHOTS_DIR: %1").arg(shotsDir_)));
+
+  auto *settings = qobject_cast<SettingsViewModel *>(backend_->settingsViewModel());
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->editorViewModel());
+  QVERIFY2(settings != nullptr && editor != nullptr,
+           "runVisualAcceptanceMatrix: settingsViewModel and editorViewModel are required");
+
+  const int prevTheme = settings->themeIndex();
+  const int prevLang = settings->languageIndex();
+  const bool prevAi = settings->property("aiEnabled").toBool();
+  const int prevCanvasType = editor->activeCanvasType();
+  const int prevPage = backend_->currentPage();
+  const QSize prevSize = window->size();
+
+  const auto langConn = connect(backend_, &BackendContext::languageChanged,
+                                engine_, &QQmlApplicationEngine::retranslate);
+  const auto cleanup = qScopeGuard([&] {
+    window->setProperty("aiChatOpen", false);
+    settings->setProperty("aiEnabled", prevAi);
+    settings->setThemeIndex(prevTheme);
+    settings->setLanguageIndex(prevLang);
+    backend_->requestSelectTab(prevPage);
+    backend_->requestChangeViewMode(prevCanvasType);
+    window->resize(prevSize);
+    disconnect(langConn);
+    QCoreApplication::processEvents();
+  });
+
+  QJsonArray manifest;
+  int capturedCount = 0;
+  int failedCount = 0;
+
+  auto settle = [&](int ms = 140) {
+    QCoreApplication::processEvents();
+    QTest::qWait(ms);
+    QCoreApplication::processEvents();
+  };
+
+  auto capture = [&](const QString &name, const QString &category,
+                     int w, int h, int themeIdx, int langIdx, bool aiOpen,
+                     int expectedMode, int actualMode, bool panelVerified,
+                     const QString &errorNote = QString()) {
+    const QString file = name + QStringLiteral(".png");
+    const QString outPath = QDir(shotsDir_).filePath(file);
+    QVERIFY2(!QFileInfo::exists(outPath), qPrintable(outPath));
+    QCOMPARE(window->size(), QSize(w, h));
+    const QImage img = grabRenderedFrame(window, file);
+    const QFileInfo fi(outPath);
+    const bool fileOk = !img.isNull() && fi.exists() && fi.size() > 0;
+    const bool ok = fileOk && errorNote.isEmpty();
+    if (ok)
+      ++capturedCount;
+    else
+      ++failedCount;
+
+    QJsonObject entry;
+    entry.insert(QStringLiteral("name"), name);
+    entry.insert(QStringLiteral("file"), file);
+    entry.insert(QStringLiteral("category"), category);
+    entry.insert(QStringLiteral("width"), w);
+    entry.insert(QStringLiteral("height"), h);
+    entry.insert(QStringLiteral("theme"), themeIdx <= 0 ? QStringLiteral("dark") : QStringLiteral("light"));
+    entry.insert(QStringLiteral("languageIndex"), langIdx);
+    entry.insert(QStringLiteral("aiOpen"), aiOpen);
+    entry.insert(QStringLiteral("expectedGizmoMode"), expectedMode);
+    entry.insert(QStringLiteral("actualGizmoMode"), actualMode);
+    entry.insert(QStringLiteral("panelVerified"), panelVerified);
+    entry.insert(QStringLiteral("saved"), fileOk);
+    entry.insert(QStringLiteral("fileBytes"), static_cast<qint64>(fi.exists() ? fi.size() : 0));
+    entry.insert(QStringLiteral("imageSize"),
+                 QStringLiteral("%1x%2").arg(img.width()).arg(img.height()));
+    if (!errorNote.isEmpty())
+      entry.insert(QStringLiteral("error"), errorNote);
+    manifest.append(entry);
+
+    QVERIFY2(fileOk,
+             qPrintable(QStringLiteral("screenshot failed to save: %1 (null=%2 exists=%3 bytes=%4)")
+                            .arg(outPath)
+                            .arg(img.isNull())
+                            .arg(fi.exists())
+                            .arg(fi.exists() ? fi.size() : 0)));
+  };
+
+  auto switchThemeVerified = [&](const QString &themeName, int themeIdx) {
+    settings->setThemeIndex(themeIdx);
+    QTRY_COMPARE_WITH_TIMEOUT(settings->themeIndex(), themeIdx, 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(backend_->qmlTheme(), themeName, 3000);
+    settle(120);
+  };
+
+  auto switchLanguageVerified = [&](int langIdx) {
+    settings->setLanguageIndex(langIdx);
+    QTRY_COMPARE_WITH_TIMEOUT(settings->languageIndex(), langIdx, 3000);
+    settle(160);
+  };
+
+  auto switchPageVerified = [&](int tabPos, int canvasType = 0) {
+    backend_->requestSelectTab(tabPos);
+    QTRY_COMPARE_WITH_TIMEOUT(backend_->currentPage(), tabPos, 5000);
+    if (tabPos == backend_->tp3DEditor() || tabPos == backend_->tpPreview()) {
+      const int mode = tabPos == backend_->tpPreview() ? backend_->vmPreview() : canvasType;
+      if (mode == backend_->vmAssembleView())
+        backend_->requestChangeViewMode(mode);
+      QTRY_COMPARE_WITH_TIMEOUT(backend_->currentViewMode(), mode, 5000);
+      QTRY_COMPARE_WITH_TIMEOUT(editor->activeCanvasType(), mode, 5000);
+    }
+    settle(160);
+  };
+
+  auto scrollItemIntoView = [&](QQuickItem *target) {
+    QQuickItem *p = target ? target->parentItem() : nullptr;
+    while (p) {
+      if (p->property("contentWidth").isValid() && p->property("contentX").isValid()
+          && p->width() > 0.0) {
+        const qreal cw = p->property("contentWidth").toReal();
+        if (cw > p->width()) {
+          const QRectF local = target->mapRectToItem(p, target->boundingRect());
+          const qreal curX = p->property("contentX").toReal();
+          if (local.left() < 0.0 || local.right() > p->width()) {
+            const qreal targetX = qBound<qreal>(
+                0.0, curX + local.center().x() - p->width() * 0.5, cw - p->width());
+            p->setProperty("contentX", targetX);
+            settle(80);
+          }
+        }
+      }
+      p = p->parentItem();
+    }
+  };
+
+  auto findToolbarGizmoButton = [&](QQuickItem *toolbar, int toolId) -> QQuickItem * {
+    const auto items = toolbar->findChildren<QQuickItem *>();
+    for (QQuickItem *it : items) {
+      const QVariant tid = it->property("toolId");
+      if (tid.isValid() && !tid.isNull() && tid.toInt() == toolId)
+        return it;
+    }
+    return nullptr;
+  };
+
+  auto visibleControl = [&](const QString &name) {
+    const auto matches = window->findChildren<QQuickItem *>(name);
+    return std::any_of(matches.cbegin(), matches.cend(), [window](QQuickItem *item) {
+      return item->isVisible() && item->window() == window && item->opacity() > 0
+          && item->width() > 0 && item->height() > 0
+          && item->mapRectToScene(item->boundingRect()).intersects(window->contentItem()->boundingRect());
+    });
+  };
+
+  auto hasVisibleControlText = [&](const QStringList &tokens) -> bool {
+    const auto items = window->findChildren<QQuickItem *>();
+    for (QQuickItem *it : items) {
+      if (!it->isVisible() || it->width() <= 0.0 || it->height() <= 0.0)
+        continue;
+      const QVariant txt = it->property("text");
+      if (!txt.isValid())
+        continue;
+      const QString s = txt.toString();
+      for (const QString &tok : tokens) {
+        if (!tok.isEmpty() && s.contains(tok, Qt::CaseInsensitive))
+          return true;
+      }
+    }
+    return false;
+  };
+
+  const QVector<QPair<QString, int>> themes{
+      {QStringLiteral("light"), 1},
+      {QStringLiteral("dark"), 0},
+  };
+  const QVector<QPair<QString, int>> languages{
+      {QStringLiteral("zh"), 0},
+      {QStringLiteral("en"), 1},
+      {QStringLiteral("ja"), 2},
+      {QStringLiteral("ko"), 3},
+      {QStringLiteral("de"), 4},
+      {QStringLiteral("fr"), 5},
+  };
+  const QVector<QPair<QString, int>> mainPages{
+      {QStringLiteral("home"), backend_->property("tpHome").toInt()},
+      {QStringLiteral("prepare"), backend_->property("tp3DEditor").toInt()},
+      {QStringLiteral("preview"), backend_->property("tpPreview").toInt()},
+      {QStringLiteral("device"), backend_->property("tpDevice").toInt()},
+      {QStringLiteral("multidevice"), backend_->property("tpMultiDevice").toInt()},
+      {QStringLiteral("project"), backend_->property("tpProject").toInt()},
+      {QStringLiteral("calibration"), backend_->property("tpCalibration").toInt()},
+  };
+
+  // 1) Sub-pages: light/dark at 1440x900
+  settings->setProperty("aiEnabled", true);
+  window->setProperty("aiChatOpen", false);
+  switchLanguageVerified(0);
+  window->resize(1440, 900);
+  for (const auto &theme : themes) {
+    switchThemeVerified(theme.first, theme.second);
+    for (const auto &page : mainPages) {
+      switchPageVerified(page.second, 0);
+      capture(QStringLiteral("page_%1_%2_1440").arg(page.first, theme.first),
+              QStringLiteral("subpage"), 1440, 900, theme.second, 0, false, -1, -1, true);
+    }
+    // Assemble view (CanvasAssembleView = 2)
+    switchPageVerified(backend_->property("tp3DEditor").toInt(), 2);
+    capture(QStringLiteral("page_assemble_%1_1440").arg(theme.first),
+            QStringLiteral("subpage"), 1440, 900, theme.second, 0, false, -1, -1, true);
+  }
+
+  // 2) Narrow / standard / wide viewports + AI sidebar on Prepare/Preview/Assemble/MultiDevice
+  const QVector<QSize> viewSizes{QSize(1100, 720), QSize(1440, 900), QSize(1920, 900)};
+  switchThemeVerified(QStringLiteral("light"), 1);
+  for (const QSize &sz : viewSizes) {
+    window->resize(sz);
+    settle(120);
+    for (const bool aiOpen : {false, true}) {
+      window->setProperty("aiChatOpen", aiOpen);
+      QTRY_COMPARE_WITH_TIMEOUT(window->property("aiChatOpen").toBool(), aiOpen, 5000);
+      settle(140);
+      const QString tag = QStringLiteral("%1x%2_%3")
+                              .arg(sz.width()).arg(sz.height())
+                              .arg(aiOpen ? QStringLiteral("ai") : QStringLiteral("noai"));
+      switchPageVerified(backend_->property("tp3DEditor").toInt(), 0);
+      capture(QStringLiteral("viewport_prepare_%1").arg(tag),
+              aiOpen ? QStringLiteral("ai_sidebar") : QStringLiteral("viewport"),
+              sz.width(), sz.height(), 1, 0, aiOpen, -1, -1, true);
+
+      switchPageVerified(backend_->property("tpPreview").toInt(), 0);
+      capture(QStringLiteral("viewport_preview_%1").arg(tag),
+              aiOpen ? QStringLiteral("ai_sidebar") : QStringLiteral("viewport"),
+              sz.width(), sz.height(), 1, 0, aiOpen, -1, -1, true);
+
+      switchPageVerified(backend_->property("tp3DEditor").toInt(), 2);
+      capture(QStringLiteral("viewport_assemble_%1").arg(tag),
+              aiOpen ? QStringLiteral("ai_sidebar") : QStringLiteral("viewport"),
+              sz.width(), sz.height(), 1, 0, aiOpen, -1, -1, true);
+      auto *host = window->findChild<QQuickItem *>(QStringLiteral("assemblyCanvasHost"));
+      QVERIFY(host && host->isVisible());
+      QRectF canvas = host->mapRectToScene(host->boundingRect());
+      canvas.setWidth(host->parentItem()->property("canvasWidth").toReal());
+      QList<QRectF> occupied;
+      for (const auto *name : {"assemblyPlateBadge", "assemblyGizmoStrip", "assemblyBottomBar"}) {
+        auto *control = window->findChild<QQuickItem *>(QLatin1String(name));
+        QVERIFY2(control && control->isVisible(), name);
+        const auto rect = control->mapRectToScene(control->boundingRect());
+        QVERIFY2(!rect.isEmpty() && canvas.contains(rect), name);
+        for (const auto &other : occupied)
+          QVERIFY2(!rect.intersects(other), name);
+        occupied.append(rect);
+      }
+    }
+    window->setProperty("aiChatOpen", false);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("aiChatOpen").toBool(), false, 5000);
+    switchPageVerified(backend_->property("tpMultiDevice").toInt(), 0);
+    capture(QStringLiteral("viewport_multidevice_%1x%2").arg(sz.width()).arg(sz.height()),
+            QStringLiteral("viewport"), sz.width(), sz.height(), 1, 0, false, -1, -1, true);
+  }
+
+  // 3) AI sidebar open / disabled states (light + dark)
+  window->resize(1440, 900);
+  switchPageVerified(backend_->property("tp3DEditor").toInt(), 0);
+  for (const auto &theme : themes) {
+    switchThemeVerified(theme.first, theme.second);
+    settings->setProperty("aiEnabled", true);
+    window->setProperty("aiChatOpen", true);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("aiChatOpen").toBool(), true, 5000);
+    settle(160);
+    capture(QStringLiteral("ai_sidebar_open_%1_1440").arg(theme.first),
+            QStringLiteral("ai_sidebar"), 1440, 900, theme.second, 0, true, -1, -1, true);
+
+    settings->setProperty("aiEnabled", false);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("aiChatOpen").toBool(), false, 5000);
+    settle(140);
+    capture(QStringLiteral("ai_disabled_%1_1440").arg(theme.first),
+            QStringLiteral("ai_sidebar"), 1440, 900, theme.second, 0, false, -1, -1, true);
+  }
+  settings->setProperty("aiEnabled", true);
+  window->setProperty("aiChatOpen", false);
+
+  // 4) Real-click every GizmoToolButton under prepareActionToolbar by toolId
+  struct GizmoClickSpec {
+    const char *name;
+    int toolId;
+    int requiredSelectedCount; // 1 = single object, 2 = mesh boolean pair
+    const char *panelObjectName;
+    QStringList panelTextFallback;
+    bool expectPanel;
+  };
+  const QVector<GizmoClickSpec> gizmoSpecs{
+      {"move", int(RhiViewport::GizmoMove), 1, "coordSystemWorldButton", {}, true},
+      {"rotate", int(RhiViewport::GizmoRotate), 1, "", {QStringLiteral("相对"), QStringLiteral("Relative")}, true},
+      {"scale", int(RhiViewport::GizmoScale), 1, "scaleUniformLockButton", {}, true},
+      {"flatten", int(RhiViewport::GizmoFlatten), 1, "", {QStringLiteral("平放"), QStringLiteral("Flatten")}, true},
+      {"cut", int(RhiViewport::GizmoCut), 1, "", {QStringLiteral("切割对象")}, true},
+      {"mesh_boolean", int(RhiViewport::GizmoMeshBoolean), 2, "", {QStringLiteral("布尔"), QStringLiteral("Boolean")}, true},
+      {"support_paint", int(RhiViewport::GizmoSupportPaint), 1, "paintSectionSlider", {}, true},
+      {"seam_paint", int(RhiViewport::GizmoSeamPaint), 1, "paintSectionSlider", {}, true},
+      {"fuzzy_skin", int(RhiViewport::GizmoFuzzySkin), 1, "fuzzyBrushRadius", {}, true},
+      {"texture_disp", int(RhiViewport::GizmoTextureDisplacement), 1, "texDispAddFromFile", {}, true},
+      {"variable_layer_height", int(RhiViewport::GizmoVariableLayerHeight), 1, "vlhAdaptiveBtn", {}, true},
+      {"mmu", int(RhiViewport::GizmoMmuSegmentation), 1, "paintSectionSlider", {}, true},
+      {"emboss", int(RhiViewport::GizmoEmboss), 1, "", {QStringLiteral("浮雕"), QStringLiteral("Emboss")}, true},
+      {"brim_ears", int(RhiViewport::GizmoBrimEars), 1, "", {QStringLiteral("边耳"), QStringLiteral("Brim")}, true},
+      {"measure", int(RhiViewport::GizmoMeasure), 1, "", {QStringLiteral("测量"), QStringLiteral("Measure")}, true},
+  };
+
+  window->resize(1440, 900);
+  switchLanguageVerified(0);
+  switchPageVerified(backend_->property("tp3DEditor").toInt(), 0);
+  QVERIFY2(editor->addPrimitiveToPlate(0), "failed to add first primitive on plate 0");
+  QVERIFY2(editor->addPrimitiveToPlate(0), "failed to add second primitive on plate 0");
+  settle(160);
+
+  auto *toolbar = window->findChild<QQuickItem *>(QStringLiteral("prepareActionToolbar"));
+  auto *viewport = window->findChild<RhiViewport *>();
+  QVERIFY2(toolbar != nullptr, "prepareActionToolbar must exist on PreparePage");
+  QVERIFY2(viewport != nullptr, "RhiViewport must exist on PreparePage");
+
+  for (const auto &theme : themes) {
+    switchThemeVerified(theme.first, theme.second);
+    for (const auto &spec : gizmoSpecs) {
+      if (spec.requiredSelectedCount == 2) {
+        editor->selectAllOnPlate(0);
+        QTRY_COMPARE_WITH_TIMEOUT(editor->selectedSourceObjectIndices().size(), 2, 3000);
+      } else {
+        editor->selectObject(0);
+        QTRY_COMPARE_WITH_TIMEOUT(editor->selectedSourceObjectIndices().size(), 1, 3000);
+      }
+      settle(100);
+
+      QQuickItem *btn = findToolbarGizmoButton(toolbar, spec.toolId);
+      QVERIFY2(btn != nullptr,
+               qPrintable(QStringLiteral("toolbar button with toolId=%1 (%2) not found")
+                              .arg(spec.toolId).arg(QLatin1String(spec.name))));
+      scrollItemIntoView(btn);
+      QVERIFY2(btn->isVisible(),
+               qPrintable(QStringLiteral("toolbar button %1 (toolId=%2) is not visible")
+                              .arg(QLatin1String(spec.name)).arg(spec.toolId)));
+      QVERIFY2(btn->isEnabled(),
+               qPrintable(QStringLiteral("toolbar button %1 (toolId=%2) is disabled (selected=%3)")
+                              .arg(QLatin1String(spec.name)).arg(spec.toolId)
+                              .arg(editor->selectedSourceObjectIndices().size())));
+
+      const QPointF clickPt = btn->mapToScene(QPointF(btn->width() * 0.5, btn->height() * 0.5));
+      QVERIFY2(window->contentItem()->boundingRect().contains(clickPt),
+               qPrintable(QStringLiteral("toolbar button %1 click point (%2,%3) is outside window")
+                              .arg(QLatin1String(spec.name)).arg(clickPt.x()).arg(clickPt.y())));
+
+      // Real window-coordinate click (never direct viewport->setProperty("gizmoMode", ...)).
+      QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, clickPt.toPoint());
+      QTRY_COMPARE_WITH_TIMEOUT(viewport->gizmoMode(), spec.toolId, 3000);
+
+      bool panelOk = false;
+      if (spec.expectPanel) {
+        if (spec.panelObjectName && spec.panelObjectName[0] != '\0') {
+          QTRY_VERIFY_WITH_TIMEOUT(
+              visibleControl(QLatin1String(spec.panelObjectName)),
+              3000);
+          panelOk = true;
+        } else if (!spec.panelTextFallback.isEmpty()) {
+          QTRY_VERIFY_WITH_TIMEOUT(hasVisibleControlText(spec.panelTextFallback), 3000);
+          panelOk = true;
+        }
+      }
+
+      QVERIFY(!spec.expectPanel || panelOk);
+      capture(QStringLiteral("gizmo_%1_%2_1440").arg(QLatin1String(spec.name), theme.first),
+              QStringLiteral("geometry"), 1440, 900, theme.second, 0, false,
+              spec.toolId, viewport->gizmoMode(), panelOk);
+    }
+  }
+
+  // CloneDialog popup
+  switchThemeVerified(QStringLiteral("light"), 1);
+  editor->selectObject(0);
+  QTRY_COMPARE_WITH_TIMEOUT(editor->selectedSourceObjectIndices().size(), 1, 3000);
+  editor->requestCloneDialog();
+  QObject *cloneDlg = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (cloneDlg = window->findChild<QObject *>(QStringLiteral("cloneDialog"))) != nullptr
+          && cloneDlg->property("visible").toBool(),
+      3000);
+  capture(QStringLiteral("dialog_clone_light_1440"),
+          QStringLiteral("geometry_dialog"), 1440, 900, 1, 0, false, -1, -1, true);
+  QMetaObject::invokeMethod(cloneDlg, "close");
+  QTRY_VERIFY_WITH_TIMEOUT(!cloneDlg->property("visible").toBool(), 3000);
+
+  // 5) Long-translation stress (zh / en / de / fr) at 1100x720 and 1440x900
+  switchThemeVerified(QStringLiteral("light"), 1);
+  for (const auto &lang : languages) {
+    switchLanguageVerified(lang.second);
+    for (const QSize &sz : {QSize(1100, 720), QSize(1440, 900)}) {
+      window->resize(sz);
+      settle(100);
+      for (const auto &page : {QPair<QString, int>{QStringLiteral("prepare"), backend_->property("tp3DEditor").toInt()},
+                               QPair<QString, int>{QStringLiteral("multidevice"), backend_->property("tpMultiDevice").toInt()},
+                               QPair<QString, int>{QStringLiteral("calibration"), backend_->property("tpCalibration").toInt()}}) {
+        switchPageVerified(page.second, 0);
+        for (auto *action : {"prepareSliceButton", "prepareExportGcodeButton"}) {
+          auto *group = window->findChild<QQuickItem *>(QLatin1String(action));
+          QVERIFY2(group && group->isVisible(), action);
+          QTRY_VERIFY2(group->width() >= group->implicitWidth() - 1
+                       && group->mapRectToScene(group->boundingRect()).right() <= window->width(), action);
+        }
+        capture(QStringLiteral("i18n_%1_%2_%3x%4")
+                    .arg(page.first, lang.first)
+                    .arg(sz.width()).arg(sz.height()),
+                QStringLiteral("long_translation"), sz.width(), sz.height(), 1, lang.second, false,
+                -1, -1, true);
+      }
+    }
+  }
+
+  // Category 8 is intentionally hidden for non-developers.
+  const bool developerMode = settings->developerMode();
+  const auto restoreDeveloperMode = qScopeGuard([&] { settings->setDeveloperMode(developerMode); });
+  settings->setDeveloperMode(true);
+  // 6) PreferencesDialog categories 0..10 (light + dark, zh + de)
+  window->resize(1440, 900);
+  backend_->showPreferencesDialog();
+  QObject *prefs = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (prefs = window->findChild<QObject *>(QStringLiteral("preferencesDialog"))) != nullptr
+          && prefs->property("visible").toBool(),
+      5000);
+  for (const auto &lang : {QPair<QString, int>{QStringLiteral("zh"), 0}, QPair<QString, int>{QStringLiteral("de"), 4}}) {
+    switchLanguageVerified(lang.second);
+    for (const auto &theme : themes) {
+      switchThemeVerified(theme.first, theme.second);
+      for (int cat = 0; cat <= 10; ++cat) {
+        QQuickItem *catItem = namedVisualChild(
+            window->contentItem(), QStringLiteral("preferenceCategory%1").arg(cat));
+        QVERIFY2(catItem != nullptr,
+                 qPrintable(QStringLiteral("preferenceCategory%1 not found").arg(cat)));
+        QTRY_VERIFY(catItem->isVisible() && catItem->isEnabled());
+        scrollItemIntoView(catItem);
+        const QPointF pt = catItem->mapToScene(QPointF(catItem->width() * 0.5, catItem->height() * 0.5));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, pt.toPoint());
+        QTRY_COMPARE_WITH_TIMEOUT(settings->prefCategory(), cat, 3000);
+        if (cat == 8) {
+          auto *level = namedVisualChild(window->contentItem(), "preferencesLogLevel");
+          auto *size = namedVisualChild(window->contentItem(), "preferencesLogSize");
+          QVERIFY(level && level->isVisible() && !level->property("displayText").toString().isEmpty());
+          QVERIFY(size && size->isVisible());
+          QCOMPARE(size->property("displayText").toString(), QString::number(settings->maxLogSizeMb()));
+        }
+        if (cat == 0) {
+          auto *interval = namedVisualChild(window->contentItem(), "preferencesBackupInterval");
+          QVERIFY(interval && interval->isVisible());
+          QCOMPARE(interval->property("displayText").toString(), QString::number(settings->autoSaveInterval()));
+        }
+        settle(120);
+        capture(QStringLiteral("dialog_prefs_cat%1_%2_%3").arg(cat).arg(theme.first, lang.first),
+                QStringLiteral("subpage_dialog"), 1440, 900, theme.second, lang.second, false,
+                -1, -1, true);
+      }
+    }
+  }
+  QMetaObject::invokeMethod(prefs, "close");
+  QTRY_VERIFY_WITH_TIMEOUT(!prefs->property("visible").toBool(), 3000);
+
+  // Write and verify manifest.json
+  const QString manifestPath = QDir(shotsDir_).filePath(QStringLiteral("manifest.json"));
+  QFile manifestFile(manifestPath);
+  QVERIFY2(manifestFile.open(QIODevice::WriteOnly | QIODevice::Truncate),
+           qPrintable(QStringLiteral("cannot write manifest: %1").arg(manifestPath)));
+  const QByteArray payload = QJsonDocument(manifest).toJson(QJsonDocument::Indented);
+  QCOMPARE(manifestFile.write(payload), static_cast<qint64>(payload.size()));
+  manifestFile.close();
+  QVERIFY2(QFileInfo(manifestPath).size() > 0, "manifest.json must be non-empty");
+  const int expected = themes.size() * (mainPages.size() + 1 + 2 + gizmoSpecs.size())
+                     + viewSizes.size() * 7 + 1 + languages.size() * 6 + 2 * themes.size() * 11;
+  QCOMPARE(manifest.size(), expected);
+  QVERIFY2(failedCount == 0 && capturedCount == expected,
+           qPrintable(QStringLiteral("visual matrix incomplete: captured=%1 failed=%2")
+                          .arg(capturedCount).arg(failedCount)));
+}
+
+// UI-review-helium task 747aa5250621: GizmoTextureDisplacement (22) used to
+// be missing from every inline paint-family gate in the Renderer (press,
+// drag, hover cursor, Ctrl/Alt wheel, emitPaintPickIfActive), so the mask
+// brush received no mouse input at all. Real-window behavior: the shared
+// painter path fires for mode 22 exactly like support/seam, the
+// Paint/Erase state pair (ENFORCER/NONE) swaps between the buttons, and a
+// stale SmartFill paintToolType never reroutes the stroke.
+void QmlInteractiveUiTests::textureDisplacementBrushInput()
+{
+    for (const auto mode : {RhiViewport::GizmoSupportPaint, RhiViewport::GizmoSeamPaint,
+                            RhiViewport::GizmoMmuSegmentation, RhiViewport::GizmoFuzzySkin,
+                            RhiViewport::GizmoTextureDisplacement})
+        QVERIFY(RhiViewport::isPaintGizmoMode(mode));
+    QVERIFY(!RhiViewport::isPaintGizmoMode(RhiViewport::GizmoMove));
+    dismissInheritedNotifications();
+    QmlScriptErrorCapture scriptErrors;
+    auto *window = loadMainWindow();
+    QVERIFY(window);
+    const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+    auto *editor = qobject_cast<EditorViewModel *>(
+        backend_->property("editorViewModel").value<QObject *>());
+    QVERIFY(editor);
+    auto *project = editor->projectService_;
+    QVERIFY(project);
+
+    // Clean project + one primitive cube (the mask target), plus the layer
+    // the active texture slot (B5-A: kind 4 strokes land in the slot's own
+    // engine) resolves against.
+    backend_->setDirtyProjectChoice(2);
+    backend_->topbarNewProject();
+    backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+    QVERIFY(editor->addPrimitiveToPlate(0));
+    QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 1, 30000);
+    editor->selectObject(0);
+
+    const QString pngPath = tempDir_->filePath(QStringLiteral("tex_brush_checker.png"));
+    QImage gray(16, 16, QImage::Format_Grayscale8);
+    for (int y = 0; y < 16; ++y)
+      for (int x = 0; x < 16; ++x)
+        gray.scanLine(y)[x] = ((x / 4) + (y / 4)) % 2 == 0 ? 255 : 0;
+    QVERIFY(gray.save(pngPath, "PNG"));
+    QVERIFY(editor->addTextureLayerFromFile(
+        QUrl::fromLocalFile(pngPath).toString()) >= 0);
+    QTRY_COMPARE_WITH_TIMEOUT(
+        editor->property("textureDisplacementLayers").value<QVariantList>().size(),
+        1, 10000);
+    QCOMPARE(editor->property("activeTextureLayerIndex").toInt(), 0);
+
+    auto *view = window->findChild<RhiViewport *>();
+    QVERIFY(view);
+    QTRY_VERIFY(view->isVisible() && view->width() > 200);
+    QCOMPARE(view->canvasType(), int(RhiViewport::CanvasView3D));
+
+    // Entering gizmo 22 routes activePaintKind to 4 (the bridge watcher)
+    // and arms the mask brush as a live paint target (the shared polish
+    // refresh path).
+    view->setGizmoMode(RhiViewport::GizmoTextureDisplacement);
+    QTRY_COMPARE_WITH_TIMEOUT(editor->activePaintKind(), 4, 10000);
+    QTRY_COMPARE(view->selectedSourceObjectIndex(), 0);
+    QTRY_COMPARE(view->activePaintInstanceIndex(), 0);
+
+    auto *maskMode = window->findChild<QQuickItem *>(QStringLiteral("texDispMaskMode"));
+    QTRY_VERIFY(maskMode && maskMode->isVisible() && maskMode->isEnabled());
+    QVERIFY(clickItemCenter(window, maskMode));
+    QCoreApplication::processEvents();
+
+    // Mask-brush state: the left button paints ENFORCER; the panel has no
+    // SmartFill chip, so paintToolType stays at the plain brush.
+    const auto restoreBrush = qScopeGuard([&, tool = editor->supportPaintTool(),
+        type = editor->supportPaintToolType(), cursor = editor->supportPaintCursorType(),
+        radius = editor->supportPaintCursorRadius()] {
+        editor->setSupportPaintToolType(type);
+        editor->setSupportPaintTool(tool);
+        editor->setSupportPaintCursorType(cursor);
+        editor->setSupportPaintCursorRadius(radius);
+    });
+    editor->setSupportPaintTool(1);
+    editor->setSupportPaintToolType(0);
+    editor->setSupportPaintCursorType(1);
+    editor->setSupportPaintCursorRadius(3.f);
+    editor->resetPaintClippingPlane();
+    QTRY_COMPARE(view->brushRadius(), 3.f);
+
+    view->setOrthographicCamera(true);
+    view->selectView(QStringLiteral("top"));
+    const auto bbox = project->instanceWorldBoundingBox(0, 0, 0);
+    QCOMPARE(bbox.size(), 6);
+    const auto snapshot = editor->sceneRenderStore()->sceneSnapshot();
+    QVERIFY(snapshot);
+    const QVector3D top = snapshot->plateShift + QVector3D(
+        (bbox.value("minX").toFloat() + bbox.value("maxX").toFloat()) / 2,
+        bbox.value("maxY").toFloat(),
+        (bbox.value("minZ").toFloat() + bbox.value("maxZ").toFloat()) / 2);
+    view->requestFitView(top.x(), top.y(), top.z(), 44.f);
+    QCoreApplication::processEvents();
+    const auto screen = [&](float x, float z) {
+        return view->mapToScene(view->projectWorldToScreen(top.x()+x, top.y(), top.z()+z)).toPoint();
+    };
+    const QPoint target = screen(3.f, -2.f);
+    const QPoint park = screen(-30.f, 12.f);
+    QVERIFY(target.x() > 0 && target.y() > 0);
+    QVERIFY(target != park);
+
+    // Hover: the mask brush cursor anchors on the mesh through the shared
+    // updateBrushCursorState family gate (BVH hit -> paintHoverPoint.w 1).
+    QTest::mouseMove(window, park);
+    QTest::mouseMove(window, target);
+    QTRY_COMPARE_WITH_TIMEOUT(view->paintHoverPoint().w(), 1.f, 10000);
+
+    // Left click paints ENFORCER into the active texture slot (paintPick
+    // through the unified family gate; paintAtFacet routes kind 4).
+    const auto unpainted = project->plateGeometrySignature(0);
+    QCOMPARE(project->plateGeometrySignature(0), unpainted);
+    QSignalSpy stroke(view, &RhiViewport::paintPickRequested);
+    QTest::mouseClick(window, Qt::LeftButton, {}, target);
+    QCOMPARE(stroke.size(), 1);
+    QCOMPARE(stroke.first().at(5).toDouble(), 3.0);  // brush radius
+    QCOMPARE(stroke.first().at(7).toInt(), 1);       // ENFORCER mask paint
+    QVERIFY(project->hasPaintOnModelVolume(0, 0, PaintKind::TextureDisplacement));
+    QVERIFY(project->plateGeometrySignature(0) != unpainted);
+
+    // Ctrl+wheel tunes the shared brush radius (22 rides the wheel gate).
+    const float radiusBefore = view->brushRadius();
+    QTest::mouseMove(window, target);
+    QTest::wheelEvent(window, target, QPoint(0, 120), {}, Qt::ControlModifier);
+    QVERIFY(view->brushRadius() > radiusBefore);
+    QCOMPARE(editor->supportPaintCursorRadius(), view->brushRadius());
+
+    // Alt+wheel sweeps the shared cross-section plane.
+    QTest::wheelEvent(window, target, QPoint(0, 120), {}, Qt::AltModifier);
+    QVERIFY(view->paintClippingPosition() > 0.0);
+    editor->resetPaintClippingPlane();
+
+    // Right click ERASES (upstream get_left/right_button_state_type swaps
+    // the Paint/Erase pair between the buttons): ENFORCER -> NONE(0).
+    QSignalSpy eraseStroke(view, &RhiViewport::paintPickRequested);
+    QTest::mouseMove(window, target);
+    QTest::mouseClick(window, Qt::RightButton, {}, target);
+    QCOMPARE(eraseStroke.size(), 1);
+    QCOMPARE(eraseStroke.first().at(7).toInt(), 0);
+
+    // A stale SmartFill chip from the support panel must not reroute the
+    // mask stroke: the click keeps painting ENFORCER through the brush path.
+    QSignalSpy smartFill(view, &RhiViewport::smartFillPickRequested);
+    QSignalSpy leftStroke(view, &RhiViewport::paintPickRequested);
+    editor->setSupportPaintToolType(2);
+    QTest::mouseMove(window, target);
+    QTest::mouseClick(window, Qt::LeftButton, {}, target);
+    QCOMPARE(leftStroke.size(), 1);
+    QCOMPARE(leftStroke.first().at(7).toInt(), 1);
+    QCOMPARE(smartFill.size(), 0);
+
+    view->setGizmoMode(RhiViewport::GizmoFuzzySkin);
+    QTRY_COMPARE(editor->activePaintKind(), 3);
+    const auto beforeFuzzy = project->plateGeometrySignature(0);
+    leftStroke.clear();
+    QTest::mouseClick(window, Qt::LeftButton, {}, target);
+    QCOMPARE(leftStroke.size(), 1);
+    QCOMPARE(smartFill.size(), 0);
+    QVERIFY(project->hasPaintOnModelVolume(0, 0, PaintKind::FuzzySkin));
+    QVERIFY(project->plateGeometrySignature(0) != beforeFuzzy);
+    QTest::mouseClick(window, Qt::RightButton, Qt::ShiftModifier, target);
+    QCOMPARE(leftStroke.size(), 2);
+    QCOMPARE(leftStroke.last().at(7).toInt(), 0);
+
+    QVERIFY2(scriptErrors.messages().isEmpty(),
+             qPrintable(QStringLiteral("QML script errors: %1")
+                            .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+}
 
 #include "QmlInteractiveUiTests.moc"
 
