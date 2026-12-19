@@ -814,6 +814,10 @@ Item {
         }
         // Replace 3D file... / Replace all with 3D files... (:1527-1528).
         CxMenuItem {
+            text: "Vibe 3D"
+            onTriggered: Backend.vibe3D.open()
+        }
+        CxMenuItem {
             text: qsTr("Replace 3D file...")
             enabled: root.ctxAvail("replaceWithStl")
             onTriggered: root.requestReplacePart()
@@ -989,6 +993,10 @@ Item {
         }
         // Upstream label "Replace 3D file..." (append_menu_item_replace_with_stl,
         // :1019-1024, called :1641), same as the object menu.
+        CxMenuItem {
+            text: "Vibe 3D"
+            onTriggered: Backend.vibe3D.open()
+        }
         CxMenuItem {
             text: qsTr("Replace 3D file...")
             enabled: root.ctxAvail("replacePart")

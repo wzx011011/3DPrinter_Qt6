@@ -95,6 +95,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include "core/ai/NativeAiAgentRuntime.h"
+#include "core/viewmodels/Vibe3DViewModel.h"
 #include "core/services/CadParametricService.h"
 #include "core/services/CadQuadViewRenderer.h"
 #include "core/services/SliceService.h"
@@ -376,6 +377,7 @@ private slots:
   void homeQuickActionsRouteToShell();
   void translatedWorkflowAndAiGuide();
   void translatedHintKeepsNotificationIdentity();
+  void vibePartReplacement();
   void aiEntrySettingsAndKeyboardReturn();
   // 对话生命周期契约（docs/ai-control.md）：关闭 AI 即关闭并清除对话、
   // 迟到回调不得污染、离线切片医生报告独立可读（职责拆分到
@@ -12439,6 +12441,287 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
   backend_->requestSelectTab(preview);
   checkEmptyPreview(0);
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
+}
+
+void QmlInteractiveUiTests::vibePartReplacement()
+{
+  QmlScriptErrorCapture errors;
+  auto *settings = qobject_cast<SettingsViewModel *>(backend_->settingsViewModel());
+  QVERIFY(settings);
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->editorViewModel());
+  auto *project = backend_->findChild<ProjectService *>();
+  auto *vibe = qobject_cast<OWzx::Vibe3DViewModel *>(backend_->vibe3D());
+  QVERIFY(editor && project && vibe);
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const int choice = backend_->dirtyProjectChoice();
+  backend_->setDirtyProjectChoice(2);
+  const auto cleanup = qScopeGuard([&] {
+    vibe->close();
+    settings->setProperty("aiEnabled", false);
+    backend_->topbarNewProject();
+    backend_->setDirtyProjectChoice(choice);
+    releaseMainWindow(window);
+  });
+  const auto find = [&](const char *name) {
+    return namedVisualChild(window->contentItem(), QString::fromLatin1(name));
+  };
+  backend_->topbarNewProject();
+  const auto sample = qEnvironmentVariable("OWZX_VIBE_FIXTURE");
+  const auto block = fixturePath(QStringLiteral("tests/test_models/Block20XY.stl"));
+  QSignalSpy loaded(project, &ProjectService::loadFinished);
+  if (sample.isEmpty()) {
+    QVERIFY(editor->loadFile(block));
+    QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+    editor->selectObject(0);
+    vibe->open();
+    QTRY_COMPARE_WITH_TIMEOUT(vibe->focusViews().size(), 4, 15000);
+    QVERIFY(!vibe->canReplace());
+    vibe->load(QUrl::fromLocalFile(block), 1);
+    QVERIFY(!vibe->busy() && !vibe->ready());
+    auto *surface = find("vibeSurface");
+    QVERIFY(surface && surface->isVisible());
+    QTest::qWait(150);
+    const auto point = [&](double x, double y) {
+      return surface->mapToScene(QPointF(surface->width()*x, surface->height()*y)).toPoint();
+    };
+    QTest::mousePress(window, Qt::LeftButton, {}, point(.32,.32));
+    QTest::mouseMove(window, point(.68,.32));
+    QTest::mouseMove(window, point(.68,.68));
+    QTest::mouseMove(window, point(.32,.68));
+    QTest::mouseRelease(window, Qt::LeftButton, {}, point(.32,.32));
+    QTRY_VERIFY(vibe->selectedFaces() > 0);
+    QVERIFY(!vibe->overlay().isEmpty());
+    const auto clean = project->projectStateFingerprint();
+    auto original = project->volumeMeshTriangleMesh(0,0);
+    if (qEnvironmentVariableIsSet("OWZX_VIBE_MATRIX")) {
+      const int lang = settings->languageIndex(), theme = settings->themeIndex();
+      const auto size = window->size();
+      const auto link = connect(backend_, &BackendContext::languageChanged,
+                                engine_, &QQmlApplicationEngine::retranslate);
+      const auto reset = qScopeGuard([&] {
+        settings->setLanguageIndex(lang);
+        settings->setThemeIndex(theme);
+        window->resize(size);
+        disconnect(link);
+      });
+      window->resize(1100,720);
+      for (int l=0; l<6; ++l) {
+        settings->setLanguageIndex(l);
+        QTRY_COMPARE(settings->languageIndex(),l);
+        for (int i : {0,1}) {
+          settings->setThemeIndex(i);
+          QTRY_COMPARE(settings->themeIndex(),i);
+          QTest::qWait(180);
+          QVERIFY(find("vibeSculpt")->isVisible());
+          QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath(
+              QStringLiteral("vibe-%1-%2.png").arg(l).arg(i))));
+        }
+      }
+    }
+    if (qEnvironmentVariableIsSet("OWZX_VIBE_TEST_SANDBOX")) {
+      using Runtime = OWzx::NativeAiAgentRuntime;
+      Runtime::Config cfg;
+      cfg.baseUrl = QStringLiteral("http://localhost:8080/v1");
+      vibe->configure(cfg);
+      auto *rt = vibe->findChild<Runtime *>();
+      QVERIFY(rt);
+      const auto reset = qScopeGuard([&] { rt->setRequestSenderForTest({}); vibe->configure({}); });
+      QByteArray body;
+      rt->setRequestSenderForTest([&](const QUrl &, const QList<QPair<QByteArray,QByteArray>> &,
+                     const QByteArray &request, Runtime::ChunkCallback chunk, Runtime::FinishedCallback done) -> Runtime::AbortCallback {
+        body = request;
+        chunk(R"(data: {"choices":[{"delta":{"content":"{\"operation\":\"raise\",\"mm\":1.2}"}}]})" "\n\n");
+        done(200, {});
+        return {};
+      });
+      find("vibePrompt")->setProperty("text", QStringLiteral("Raise 1.2 mm"));
+      QTest::qWait(120);
+      QVERIFY(clickItemCenter(window, find("vibeGenerate")));
+      QTRY_VERIFY_WITH_TIMEOUT(!vibe->busy(), 30000);
+      QVERIFY2(vibe->ready(),qPrintable(vibe->error()));
+      QVERIFY(body.contains("brush stroke") && !body.contains("\"tools\""));
+      QVERIFY(clickItemCenter(window, find("vibeCancel")));
+      QTRY_VERIFY(!vibe->ready());
+      QVERIFY(vibe->selectedFaces() > 0);
+    }
+    QTest::qWait(100);
+    if (!shotsDir_.isEmpty())
+      QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath("selected.png")));
+    QVERIFY(clickItemCenter(window, find("vibeSculpt")));
+    QTRY_VERIFY_WITH_TIMEOUT(!vibe->busy(), 30000);
+    QVERIFY2(vibe->ready(), qPrintable(vibe->error()));
+    QCOMPARE(project->projectStateFingerprint(), clean);
+    QTest::qWait(150);
+    if (!shotsDir_.isEmpty())
+      QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath("sculpt.png")));
+    QVERIFY(clickItemCenter(window, find("vibeApply")));
+    QTRY_VERIFY(original != project->volumeMeshTriangleMesh(0,0));
+    const auto sculpted = project->projectStateFingerprint();
+    editor->undo();
+    QCOMPARE(project->projectStateFingerprint(), clean);
+    editor->redo();
+    QCOMPARE(project->projectStateFingerprint(), sculpted);
+    QTemporaryDir sculptDir;
+    QVERIFY(sculptDir.isValid());
+    const auto file = sculptDir.filePath("relief.3mf");
+    QVERIFY(project->saveProject(file));
+    const auto exportPath = qEnvironmentVariable("OWZX_VIBE_SCULPT_OUTPUT");
+    if (!exportPath.isEmpty()) QVERIFY(QFile::copy(file, exportPath));
+    backend_->topbarNewProject();
+    loaded.clear();
+    QVERIFY(project->loadProject(file));
+    QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+    editor->rebuildAndNotify();
+    QCOMPARE(project->objectVolumeCount(0),1);
+    QVERIFY(project->volumeMeshTriangleMesh(0,0)->stats().min.y() < original->stats().min.y()-.3);
+    editor->selectObject(0);
+    QTRY_VERIFY(!find("vibeCancel") || !find("vibeCancel")->isVisible());
+    vibe->open();
+    vibe->clearMask();
+    QCOMPARE(vibe->selectedFaces(), 0);
+    QTRY_VERIFY(find("vibeCancel") && find("vibeCancel")->isVisible());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(!find("vibeCancel") || !find("vibeCancel")->isVisible());
+    QVERIFY(project->addPrimitive(0, 1, 0));
+  } else {
+    QVERIFY(project->loadProject(sample + "/F-Panda.3mf"));
+    QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  }
+  editor->rebuildAndNotify();
+  QCOMPARE(project->objectVolumeCount(0), 2);
+  editor->selectVolumeBySource(0, 1);
+  settings->setProperty("aiEnabled", true);
+  QTRY_VERIFY(find("topbarAiToggle")->isVisible());
+  QVERIFY(clickItemCenter(window, find("topbarAiToggle")));
+  QTRY_VERIFY(find("vibeEntry") && find("vibeEntry")->isVisible());
+  QTest::qWait(250);
+  QVERIFY(clickItemCenter(window, find("vibeEntry")));
+  QTRY_COMPARE(vibe->index(), 1);
+  const auto sibling = project->volumeMeshTriangleMesh(0, 0);
+  const auto original = project->volumeMeshTriangleMesh(0, 1);
+  QTRY_COMPARE_WITH_TIMEOUT(vibe->focusViews().size(), 4, 30000);
+  if (!sample.isEmpty()) QVERIFY(vibe->hasContact());
+  const auto revision = project->projectStateFingerprint();
+  auto *discard = find("vibeCancel");
+  auto *apply = find("vibeApply");
+  QVERIFY(discard && apply);
+  QTRY_VERIFY(apply->isVisible() && !apply->isEnabled());
+  const auto hitArea = [](QQuickItem *item) {
+    return QRectF(item->position(), item->size());
+  };
+  const auto discardArea = hitArea(discard), applyArea = hitArea(apply);
+  QVERIFY(!discardArea.isEmpty() && !applyArea.isEmpty() && !discardArea.intersects(applyArea));
+  QSignalSpy discarded(discard, SIGNAL(clicked()));
+  QSignalSpy applied(apply, SIGNAL(clicked()));
+  // Inject only the HTTP response. Exercise the real prompt, native parser,
+  // restricted Three.js process, STL reader and preview worker.
+  if (qEnvironmentVariableIsSet("OWZX_VIBE_TEST_SANDBOX")) {
+    using Runtime = OWzx::NativeAiAgentRuntime;
+    auto *runtime = vibe->findChild<Runtime *>();
+    QVERIFY(runtime);
+    Runtime::Config cfg;
+    cfg.baseUrl = QStringLiteral("http://localhost:8080/v1");
+    cfg.model = QStringLiteral("vibe-test");
+    vibe->configure(cfg);
+    QByteArray request;
+    const auto clearSender = qScopeGuard([&] { runtime->setRequestSenderForTest({}); });
+    runtime->setRequestSenderForTest(
+        [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+            const QByteArray &payload, Runtime::ChunkCallback chunk,
+            Runtime::FinishedCallback done) -> Runtime::AbortCallback {
+          request = payload;
+          chunk(R"(data: {"choices":[{"delta":{"content":"{\"name\":\"Grip\",\"script\":\"const Y_UP = false; const PARAMS = {}; const RESULT = new THREE.Group(); RESULT.add(new THREE.Mesh(new THREE.BoxGeometry(8, 12, 18)));\"}"}}]})" "\n\n");
+          done(200, {});
+          return {};
+        });
+    auto *prompt = find("vibePrompt");
+    QVERIFY(prompt && prompt->isVisible());
+    if (!shotsDir_.isEmpty()) {
+      QTest::qWait(150);
+      QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath("vibe-input.png")));
+    }
+    prompt->setProperty("text", QStringLiteral("Design a grip"));
+    QVERIFY(clickItemCenter(window, find("vibeGenerate")));
+    QTRY_VERIFY_WITH_TIMEOUT(!vibe->busy(), 30000);
+    QVERIFY(request.contains("Design a grip"));
+    QVERIFY(request.contains(vibe->size().toUtf8()));
+    QVERIFY(!request.contains("\"tools\""));
+    QVERIFY2(vibe->ready(), qPrintable(vibe->error()));
+    QCOMPARE(vibe->candidate(), QStringLiteral("Grip"));
+    QVERIFY(clickItemCenter(window, discard));
+    QTRY_VERIFY(!vibe->ready());
+    QCOMPARE(discarded.count(), 1);
+    QCOMPARE(applied.count(), 0);
+    QVERIFY(original == project->volumeMeshTriangleMesh(0, 1));
+    QCOMPARE(project->projectStateFingerprint(), revision);
+    vibe->configure({});
+  }
+  const auto url = QUrl::fromLocalFile(sample.isEmpty() ? block : sample + "/Bamboo Fan.stl");
+  vibe->load(QUrl::fromLocalFile(QStringLiteral("/not-an-stl.txt")), false);
+  QVERIFY(!vibe->error().isEmpty() && !vibe->apply());
+  vibe->load(url, sample.isEmpty() ? 1 : 2);
+  QVERIFY(vibe->busy());
+  vibe->cancel();
+  QVERIFY(!vibe->ready() && !vibe->apply());
+  vibe->load(url, sample.isEmpty() ? 1 : 2);
+  QTRY_VERIFY_WITH_TIMEOUT(!vibe->busy(), 30000);
+  QVERIFY2(vibe->ready(), qPrintable(vibe->error()));
+  QVERIFY(original == project->volumeMeshTriangleMesh(0, 1));
+  QCOMPARE(project->projectStateFingerprint(), revision);
+  for (int i = 0; i < 4; ++i) {
+    QVERIFY(!vibe->image(i, false).isEmpty());
+    QVERIFY(!vibe->image(i, true).isEmpty());
+  }
+  QVERIFY(vibe->image(0, false) != vibe->image(0, true));
+  QTest::qWait(200);
+  QVERIFY(apply->isEnabled());
+  QCOMPARE(hitArea(discard), discardArea);
+  QCOMPARE(hitArea(apply), applyArea);
+  if (!shotsDir_.isEmpty())
+    QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath("vibe.png")));
+  QVERIFY(clickItemCenter(window, find("vibeCompare")));
+  QVERIFY(clickItemCenter(window, find("vibeView1")));
+  QVERIFY(clickItemCenter(window, find("vibeApply")));
+  QCOMPARE(applied.count(), 1);
+  QTRY_VERIFY(original != project->volumeMeshTriangleMesh(0, 1));
+  const auto replacement = project->volumeMeshTriangleMesh(0, 1);
+  const auto name = project->objectVolumeName(0, 1);
+  QCOMPARE(name, QFileInfo(url.toLocalFile()).completeBaseName());
+  QVERIFY(sibling == project->volumeMeshTriangleMesh(0, 0));
+  const auto updated = project->projectStateFingerprint();
+  QVERIFY(updated != revision);
+  editor->undo();
+  QVERIFY(original == project->volumeMeshTriangleMesh(0, 1));
+  QCOMPARE(project->projectStateFingerprint(), revision);
+  editor->redo();
+  QVERIFY(replacement == project->volumeMeshTriangleMesh(0, 1));
+  QCOMPARE(project->projectStateFingerprint(), updated);
+  QVERIFY(sibling == project->volumeMeshTriangleMesh(0, 0));
+
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const auto path = tmp.filePath("Vibe.3mf");
+  QVERIFY(project->saveProject(path));
+  const auto output = qEnvironmentVariable("OWZX_VIBE_OUTPUT");
+  if (!output.isEmpty())
+    QVERIFY(QFile::copy(path, output));
+  backend_->topbarNewProject();
+  loaded.clear();
+  QVERIFY(project->loadProject(path));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  editor->rebuildAndNotify();
+  QCOMPARE(project->objectVolumeCount(0), 2);
+  QCOMPARE(project->objectVolumeName(0, 1), name);
+  editor->selectVolumeBySource(0, 1);
+  vibe->open();
+  QCOMPARE(vibe->index(), 1);
+  vibe->load(url, true);
+  QVERIFY(vibe->busy());
+  backend_->topbarNewProject();
+  QTRY_VERIFY(!vibe->busy());
+  QVERIFY(!vibe->ready() && !vibe->apply());
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join('\n')));
 }
 
 void QmlInteractiveUiTests::aiEntrySettingsAndKeyboardReturn()

@@ -29,6 +29,7 @@ ApplicationWindow {
     readonly property int resizeMargin: 6
     // AI 助手聊天侧栏开关（OWzx-only，docs/ai-control.md）
     property bool aiChatOpen: false
+    Vibe3DDialog { }
     // 聊天侧栏宽度（左缘手柄可拖拽调节，双击复位 360）。钳制下限 320，
     // 上限 max(360, min(780, 55% 窗宽))——窗口变窄时自动收窄。aiChatPanelLoader
     // 的 width 绑定做最终钳制，rightOverlayWidth（GLToolbars/CadBuildTimelineBar

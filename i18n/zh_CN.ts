@@ -20428,5 +20428,225 @@ EmberSlice将自动限制加速度，以确保不超过打印机的速度限制�
         <translation>页面加载失败</translation>
     </message>
 </context>
+    <context>
+        <name>OWzx::Vibe3DViewModel</name>
+        <message>
+            <source>无法预览此部件。</source>
+            <translation>无法预览此部件。</translation>
+        </message>
+        <message>
+            <source>模型未返回有效的部件设计，请调整描述后重试。</source>
+            <translation>模型未返回有效的部件设计，请调整描述后重试。</translation>
+        </message>
+        <message>
+            <source>生成失败，请检查模型配置后重试。</source>
+            <translation>生成失败，请检查模型配置后重试。</translation>
+        </message>
+        <message>
+            <source>目标已变化，请重新打开 Vibe 3D。</source>
+            <translation>目标已变化，请重新打开 Vibe 3D。</translation>
+        </message>
+        <message>
+            <source>请选择单个封闭实体的 STL 文件。</source>
+            <translation>请选择单个封闭实体的 STL 文件。</translation>
+        </message>
+        <message>
+            <source>没有选中可见表面。</source>
+            <translation>没有选中可见表面。</translation>
+        </message>
+        <message>
+            <source>请选择未涂装的普通实体。</source>
+            <translation>请选择未涂装的普通实体。</translation>
+        </message>
+    </context>
+    <context>
+        <name>Vibe3DDialog</name>
+        <message>
+            <source>中心对齐</source>
+            <translation>中心对齐</translation>
+        </message>
+        <message>
+            <source>例如，换成带有竹叶浮雕的折扇</source>
+            <translation>例如，换成带有竹叶浮雕的折扇</translation>
+        </message>
+        <message>
+            <source>停止</source>
+            <translation>停止</translation>
+        </message>
+        <message>
+            <source>关闭</source>
+            <translation>关闭</translation>
+        </message>
+        <message>
+            <source>原始</source>
+            <translation>原始</translation>
+        </message>
+        <message>
+            <source>右侧</source>
+            <translation>右侧</translation>
+        </message>
+        <message>
+            <source>应用替换</source>
+            <translation>应用替换</translation>
+        </message>
+        <message>
+            <source>放弃预览</source>
+            <translation>放弃预览</translation>
+        </message>
+        <message>
+            <source>正在构建设计…</source>
+            <translation>正在构建设计…</translation>
+        </message>
+        <message>
+            <source>正面</source>
+            <translation>正面</translation>
+        </message>
+        <message>
+            <source>生成预览</source>
+            <translation>生成预览</translation>
+        </message>
+        <message>
+            <source>绿色标出目标部件。应用前不会修改工程。</source>
+            <translation>绿色标出目标部件。应用前不会修改工程。</translation>
+        </message>
+        <message>
+            <source>请核对连接位置。应用会更新所有实例，可一步撤销。</source>
+            <translation>请核对连接位置。应用会更新所有实例，可一步撤销。</translation>
+        </message>
+        <message>
+            <source>轴测</source>
+            <translation>轴测</translation>
+        </message>
+        <message>
+            <source>载入配件 STL</source>
+            <translation>载入配件 STL</translation>
+        </message>
+        <message>
+            <source>顶部</source>
+            <translation>顶部</translation>
+        </message>
+        <message>
+            <source>例如，让圈内表面凸起 1 毫米</source>
+            <translation>例如，让圈内表面凸起 1 毫米</translation>
+        </message>
+        <message>
+            <source>内凹</source>
+            <translation>内凹</translation>
+        </message>
+        <message>
+            <source>凸起</source>
+            <translation>凸起</translation>
+        </message>
+        <message>
+            <source>单看效果</source>
+            <translation>单看效果</translation>
+        </message>
+        <message>
+            <source>原坐标</source>
+            <translation>原坐标</translation>
+        </message>
+        <message>
+            <source>只修改圈内可见表面。切换视角会清除选区。</source>
+            <translation>只修改圈内可见表面。切换视角会清除选区。</translation>
+        </message>
+        <message>
+            <source>向 %1 发送描述、尺寸和智能连接所需的握点。</source>
+            <translation>向 %1 发送描述、尺寸和智能连接所需的握点。</translation>
+        </message>
+        <message>
+            <source>向上提拉</source>
+            <translation>向上提拉</translation>
+        </message>
+        <message>
+            <source>向下提拉</source>
+            <translation>向下提拉</translation>
+        </message>
+        <message>
+            <source>在 AI 设置中配置 HTTP 模型即可使用文字创作。</source>
+            <translation>在 AI 设置中配置 HTTP 模型即可使用文字创作。</translation>
+        </message>
+        <message>
+            <source>在绿色表面拖动圈选。</source>
+            <translation>在绿色表面拖动圈选。</translation>
+        </message>
+        <message>
+            <source>对比</source>
+            <translation>对比</translation>
+        </message>
+        <message>
+            <source>局部重塑</source>
+            <translation>局部重塑</translation>
+        </message>
+        <message>
+            <source>已定位主要连接区。智能连接保留配件朝向，自动移动握柄。</source>
+            <translation>已定位主要连接区。智能连接保留配件朝向，自动移动握柄。</translation>
+        </message>
+        <message>
+            <source>已选中 %1 个可见面</source>
+            <translation>已选中 %1 个可见面</translation>
+        </message>
+        <message>
+            <source>应用重塑</source>
+            <translation>应用重塑</translation>
+        </message>
+        <message>
+            <source>文字创作</source>
+            <translation>文字创作</translation>
+        </message>
+        <message>
+            <source>智能连接</source>
+            <translation>智能连接</translation>
+        </message>
+        <message>
+            <source>替换部件</source>
+            <translation>替换部件</translation>
+        </message>
+        <message>
+            <source>清除选区</source>
+            <translation>清除选区</translation>
+        </message>
+        <message>
+            <source>确认配件的朝向和连接位置。</source>
+            <translation>确认配件的朝向和连接位置。</translation>
+        </message>
+        <message>
+            <source>选择部件</source>
+            <translation>选择部件</translation>
+        </message>
+        <message>
+            <source>重塑幅度</source>
+            <translation>重塑幅度</translation>
+        </message>
+        <message>
+            <source>重塑效果</source>
+            <translation>重塑效果</translation>
+        </message>
+        <message>
+            <source>重塑预览</source>
+            <translation>重塑预览</translation>
+        </message>
+    </context>
+    <context>
+        <name>VibePartEdit</name>
+        <message>
+            <source>请选择单个封闭实体的 STL 文件。</source>
+            <translation>请选择单个封闭实体的 STL 文件。</translation>
+        </message>
+        <message>
+            <source>未找到可靠连接，请改用中心对齐或原坐标。</source>
+            <translation>未找到可靠连接，请改用中心对齐或原坐标。</translation>
+        </message>
+    </context>
+    <context>
+        <name>VibeSculpt</name>
+        <message>
+            <source>原部件存在自交，请先修复网格再重塑。</source>
+            <translation>原部件存在自交，请先修复网格再重塑。</translation>
+        </message>
+        <message>
+            <source>无法安全重塑，请扩大选区或减小幅度。</source>
+            <translation>无法安全重塑，请扩大选区或减小幅度。</translation>
+        </message>
+    </context>
 </TS>
 

@@ -132,6 +132,15 @@ Rectangle {
                 }
 
                 CxButton {
+                    objectName: "vibeEntry"
+                    text: "Vibe 3D"
+                    compact: true
+                    cxStyle: CxButton.Style.Chip
+                    enabled: !root.isBusy
+                    onClicked: Backend.vibe3D.open()
+                }
+
+                CxButton {
                     text: qsTr("清空")
                     cxStyle: CxButton.Style.Chip
                     compact: true

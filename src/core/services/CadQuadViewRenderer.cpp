@@ -42,12 +42,14 @@ QImage renderSingleView(const indexed_triangle_set &its,
                         const QVector3D &bboxMin,
                         const QVector3D &bboxMax,
                         const ViewSpec &spec,
-                        int sizePx) {
+                        int sizePx, size_t firstPart = SIZE_MAX, SurfaceView *map = nullptr) {
   const int W = std::clamp(sizePx, 128, 1024);
   const int H = W;
 
   QImage img(W, H, QImage::Format_ARGB32);
-  {
+  if (firstPart != SIZE_MAX) {
+    img.fill(Qt::transparent);
+  } else {
     QPainter bg(&img);
     QLinearGradient grad(0, 0, 0, H);
     grad.setColorAt(0.0, QColor(244, 247, 251));
@@ -90,13 +92,20 @@ QImage renderSingleView(const indexed_triangle_set &its,
 
   const float spanU = std::max(maxU - minU, 1e-3f);
   const float spanV = std::max(maxV - minV, 1e-3f);
-  const float usable = float(W) * 0.74f;
+  const float usable = float(W) * (firstPart == SIZE_MAX ? 0.74f : 0.86f);
   const float scale = usable / std::max(spanU, spanV);
   const float midU = 0.5f * (minU + maxU);
   const float midV = 0.5f * (minV + maxV);
   const float cx = 0.5f * float(W);
   const float cy = 0.52f * float(H);
 
+  if (map) {
+    map->side = W;
+    map->faces.fill(-1, W*H);
+    map->projection.setRow(0, QVector4D(right * scale, cx - scale * (midU + QVector3D::dotProduct(center, right))));
+    map->projection.setRow(1, QVector4D(-up * scale, cy + scale * (midV + QVector3D::dotProduct(center, up))));
+    map->projection.setRow(2, QVector4D(forward, -QVector3D::dotProduct(center, forward)));
+  }
   // Key light + cool fill light in camera-relative world coordinates.
   const QVector3D keyLight = (forward * 0.65f + right * 0.45f + up * 0.60f).normalized();
   const QVector3D fillLight = (forward * 0.35f - right * 0.70f - up * 0.25f).normalized();
@@ -115,7 +124,7 @@ QImage renderSingleView(const indexed_triangle_set &its,
     sz[i] = d;
   }
 
-  std::vector<float> zbuf(size_t(W) * size_t(H), std::numeric_limits<float>::lowest());
+  QVector<float> zbuf(W * H, std::numeric_limits<float>::lowest());
 
   for (const auto &tri : its.indices) {
     const int i0 = tri[0], i1 = tri[1], i2 = tri[2];
@@ -159,7 +168,11 @@ QImage renderSingleView(const indexed_triangle_set &its,
     const int r = std::clamp(int(std::round(44.0f + 130.0f * lum)), 0, 255);
     const int g = std::clamp(int(std::round(108.0f + 122.0f * lum)), 0, 255);
     const int b = std::clamp(int(std::round(142.0f + 102.0f * lum)), 0, 255);
-    const QRgb color = qRgb(r, g, b);
+    const auto face = size_t(&tri - its.indices.data());
+    const QRgb color = firstPart == SIZE_MAX ? qRgb(r, g, b)
+        : face >= firstPart
+            ? qRgb(15 + 30 * lum, 69 + 132 * lum, 68 + 100 * lum)
+            : qRgb(54 + 177 * lum, 58 + 175 * lum, 67 + 172 * lum);
 
     const float invArea = 1.0f / area;
     const bool ccw = area > 0.0f;
@@ -181,11 +194,14 @@ QImage renderSingleView(const indexed_triangle_set &its,
         if (z > zrow[px]) {
           zrow[px] = z;
           row[px] = color;
+          if (map) map->faces[py*W+px] = face < firstPart ? -1 : int(face - firstPart);
         }
       }
     }
   }
 
+  if (map) map->depth = std::move(zbuf);
+  if (firstPart != SIZE_MAX) return img;
   // Crisp technical HUD overlay (view name + dimensions in mm).
   QPainter painter(&img);
   painter.setRenderHint(QPainter::Antialiasing, true);
@@ -224,6 +240,26 @@ QImage renderSingleView(const indexed_triangle_set &its,
 }
 
 }  // namespace
+
+QStringList renderPartViews(const indexed_triangle_set &scene, const Slic3r::BoundingBoxf3 &box,
+                            size_t firstPart, QVector<SurfaceView> *maps)
+{
+  QStringList result;
+  QVector3D low(box.min.x(), box.min.y(), box.min.z());
+  QVector3D high(box.max.x(), box.max.y(), box.max.z());
+  for (int view : {1, 0, 2, 3}) {
+    SurfaceView map;
+    auto image = renderSingleView(scene, low, high, kQuadViews[view], 480, firstPart, maps ? &map : nullptr);
+    if (maps) maps->append(std::move(map));
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    if (!image.save(&buffer, "PNG"))
+      return {};
+    result << QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
+  }
+  return result;
+}
 
 CadQuadViewSnapshot renderStlQuadViews(const QString &stlPath,
                                        int objectIndex,

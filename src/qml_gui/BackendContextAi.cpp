@@ -12,8 +12,15 @@
 #include "core/viewmodels/AiViewModel.h"
 #include "core/viewmodels/SettingsViewModel.h"
 
+#include "core/viewmodels/Vibe3DViewModel.h"
+
+QObject *BackendContext::vibe3D() const { return vibe3D_; }
+
 void BackendContext::applyAiSettings()
 {
+  if (!vibe3D_)
+    vibe3D_ = new OWzx::Vibe3DViewModel(projectService_, editorViewModel_, sliceService_,
+                                      cadParametricService_, this);
   const bool aiEnabled = settingsViewModel_->aiEnabled();
   // The photo-diagnosis service (owned by AiViewModel) always mirrors the
   // configured backend so its capability gate reports honestly even while
@@ -29,6 +36,9 @@ void BackendContext::applyAiSettings()
     cfg.model = settingsViewModel_->aiModel();
     cfg.protocol = OWzx::aiProtocolFromString(settingsViewModel_->aiProtocol());
     aiRuntime_->configure(cfg);
+    vibe3D_->configure(cfg);
+  } else {
+    vibe3D_->configure({});
   }
 
   if (aiControlActive_ != aiEnabled) {

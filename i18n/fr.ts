@@ -27365,5 +27365,225 @@ Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configurat
             <translation>Contours et trous</translation>
         </message>
     </context>
+    <context>
+        <name>OWzx::Vibe3DViewModel</name>
+        <message>
+            <source>无法预览此部件。</source>
+            <translation>Aperçu de cette pièce indisponible.</translation>
+        </message>
+        <message>
+            <source>模型未返回有效的部件设计，请调整描述后重试。</source>
+            <translation>Conception non valide. Reformulez la description et réessayez.</translation>
+        </message>
+        <message>
+            <source>生成失败，请检查模型配置后重试。</source>
+            <translation>Échec de la génération. Vérifiez les paramètres du modèle et réessayez.</translation>
+        </message>
+        <message>
+            <source>目标已变化，请重新打开 Vibe 3D。</source>
+            <translation>La cible a changé. Rouvrez Vibe 3D.</translation>
+        </message>
+        <message>
+            <source>请选择单个封闭实体的 STL 文件。</source>
+            <translation>Choisissez un fichier STL contenant un seul solide fermé.</translation>
+        </message>
+        <message>
+            <source>没有选中可见表面。</source>
+            <translation>Aucune surface visible sélectionnée.</translation>
+        </message>
+        <message>
+            <source>请选择未涂装的普通实体。</source>
+            <translation>Sélectionnez une pièce solide non peinte.</translation>
+        </message>
+    </context>
+    <context>
+        <name>Vibe3DDialog</name>
+        <message>
+            <source>中心对齐</source>
+            <translation>Aligner les centres</translation>
+        </message>
+        <message>
+            <source>例如，换成带有竹叶浮雕的折扇</source>
+            <translation>Par exemple, un éventail avec des feuilles de bambou en relief</translation>
+        </message>
+        <message>
+            <source>停止</source>
+            <translation>Arrêter</translation>
+        </message>
+        <message>
+            <source>关闭</source>
+            <translation>Fermer</translation>
+        </message>
+        <message>
+            <source>原始</source>
+            <translation>Original</translation>
+        </message>
+        <message>
+            <source>右侧</source>
+            <translation>Droite</translation>
+        </message>
+        <message>
+            <source>应用替换</source>
+            <translation>Remplacer</translation>
+        </message>
+        <message>
+            <source>放弃预览</source>
+            <translation>Ignorer l’aperçu</translation>
+        </message>
+        <message>
+            <source>正在构建设计…</source>
+            <translation>Création en cours…</translation>
+        </message>
+        <message>
+            <source>正面</source>
+            <translation>Face</translation>
+        </message>
+        <message>
+            <source>生成预览</source>
+            <translation>Générer un aperçu</translation>
+        </message>
+        <message>
+            <source>绿色标出目标部件。应用前不会修改工程。</source>
+            <translation>La cible est en vert. Le projet ne change qu’après validation.</translation>
+        </message>
+        <message>
+            <source>请核对连接位置。应用会更新所有实例，可一步撤销。</source>
+            <translation>Vérifiez la jonction. La modification touche toutes les instances et s’annule en une étape.</translation>
+        </message>
+        <message>
+            <source>轴测</source>
+            <translation>Isométrique</translation>
+        </message>
+        <message>
+            <source>载入配件 STL</source>
+            <translation>Charger une pièce STL</translation>
+        </message>
+        <message>
+            <source>顶部</source>
+            <translation>Dessus</translation>
+        </message>
+        <message>
+            <source>例如，让圈内表面凸起 1 毫米</source>
+            <translation>Ex. Relever la zone de 1 mm</translation>
+        </message>
+        <message>
+            <source>内凹</source>
+            <translation>Creuser</translation>
+        </message>
+        <message>
+            <source>凸起</source>
+            <translation>Bomber</translation>
+        </message>
+        <message>
+            <source>单看效果</source>
+            <translation>Résultat seul</translation>
+        </message>
+        <message>
+            <source>原坐标</source>
+            <translation>Coordonnées d’origine</translation>
+        </message>
+        <message>
+            <source>只修改圈内可见表面。切换视角会清除选区。</source>
+            <translation>Seule la surface visible dans le tracé change. Changer de vue annule la sélection.</translation>
+        </message>
+        <message>
+            <source>向 %1 发送描述、尺寸和智能连接所需的握点。</source>
+            <translation>%1 reçoit la description, les dimensions et, si nécessaire, le point de prise.</translation>
+        </message>
+        <message>
+            <source>向上提拉</source>
+            <translation>Tirer vers le haut</translation>
+        </message>
+        <message>
+            <source>向下提拉</source>
+            <translation>Tirer vers le bas</translation>
+        </message>
+        <message>
+            <source>在 AI 设置中配置 HTTP 模型即可使用文字创作。</source>
+            <translation>Pour utiliser du texte, configurez un modèle HTTP dans les réglages IA.</translation>
+        </message>
+        <message>
+            <source>在绿色表面拖动圈选。</source>
+            <translation>Tracez un contour sur la surface verte.</translation>
+        </message>
+        <message>
+            <source>对比</source>
+            <translation>Comparer</translation>
+        </message>
+        <message>
+            <source>局部重塑</source>
+            <translation>Sculpter</translation>
+        </message>
+        <message>
+            <source>已定位主要连接区。智能连接保留配件朝向，自动移动握柄。</source>
+            <translation>Jonction détectée. La poignée est déplacée sans rotation.</translation>
+        </message>
+        <message>
+            <source>已选中 %1 个可见面</source>
+            <translation>Faces visibles sélectionnées : %1</translation>
+        </message>
+        <message>
+            <source>应用重塑</source>
+            <translation>Appliquer</translation>
+        </message>
+        <message>
+            <source>文字创作</source>
+            <translation>Instruction</translation>
+        </message>
+        <message>
+            <source>智能连接</source>
+            <translation>Ajustement auto</translation>
+        </message>
+        <message>
+            <source>替换部件</source>
+            <translation>Remplacer</translation>
+        </message>
+        <message>
+            <source>清除选区</source>
+            <translation>Désélectionner</translation>
+        </message>
+        <message>
+            <source>确认配件的朝向和连接位置。</source>
+            <translation>Vérifiez l’orientation et la jonction de la pièce.</translation>
+        </message>
+        <message>
+            <source>选择部件</source>
+            <translation>Choisir une pièce</translation>
+        </message>
+        <message>
+            <source>重塑幅度</source>
+            <translation>Déplacement</translation>
+        </message>
+        <message>
+            <source>重塑效果</source>
+            <translation>Nouvelle forme</translation>
+        </message>
+        <message>
+            <source>重塑预览</source>
+            <translation>Aperçu</translation>
+        </message>
+    </context>
+    <context>
+        <name>VibePartEdit</name>
+        <message>
+            <source>请选择单个封闭实体的 STL 文件。</source>
+            <translation>Choisissez un fichier STL contenant un seul solide fermé.</translation>
+        </message>
+        <message>
+            <source>未找到可靠连接，请改用中心对齐或原坐标。</source>
+            <translation>Jonction incertaine. Alignez les centres ou utilisez les coordonnées d’origine.</translation>
+        </message>
+    </context>
+    <context>
+        <name>VibeSculpt</name>
+        <message>
+            <source>原部件存在自交，请先修复网格再重塑。</source>
+            <translation>La pièce d’origine présente des auto-intersections. Réparez le maillage avant de sculpter.</translation>
+        </message>
+        <message>
+            <source>无法安全重塑，请扩大选区或减小幅度。</source>
+            <translation>Forme non valide. Agrandissez la sélection ou réduisez le déplacement.</translation>
+        </message>
+    </context>
 </TS>
 

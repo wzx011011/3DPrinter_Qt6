@@ -27272,5 +27272,225 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
             <translation>Contours and holes</translation>
         </message>
     </context>
+    <context>
+        <name>OWzx::Vibe3DViewModel</name>
+        <message>
+            <source>无法预览此部件。</source>
+            <translation>Unable to preview this part.</translation>
+        </message>
+        <message>
+            <source>模型未返回有效的部件设计，请调整描述后重试。</source>
+            <translation>The model returned an invalid design. Revise the description and try again.</translation>
+        </message>
+        <message>
+            <source>生成失败，请检查模型配置后重试。</source>
+            <translation>Generation failed. Check the model settings and try again.</translation>
+        </message>
+        <message>
+            <source>目标已变化，请重新打开 Vibe 3D。</source>
+            <translation>The target changed. Reopen Vibe 3D.</translation>
+        </message>
+        <message>
+            <source>请选择单个封闭实体的 STL 文件。</source>
+            <translation>Choose an STL file containing one closed solid.</translation>
+        </message>
+        <message>
+            <source>没有选中可见表面。</source>
+            <translation>No visible surface selected.</translation>
+        </message>
+        <message>
+            <source>请选择未涂装的普通实体。</source>
+            <translation>Select an unpainted solid part.</translation>
+        </message>
+    </context>
+    <context>
+        <name>Vibe3DDialog</name>
+        <message>
+            <source>中心对齐</source>
+            <translation>Align centers</translation>
+        </message>
+        <message>
+            <source>例如，换成带有竹叶浮雕的折扇</source>
+            <translation>Try a folding fan with raised bamboo leaves</translation>
+        </message>
+        <message>
+            <source>停止</source>
+            <translation>Stop</translation>
+        </message>
+        <message>
+            <source>关闭</source>
+            <translation>Close</translation>
+        </message>
+        <message>
+            <source>原始</source>
+            <translation>Original</translation>
+        </message>
+        <message>
+            <source>右侧</source>
+            <translation>Right</translation>
+        </message>
+        <message>
+            <source>应用替换</source>
+            <translation>Apply replacement</translation>
+        </message>
+        <message>
+            <source>放弃预览</source>
+            <translation>Discard preview</translation>
+        </message>
+        <message>
+            <source>正在构建设计…</source>
+            <translation>Building your design…</translation>
+        </message>
+        <message>
+            <source>正面</source>
+            <translation>Front</translation>
+        </message>
+        <message>
+            <source>生成预览</source>
+            <translation>Generate preview</translation>
+        </message>
+        <message>
+            <source>绿色标出目标部件。应用前不会修改工程。</source>
+            <translation>The target is green. Your project stays unchanged until you apply.</translation>
+        </message>
+        <message>
+            <source>请核对连接位置。应用会更新所有实例，可一步撤销。</source>
+            <translation>Check the joint. Applying updates every instance and can be undone in one step.</translation>
+        </message>
+        <message>
+            <source>轴测</source>
+            <translation>Isometric</translation>
+        </message>
+        <message>
+            <source>载入配件 STL</source>
+            <translation>Load part STL</translation>
+        </message>
+        <message>
+            <source>顶部</source>
+            <translation>Top</translation>
+        </message>
+        <message>
+            <source>例如，让圈内表面凸起 1 毫米</source>
+            <translation>Try raising the selection by 1 mm</translation>
+        </message>
+        <message>
+            <source>内凹</source>
+            <translation>Indent</translation>
+        </message>
+        <message>
+            <source>凸起</source>
+            <translation>Raise</translation>
+        </message>
+        <message>
+            <source>单看效果</source>
+            <translation>Result only</translation>
+        </message>
+        <message>
+            <source>原坐标</source>
+            <translation>Original coordinates</translation>
+        </message>
+        <message>
+            <source>只修改圈内可见表面。切换视角会清除选区。</source>
+            <translation>Only the visible surface inside the loop changes. Switching views clears the selection.</translation>
+        </message>
+        <message>
+            <source>向 %1 发送描述、尺寸和智能连接所需的握点。</source>
+            <translation>%1 receives the description, dimensions and grip point when needed.</translation>
+        </message>
+        <message>
+            <source>向上提拉</source>
+            <translation>Pull up</translation>
+        </message>
+        <message>
+            <source>向下提拉</source>
+            <translation>Pull down</translation>
+        </message>
+        <message>
+            <source>在 AI 设置中配置 HTTP 模型即可使用文字创作。</source>
+            <translation>To use text prompts, configure an HTTP model in AI settings.</translation>
+        </message>
+        <message>
+            <source>在绿色表面拖动圈选。</source>
+            <translation>Drag a loop on the green surface.</translation>
+        </message>
+        <message>
+            <source>对比</source>
+            <translation>Compare</translation>
+        </message>
+        <message>
+            <source>局部重塑</source>
+            <translation>Sculpt</translation>
+        </message>
+        <message>
+            <source>已定位主要连接区。智能连接保留配件朝向，自动移动握柄。</source>
+            <translation>Main joint found. Smart fit moves the grip and keeps its orientation.</translation>
+        </message>
+        <message>
+            <source>已选中 %1 个可见面</source>
+            <translation>Visible faces selected: %1</translation>
+        </message>
+        <message>
+            <source>应用重塑</source>
+            <translation>Apply shape</translation>
+        </message>
+        <message>
+            <source>文字创作</source>
+            <translation>Text prompt</translation>
+        </message>
+        <message>
+            <source>智能连接</source>
+            <translation>Smart fit</translation>
+        </message>
+        <message>
+            <source>替换部件</source>
+            <translation>Replace part</translation>
+        </message>
+        <message>
+            <source>清除选区</source>
+            <translation>Clear selection</translation>
+        </message>
+        <message>
+            <source>确认配件的朝向和连接位置。</source>
+            <translation>Check the orientation and connection of the part.</translation>
+        </message>
+        <message>
+            <source>选择部件</source>
+            <translation>Select a part</translation>
+        </message>
+        <message>
+            <source>重塑幅度</source>
+            <translation>Displacement</translation>
+        </message>
+        <message>
+            <source>重塑效果</source>
+            <translation>New shape</translation>
+        </message>
+        <message>
+            <source>重塑预览</source>
+            <translation>Preview shape</translation>
+        </message>
+    </context>
+    <context>
+        <name>VibePartEdit</name>
+        <message>
+            <source>请选择单个封闭实体的 STL 文件。</source>
+            <translation>Choose an STL file containing one closed solid.</translation>
+        </message>
+        <message>
+            <source>未找到可靠连接，请改用中心对齐或原坐标。</source>
+            <translation>No reliable joint found. Align centers or use original coordinates.</translation>
+        </message>
+    </context>
+    <context>
+        <name>VibeSculpt</name>
+        <message>
+            <source>原部件存在自交，请先修复网格再重塑。</source>
+            <translation>The original part intersects itself. Repair the mesh before sculpting.</translation>
+        </message>
+        <message>
+            <source>无法安全重塑，请扩大选区或减小幅度。</source>
+            <translation>Invalid shape. Enlarge the selection or reduce the displacement.</translation>
+        </message>
+    </context>
 </TS>
 

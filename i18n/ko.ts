@@ -27365,5 +27365,225 @@ EmberSlice는 이동 가속 속도를 자동으로 제한하여 프린터의 성
             <translation>윤곽선 및 구멍</translation>
         </message>
     </context>
+    <context>
+        <name>OWzx::Vibe3DViewModel</name>
+        <message>
+            <source>无法预览此部件。</source>
+            <translation>이 부품을 미리 볼 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>模型未返回有效的部件设计，请调整描述后重试。</source>
+            <translation>유효한 설계를 받지 못했습니다. 설명을 수정하고 다시 시도하세요.</translation>
+        </message>
+        <message>
+            <source>生成失败，请检查模型配置后重试。</source>
+            <translation>생성에 실패했습니다. 모델 설정을 확인하고 다시 시도하세요.</translation>
+        </message>
+        <message>
+            <source>目标已变化，请重新打开 Vibe 3D。</source>
+            <translation>대상이 변경되었습니다. Vibe 3D를 다시 여세요.</translation>
+        </message>
+        <message>
+            <source>请选择单个封闭实体的 STL 文件。</source>
+            <translation>닫힌 솔리드 하나가 들어 있는 STL 파일을 선택하세요.</translation>
+        </message>
+        <message>
+            <source>没有选中可见表面。</source>
+            <translation>보이는 면을 선택하지 않았습니다.</translation>
+        </message>
+        <message>
+            <source>请选择未涂装的普通实体。</source>
+            <translation>도색하지 않은 솔리드 부품을 선택하세요.</translation>
+        </message>
+    </context>
+    <context>
+        <name>Vibe3DDialog</name>
+        <message>
+            <source>中心对齐</source>
+            <translation>중심 맞춤</translation>
+        </message>
+        <message>
+            <source>例如，换成带有竹叶浮雕的折扇</source>
+            <translation>예시: 대나무 잎 양각이 있는 접이식 부채로 교체</translation>
+        </message>
+        <message>
+            <source>停止</source>
+            <translation>중지</translation>
+        </message>
+        <message>
+            <source>关闭</source>
+            <translation>닫기</translation>
+        </message>
+        <message>
+            <source>原始</source>
+            <translation>원본</translation>
+        </message>
+        <message>
+            <source>右侧</source>
+            <translation>오른쪽</translation>
+        </message>
+        <message>
+            <source>应用替换</source>
+            <translation>교체 적용</translation>
+        </message>
+        <message>
+            <source>放弃预览</source>
+            <translation>미리보기 취소</translation>
+        </message>
+        <message>
+            <source>正在构建设计…</source>
+            <translation>설계 생성 중…</translation>
+        </message>
+        <message>
+            <source>正面</source>
+            <translation>정면</translation>
+        </message>
+        <message>
+            <source>生成预览</source>
+            <translation>미리보기 생성</translation>
+        </message>
+        <message>
+            <source>绿色标出目标部件。应用前不会修改工程。</source>
+            <translation>대상은 녹색으로 표시됩니다. 적용 전에는 프로젝트가 변경되지 않습니다.</translation>
+        </message>
+        <message>
+            <source>请核对连接位置。应用会更新所有实例，可一步撤销。</source>
+            <translation>연결 부위를 확인하세요. 모든 인스턴스에 적용되며 한 번에 실행 취소할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>轴测</source>
+            <translation>등각</translation>
+        </message>
+        <message>
+            <source>载入配件 STL</source>
+            <translation>부품 STL 불러오기</translation>
+        </message>
+        <message>
+            <source>顶部</source>
+            <translation>위쪽</translation>
+        </message>
+        <message>
+            <source>例如，让圈内表面凸起 1 毫米</source>
+            <translation>예시: 선택한 부분을 1 mm 돌출</translation>
+        </message>
+        <message>
+            <source>内凹</source>
+            <translation>오목하게</translation>
+        </message>
+        <message>
+            <source>凸起</source>
+            <translation>볼록하게</translation>
+        </message>
+        <message>
+            <source>单看效果</source>
+            <translation>결과만</translation>
+        </message>
+        <message>
+            <source>原坐标</source>
+            <translation>원래 좌표</translation>
+        </message>
+        <message>
+            <source>只修改圈内可见表面。切换视角会清除选区。</source>
+            <translation>선 안의 보이는 면만 변경합니다. 보기를 바꾸면 선택이 해제됩니다.</translation>
+        </message>
+        <message>
+            <source>向 %1 发送描述、尺寸和智能连接所需的握点。</source>
+            <translation>%1에 설명과 치수, 필요한 경우 연결점을 전송합니다.</translation>
+        </message>
+        <message>
+            <source>向上提拉</source>
+            <translation>위로 당기기</translation>
+        </message>
+        <message>
+            <source>向下提拉</source>
+            <translation>아래로 당기기</translation>
+        </message>
+        <message>
+            <source>在 AI 设置中配置 HTTP 模型即可使用文字创作。</source>
+            <translation>텍스트로 작업하려면 AI 설정에서 HTTP 모델을 구성하세요.</translation>
+        </message>
+        <message>
+            <source>在绿色表面拖动圈选。</source>
+            <translation>녹색 표면에서 드래그하여 영역을 그리세요.</translation>
+        </message>
+        <message>
+            <source>对比</source>
+            <translation>비교</translation>
+        </message>
+        <message>
+            <source>局部重塑</source>
+            <translation>부분 조형</translation>
+        </message>
+        <message>
+            <source>已定位主要连接区。智能连接保留配件朝向，自动移动握柄。</source>
+            <translation>주 연결 부위를 찾았습니다. 방향을 유지한 채 손잡이를 이동합니다.</translation>
+        </message>
+        <message>
+            <source>已选中 %1 个可见面</source>
+            <translation>선택한 가시 면 수: %1</translation>
+        </message>
+        <message>
+            <source>应用重塑</source>
+            <translation>형상 적용</translation>
+        </message>
+        <message>
+            <source>文字创作</source>
+            <translation>텍스트 지시</translation>
+        </message>
+        <message>
+            <source>智能连接</source>
+            <translation>자동 연결</translation>
+        </message>
+        <message>
+            <source>替换部件</source>
+            <translation>부품 교체</translation>
+        </message>
+        <message>
+            <source>清除选区</source>
+            <translation>선택 해제</translation>
+        </message>
+        <message>
+            <source>确认配件的朝向和连接位置。</source>
+            <translation>부품 방향과 연결 위치를 확인하세요.</translation>
+        </message>
+        <message>
+            <source>选择部件</source>
+            <translation>부품 선택</translation>
+        </message>
+        <message>
+            <source>重塑幅度</source>
+            <translation>변형량</translation>
+        </message>
+        <message>
+            <source>重塑效果</source>
+            <translation>변형 결과</translation>
+        </message>
+        <message>
+            <source>重塑预览</source>
+            <translation>미리보기</translation>
+        </message>
+    </context>
+    <context>
+        <name>VibePartEdit</name>
+        <message>
+            <source>请选择单个封闭实体的 STL 文件。</source>
+            <translation>닫힌 솔리드 하나가 들어 있는 STL 파일을 선택하세요.</translation>
+        </message>
+        <message>
+            <source>未找到可靠连接，请改用中心对齐或原坐标。</source>
+            <translation>연결을 찾을 수 없습니다. 중심 맞춤이나 원래 좌표를 사용하세요.</translation>
+        </message>
+    </context>
+    <context>
+        <name>VibeSculpt</name>
+        <message>
+            <source>原部件存在自交，请先修复网格再重塑。</source>
+            <translation>원본 부품에 자체 교차가 있습니다. 조형하기 전에 메시를 복구하세요.</translation>
+        </message>
+        <message>
+            <source>无法安全重塑，请扩大选区或减小幅度。</source>
+            <translation>변형할 수 없습니다. 선택 영역을 넓히거나 변형량을 줄이세요.</translation>
+        </message>
+    </context>
 </TS>
 

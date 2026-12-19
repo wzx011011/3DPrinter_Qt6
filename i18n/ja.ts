@@ -27365,5 +27365,225 @@ EmberSliceはプリンターの能力を超えないよう、移動加速度を�
             <translation>輪郭と穴</translation>
         </message>
     </context>
+    <context>
+        <name>OWzx::Vibe3DViewModel</name>
+        <message>
+            <source>无法预览此部件。</source>
+            <translation>このパーツをプレビューできません。</translation>
+        </message>
+        <message>
+            <source>模型未返回有效的部件设计，请调整描述后重试。</source>
+            <translation>有効な設計が返されませんでした。説明を変えて再試行してください。</translation>
+        </message>
+        <message>
+            <source>生成失败，请检查模型配置后重试。</source>
+            <translation>生成できませんでした。モデル設定を確認して再試行してください。</translation>
+        </message>
+        <message>
+            <source>目标已变化，请重新打开 Vibe 3D。</source>
+            <translation>対象が変わりました。Vibe 3D を開き直してください。</translation>
+        </message>
+        <message>
+            <source>请选择单个封闭实体的 STL 文件。</source>
+            <translation>閉じたソリッドが 1 個だけ含まれる STL ファイルを選択してください。</translation>
+        </message>
+        <message>
+            <source>没有选中可见表面。</source>
+            <translation>見える面が選択されていません。</translation>
+        </message>
+        <message>
+            <source>请选择未涂装的普通实体。</source>
+            <translation>未塗装のソリッドを選択してください。</translation>
+        </message>
+    </context>
+    <context>
+        <name>Vibe3DDialog</name>
+        <message>
+            <source>中心对齐</source>
+            <translation>中心を合わせる</translation>
+        </message>
+        <message>
+            <source>例如，换成带有竹叶浮雕的折扇</source>
+            <translation>例：竹の葉の浮き彫りがある扇子に変更</translation>
+        </message>
+        <message>
+            <source>停止</source>
+            <translation>停止</translation>
+        </message>
+        <message>
+            <source>关闭</source>
+            <translation>閉じる</translation>
+        </message>
+        <message>
+            <source>原始</source>
+            <translation>変更前</translation>
+        </message>
+        <message>
+            <source>右侧</source>
+            <translation>右面</translation>
+        </message>
+        <message>
+            <source>应用替换</source>
+            <translation>置換を適用</translation>
+        </message>
+        <message>
+            <source>放弃预览</source>
+            <translation>プレビューを破棄</translation>
+        </message>
+        <message>
+            <source>正在构建设计…</source>
+            <translation>設計を作成中…</translation>
+        </message>
+        <message>
+            <source>正面</source>
+            <translation>正面</translation>
+        </message>
+        <message>
+            <source>生成预览</source>
+            <translation>プレビューを生成</translation>
+        </message>
+        <message>
+            <source>绿色标出目标部件。应用前不会修改工程。</source>
+            <translation>対象は緑色です。適用するまでプロジェクトは変更されません。</translation>
+        </message>
+        <message>
+            <source>请核对连接位置。应用会更新所有实例，可一步撤销。</source>
+            <translation>接合部を確認してください。すべてのインスタンスに適用され、1 回で元に戻せます。</translation>
+        </message>
+        <message>
+            <source>轴测</source>
+            <translation>等角投影</translation>
+        </message>
+        <message>
+            <source>载入配件 STL</source>
+            <translation>STL を読み込む</translation>
+        </message>
+        <message>
+            <source>顶部</source>
+            <translation>上面</translation>
+        </message>
+        <message>
+            <source>例如，让圈内表面凸起 1 毫米</source>
+            <translation>例：選択範囲を 1 mm 盛り上げる</translation>
+        </message>
+        <message>
+            <source>内凹</source>
+            <translation>へこませる</translation>
+        </message>
+        <message>
+            <source>凸起</source>
+            <translation>盛り上げる</translation>
+        </message>
+        <message>
+            <source>单看效果</source>
+            <translation>結果のみ</translation>
+        </message>
+        <message>
+            <source>原坐标</source>
+            <translation>元の座標</translation>
+        </message>
+        <message>
+            <source>只修改圈内可见表面。切换视角会清除选区。</source>
+            <translation>囲んだ範囲の見えている面だけを変更します。視点を変えると選択が解除されます。</translation>
+        </message>
+        <message>
+            <source>向 %1 发送描述、尺寸和智能连接所需的握点。</source>
+            <translation>説明と寸法、必要に応じて接続位置を %1 に送信します。</translation>
+        </message>
+        <message>
+            <source>向上提拉</source>
+            <translation>上に引く</translation>
+        </message>
+        <message>
+            <source>向下提拉</source>
+            <translation>下に引く</translation>
+        </message>
+        <message>
+            <source>在 AI 设置中配置 HTTP 模型即可使用文字创作。</source>
+            <translation>テキストで操作するには AI 設定で HTTP モデルを設定します。</translation>
+        </message>
+        <message>
+            <source>在绿色表面拖动圈选。</source>
+            <translation>緑の面をドラッグして囲んでください。</translation>
+        </message>
+        <message>
+            <source>对比</source>
+            <translation>比較</translation>
+        </message>
+        <message>
+            <source>局部重塑</source>
+            <translation>部分造形</translation>
+        </message>
+        <message>
+            <source>已定位主要连接区。智能连接保留配件朝向，自动移动握柄。</source>
+            <translation>主な接合部を検出しました。向きを保ったまま持ち手を移動します。</translation>
+        </message>
+        <message>
+            <source>已选中 %1 个可见面</source>
+            <translation>選択した可視面数：%1</translation>
+        </message>
+        <message>
+            <source>应用重塑</source>
+            <translation>形状を適用</translation>
+        </message>
+        <message>
+            <source>文字创作</source>
+            <translation>テキスト指示</translation>
+        </message>
+        <message>
+            <source>智能连接</source>
+            <translation>自動接続</translation>
+        </message>
+        <message>
+            <source>替换部件</source>
+            <translation>パーツ置換</translation>
+        </message>
+        <message>
+            <source>清除选区</source>
+            <translation>選択解除</translation>
+        </message>
+        <message>
+            <source>确认配件的朝向和连接位置。</source>
+            <translation>パーツの向きと接合位置を確認してください。</translation>
+        </message>
+        <message>
+            <source>选择部件</source>
+            <translation>パーツを選択</translation>
+        </message>
+        <message>
+            <source>重塑幅度</source>
+            <translation>変形量</translation>
+        </message>
+        <message>
+            <source>重塑效果</source>
+            <translation>変更後</translation>
+        </message>
+        <message>
+            <source>重塑预览</source>
+            <translation>プレビュー</translation>
+        </message>
+    </context>
+    <context>
+        <name>VibePartEdit</name>
+        <message>
+            <source>请选择单个封闭实体的 STL 文件。</source>
+            <translation>閉じたソリッドが 1 個だけ含まれる STL ファイルを選択してください。</translation>
+        </message>
+        <message>
+            <source>未找到可靠连接，请改用中心对齐或原坐标。</source>
+            <translation>接合位置を特定できません。中心合わせか元の座標を選択してください。</translation>
+        </message>
+    </context>
+    <context>
+        <name>VibeSculpt</name>
+        <message>
+            <source>原部件存在自交，请先修复网格再重塑。</source>
+            <translation>元のパーツに自己交差があります。メッシュを修復してから造形してください。</translation>
+        </message>
+        <message>
+            <source>无法安全重塑，请扩大选区或减小幅度。</source>
+            <translation>変形できません。選択範囲を広げるか変形量を減らしてください。</translation>
+        </message>
+    </context>
 </TS>
 

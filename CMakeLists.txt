@@ -602,6 +602,13 @@ endif()
         src/core/services/CadSandboxRunner.cpp
         src/core/services/CadProjectPersistence.h
         src/core/services/CadProjectPersistence.cpp
+        src/core/viewmodels/Vibe3DViewModel.h
+        src/core/viewmodels/Vibe3DViewModel.cpp
+        src/core/services/VibePartEdit.h
+        src/core/services/VibePartEdit.cpp
+        src/core/services/VibeContact.cpp
+        src/core/services/VibeSurface.cpp
+        src/core/services/VibeSculpt.cpp
         src/core/services/CadQuadViewRenderer.h
         src/core/services/CadQuadViewRenderer.cpp
         src/core/ai/AppToolRegistry.h
@@ -1278,6 +1285,24 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME AppToolTests COMMAND AppToolTests)
     set_tests_properties(AppToolTests PROPERTIES
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+        TIMEOUT 120
+    )
+
+    qt_add_executable(VibeGeometryTests tests/VibeGeometryTests.cpp)
+    target_link_libraries(VibeGeometryTests PRIVATE owzx_app_core
+        Qt6::Concurrent Qt6::Network Qt6::Test
+    )
+    target_compile_definitions(VibeGeometryTests PRIVATE
+        QT_TESTCASE_SOURCEDIR="${CMAKE_SOURCE_DIR}"
+    )
+    if(MSVC)
+        target_link_options(VibeGeometryTests PRIVATE /FORCE:MULTIPLE)
+    else()
+        target_link_options(VibeGeometryTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+    endif()
+    add_test(NAME VibeGeometryTests COMMAND VibeGeometryTests)
+    set_tests_properties(VibeGeometryTests PROPERTIES
         ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
         TIMEOUT 120
     )

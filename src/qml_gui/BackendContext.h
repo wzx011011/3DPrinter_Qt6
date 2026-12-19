@@ -51,6 +51,7 @@ class AmsMaterialsViewModel;
 class AiViewModel;
 namespace OWzx {
 class UpdateCheckService;
+class Vibe3DViewModel;
 }
 namespace OWzx {
 class McpHttpServer;
@@ -168,6 +169,7 @@ class BackendContext : public QObject, public OWzx::AppToolUiProvider
   Q_PROPERTY(QObject *crealityAuthService READ crealityAuthService CONSTANT)
   // AI assistant (OWzx-only, docs/ai-control.md): pure C++ NativeAiAgentRuntime
   // plus optional loopback MCP server for external clients.
+  Q_PROPERTY(QObject *vibe3D READ vibe3D CONSTANT)
   Q_PROPERTY(QObject *aiViewModel READ aiViewModel CONSTANT)
   Q_PROPERTY(QObject *cadParametricService READ cadParametricService CONSTANT)
   Q_PROPERTY(bool aiControlActive READ aiControlActive NOTIFY stateChanged)
@@ -468,6 +470,7 @@ public:
   void setDebugOverlayVisible(bool v) { debugOverlayVisible_ = v; }
 
   // AI assistant (OWzx-only, docs/ai-control.md)
+  QObject *vibe3D() const;
   QObject *aiViewModel() const;
   QObject *cadParametricService() const;
   bool aiControlActive() const { return aiControlActive_; }
@@ -1078,6 +1081,7 @@ private:
   OWzx::NativeAiAgentRuntime *aiRuntime_ = nullptr;
   // The photo-troubleshoot backend is owned by AiViewModel (created there
   // and mirrored by applyAiSettings) — no member here anymore.
+  OWzx::Vibe3DViewModel *vibe3D_ = nullptr;
   AiViewModel *aiViewModel_ = nullptr;
   bool aiControlActive_ = false;
 

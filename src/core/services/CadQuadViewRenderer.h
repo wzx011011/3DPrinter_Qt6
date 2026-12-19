@@ -11,7 +11,11 @@
 
 #include "core/services/CadParametricService.h"
 
+#include <libslic3r/TriangleMesh.hpp>
+#include "core/services/VibeSurface.h"
+
 namespace OWzx {
+QStringList renderPartViews(const indexed_triangle_set &scene, const Slic3r::BoundingBoxf3 &box, size_t firstPart, QVector<SurfaceView> *maps = nullptr);
 
 /// Renders 4 shaded orthographic/isometric PNG views from an STL file on disk.
 CadQuadViewSnapshot renderStlQuadViews(const QString &stlPath,
