@@ -162,6 +162,10 @@ struct SlicePlateJobInput
   double calibVfaLayerHeight = 0;
   QList<double> calibSpeeds;
   QList<double> calibAccelerations;
+  /// PA pattern auto-split: the run's stable logical-bed assignment. Empty
+  /// (plates == 0) for every other mode and for the historical single-plate
+  /// calibration dispatch, whose job self-arranges.
+  OWzx::PaPatternPlan patternPlan;
   QString loadCachedDataDir;  // AU-slicedata: per-job cache root (empty=off)
   OWzx::PreviewPackOptions packOptions;
   bool buildPreviewPackage = true;
@@ -247,24 +251,18 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
       throw std::runtime_error("Slicing cancelled");
 
     const auto stepRecorder = std::make_shared<OWzx::StepTimelineRecorder>(timeline);
-    const auto throttleTimer = std::make_shared<QElapsedTimer>();
-    throttleTimer->start();
-    const auto lastProgressMs = std::make_shared<qint64>(-100);
-    const auto lastProgressLabel = std::make_shared<QString>();
-    const auto lastProgressPercent = std::make_shared<int>(-1);
+    // One locked throttle per job (see SliceProgressThrottle): the engine's
+    // per-object parallel steps invoke set_status -- and this gate --
+    // concurrently from several TBB workers. accept() is a leaf; the
+    // emission goes out only after it returns, so no product or engine lock
+    // is ever taken while the throttle mutex is held.
+    const auto throttle = std::make_shared<SliceProgressThrottle>();
 
     auto emitThrottledProgress = [&](int p, const QString &label) {
       if (!progressCb)
         return;
-      const qint64 nowMs = throttleTimer->elapsed();
-      const bool labelChanged = (label != *lastProgressLabel);
-      const bool boundaryPct = (p == 0 || p >= 100) && (p != *lastProgressPercent);
-      if (labelChanged || boundaryPct || (nowMs - *lastProgressMs) >= 33) {
-        *lastProgressMs = nowMs;
-        *lastProgressLabel = label;
-        *lastProgressPercent = p;
+      if (throttle->accept(p, label))
         progressCb(p, label);
-      }
     };
 
     auto notify = [&](const char *stepKey, int progress, const QString &label) {
@@ -374,8 +372,13 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
         cp.speeds.assign(job.calibSpeeds.cbegin(), job.calibSpeeds.cend());
         cp.accelerations.assign(job.calibAccelerations.cbegin(), job.calibAccelerations.cend());
       }
+      // The PA pattern overlay consumes the run's stable logical-bed
+      // assignment (upstream Plater.cpp:17059-17077); the project plate
+      // index IS the ordinal of an auto-split calibration run. Without a
+      // plan the job self-arranges (historical single-plate path).
       OWzx::CalibrationSliceOverlay::apply(config, *modelForSlicePtr, cp, job.plateOrigin.head<2>(),
-                                           job.configInputs.isBblPrinter);
+                                           job.configInputs.isBblPrinter, job.targetPlateIndex,
+                                           job.patternPlan.plates > 0 ? &job.patternPlan : nullptr);
       OWzx::applyBeltCalibration(config, *modelForSlicePtr, cp, job.plateOrigin.head<2>());
     }
     // Print::apply already builds layer ranges. A non-positive layer height
@@ -618,9 +621,13 @@ struct SliceService::SliceRequest
   quint64 generation = 0;
   bool batch = false;
   bool cancelled = false;
+  /// Calibration multi-plate run (startCalibrationPlates): the sweep is one
+  /// unit - a failed or cancelled run leaves no per-plate results behind.
+  bool calibrationPlates = false;
   int remaining = 0;
   QString firstError;
   QHash<int, std::shared_ptr<PlateCancellation>> plates;
+  std::map<int, OWzx::SlicePlateJobOutput> pendingCalibrationResults;
 
   void cancel()
   {
@@ -917,6 +924,120 @@ void SliceService::startCurrentPlate(const OWzx::CalibrationMaterial &material)
   startSliceJobs({projectService_->currentPlateIndex()}, false, material);
 }
 
+void SliceService::startCalibrationPlates(const QList<int> &plateIndices,
+                                          const OWzx::CalibrationMaterial &material,
+                                          const OWzx::PaPatternPlan &patternPlan)
+{
+  if (slicing() || exportActive_ || !projectService_) {
+    // A rejected dispatch must not arm the next ordinary slice.
+    calibConfig_ = {};
+    return;
+  }
+  if (preSliceHook_)
+    preSliceHook_();
+  // The params were armed by setCalibParams; a dispatch without them is a
+  // caller bug, not a sliceable job.
+  if (calibConfig_.mode == 0) {
+    failSliceStart(QStringLiteral("Calibration slice unavailable"));
+    return;
+  }
+  // The calibration run is one unit: dropping a requested plate would slice
+  // a partial sweep, and a plan that does not cover the plate list would
+  // mis-assign combinations. Both fail the dispatch closed.
+  QList<int> plates;
+  for (int idx : plateIndices)
+    if (idx >= 0 && !plates.contains(idx) && projectService_->isPlateReadyForSlice(idx))
+      plates.append(idx);
+  int maxPlate = -1;
+  for (int idx : plates)
+    maxPlate = std::max(maxPlate, idx);
+  const bool patternRun = calibConfig_.mode == int(Slic3r::CalibMode::Calib_PA_Pattern);
+  if (plates.isEmpty() || plates.size() != plateIndices.size()
+      || (patternRun && (patternPlan.plates <= 0 || maxPlate >= patternPlan.plates))) {
+    calibConfig_ = {};
+    failSliceStart(QStringLiteral("Selected plate is outside the printable area"));
+    return;
+  }
+  // Batch request semantics (per-plate signals + sliceAllCompleted) with the
+  // armed calibration params intact: the Slice-All batch path deliberately
+  // strips them, this calibration dispatch must not.
+  startSliceJobs(plates, /*batch=*/true, material, /*keepCalibParams=*/true, patternPlan);
+}
+
+OWzx::PaPatternPlan SliceService::planCalibrationPatternPlates(const Slic3r::Calib_Params &params,
+                                                               const OWzx::CalibrationMaterial &material) const
+{
+  if (!projectService_)
+    return {};
+  // Assemble exactly the job-local config a calibration slice would build
+  // (PA pattern mode, material override included, plate 0), then ask the
+  // overlay for the stable logical-bed assignment. The plan travels to every
+  // plate job of the run, so the slice worker never re-arranges and the
+  // executed per-plate subsets cannot drift from the plan.
+  OWzx::SliceConfigInputs inputs;
+  fillCalibrationConfigInputs(inputs, 0, material, /*calibrationMode=*/true);
+  const Slic3r::DynamicPrintConfig resolved = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+  try {
+    return OWzx::CalibrationSliceOverlay::planPaPattern(resolved, params, inputs.isBblPrinter);
+  } catch (const std::exception &) {
+    // Invalid inputs stay on the real slice path, which reports the exact
+    // error through sliceFailed; planning only reports "no fit".
+    return {};
+  }
+}
+
+void SliceService::fillCalibrationConfigInputs(OWzx::SliceConfigInputs &inputs, int plateIndex,
+                                               const OWzx::CalibrationMaterial &material,
+                                               bool calibrationMode) const
+{
+  inputs.bedPoints = bedShape_;
+  if (inputs.bedPoints.isEmpty() && appSettings_) {
+    const QSizeF bedSize = appSettings_->bedSize();
+    inputs.bedPoints = {
+        QPointF(0, 0),
+        QPointF(bedSize.width(), 0),
+        QPointF(bedSize.width(), bedSize.height()),
+        QPointF(0, bedSize.height()),
+    };
+  }
+  const bool singleMaterial = calibrationMode && !material.name.isEmpty();
+  if (singleMaterial) {
+    inputs.mergedPresetConfig = material.merged;
+    inputs.filamentSlotNames = QStringList{material.name};
+    inputs.filamentSlotValues = {material.filament};
+    inputs.filamentSlotColours = QStringList{material.colour};
+  } else {
+    inputs.mergedPresetConfig = mergedPresetConfig_;
+    inputs.filamentSlotNames = filamentSlotNames_;
+    inputs.filamentSlotValues = filamentSlotValues_;
+    inputs.filamentSlotColours = filamentSlotColours_;
+    inputs.mixedFilamentConfig = mixedFilamentConfig_;
+  }
+  {
+    const QString vendor = inputs.mergedPresetConfig.value(QStringLiteral("printer_settings_id")).toString()
+        + QLatin1Char(' ')
+        + inputs.mergedPresetConfig.value(QStringLiteral("printer_model")).toString();
+    inputs.isBblPrinter = vendor.contains(QLatin1String("Bambu Lab"), Qt::CaseInsensitive)
+        || vendor.contains(QLatin1String("BBL"), Qt::CaseInsensitive);
+  }
+  if (!singleMaterial) {
+    if (const Slic3r::DynamicPrintConfig *plateCfg = projectService_->plateDynamicConfig(plateIndex)) {
+      if (!plateCfg->empty())
+        inputs.plateDynamicConfig = *plateCfg;
+    }
+    inputs.plateFilamentMapMode = projectService_->plateFilamentMapMode(plateIndex);
+    const QList<int> plateMaps = projectService_->plateFilamentMaps(plateIndex);
+    inputs.plateFilamentMaps.assign(plateMaps.begin(), plateMaps.end());
+    // The builder sizes these per-filament maps to the slot count.
+    const QList<int> plateNozzleMap = projectService_->plateFilamentNozzleMap(plateIndex);
+    inputs.plateFilamentNozzleMap.assign(plateNozzleMap.begin(),
+                                         plateNozzleMap.end());
+    const QList<int> plateVolumeMap = projectService_->plateFilamentVolumeMap(plateIndex);
+    inputs.plateFilamentVolumeMap.assign(plateVolumeMap.begin(),
+                                         plateVolumeMap.end());
+  }
+}
+
 void SliceService::startSlicePlate(int plateIndex)
 {
   if (slicing() || exportActive_)
@@ -1004,7 +1125,9 @@ void SliceService::beginSlice(const std::shared_ptr<SliceRequest> &request, cons
 }
 
 void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
-                                  const OWzx::CalibrationMaterial &material)
+                                  const OWzx::CalibrationMaterial &material,
+                                  bool keepCalibParams,
+                                  const OWzx::PaPatternPlan &patternPlan)
 {
   const QString sourcePath = projectService_->sourceFilePath();
   // In-memory primitives have no source file. Plate readiness and the
@@ -1017,7 +1140,10 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
   const auto request = std::make_shared<SliceRequest>();
   request->batch = batch;
   const QStringList plateNames = projectService_->plateNames();
-  const CalibConfig calibSnapshot = batch ? CalibConfig{} : calibConfig_;
+  // Slice-All strips one-shot calibration params; the calibration multi-plate
+  // dispatch (startCalibrationPlates) keeps them for every job.
+  const CalibConfig calibSnapshot = batch && !keepCalibParams ? CalibConfig{} : calibConfig_;
+  request->calibrationPlates = keepCalibParams && calibSnapshot.mode != 0;
   const QString loadCachedDataDirSnapshot = m_loadCachedDataDir;
   const OWzx::PreviewPackOptions packOptionsSnapshot = preferredPackOptions_;
   const bool buildPreviewPackage = buildPreviewPackageEnabled_;
@@ -1059,6 +1185,8 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
     job.calibVfaLayerHeight = calibSnapshot.vfaLayerHeight;
     job.calibSpeeds = calibSnapshot.speeds;
     job.calibAccelerations = calibSnapshot.accelerations;
+    // The run's stable logical-bed assignment rides into every job.
+    job.patternPlan = patternPlan;
     job.loadCachedDataDir = loadCachedDataDirSnapshot;
     // Capture on the GUI thread for the engine's ThumbnailsGeneratorCallback.
     job.plateThumbnail = projectService_->plateThumbnailImage(plateIndex);
@@ -1108,52 +1236,8 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
       }
     }
 
-    job.configInputs.bedPoints = bedShape_;
-    if (job.configInputs.bedPoints.isEmpty() && appSettings_) {
-      const QSizeF bedSize = appSettings_->bedSize();
-      job.configInputs.bedPoints = {
-          QPointF(0, 0),
-          QPointF(bedSize.width(), 0),
-          QPointF(bedSize.width(), bedSize.height()),
-          QPointF(0, bedSize.height()),
-      };
-    }
-    const bool singleMaterial = calibSnapshot.mode != 0 && !material.name.isEmpty();
-    if (singleMaterial) {
-      job.configInputs.mergedPresetConfig = material.merged;
-      job.configInputs.filamentSlotNames = QStringList{material.name};
-      job.configInputs.filamentSlotValues = {material.filament};
-      job.configInputs.filamentSlotColours = QStringList{material.colour};
-    } else {
-      job.configInputs.mergedPresetConfig = mergedPresetConfig_;
-      job.configInputs.filamentSlotNames = filamentSlotNames_;
-      job.configInputs.filamentSlotValues = filamentSlotValues_;
-      job.configInputs.filamentSlotColours = filamentSlotColours_;
-      job.configInputs.mixedFilamentConfig = mixedFilamentConfig_;
-    }
-    {
-      const QString vendor = job.configInputs.mergedPresetConfig.value(QStringLiteral("printer_settings_id")).toString()
-          + QLatin1Char(' ')
-          + job.configInputs.mergedPresetConfig.value(QStringLiteral("printer_model")).toString();
-      job.configInputs.isBblPrinter = vendor.contains(QLatin1String("Bambu Lab"), Qt::CaseInsensitive)
-          || vendor.contains(QLatin1String("BBL"), Qt::CaseInsensitive);
-    }
-    if (!singleMaterial) {
-      if (const Slic3r::DynamicPrintConfig *plateCfg = projectService_->plateDynamicConfig(plateIndex)) {
-        if (!plateCfg->empty())
-          job.configInputs.plateDynamicConfig = *plateCfg;
-      }
-      job.configInputs.plateFilamentMapMode = projectService_->plateFilamentMapMode(plateIndex);
-      const QList<int> plateMaps = projectService_->plateFilamentMaps(plateIndex);
-      job.configInputs.plateFilamentMaps.assign(plateMaps.begin(), plateMaps.end());
-      // The builder sizes these per-filament maps to the slot count.
-      const QList<int> plateNozzleMap = projectService_->plateFilamentNozzleMap(plateIndex);
-      job.configInputs.plateFilamentNozzleMap.assign(plateNozzleMap.begin(),
-                                                     plateNozzleMap.end());
-      const QList<int> plateVolumeMap = projectService_->plateFilamentVolumeMap(plateIndex);
-      job.configInputs.plateFilamentVolumeMap.assign(plateVolumeMap.begin(),
-                                                     plateVolumeMap.end());
-    }
+    fillCalibrationConfigInputs(job.configInputs, plateIndex, material,
+                                calibSnapshot.mode != 0);
 
     if (!batch && !job.reusedPersistentPrint && (!job.modelForSlice || job.modelForSlice->objects.empty())) {
       failSliceStart(QStringLiteral("Current plate has no sliceable objects"));
@@ -1194,6 +1278,13 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
               break;
             auto &job = (*jobs)[size_t(idx)];
             const auto &token = job.cancellation;
+            // Queued-GUI delivery contract (ASan 2026-12-19): the engine may
+            // run this callback on any TBB worker, so every value below is
+            // per-invocation. `label` rides into the queued callable as its
+            // own QString reference (a copy of the callback-local string --
+            // no throttler state is involved), so the GUI thread always sees
+            // a stable value and the cancellation/generation filters stay
+            // exactly as before.
             auto progressCb = [receiver, completed, total, request, token](int p, const QString &label) {
               if (!receiver || token->cancelled.load())
                 return;
@@ -1290,7 +1381,9 @@ void SliceService::completePlate(const std::shared_ptr<SliceRequest> &request,
   // Never publish a snapshot against its original numeric slot. The plate
   // can move, disappear or become stale while a completion is queued.
   const bool success = currentPlate() && out.errorText.isEmpty();
-  if (success) {
+  if (success && request->calibrationPlates) {
+    request->pendingCalibrationResults.emplace(key, std::move(out));
+  } else if (success) {
     storePlateResult(plateIndexForResultKey(key), out);
   } else if (currentPlate()) {
     if (request->firstError.isEmpty())
@@ -1320,7 +1413,7 @@ void SliceService::completePlate(const std::shared_ptr<SliceRequest> &request,
     return true;
   };
 
-  if (request->batch && success) {
+  if (request->batch && success && !request->calibrationPlates) {
     emit resultChanged();
     publishSuccess();
   }
@@ -1344,18 +1437,37 @@ void SliceService::completePlate(const std::shared_ptr<SliceRequest> &request,
     return count;
   };
 
-  const bool anySuccess = successCount() > 0;
+  const int requestSucceeded = request->calibrationPlates
+      ? int(std::count_if(request->pendingCalibrationResults.begin(),
+                          request->pendingCalibrationResults.end(),
+                          [&](const auto &entry) {
+                            return !request->plates.value(entry.first)->cancelled.load()
+                                && plateIndexForResultKey(entry.first) >= 0;
+                          }))
+      : successCount();
+  const bool anySuccess = requestSucceeded > 0;
+  // Keep completed calibration outputs private until the whole sweep succeeds.
+  // Destroying a failed request releases its temporary outputs without making
+  // them visible to preview, report, or export consumers.
+  const bool calibrationRunFailed = request->calibrationPlates
+      && (request->cancelled || requestSucceeded < int(request->plates.size()));
+  if (request->calibrationPlates && !calibrationRunFailed) {
+    for (auto &[resultKey, output] : request->pendingCalibrationResults)
+      storePlateResult(plateIndexForResultKey(resultKey), output);
+  }
   if (request->batch) {
     const int current = projectService_->currentPlateIndex();
     setActiveResultKey(hasPlateResult(current) ? resultKeyForPlateIndex(current) : -1);
   }
-  if (request->cancelled || (!anySuccess && request->firstError.isEmpty())) {
+  if (request->cancelled || (!request->calibrationPlates && !anySuccess && request->firstError.isEmpty())) {
     sliceState_ = State::Cancelled;
     statusLabel_ = QObject::tr("Slicing cancelled");
     qInfo("[SliceService] slice cancelled print id=%d", key);
-  } else if (!anySuccess) {
+  } else if (calibrationRunFailed || !anySuccess) {
     sliceState_ = State::Error;
-    statusLabel_ = request->firstError;
+    statusLabel_ = request->firstError.isEmpty()
+        ? QObject::tr("Calibration plate slice failed")
+        : request->firstError;
     qWarning("[SliceService] slice failed print id=%d reason=%s", key, qPrintable(statusLabel_));
   } else {
     sliceState_ = State::Completed;
@@ -1379,11 +1491,28 @@ void SliceService::completePlate(const std::shared_ptr<SliceRequest> &request,
 
   if (!currentRequest())
     return;
+  if (request->calibrationPlates && !calibrationRunFailed) {
+    for (const auto &[resultKey, output] : request->pendingCalibrationResults) {
+      if (!currentRequest())
+        return;
+      const auto result = plateResults_.constFind(resultKey);
+      const int plate = plateIndexForResultKey(resultKey);
+      if (plate < 0 || result == plateResults_.cend())
+        continue;
+      const QString path = result->outputPath;
+      if (!output.validationWarningText.trimmed().isEmpty())
+        emit validateWarning(output.validationWarningText.trimmed());
+      if (currentRequest() && plateResults_.contains(resultKey))
+        emit plateSliceCompleted(plate, path);
+    }
+  }
   if (!request->batch && anySuccess && publishSuccess())
     return;
   if (!currentRequest())
     return;
-  const int succeeded = successCount();
+  // Calibration reports job outcomes even when a partial sweep was withheld.
+  // Ordinary batches re-read live state after direct signal handlers.
+  const int succeeded = request->calibrationPlates ? requestSucceeded : successCount();
   if (request->cancelled || succeeded == 0) {
     if (anySuccess) {
       sliceState_ = State::Cancelled;

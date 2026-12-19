@@ -1,5 +1,6 @@
 #pragma once
 #include "core/services/CalibrationMaterial.h"
+#include "core/services/CalibrationSliceOverlay.h"
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -300,6 +301,11 @@ private slots:
 
 private:
     void startCalibrationSlice();
+    /// PA pattern auto-split dispatch: slice every listed plate with the
+    /// armed calibration params (upstream Plater::_calib_pa_pattern creates
+    /// one plate per arrangement bed, Plater.cpp:17059-17077, and slicing
+    /// covers all plates).
+    void startCalibrationSlice(const QList<int> &plates);
     bool ownsSlice() const;
     bool ownsCalibrationModel(int mode) const;
     void rememberCalibrationModel(int mode, const QString &asset, const QString &source);
@@ -363,6 +369,17 @@ private:
     bool m_pendingCalibTowerLoad = false;
     quint64 m_runSerial = 0;
     quint64 m_sliceGeneration = 0;
+    /// Plates of the active multi-plate run (PA pattern auto-split). Empty
+    /// for the historical single-plate flow: sliceFinished keeps its legacy
+    /// meaning there. A multi-plate run completes through sliceAllCompleted;
+    /// per-plate sliceFinished signals and any plateSliceFailed fail or
+    /// finish the whole run.
+    QList<int> m_runPlates;
+    /// The run's stable logical-bed assignment, planned once per PA pattern
+    /// run and forwarded to every plate's slice job (no per-job
+    /// re-arrangement). Planned again on every start - including retries -
+    /// so the assignment always matches the current combination.
+    OWzx::PaPatternPlan m_runPatternPlan;
     // One live calibration scene. The resource selects the geometry; the
     // project token identifies this import even after its temporary file is gone.
     struct CalibrationModel {
@@ -371,6 +388,9 @@ private:
         QString source;
         quint64 objectId = 0;
         quint64 fingerprint = 0;
+        /// Plates the calibration scene spans (1 = the historical single
+        /// scene; PA pattern auto-split records one handle plate per bed).
+        int plateCount = 1;
     } m_model;
     QMetaObject::Connection m_modelEdited;
     /// Phase 241 (PAGE-03): selected Flow Rate pass (1=coarse pass1, 2=fine

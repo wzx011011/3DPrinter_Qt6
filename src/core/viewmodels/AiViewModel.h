@@ -8,7 +8,7 @@
 //
 // Message entry shape (QVariantMap):
 //   kind: "user" | "assistant" | "thinking" | "tool" | "permission" | "error"
-//         | "cad_stage"
+//         | "cad_stage" | "photo_consent" | "photo_diagnosis" | "slice_doctor"
 //   text: user/assistant/error/thinking message text
 //   streaming: bool (true while assistantDelta tokens are arriving)
 //   collapsed: bool (thinking card folded to a one-line "thought for Xs")
@@ -29,6 +29,30 @@
 //     "dismissed") plus the CadParametricService::stagedBuildCard payload
 //     (name, engine, sizeMm, watertight, fitsBed, thumbnail, buildStepCount,
 //     targetPlateIndex). Resolutions patch the row in place via dataChanged.
+//   photo_consent rows (打印失败照片排障, informed submission):
+//     consentId / state ("pending" | "submitted" | "cancelled") + the
+//     PhotoDiagnosisService disclosure payload (fileName, widthPx, heightPx,
+//     sentWidthPx, sentHeightPx, payloadBytes, previewUrl, targetHost).
+//     Confirming submits exactly the disclosed photo; cancelling sends
+//     nothing.
+//   photo_diagnosis rows (structured vision result):
+//     diagId / state ("analyzing" | "done" | "failed" | "cancelled") / note /
+//     fileName / previewUrl / errorKind / errorMessage / retryable + the
+//     PhotoDiagnosisService result payload under "result" (structured,
+//     summary, confidence, imageFindings, moreData, parameterChanges, limits,
+//     rawText, model, elapsedMs).
+//   slice_doctor rows (切片医生 confirmation card for PROPOSED parameter
+//     changes; nothing is written until the user applies them):
+//     doctorId / state ("pending" | "applied" | "partial" | "failed" |
+//     "dismissed" | "undone" surfaces as "pending" again) / summary /
+//     changes (QVariantList of {key, tier, current, suggested, reason,
+//     baseline, checked, applied, resultText}). Apply routes the WHOLE
+//     accepted batch through DoctorConfigTransaction: explicit confirmation,
+//     live-context re-validation (stale baselines refuse the batch), atomic
+//     cross-tier commit with rollback, and one-step undo (undoDoctorChanges).
+//   (切片医生 Before/After 离线报告不再是对话行：它们由 SliceDoctorController
+//     发布到独立的 SliceDoctorViewModel，AI 关闭/对话清除不影响它们——
+//     职责拆分见 docs/ai-control.md。)
 //
 // The transcript lives in AiMessageListModel (QAbstractListModel). Streaming
 // token deltas (assistant text, thinking, tool draft progress) update the
@@ -65,8 +89,12 @@
 
 #include "core/ai/NativeAiAgentRuntime.h"
 
+class ConfigViewModel;
+
 namespace OWzx {
 class CadParametricService;
+class PhotoDiagnosisService;
+class SliceDoctorViewModel;
 }
 
 // QAbstractListModel view of the chat transcript. One QVariantMap entry per
@@ -135,33 +163,73 @@ class AiViewModel final : public QObject {
   Q_PROPERTY(QAbstractListModel *messageModel READ messageModel CONSTANT)
   Q_PROPERTY(int messageCount READ messageCount NOTIFY messageCountChanged)
   Q_PROPERTY(QVariantList suggestionPrompts READ suggestionPrompts NOTIFY suggestionPromptsChanged)
+  // 切片医生离线报告（职责拆分）：本视图模型自持 SliceDoctorViewModel
+  // （子 QObject），独立于 AI 生命周期，关闭 AI/清除对话不影响；QML 侧
+  // 经它渲染离线报告。
+  Q_PROPERTY(QObject *sliceDoctorReports READ sliceDoctorReports CONSTANT)
   Q_PROPERTY(bool busy READ busy NOTIFY statusChanged)
   Q_PROPERTY(bool available READ available NOTIFY statusChanged)
   Q_PROPERTY(bool enabled READ enabled NOTIFY statusChanged)
   Q_PROPERTY(bool installed READ installed CONSTANT)
+  // Honest photo-troubleshoot entry gate (打印失败照片排障): true only when a
+  // photo service is wired, the assistant is enabled and the configured
+  // backend reports VisionReady. The QML entry hides otherwise; prepare
+  // refuses with a translated reason for every other state.
+  Q_PROPERTY(bool photoTroubleshootCapable READ photoTroubleshootCapable NOTIFY statusChanged)
   // Live activity relay from NativeAiAgentRuntime (phase/text/current round)
   // for the header subtitle and the bottom live activity bar.
   Q_PROPERTY(QString activityPhase READ activityPhase NOTIFY activityChanged)
   Q_PROPERTY(QString activityText READ activityText NOTIFY activityChanged)
   Q_PROPERTY(int turnDepth READ turnDepth NOTIFY activityChanged)
+  // Per-request deep-thinking control (docs/ai-control.md): sticky selector
+  // applied at every send until changed. String API keeps QML free of magic
+  // ints: "auto" = model default (GLM Flash stays fast, Claude keeps the
+  // capped budget), "deep" = request thinking, "fast" = skip thinking.
+  // Unknown values fall back to "auto".
+  Q_PROPERTY(QString thinkingChoice READ thinkingChoice WRITE setThinkingChoice
+                 NOTIFY thinkingChoiceChanged)
+  // False when the current model/protocol has no request-side thinking
+  // control (plain models, OpenAI-compatible endpoints, CLI backends): the
+  // composer must render the explicit unsupported state, not a dead toggle.
+  Q_PROPERTY(bool thinkingSupported READ thinkingSupported NOTIFY thinkingPolicyChanged)
 
  public:
-  explicit AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent = nullptr);
+  // `photoService` injection is for tests (transport hook). When null the
+  // view model creates and owns its own PhotoDiagnosisService (child QObject)
+  // — the composition root then never touches the service directly.
+  explicit AiViewModel(OWzx::NativeAiAgentRuntime *service,
+                       OWzx::PhotoDiagnosisService *photoService = nullptr,
+                       QObject *parent = nullptr);
+
+  // Mirrors the configured AI backend into the photo service so its
+  // capability gate reports honestly even while the assistant is disabled.
+  // `protocol` is the raw settings string ("auto"/"anthropic"/"openai"/...).
+  void applyPhotoBackendSettings(const QString &baseUrl, const QString &apiKey,
+                                 const QString &model,
+                                 const QString &protocol);
 
   QVariantList messages() const;
   QAbstractListModel *messageModel() const {
     return const_cast<AiMessageListModel *>(&messageModel_);
   }
+  QObject *sliceDoctorReports() const;
+  // SliceDoctorController 的发布/结构重置入口（离线报告 → 自持存储）。
+  void publishSliceDoctorReport(const QVariantMap &card);
+  void resetSliceDoctorReports();
   int messageCount() const { return messageModel_.count(); }
   QVariantList suggestionPrompts() const;
   bool busy() const;
   bool available() const;
   bool enabled() const { return enabled_; }
   bool installed() const { return true; }
+  bool photoTroubleshootCapable() const;
   void setEnabled(bool enabled);
   QString activityPhase() const { return service_ ? service_->activityPhase() : QString(); }
   QString activityText() const { return service_ ? service_->activityText() : QString(); }
   int turnDepth() const { return service_ ? service_->turnDepth() : 0; }
+  QString thinkingChoice() const;
+  void setThinkingChoice(const QString &choice);
+  bool thinkingSupported() const;
 
   Q_INVOKABLE bool sendMessage(const QString &text);
   Q_INVOKABLE void cancelTurn();
@@ -178,6 +246,50 @@ class AiViewModel final : public QObject {
   // so ListView recycling never loses it while scrolling).
   Q_INVOKABLE void toggleEntryExpanded(int row);
 
+  // ── 打印失败照片排障 (print-failure photo troubleshoot, informed flow) ────
+  // Decodes + downscales the selected image in memory and appends a
+  // "photo_consent" card disclosing EXACTLY what a submission would send.
+  // Returns {ok, consentId?, error?}; refuses honestly (with a translated
+  // reason) when the backend cannot accept photos. Appends nothing while a
+  // chat turn is streaming (callers hide the entry when busy()).
+  Q_INVOKABLE QVariantMap preparePhotoDiagnosis(const QString &localFilePath);
+  // Submits the photo disclosed by the pending consent card: patches the
+  // consent row to "submitted", appends an "analyzing" "photo_diagnosis"
+  // card and fires the single-shot vision request. False when the consent
+  // card is not pending, a request is already running, or a chat turn is
+  // streaming (the transcript must not gain rows mid-stream).
+  Q_INVOKABLE bool confirmPhotoDiagnosis(const QString &consentId, const QString &note);
+  // Withdraws a not-yet-submitted consent card (nothing was ever sent).
+  Q_INVOKABLE void cancelPhotoConsent(const QString &consentId);
+  // Aborts an in-flight diagnosis request; the card settles to "cancelled".
+  Q_INVOKABLE void cancelPhotoDiagnosis(const QString &diagId);
+  // Re-runs the same prepared photo after a retryable failure (network/http).
+  Q_INVOKABLE void retryPhotoDiagnosis(const QString &diagId);
+  // slice_doctor card: checkbox rows keep their state in the model so ListView
+  // recycling never loses the user's selection while scrolling.
+  Q_INVOKABLE void setDoctorChangeChecked(const QString &doctorId, int index, bool checked);
+  // Applies ONLY the given change indices as ONE atomic transaction
+  // (DoctorConfigTransaction): the live context is re-validated first — any
+  // unknown/readonly key, unverifiable or moved value refuses the WHOLE
+  // batch (nothing written, per-row reason text, card stays pending so the
+  // user can adjust the selection). On success the batch lands through the
+  // settings-UI pipeline (tier-presets edits, unsaved semantics) and the
+  // pre-batch values are kept on the card for one-step undo. False when
+  // nothing was written.
+  Q_INVOKABLE bool applyDoctorChanges(const QString &doctorId, const QVariantList &indices);
+  // Single-step undo of the card's last successful apply: restores every
+  // key to its pre-batch value through the same atomic transaction. The
+  // batch is refused (state stays "applied") when any key moved since the
+  // apply — newer manual edits are never stomped. On success the card
+  // returns to "pending" with fresh baselines (the proposal can be applied
+  // again). False when nothing was reverted.
+  Q_INVOKABLE bool undoDoctorChanges(const QString &doctorId);
+  // Resolves the card without touching any setting.
+  Q_INVOKABLE void dismissDoctorChanges(const QString &doctorId);
+  // (切片医生离线报告已拆分到 SliceDoctorViewModel：它们不是对话行，
+  // 不随 AI 生命周期清除。报告卡的"请 AI 分析"按钮经 sendMessage 走
+  // 普通聊天路径，是唯一显式的 AI 动作。)
+
  signals:
   void messagesChanged();
   void messageCountChanged();
@@ -188,12 +300,36 @@ class AiViewModel final : public QObject {
   // messagesChanged: those updates go to the model row only so header
   // bindings never churn mid-stream.
   void statusChanged();
+  // Per-request deep-thinking control (docs/ai-control.md): the sticky
+  // choice changed, or the runtime's model/protocol reconfiguration changed
+  // the capability class (supported <-> unsupported).
+  void thinkingChoiceChanged();
+  void thinkingPolicyChanged();
 
  private:
   // CAD staging backend behind the cad_stage cards (resolved through the
   // agent runtime's tool registry; null when the registry/headless host has
   // no parametric CAD service wired).
   OWzx::CadParametricService *cadParametricService() const;
+  // Config backend for the slice-doctor transaction (tier resolution,
+  // effective reads, atomic batch writes); null in headless constructions.
+  ConfigViewModel *doctorConfigViewModel() const;
+  // 对话生命周期契约（docs/ai-control.md）：关闭 AI 即关闭并清除对话。
+  // clearConversation 丢弃转录并取消在途照片分析；之后的迟到助手回调
+  // （runtimeReady/assistantDelta/tool 卡片/permission/error）被
+  // conversationClosed_ 守卫丢弃，不得重新污染转录。离线切片医生报告
+  // 走独立的 SliceDoctorViewModel，不经这里、不受清除影响。
+  void clearConversation();
+  bool conversationClosed() const { return conversationClosed_; }
+  // Row lookup for id-carrying cards (photo_consent / photo_diagnosis /
+  // slice_doctor); -1 when absent. Matches newest-first like every other
+  // transcript scan.
+  int rowOfCard(const QString &kind, const QString &idKey, const QString &id) const;
+  // PhotoDiagnosisService outcome handlers: settle the analyzing card in
+  // place, then open a slice_doctor confirmation card when the model
+  // proposed parameter changes.
+  void onPhotoDiagnosisFinished(const QVariantMap &result);
+  void onPhotoDiagnosisFailed(const QVariantMap &failure);
   void appendEntry(const QVariantMap &entry);
   void finalizeStreamingBubble();
   // Collapses the active streaming thinking row (auto-called at every turn
@@ -225,6 +361,15 @@ class AiViewModel final : public QObject {
   static constexpr int kDeltaSyncFlushChars = 64;
 
   OWzx::NativeAiAgentRuntime *service_ = nullptr;
+  OWzx::PhotoDiagnosisService *photoService_ = nullptr;
+  // Set only when the ctor created the photo service itself (child QObject;
+  // lifetime rides the QObject parent chain — never deleted here).
+  OWzx::PhotoDiagnosisService *ownedPhotoService_ = nullptr;
+  // Stable card ids ("photo-consent-N" / "photo-diag-N" / "slice-doctor-N"
+  // / "slice-report-N" — the report id arrives inside the controller's
+  // payload; the counter below only guards uniqueness).
+  int m_nextPhotoCardId = 0;
+  int m_nextDoctorCardId = 0;
   AiMessageListModel messageModel_;
   bool enabled_ = false;
   QTimer deltaFlushTimer_;
@@ -233,4 +378,9 @@ class AiViewModel final : public QObject {
   QString pendingDraftId_;
   int pendingDraftBytes_ = -1; // < 0: no draft progress pending
   QString pendingDraftPreview_;
+  // 关闭 AI 后置位：对话已清除，迟到的助手回调一律丢弃。（追加在类尾，
+  // 不改变既有成员的偏移——树上已编译 TU 的内联访问器依赖旧偏移。）
+  bool conversationClosed_ = false;
+  // 切片医生离线报告存储（自持子对象，见 sliceDoctorReports）。
+  OWzx::SliceDoctorViewModel *doctorStore_ = nullptr;
 };

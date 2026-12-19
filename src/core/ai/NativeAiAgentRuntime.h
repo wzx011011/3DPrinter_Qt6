@@ -101,6 +101,32 @@ public:
   AiApiProtocol resolvedProtocol() const;
   QUrl resolvedEndpointUrl() const;
 
+  // ── Per-request deep-thinking control (docs/ai-control.md) ─────────────
+  // User-facing per-request choice. ModelDefault keeps the established
+  // per-family behavior (GLM Flash stays fast, Anthropic extended-thinking
+  // models keep the capped budget); Enabled/Disabled override it for every
+  // model call of the next user turn. The sticky value is captured at
+  // sendMessage() time, so a change made mid-turn never rewrites an
+  // in-flight agent loop.
+  enum class ThinkingChoice { ModelDefault, Enabled, Disabled };
+  // Model-side capability class driving payload policy, replay policy and
+  // the UI state:
+  //   Toggle      - Zhipu GLM reasoning families on the Anthropic-compatible
+  //                 endpoint: an explicit {"type":"enabled"/"disabled"} flag
+  //                 works, budget_tokens is ignored by their proxy.
+  //   Budgeted    - Anthropic extended-thinking models: budget_tokens
+  //                 honored.
+  //   Unsupported - plain models, OpenAI-compatible chat completions (no
+  //                 thinking wire config in this runtime) and local CLI
+  //                 backends (the CLI owns its reasoning behavior): every
+  //                 request-side thinking control is a no-op there and the
+  //                 UI must show the explicit unsupported state.
+  enum class ThinkingCapability { Unsupported, Toggle, Budgeted };
+  static ThinkingCapability thinkingCapabilityForModel(const QString &model);
+  ThinkingCapability thinkingCapability() const;
+  ThinkingChoice thinkingChoice() const;
+  void setThinkingChoice(ThinkingChoice choice);
+
   bool running() const { return m_running; }
   bool busy() const { return m_busy; }
   bool configured() const;
@@ -134,6 +160,10 @@ signals:
   void turnFinished(bool isError, int durationMs, const QString &sessionId);
   void chatError(const QString &message);
   void activityChanged();
+  // Model/protocol reconfigured: the deep-thinking capability class may have
+  // changed, so the chat composer must refresh its control state (enabled /
+  // unsupported, per-choice labels).
+  void thinkingPolicyChanged();
 
 private:
   struct ConversationTurn
@@ -176,13 +206,18 @@ private:
   // parsers so thinking/text/tool-draft signals behave identically.
   SseStreamCallbacks streamCallbacksForToken(quint64 token);
   QByteArray buildRequestPayload(AiApiProtocol proto) const;
-  // Per-model thinking policy for Anthropic-protocol requests. Enabled =
-  // send thinking:{type:enabled, budget_tokens:2048} and replay prior
-  // thinking blocks; Disabled = send thinking:{type:disabled} (no budget)
-  // and never replay thinking blocks; Omit = no "thinking" key and no
-  // replay. See thinkingModeForModel() for the per-family mapping.
+  // Internal wire policy for Anthropic-protocol requests, derived from the
+  // public capability class and the per-request choice (see above). Enabled
+  // = send a thinking config (budget only on Budgeted models) and replay
+  // prior thinking blocks; Disabled = suppress thinking and never replay;
+  // Omit = no "thinking" key and no replay.
   enum class ThinkingMode { Omit, Disabled, Enabled };
   ThinkingMode thinkingModeForModel() const;
+  // True when this request must replay stored assistant thinking blocks:
+  // Budgeted models with thinking Enabled (Anthropic requires the echo for
+  // its multi-turn tool loop; the GLM proxy regenerates reasoning fresh,
+  // and providers reject or ignore blocks while thinking is off).
+  bool thinkingReplayActive() const;
   QJsonArray buildAnthropicTools() const;
   QJsonArray buildOpenAiTools() const;
   QJsonArray buildAnthropicMessages() const;
@@ -222,6 +257,12 @@ private:
   RequestSender m_testSender;
   CliProcessRunner m_testCliRunner;
   Config m_config;
+  // Sticky per-request deep-thinking choice (chat composer control, see
+  // ThinkingChoice above); ModelDefault preserves the per-family defaults.
+  ThinkingChoice m_thinkingChoice = ThinkingChoice::ModelDefault;
+  // m_thinkingChoice captured at sendMessage() time; governs every model
+  // call of that user turn (agent rounds share one request policy).
+  ThinkingChoice m_activeThinkingChoice = ThinkingChoice::ModelDefault;
 
   bool m_running = false;
   bool m_busy = false;

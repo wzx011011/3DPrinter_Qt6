@@ -36,9 +36,10 @@ import OWzx
 // src/). Implemented instead of documented-but-dead: Space -> command
 // palette (main.qml) and "?" -> this dialog (main.qml).
 // Deleted by U2 (rows that named a key with no distinct behavior --
-// per-row comments cite the code): Shift+A, H, E, the gizmo 1mm-snap
-// modifier, the Objects List rename pair and the Preview Up/Down /
-// Ctrl+wheel slider rows.
+// per-row comments cite the code): Shift+A, H, E, the Objects List rename
+// pair and the Preview Up/Down / Ctrl+wheel slider rows. The gizmo 1mm-snap
+// modifier row was also U2-deleted and is restored with its implementation
+// (the Shift 1mm move-gizmo drag, see toolbarShortcuts).
 
 CxDialog {
     id: root
@@ -188,12 +189,12 @@ CxDialog {
     // (cpp:45-49 + cpp:67-71).
     readonly property var toolbarShortcuts: [
         { key: "Esc", desc: qsTr("Deselect All") },
-        // U2: upstream's bare "Shift" row "Move: press to snap by 1mm"
-        // (KBShortcutsDialog.cpp:279) is not implemented here -- the move
-        // gizmo chain applies raw deltas (RhiViewport emits
-        // gizmoMoveRequested unquantized and no Shift branch exists in the
-        // drag path), so the row is dropped instead of documenting a dead
-        // modifier.
+        // Restored with the implementation (was deleted by U2 as a dead
+        // modifier): the move-gizmo drag quantizes the drag-start-relative
+        // projection to 1 mm while Shift is held (RhiViewport move-drag
+        // branch mirroring GLGizmoMove3D::calc_projection; upstream
+        // { shift, left_button } row, KBShortcutsDialog.cpp:202).
+        { key: "Shift+Left mouse", desc: qsTr("Move: press to snap by 1mm") },
         { key: "Ctrl+Mouse wheel", desc: qsTr("Support/Color Painting: adjust pen radius") },
         { key: "Alt+Mouse wheel", desc: qsTr("Support/Color Painting: adjust section position") }
     ]

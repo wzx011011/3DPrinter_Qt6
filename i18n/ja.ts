@@ -1706,13 +1706,21 @@
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/ThemeViewModel.cpp" line="384" />
-            <source>发现新版本 %1，请到项目发布页下载。</source>
-            <translation>新規 バージョン %1 見つかりました; ダウンロード それ から  プロジェクト releases page.</translation>
+            <source>发现新版本 %1（当前版本 %2），请到项目发布页下载。</source>
+            <translation>新しいバージョン %1 があります（現在のバージョン %2）。プロジェクトのリリースページからダウンロードしてください。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/ThemeViewModel.cpp" line="385" />
             <source>当前已是最新版本（%1）。</source>
             <translation>あなた です オン  latest バージョン (%1).</translation>
+        </message>
+        <message>
+            <source>发布源暂无可比较的版本。</source>
+            <translation>リリースソースには比較可能なバージョンがまだありません。</translation>
+        </message>
+        <message>
+            <source>发现新版本 %1（预发布，当前版本 %2），请到项目发布页下载。</source>
+            <translation>新しいバージョン %1（プレリリース）があります（現在のバージョン %2）。プロジェクトのリリースページからダウンロードしてください。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/ThemeViewModel.cpp" line="414" />
@@ -3857,6 +3865,446 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
             <source>已暂不放入</source>
             <translation>今は置かない設定にしました</translation>
         </message>
+        <message>
+            <source>AI 正在回复当前对话，结束后即可提交。</source>
+            <translation>AI が現在の会話に返信中です。終わり次第送信できます。</translation>
+        </message>
+        <message>
+            <source>G-code</source>
+            <translation>G-code</translation>
+        </message>
+        <message>
+            <source>不会提交：工程文件、G-code、设备数据或其他文件；除本次分析外不做其他用途。</source>
+            <translation>送信しないもの：プロジェクトファイル、G-code、デバイスデータ、その他のファイル。今回の解析以外には使用しません。</translation>
+        </message>
+        <message>
+            <source>以上改动尚未生效，请在下方“切片医生”确认卡中逐项审批。</source>
+            <translation>これらの変更はまだ有効ではありません。下の「スライスドクター」確認カードで項目ごとに承認してください。</translation>
+        </message>
+        <message>
+            <source>全部改动应用失败，参数未变化。</source>
+            <translation>すべての変更の適用に失敗しました。パラメータは変更されていません。</translation>
+        </message>
+        <message>
+            <source>全部放弃</source>
+            <translation>すべて破棄</translation>
+        </message>
+        <message>
+            <source>其他</source>
+            <translation>その他</translation>
+        </message>
+        <message>
+            <source>分析不会自动修改任何参数；建议的参数调整将在“切片医生”确认卡中逐项审批后才会生效。</source>
+            <translation>解析がパラメータを自動的に変更することはありません。提案された調整は「スライスドクター」確認カードで項目ごとに承認されて初めて有効になります。</translation>
+        </message>
+        <message>
+            <source>分析中…</source>
+            <translation>解析中…</translation>
+        </message>
+        <message>
+            <source>分析失败</source>
+            <translation>解析に失敗しました</translation>
+        </message>
+        <message>
+            <source>切片医生 · 参数变更确认</source>
+            <translation>スライスドクター · パラメータ変更の確認</translation>
+        </message>
+        <message>
+            <source>发送目标：%1</source>
+            <translation>送信先：%1</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>キャンセル</translation>
+        </message>
+        <message>
+            <source>响应无法解析</source>
+            <translation>応答を解析できませんでした</translation>
+        </message>
+        <message>
+            <source>图像可确认</source>
+            <translation>画像から確認できること</translation>
+        </message>
+        <message>
+            <source>图片文件 (*.jpg *.jpeg *.png *.webp *.bmp *.gif)</source>
+            <translation>画像ファイル (*.jpg *.jpeg *.png *.webp *.bmp *.gif)</translation>
+        </message>
+        <message>
+            <source>将提交：这张照片（已压缩重编码）和一条固定的排障提示词。</source>
+            <translation>送信する内容：この写真（再圧縮・再エンコード済み）と固定のトラブルシューティング用プロンプト。</translation>
+        </message>
+        <message>
+            <source>将提交：这张照片（已压缩重编码）和一条固定的排障提示词到 %1。</source>
+            <translation>送信する内容：この写真（再圧縮・再エンコード済み）と固定のトラブルシューティング用プロンプトを %1 へ。</translation>
+        </message>
+        <message>
+            <source>已取消本次分析。</source>
+            <translation>この解析はキャンセルされました。</translation>
+        </message>
+        <message>
+            <source>已取消，未发送任何数据</source>
+            <translation>キャンセル済み — データは送信されていません</translation>
+        </message>
+        <message>
+            <source>已应用全部所选参数改动（%1 项）。</source>
+            <translation>選択したパラメータ変更をすべて適用しました（%1 件）。</translation>
+        </message>
+        <message>
+            <source>已应用部分改动，其余失败；详情见各行结果。</source>
+            <translation>一部の変更は適用され、残りは失敗しました。詳細は各行の結果を参照してください。</translation>
+        </message>
+        <message>
+            <source>已提交分析</source>
+            <translation>解析を送信しました</translation>
+        </message>
+        <message>
+            <source>已放弃全部建议，未改动任何参数。</source>
+            <translation>提案をすべて破棄しました。パラメータは変更されていません。</translation>
+        </message>
+        <message>
+            <source>应用所选</source>
+            <translation>選択を適用</translation>
+        </message>
+        <message>
+            <source>应用所选（%1）</source>
+            <translation>選択を適用（%1）</translation>
+        </message>
+        <message>
+            <source>建议参数调整（未生效）</source>
+            <translation>推奨パラメータ調整（未適用）</translation>
+        </message>
+        <message>
+            <source>当前模型端点不支持图像输入</source>
+            <translation>現在のモデルエンドポイントは画像入力に対応していません</translation>
+        </message>
+        <message>
+            <source>当前配置不支持照片分析</source>
+            <translation>現在の設定は写真解析に対応していません</translation>
+        </message>
+        <message>
+            <source>待确认</source>
+            <translation>確認待ち</translation>
+        </message>
+        <message>
+            <source>所有文件 (*)</source>
+            <translation>すべてのファイル (*)</translation>
+        </message>
+        <message>
+            <source>打印历史</source>
+            <translation>印刷履歴</translation>
+        </message>
+        <message>
+            <source>提交分析</source>
+            <translation>解析を送信</translation>
+        </message>
+        <message>
+            <source>服务返回错误</source>
+            <translation>サービスがエラーを返しました</translation>
+        </message>
+        <message>
+            <source>本次分析未完成。</source>
+            <translation>この解析は完了しませんでした。</translation>
+        </message>
+        <message>
+            <source>本次未提出参数修改建议。</source>
+            <translation>今回はパラメータ変更の提案はありませんでした。</translation>
+        </message>
+        <message>
+            <source>模型未返回结构化诊断，以下为原文（仅供参考）：</source>
+            <translation>モデルは構造化された診断を返しませんでした。以下に原文を表示します（参考のみ）：</translation>
+        </message>
+        <message>
+            <source>正在按约定结构分析照片（仅提交了确认过的这张照片）…</source>
+            <translation>合意した構造で写真を解析しています（送信したのは確認済みのこの写真だけです）…</translation>
+        </message>
+        <message>
+            <source>照片只能确认照片可见的缺陷；层高、温度等根因需按结果提示补充 G-code 或设备数据。</source>
+            <translation>写真で確認できるのは写真に写る欠陥だけです。層高や温度などの根本原因には、結果の指示に従って G-code やデバイスデータの追加が必要です。</translation>
+        </message>
+        <message>
+            <source>照片排障</source>
+            <translation>写真トラブルシューティング</translation>
+        </message>
+        <message>
+            <source>照片排障 · 提交确认</source>
+            <translation>写真トラブルシューティング · 送信確認</translation>
+        </message>
+        <message>
+            <source>确认后才会写入当前工艺参数（与设置页同一管线）；不确认不会改动任何设置。</source>
+            <translation>変更は確認後にのみ現在のプロセスパラメータへ書き込まれます（設定ページと同じ経路）。確認しなければ何も変更されません。</translation>
+        </message>
+        <message>
+            <source>结果仅供参考，不会自动修改任何参数。</source>
+            <translation>結果は参考用です。パラメータが自動的に変更されることはありません。</translation>
+        </message>
+        <message>
+            <source>网络错误</source>
+            <translation>ネットワークエラー</translation>
+        </message>
+        <message>
+            <source>置信度：中</source>
+            <translation>信頼度：中</translation>
+        </message>
+        <message>
+            <source>置信度：低</source>
+            <translation>信頼度：低</translation>
+        </message>
+        <message>
+            <source>置信度：高</source>
+            <translation>信頼度：高</translation>
+        </message>
+        <message>
+            <source>能力边界</source>
+            <translation>能力の限界</translation>
+        </message>
+        <message>
+            <source>补充照片</source>
+            <translation>追加写真</translation>
+        </message>
+        <message>
+            <source>设备数据</source>
+            <translation>デバイスデータ</translation>
+        </message>
+        <message>
+            <source>选择一张打印失败照片，确认提交内容后再分析</source>
+            <translation>印刷失敗の写真を選び、送信内容を確認してから解析してください</translation>
+        </message>
+        <message>
+            <source>选择打印失败照片</source>
+            <translation>印刷失敗の写真を選択</translation>
+        </message>
+        <message>
+            <source>重试</source>
+            <translation>再試行</translation>
+        </message>
+        <message>
+            <source>需 G-code / 设备数据确认</source>
+            <translation>G-code / デバイスデータによる確認が必要</translation>
+        </message>        <message>
+            <source> · 切前体检</source>
+            <translation> · 切片前チェック</translation>
+        </message>        <message>
+            <source> · 切后审计</source>
+            <translation> · スライス後監査</translation>
+        </message>        <message>
+            <source> · 手动体检</source>
+            <translation> · 手動チェック</translation>
+        </message>        <message>
+            <source>内部桥接流速非正</source>
+            <translation>内部ブリッジ流速が正でない</translation>
+        </message>        <message>
+            <source>切前体检</source>
+            <translation>切片前チェック</translation>
+        </message>        <message>
+            <source>切后审计</source>
+            <translation>スライス後監査</translation>
+        </message>        <message>
+            <source>切片医生 · 切前/切后报告</source>
+            <translation>スライスドクター · 切片前後レポート</translation>
+        </message>        <message>
+            <source>切片未完成：%1</source>
+            <translation>スライスが完了していません：%1</translation>
+        </message>        <message>
+            <source>另有 %1 项发现未展示（按行号截断）。</source>
+            <translation>他 %1 件の発見は表示されていません（行番号で切り捨て）。</translation>
+        </message>        <message>
+            <source>喷嘴直径无效</source>
+            <translation>ノズル直径が無効</translation>
+        </message>        <message>
+            <source>存在倾倒风险</source>
+            <translation>転倒リスクあり</translation>
+        </message>        <message>
+            <source>存在未支撑悬垂</source>
+            <translation>未サポートのオーバーハングあり</translation>
+        </message>        <message>
+            <source>存在薄壁</source>
+            <translation>薄壁あり</translation>
+        </message>        <message>
+            <source>存在长桥接</source>
+            <translation>長いブリッジあり</translation>
+        </message>        <message>
+            <source>层高无效</source>
+            <translation>層高が無効</translation>
+        </message>        <message>
+            <source>层高超出机型限值</source>
+            <translation>層高が機種の上限を超えています</translation>
+        </message>        <message>
+            <source>层高超过喷嘴直径</source>
+            <translation>層高がノズル直径を超えています</translation>
+        </message>        <message>
+            <source>已应用全部所选参数改动（%1 项），可一键撤销。</source>
+            <translation>選択したパラメータ変更をすべて適用しました（%1 件）。ワンクリックで取り消せます。</translation>
+        </message>        <message>
+            <source>已过期：</source>
+            <translation>期限切れ：</translation>
+        </message>        <message>
+            <source>当前模型或后端协议不支持深度思考控制</source>
+            <translation>現在のモデルまたはバックエンドプロトコルは深度思考制御に対応していません</translation>
+        </message>        <message>
+            <source>快速</source>
+            <translation>高速</translation>
+        </message>        <message>
+            <source>快速回答</source>
+            <translation>高速回答</translation>
+        </message>        <message>
+            <source>快速回答已选：后续请求跳过深度思考</source>
+            <translation>高速回答を選択中：以降のリクエストは深度思考をスキップします</translation>
+        </message>        <message>
+            <source>思考：%1</source>
+            <translation>思考：%1</translation>
+        </message>        <message>
+            <source>思考：不支持</source>
+            <translation>思考：非対応</translation>
+        </message>        <message>
+            <source>撤销本次应用</source>
+            <translation>この適用を取り消す</translation>
+        </message>        <message>
+            <source>最大体积速度过低</source>
+            <translation>最大体積速度が低すぎます</translation>
+        </message>        <message>
+            <source>未发现异常项</source>
+            <translation>異常は見つかりませんでした</translation>
+        </message>        <message>
+            <source>未发现风险项</source>
+            <translation>リスク項目は見つかりませんでした</translation>
+        </message>        <message>
+            <source>本批改动被拒绝，参数未变化；详见各行原因。</source>
+            <translation>このバッチは拒否され、パラメータは変更されていません。詳細は各行の理由を参照してください。</translation>
+        </message>        <message>
+            <source>本次未执行切前体检</source>
+            <translation>今回は切片前チェックを実行していません</translation>
+        </message>        <message>
+            <source>本次未执行切后审计</source>
+            <translation>今回はスライス後監査を実行していません</translation>
+        </message>        <message>
+            <source>桥接流速非正</source>
+            <translation>ブリッジ流速が正でない</translation>
+        </message>        <message>
+            <source>桥接线宽无效</source>
+            <translation>ブリッジ押出幅が無効</translation>
+        </message>        <message>
+            <source>流量超过最大体积速度</source>
+            <translation>流量が最大体積速度を超えています</translation>
+        </message>        <message>
+            <source>深度</source>
+            <translation>深度</translation>
+        </message>        <message>
+            <source>深度思考</source>
+            <translation>深度思考</translation>
+        </message>        <message>
+            <source>深度思考已选：后续请求将开启深度思考</source>
+            <translation>深度思考を選択中：以降のリクエストで深度思考を有効にします</translation>
+        </message>        <message>
+            <source>确认后整批原子写入全局工艺参数（与设置页同一管线）；任一行无效或已过期会拒绝整批，未确认不改动任何设置。应用后可一键撤销。</source>
+            <translation>確認後にバッチ全体をグローバルプロセスパラメータへ原子的に書き込みます（設定ページと同じ経路）。無効または期限切れの行が一つでもあればバッチ全体を拒否し、確認しない限り設定は変更されません。適用後はワンクリックで取り消せます。</translation>
+        </message>        <message>
+            <source>线宽低于层高</source>
+            <translation>押出幅が層高より小さい</translation>
+        </message>        <message>
+            <source>线宽过大</source>
+            <translation>押出幅が大きすぎます</translation>
+        </message>        <message>
+            <source>网格几何无效</source>
+            <translation>メッシュ幾何が無効</translation>
+        </message>        <message>
+            <source>耗材流速比非正</source>
+            <translation>フィラメント流量比が正でない</translation>
+        </message>        <message>
+            <source>耗材直径无效</source>
+            <translation>フィラメント直径が無効</translation>
+        </message>        <message>
+            <source>请 AI 分析</source>
+            <translation>AI に解析させる</translation>
+        </message>        <message>
+            <source>超出可打印区域</source>
+            <translation>印刷可能領域の外</translation>
+        </message>        <message>
+            <source>超出可打印高度</source>
+            <translation>印刷可能高さを超えています</translation>
+        </message>        <message>
+            <source>跟随模型默认</source>
+            <translation>モデル既定に従う</translation>
+        </message>        <message>
+            <source>跟随模型默认：GLM 默认快速回答，Claude 扩展思考带预算</source>
+            <translation>モデル既定に従う：GLM は既定で高速回答、Claude は予算付き拡張思考</translation>
+        </message>        <message>
+            <source>违规 %1 · 待核实 %2 · 警告 %3 · 共 %4 层</source>
+            <translation>違反 %1 · 要確認 %2 · 警告 %3 · 全 %4 層</translation>
+        </message>        <message>
+            <source>错误 %1 · 警告 %2 · 建议 %3 · 待确认 %4</source>
+            <translation>エラー %1 · 警告 %2 · 提案 %3 · 要確認 %4</translation>
+        </message>        <message>
+            <source>首层层高无效</source>
+            <translation>初層の層高が無効</translation>
+        </message>        <message>
+            <source>首层接触面过小</source>
+            <translation>初層の接触面積が小さすぎます</translation>
+        </message>        <message>
+            <source>默认</source>
+            <translation>デフォルト</translation>
+        </message>        <message>
+            <source>（第 %1 行）</source>
+            <translation>（%1 行目）</translation>
+        </message>        <message>
+            <source>本盘体检为切片完成后补测；若切片期间有改动，可能与本次切片不完全对应。</source>
+            <translation>このプリント盤のチェックはスライス完了後の補測です。スライス中に変更があった場合、今回のスライスと完全に対応しないことがあります。</translation>
+        </message>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
     </context>
     <context>
         <name>CloneDialog</name>
@@ -7427,8 +7875,8 @@ then 入力 それ below.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/HomePage.qml" line="1072" />
-            <source>版本 2.4.0-dev  |  Qt %1  |  EmberSlice</source>
-            <translation>バージョン 2.4.0-dev  |  Qt %1  |  EmberSlice</translation>
+            <source>版本 %1  |  Qt %2  |  EmberSlice</source>
+            <translation>バージョン %1  |  Qt %2  |  EmberSlice</translation>
         </message>
         <message>
             <source>设备屏幕上显示的 PIN 码</source>
@@ -7843,6 +8291,10 @@ then 入力 それ below.</translation>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/KBShortcutsDialog.qml" line="233" />
             <source>Switch between Prepare/Preview</source>
             <translation>切り替え between Prepare/プレビュー</translation>
+        </message>
+        <message>
+            <source>Move: press to snap by 1mm</source>
+            <translation>1mm単位で移動</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/KBShortcutsDialog.qml" line="196" />
@@ -10041,6 +10493,80 @@ Instead の considering それら として multiple オブジェクト, should 
         </message>
     </context>
     <context>
+        <name>OWzx::PhotoDiagnosisService</name>
+        <message>
+            <source>AI 助手尚未配置可用的 HTTP(S) 端点，无法进行照片分析。</source>
+            <translation>AI アシスタントに利用可能な HTTP(S) エンドポイントが設定されておらず、写真解析を行えません。</translation>
+        </message>
+        <message>
+            <source>AI 服务返回了空白响应，未包含任何诊断内容。</source>
+            <translation>AI サービスが空の応答を返し、診断内容が含まれていません。</translation>
+        </message>
+        <message>
+            <source>AI 服务返回了错误响应。</source>
+            <translation>AI サービスがエラー応答を返しました。</translation>
+        </message>
+        <message>
+            <source>图片尺寸过大（%1×%2 像素），请缩小后重试。</source>
+            <translation>画像サイズが大きすぎます（%1×%2 ピクセル）。縮小してから再試行してください。</translation>
+        </message>
+        <message>
+            <source>图片文件过大（超过 64 MB），请压缩后重试。</source>
+            <translation>画像ファイルが大きすぎます（64 MB 超）。圧縮してから再試行してください。</translation>
+        </message>
+        <message>
+            <source>图片编码失败，请换一张图片重试。</source>
+            <translation>画像のエンコードに失敗しました。別の画像で再試行してください。</translation>
+        </message>
+        <message>
+            <source>已取消本次照片分析。</source>
+            <translation>この写真解析はキャンセルされました。</translation>
+        </message>
+        <message>
+            <source>当前 AI 后端为本机命令行模式（纯文本传输），无法提交照片。请在偏好设置中改用 HTTP(S) 端点后再试。</source>
+            <translation>現在の AI バックエンドはローカル CLI モード（テキスト専用転送）のため、写真を送信できません。環境設定で HTTP(S) エンドポイントに切り替えてから再試行してください。</translation>
+        </message>
+        <message>
+            <source>无法解码该图片（%1）。请改用 JPG/PNG 等常见格式。</source>
+            <translation>画像をデコードできませんでした（%1）。JPG/PNG などの一般的な形式を使用してください。</translation>
+        </message>
+        <message>
+            <source>无法读取所选文件，请重新选择图片。</source>
+            <translation>選択したファイルを読み取れませんでした。画像を選び直してください。</translation>
+        </message>
+        <message>
+            <source>没有待提交的照片，请重新选择图片。</source>
+            <translation>送信待ちの写真がありません。画像を選び直してください。</translation>
+        </message>
+        <message>
+            <source>该模型端点拒绝了图像输入（HTTP %1），本次分析未完成。可在偏好设置中更换支持视觉的模型后重试。</source>
+            <translation>モデルエンドポイントが画像入力を拒否しました（HTTP %1）。この解析は完了していません。環境設定で視覚対応モデルに切り替えてから再試行してください。</translation>
+        </message>
+        <message>
+            <source>该模型端点此前拒绝了图像输入（HTTP 400/422），本次会话内无法进行照片分析。可在偏好设置中更换模型或端点后重试。</source>
+            <translation>このエンドポイントは先ほど画像入力を拒否しました（HTTP 400/422）。このセッションでは写真解析を行えません。環境設定でモデルやエンドポイントを切り替えてから再試行してください。</translation>
+        </message>
+    </context>
+    <context>
+        <name>OWzx::SliceDoctorController</name>
+        <message>
+            <source>几何在体检后已修改</source>
+            <translation>チェック後に幾何が変更されました</translation>
+        </message>        <message>
+            <source>切片参数在体检后已修改</source>
+            <translation>チェック後にスライスパラメータが変更されました</translation>
+        </message>        <message>
+            <source>已切换到其他打印盘</source>
+            <translation>別のプリント盤に切り替えました</translation>
+        </message>        <message>
+            <source>已有更新的切片结果</source>
+            <translation>より新しいスライス結果があります</translation>
+        </message>
+
+
+
+    </context>
+    <context>
         <name>OWzx::TextureDisplacementService</name>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/TextureDisplacementService.cpp" line="88" />
@@ -11410,6 +11936,10 @@ This permanently removes the plugin folder.</source>
             <translation>クリック '確認 用 更新' へ get  latest バージョン info.</translation>
         </message>
         <message>
+            <source>通道决定检查筛选：稳定版只比较正式发布版本；测试版和开发版优先选取预发布版本，无可选预发布时按最新正式发布提示。结果以每次检查的实际返回为准。</source>
+            <translation>チャネルがチェックの対象を決めます：安定版は正式リリースのみを比較し、ベータ版と開発版はプレリリースを優先し、該当するものがなければ最新の正式リリースで通知します。結果は各チェックの実際の返答によります。</translation>
+        </message>
+                <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="91" />
             <source>通用</source>
             <translation>一般</translation>
@@ -11747,8 +12277,8 @@ This permanently removes the plugin folder.</source>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="793" />
-            <source>当前版本：2.4.0-dev (Qt6 Edition)</source>
-            <translation>現在のバージョン: 2.4.0-dev (Qt6 Edition)</translation>
+            <source>当前版本：%1 (Qt6 Edition)</source>
+            <translation>現在のバージョン: %1 (Qt6 Edition)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="797" />
@@ -14387,10 +14917,7 @@ This permanently removes the plugin folder.</source>
             <source>开启</source>
             <translation>有効化</translation>
         </message>
-        <message>
-            <source>关闭</source>
-            <translation>閉じる</translation>
-        </message>
+
         <message>
             <source>首层耗材顺序</source>
             <translation>最初の層のフィラメント順序</translation>
@@ -15102,6 +15629,33 @@ This permanently removes the plugin folder.</source>
         <message>
             <source> | %1 errors repaired</source>
             <translation> | %1 件のエラーを修復</translation>
+        </message>
+
+
+
+
+    </context>
+    <context>
+        <name>SliceDoctorPanel</name>
+        <message>
+            <source>关闭</source>
+            <translation>閉じる</translation>
+        </message>
+        <message>
+            <source>切片医生 · 离线报告</source>
+            <translation>スライスドクター · オフラインレポート</translation>
+        </message>
+        <message>
+            <source>切片医生报告（%1）</source>
+            <translation>スライスドクターレポート（%1）</translation>
+        </message>
+        <message>
+            <source>暂无离线报告。切片后会在此显示切前体检与切后审计结果。</source>
+            <translation>オフラインレポートはまだありません。スライス後、ここに切片前チェックとスライス後監査の結果が表示されます。</translation>
+        </message>
+        <message>
+            <source>查看离线切片体检与审计报告（独立于 AI 助手）</source>
+            <translation>オフラインのスライス検査・監査レポートを表示（AI アシスタントとは独立）</translation>
         </message>
     </context>
     <context>
@@ -18824,6 +19378,10 @@ Note that saving します overwrite  現在 preset.</translation>
     </context>
     <context>
         <name>QObject</name>
+        <message>
+            <source>Calibration plate slice failed</source>
+            <translation>キャリブレーション用プレートのスライスに失敗しました</translation>
+        </message>
     <message>
         <source>Update Parametric CAD</source>
         <translation>パラメトリック CAD を更新</translation>
@@ -25656,7 +26214,79 @@ ABS など反りやすい材料を使うときは、ヒートベッドの温度�
         <source>帮我建一个 2×1 Gridfinity 风格桌面收纳盒，总高 35 mm、带可调隔板与圆角内壁</source>
         <translation>高さ 35 mm の 2×1 Gridfinity 風デスク収納ボックスを作成（可動仕切り・内側フィレット付き）</translation>
     </message>
-</context>
+        <message>
+            <source>AI 正在回复，请等待当前轮结束后再提交照片。</source>
+            <translation>AI が現在の応答を生成中です。終わってから写真を送信してください。</translation>
+        </message>
+        <message>
+            <source>已应用：%1</source>
+            <translation>適用済み：%1</translation>
+        </message>
+        <message>
+            <source>已有照片分析在进行中，请稍候。</source>
+            <translation>写真の解析が実行中です。しばらくお待ちください。</translation>
+        </message>
+        <message>
+            <source>应用失败：%1</source>
+            <translation>適用に失敗しました：%1</translation>
+        </message>
+        <message>
+            <source>照片已失效，请重新选择图片。</source>
+            <translation>用意した写真は無効になりました。画像を選び直してください。</translation>
+        </message>
+        <message>
+            <source>照片排障功能在本环境不可用。</source>
+            <translation>この環境では写真トラブルシューティングを利用できません。</translation>
+        </message>
+        <message>
+            <source>请先启用并就绪 AI 助手，再使用照片排障。</source>
+            <translation>写真トラブルシューティングを使う前に、AI アシスタントを有効化して起動してください。</translation>
+        </message>        <message>
+            <source>写入失败，已整批回滚：%1</source>
+            <translation>書き込みに失敗し、バッチ全体をロールバックしました：%1</translation>
+        </message>        <message>
+            <source>参数当前值已变为 %1，建议已过期，整批未应用</source>
+            <translation>パラメータの現在値が %1 に変わったため提案は期限切れ、バッチは未適用です</translation>
+        </message>        <message>
+            <source>只读参数，无法修改：%1</source>
+            <translation>読み取り専用パラメータのため変更できません：%1</translation>
+        </message>        <message>
+            <source>已撤销，恢复为 %1</source>
+            <translation>取り消しました。%1 に戻しました</translation>
+        </message>        <message>
+            <source>建议值无法写入该参数，整批未应用：%1</source>
+            <translation>提案値をこのパラメータに書き込めず、バッチは未適用です：%1</translation>
+        </message>        <message>
+            <source>撤销失败：%1</source>
+            <translation>取り消しに失敗しました：%1</translation>
+        </message>        <message>
+            <source>撤销已拒绝，参数保持不变</source>
+            <translation>取り消しは拒否され、パラメータは変更されていません</translation>
+        </message>        <message>
+            <source>无法重验当前值（缺少基线），整批未应用</source>
+            <translation>現在値を再検証できず（ベースライン不在）、バッチは未適用です</translation>
+        </message>        <message>
+            <source>未知参数键，已拒绝：%1</source>
+            <translation>未知のパラメータキーのため拒否：%1</translation>
+        </message>        <message>
+            <source>本批存在无效或已过期的行，整批未应用</source>
+            <translation>このバッチには無効または期限切れの行があり、未適用です</translation>
+        </message>        <message>
+            <source>；注意：%1</source>
+            <translation>；注意：%1</translation>
+        </message>
+
+
+
+
+
+
+
+
+
+
+
+    </context>
     <context>
         <name>OWzx::NativeAiAgentRuntime</name>
         <message>

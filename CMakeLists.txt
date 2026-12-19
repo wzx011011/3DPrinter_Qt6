@@ -27,8 +27,20 @@ set(VCPKG_STATIC_MD_INSTALLED_DIR "E:/vcpkg/installed/x64-windows-static-md" CAC
 set(PAHO_MQTT_PREFIX "" CACHE PATH "Paho MQTT C dependency prefix")
 
 project(OWzxSlicer LANGUAGES C CXX)
+# The authoritative app version. mac-release.yml injects the release tag
+# here (-DOWZX_VERSION=<numeric tag>); everything version-bearing derives
+# from this one value: buildinfo.h (OWZX_VERSION), libslic3r_version.h
+# (SoftFever_VERSION, derived in cmake/BuildLibslic3rFromSource.cmake), the
+# GUI/CLI reported version, the update comparison baseline and the macOS
+# bundle CFBundleVersion/ShortVersionString. Regular local builds keep the
+# dev default below.
 if(NOT DEFINED OWZX_VERSION)
     set(OWZX_VERSION "2.4.0-dev")
+endif()
+if(NOT OWZX_VERSION MATCHES "^[0-9]+[.][0-9]+([.][0-9]+)?([.][0-9]+)?(-[A-Za-z0-9]+)?([+][A-Za-z0-9]+)?$")
+    message(FATAL_ERROR
+        "OWZX_VERSION must look like MAJOR.MINOR[.PATCH[.BUILD]][-suffix][+metadata], got "
+        "'${OWZX_VERSION}'")
 endif()
 
 # Q5 (audit 2026-10-10 ④): the OWZX_QML_GUI option is gone. The QML-first GUI
@@ -562,6 +574,17 @@ endif()
         src/core/services/CloudHttpClient.h
         src/core/services/CloudHttpClient.cpp
     )
+    # Startup and manual release checks share one service. The backend adapter
+    # handles presentation while the generated build version drives comparison.
+    # Upstream: GUI_App.cpp, check_new_version_sf.
+    target_sources(owzx_app_core PRIVATE
+        src/core/services/UpdateCheckService.h
+        src/core/services/UpdateCheckService.cpp
+    )
+    if(EXISTS "${CMAKE_BINARY_DIR}/libslic3r_generated/libslic3r_version.h")
+        target_include_directories(owzx_app_core PRIVATE
+            "${CMAKE_BINARY_DIR}/libslic3r_generated")
+    endif()
     # AI assistant (OWzx-only, docs/ai-control.md):
     # AppToolRegistry exposes app actions as JSON-Schema tools;
     # NativeAiAgentRuntime runs the HTTP/2 SSE LLM + tool-calling loop in-process;
@@ -595,10 +618,25 @@ endif()
         src/core/ai/NativeAiAgentRuntime.cpp
         src/core/ai/AiSseParsers.h
         src/core/ai/AiSseParsers.cpp
+        src/core/ai/PhotoDiagnosisService.h
+        src/core/ai/PhotoDiagnosisService.cpp
         src/core/ai/AiSystemPrompt.h
         src/core/ai/AiSystemPrompt.cpp
         src/core/viewmodels/AiViewModel.h
         src/core/viewmodels/AiViewModel.cpp
+        src/core/viewmodels/SliceDoctorViewModel.h
+        src/core/viewmodels/SliceDoctorViewModel.cpp
+        # 切片医生 (pre-slice health check + post-slice G-code audit +
+        # product wiring + the doctor config transaction; see
+        # docs/ai-control.md).
+        src/core/services/doctor/SlicePreflight.h
+        src/core/services/doctor/SlicePreflight.cpp
+        src/core/services/doctor/GCodeProcessAudit.h
+        src/core/services/doctor/GCodeProcessAudit.cpp
+        src/core/services/doctor/DoctorConfigTransaction.h
+        src/core/services/doctor/DoctorConfigTransaction.cpp
+        src/core/services/doctor/SliceDoctorController.h
+        src/core/services/doctor/SliceDoctorController.cpp
     )
     # resolveRelativeCadAsset() (OWZX_CAD_SOURCE_DIR fallback) lives in
     # CadSandboxRunner.cpp, so the source-tree override applies there too.
@@ -1077,6 +1115,27 @@ if(BUILD_TESTING)
         ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
+    # PA pattern auto-split regression (upstream Plater::_calib_pa_pattern):
+    # real multi-plate calibration slices through the production
+    # CalibrationService entry, the single-plate counter-proof, exclusion
+    # zones and fail-closed paths. Same link set as ViewModelSmokeTests
+    # (owzx_app_core carries HAS_LIBSLIC3R; owzx_qml hosts BackendContext).
+    qt_add_executable(PaPatternMultiPlateTests tests/PaPatternMultiPlateTests.cpp
+        src/qml_gui/qml_assets.qrc
+    )
+    target_link_libraries(PaPatternMultiPlateTests PRIVATE owzx_app_core owzx_qml
+        Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::OpenGL Qt6::Concurrent Qt6::Network Qt6::Test
+    )
+    if(MSVC)
+        target_link_options(PaPatternMultiPlateTests PRIVATE /FORCE:MULTIPLE)
+    else()
+        target_link_options(PaPatternMultiPlateTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+    endif()
+    add_test(NAME PaPatternMultiPlateTests COMMAND PaPatternMultiPlateTests)
+    set_tests_properties(PaPatternMultiPlateTests PROPERTIES
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+    )
+
     # X1 (2026-10-15): 服务接口缝接口级单测——mock 实现数据面窄接口
     # (IDeviceDataPlane/ICloudDataPlane/ICameraStreamService)、手写替身可注入、
     # 真发送链路 provenance 契约（demo 条目绝不成为 FTP/MQTT 目标 host）、
@@ -1419,6 +1478,47 @@ if(BUILD_TESTING)
     target_link_libraries(FlushVolCalculatorTests PRIVATE Qt6::Test Qt6::Core)
     add_test(NAME FlushVolCalculatorTests COMMAND FlushVolCalculatorTests)
     set_tests_properties(FlushVolCalculatorTests PROPERTIES
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+    )
+
+    qt_add_executable(SlicePreflightTests
+        tests/SlicePreflightTests.cpp
+        src/core/services/doctor/SlicePreflight.cpp
+        src/core/services/doctor/SlicePreflight.h
+    )
+    target_include_directories(SlicePreflightTests PRIVATE src)
+    target_link_libraries(SlicePreflightTests PRIVATE Qt6::Test Qt6::Core)
+    add_test(NAME SlicePreflightTests COMMAND SlicePreflightTests)
+    set_tests_properties(SlicePreflightTests PROPERTIES
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+    )
+
+    qt_add_executable(GCodeProcessAuditTests
+        tests/GCodeProcessAuditTests.cpp
+        src/core/services/doctor/GCodeProcessAudit.cpp
+        src/core/services/doctor/GCodeProcessAudit.h
+    )
+    target_include_directories(GCodeProcessAuditTests PRIVATE src)
+    target_link_libraries(GCodeProcessAuditTests PRIVATE Qt6::Test Qt6::Core)
+    add_test(NAME GCodeProcessAuditTests COMMAND GCodeProcessAuditTests)
+    set_tests_properties(GCodeProcessAuditTests PROPERTIES
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+    )
+
+    # Release selection and actual network requests against a loopback feed.
+    qt_add_executable(UpdateCheckServiceTests
+        tests/UpdateCheckServiceTests.cpp
+        src/core/services/UpdateCheckService.cpp
+        src/core/services/UpdateCheckService.h
+    )
+    # The service compiles against the generated libslic3r_version.h
+    # (SoftFever_VERSION); configure generates the header before targets
+    # build, so the test target resolves it the same way as app core.
+    target_include_directories(UpdateCheckServiceTests PRIVATE src
+        "${CMAKE_BINARY_DIR}/libslic3r_generated")
+    target_link_libraries(UpdateCheckServiceTests PRIVATE Qt6::Test Qt6::Core Qt6::Network)
+    add_test(NAME UpdateCheckServiceTests COMMAND UpdateCheckServiceTests)
+    set_tests_properties(UpdateCheckServiceTests PROPERTIES
         ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 

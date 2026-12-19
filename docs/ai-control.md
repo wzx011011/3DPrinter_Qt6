@@ -15,7 +15,7 @@ NativeAiAgentRuntime（src/core/ai/）— 纯 C++ QNetworkAccessManager HTTP/2�
     ├─ Anthropic Messages API（/v1/messages，含智谱 GLM 兼容端点）
     └─ OpenAI Chat Completions API（/v1/chat/completions）
     ↓ 进程内直接调用（零进程间跳转、零 Python/Node 孤儿进程风险）
-AppToolRegistry（src/core/ai/）— 125 个 JSON-Schema 工具（v3 "所见即所得"）
+AppToolRegistry（src/core/ai/）— JSON-Schema 工具（数量按 `tools/list` 返回）
     ↓ 全部为现有 API 薄包装（GUI 线程执行）
 EditorViewModel / ConfigViewModel / PreviewViewModel / MonitorViewModel / SliceService / ProjectService ...
 
@@ -27,7 +27,9 @@ McpHttpServer（src/core/ai/，127.0.0.1 Bearer Token）──▶ 复用同一 A
 - **上下文获取**：模型按需调用 `get_app_state` / `list_config_keys` / `get_scene` 等查询工具，并内置历史截断（`kMaxHistoryMessages = 40`）与步数熔断（`kMaxAgentTurns = 24`）。
 - **外部 MCP 兼容**：`McpHttpServer` 仍保留并共享同一 `AppToolRegistry`；若端口被占用，仅提示告警而不阻塞应用内原生 AI 助手运行。
 
-## 工具面（AppToolRegistry，v3 "所见即所得" = 125 个）
+## 工具面（AppToolRegistry）
+
+外部客户端的连接步骤与工具权限见 [Agent 接入指南](../AGENT_QUICKSTART.md)。
 
 v3（2026-11-15）把 UI 全功能面桥接进工具面；目标：UI 能做的 AI 都能做。
 全部为现有 ViewModel/Service API 薄包装（无新业务逻辑），变更一律走
@@ -110,6 +112,78 @@ Drop 等）不桥接。设备类工具在无设备环境返回结构化 error。
 - 运行时切换实际请求地址时会中止当前请求并清空对话。取消偏好设置可恢复上次应用的配置，已清空的对话无法恢复。网络层仅允许同源重定向。
 - 单轮工具循环上限 24 turns（`NativeAiAgentRuntime::kMaxAgentTurns` 保险丝），历史消息窗口上限 40 条（自动对齐 user 边界）。
 
+## 打印失败照片排障（用户选图后知情提交，2026-12-19）
+
+OWzx-only 决策：上游没有照片排障功能。用户在 AI 助手侧栏选择一张打印失败照片，
+先在**知情提交卡**上确认提交范围，再发起**单次、非代理**的视觉请求，得到**结构化诊断**。
+
+- **实现**：`PhotoDiagnosisService`（src/core/ai，纯 C++，独立 QNetworkAccessManager
+  + `setRequestSenderForTest` 注入传输）。与助手共用同一偏好设置后端
+  （BackendContext::applyAiSettings 同步 configure），但不进代理工具循环、
+  不带工具清单、不流式（stream:false，一次 JSON 响应）。
+- **知情提交**：照片在内存中解码、最长边压到 ≤1024px、白底拍平 alpha、JPEG q85
+  重编码；同意卡逐条列出"将提交/不会提交/能力边界/参数需切片医生审批"，
+  并披露发送目标主机与压缩后尺寸体积。取消则什么都不发送。
+- **图像可确认 vs 需要更多数据**：固定诊断提示词要求模型把照片可见证据归入
+  `image_findings`，一切需要切片参数、G-code、设备状态或传感器读数的结论归入
+  `needs_more_data`（data_type: gcode/device/photo/history），不得臆测。
+  卡片把两段分区呈现；本服务自己不获取任何 G-code/设备数据。
+- **参数变更走切片医生确认卡**：模型只能**建议** `parameter_changes`（常见键名）；
+  建议落到 `slice_doctor` 确认卡（kind:"slice_doctor"），勾选后经
+  `DoctorConfigTransaction` 整批原子应用（`ConfigViewModel::applyPresetConfigValues`
+  两阶段事务，upstream Tab::apply_preset_config_values 移植）：开卡时按实时配置
+  落基线（卡上显示权威当前值，不信模型自述），应用前重验上下文——未知键/只读/
+  基线漂移/部分无效任一命中即整批拒绝（不写任何值、卡片留在待确认态、逐行回显
+  原因）；写入走设置页同管线（全局工艺档编辑、未保存语义，不影响对象/板级覆盖，
+  有覆盖时逐行提示）；成功批次保留应用前值，卡上"撤销本次应用"一步整批回退，
+  应用后参数又被改动时撤销被拒绝（不覆盖更新的手工编辑）。放弃则不改任何设置。
+  离线切片不受影响。
+- **能力/错误/取消**：CLI 文本后端（codex/claude/agy）与未配置端点在入口即诚实拒绝；
+  HTTP 400/422 记为 `vision_rejected` 并置会话标志（后续直接拒绝，重新 configure 复位）；
+  网络错误可重试；取消中止请求并回写"已取消"；模型未按 JSON 约定返回时降级为
+  原文展示（structured=false）。分析期间不清空聊天记录（重置会话会取消在途请求）。
+- **测试**（本地夹具，零真实网络/图像外发）：`AppToolTests::photoDiagnosisRequestContractAndStructuredResult`、
+  `photoDiagnosisCapabilityAndErrorPaths`、`photoTroubleshootCardsConsentDoctorApply`。
+
+## 切片医生（切前体检 + 切后审计，2026-12-19）
+
+OWzx-only 决策：上游没有切片医生。两个纯确定性模块经主会话复审后由
+`SliceDoctorController`（src/core/services/doctor）接入产品，全部为**建议性离线
+诊断**：任何发现都不阻塞、不改判、不重写切片/G-code，也不发起任何上传。
+
+- **切前体检（SlicePreflight）**：切片任务启动（`SliceService::slicingChanged`）时，
+  控制器在 GUI 线程对**当前盘**做一次快照（网格从共享引擎三角集一次性物化，
+  经 shared_ptr 移交 worker——大网格不二次拷贝；同几何签名+同配置指纹的重切
+  直接复用已存报告，不重复转换），在 worker 线程与切片 worker 并行运行
+  `SlicePreflight::run`。配置取 `SliceService::makeResolvedPlateConfig` 的
+  **切片同款解析结果**（含盘级覆盖），mesh 用实例×体积矩阵落到切片世界系。
+- **切后审计（GCodeProcessAudit）**：`plateSliceCompleted` 时对产出的 G-code
+  在 worker 线程只读审计（统计 + 显式数据判定），**绝不阻塞导出/预览**；
+  读不到文件就不出卡，不伪造报告。切片失败时若已有切前报告则先发仅切前卡
+  （失败常可由体检发现解释）。
+- **报告过期 / 换盘 / 重新切片**：报告按盘键控并携带（几何签名、配置指纹、
+  resultId）；发布时重验——切走其他盘、几何或被消费配置变更 → 切前段标记
+  过期；新 resultId 出现 → 切后段标记过期；`sliceResultCleared` 全部丢弃。
+  报告卡是不可变快照，不做事后篡改。
+- **离线报告 + AI Before/After 建议卡**：每轮完成向 AI 转录追加**一张**
+  `slice_report` 卡（kind:"slice_report"，切前/切后分区），纯离线渲染
+  （稳定 id 定位本地化，未知 id 回退英文摘要；审计发现按行号截断展示计数）。
+  对话轮进行中到达的卡延到轮界追加（转录不插入流中行）；重置会话丢弃积压。
+  卡上"请 AI 分析"是**唯一** AI 动作：显式点击，经 `requestSliceReportAnalysis`
+  走普通聊天路径（代理工具可深挖），助手不可用时按钮隐藏，离线报告独立可用。
+- **独立入口**：`SliceDoctorController::runPreflightNow(plate)` 免照片、免 AI、
+  免切片即可体检当前盘；照片诊断流保留自己的 `slice_doctor` 确认卡，两入口
+  互不依赖、可共用转录。
+- **AI 设置接线搬家**：`PhotoDiagnosisService` 改由 `AiViewModel` 自建自持
+  （构造注入保留给测试），`BackendContext::applyAiSettings` 只把四项后端设置
+  镜像进 `AiViewModel::applyPhotoBackendSettings`；`applyAiSettings` 本体移至
+  `src/qml_gui/BackendContextAi.cpp`，`BackendContext.cpp` 回到 1500 行约束内。
+- **测试**：`AppToolTests::photoTroubleshootCardsConsentDoctorApply`（原子事务：
+  基线落卡、整批拒绝、未知键、基线漂移拒绝、单步撤销往返）与
+  `AppToolTests::sliceDoctorControllerPreflightCard`（手动体检出卡、活配置错误
+  以阻断发现呈现、无切片不伪造审计段、种子提示词、越界盘拒绝、修复后重测）。
+  绘制的合成图片经 prepare→payload→请求 全链路断言（含 base64 可解码回读）。
+
 ## 本机官方 CLI 模式（Codex / Claude Code / Antigravity，2026-12-18）
 
 除 HTTP 端点外，内置助手可以直接调用**本机已安装、用户已登录的官方 CLI**
@@ -147,6 +221,43 @@ Drop 等）不桥接。设备类工具在无设备环境返回结构化 error。
   `AppToolTests::cliNdjsonParserCodexClaudeAgy`（三方言解析 + 信封提取 +
   参数契约）、`cliBackendMultiTurnToolExecutionAndCancel`（两轮真实工具执行
   + 取消）、`cliProtocolConfiguredWithoutApiKey`（免密钥配置与诚实失败）。
+
+## 按请求控制深度思考（2026-12-19）
+
+聊天输入区新增粘性逐请求选择器（`ChatSidebar` 底部"思考：默认/深度/快速"
+chip + 菜单，`aiThinkingModeButton`），发送时生效并保持到更改为止，挂在
+`NativeAiAgentRuntime::ThinkingChoice`（`ModelDefault`/`Enabled`/`Disabled`，
+`sendMessage()` 时快照进 `m_activeThinkingChoice`，整轮 agent 循环共用一份
+请求策略）。三态语义与线上格式按模型能力类（`ThinkingCapability`）分派，
+仅作用于 Anthropic Messages 协议路径（HTTP）：
+
+| 能力类 | 模型/后端 | `默认`（现状保留） | `深度` | `快速` |
+|---|---|---|---|---|
+| Toggle | GLM-5 / GLM-4.5（智谱 Anthropic 兼容端点） | `{"type":"disabled"}`（**GLM Flash 快速默认**；省略键时服务端默认开思考） | `{"type":"enabled"}`（无 budget——其代理忽略 budget_tokens） | `{"type":"disabled"}` |
+| Budgeted | claude-3-7 / sonnet-4 / opus-4 | `{"type":"enabled","budget_tokens":2048}`（保持 CAD 工具环 ~25-40s 预算） | 同左 | 省略整个 `thinking` 键（其契约缺省即关；无可靠 "disabled" 类型可发） |
+| Unsupported | 纯文本模型、OpenAI 兼容端点、本机 CLI 后端 | 无 `thinking` 键 | 防御性忽略（仍无键） | 无键 |
+
+- **回放策略**：仅在 `thinkingReplayActive()`（Enabled ∧ Budgeted）时把历史
+  thinking 块回放进 assistant 消息——Anthropic 多轮工具环要求回显；GLM 代理
+  每轮重新生成推理不收回显，关思考时提供商会拒绝/忽略历史思考块。
+- **max_tokens 分档**：16384 为所有档位的统一上限（默认/快速、Flash 与其他
+  模型的深度、Claude 的深度都保持它，守住 CAD 工具环延迟包络）。唯一例外是
+  已验证的 **GLM-5.4 深度建模档**：Anthropic 兼容端点上其代理把 max_tokens
+  消耗在无界思考里，16k 会在 `stop_reason=max_tokens` 处截断深度回合，因此
+  glm-5.4（非 flash 命名）显式选"深度"时提升到 **32768**；`glm-5.4-flash`
+  等带 flash 命名的变体与默认/快速档不提升。
+- **明确不支持状态**：Unsupported 时 `AiViewModel.thinkingSupported` 为
+  false，输入区按钮禁用并显示"思考：不支持"（含解释 tooltip），而不是渲染
+  一个无效开关；`thinkingPolicyChanged` 随模型/协议重配置刷新。
+- **零持久化**：选择是会话内粘性状态，不写入偏好设置；`ModelDefault` 下行
+  为与旧版逐家族策略完全一致（已有 GLM/Claude/纯文本序列化断言不变）。
+- 回归锚点：`AppToolTests::anthropicMultiTurnReplaysThinkingBlocksInHistory`
+  新增 (d) GLM×深度（enabled 无预算、不回放）、(e) Claude×快速（省略键、
+  不回放）、(f) GLM-5.4×深度（max_tokens=32768）、(g) GLM-5.4 默认与快速
+  （保持 disabled + 16384）、(h) glm-5.4-flash×深度（flash 命名不进 32k 档）
+  五段；`perRequestThinkingChoiceAndUnsupportedState` 锁能力分类、协议/CLI
+  门控、max_tokens 分档与 AiViewModel 字符串面（"auto"/"deep"/"fast"，未知
+  值回退 auto）。
 
 ## 零外部组件部署（已退役 ai_sidecar）
 

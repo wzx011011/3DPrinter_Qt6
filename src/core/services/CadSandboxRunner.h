@@ -72,10 +72,29 @@ QString probeBuild123dVersion(const QString &pythonExe);
 void evaluateBedFit(CadGeometryCheck &geo, double bedWidthMm,
                     double bedDepthMm, double bedHeightMm);
 
+/// True when an OS-enforced sandbox can wrap CAD script subprocesses on this
+/// platform (macOS: Seatbelt via /usr/bin/sandbox-exec). Cached per process;
+/// thread-safe. When false, runSandboxProcess() REFUSES to execute untrusted
+/// CAD scripts before any process is started (existing model geometry is
+/// untouched) — there is no unsandboxed fallback by design.
+bool isOsSandboxEnforced(QString *reason = nullptr);
+
 /// Executes `script` synchronously inside an isolated subprocess with a hard
 /// timeout fuse. Writes `script` + params into `outDir`, captures
 /// stdout/stderr, parses the runner's cad_result.json into CadBuildResult,
 /// and removes `outDir` again on every failure path.
+///
+/// Isolation layers (in order):
+///   1. OS-enforced sandbox: Seatbelt profile generated per run — deny-by-
+///      default, network off, fork/exec allow-listed to the runtime binary
+///      plus /bin/sh, file writes confined to the scratch out-dir, reads
+///      allow-listed to system + runtime dependency trees, credentials
+///      stripped from the child environment, and kernel rlimits (fsize/cpu/
+///      nofile) applied before the runtime starts.
+///   2. In-runner static security scan + restricted execution surface
+///      (build123d AST allowlist / three.js vm codegen ban) — first fence
+///      for obvious mistakes, never treated as a security boundary.
+///   3. Hard wall-clock fuse: kill + guaranteed reap on timeout.
 CadBuildResult runSandboxProcess(const QString &engineRaw,
                                  const QString &runtimeExe,
                                  const QString &runnerScript,

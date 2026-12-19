@@ -50,6 +50,9 @@ class MultiMachineViewModel;
 class AmsMaterialsViewModel;
 class AiViewModel;
 namespace OWzx {
+class UpdateCheckService;
+}
+namespace OWzx {
 class McpHttpServer;
 class NativeAiAgentRuntime;
 class SceneRenderStore;
@@ -217,6 +220,7 @@ class BackendContext : public QObject, public OWzx::AppToolUiProvider
   // Runtime Qt version string (qVersion(), e.g. "6.12.0") for user-visible
   // surfaces (HomePage version footnote). CONSTANT — fixed for the process.
   Q_PROPERTY(QString qtVersion READ qtVersion CONSTANT)
+  Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
   Q_PROPERTY(QString lastErrorMessage READ lastErrorMessage NOTIFY errorChanged)
   Q_PROPERTY(int lastErrorSeverity READ lastErrorSeverity NOTIFY errorChanged)
   Q_PROPERTY(QString lastErrorTitle READ lastErrorTitle NOTIFY errorChanged)
@@ -487,6 +491,7 @@ public:
   void checkUpdates() override;
   bool importDownloadedModel(const QString &path) override { return importDownloadedFile(path); }
   QString qtVersion() const { return QString::fromLatin1(qVersion()); }
+  QString appVersion() const;
   // Phase 51: shell action gates (forward to EditorViewModel/PreviewViewModel)
   bool canImport() const;
   bool canSlice() const;
@@ -737,14 +742,17 @@ public:
   // ── Dead-control elimination: real behaviors for the former placeholder
   // menu items / buttons (upstream MainFrame help menu + NetworkTestDialog +
   // PrintHostDialog test). ──
-  /// Upstream Help > Check for Update (MainFrame.cpp:2160,
-  /// check_new_version_sf): async GitHub latest-release query; posts a
-  /// notification and emits updateCheckFinished with the comparison result.
+  /// Upstream Help > Check for Update (MainFrame.cpp:2950-2953,
+  /// check_new_version_sf(true, 1)) and the startup probe
+  /// (GUI_App.cpp:1145-1152, check_new_version_sf()): both entries drive the
+  /// shared OWzx::UpdateCheckService release query; the composed result
+  /// posts a notification and emits updateCheckFinished.
   Q_INVOKABLE void checkForUpdates();
-  /// True while a checkForUpdates round-trip is in flight (drives busy state
-  /// on the Help item and the Preferences "check now" button).
+  void scheduleStartupUpdateCheck();
+  /// True while the shared release query is in flight (drives busy state on
+  /// the Help item and the Preferences "check now" button).
   Q_PROPERTY(bool updateCheckRunning READ updateCheckRunning NOTIFY updateCheckRunningChanged)
-  bool updateCheckRunning() const { return updateCheckRunning_; }
+  bool updateCheckRunning() const;
   /// Upstream Help > Show Configuration Folder (MainFrame.cpp:2146,
   /// desktop_open_datadir_folder): opens the writable AppData folder.
   Q_INVOKABLE bool openConfigFolder();
@@ -969,6 +977,11 @@ private:
   /// pending-recovery detection, clean-exit cleanup. Implemented in
   /// BackendRecoveryDiagnostics.cpp.
   void initCrashRecovery();
+  /// Release update check wiring: the shared OWzx::UpdateCheckService, the
+  /// channel provider from the settings VM, result composition, and the
+  /// startup probe gated by the startup check switch. Implemented in
+  /// BackendContextUpdate.cpp.
+  void initUpdateChecks();
   bool openProjectDocument(const QString &filePath, const AutoSaveService::RestoreDone &recoveryDone);
   void prepareProjectPresetSnapshot();
   /// WP10: the printhost_port roster source (see refreshPrintHostPrinters).
@@ -1004,11 +1017,13 @@ private:
     BackendContext *ctx_;
   };
 
-  /// Shared async helper state for the update / host / network probes.
+  /// Shared async helper state for the host / network probes (the update
+  /// check runs through OWzx::UpdateCheckService with its own manager).
   QNetworkAccessManager *probeNam_ = nullptr;
-  bool updateCheckRunning_ = false;
   QNetworkAccessManager *probeNam();
-  void setUpdateCheckRunning(bool running);
+  /// The single real release query shared by the startup probe, Help menu,
+  /// Preferences "check now" and the AI tools (owned).
+  OWzx::UpdateCheckService *updateCheckService_ = nullptr;
   CalibrationService *calibrationService_ = nullptr;
   SliceService *sliceService_ = nullptr;
   void advancePresetImport();
@@ -1059,6 +1074,8 @@ private:
   OWzx::McpHttpServer *aiMcp_ = nullptr;
   /// Pure C++ in-process AI agent runtime (HTTP/2 SSE + direct tool dispatch).
   OWzx::NativeAiAgentRuntime *aiRuntime_ = nullptr;
+  // The photo-troubleshoot backend is owned by AiViewModel (created there
+  // and mirrored by applyAiSettings) — no member here anymore.
   AiViewModel *aiViewModel_ = nullptr;
   bool aiControlActive_ = false;
 

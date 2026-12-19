@@ -43,6 +43,11 @@ bool centerOrbitRequested(Qt::KeyboardModifiers modifiers)
 static const QVector3D kGizmoAxes[3] = {
     QVector3D(1, 0, 0), QVector3D(0, 1, 0), QVector3D(0, 0, 1)};
 
+// UPSTREAM-SNAP: GLGizmoMove3D::m_snap_step default (1 mm). No upstream
+// caller retunes it for the move gizmo (GLGizmoMove.hpp:45-48; set_snap_step
+// is only wired for GLGizmoScale3D), so the Shift drag grid is a constant.
+constexpr float kMoveSnapStepMm = 1.0f;
+
 // Batch 4B: the scene-space drag axis for a scale handle id. Negative-axis
 // handles measure along the NEGATED axis so an outward drag yields a
 // positive rayToAxisT delta (factor grows), matching upstream
@@ -496,6 +501,12 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
                                                               currentGizmoOrientation());
         m_gizmoDragStartT = GizmoMath::rayToAxisT(orig, dir, axisDir,
                                                   m_gizmoDragCenter);
+        // UPSTREAM-SNAP: emission anchor starts at the press T. The value
+        // above stays the FIXED snap anchor for the whole drag (only the
+        // scale mode advances m_gizmoDragStartT per frame), matching
+        // GLGizmoMove3D::calc_projection quantizing the projection measured
+        // from m_starting_drag_position.
+        m_gizmoMoveEmittedT = m_gizmoDragStartT;
       }
       emit gizmoDragBegin();
       event->accept();
@@ -728,10 +739,10 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
       const QVector3D axisDir = gizmoHandleDragDirectionFor(m_gizmoAxis,
                                                             currentGizmoOrientation());
       const float curT = GizmoMath::rayToAxisT(orig, dir, axisDir, m_gizmoDragCenter);
-      const float worldDeltaT = curT - m_gizmoDragStartT;
-      m_gizmoDragStartT = curT;
       if (m_gizmoDragMode == GizmoScale)
       {
+        const float worldDeltaT = curT - m_gizmoDragStartT;
+        m_gizmoDragStartT = curT;
         const float factor = std::max(1.0f + worldDeltaT * 0.01f, 0.01f);
         // Uniform corners report axis 4 (applyGizmoScaleFactor scales all
         // three slic3r axes); -axis handles map back onto their axis pair.
@@ -741,6 +752,22 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
       }
       else
       {
+        // UPSTREAM-SNAP (GLGizmoMove3D::calc_projection,
+        // third_party/OrcaSlicer/src/slic3r/GUI/Gizmos/GLGizmoMove.cpp):
+        // with Shift held, the whole drag-start-relative projection
+        // quantizes to the 1 mm snap step ("Move: press to snap by 1mm",
+        // KBShortcutsDialog.cpp:202). The anchor never advances and the
+        // delta emits against the last applied T, so pressing or releasing
+        // Shift mid-drag re-quantizes the ABSOLUTE displacement instead of
+        // accumulating rounded increments -- the same last-emitted-value
+        // contract the RG-R4-01 rotate snap uses. Free drag stays
+        // incremental.
+        float targetT = curT;
+        if (event->modifiers() & Qt::ShiftModifier)
+          targetT = m_gizmoDragStartT
+              + kMoveSnapStepMm * std::round((curT - m_gizmoDragStartT) / kMoveSnapStepMm);
+        const float worldDeltaT = targetT - m_gizmoMoveEmittedT;
+        m_gizmoMoveEmittedT = targetT;
         const QVector3D frameDelta = axisDir * worldDeltaT;
         emit gizmoMoveRequested(frameDelta);
       }

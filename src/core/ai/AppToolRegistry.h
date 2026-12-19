@@ -178,6 +178,11 @@ class AppToolRegistry final {
   /// tests); AiViewModel resolves it to subscribe to staging events.
   CadParametricService *cadService() const { return cad_; }
 
+  /// Config backend wired by the composition root (null only in exotic
+  /// headless constructions); AiViewModel resolves it for the slice-doctor
+  /// transaction (tier resolution + atomic preset batch writes).
+  ConfigViewModel *configService() const { return config_; }
+
  private:
   void buildTools();
 

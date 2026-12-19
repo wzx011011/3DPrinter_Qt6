@@ -5,9 +5,18 @@
 #include "AiMessageDecorate.h"
 
 #include "core/ai/AppToolRegistry.h"
+#include "core/ai/PhotoDiagnosisService.h"
+#include "core/ai/AiCliAdapter.h"
 #include "core/services/CadParametricService.h"
+#include "core/services/doctor/DoctorConfigTransaction.h"
+#include "core/viewmodels/SliceDoctorViewModel.h"
+#include "core/viewmodels/ConfigViewModel.h"
 
 #include <QDateTime>
+#include <QHash>
+#include <QSet>
+
+#include <algorithm>
 
 AiMessageListModel::AiMessageListModel(QObject *parent) : QAbstractListModel(parent) {}
 
@@ -107,8 +116,19 @@ bool AiMessageListModel::updateEntry(int row, const QVariantMap &entry,
   return true;
 }
 
-AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
+AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service,
+                         OWzx::PhotoDiagnosisService *photoService, QObject *parent)
     : QObject(parent), service_(service) {
+  // No injected backend (production composition root): the view model owns
+  // its photo service as a child QObject — BackendContext never touches it.
+  if (photoService) {
+    photoService_ = photoService;
+  } else {
+    ownedPhotoService_ = new OWzx::PhotoDiagnosisService(this);
+    photoService_ = ownedPhotoService_;
+  }
+  // 切片医生离线报告存储（自持；SliceDoctorController 经本视图模型发布）。
+  doctorStore_ = new OWzx::SliceDoctorViewModel(this);
   connect(&messageModel_, &AiMessageListModel::countChanged,
           this, &AiViewModel::messageCountChanged);
   // Streaming coalescing clock: ~20 Hz ceiling on large-row token patches.
@@ -120,6 +140,8 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
 
   connect(service_, &OWzx::NativeAiAgentRuntime::runtimeReady, this,
           [this](const QString &version) {
+            if (conversationClosed_)
+              return; // 迟到回调：对话已随 AI 关闭被清除，不得污染
             // Avoid stacking duplicate ready banners on settings re-apply.
             if (messageModel_.count() > 0) {
               emit statusChanged();
@@ -135,6 +157,8 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
 
   connect(service_, &OWzx::NativeAiAgentRuntime::assistantDelta, this,
           [this](const QString &delta) {
+            if (conversationClosed_)
+              return; // 迟到回调：流式 token 不得在清除后重建行
             if (delta.isEmpty())
               return;
             const int last = messageModel_.count() - 1;
@@ -225,6 +249,8 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
   // title) so the 10-30s CAD-script generation wait is never a blank gap.
   connect(service_, &OWzx::NativeAiAgentRuntime::toolDraftStarted, this,
           [this](const QString &id, const QString &name) {
+            if (conversationClosed_)
+              return; // 迟到回调：清除后不得新建工具草稿卡
             finalizeStreamingThinking();
             finalizeStreamingBubble();
             QVariantMap entry;
@@ -287,6 +313,8 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
 
   connect(service_, &OWzx::NativeAiAgentRuntime::toolUseStarted, this,
           [this](const QString &id, const QString &name, const QJsonObject &input) {
+            if (conversationClosed_)
+              return; // 迟到回调：清除后不得新建/复活工具卡
             finalizeStreamingThinking();
             finalizeStreamingBubble();
             // Upgrade a streamed draft card IN PLACE (same call id): the row
@@ -356,6 +384,8 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
 
   connect(service_, &OWzx::NativeAiAgentRuntime::permissionRequested, this,
           [this](int callId, const QString &tool, const QJsonObject &input) {
+            if (conversationClosed_)
+              return; // 迟到回调：清除后不得新建权限卡
             finalizeStreamingThinking();
             finalizeStreamingBubble();
             QVariantMap entry;
@@ -369,6 +399,8 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
   connect(service_, &OWzx::NativeAiAgentRuntime::turnFinished, this,
           [this](bool isError, int durationMs, const QString &) {
             settleStreamingRows();
+            if (conversationClosed_)
+              return; // 迟到回调：清除后不得补写错误行
             if (isError) {
               QVariantMap entry;
               entry.insert(QStringLiteral("kind"), QStringLiteral("error"));
@@ -382,6 +414,8 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
 
   connect(service_, &OWzx::NativeAiAgentRuntime::chatError, this,
           [this](const QString &message) {
+            if (conversationClosed_)
+              return; // 迟到回调：清除后不得补写错误行
             settleStreamingRows();
             QVariantMap entry;
             entry.insert(QStringLiteral("kind"), QStringLiteral("error"));
@@ -394,10 +428,19 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
     // leak into the next turn's rows.
     flushPendingDeltas();
     messageModel_.resetEntries({});
+    // A wiped transcript takes the photo flow's target rows with it: abort an
+    // in-flight diagnosis instead of letting its late result patch nothing.
+    if (photoService_)
+      photoService_->cancelDiagnosis();
     emit messagesChanged();
   });
   connect(service_, &OWzx::NativeAiAgentRuntime::stateChanged,
           this, &AiViewModel::statusChanged);
+  // Per-request deep-thinking control (docs/ai-control.md): model/protocol
+  // reconfiguration may flip the capability class, so the composer control
+  // (enabled / unsupported label) must refresh.
+  connect(service_, &OWzx::NativeAiAgentRuntime::thinkingPolicyChanged,
+          this, &AiViewModel::thinkingPolicyChanged);
   // Live activity (phase/text/round) relays straight to QML for the header
   // subtitle and bottom activity bar.
   connect(service_, &OWzx::NativeAiAgentRuntime::activityChanged,
@@ -438,11 +481,59 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent)
               emit messagesChanged();
             });
   }
+
+  // ── 打印失败照片排障 (photo troubleshoot, informed submission) ────────────
+  // The service owns the request; this view model owns the transcript cards:
+  // photo_consent (disclosure + confirmation), photo_diagnosis (structured
+  // result) and the slice_doctor card gating every proposed parameter change.
+  if (photoService_) {
+    connect(photoService_, &OWzx::PhotoDiagnosisService::diagnosisFinished,
+            this, &AiViewModel::onPhotoDiagnosisFinished);
+    connect(photoService_, &OWzx::PhotoDiagnosisService::diagnosisFailed,
+            this, &AiViewModel::onPhotoDiagnosisFailed);
+  }
 }
 
 OWzx::CadParametricService *AiViewModel::cadParametricService() const {
   return service_ && service_->registry() ? service_->registry()->cadService()
                                           : nullptr;
+}
+
+ConfigViewModel *AiViewModel::doctorConfigViewModel() const {
+  return service_ && service_->registry() ? service_->registry()->configService()
+                                          : nullptr;
+}
+
+void AiViewModel::applyPhotoBackendSettings(const QString &baseUrl,
+                                            const QString &apiKey,
+                                            const QString &model,
+                                            const QString &protocol) {
+  if (!photoService_)
+    return;
+  OWzx::PhotoDiagnosisService::Config cfg;
+  cfg.baseUrl = baseUrl;
+  cfg.apiKey = apiKey;
+  cfg.model = model;
+  cfg.protocol = OWzx::aiProtocolFromString(protocol);
+  photoService_->configure(cfg);
+}
+
+QObject *AiViewModel::sliceDoctorReports() const {
+  return doctorStore_;
+}
+
+void AiViewModel::resetSliceDoctorReports() {
+  // 结构性生命周期（新建/打开工程）调用；普通切片开场的 clear 信号不会
+  // 到达这里（控制器按 slicing 状态过滤），在途结果由 epoch 失效。
+  if (doctorStore_)
+    doctorStore_->clearReports();
+}
+
+void AiViewModel::publishSliceDoctorReport(const QVariantMap &card) {
+  // 离线报告不是对话行：直接落到自持的医生存储，不受对话生命周期影响
+  // （聊天流式中的到站也无需延迟——存储与转录彻底解耦）。
+  if (doctorStore_)
+    doctorStore_->appendReport(card);
 }
 
 QVariantList AiViewModel::messages() const {
@@ -469,10 +560,64 @@ bool AiViewModel::busy() const { return service_ && service_->busy(); }
 bool AiViewModel::available() const { return service_ && service_->running(); }
 
 void AiViewModel::setEnabled(bool enabled) {
-  if (enabled_ == enabled)
+  if (enabled_ == enabled) {
+    if (!enabled && !conversationClosed_) {
+      // Repeated disable passes still owe a closed, empty conversation
+      // (e.g. settings re-apply before the first enable ever ran).
+      conversationClosed_ = true;
+      clearConversation();
+    }
     return;
+  }
   enabled_ = enabled;
+  conversationClosed_ = !enabled;
+  if (!enabled)
+    clearConversation(); // 关闭 AI 即关闭并清除对话
   emit statusChanged();
+}
+
+void AiViewModel::clearConversation() {
+  // Land (or drop) any buffered tokens, abort the in-flight photo analysis
+  // (its rows belong to the wiped conversation) and wipe the transcript.
+  flushPendingDeltas();
+  messageModel_.resetEntries({});
+  if (photoService_)
+    photoService_->cancelDiagnosis();
+  emit messagesChanged();
+}
+
+QString AiViewModel::thinkingChoice() const {
+  if (!service_)
+    return QStringLiteral("auto");
+  switch (service_->thinkingChoice()) {
+    case OWzx::NativeAiAgentRuntime::ThinkingChoice::Enabled:
+      return QStringLiteral("deep");
+    case OWzx::NativeAiAgentRuntime::ThinkingChoice::Disabled:
+      return QStringLiteral("fast");
+    case OWzx::NativeAiAgentRuntime::ThinkingChoice::ModelDefault:
+      break;
+  }
+  return QStringLiteral("auto");
+}
+
+void AiViewModel::setThinkingChoice(const QString &choice) {
+  if (!service_)
+    return;
+  using Choice = OWzx::NativeAiAgentRuntime::ThinkingChoice;
+  Choice next = Choice::ModelDefault;
+  if (choice == QLatin1String("deep"))
+    next = Choice::Enabled;
+  else if (choice == QLatin1String("fast"))
+    next = Choice::Disabled;
+  if (service_->thinkingChoice() == next)
+    return;
+  service_->setThinkingChoice(next);
+  emit thinkingChoiceChanged();
+}
+
+bool AiViewModel::thinkingSupported() const {
+  return service_ && service_->thinkingCapability() !=
+                         OWzx::NativeAiAgentRuntime::ThinkingCapability::Unsupported;
 }
 
 bool AiViewModel::sendMessage(const QString &text) {
@@ -531,6 +676,570 @@ void AiViewModel::dismissStagedCadModel(const QString &stagedId) {
   if (!cad || stagedId.isEmpty())
     return;
   cad->dismissStagedBuild(stagedId);
+}
+
+// ── 打印失败照片排障 (photo troubleshoot) ─────────────────────────────────────
+
+bool AiViewModel::photoTroubleshootCapable() const {
+  return photoService_ && enabled_
+      && photoService_->capability()
+             == OWzx::PhotoDiagnosisService::Capability::VisionReady;
+}
+
+int AiViewModel::rowOfCard(const QString &kind, const QString &idKey,
+                           const QString &id) const {
+  if (id.isEmpty())
+    return -1;
+  for (int i = messageModel_.count() - 1; i >= 0; --i) {
+    const QVariantMap entry = messageModel_.entryAt(i);
+    if (entry.value(QStringLiteral("kind")).toString() == kind
+        && entry.value(idKey).toString() == id)
+      return i;
+  }
+  return -1;
+}
+
+QVariantMap AiViewModel::preparePhotoDiagnosis(const QString &localFilePath) {
+  QVariantMap out;
+  out.insert(QStringLiteral("ok"), false);
+  // Guards stay silent on the transcript while a chat turn is streaming:
+  // appending rows mid-stream would split the streaming assistant bubble
+  // (its in-place delta updates scan from the LAST row). The QML entry is
+  // hidden while busy(), so these paths are unreachable through the UI.
+  if (!photoService_) {
+    out.insert(QStringLiteral("error"), tr("照片排障功能在本环境不可用。"));
+    return out;
+  }
+  if (!enabled_ || !available()) {
+    out.insert(QStringLiteral("error"), tr("请先启用并就绪 AI 助手，再使用照片排障。"));
+    return out;
+  }
+  if (busy()) {
+    out.insert(QStringLiteral("error"), tr("AI 正在回复，请等待当前轮结束后再提交照片。"));
+    return out;
+  }
+  if (photoService_->busy()) {
+    out.insert(QStringLiteral("error"), tr("已有照片分析在进行中，请稍候。"));
+    return out;
+  }
+  if (photoService_->capability()
+      != OWzx::PhotoDiagnosisService::Capability::VisionReady) {
+    const QString reason = photoService_->capabilityMessage();
+    QVariantMap entry;
+    entry.insert(QStringLiteral("kind"), QStringLiteral("error"));
+    entry.insert(QStringLiteral("text"), reason);
+    appendEntry(entry);
+    out.insert(QStringLiteral("error"), reason);
+    return out;
+  }
+
+  const QVariantMap prep = photoService_->preparePhoto(localFilePath);
+  if (!prep.value(QStringLiteral("ok")).toBool()) {
+    QVariantMap entry;
+    entry.insert(QStringLiteral("kind"), QStringLiteral("error"));
+    entry.insert(QStringLiteral("text"),
+                 prep.value(QStringLiteral("error")).toString());
+    appendEntry(entry);
+    out.insert(QStringLiteral("error"),
+               prep.value(QStringLiteral("error")).toString());
+    return out;
+  }
+
+  // Only one pending consent card may exist: preparing a new photo withdraws
+  // the previous one (its prepared payload was never submitted).
+  for (int i = messageModel_.count() - 1; i >= 0; --i) {
+    QVariantMap entry = messageModel_.entryAt(i);
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("photo_consent")
+        && entry.value(QStringLiteral("state")).toString() == QLatin1String("pending")) {
+      entry.insert(QStringLiteral("state"), QStringLiteral("cancelled"));
+      patchEntry(i, entry, {AiMessageListModel::EntryRole});
+      break;
+    }
+  }
+
+  const QString consentId =
+      QStringLiteral("photo-consent-%1").arg(++m_nextPhotoCardId);
+  QVariantMap entry;
+  entry.insert(QStringLiteral("kind"), QStringLiteral("photo_consent"));
+  entry.insert(QStringLiteral("consentId"), consentId);
+  entry.insert(QStringLiteral("state"), QStringLiteral("pending"));
+  entry.insert(QStringLiteral("fileName"),
+               prep.value(QStringLiteral("fileName")).toString());
+  entry.insert(QStringLiteral("widthPx"),
+               prep.value(QStringLiteral("widthPx")).toInt());
+  entry.insert(QStringLiteral("heightPx"),
+               prep.value(QStringLiteral("heightPx")).toInt());
+  entry.insert(QStringLiteral("sentWidthPx"),
+               prep.value(QStringLiteral("sentWidthPx")).toInt());
+  entry.insert(QStringLiteral("sentHeightPx"),
+               prep.value(QStringLiteral("sentHeightPx")).toInt());
+  entry.insert(QStringLiteral("payloadBytes"),
+               prep.value(QStringLiteral("payloadBytes")).toInt());
+  entry.insert(QStringLiteral("previewUrl"),
+               prep.value(QStringLiteral("previewUrl")).toString());
+  entry.insert(QStringLiteral("targetHost"), photoService_->endpointHost());
+  appendEntry(entry);
+  out.insert(QStringLiteral("ok"), true);
+  out.insert(QStringLiteral("consentId"), consentId);
+  return out;
+}
+
+bool AiViewModel::confirmPhotoDiagnosis(const QString &consentId, const QString &note) {
+  if (!photoService_)
+    return false;
+  const int row = rowOfCard(QStringLiteral("photo_consent"),
+                            QStringLiteral("consentId"), consentId);
+  if (row < 0)
+    return false;
+  QVariantMap consent = messageModel_.entryAt(row);
+  if (consent.value(QStringLiteral("state")).toString() != QLatin1String("pending"))
+    return false;
+  // Same streaming guard as prepare: the diagnosis card is a NEW transcript
+  // row, so it must never appear while an assistant bubble is streaming.
+  if (busy() || photoService_->busy())
+    return false;
+  if (!photoService_->hasPreparedPhoto()) {
+    // The prepared payload was replaced/cleared after this consent was
+    // opened: refuse instead of submitting something the card never showed.
+    consent.insert(QStringLiteral("state"), QStringLiteral("cancelled"));
+    patchEntry(row, consent, {AiMessageListModel::EntryRole});
+    QVariantMap entry;
+    entry.insert(QStringLiteral("kind"), QStringLiteral("error"));
+    entry.insert(QStringLiteral("text"), tr("照片已失效，请重新选择图片。"));
+    appendEntry(entry);
+    return false;
+  }
+
+  consent.insert(QStringLiteral("state"), QStringLiteral("submitted"));
+  patchEntry(row, consent, {AiMessageListModel::EntryRole});
+
+  const QString diagId = QStringLiteral("photo-diag-%1").arg(++m_nextPhotoCardId);
+  QVariantMap entry;
+  entry.insert(QStringLiteral("kind"), QStringLiteral("photo_diagnosis"));
+  entry.insert(QStringLiteral("diagId"), diagId);
+  entry.insert(QStringLiteral("state"), QStringLiteral("analyzing"));
+  entry.insert(QStringLiteral("fileName"),
+               consent.value(QStringLiteral("fileName")).toString());
+  entry.insert(QStringLiteral("previewUrl"),
+               consent.value(QStringLiteral("previewUrl")).toString());
+  entry.insert(QStringLiteral("sentWidthPx"),
+               consent.value(QStringLiteral("sentWidthPx")).toInt());
+  entry.insert(QStringLiteral("sentHeightPx"),
+               consent.value(QStringLiteral("sentHeightPx")).toInt());
+  entry.insert(QStringLiteral("payloadBytes"),
+               consent.value(QStringLiteral("payloadBytes")).toInt());
+  const QString trimmedNote = note.trimmed().left(500);
+  entry.insert(QStringLiteral("note"), trimmedNote);
+  appendEntry(entry);
+  return photoService_->submitDiagnosis(trimmedNote);
+}
+
+void AiViewModel::cancelPhotoConsent(const QString &consentId) {
+  const int row = rowOfCard(QStringLiteral("photo_consent"),
+                            QStringLiteral("consentId"), consentId);
+  if (row < 0)
+    return;
+  QVariantMap entry = messageModel_.entryAt(row);
+  if (entry.value(QStringLiteral("state")).toString() != QLatin1String("pending"))
+    return;
+  entry.insert(QStringLiteral("state"), QStringLiteral("cancelled"));
+  patchEntry(row, entry, {AiMessageListModel::EntryRole});
+  emit messagesChanged();
+}
+
+void AiViewModel::cancelPhotoDiagnosis(const QString &diagId) {
+  const int row = rowOfCard(QStringLiteral("photo_diagnosis"),
+                            QStringLiteral("diagId"), diagId);
+  if (row < 0)
+    return;
+  QVariantMap entry = messageModel_.entryAt(row);
+  if (entry.value(QStringLiteral("state")).toString() != QLatin1String("analyzing"))
+    return;
+  if (photoService_)
+    photoService_->cancelDiagnosis(); // failure signal settles the card
+}
+
+void AiViewModel::retryPhotoDiagnosis(const QString &diagId) {
+  const int row = rowOfCard(QStringLiteral("photo_diagnosis"),
+                            QStringLiteral("diagId"), diagId);
+  if (row < 0 || !photoService_ || photoService_->busy())
+    return;
+  QVariantMap entry = messageModel_.entryAt(row);
+  if (entry.value(QStringLiteral("state")).toString() != QLatin1String("failed")
+      || !entry.value(QStringLiteral("retryable")).toBool())
+    return;
+  entry.insert(QStringLiteral("state"), QStringLiteral("analyzing"));
+  entry.insert(QStringLiteral("errorKind"), QString());
+  entry.insert(QStringLiteral("errorMessage"), QString());
+  entry.insert(QStringLiteral("retryable"), false);
+  patchEntry(row, entry, {AiMessageListModel::EntryRole});
+  // Every synchronous refusal path below emits diagnosisFailed, which
+  // settles this row; there is no silent-failure branch left.
+  photoService_->submitDiagnosis(
+      entry.value(QStringLiteral("note")).toString());
+}
+
+void AiViewModel::setDoctorChangeChecked(const QString &doctorId, int index, bool checked) {
+  const int row = rowOfCard(QStringLiteral("slice_doctor"),
+                            QStringLiteral("doctorId"), doctorId);
+  if (row < 0 || index < 0)
+    return;
+  QVariantMap entry = messageModel_.entryAt(row);
+  QVariantList changes = entry.value(QStringLiteral("changes")).toList();
+  if (index >= changes.size())
+    return;
+  QVariantMap change = changes.at(index).toMap();
+  change.insert(QStringLiteral("checked"), checked);
+  changes.replace(index, change);
+  entry.insert(QStringLiteral("changes"), changes);
+  patchEntry(row, entry, {AiMessageListModel::EntryRole});
+}
+
+namespace {
+// Caller-facing per-row text for one transaction outcome. Kept next to
+// applyDoctorChanges so the kind strings and the localized sentences stay
+// in one place.
+QString doctorRowResultText(const OWzx::Doctor::DoctorRowResult &result) {
+  if (result.ok) {
+    const QString value =
+        result.appliedValue.isEmpty() ? result.liveValue : result.appliedValue;
+    QString text = AiViewModel::tr("已应用：%1").arg(value);
+    if (!result.warning.isEmpty())
+      text += AiViewModel::tr("；注意：%1").arg(result.warning);
+    return text;
+  }
+  if (result.errorKind == QLatin1String("unknown_key"))
+    return AiViewModel::tr("未知参数键，已拒绝：%1").arg(result.key);
+  if (result.errorKind == QLatin1String("batch_refused"))
+    return AiViewModel::tr("本批存在无效或已过期的行，整批未应用");
+  if (result.errorKind == QLatin1String("readonly_key"))
+    return AiViewModel::tr("只读参数，无法修改：%1").arg(result.key);
+  if (result.errorKind == QLatin1String("unverified"))
+    return AiViewModel::tr("无法重验当前值（缺少基线），整批未应用");
+  if (result.errorKind == QLatin1String("stale_baseline"))
+    return AiViewModel::tr("参数当前值已变为 %1，建议已过期，整批未应用")
+        .arg(result.liveValue);
+  if (result.errorKind == QLatin1String("invalid_value"))
+    return AiViewModel::tr("建议值无法写入该参数，整批未应用：%1").arg(result.key);
+  return AiViewModel::tr("写入失败，已整批回滚：%1")
+      .arg(result.message.isEmpty() ? result.key : result.message);
+}
+} // namespace
+
+bool AiViewModel::applyDoctorChanges(const QString &doctorId, const QVariantList &indices) {
+  const int row = rowOfCard(QStringLiteral("slice_doctor"),
+                            QStringLiteral("doctorId"), doctorId);
+  if (row < 0 || indices.isEmpty())
+    return false;
+  QVariantMap entry = messageModel_.entryAt(row);
+  if (entry.value(QStringLiteral("state")).toString() != QLatin1String("pending"))
+    return false;
+  ConfigViewModel *config = doctorConfigViewModel();
+  if (!config)
+    return false;
+
+  QVariantList changes = entry.value(QStringLiteral("changes")).toList();
+  // Transaction input = the SELECTED, not-yet-applied rows only (an applied
+  // row is never re-applied; duplicate indices collapse).
+  QVector<OWzx::Doctor::DoctorChange> batch;
+  QSet<int> selected;
+  for (const QVariant &indexVariant : indices) {
+    const int index = indexVariant.toInt();
+    if (index < 0 || index >= changes.size() || selected.contains(index))
+      continue;
+    selected.insert(index);
+    const QVariantMap change = changes.at(index).toMap();
+    if (change.value(QStringLiteral("applied")).toBool())
+      continue;
+    OWzx::Doctor::DoctorChange item;
+    item.index = index;
+    item.key = change.value(QStringLiteral("key")).toString();
+    item.suggested = change.value(QStringLiteral("suggested")).toString();
+    item.baseline = change.value(QStringLiteral("baseline")).toString();
+    batch.append(item);
+  }
+  if (batch.isEmpty())
+    return false;
+
+  const OWzx::Doctor::DoctorConfigTransaction transaction(*config);
+  const OWzx::Doctor::DoctorBatchPlan plan = transaction.plan(batch);
+  QVector<OWzx::Doctor::DoctorRowResult> results;
+  bool allApplied = false;
+  if (!plan.ok) {
+    // 重验上下文拒绝：整批未写。Even context-clean rows are NOT applied
+    // when the batch carries an invalid/expired row — they get the batch
+    // refusal instead of a success mark.
+    results = plan.rows;
+    for (OWzx::Doctor::DoctorRowResult &r : results) {
+      if (r.ok) {
+        r.ok = false;
+        r.stage = QStringLiteral("context");
+        r.errorKind = QStringLiteral("batch_refused");
+      }
+    }
+  } else {
+    results = transaction.commit(plan);
+    allApplied = std::all_of(results.cbegin(), results.cend(),
+                             [](const OWzx::Doctor::DoctorRowResult &r) {
+                               return r.ok;
+                             });
+  }
+
+  for (const OWzx::Doctor::DoctorRowResult &result : results) {
+    if (result.index < 0 || result.index >= changes.size())
+      continue;
+    QVariantMap change = changes.at(result.index).toMap();
+    change.insert(QStringLiteral("applied"), result.ok);
+    // Structured, locale-free outcome for callers that must assert/route on
+    // the kind (QML localizes the human text from it).
+    change.insert(QStringLiteral("errorKind"),
+                  result.ok ? QStringLiteral("applied") : result.errorKind);
+    change.insert(QStringLiteral("resultText"), doctorRowResultText(result));
+    changes.replace(result.index, change);
+  }
+  entry.insert(QStringLiteral("changes"), changes);
+  if (allApplied) {
+    entry.insert(QStringLiteral("state"), QStringLiteral("applied"));
+    // Single-step undo payload: the pre-batch effective values (typed) and
+    // the read-back applied values (undo baselines).
+    QVariantList appliedRows;
+    appliedRows.reserve(results.size());
+    for (const OWzx::Doctor::DoctorRowResult &r : results) {
+      appliedRows.append(QVariantMap{
+          {QStringLiteral("key"), r.key},
+          {QStringLiteral("tier"), r.tier},
+          {QStringLiteral("value"), r.appliedValue}});
+    }
+    entry.insert(QStringLiteral("undo"),
+                 QVariantMap{{QStringLiteral("before"), plan.beforeValues},
+                             {QStringLiteral("applied"), appliedRows}});
+  } else if (plan.ok) {
+    // Planned but the commit refused (and rolled back): nothing changed.
+    entry.insert(QStringLiteral("state"), QStringLiteral("failed"));
+  } else {
+    entry.insert(QStringLiteral("state"), QStringLiteral("pending"));
+  }
+  patchEntry(row, entry, {AiMessageListModel::EntryRole});
+  emit messagesChanged();
+  return allApplied;
+}
+
+bool AiViewModel::undoDoctorChanges(const QString &doctorId) {
+  const int row = rowOfCard(QStringLiteral("slice_doctor"),
+                            QStringLiteral("doctorId"), doctorId);
+  if (row < 0)
+    return false;
+  QVariantMap entry = messageModel_.entryAt(row);
+  if (entry.value(QStringLiteral("state")).toString() != QLatin1String("applied"))
+    return false;
+  const QVariantMap undo = entry.value(QStringLiteral("undo")).toMap();
+  ConfigViewModel *config = doctorConfigViewModel();
+  if (undo.isEmpty() || !config)
+    return false;
+
+  const QVariantList beforeRows = undo.value(QStringLiteral("before")).toList();
+  QHash<QString, QVariant> beforeByKey;
+  for (const QVariant &beforeVariant : beforeRows) {
+    const QVariantMap before = beforeVariant.toMap();
+    beforeByKey.insert(before.value(QStringLiteral("key")).toString(),
+                       before.value(QStringLiteral("value")));
+  }
+  // Undo = the same transaction with targets/values swapped: the applied
+  // values are the baselines (they must STILL be live), the pre-batch
+  // values are the writes.
+  QVector<OWzx::Doctor::DoctorChange> batch;
+  for (const QVariant &appliedVariant :
+       undo.value(QStringLiteral("applied")).toList()) {
+    const QVariantMap appliedRow = appliedVariant.toMap();
+    OWzx::Doctor::DoctorChange item;
+    item.index = batch.size();
+    item.key = appliedRow.value(QStringLiteral("key")).toString();
+    item.suggested = OWzx::Doctor::DoctorConfigTransaction::canonicalValue(
+        beforeByKey.value(item.key));
+    item.baseline = appliedRow.value(QStringLiteral("value")).toString();
+    if (item.key.isEmpty() || item.baseline.isEmpty())
+      return false; // malformed payload: refuse rather than write partially
+    batch.append(item);
+  }
+
+  const OWzx::Doctor::DoctorConfigTransaction transaction(*config);
+  const OWzx::Doctor::DoctorBatchPlan plan = transaction.plan(batch);
+  QVariantList changes = entry.value(QStringLiteral("changes")).toList();
+  bool allReverted = false;
+  QVector<OWzx::Doctor::DoctorRowResult> results;
+  if (!plan.ok) {
+    // 应用后参数又被修改：拒绝整批撤销，保持已应用值不动。
+    results = plan.rows;
+    for (const OWzx::Doctor::DoctorRowResult &r : results) {
+      for (int i = 0; i < changes.size(); ++i) {
+        QVariantMap change = changes.at(i).toMap();
+        if (change.value(QStringLiteral("key")).toString() != r.key
+            || !change.value(QStringLiteral("applied")).toBool())
+          continue;
+        change.insert(QStringLiteral("errorKind"),
+                      QStringLiteral("undo_refused"));
+        change.insert(QStringLiteral("resultText"),
+                      doctorRowResultText(r) + QStringLiteral("；")
+                          + tr("撤销已拒绝，参数保持不变"));
+        changes.replace(i, change);
+        break;
+      }
+    }
+  } else {
+    results = transaction.commit(plan);
+    allReverted = std::all_of(results.cbegin(), results.cend(),
+                              [](const OWzx::Doctor::DoctorRowResult &r) {
+                                return r.ok;
+                              });
+    for (const OWzx::Doctor::DoctorRowResult &r : results) {
+      for (int i = 0; i < changes.size(); ++i) {
+        QVariantMap change = changes.at(i).toMap();
+        if (change.value(QStringLiteral("key")).toString() != r.key)
+          continue;
+        if (r.ok) {
+          change.insert(QStringLiteral("applied"), false);
+          change.insert(QStringLiteral("errorKind"),
+                        QStringLiteral("reverted"));
+          // Fresh baseline = the restored value (read back), so the card
+          // can be re-applied later without a stale-baseline refusal.
+          change.insert(QStringLiteral("baseline"), r.appliedValue);
+          change.insert(QStringLiteral("resultText"),
+                        tr("已撤销，恢复为 %1").arg(r.appliedValue));
+        } else {
+          change.insert(QStringLiteral("errorKind"),
+                        QStringLiteral("undo_refused"));
+          change.insert(QStringLiteral("resultText"),
+                        tr("撤销失败：%1").arg(doctorRowResultText(r)));
+        }
+        changes.replace(i, change);
+        break;
+      }
+    }
+  }
+  entry.insert(QStringLiteral("changes"), changes);
+  if (allReverted) {
+    entry.insert(QStringLiteral("state"), QStringLiteral("pending"));
+    entry.insert(QStringLiteral("undo"), QVariantMap());
+  }
+  patchEntry(row, entry, {AiMessageListModel::EntryRole});
+  emit messagesChanged();
+  return allReverted;
+}
+
+void AiViewModel::dismissDoctorChanges(const QString &doctorId) {
+  const int row = rowOfCard(QStringLiteral("slice_doctor"),
+                            QStringLiteral("doctorId"), doctorId);
+  if (row < 0)
+    return;
+  QVariantMap entry = messageModel_.entryAt(row);
+  if (entry.value(QStringLiteral("state")).toString() != QLatin1String("pending"))
+    return;
+  entry.insert(QStringLiteral("state"), QStringLiteral("dismissed"));
+  patchEntry(row, entry, {AiMessageListModel::EntryRole});
+  emit messagesChanged();
+}
+
+
+
+void AiViewModel::onPhotoDiagnosisFinished(const QVariantMap &result) {
+  // Settle the newest analyzing card; a result without its row (transcript
+  // cleared mid-flight) is stale and dropped, never appended.
+  int row = -1;
+  QVariantMap entry;
+  for (int i = messageModel_.count() - 1; i >= 0; --i) {
+    QVariantMap candidate = messageModel_.entryAt(i);
+    if (candidate.value(QStringLiteral("kind")).toString() == QLatin1String("photo_diagnosis")
+        && candidate.value(QStringLiteral("state")).toString() == QLatin1String("analyzing")) {
+      row = i;
+      entry = candidate;
+      break;
+    }
+  }
+  if (row < 0)
+    return;
+  entry.insert(QStringLiteral("result"), result);
+  entry.insert(QStringLiteral("state"), QStringLiteral("done"));
+  patchEntry(row, entry, {AiMessageListModel::EntryRole});
+
+  // Proposed parameter changes NEVER apply themselves: they open the
+  // 切片医生 confirmation card, which the user resolves explicitly. Each
+  // row is grounded NOW in the live config (tier + canonical effective
+  // value): the card shows the authoritative current value, and the apply
+  // transaction re-validates against this baseline (卡片过期检测).
+  const QVariantList proposed =
+      result.value(QStringLiteral("parameterChanges")).toList();
+  if (proposed.isEmpty())
+    return;
+  ConfigViewModel *config = doctorConfigViewModel();
+  QVariantList changes;
+  QSet<QString> seenKeys;
+  for (const QVariant &item : proposed) {
+    QVariantMap change = item.toMap();
+    const QString key = change.value(QStringLiteral("key")).toString().trimmed();
+    // Key-less rows were already dropped by the service; duplicate keys
+    // would double-write one option, so only the first proposal survives.
+    if (key.isEmpty() || seenKeys.contains(key))
+      continue;
+    seenKeys.insert(key);
+    change.insert(QStringLiteral("key"), key);
+    QString tier;
+    QString live;
+    if (config) {
+      tier = OWzx::Doctor::DoctorConfigTransaction::tierForKey(*config, key);
+      if (!tier.isEmpty()) {
+        live = OWzx::Doctor::DoctorConfigTransaction::canonicalValue(
+            config->effectiveTierValue(tier, key));
+      }
+    }
+    change.insert(QStringLiteral("tier"), tier);
+    change.insert(QStringLiteral("baseline"), live);
+    if (!live.isEmpty())
+      change.insert(QStringLiteral("current"), live);
+    change.insert(QStringLiteral("checked"), true);
+    change.insert(QStringLiteral("applied"), false);
+    change.insert(QStringLiteral("resultText"), QString());
+    changes.append(change);
+  }
+  if (changes.isEmpty())
+    return;
+  QVariantMap doctor;
+  doctor.insert(QStringLiteral("kind"), QStringLiteral("slice_doctor"));
+  doctor.insert(QStringLiteral("doctorId"),
+                QStringLiteral("slice-doctor-%1").arg(++m_nextDoctorCardId));
+  doctor.insert(QStringLiteral("state"), QStringLiteral("pending"));
+  doctor.insert(QStringLiteral("summary"),
+                result.value(QStringLiteral("summary")).toString());
+  doctor.insert(QStringLiteral("changes"), changes);
+  appendEntry(doctor);
+}
+
+void AiViewModel::onPhotoDiagnosisFailed(const QVariantMap &failure) {
+  int row = -1;
+  QVariantMap entry;
+  for (int i = messageModel_.count() - 1; i >= 0; --i) {
+    QVariantMap candidate = messageModel_.entryAt(i);
+    if (candidate.value(QStringLiteral("kind")).toString() == QLatin1String("photo_diagnosis")
+        && candidate.value(QStringLiteral("state")).toString() == QLatin1String("analyzing")) {
+      row = i;
+      entry = candidate;
+      break;
+    }
+  }
+  if (row < 0)
+    return;
+  const QString kind = failure.value(QStringLiteral("kind")).toString();
+  entry.insert(QStringLiteral("state"),
+               kind == QLatin1String("cancelled") ? QStringLiteral("cancelled")
+                                                  : QStringLiteral("failed"));
+  entry.insert(QStringLiteral("errorKind"), kind);
+  entry.insert(QStringLiteral("errorMessage"),
+               failure.value(QStringLiteral("message")).toString());
+  entry.insert(QStringLiteral("retryable"),
+               failure.value(QStringLiteral("retryable")).toBool());
+  patchEntry(row, entry, {AiMessageListModel::EntryRole});
+  if (kind == QLatin1String("vision_rejected"))
+    // Capability dropped mid-session: refresh the entry-gate binding.
+    emit statusChanged();
 }
 
 void AiViewModel::appendEntry(const QVariantMap &entry) {

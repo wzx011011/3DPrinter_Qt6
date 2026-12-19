@@ -3,10 +3,41 @@
 #include <libslic3r/PrintConfig.hpp>
 #include <libslic3r/calib.hpp>
 
+#include <vector>
+
 namespace Slic3r
 {
 class Model;
 }
+
+namespace OWzx
+{
+
+/// One PA pattern's stable logical assignment: the (speed, acceleration)
+/// combination, the logical plate it belongs to, and its bed-relative
+/// arrangement center in millimeters.
+struct PaPatternPlacement
+{
+    double speed = 0.0;
+    double accel = 0.0;
+    int plateOrdinal = 0;
+    Slic3r::Vec2d center{0.0, 0.0};
+};
+
+/// The stable logical-bed assignment for one PA pattern run. Computed ONCE
+/// at planning time and consumed by every plate's slice job, so the plan and
+/// the executed per-plate subsets cannot diverge (upstream arranges once in
+/// Plater::_calib_pa_pattern, Plater.cpp:17034-17047, and creates one plate
+/// per bed, Plater.cpp:17059-17077). `plates == 0` means at least one
+/// pattern fits no bed (footprint larger than the bed, above printable
+/// height, or blocked by exclusions everywhere): the run is impossible.
+struct PaPatternPlan
+{
+    int plates = 0;
+    std::vector<PaPatternPlacement> items;
+};
+
+} // namespace OWzx
 
 // CalibrationSliceOverlay - the generation-time job config overlay for the
 // flow, temperature, retraction and printer-preset calibration modes (upstream
@@ -26,7 +57,10 @@ namespace OWzx::CalibrationSliceOverlay
 /// Plater::calib_retraction (17778-17838), including the horizontal cut.
 /// VFA uses Plater::calib_VFA (17843-17912) for band scaling and spiral mode.
 /// PA Line, Tower and Pattern use Plater::calib_pa (16874-17203). Pattern
-/// replaces the isolated job model with one handle and per-layer custom G-code.
+/// replaces the isolated job model with one handle per pattern and the
+/// per-layer custom G-code of the patterns assigned to `plateOrdinal`
+/// (0 = the historical single-plate run; 1.. = one plate of an auto-split
+/// run, see planPaPatternPlates).
 /// Input shaping and cornering use the rules below. Other modes return
 /// false and leave both the config and the model untouched.
 ///
@@ -65,5 +99,19 @@ bool apply(Slic3r::DynamicPrintConfig &config,
            Slic3r::Model &model,
            Slic3r::Calib_Params &params,
            const Slic3r::Vec2d &plateOrigin = Slic3r::Vec2d::Zero(),
-           bool isBblPrinter = false);
+           bool isBblPrinter = false,
+           int plateOrdinal = 0,
+           const OWzx::PaPatternPlan *patternPlan = nullptr);
+
+/// Plans the PA pattern multi-plate split. Applies configurePaPattern to a
+/// private copy of the resolved job config, builds the single-pattern
+/// footprint and arranges the full speed x acceleration set with the same bed +
+/// exclusion rules the slice job applies. Returns the full stable assignment
+/// (see OWzx::PaPatternPlan); an empty plan (plates == 0) is the fail-closed
+/// "fits nowhere" answer. Throws the same invalid_argument errors as apply()
+/// for invalid inputs. Pure planning: never touches presets, the project or
+/// the caller's config.
+OWzx::PaPatternPlan planPaPattern(const Slic3r::DynamicPrintConfig &resolvedConfig,
+                                  const Slic3r::Calib_Params &params,
+                                  bool isBblPrinter);
 } // namespace OWzx::CalibrationSliceOverlay

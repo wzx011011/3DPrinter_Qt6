@@ -1148,7 +1148,55 @@ def run_sandbox(args: argparse.Namespace) -> int:
     return 0
 
 
+def _apply_resource_limits() -> None:
+    """Kernel-level backstop caps before any user code runs.
+
+    The parent applies the same caps via the sandbox wrapper and the OS
+    sandbox profile; re-applying here covers setups where the wrapper is
+    bypassed (e.g. direct runner invocation in tests). Values arrive through
+    the whitelisted child environment set by CadSandboxRunner.
+    """
+    try:
+        import resource
+        import signal
+    except ImportError:  # pragma: no cover - non-POSIX
+        return
+
+    def _env_int(name: str) -> int:
+        try:
+            return int(os.environ.get(name, "0") or "0")
+        except ValueError:
+            return 0
+
+    fsize = _env_int("OWZX_RLIMIT_FSIZE_BYTES")
+    cpu_seconds = _env_int("OWZX_RLIMIT_CPU_SECONDS")
+    nofile = _env_int("OWZX_RLIMIT_NOFILE")
+    try:
+        if fsize > 0:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (fsize, fsize))
+        if cpu_seconds > 0:
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds))
+        if nofile > 0:
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (min(nofile, hard), hard))
+    except (OSError, ValueError):
+        pass
+
+    def _raise_rlimit(signum: int, frame: Any) -> None:
+        raise RuntimeError(f"CAD sandbox resource limit hit (signal {signum})")
+
+    for sig_name in ("SIGXFSZ", "SIGXCPU"):
+        sig = getattr(signal, sig_name, None)
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, _raise_rlimit)
+        except (OSError, ValueError):
+            pass
+
+
 def main() -> int:
+    _apply_resource_limits()
     parser = argparse.ArgumentParser(description="OWzx build123d sandboxed CAD runner")
     parser.add_argument("--script", required=True, help="Path to user/AI CAD Python script")
     parser.add_argument("--out-dir", required=True, help="Output directory for STEP/STL/result")

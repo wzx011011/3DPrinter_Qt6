@@ -1208,12 +1208,22 @@ void CalibrationService::setStatus(int typeIndex, CalibrationStatus status)
 
 bool CalibrationService::ownsCalibrationModel(int mode) const
 {
-    return m_projectService && m_model.mode == mode && m_model.objectId
-        && m_projectService->plateCount() == 1 && m_projectService->currentProjectPath().isEmpty()
-        && (mode == kCalibModeFlowRate ? m_projectService->modelCount() > 0 : m_projectService->modelCount() == 1)
-        && (mode == kCalibModePA_Pattern || (!m_model.source.isEmpty()
-            && m_projectService->calibrationSource() == m_model.source))
-        && m_projectService->objectStableId(0) == m_model.objectId
+    if (!m_projectService || m_model.mode != mode || !m_model.objectId) return false;
+    // The scene spans exactly the plates this run created (1 for every
+    // non-split mode), each holding one calibration handle.
+    if (m_projectService->plateCount() != m_model.plateCount) return false;
+    if (!m_projectService->currentProjectPath().isEmpty()) return false;
+    if (mode == kCalibModeFlowRate
+        ? m_projectService->modelCount() <= 0
+        : m_projectService->modelCount() != m_model.plateCount) return false;
+    if (mode == kCalibModePA_Pattern) {
+        for (int plate = 0; plate < m_model.plateCount; ++plate)
+            if (m_projectService->plateObjectCount(plate) != 1) return false;
+    }
+    if (mode != kCalibModePA_Pattern
+        && (m_model.source.isEmpty()
+            || m_projectService->calibrationSource() != m_model.source)) return false;
+    return m_projectService->objectStableId(0) == m_model.objectId
         && m_projectService->projectStateFingerprint() == m_model.fingerprint;
 }
 
@@ -1221,7 +1231,7 @@ void CalibrationService::rememberCalibrationModel(int mode, const QString &asset
 {
     disconnect(m_modelEdited);
     m_model = {mode, asset, source, m_projectService->objectStableId(0),
-               m_projectService->projectStateFingerprint()};
+               m_projectService->projectStateFingerprint(), m_projectService->plateCount()};
     // Rejected loads also publish projectChanged to refresh lastError.
     // Keep the last good model available until the document actually changes.
     m_modelEdited = connect(m_projectService, &ProjectService::projectChanged, this, [this] {
@@ -1244,6 +1254,14 @@ void CalibrationService::startCalibrationSlice()
     // Reserve it now so a direct slicingChanged handler can cancel immediately.
     m_sliceGeneration = m_sliceService->sliceGeneration() + 1;
     m_sliceService->startCurrentPlate(m_material);
+}
+
+void CalibrationService::startCalibrationSlice(const QList<int> &plates)
+{
+    // beginSlice increments the generation before emitting its first signal.
+    // Reserve it now so a direct slicingChanged handler can cancel immediately.
+    m_sliceGeneration = m_sliceService->sliceGeneration() + 1;
+    m_sliceService->startCalibrationPlates(plates, m_material, m_runPatternPlan);
 }
 
 void CalibrationService::startCalibration(int itemIndex)
@@ -1313,10 +1331,12 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
         ? towerModelQrcPathForMode(mode, m_flowRatePass, range.testModel) : overhangAsset;
     const bool needsIsolatedGeometry = mode == kCalibModePA_Pattern || !towerQrc.isEmpty();
     const bool flow = mode == kCalibModeFlowRate;
-    const bool owned = needsIsolatedGeometry && ownsCalibrationModel(mode);
+    // Mutable: a PA pattern retry whose re-planned split no longer matches
+    // the owned scene topology discards the scene and rebuilds below.
+    bool owned = needsIsolatedGeometry && ownsCalibrationModel(mode);
     // Flow passes deliberately reload their coupon set. Other modes can
     // retry on the unmodified source because slicing transforms only a clone.
-    const bool reuse = owned && !flow && m_model.asset == towerQrc;
+    bool reuse = owned && !flow && m_model.asset == towerQrc;
     if (needsIsolatedGeometry && m_projectService && m_projectService->modelCount() > 0 && !owned) {
         // Upstream starts these jobs in a new calibration project. Until OWzx
         // owns an isolated model context, fail closed instead of replacing or
@@ -1383,18 +1403,74 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
                 return;
             }
 
+            // The pattern plans on EVERY start - fresh or retry. The
+            // assignment must always match the current combination, and the
+            // same stable plan travels to every plate's slice job.
+            if (mode == kCalibModePA_Pattern && m_sliceService) {
+                Slic3r::Calib_Params sweep;
+                sweep.mode = Slic3r::CalibMode::Calib_PA_Pattern;
+                sweep.start = calibType.calibStart;
+                sweep.end = calibType.calibEnd;
+                sweep.step = calibType.calibStep;
+                sweep.print_numbers = calibType.printNumbers;
+                sweep.speeds.assign(pattern.speeds.cbegin(), pattern.speeds.cend());
+                sweep.accelerations.assign(pattern.accelerations.cbegin(), pattern.accelerations.cend());
+                m_runPatternPlan = m_sliceService->planCalibrationPatternPlates(sweep, material);
+                if (m_runPatternPlan.plates <= 0) {
+                    onSliceFailed(QStringLiteral("PA pattern does not fit any plate"));
+                    return;
+                }
+                // A retry whose re-planned split no longer matches the owned
+                // scene topology cannot reuse it: the stale plates would get
+                // combinations they were never sized for. Discard the scene
+                // and rebuild from the pristine workspace.
+                if (owned && m_model.plateCount != m_runPatternPlan.plates) {
+                    disconnect(m_modelEdited);
+                    m_model = {};
+                    m_projectService->clearProject();
+                    owned = false;
+                    reuse = false;
+                }
+            } else if (mode == kCalibModePA_Pattern) {
+                m_runPatternPlan = {};
+            }
             // The pattern needs a printable handle. The slice overlay sizes
             // and positions it using the resolved nozzle, process and bed.
             if (mode == kCalibModePA_Pattern && !reuse) {
                 if (!m_projectService || m_projectService->loading() || m_projectService->isSaving()
                     || m_projectService->modelCount() || !m_projectService->currentProjectPath().isEmpty()
                     || m_projectService->plateCount() > 1 || m_sliceService->slicing()
-                    || m_sliceService->exportBusy() || m_projectService->addPrimitiveToPlate(0, {5, 5, 1}) < 0) {
+                    || m_sliceService->exportBusy()) {
                     onSliceFailed(QStringLiteral("PA pattern requires an empty, idle project"));
                     return;
                 }
                 if (serial != m_runSerial)
                     return;
+                const int patternPlates = m_runPatternPlan.plates > 0 ? m_runPatternPlan.plates : 1;
+                // Build the whole scene, then record it. Any failure restores
+                // the pristine pre-creation workspace: a half-built
+                // calibration scene never survives a failed start.
+                int createdPlates = 0;
+                for (; createdPlates < patternPlates - 1; ++createdPlates) {
+                    if (!m_projectService->addPlate())
+                        break;
+                }
+                bool sceneReady = createdPlates == patternPlates - 1;
+                // One printable handle per plate. The slice job replaces the
+                // cloned geometry wholesale; the cubes only satisfy the
+                // sliceable-object gate.
+                for (int plate = 0; sceneReady && plate < patternPlates; ++plate) {
+                    if (!m_projectService->setCurrentPlateIndex(plate)
+                        || m_projectService->addPrimitiveToPlate(0, {5, 5, 1}) < 0)
+                        sceneReady = false;
+                }
+                if (!sceneReady) {
+                    m_projectService->clearProject();
+                    m_projectService->setCurrentPlateIndex(0);
+                    onSliceFailed(QStringLiteral("PA pattern requires an empty, idle project"));
+                    return;
+                }
+                m_projectService->setCurrentPlateIndex(0);
                 rememberCalibrationModel(mode, {}, {});
                 if (!m_isRunning)
                     return;
@@ -1462,7 +1538,37 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
                                                calibType.freqStartY, calibType.freqEndY,
                                                calibType.shaperType, calibType.nozzleBasedResize, vfaLayerHeight,
                                                pattern.speeds, pattern.accelerations);
-                startCalibrationSlice();
+                // A PA pattern run spanning several plates slices them all in
+                // one request (upstream slices every plate; results stay
+                // numbered per plate for preview and export). The dispatched
+                // plate list comes from the run's plan, re-verified against
+                // the live scene topology at dispatch time; single-plate runs
+                // keep the legacy startCurrentPlate dispatch untouched.
+                if (mode == kCalibModePA_Pattern && m_projectService && !m_projectService->loading()) {
+                    const int expected = m_runPatternPlan.plates > 0 ? m_runPatternPlan.plates : 1;
+                    QList<int> runPlates;
+                    if (m_projectService->plateCount() == expected) {
+                        for (int plate = 0; plate < expected; ++plate)
+                            runPlates.append(plate);
+                    }
+                    if (runPlates.size() > 1) {
+                        m_runPlates = runPlates;
+                        startCalibrationSlice(runPlates);
+                    } else if (runPlates.size() == 1) {
+                        m_runPlates.clear();
+                        startCalibrationSlice();
+                    } else {
+                        // Scene topology diverged from the plan between
+                        // creation and dispatch: fail closed instead of
+                        // slicing a mis-assigned subset.
+                        onSliceFailed(QStringLiteral("Calibration project changed"));
+                        return;
+                    }
+                } else {
+                    m_runPlates.clear();
+                    m_runPatternPlan = {};
+                    startCalibrationSlice();
+                }
                 dispatchedRealSlice = true;
                 qDebug("[Calib] calib slice dispatched: mode=%d start=%.3f end=%.3f step=%.4f",
                        calibType.calibMode, calibType.calibStart, calibType.calibEnd, calibType.calibStep);
@@ -1489,6 +1595,8 @@ void CalibrationService::cancelCalibration()
     const bool cancelSlice = ownsSlice() && m_sliceService->slicing();
     m_isRunning = false;
     m_sliceGeneration = 0;
+    m_runPlates.clear();
+    m_runPatternPlan = {};
     if (cancelSlice)
         m_sliceService->cancelSlice();
 
@@ -1901,6 +2009,8 @@ void CalibrationService::onSliceFinished(const QString &estimatedTime)
     m_progress = 100;
     m_isRunning = false;
     m_timer->stop();
+    m_runPlates.clear();
+    m_runPatternPlan = {};
 
     if (m_currentItem >= 0) {
         const auto &type = m_calibTypes[m_currentItem];
@@ -1923,6 +2033,8 @@ void CalibrationService::onSliceFailed(const QString &message)
     if (!m_isRunning || m_pendingCalibTowerLoad) return;
     m_isRunning = false;
     m_timer->stop();
+    m_runPlates.clear();
+    m_runPatternPlan = {};
 
     if (m_currentItem >= 0) {
         setStatus(m_currentItem, CalibrationStatus::Failed);
@@ -1944,12 +2056,37 @@ void CalibrationService::setSliceService(SliceService *slice)
     if (m_sliceService) {
         connect(m_sliceService, &SliceService::progressUpdated,
                 this, &CalibrationService::onSliceProgressUpdated);
+        // Multi-plate runs finish through sliceAllCompleted; per-plate
+        // sliceFinished signals are deflected while the run is in flight.
         connect(m_sliceService, &SliceService::sliceFinished,
-                this, &CalibrationService::onSliceFinished);
+                this, [this](const QString &estimatedTime) {
+                    if (ownsSlice() && !m_runPlates.isEmpty())
+                        return;
+                    onSliceFinished(estimatedTime);
+                });
         connect(m_sliceService, &SliceService::sliceFailed,
                 this, [this](const QString &message) {
                     if (ownsSlice())
                         onSliceFailed(message);
+                });
+        // PA pattern auto-split: one failed plate fails the whole run
+        // immediately - no half-published calibration. SliceService discards
+        // every result of the failed request, including plates that already
+        // finished, so no exportable half set survives.
+        connect(m_sliceService, &SliceService::plateSliceFailed,
+                this, [this](int plateIndex, const QString &message) {
+                    Q_UNUSED(plateIndex);
+                    if (ownsSlice() && !m_runPlates.isEmpty())
+                        onSliceFailed(message);
+                });
+        connect(m_sliceService, &SliceService::sliceAllCompleted,
+                this, [this](int succeeded, int failed) {
+                    if (!m_isRunning || !ownsSlice() || m_runPlates.isEmpty())
+                        return;
+                    if (succeeded == m_runPlates.size() && failed == 0)
+                        onSliceFinished(QString());
+                    else
+                        onSliceFailed(QStringLiteral("PA pattern plate slice failed"));
                 });
         // A synchronous preflight failure never reaches beginSlice. A reset
         // cancels the active request and suppresses its completion signal.

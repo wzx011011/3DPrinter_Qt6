@@ -229,7 +229,7 @@ QVariantMap BackendContext::systemInfo() const
   // is current), and the key config paths.
   QVariantMap info;
   info.insert(QStringLiteral("appName"), QStringLiteral("EmberSlice"));
-  info.insert(QStringLiteral("appVersion"), QStringLiteral("2.4.0-dev (Qt6 QML)"));
+  info.insert(QStringLiteral("appVersion"), appVersion());
   info.insert(QStringLiteral("qtVersion"), QString::fromLatin1(qVersion()));
   info.insert(QStringLiteral("buildDate"), QString::fromLatin1(__DATE__));
   info.insert(QStringLiteral("platform"),

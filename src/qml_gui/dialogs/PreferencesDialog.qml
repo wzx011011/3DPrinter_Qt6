@@ -60,7 +60,7 @@ CxDialog {
 
     // Dead-control elimination: the update check drives the real
     // Backend.checkForUpdates release query (upstream Help > Check for
-    // Update, MainFrame.cpp:2160); the result lands here.
+    // Update, MainFrame.cpp:2950-2953); the result lands here.
     property string updateCheckMessage: qsTr("点击“检查更新”获取最新版本信息。")
     property bool updateCheckOk: false
 
@@ -344,9 +344,10 @@ CxDialog {
                         Layout.preferredWidth: 500
                     }
 
-                    // notYetEffectiveHint: persisted only — no startup update
-                    // service reads the flag yet; manual checks live on the
-                    // 更新 page and drive the real release query.
+                    // The committed switch gates the startup probe in
+                    // BackendContextUpdate.cpp (upstream GUI_App.cpp:1145-1152
+                    // fires check_new_version_sf() on every launch; the switch
+                    // is the OWzx preference surface). Disabled = no request.
                     RowLayout {
                         spacing: 16
                         Text { text: qsTr("启动时检查更新"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
@@ -898,7 +899,7 @@ CxDialog {
                             anchors.fill: parent; anchors.margins: 12
                             spacing: 4
                             Text {
-                                text: qsTr("当前版本：2.4.0-dev (Qt6 Edition)")
+                                text: qsTr("当前版本：%1 (Qt6 Edition)").arg(Backend.appVersion)
                                 color: Theme.textPrimary; font.pixelSize: Theme.fontSizeMD
                             }
                             Text {
@@ -910,15 +911,17 @@ CxDialog {
 
                     Text {
                         Layout.fillWidth: true
-                        text: qsTr("更新通道为本地偏好，当前构建未接入自动下载通道，仅记录选择。")
-                        color: Theme.textDisabled
+                        text: qsTr("通道决定检查筛选：稳定版只比较正式发布版本；测试版和开发版优先选取预发布版本，无可选预发布时按最新正式发布提示。结果以每次检查的实际返回为准。")
+                        color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 400
                     }
 
-                    // notYetEffectiveHint: persisted only — no update feed
-                    // consumer reads the channel selection yet (upstream feeds
-                    // it from the update service channel).
+                    // The selection drives the shared release query: the
+                    // service captures the channel per request and picks the
+                    // semver-maximum per bucket (upstream
+                    // check_stable_update_only / prefer_release,
+                    // GUI_App.cpp:6735-6748).
                     RowLayout {
                         spacing: 16
                         Text { text: qsTr("更新通道"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 200 }

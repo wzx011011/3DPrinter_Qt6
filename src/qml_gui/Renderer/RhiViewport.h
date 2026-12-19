@@ -1224,7 +1224,9 @@ signals:
                             qreal popupY);
   // Phase 69: emitted during a move-gizmo axis drag. worldDelta is the
   // incremental translation to apply to the selected object this frame
-  // (in world mm). gizmoDragBegin fires once at press (before the first
+  // (in world mm); with Shift held the frame delta quantizes against the
+  // 1 mm grid anchored at the drag start (upstream GLGizmoMove3D::
+  // calc_projection). gizmoDragBegin fires once at press (before the first
   // move); gizmoDragEnd fires once at release (after the last move). The
   // ViewModel uses begin/end to coalesce the whole drag into one undo entry.
   void gizmoMoveRequested(const QVector3D &worldDelta);
@@ -1882,6 +1884,12 @@ private:
   int m_gizmoDragMode = GizmoMove;
   bool m_gizmoDragging = false;
   float m_gizmoDragStartT = 0.f;
+  // UPSTREAM-SNAP: last T applied along the move-drag axis (raw, or
+  // Shift-quantized against the fixed press anchor held in
+  // m_gizmoDragStartT). The move delta emits against it so Shift toggling
+  // mid-drag re-quantizes the absolute displacement instead of accumulating
+  // rounded increments -- the move twin of the RG-R4-01 rotate contract.
+  float m_gizmoMoveEmittedT = 0.f;
   float m_gizmoRotateStartAngle = 0.f;
   // RG-R4-01: last emitted (possibly snap-quantized) rotate angle, so band
   // re-entry never re-emits a jump.

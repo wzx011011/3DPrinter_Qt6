@@ -26,6 +26,32 @@ jobs:
           safe=$(printf '%s' "$TAG_NAME" | tr '/\\:*?"<>|' '-')
           echo "ARTIFACT_NAME=$safe" >> "$GITHUB_ENV"
 
+      - name: Derive release version from tag
+        shell: bash
+        run: |
+          # The release tag is the authoritative app version of this build.
+          # cmake derives buildinfo.h, libslic3r_version.h (SoftFever_VERSION),
+          # the GUI/CLI reported version, the update-comparison baseline and
+          # the bundle CFBundleVersion from OWZX_VERSION, so an injected tag
+          # makes an installed release self-identify: the update check no
+          # longer re-prompts on the same version. Only legal version tags
+          # (vX.Y.Z[-suffix][+metadata]) may publish; anything else fails the build
+          # loudly instead of shipping an unattributable binary. Non-tag
+          # (workflow_dispatch) runs keep the in-tree dev default.
+          case "$GITHUB_REF" in
+            refs/tags/*)
+              version="${TAG_NAME#v}"
+              if ! printf '%s' "$TAG_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9]+)?([+][A-Za-z0-9]+)?$'; then
+                echo "Refusing to release: tag '$TAG_NAME' is not a legal vX.Y.Z version tag" >&2
+                exit 1
+              fi
+              echo "OWZX_RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+              ;;
+            *)
+              echo "OWZX_RELEASE_VERSION=" >> "$GITHUB_ENV"
+              ;;
+          esac
+
       - name: Setup CMake / Ninja
         run: brew install cmake ninja
 
@@ -53,6 +79,7 @@ jobs:
             -DLIBSLIC3R_FROM_SOURCE=ON \
             -DOWZX_QML_HOT_RELOAD=OFF \
             -DBUILD_CLI=ON \
+            ${OWZX_RELEASE_VERSION:+-DOWZX_VERSION=$OWZX_RELEASE_VERSION} \
             -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH"
 
       - name: Build all targets

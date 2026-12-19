@@ -1,6 +1,7 @@
 import QtQuick
 pragma ComponentBehavior: Bound
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import Qt.labs.qmlmodels
 import OWzx
@@ -22,6 +23,11 @@ Rectangle {
     readonly property bool isAvailable: aiVm ? Boolean(aiVm.available) : false
     readonly property bool isEnabled: aiVm ? Boolean(aiVm.enabled) : false
     readonly property bool needsApiKey: !!(Backend && Backend.aiControlActive) && !root.isEnabled
+    // 打印失败照片排障 entry gate: honest capability from the photo service
+    // (VisionReady) AND a live assistant. The card flow refuses with reasons
+    // for every other state; the entry simply stays hidden here.
+    readonly property bool isPhotoEntryAvailable: root.isAvailable
+        && Boolean(root.aiVm && root.aiVm.photoTroubleshootCapable)
     // 忙碌起点（供底部活动条计时）；忙碌结束清零。
     property real busyStartedAtMs: 0
     onIsBusyChanged: {
@@ -356,6 +362,28 @@ Rectangle {
                         delegate: AiCadStageCard { aiVm: root.aiVm }
                     }
 
+                    // 打印失败照片排障: consent -> structured diagnosis ->
+                    // slice_doctor parameter confirmation. Exactly one card
+                    // instantiates per row kind.
+                    DelegateChoice {
+                        roleValue: "photo_consent"
+                        delegate: AiPhotoConsentCard { aiVm: root.aiVm }
+                    }
+
+                    DelegateChoice {
+                        roleValue: "photo_diagnosis"
+                        delegate: AiPhotoDiagnosisCard { aiVm: root.aiVm }
+                    }
+
+                    DelegateChoice {
+                        roleValue: "slice_doctor"
+                        delegate: AiSliceDoctorCard { aiVm: root.aiVm }
+                    }
+
+                    // (切片医生 Before/After 离线报告已拆分到
+                    // SliceDoctorViewModel：独立于对话生命周期，不再进入
+                    // 转录流；由切片域的 SliceReportDrawer 渲染。)
+
                     DelegateChoice {
                         // Unknown kind: zero-height row (all former cards were
                         // hidden on such rows, so nothing changes visually).
@@ -450,12 +478,51 @@ Rectangle {
                     Layout.fillWidth: true
                     spacing: Theme.spacingSM
 
+                    // ── 按请求控制深度思考（docs/ai-control.md）──────────────
+                    // 粘性选择器，发送时生效并保持到更改为止："默认" 跟随模型
+                    // 家族缺省（GLM Flash 快速回答、Claude 带预算的扩展思考），
+                    // "深度"/"快速" 逐请求覆盖。模型或后端协议不支持时按钮
+                    // 禁用并直接显示不支持状态，不渲染无效开关。
+                    CxButton {
+                        id: thinkingButton
+                        objectName: "aiThinkingModeButton"
+                        readonly property bool thinkingSupported: Boolean(root.aiVm) && Boolean(root.aiVm.thinkingSupported)
+                        readonly property string thinkingChoice: root.aiVm ? String(root.aiVm.thinkingChoice || "auto") : "auto"
+                        text: !thinkingSupported
+                              ? qsTr("思考：不支持")
+                              : qsTr("思考：%1").arg(thinkingChoice === "deep" ? qsTr("深度")
+                                                     : thinkingChoice === "fast" ? qsTr("快速")
+                                                     : qsTr("默认"))
+                        cxStyle: CxButton.Style.Chip
+                        compact: true
+                        enabled: root.isAvailable && thinkingSupported
+                        toolTipText: !thinkingSupported
+                                     ? qsTr("当前模型或后端协议不支持深度思考控制")
+                                     : thinkingChoice === "deep"
+                                       ? qsTr("深度思考已选：后续请求将开启深度思考")
+                                       : thinkingChoice === "fast"
+                                         ? qsTr("快速回答已选：后续请求跳过深度思考")
+                                         : qsTr("跟随模型默认：GLM 默认快速回答，Claude 扩展思考带预算")
+                        onClicked: thinkingMenu.popup(thinkingButton, 0,
+                                                      thinkingButton.height + Theme.spacingXS)
+                    }
+
                     Text {
                         Layout.fillWidth: true
                         text: root.isBusy ? qsTr("点击停止可中止当前对话") : qsTr("直连模型端点 · 本地原生工具执行")
                         color: Theme.textTertiary
                         font.pixelSize: Theme.fontSizeXS
                         elide: Text.ElideRight
+                    }
+
+                    CxButton {
+                        objectName: "aiPhotoTroubleshootButton"
+                        visible: root.isPhotoEntryAvailable && !root.isBusy
+                        text: qsTr("照片排障")
+                        cxStyle: CxButton.Style.Secondary
+                        compact: true
+                        toolTipText: qsTr("选择一张打印失败照片，确认提交内容后再分析")
+                        onClicked: photoFileDialog.open()
                     }
 
                     CxButton {
@@ -476,6 +543,44 @@ Rectangle {
                     }
                 }
             }
+        }
+    }
+
+    // ── 深度思考模式菜单 ─────────────────────────────────────────────────
+    // Popup 不参与布局（非视觉 Item），声明在宿主根部。三个选项的勾选态
+    // 全部派生自同一个视图模型属性，天然互斥；切模型/协议后由
+    // thinkingPolicyChanged 刷新按钮的可用态与标签。
+    Menu {
+        id: thinkingMenu
+        objectName: "aiThinkingModeMenu"
+
+        function _choiceEnabled() {
+            return root.isAvailable && Boolean(root.aiVm) && Boolean(root.aiVm.thinkingSupported)
+        }
+
+        MenuItem {
+            objectName: "aiThinkingModeAuto"
+            text: qsTr("跟随模型默认")
+            checkable: true
+            checked: root.aiVm ? String(root.aiVm.thinkingChoice || "auto") === "auto" : true
+            enabled: thinkingMenu._choiceEnabled()
+            onTriggered: if (root.aiVm) root.aiVm.thinkingChoice = "auto"
+        }
+        MenuItem {
+            objectName: "aiThinkingModeDeep"
+            text: qsTr("深度思考")
+            checkable: true
+            checked: root.aiVm ? String(root.aiVm.thinkingChoice || "auto") === "deep" : false
+            enabled: thinkingMenu._choiceEnabled()
+            onTriggered: if (root.aiVm) root.aiVm.thinkingChoice = "deep"
+        }
+        MenuItem {
+            objectName: "aiThinkingModeFast"
+            text: qsTr("快速回答")
+            checkable: true
+            checked: root.aiVm ? String(root.aiVm.thinkingChoice || "auto") === "fast" : false
+            enabled: thinkingMenu._choiceEnabled()
+            onTriggered: if (root.aiVm) root.aiVm.thinkingChoice = "fast"
         }
     }
 
@@ -543,6 +648,28 @@ Rectangle {
                     root.widthChangeRequested(root.width + dragDelta)
             }
             onDoubleClicked: root.widthChangeRequested(360)
+        }
+    }
+
+    // ── 打印失败照片排障 photo picker ─────────────────────────────────────
+    // The selected file goes through aiVm.preparePhotoDiagnosis(path), which
+    // decodes/downscales it in memory and appends the consent card disclosing
+    // the exact submission. Nothing is sent from the dialog itself.
+    FileDialog {
+        id: photoFileDialog
+        objectName: "aiPhotoFileDialog"
+        title: qsTr("选择打印失败照片")
+        fileMode: FileDialog.OpenFile
+        nameFilters: [
+            qsTr("图片文件 (*.jpg *.jpeg *.png *.webp *.bmp *.gif)"),
+            qsTr("所有文件 (*)")
+        ]
+        onAccepted: {
+            if (!root.aiVm)
+                return
+            const path = Backend.urlToLocalPath(photoFileDialog.selectedFile)
+            if (String(path).length > 0)
+                root.aiVm.preparePhotoDiagnosis(String(path))
         }
     }
 }

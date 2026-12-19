@@ -524,8 +524,9 @@ macOS 27.0 arm64、Qt 6.12.0、Release，关闭 QML 热加载。合并工作树�
 
 - `ViewModelSmokeTests calibrationPaLineUsesSelectedFilamentForSliceAndSave` 从空盘开始。旧实现报告 No sliceable model found。加载上游 DRC 后实切使用 B 的 229°C 和多值 PA。切片结束时历史数量不变，改选 A 后手工确认 0.032 仍写入 B。切普通模型恢复 A 的 207°C，再次启动校准时保留原工程。
 - `E2EWorkflowTests pressureAdvancePatternSlicesKlipperWalls` 用 0.4 mm 喷嘴，层高 0.2 mm，PA 从 0 到 0.08，步长 0.005。220 mm 方床单图案共四层，含 71 条 Klipper PA 指令、408 段折线挤出。400 mm 方床四图案共 284 条 PA 指令、1,632 段折线挤出。首层检查边框内缩，第 2–4 层逐段核对 40 和 60 mm/s 与 500 和 800 mm/s² 的四种配对。普通批切不得命中校准缓存。
-- `QmlInteractiveUiTests towerDialogValidatesAndStarts:paLine towerDialogValidatesAndStarts:paPattern` 在离屏和 Cocoa/Metal 均通过。验证范围、编号开关、无效分隔符和速度加速度颠倒的拒绝，并通过按钮实际切片。图案要求空白单盘。传送带机型按上游限制只允许 PA 塔。上述验证未进行实体打印。
+- `QmlInteractiveUiTests towerDialogValidatesAndStarts:paLine towerDialogValidatesAndStarts:paPattern` 在离屏和 Cocoa/Metal 均通过。验证范围、编号开关、无效分隔符和速度加速度颠倒的拒绝，并通过按钮实际切片。新建图案校准从空白单盘开始。传送带机型按上游限制只允许 PA 塔。上述验证未进行实体打印。
 - `pressureAdvancePatternCancelAndRetry` 在切片启动后立即取消，确认无成功信号、无输出、无缓存结果。保留的锚块可重试，移动后拒绝接管。PA 线、图案、塔的 Metal 窗口均验证确认前禁用保存，确认后允许保存。VM 另验明确选择 K=0、超出本轮范围、旧自动记录和上次读数的处理。
+- 自动分盘用 `PaPatternMultiPlateTests` 实切和导出。验证八个速度与加速度组合在四盘内的归属、床面禁区、整轮成功才发布结果、不可排布时保留工作区、任一盘失败或取消时无可导出结果，以及重试后的盘拓扑。日志 `build/ember-next/integration-1219/pa-clearance-test.log`。
 - 本批全量构建和离屏 CTest（排除 VisualRegressionTests）29/29，Qt 1,358 项通过、零跳过，286.19 秒。日志 `build/mac22batch-olYREw/all.log`。与 MAC-20 同样有 59 条 QML TypeError 或 ReferenceError 警告，校准用例未见此类告警。Metal 窗口证据在 `build/mac22metal-B8a3GH`。
 - PerfBench 同机 400k 模型切片三次 509、494、508 ms，打包和 CTest 结束后独立复测 520、502、503 ms。独立复测中位数 503 ms，相对 MAC-20 的 483 ms 增加 4.1%。预览解析中位数同为 36 ms，2M 载入中位数从 52 ms 到 51 ms。不同时间测量无法直接归因，保留切片性能对照待办。
 - 临时签名 DMG SHA-256 为 `5dfff30948917b64c724c6da5bc6f85d52e901eb249b3a4bc1de3bcb30b12027`。283 个 arm64 Mach-O 通过审计，隔离安装 CLI 完成工程往返并生成 248,476 字节 G-code。安装副本 GUI 全流程留给最终候选版本复验。

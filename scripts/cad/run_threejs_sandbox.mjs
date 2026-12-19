@@ -179,8 +179,56 @@ function scanSecurityViolations(source) {
   let prevTokenVal = "";
   const templateBraceStack = [];
 
+  // Joined-string bracket-index tracking: catches ["con"+"structor"] and
+  // `${"const"}${"ructor"}` reconstructions of forbidden property names that
+  // the single-literal check misses. String-literal index expressions are
+  // accumulated across "+" joins (and statically-known template chunks);
+  // any dynamic ingredient (ident, number, call, nested interpolation of
+  // unknown value) resets the accumulation conservatively.
+  let bracketAccum = "";
+  let bracketUsed = false;
+  let bracketPlus = false;
+  let bracketFresh = false;  // true right after "[" until a non-index token
+  // Per open template / interpolation frame: statically known chunk chars
+  // (chunk), whether any ingredient is dynamic (dynamic), and whether the
+  // next literal continues a "+" concatenation (plus).
+  const templateFrames = [];
+
   const addViolation = (ln, msg) => {
     violations.push(`Line ${ln}: ${msg}`);
+  };
+
+  const resetBracketAccum = () => {
+    bracketAccum = "";
+    bracketUsed = false;
+    bracketPlus = false;
+    bracketFresh = false;
+  };
+
+  const noteStringLikeToken = (val, startLine, kind) => {
+    if (templateFrames.length > 0) {
+      const frame = templateFrames[templateFrames.length - 1];
+      if (frame.plus || frame.chunk === "") {
+        frame.chunk += val;
+        frame.plus = false;
+      } else {
+        frame.dynamic = true;
+      }
+      return;  // the bracket side is resolved when the template closes
+    }
+    if (prevTokenType === "punct" && prevTokenVal === "[" &&
+        FORBIDDEN_BRACKET_STRINGS.has(val)) {
+      addViolation(startLine, `forbidden bracket property access [${kind}'${val}']`);
+    }
+    if (bracketUsed && bracketPlus) {
+      bracketAccum += val;
+      bracketPlus = false;
+    } else if (!bracketUsed && prevTokenType === "punct" && prevTokenVal === "[") {
+      bracketAccum = val;
+      bracketUsed = true;
+    } else if (bracketUsed) {
+      resetBracketAccum();
+    }
   };
 
   const isIdentStart = (ch) => /[A-Za-z_$]/.test(ch);
@@ -207,9 +255,7 @@ function scanSecurityViolations(source) {
       val += ch;
       i++;
     }
-    if (prevTokenType === "punct" && prevTokenVal === "[" && FORBIDDEN_BRACKET_STRINGS.has(val)) {
-      addViolation(startLine, `forbidden bracket property access ['${val}']`);
-    }
+    noteStringLikeToken(val, startLine, "'");
     prevTokenType = "string";
     prevTokenVal = val;
   };
@@ -220,10 +266,47 @@ function scanSecurityViolations(source) {
       if (ch === "\\") {
         if (source[i + 1] === "\n") line++;
         i += 2;
+        const frame = templateFrames[templateFrames.length - 1];
+        if (frame) {
+          frame.chunk += "?";
+          frame.dynamic = true;  // escape sequences: value not statically known
+        }
         continue;
       }
       if (ch === "`") {
         i++;
+        const closed = templateFrames.pop();
+        if (closed && templateFrames.length > 0) {
+          // nested template inside an interpolation: feed its value upward
+          const parent = templateFrames[templateFrames.length - 1];
+          if (closed.dynamic) parent.dynamic = true;
+          else parent.chunk += closed.chunk;
+          parent.plus = false;
+          prevTokenType = "string";
+          prevTokenVal = "`";
+          return;
+        }
+        const val = closed && !closed.dynamic ? closed.chunk : null;
+        if (val === null) {
+          resetBracketAccum();
+        } else {
+          const first = !bracketUsed && bracketFresh;
+          const wasPlus = bracketUsed && bracketPlus;
+          if (first && FORBIDDEN_BRACKET_STRINGS.has(val)) {
+            addViolation(line, `forbidden bracket property access [\`${val}\`]`);
+          }
+          if (first) {
+            bracketAccum = val;
+            bracketUsed = true;
+            bracketPlus = false;
+          } else if (wasPlus) {
+            bracketAccum += val;
+            bracketUsed = true;
+            bracketPlus = false;
+          } else if (bracketUsed) {
+            resetBracketAccum();
+          }
+        }
         prevTokenType = "string";
         prevTokenVal = "`";
         return;
@@ -231,12 +314,15 @@ function scanSecurityViolations(source) {
       if (ch === "$" && source[i + 1] === "{") {
         i += 2;
         templateBraceStack.push(1);
+        templateFrames.push({ chunk: "", dynamic: false, plus: false });
         prevTokenType = "punct";
         prevTokenVal = "${";
         return;
       }
       if (ch === "\n") line++;
       i++;
+      const frame = templateFrames[templateFrames.length - 1];
+      if (frame) frame.chunk += ch;
     }
   };
 
@@ -270,6 +356,7 @@ function scanSecurityViolations(source) {
       continue;
     }
     if (ch === "`") {
+      templateFrames.push({ chunk: "", dynamic: false, plus: false });
       i++;
       continueTemplate();
       continue;
@@ -300,6 +387,12 @@ function scanSecurityViolations(source) {
           }
           i++;
         }
+        if (templateFrames.length > 0) {
+          templateFrames[templateFrames.length - 1].dynamic = true;
+        }
+        if (bracketUsed) {
+          resetBracketAccum();
+        }
         prevTokenType = "regex";
         prevTokenVal = "//";
         continue;
@@ -313,6 +406,13 @@ function scanSecurityViolations(source) {
         templateBraceStack[templateBraceStack.length - 1]--;
         if (templateBraceStack[templateBraceStack.length - 1] === 0) {
           templateBraceStack.pop();
+          const closedFrame = templateFrames.pop();
+          const parent = templateFrames[templateFrames.length - 1];
+          if (closedFrame && parent) {
+            if (closedFrame.dynamic) parent.dynamic = true;
+            else parent.chunk += closedFrame.chunk;
+            parent.plus = false;
+          }
           i++;
           continueTemplate();
           continue;
@@ -338,6 +438,12 @@ function scanSecurityViolations(source) {
           addViolation(startLine, `forbidden identifier '${ident}'`);
         }
       }
+      if (templateFrames.length > 0) {
+        templateFrames[templateFrames.length - 1].dynamic = true;
+      }
+      if (bracketUsed) {
+        resetBracketAccum();
+      }
       prevTokenType = "ident";
       prevTokenVal = ident;
       continue;
@@ -345,11 +451,40 @@ function scanSecurityViolations(source) {
 
     if (/[0-9]/.test(ch)) {
       while (i < n && /[0-9A-Za-z._]/.test(source[i])) i++;
+      if (templateFrames.length > 0) {
+        templateFrames[templateFrames.length - 1].dynamic = true;
+      }
+      if (bracketUsed) {
+        resetBracketAccum();
+      }
       prevTokenType = "number";
       prevTokenVal = "0";
       continue;
     }
 
+    if (ch === "[") {
+      resetBracketAccum();
+      bracketFresh = true;
+    } else if (ch === "]") {
+      if (bracketUsed && FORBIDDEN_BRACKET_STRINGS.has(bracketAccum)) {
+        addViolation(line, `forbidden bracket property access ['${bracketAccum}'] (joined string literals)`);
+      }
+      resetBracketAccum();
+    } else if (ch === "+") {
+      if (templateFrames.length > 0) {
+        const frame = templateFrames[templateFrames.length - 1];
+        if (frame.chunk !== "" && !frame.dynamic) frame.plus = true;
+        else frame.dynamic = true;
+      }
+      if (bracketUsed) bracketPlus = true;
+    } else {
+      if (templateFrames.length > 0) {
+        templateFrames[templateFrames.length - 1].dynamic = true;
+      }
+      if (bracketUsed) {
+        resetBracketAccum();
+      }
+    }
     prevTokenType = "punct";
     prevTokenVal = ch;
     i++;

@@ -12110,16 +12110,10 @@ void QmlUiAuditTests::pageHonestyAndCliSourceAudit()
            "PAGE-04: reducedMotion (no upstream mapping, no consumer) must stay removed");
   QVERIFY2(!prefsPage.contains(QStringLiteral("compactMode")),
            "PAGE-04: compactMode (no upstream mapping, no consumer) must stay removed");
-  // S7: the old count>=4 counted `notYetEffectiveHint` DOCUMENTATION
-  // comments, so rewording a comment (a no-op refactor) went red while
-  // deleting the user-visible disclosure would not. The behavior contract —
-  // persisted-only settings carry a visible honest disclosure — is asserted
-  // on the two visible disclosure surfaces instead (update-channel row +
-  // developer-category blurb covering its rows).
-  QVERIFY2(prefsPage.contains(QStringLiteral("未接入自动下载通道"))
-               && prefsPage.contains(QStringLiteral("尚未接入运行时")),
-           "PAGE-04: persisted-only settings must carry visible honest"
-           " not-yet-effective disclosures");
+  // The developer-category blurb still covers persisted-only rows. Update
+  // channels are live and verified through the release query's loopback tests.
+  QVERIFY2(prefsPage.contains(QStringLiteral("尚未接入运行时")),
+           "PAGE-04: persisted-only developer settings must disclose their status");
   QVERIFY2(prefsPage.contains(QStringLiteral("settingsVm.developerMode")),
            "PAGE-04: developerMode must gate the Developer category visibility");
 
@@ -12179,6 +12173,9 @@ void QmlUiAuditTests::deadControlEliminationAudit()
   const QString topbar = readSource(QStringLiteral("src/qml_gui/BBLTopbar.qml"));
   const QString backendH = readSource(QStringLiteral("src/qml_gui/BackendContext.h"));
   const QString backendCpp = readSource(QStringLiteral("src/qml_gui/BackendContext.cpp"));
+  const QString updateService =
+      readSource(QStringLiteral("src/core/services/UpdateCheckService.cpp"));
+  const QString backendUpdate = readSource(QStringLiteral("src/qml_gui/BackendContextUpdate.cpp"));
   const QString mainQml = readSource(QStringLiteral("src/qml_gui/main.qml"));
   const QString networkDlg = readSource(QStringLiteral("src/qml_gui/dialogs/NetworkTestDialog.qml"));
   const QString printHostDlg = readSource(QStringLiteral("src/qml_gui/dialogs/PrintHostDialog.qml"));
@@ -12187,6 +12184,8 @@ void QmlUiAuditTests::deadControlEliminationAudit()
   QVERIFY2(!topbar.isEmpty(), "Unable to read BBLTopbar.qml");
   QVERIFY2(!backendH.isEmpty(), "Unable to read BackendContext.h");
   QVERIFY2(!backendCpp.isEmpty(), "Unable to read BackendContext.cpp");
+  QVERIFY2(!updateService.isEmpty(), "Unable to read UpdateCheckService.cpp");
+  QVERIFY2(!backendUpdate.isEmpty(), "Unable to read BackendContextUpdate.cpp");
   QVERIFY2(!mainQml.isEmpty(), "Unable to read main.qml");
   QVERIFY2(!networkDlg.isEmpty(), "Unable to read NetworkTestDialog.qml");
   QVERIFY2(!printHostDlg.isEmpty(), "Unable to read PrintHostDialog.qml");
@@ -12208,8 +12207,21 @@ void QmlUiAuditTests::deadControlEliminationAudit()
                && backendH.contains(QStringLiteral("runNetworkTest"))
                && backendH.contains(QStringLiteral("testPrintHost")),
            "BACKEND: probe invokables must be declared");
-  QVERIFY2(backendCpp.contains(QStringLiteral("releases/latest")),
-           "BACKEND: update check must query the release API");
+  // The real release query lives in the shared service; the startup probe
+  // and every manual entry (Help menu, Preferences, AI tools) reuse it.
+  QVERIFY2(updateService.contains(
+               QStringLiteral("api.github.com/repos/wzx011011/3DPrinter_Qt6/releases")),
+           "BACKEND: update check must query the project release feed");
+  QVERIFY2(backendUpdate.contains(QStringLiteral("initUpdateChecks"))
+               && backendUpdate.contains(QStringLiteral("checkForUpdates")),
+           "BACKEND: startup probe and manual entry must share the update service");
+  QVERIFY2(backendUpdate.contains(QStringLiteral("checkUpdates()")),
+           "BACKEND: the startup probe must honor the startup check switch");
+  QVERIFY2(updateService.contains(QStringLiteral("SoftFever_VERSION")),
+           "BACKEND: the compared build version must reuse the generated build constant");
+  QVERIFY2(backendUpdate.contains(QStringLiteral("（预发布，当前版本 %2）")),
+           "BACKEND: the prerelease marker and current-version context must be "
+           "derived from the query result");
   QVERIFY2(backendCpp.contains(QStringLiteral("AppDataLocation")),
            "BACKEND: config-folder open must target AppDataLocation");
 
@@ -12257,6 +12269,11 @@ void QmlUiAuditTests::deadControlEliminationAudit()
   QVERIFY2(prefsPage.contains(QStringLiteral("Backend.checkForUpdates()"))
                && prefsPage.contains(QStringLiteral("onUpdateCheckFinished")),
            "PREFS: the update check must drive the real BackendContext release query");
+  QVERIFY2(prefsPage.contains(QStringLiteral("setCheckUpdates"))
+               && prefsPage.contains(QStringLiteral("setUpdateChannel")),
+           "PREFS: the startup switch and channel selection must drive the settings VM");
+  QVERIFY2(!prefsPage.contains(QStringLiteral("仅记录选择")),
+           "PREFS: the update channel must be presented as driving the real check");
   QVERIFY2(prefsPage.contains(QStringLiteral("networkTestDialog.open()"))
                && prefsPage.contains(QStringLiteral("troubleshootDialog.open()")),
            "PREFS: the diagnostics dialogs must keep their launcher entries");

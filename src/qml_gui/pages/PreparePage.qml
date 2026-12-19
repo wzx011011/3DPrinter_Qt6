@@ -645,7 +645,8 @@ Item {
             }
         }
 
-        // ── 视口告警覆盖层（对齐上游 EWarning / Plater::_set_warning_notification）──
+        SliceDoctorPanel { // 切片医生离线报告（独立于 AI 助手，含入口与抽屉）
+            anchors.fill: parent; viewportTopInset: 8 + glToolbars.viewportToolbarHeight + Theme.insetMD; rightOverlayWidth: root.rightOverlayWidth }        // ── 视口告警覆盖层（对齐上游 EWarning / Plater::_set_warning_notification）──
         Rectangle {
             objectName: "viewportWarningBanner"
             anchors.bottom: parent.bottom

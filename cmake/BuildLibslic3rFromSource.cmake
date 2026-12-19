@@ -80,8 +80,25 @@ endif()
 if(NOT DEFINED SLIC3R_BUILD_ID)
     set(SLIC3R_BUILD_ID "${SLIC3R_VERSION}-${COMPILE_TIME}")
 endif()
+# SoftFever_VERSION feeds the generated libslic3r_version.h and with it the
+# GUI/CLI reported version and the update comparison. It has no default of
+# its own: it derives from the authoritative OWZX_VERSION (CMakeLists.txt,
+# injected from the release tag by mac-release.yml) so the reported version
+# and the compared version can never diverge. An explicit override must
+# match; otherwise the dual-version-identity problem returns.
+if(NOT DEFINED OWZX_VERSION)
+    message(FATAL_ERROR
+        "OWZX_VERSION must be defined before BuildLibslic3rFromSource "
+        "(CMakeLists.txt sets the default; release workflows inject the tag).")
+endif()
 if(NOT DEFINED SoftFever_VERSION)
-    set(SoftFever_VERSION "2.4.0-dev")
+    set(SoftFever_VERSION "${OWZX_VERSION}")
+endif()
+if(NOT SoftFever_VERSION STREQUAL OWZX_VERSION)
+    message(FATAL_ERROR
+        "SoftFever_VERSION (${SoftFever_VERSION}) must match the authoritative "
+        "OWZX_VERSION (${OWZX_VERSION}); override OWZX_VERSION instead of "
+        "SoftFever_VERSION to keep one version identity.")
 endif()
 if(NOT DEFINED ORCA_CHECK_GCODE_PLACEHOLDERS)
     set(ORCA_CHECK_GCODE_PLACEHOLDERS 0)

@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMutex>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QStandardPaths>
@@ -105,12 +106,451 @@ void reapKilledProcess(QProcess &proc) {
   }
 }
 
+// ── OS-enforced sandbox (macOS Seatbelt) ─────────────────────────────────────
+//
+// Untrusted CAD scripts (AI-generated, user-written, or restored from a 3MF
+// project) run as subprocesses. The seatbelt profile is generated per run and
+// enforced by the kernel, INDEPENDENT of the in-runner JS/Python guards:
+//   - deny-by-default; network* and process-fork denied outright.
+//   - process-exec allow-listed to the exact runtime binary (+ /bin/sh, which
+//     execs the runtime through the rlimit wrapper; /bin/sh is what /bin/sh
+//     itself execs on modern macOS as a bash variant).
+//   - file writes confined to the run scratch dir (+ /dev/null); reads
+//     allow-listed to the system trees, the runtime's Mach-O dependency
+//     closure, the runner script dir, node_modules / venv, and the scratch.
+//   - child environment is a fresh whitelist (credentials, proxy tokens,
+//     DYLD_*/NODE_OPTIONS and every other inherited variable are stripped).
+//   - kernel rlimits (fsize / cpu / nofile) are applied by a trusted /bin/sh
+//     wrapper before the runtime starts (defense in depth; python re-applies
+//     them in-process).
+// sandbox-exec execs the wrapper in place (no intermediate parent), so the
+// caller's kill/reap fuse reaches the sandboxed process directly.
+//
+// When the OS sandbox is unavailable, there is NO unsandboxed fallback:
+// runSandboxProcess() refuses before starting any child, and the existing
+// model geometry is preserved.
+
+// SEATBELT-PROFILE-TEMPLATE-BEGIN — single source of truth. The dedicated
+// policy test (scripts/cad/verify_sandbox_policy.sh) extracts this block with
+// sed and exercises the same rules; keep any change in sync there.
+// Placeholders: @EXEC_ALLOW@ / @READ_ALLOW@ (newline-joined rule bodies
+// generated per run) and @OUT_DIR@.
+constexpr char kSandboxProfileTemplate[] = R"OWZXSB(
+(version 1)
+(deny default)
+(deny network*)
+(allow process-exec
+@EXEC_ALLOW@)
+(deny process-fork)
+(allow file-read-data
+@READ_ALLOW@)
+(allow file-read-data (literal "/"))
+(allow file-read-metadata)
+(allow sysctl-read)
+(allow file-write*
+  (subpath "@OUT_DIR@")
+  (literal "/dev/null"))
+)OWZXSB";
+// SEATBELT-PROFILE-TEMPLATE-END
+
+// SEATBELT-WRAPPER-TEMPLATE-BEGIN — trusted /bin/sh payload; applies kernel
+// rlimits from the whitelist environment, then execs the runtime in place.
+constexpr char kSandboxWrapperTemplate[] = R"OWZXWRAP(#!/bin/sh
+# OWzx CAD sandbox: kernel rlimit caps before the runtime starts.
+[ -n "$OWZX_RLIMIT_FSIZE_BYTES" ] && ulimit -f $(( OWZX_RLIMIT_FSIZE_BYTES / 512 )) 2>/dev/null || true
+[ -n "$OWZX_RLIMIT_CPU_SECONDS" ] && ulimit -t "$OWZX_RLIMIT_CPU_SECONDS" 2>/dev/null || true
+[ -n "$OWZX_RLIMIT_NOFILE" ] && ulimit -n "$OWZX_RLIMIT_NOFILE" 2>/dev/null || true
+exec "$@"
+)OWZXWRAP";
+// SEATBELT-WRAPPER-TEMPLATE-END
+
+constexpr qint64 kMaxMachOParseBytes = 128 * 1024 * 1024;
+
+struct SandboxAvailability {
+  bool enforced = false;
+  QString execPath;
+  QString reason;
+};
+
+SandboxAvailability probeSandboxAvailability() {
+  SandboxAvailability out;
+#ifdef Q_OS_MACOS
+  QString exe = QStandardPaths::findExecutable(QStringLiteral("sandbox-exec"));
+  if (exe.isEmpty())
+    exe = QStringLiteral("/usr/bin/sandbox-exec");
+  if (!QFileInfo::exists(exe)) {
+    out.reason = QStringLiteral(
+        "sandbox-exec not found; refusing to run untrusted CAD scripts "
+        "without OS-enforced isolation");
+    return out;
+  }
+  QProcess probe;
+  probe.setProgram(exe);
+  probe.setArguments({QStringLiteral("-p"),
+                      QStringLiteral("(version 1)(allow default)"),
+                      QStringLiteral("/usr/bin/true")});
+  probe.start();
+  if (!probe.waitForStarted(3000)) {
+    out.reason = QStringLiteral("sandbox-exec probe failed to start: %1")
+                     .arg(probe.errorString());
+    return out;
+  }
+  if (!probe.waitForFinished(5000)) {
+    probe.kill();
+    probe.waitForFinished(2000);
+    out.reason = QStringLiteral("sandbox-exec probe timed out");
+    return out;
+  }
+  if (probe.exitCode() != 0) {
+    out.reason = QStringLiteral("sandbox-exec probe failed (exit %1)")
+                     .arg(probe.exitCode());
+    return out;
+  }
+  out.enforced = true;
+  out.execPath = exe;
+#else
+  out.reason = QStringLiteral(
+      "OS-enforced CAD script isolation is only implemented on macOS; "
+      "refusing to run untrusted CAD scripts on this platform");
+#endif
+  return out;
+}
+
+const SandboxAvailability &cachedSandboxAvailability() {
+  static QMutex mutex;
+  static SandboxAvailability cached;
+  static bool probed = false;
+  QMutexLocker lock(&mutex);
+  if (!probed) {
+    cached = probeSandboxAvailability();
+    probed = true;
+  }
+  return cached;
+}
+
+QString canonicalOrClean(const QString &path) {
+  const QString canon = QFileInfo(path).canonicalFilePath();
+  return canon.isEmpty() ? QDir::cleanPath(path) : canon;
+}
+
+struct MachoInfo {
+  QStringList dylibs;
+  QStringList rpaths;
+};
+
+/// Minimal Mach-O load-command parser (thin 32/64 + fat archives): extracts
+/// LC_{LOAD,WEAK,REEXPORT,LAZY_LOAD,UPWARD}_DYLIB names and LC_RPATH entries.
+/// Self-contained on purpose — no otool/Xcode-CLT dependency on end-user
+/// machines where CAD runs are sandboxed.
+bool parseMachOBuffer(const uchar *p, qint64 size, MachoInfo *out,
+                      QString *error) {
+  if (size < 32) {
+    *error = QStringLiteral("file too small to be Mach-O");
+    return false;
+  }
+  auto rd32le = [p](qint64 off) -> quint32 {
+    return quint32(p[off]) | quint32(p[off + 1]) << 8 | quint32(p[off + 2]) << 16 |
+           quint32(p[off + 3]) << 24;
+  };
+  const quint32 magic = rd32le(0);
+  if (magic == 0xbebafecau) {  // fat header (big-endian on disk)
+    const quint32 nfat =
+        quint32(p[4]) << 24 | quint32(p[5]) << 16 | quint32(p[6]) << 8 | quint32(p[7]);
+    const quint32 count = qMin<quint32>(nfat, 8);
+    for (quint32 k = 0; k < count; ++k) {
+      const qint64 archBase = 8 + qint64(k) * 20;
+      if (archBase + 20 > size)
+        break;
+      const quint32 archOff = quint32(p[archBase + 8]) << 24 |
+                              quint32(p[archBase + 9]) << 16 |
+                              quint32(p[archBase + 10]) << 8 | quint32(p[archBase + 11]);
+      if (archOff >= quint64(size))
+        continue;
+      parseMachOBuffer(p + archOff, size - qint64(archOff), out, error);
+    }
+    return true;
+  }
+  bool is64 = false;
+  qint64 cmdsOff = 0;
+  quint32 ncmds = 0;
+  quint32 cmdsSize = 0;
+  if (magic == 0xfeedfacfu) {  // MH_MAGIC_64
+    is64 = true;
+    cmdsOff = 32;
+    ncmds = rd32le(16);
+    cmdsSize = rd32le(20);
+  } else if (magic == 0xfeedfaceu) {  // MH_MAGIC_32
+    cmdsOff = 28;
+    ncmds = rd32le(12);
+    cmdsSize = rd32le(16);
+  } else {
+    *error = QStringLiteral("unsupported Mach-O magic 0x%1").arg(magic, 8, 16, QChar('0'));
+    return false;
+  }
+  if (cmdsOff + qint64(cmdsSize) > size) {
+    *error = QStringLiteral("load commands exceed file size");
+    return false;
+  }
+  constexpr quint32 kLoadDylib = 0xc, kWeakDylib = 0x18, kReexportDylib = 0x1f,
+                    kLazyLoadDylib = 0x20, kUpwardDylib = 0x23, kRpath = 0x1c;
+  qint64 pos = cmdsOff;
+  for (quint32 k = 0; k < ncmds && pos + 8 <= size; ++k) {
+    const quint32 cmd = rd32le(pos);
+    const quint32 cmdSize = rd32le(pos + 4);
+    if (cmdSize < 8 || pos + qint64(cmdSize) > size)
+      break;
+    if (cmd == kLoadDylib || cmd == kWeakDylib || cmd == kReexportDylib ||
+        cmd == kLazyLoadDylib || cmd == kUpwardDylib || cmd == kRpath) {
+      if (cmdSize >= 12) {
+        const quint32 nameOff = rd32le(pos + 8);
+        if (nameOff < cmdSize && pos + qint64(nameOff) < size) {
+          const char *str = reinterpret_cast<const char *>(p + pos + nameOff);
+          const qint64 maxLen = qMin<qint64>(cmdSize - nameOff, 1024);
+          QString name = QString::fromUtf8(str, int(qstrnlen(str, maxLen)));
+          if (!name.isEmpty()) {
+            if (cmd == kRpath)
+              out->rpaths << name;
+            else
+              out->dylibs << name;
+          }
+        }
+      }
+    }
+    pos += qint64(cmdSize);
+  }
+  return true;
+}
+
+/// BFS over the binary's Mach-O dependency graph; returns canonical DIRS of
+/// every non-system dependency binary (the read-allow set for the runtime).
+/// System libraries are not enumerated — they ride the fixed system rules.
+QStringList machODependencyDirs(const QString &canonicalBinary, QString *error) {
+  QStringList dirs;
+  QSet<QString> visited;
+  QStringList queue {canonicalBinary};
+  const QString exeDir = QFileInfo(canonicalBinary).absolutePath();
+  while (!queue.isEmpty() && visited.size() < 512) {
+    const QString cur = canonicalOrClean(queue.takeFirst());
+    if (visited.contains(cur))
+      continue;
+    visited.insert(cur);
+    QFile f(cur);
+    if (!f.open(QIODevice::ReadOnly)) {
+      if (error && error->isEmpty())
+        *error = QStringLiteral("cannot open %1").arg(cur);
+      continue;
+    }
+    const QByteArray data = f.read(kMaxMachOParseBytes);
+    MachoInfo info;
+    QString parseError;
+    if (!parseMachOBuffer(reinterpret_cast<const uchar *>(data.constData()),
+                          data.size(), &info, &parseError)) {
+      if (error && error->isEmpty())
+        *error = QStringLiteral("%1: %2").arg(cur, parseError);
+      continue;  // tolerate a leaf the parser cannot read
+    }
+    const QString dir = QFileInfo(cur).absolutePath();
+    if (!dirs.contains(dir))
+      dirs << dir;
+    QStringList rpaths;
+    for (const QString &rp : std::as_const(info.rpaths)) {
+      QString resolved = rp;
+      resolved.replace(QStringLiteral("@loader_path"), dir);
+      resolved.replace(QStringLiteral("@executable_path"), exeDir);
+      rpaths << QDir::cleanPath(resolved);
+    }
+    for (const QString &lib : std::as_const(info.dylibs)) {
+      if (lib.startsWith(QLatin1String("/System/")) ||
+          lib.startsWith(QLatin1String("/usr/lib/")))
+        continue;  // system trees ride the fixed rules
+      QString cand;
+      if (lib.startsWith(QLatin1String("@rpath/"))) {
+        for (const QString &rp : rpaths) {
+          const QString tryPath = QDir(rp).filePath(lib.mid(7));
+          if (QFileInfo::exists(tryPath)) {
+            cand = tryPath;
+            break;
+          }
+        }
+      } else if (lib.startsWith(QLatin1String("@executable_path/"))) {
+        cand = QDir(exeDir).filePath(lib.mid(17));
+      } else if (lib.startsWith(QLatin1String("@loader_path/"))) {
+        cand = QDir(dir).filePath(lib.mid(14));
+      } else if (lib.startsWith(QLatin1String("/"))) {
+        cand = lib;
+      } else {
+        continue;
+      }
+      if (!cand.isEmpty() && QFileInfo::exists(cand) && queue.size() < 2048)
+        queue << cand;
+    }
+  }
+  return dirs;
+}
+
+/// Generates the seatbelt profile + rlimit wrapper for one run into `outDir`.
+/// Every allow path is canonicalized (Seatbelt evaluates real paths; symlink
+/// forms and un-normalized "bin/../lib" request forms must be covered by the
+/// resolved tree). Fails CLOSED with `reason` when assets cannot be produced.
+bool buildOsSandboxAssets(const QString &outDirIn, const QString &runtimeExe,
+                          const QString &runnerScript,
+                          const QString &nodeModulesDir, bool isThreejs,
+                          QString *profilePathOut, QString *wrapperPathOut,
+                          QString *reason) {
+  auto fail = [&](const QString &msg) {
+    if (reason)
+      *reason = msg;
+    return false;
+  };
+  const QString outDir = canonicalOrClean(outDirIn);
+  const QString runtimeCanon = canonicalOrClean(runtimeExe);
+  const QString runnerCanon = canonicalOrClean(runnerScript);
+  if (outDir.isEmpty() || runtimeCanon.isEmpty() || runnerCanon.isEmpty())
+    return fail(QStringLiteral("cannot canonicalize sandbox input paths"));
+
+  // process-exec allow list: the runtime in both its passed and resolved
+  // forms (venv python is a symlink chain), plus the sh wrapper binaries.
+  QStringList execAllows;
+  for (const QString &p : {runtimeExe, runtimeCanon}) {
+    const QString lit = canonicalOrClean(p);
+    if (!lit.isEmpty() && !execAllows.contains(lit))
+      execAllows << lit;
+  }
+  execAllows << QStringLiteral("/bin/sh") << QStringLiteral("/bin/bash");
+
+  // Fixed system read trees (+ fonts: build123d Text() enumerates them).
+  QStringList readDirs = {
+      QStringLiteral("/System/Library"),
+      QStringLiteral("/System/Volumes/Preboot/Cryptexes"),
+      QStringLiteral("/usr/lib"),
+      QStringLiteral("/usr/share"),
+      QStringLiteral("/usr/bin"),
+      QStringLiteral("/bin"),
+      QStringLiteral("/sbin"),
+      QStringLiteral("/private/var/db/dyld"),
+      QStringLiteral("/private/var/db/timezone"),
+      QStringLiteral("/private/etc"),
+      QStringLiteral("/System/Library/Fonts"),
+      QStringLiteral("/Library/Fonts"),
+  };
+  const QString exeDir = QFileInfo(runtimeCanon).absolutePath();
+  readDirs << exeDir << QFileInfo(exeDir).absolutePath();
+  // Bundled OpenSSL reads its build-time prefix config (node: openssl.cnf).
+  if (runtimeCanon.startsWith(QLatin1String("/opt/homebrew/")))
+    readDirs << QStringLiteral("/opt/homebrew/etc");
+  // Mach-O dependency closure of the runtime binary.
+  QString machError;
+  const QStringList depDirs = machODependencyDirs(runtimeCanon, &machError);
+  for (const QString &d : depDirs)
+    readDirs << d;
+  if (isThreejs) {
+    if (!nodeModulesDir.isEmpty())
+      readDirs << canonicalOrClean(nodeModulesDir);
+  } else {
+    // Python: the passed runtime may live in a venv whose site-packages and
+    // pyvenv.cfg sit outside the resolved base interpreter tree.
+    const QString passedDir = QFileInfo(QDir::cleanPath(runtimeExe)).absolutePath();
+    const QString passedRoot = QFileInfo(passedDir).absolutePath();
+    if (passedDir != exeDir && passedRoot != exeDir) {
+      readDirs << passedDir << passedRoot;
+    }
+  }
+  readDirs << QFileInfo(runnerCanon).absolutePath();
+  readDirs << outDir;
+
+  QStringList readRules;
+  for (const QString &d : readDirs) {
+    if (d.isEmpty())
+      continue;
+    const QString rule = QStringLiteral("  (subpath \"%1\")").arg(d);
+    if (!readRules.contains(rule))
+      readRules << rule;
+  }
+  QStringList execRules;
+  for (const QString &lit : std::as_const(execAllows))
+    execRules << QStringLiteral("  (literal \"%1\")").arg(lit);
+
+  QString profile = QString::fromUtf8(kSandboxProfileTemplate);
+  profile.replace(QStringLiteral("@EXEC_ALLOW@"), execRules.join(QLatin1Char('\n')));
+  profile.replace(QStringLiteral("@READ_ALLOW@"), readRules.join(QLatin1Char('\n')));
+  profile.replace(QStringLiteral("@OUT_DIR@"), outDir);
+  // Placeholder check must match the exact tokens — legal paths may contain
+  // '@' (e.g. /opt/homebrew/Cellar/icu4c@79/...).
+  if (profile.contains(QLatin1String("@EXEC_ALLOW@")) ||
+      profile.contains(QLatin1String("@READ_ALLOW@")) ||
+      profile.contains(QLatin1String("@OUT_DIR@")))
+    return fail(QStringLiteral("unresolved sandbox profile placeholder"));
+
+  const QString profilePath = QDir(outDir).filePath(QStringLiteral("cad_sandbox.sb"));
+  {
+    QFile pf(profilePath);
+    if (!pf.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+      return fail(QStringLiteral("cannot write sandbox profile: %1").arg(profilePath));
+    pf.write(profile.toUtf8());
+  }
+  const QString wrapperPath = QDir(outDir).filePath(QStringLiteral("cad_sandbox_wrap.sh"));
+  {
+    QFile wf(wrapperPath);
+    if (!wf.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+      return fail(QStringLiteral("cannot write sandbox wrapper: %1").arg(wrapperPath));
+    wf.write(kSandboxWrapperTemplate, qstrlen(kSandboxWrapperTemplate));
+  }
+  if (profilePathOut)
+    *profilePathOut = profilePath;
+  if (wrapperPathOut)
+    *wrapperPathOut = wrapperPath;
+  return true;
+}
+
+/// Fresh whitelisted environment for the sandboxed child. NOTHING is copied
+/// from the parent environment except locale settings — credentials, tokens,
+/// proxy settings, DYLD_*/NODE_OPTIONS-style injection vectors and the rest
+/// of the desktop session are stripped by construction.
+QProcessEnvironment sandboxChildEnvironment(const QString &outDir, bool isThreejs,
+                                            const QString &nodeModulesDir,
+                                            int timeoutMs) {
+  QProcessEnvironment env;
+  for (const char *name : {"LANG", "LC_ALL", "LC_CTYPE"}) {
+    const QString value = qEnvironmentVariable(name);
+    if (!value.isEmpty())
+      env.insert(QLatin1String(name), value);
+  }
+  env.insert(QStringLiteral("PATH"), QStringLiteral("/usr/bin:/bin:/usr/sbin:/sbin"));
+  const QString homeDir = QDir(outDir).filePath(QStringLiteral("home"));
+  const QString tmpDir = QDir(outDir).filePath(QStringLiteral("tmp"));
+  QDir().mkpath(homeDir);
+  QDir().mkpath(tmpDir);
+  env.insert(QStringLiteral("HOME"), homeDir);
+  env.insert(QStringLiteral("TMPDIR"), tmpDir);
+  // Kernel rlimits (applied by the wrapper; python re-applies in-process).
+  env.insert(QStringLiteral("OWZX_RLIMIT_FSIZE_BYTES"), QStringLiteral("1073741824"));
+  env.insert(QStringLiteral("OWZX_RLIMIT_CPU_SECONDS"),
+             QString::number(timeoutMs / 1000 + 10));
+  env.insert(QStringLiteral("OWZX_RLIMIT_NOFILE"), QStringLiteral("256"));
+  env.insert(QStringLiteral("OWZX_SANDBOX"), QStringLiteral("seatbelt"));
+  if (isThreejs) {
+    if (!nodeModulesDir.isEmpty())
+      env.insert(QStringLiteral("OWZX_THREEJS_NODE_MODULES"), nodeModulesDir);
+  } else {
+    env.insert(QStringLiteral("PYTHONDONTWRITEBYTECODE"), QStringLiteral("1"));
+    env.insert(QStringLiteral("PYTHONUTF8"), QStringLiteral("1"));
+  }
+  return env;
+}
+
 }  // namespace
 
 QString normalizeCadEngine(const QString &engine) {
   return engine.trimmed().compare(QStringLiteral("threejs"), Qt::CaseInsensitive) == 0
              ? QStringLiteral("threejs")
              : QStringLiteral("build123d");
+}
+
+bool isOsSandboxEnforced(QString *reason) {
+  const SandboxAvailability &availability = cachedSandboxAvailability();
+  if (reason)
+    *reason = availability.reason;
+  return availability.enforced;
 }
 
 QString resolveRelativeCadAsset(const QString &explicitPath,
@@ -404,6 +844,20 @@ CadBuildResult runSandboxProcess(const QString &engineRaw,
   QElapsedTimer timer;
   timer.start();
 
+  // Hard contract: no untrusted CAD script runs without OS-enforced
+  // isolation. Refuse BEFORE any scratch setup or child process starts;
+  // the caller keeps the existing model geometry untouched.
+  QString sandboxReason;
+  if (!isOsSandboxEnforced(&sandboxReason)) {
+    res.errorType = QStringLiteral("environment_error");
+    res.error = QStringLiteral(
+                    "OS-enforced CAD sandbox unavailable (%1); refusing to run "
+                    "untrusted script — model geometry is unchanged")
+                    .arg(sandboxReason);
+    res.stderrOutput = res.error;
+    return res;
+  }
+
   if (runnerScript.isEmpty() || !QFileInfo::exists(runnerScript)) {
     res.errorType = QStringLiteral("environment_error");
     res.error = QStringLiteral("CAD sandbox runner script not found: %1").arg(runnerScript);
@@ -456,12 +910,25 @@ CadBuildResult runSandboxProcess(const QString &engineRaw,
     sf.close();
   }
 
+  // Per-run OS sandbox assets: Seatbelt profile + rlimit wrapper, written
+  // into the (write-allow-listed) scratch dir. Fail closed before spawning.
+  QString profilePath;
+  QString wrapperPath;
+  QString assetReason;
+  if (!buildOsSandboxAssets(outDir, runtimeExe, runnerScript,
+                            isThreejs ? threejsNodeModules : QString(), isThreejs,
+                            &profilePath, &wrapperPath, &assetReason)) {
+    res.errorType = QStringLiteral("environment_error");
+    res.error = QStringLiteral("Failed to prepare OS sandbox: %1").arg(assetReason);
+    res.stderrOutput = res.error;
+    return res;
+  }
+
   const QString resultJsonPath = QDir(outDir).filePath(QStringLiteral("cad_result.json"));
 
   // Use pure ASCII stem on disk so libslic3r/Windows std::string file open
   // paths never stumble over Unicode characters; display name stays UTF-8.
-  QStringList args = {
-      runnerScript,
+  QStringList childArgs = {
       QStringLiteral("--script"),
       scriptPath,
       QStringLiteral("--out-dir"),
@@ -476,9 +943,9 @@ CadBuildResult runSandboxProcess(const QString &engineRaw,
       resultJsonPath,
   };
   if (isThreejs)
-    args << QStringLiteral("--timeout-ms") << QString::number(timeoutMs);
+    childArgs << QStringLiteral("--timeout-ms") << QString::number(timeoutMs);
   if (checkOnly)
-    args << QStringLiteral("--check-only");
+    childArgs << QStringLiteral("--check-only");
 
   if (!paramOverrides.isEmpty()) {
     const QString paramsPath = QDir(outDir).filePath(QStringLiteral("params.json"));
@@ -492,24 +959,23 @@ CadBuildResult runSandboxProcess(const QString &engineRaw,
     pf.write(QJsonDocument(QJsonObject::fromVariantMap(paramOverrides))
                  .toJson(QJsonDocument::Compact));
     pf.close();
-    args << QStringLiteral("--params-file") << paramsPath;
+    childArgs << QStringLiteral("--params-file") << paramsPath;
   }
 
   QProcess proc;
-  proc.setProgram(runtimeExe);
+  // sandbox-exec applies the seatbelt profile, then EXECS /bin/sh with the
+  // rlimit wrapper (no intermediate parent survives); sh execs the runtime in
+  // place — the caller's kill/reap fuse therefore reaches the sandboxed
+  // process. Going through /bin/sh keeps the wrapper script non-executable.
+  proc.setProgram(cachedSandboxAvailability().execPath);
+  QStringList args = {QStringLiteral("-f"), profilePath, QStringLiteral("/bin/sh"),
+                      wrapperPath, runtimeExe, runnerScript};
+  args += childArgs;
   proc.setArguments(args);
   proc.setWorkingDirectory(outDir);
   proc.setProcessChannelMode(QProcess::SeparateChannels);
-
-  QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-  if (isThreejs) {
-    if (!threejsNodeModules.isEmpty())
-      env.insert(QStringLiteral("OWZX_THREEJS_NODE_MODULES"), threejsNodeModules);
-  } else {
-    env.insert(QStringLiteral("PYTHONDONTWRITEBYTECODE"), QStringLiteral("1"));
-    env.insert(QStringLiteral("PYTHONUTF8"), QStringLiteral("1"));
-  }
-  proc.setProcessEnvironment(env);
+  proc.setProcessEnvironment(
+      sandboxChildEnvironment(outDir, isThreejs, threejsNodeModules, timeoutMs));
 
   proc.start();
   if (!proc.waitForStarted(5000)) {

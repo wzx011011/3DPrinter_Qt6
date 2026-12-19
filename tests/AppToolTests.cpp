@@ -14,11 +14,15 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFileInfo>
+#include <QImage>
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
+#include <QPainter>
 #include <QSet>
 #include <QSignalSpy>
 #include <QStandardPaths>
+#include <QMutex>
+#include <QSemaphore>
 #include <QTemporaryDir>
 #include <QTcpSocket>
 #include <QTimer>
@@ -29,6 +33,7 @@
 #include "core/ai/AppToolRegistry.h"
 #include "core/ai/McpHttpServer.h"
 #include "core/ai/NativeAiAgentRuntime.h"
+#include "core/ai/PhotoDiagnosisService.h"
 #include "core/debug/CrashHandlerWin.h"
 #include "core/services/CadParametricService.h"
 #include "core/services/CadQuadViewRenderer.h"
@@ -37,6 +42,8 @@
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
 #include "core/services/UndoRedoManager.h"
+#include "core/services/doctor/SliceDoctorController.h"
+#include "core/viewmodels/SliceDoctorViewModel.h"
 #include "core/viewmodels/AiViewModel.h"
 #include "core/viewmodels/CalibrationViewModel.h"
 #include "core/viewmodels/ConfigViewModel.h"
@@ -143,6 +150,11 @@ class AppToolTests final : public QObject {
   // replayed in assistant history, and empty turns surface real diagnostics.
   void anthropicSseParserCapturesThinkingBlocks();
   void anthropicMultiTurnReplaysThinkingBlocksInHistory();
+  // Per-request deep-thinking control (docs/ai-control.md): the sticky
+  // per-request choice overrides the per-family payload policy, capability
+  // classes gate the thinking wire control (protocol/model/CLI), and the
+  // AiViewModel string surface stays reactive for the composer control.
+  void perRequestThinkingChoiceAndUnsupportedState();
   void anthropicThinkingOnlyTruncationSurfacesStopReason();
   void anthropicMergesConsecutiveUserTurnsAfterFailedTurn();
   void openAiReasoningOnlyTurnSurfacesDiagnostic();
@@ -189,6 +201,31 @@ class AppToolTests final : public QObject {
   void nativeAiRuntimeRunsCadBuildAsyncOnEmptyPlate();
   void cadStagingCardPlacementRoundTrip();
   void cadStagingNewPlateAndDismissRoundTrip();
+  // 打印失败照片排障 (informed photo submission, docs/ai-control.md): local
+  // fixture images only, injected sender, zero real network. Request
+  // contract + structured diagnosis parse; honest capability/error/cancel
+  // paths; consent -> diagnosis -> slice_doctor card round trip incl. the
+  // atomic doctor transaction (re-validation, single-step undo, stale and
+  // invalid-key refusals).
+  void photoDiagnosisRequestContractAndStructuredResult();
+  void photoDiagnosisCapabilityAndErrorPaths();
+  void photoTroubleshootCardsConsentDoctorApply();
+
+  // 切片医生产品接线 (SliceDoctorController): pre-slice preflight publishes
+  // an offline before/after report card grounded in the live config; a
+  // config error surfaces as a blocking finding; the audit stage stays
+  // quiet without a real slice result (no fabricated reports).
+  void sliceDoctorControllerPreflightCard();
+  // 对话生命周期契约：关闭 AI 即关闭并清除对话，迟到的助手回调不得污染。
+  void aiConversationLifecycleContract();
+
+  // 切片医生竞态与状态修复（独立补丁的行为验证）：真实切片→审计→正确
+  // 盘号/resultId；同盘重切时在途审计被取代而非丢弃；失败先于体检完成
+  // 仍能发布；清空后重放完成事件时补测切前段。
+  void sliceDoctorAuditOnRealSlice();
+  void sliceDoctorReSliceSupersedesInFlightAudit();
+  void sliceDoctorFailureBeforePreflightPublishes();
+  void sliceDoctorBackfillsMissingPreSliceOnCompletion();
 
  private:
   std::unique_ptr<PresetService> preset_;
@@ -1036,14 +1073,20 @@ void AppToolTests::anthropicMultiTurnReplaysThinkingBlocksInHistory() {
   // Canned 3-round Anthropic SSE conversation: turn 1 = thinking + tool_use,
   // turn 2 = thinking + text after tool results, turn 3 = plain text. The
   // SAME payloads run against three model families; only the runtime's
-  // thinking-mode payload policy may differ between them.
-  const auto runConversation = [this](const QString &model, QList<QByteArray> *bodiesOut) -> void {
+  // thinking-mode payload policy may differ between them. `choice` lets a
+  // case exercise the per-request override (ThinkingChoice != ModelDefault).
+  using Runtime = OWzx::NativeAiAgentRuntime;
+  const auto runConversation = [this](const QString &model, QList<QByteArray> *bodiesOut,
+                                      Runtime::ThinkingChoice choice =
+                                          Runtime::ThinkingChoice::ModelDefault) -> void {
     OWzx::NativeAiAgentRuntime runtime(registry_.get());
     OWzx::NativeAiAgentRuntime::Config cfg;
     cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
     cfg.apiKey = QStringLiteral("test-key");
     cfg.model = model;
     runtime.configure(cfg);
+    if (choice != Runtime::ThinkingChoice::ModelDefault)
+      runtime.setThinkingChoice(choice);
     QVERIFY(runtime.start());
 
     int round = 0;
@@ -1171,6 +1214,300 @@ void AppToolTests::anthropicMultiTurnReplaysThinkingBlocksInHistory() {
     QVERIFY(!body2.contains("budget_tokens"));
     QVERIFY2(!body2.contains("sigZ-"),
              "non-thinking models must not replay thinking blocks");
+  }
+
+  // (d) Per-request deep thinking on a GLM reasoning model (the composer
+  // "深度" choice over the GLM Flash fast default): every request carries an
+  // explicit {"type":"enabled"} flag WITHOUT budget_tokens (the Zhipu proxy
+  // ignores budgets), and captured thinking blocks are still never replayed
+  // (the proxy regenerates reasoning fresh instead of taking the echo).
+  {
+    QList<QByteArray> bodies;
+    runConversation(QStringLiteral("glm-5.3-flash"), &bodies,
+                    Runtime::ThinkingChoice::Enabled);
+    const QByteArray body1 = bodies.at(0);
+    QVERIFY2(body1.contains("\"thinking\":{\"type\":\"enabled\"}"),
+             "an explicit deep-thinking request must enable GLM thinking");
+    QVERIFY2(!body1.contains("budget_tokens"),
+             "GLM thinking must never carry a budget_tokens field");
+    QVERIFY2(body1.contains("\"max_tokens\":16384"),
+             "Flash deep keeps the 16384 fast ceiling");
+    const QByteArray body2 = bodies.at(1);
+    QVERIFY(body2.contains("\"thinking\":{\"type\":\"enabled\"}"));
+    QVERIFY(!body2.contains("budget_tokens"));
+    QVERIFY(body2.contains("\"tool_result\""));
+    QVERIFY2(!body2.contains("sigZ-"),
+             "GLM must not replay thinking blocks even when thinking is enabled");
+    const QByteArray body3 = bodies.at(2);
+    QVERIFY(body3.contains("\"thinking\":{\"type\":\"enabled\"}"));
+    QVERIFY(!body3.contains("sigZ-"));
+  }
+
+  // (e) Per-request fast answer on a Budgeted model (the composer "快速"
+  // choice over the Claude budget default): the "thinking" key is omitted
+  // entirely — the Anthropic contract defaults thinking OFF when the key is
+  // absent and there is no reliable "disabled" type to send — so prior
+  // thinking blocks must NOT be replayed either.
+  {
+    QList<QByteArray> bodies;
+    runConversation(QStringLiteral("claude-sonnet-4-20250514"), &bodies,
+                    Runtime::ThinkingChoice::Disabled);
+    const QByteArray body1 = bodies.at(0);
+    QVERIFY2(!body1.contains("\"thinking\""),
+             "a fast-answer request must omit the thinking key on budgeted models");
+    QVERIFY(!body1.contains("budget_tokens"));
+    const QByteArray body2 = bodies.at(1);
+    QVERIFY2(!body2.contains("sigZ-"),
+             "disabled thinking must not replay prior thinking blocks");
+    QVERIFY(!body2.contains("budget_tokens"));
+    QVERIFY(body2.contains("\"tool_result\""));
+    const QByteArray body3 = bodies.at(2);
+    QVERIFY(!body3.contains("\"thinking\""));
+    QVERIFY(!body3.contains("sigZ-"));
+  }
+
+  // (f) The verified GLM-5.4 deep modeling tier: an explicit deep choice on
+  // a non-flash glm-5.4 lifts max_tokens to 32768 (its proxy spends
+  // max_tokens inside unbounded thinking — the 16384 ceiling truncated deep
+  // turns at stop_reason=max_tokens), while the thinking flag stays GLM-style
+  // (enabled, no budget) and thinking blocks are still never replayed.
+  {
+    QList<QByteArray> bodies;
+    runConversation(QStringLiteral("glm-5.4"), &bodies,
+                    Runtime::ThinkingChoice::Enabled);
+    const QByteArray body1 = bodies.at(0);
+    QVERIFY2(body1.contains("\"max_tokens\":32768"),
+             "glm-5.4 deep must lift max_tokens to 32768");
+    QVERIFY2(!body1.contains("\"max_tokens\":16384"),
+             "the lifted tier must not carry the 16384 ceiling");
+    QVERIFY(body1.contains("\"thinking\":{\"type\":\"enabled\"}"));
+    QVERIFY(!body1.contains("budget_tokens"));
+    const QByteArray body2 = bodies.at(1);
+    QVERIFY(body2.contains("\"max_tokens\":32768"));
+    QVERIFY(body2.contains("\"tool_result\""));
+    QVERIFY(!body2.contains("sigZ-"));
+  }
+
+  // (g) GLM-5.4 keeps the 16384 ceiling outside the explicit deep tier: the
+  // model default stays disabled/fast and the fast choice stays disabled,
+  // both at 16384.
+  {
+    QList<QByteArray> bodies;
+    runConversation(QStringLiteral("glm-5.4"), &bodies);
+    const QByteArray body1 = bodies.at(0);
+    QVERIFY2(body1.contains("\"max_tokens\":16384"),
+             "the glm-5.4 default tier keeps the 16384 ceiling");
+    QVERIFY(body1.contains("\"thinking\":{\"type\":\"disabled\"}"));
+    const QByteArray body2 = bodies.at(1);
+    QVERIFY(body2.contains("\"max_tokens\":16384"));
+    QVERIFY(body2.contains("\"thinking\":{\"type\":\"disabled\"}"));
+  }
+  {
+    QList<QByteArray> bodies;
+    runConversation(QStringLiteral("glm-5.4"), &bodies,
+                    Runtime::ThinkingChoice::Disabled);
+    QVERIFY2(bodies.at(0).contains("\"max_tokens\":16384"),
+             "the glm-5.4 fast tier keeps the 16384 ceiling");
+  }
+
+  // (h) Flash naming never enters the lifted tier even on a glm-5.4 string.
+  {
+    QList<QByteArray> bodies;
+    runConversation(QStringLiteral("glm-5.4-flash"), &bodies,
+                    Runtime::ThinkingChoice::Enabled);
+    QVERIFY2(bodies.at(0).contains("\"max_tokens\":16384"),
+             "a flash variant must keep the 16384 ceiling even when deep");
+    QVERIFY(bodies.at(0).contains("\"thinking\":{\"type\":\"enabled\"}"));
+  }
+}
+
+void AppToolTests::perRequestThinkingChoiceAndUnsupportedState() {
+  using Runtime = OWzx::NativeAiAgentRuntime;
+  // Capability classification drives the wire policy, the replay policy and
+  // the composer's explicit unsupported state. The GLM family list is pinned
+  // as-is: glm-4.6 stays Unsupported until its proxy's enabled/disabled
+  // behavior is verified against a real endpoint.
+  QCOMPARE(Runtime::thinkingCapabilityForModel(QStringLiteral("glm-5.3-flash")),
+           Runtime::ThinkingCapability::Toggle);
+  QCOMPARE(Runtime::thinkingCapabilityForModel(QStringLiteral("GLM-4.5-Air")),
+           Runtime::ThinkingCapability::Toggle);
+  QCOMPARE(Runtime::thinkingCapabilityForModel(QStringLiteral("claude-sonnet-4-20250514")),
+           Runtime::ThinkingCapability::Budgeted);
+  QCOMPARE(Runtime::thinkingCapabilityForModel(QStringLiteral("claude-3-7-sonnet-20250219")),
+           Runtime::ThinkingCapability::Budgeted);
+  QCOMPARE(Runtime::thinkingCapabilityForModel(QStringLiteral("text-only-model")),
+           Runtime::ThinkingCapability::Unsupported);
+  QCOMPARE(Runtime::thinkingCapabilityForModel(QStringLiteral("glm-4.6")),
+           Runtime::ThinkingCapability::Unsupported);
+  QCOMPARE(Runtime::thinkingCapabilityForModel(QString()),
+           Runtime::ThinkingCapability::Unsupported);
+
+  // Protocol gating: the thinking wire control exists only on the Anthropic
+  // Messages path. An OpenAI-compatible endpoint reports Unsupported and its
+  // payload never carries a thinking key, even with an explicit deep choice.
+  {
+    Runtime runtime(registry_.get());
+    Runtime::Config cfg;
+    cfg.baseUrl = QStringLiteral("http://localhost:8080/v1");
+    cfg.apiKey = QStringLiteral("test-key");
+    cfg.model = QStringLiteral("glm-5.3-flash");
+    runtime.configure(cfg);
+    QVERIFY(runtime.start());
+    QCOMPARE(runtime.thinkingCapability(), Runtime::ThinkingCapability::Unsupported);
+    QCOMPARE(runtime.thinkingChoice(), Runtime::ThinkingChoice::ModelDefault);
+    runtime.setThinkingChoice(Runtime::ThinkingChoice::Enabled);
+    QCOMPARE(runtime.thinkingChoice(), Runtime::ThinkingChoice::Enabled);
+    QByteArray body;
+    int requests = 0;
+    runtime.setRequestSenderForTest(
+        [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+            const QByteArray &payload, Runtime::ChunkCallback onChunk,
+            Runtime::FinishedCallback onFinished) -> Runtime::AbortCallback {
+          ++requests;
+          body = payload;
+          onChunk("data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n");
+          onFinished(200, {});
+          return {};
+        });
+    QSignalSpy done(&runtime, &Runtime::turnFinished);
+    QSignalSpy errors(&runtime, &Runtime::chatError);
+    QVERIFY(runtime.sendMessage(QStringLiteral("状态如何")));
+    QCOMPARE(requests, 1);
+    QCOMPARE(done.size(), 1);
+    QVERIFY(!done.takeFirst().first().toBool());
+    QVERIFY(errors.isEmpty());
+    QVERIFY2(!body.contains("\"thinking\""),
+             "OpenAI-compatible payloads must never carry a thinking key");
+  }
+
+  // CLI backends own their reasoning behavior: Unsupported regardless of a
+  // thinking-capable model name.
+  {
+    Runtime runtime(registry_.get());
+    Runtime::Config cfg;
+    cfg.protocol = OWzx::AiApiProtocol::CliClaude;
+    cfg.model = QStringLiteral("claude-sonnet-4-20250514");
+    runtime.configure(cfg);
+    QCOMPARE(runtime.thinkingCapability(), Runtime::ThinkingCapability::Unsupported);
+  }
+
+  // AiViewModel string surface: sticky per-request choice, reactive composer
+  // state (thinkingChoiceChanged / thinkingPolicyChanged), and the payload
+  // policy the choices drive.
+  {
+    Runtime runtime(registry_.get());
+    Runtime::Config cfg;
+    cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+    cfg.apiKey = QStringLiteral("test-key");
+    cfg.model = QStringLiteral("glm-5.3-flash");
+    runtime.configure(cfg);
+    QVERIFY(runtime.start());
+    AiViewModel vm(&runtime);
+    vm.setEnabled(true);
+    QCOMPARE(vm.thinkingChoice(), QStringLiteral("auto"));
+    QCOMPARE(vm.thinkingSupported(), true);
+    QSignalSpy choiceChanged(&vm, &AiViewModel::thinkingChoiceChanged);
+    QSignalSpy policyChanged(&vm, &AiViewModel::thinkingPolicyChanged);
+    vm.setThinkingChoice(QStringLiteral("nonsense"));
+    QCOMPARE(vm.thinkingChoice(), QStringLiteral("auto"));
+    QCOMPARE(choiceChanged.size(), 0);
+    vm.setThinkingChoice(QStringLiteral("deep"));
+    QCOMPARE(vm.thinkingChoice(), QStringLiteral("deep"));
+    QCOMPARE(runtime.thinkingChoice(), Runtime::ThinkingChoice::Enabled);
+    QCOMPARE(choiceChanged.size(), 1);
+
+    QByteArray body;
+    int requests = 0;
+    const auto respondText = [&body, &requests](const char *replyText) {
+      return [&body, &requests, replyText](
+                 const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+                 const QByteArray &payload, Runtime::ChunkCallback onChunk,
+                 Runtime::FinishedCallback onFinished) -> Runtime::AbortCallback {
+        ++requests;
+        body = payload;
+        onChunk(QStringLiteral("event: content_block_start\n"
+                               "data: {\"type\":\"content_block_start\",\"index\":0,"
+                               "\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+                               "event: content_block_delta\n"
+                               "data: {\"type\":\"content_block_delta\",\"index\":0,"
+                               "\"delta\":{\"type\":\"text_delta\",\"text\":\"%1\"}}\n\n"
+                               "event: message_delta\n"
+                               "data: {\"type\":\"message_delta\","
+                               "\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n")
+                    .arg(QString::fromLatin1(replyText))
+                    .toUtf8());
+        onFinished(200, {});
+        return {};
+      };
+    };
+    runtime.setRequestSenderForTest(respondText("好"));
+    QSignalSpy done(&runtime, &Runtime::turnFinished);
+    QSignalSpy errors(&runtime, &Runtime::chatError);
+
+    // (1) GLM × deep (the composer "深度" choice over the GLM Flash fast
+    // default): an explicit enabled flag WITHOUT budget_tokens.
+    QVERIFY(vm.sendMessage(QStringLiteral("深度问题")));
+    QCOMPARE(requests, 1);
+    QVERIFY2(body.contains("\"thinking\":{\"type\":\"enabled\"}"),
+             "the deep choice must enable GLM thinking");
+    QVERIFY2(!body.contains("budget_tokens"),
+             "GLM thinking must never carry a budget_tokens field");
+    QVERIFY2(body.contains("\"max_tokens\":16384"),
+             "Flash deep keeps the 16384 fast ceiling");
+    QCOMPARE(done.size(), 1);
+    QVERIFY(errors.isEmpty());
+
+    // (2) Budgeted × deep: the same sticky choice on the Claude model keeps
+    // the capped budget (QJsonObject serializes keys lexicographically:
+    // budget_tokens precedes type inside the thinking object).
+    cfg.model = QStringLiteral("claude-sonnet-4-20250514");
+    runtime.configure(cfg);
+    QCOMPARE(policyChanged.size(), 1);
+    QVERIFY(runtime.start());
+    body.clear();
+    QVERIFY(vm.sendMessage(QStringLiteral("深度思考一下")));
+    QCOMPARE(requests, 2);
+    QVERIFY2(body.contains("\"thinking\":{\"budget_tokens\":2048"),
+             "the deep choice on a budgeted model must keep the budget");
+    QVERIFY2(body.contains("\"type\":\"enabled\""),
+             "the deep choice on a budgeted model must enable thinking");
+    QVERIFY2(body.contains("\"max_tokens\":16384"),
+             "budgeted deep keeps the 16384 fast ceiling");
+    QCOMPARE(done.size(), 2);
+    QVERIFY(errors.isEmpty());
+
+    // (3) Switching the model flips the capability class reactively; an
+    // unsupported model ignores the override defensively while the sticky
+    // choice itself is preserved.
+    cfg.model = QStringLiteral("text-only-model");
+    runtime.configure(cfg);
+    QVERIFY(runtime.start());
+    QCOMPARE(vm.thinkingSupported(), false);
+    QCOMPARE(policyChanged.size(), 2);
+    body.clear();
+    QVERIFY(vm.sendMessage(QStringLiteral("普通问题")));
+    QCOMPARE(requests, 3);
+    QVERIFY2(!body.contains("\"thinking\""),
+             "an unsupported model must not receive a thinking config even when deep is selected");
+    QCOMPARE(runtime.thinkingChoice(), Runtime::ThinkingChoice::Enabled);
+    QCOMPARE(done.size(), 3);
+    QVERIFY(errors.isEmpty());
+
+    // (4) The fast choice on the Budgeted model omits the thinking key
+    // entirely (the composer "快速" choice over the Claude budget default).
+    cfg.model = QStringLiteral("claude-sonnet-4-20250514");
+    runtime.configure(cfg);
+    QVERIFY(runtime.start());
+    vm.setThinkingChoice(QStringLiteral("fast"));
+    QCOMPARE(vm.thinkingChoice(), QStringLiteral("fast"));
+    body.clear();
+    QVERIFY(vm.sendMessage(QStringLiteral("快问快答")));
+    QCOMPARE(requests, 4);
+    QVERIFY2(!body.contains("\"thinking\""),
+             "the fast choice must omit the thinking key on budgeted models");
+    QVERIFY(!body.contains("budget_tokens"));
+    QCOMPARE(done.size(), 4);
+    QVERIFY(errors.isEmpty());
   }
 }
 
@@ -3630,6 +3967,1254 @@ void AppToolTests::cadStagingNewPlateAndDismissRoundTrip() {
   QVERIFY(!cad_->placeStagedBuild(QStringLiteral("bogus-staged-id"), false));
   QVERIFY(!cad_->dismissStagedBuild(QStringLiteral("bogus-staged-id")));
   QCOMPARE(cad_->stagedBuildCount(), 0);
+}
+
+// ── 打印失败照片排障 (photo troubleshoot) ─────────────────────────────────────
+// Local fixtures only: a painted synthetic image stands in for a real photo,
+// the transport is the injected RequestSender, and no request ever leaves the
+// process (OWZX zero-real-network contract for AI tests).
+
+namespace {
+
+// Synthetic "failed print" fixture (deterministic pixels, no real photo).
+QImage paintFixturePhoto() {
+  QImage img(800, 600, QImage::Format_RGB32);
+  img.fill(QColor(210, 200, 180));
+  QPainter painter(&img);
+  painter.setPen(QPen(QColor(60, 60, 60), 6));
+  painter.drawRect(150, 200, 500, 300);
+  painter.setBrush(QColor(180, 60, 40));
+  painter.drawRect(300, 120, 200, 80);
+  painter.setPen(QColor(30, 30, 30));
+  painter.drawText(40, 50, QStringLiteral("fixture: first-layer failure"));
+  painter.end();
+  return img;
+}
+
+// Full non-streaming Anthropic-style reply whose single text block carries a
+// JSON object built from `diag` (optionally wrapped in markdown fences).
+QByteArray cannedAnthropicReply(const QJsonObject &diag, bool fenced) {
+  QString text = QString::fromUtf8(QJsonDocument(diag).toJson(QJsonDocument::Compact));
+  if (fenced)
+    text = QStringLiteral("```json\n") + text + QStringLiteral("\n```\n以上即诊断结果。");
+  QJsonArray content;
+  QJsonObject textBlock;
+  textBlock.insert(QStringLiteral("type"), QStringLiteral("text"));
+  textBlock.insert(QStringLiteral("text"), text);
+  content.append(textBlock);
+  QJsonObject resp;
+  resp.insert(QStringLiteral("role"), QStringLiteral("assistant"));
+  resp.insert(QStringLiteral("content"), content);
+  resp.insert(QStringLiteral("stop_reason"), QStringLiteral("end_turn"));
+  return QJsonDocument(resp).toJson(QJsonDocument::Compact);
+}
+
+QJsonObject sampleDiagnosis(const QString &paramKey, const QString &suggested) {
+  QJsonObject finding;
+  finding.insert(QStringLiteral("title"), QStringLiteral("第一层未粘接"));
+  finding.insert(QStringLiteral("detail"), QStringLiteral("照片底部边缘可见无附着痕迹与翘起"));
+  finding.insert(QStringLiteral("severity"), QStringLiteral("warning"));
+  QJsonObject more;
+  more.insert(QStringLiteral("question"), QStringLiteral("请提供出问题一层的 G-code 片段"));
+  more.insert(QStringLiteral("data_type"), QStringLiteral("gcode"));
+  more.insert(QStringLiteral("why"), QStringLiteral("确认首层线宽与速度"));
+  QJsonObject change;
+  change.insert(QStringLiteral("key"), paramKey);
+  change.insert(QStringLiteral("current"), QStringLiteral("2"));
+  change.insert(QStringLiteral("suggested"), suggested);
+  change.insert(QStringLiteral("reason"), QStringLiteral("增强底部强度"));
+  QJsonObject diag;
+  diag.insert(QStringLiteral("summary"), QStringLiteral("照片显示首层未粘接，需结合 G-code 确认根因"));
+  diag.insert(QStringLiteral("confidence"), QStringLiteral("high"));
+  diag.insert(QStringLiteral("image_findings"), QJsonArray{finding});
+  diag.insert(QStringLiteral("needs_more_data"), QJsonArray{more});
+  diag.insert(QStringLiteral("parameter_changes"), QJsonArray{change});
+  diag.insert(QStringLiteral("limits"), QJsonArray{QStringLiteral("无法从照片确认喷嘴温度")});
+  return diag;
+}
+
+// Two-change variant: one plausible key + one bogus key, for the atomic
+// batch-refusal contract (a partially invalid selection writes NOTHING).
+QJsonObject sampleDiagnosisMixed(const QString &goodKey, const QString &goodSuggested,
+                                 const QString &badKey, const QString &badSuggested) {
+  QJsonObject good;
+  good.insert(QStringLiteral("key"), goodKey);
+  good.insert(QStringLiteral("current"), QStringLiteral("2"));
+  good.insert(QStringLiteral("suggested"), goodSuggested);
+  good.insert(QStringLiteral("reason"), QStringLiteral("增强底部强度"));
+  QJsonObject bad;
+  bad.insert(QStringLiteral("key"), badKey);
+  bad.insert(QStringLiteral("current"), QString());
+  bad.insert(QStringLiteral("suggested"), badSuggested);
+  bad.insert(QStringLiteral("reason"), QStringLiteral("臆测的参数"));
+  QJsonObject diag;
+  diag.insert(QStringLiteral("summary"), QStringLiteral("混合建议"));
+  diag.insert(QStringLiteral("confidence"), QStringLiteral("low"));
+  diag.insert(QStringLiteral("image_findings"), QJsonArray{});
+  diag.insert(QStringLiteral("needs_more_data"), QJsonArray{});
+  diag.insert(QStringLiteral("parameter_changes"), QJsonArray{good, bad});
+  diag.insert(QStringLiteral("limits"), QJsonArray{});
+  return diag;
+}
+
+// True when the transcript holds an id-matching card in the wanted state
+// (kept comma-free so QTRY macros take the call as a single expression, with
+// the standard wrapping parens at the call site).
+bool photoCardStateIs(const AiViewModel &vm, const QString &kind,
+                      const QString &idKey, const QString &id,
+                      const QString &wantState,
+                      const QString &extraKey = QString(),
+                      const QString &extraWant = QString()) {
+  for (const QVariant &m : vm.messages()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() != kind
+        || entry.value(idKey).toString() != id
+        || entry.value(QStringLiteral("state")).toString() != wantState)
+      continue;
+    if (!extraKey.isEmpty() && entry.value(extraKey).toString() != extraWant)
+      continue;
+    return true;
+  }
+  return false;
+}
+
+} // namespace
+
+void AppToolTests::photoDiagnosisRequestContractAndStructuredResult() {
+  OWzx::PhotoDiagnosisService svc;
+  OWzx::PhotoDiagnosisService::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("glm-5.3-flash");
+  svc.configure(cfg);
+  QCOMPARE(int(svc.capability()),
+           int(OWzx::PhotoDiagnosisService::Capability::VisionReady));
+  QCOMPARE(svc.endpointHost(), QStringLiteral("open.bigmodel.cn"));
+
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("fixture_failure.png"));
+  QVERIFY(paintFixturePhoto().save(path, "PNG"));
+
+  const QVariantMap prep = svc.preparePhoto(path);
+  QVERIFY(prep.value(QStringLiteral("ok")).toBool());
+  QCOMPARE(prep.value(QStringLiteral("sentWidthPx")).toInt(), 800); // no downscale <=1024
+  QCOMPARE(prep.value(QStringLiteral("sentHeightPx")).toInt(), 600);
+  QVERIFY(prep.value(QStringLiteral("payloadBytes")).toInt() > 0);
+  QVERIFY(prep.value(QStringLiteral("previewUrl")).toString()
+              .startsWith(QLatin1String("data:image/jpeg;base64,")));
+  QVERIFY(svc.hasPreparedPhoto());
+
+  QUrl capturedUrl;
+  QByteArray capturedBody;
+  QList<QPair<QByteArray, QByteArray>> capturedHeaders;
+  QByteArray replyBody = cannedAnthropicReply(sampleDiagnosis(QStringLiteral("wall_loops"),
+                                                              QStringLiteral("3")),
+                                             /*fenced=*/false);
+  svc.setRequestSenderForTest(
+      [&](const QUrl &url,
+          const QList<QPair<QByteArray, QByteArray>> &headers,
+          const QByteArray &body,
+          std::function<void(const QByteArray &)> onChunk,
+          std::function<void(int, const QString &)> onFinished)
+          -> std::function<void()> {
+        capturedUrl = url;
+        capturedHeaders = headers;
+        capturedBody = body;
+        onChunk(replyBody);
+        onFinished(200, {});
+        return {};
+      });
+
+  QSignalSpy started(&svc, &OWzx::PhotoDiagnosisService::diagnosisStarted);
+  QSignalSpy finished(&svc, &OWzx::PhotoDiagnosisService::diagnosisFinished);
+  QSignalSpy failed(&svc, &OWzx::PhotoDiagnosisService::diagnosisFailed);
+  QVERIFY(svc.submitDiagnosis(QStringLiteral("首层没粘住")));
+  QTRY_COMPARE(finished.size(), 1);
+  QCOMPARE(started.size(), 1);
+  QCOMPARE(failed.size(), 0);
+
+  // Request contract: fixed endpoint, key headers, one user turn carrying
+  // the JPEG image block + prompt, no agent tools, non-streaming.
+  QVERIFY(capturedUrl.toString().endsWith(QLatin1String("/v1/messages")));
+  bool sawApiKey = false;
+  bool sawAnthropicVersion = false;
+  for (const auto &kv : capturedHeaders) {
+    if (kv.first == QByteArrayLiteral("x-api-key"))
+      sawApiKey = kv.second == QByteArrayLiteral("test-key");
+    if (kv.first == QByteArrayLiteral("anthropic-version"))
+      sawAnthropicVersion = true;
+  }
+  QVERIFY(sawApiKey);
+  QVERIFY(sawAnthropicVersion);
+  const QJsonObject root = QJsonDocument::fromJson(capturedBody).object();
+  QCOMPARE(root.value(QStringLiteral("model")).toString(), QStringLiteral("glm-5.3-flash"));
+  QCOMPARE(root.value(QStringLiteral("stream")).toBool(), false);
+  QVERIFY(root.value(QStringLiteral("tools")).isUndefined());
+  QVERIFY(root.value(QStringLiteral("system")).toString()
+              .contains(QLatin1String("needs_more_data")));
+  const QJsonArray messages = root.value(QStringLiteral("messages")).toArray();
+  QCOMPARE(messages.size(), 1);
+  QCOMPARE(messages.at(0).toObject().value(QStringLiteral("role")).toString(),
+           QStringLiteral("user"));
+  const QJsonArray content = messages.at(0).toObject().value(QStringLiteral("content")).toArray();
+  QCOMPARE(content.size(), 2);
+  const QJsonObject image = content.at(0).toObject();
+  QCOMPARE(image.value(QStringLiteral("type")).toString(), QStringLiteral("image"));
+  const QJsonObject src = image.value(QStringLiteral("source")).toObject();
+  QCOMPARE(src.value(QStringLiteral("media_type")).toString(), QStringLiteral("image/jpeg"));
+  // The embedded base64 must decode to a real image (fixture bytes survive
+  // prepare -> payload -> request unchanged).
+  QImage decoded;
+  QVERIFY(decoded.loadFromData(
+      QByteArray::fromBase64(src.value(QStringLiteral("data")).toString().toUtf8()),
+      "JPEG"));
+  QCOMPARE(decoded.width(), 800);
+  QCOMPARE(decoded.height(), 600);
+  const QString prompt = content.at(1).toObject().value(QStringLiteral("text")).toString();
+  QVERIFY(prompt.contains(QLatin1String("JSON")));
+  QVERIFY(prompt.contains(QStringLiteral("首层没粘住")));
+
+  const QVariantMap result = finished.takeFirst().at(0).toMap();
+  QCOMPARE(result.value(QStringLiteral("structured")).toBool(), true);
+  QCOMPARE(result.value(QStringLiteral("summary")).toString(),
+           QStringLiteral("照片显示首层未粘接，需结合 G-code 确认根因"));
+  QCOMPARE(result.value(QStringLiteral("confidence")).toString(), QStringLiteral("high"));
+  QCOMPARE(result.value(QStringLiteral("model")).toString(), QStringLiteral("glm-5.3-flash"));
+  const QVariantList findings = result.value(QStringLiteral("imageFindings")).toList();
+  QCOMPARE(findings.size(), 1);
+  QCOMPARE(findings.at(0).toMap().value(QStringLiteral("severity")).toString(),
+           QStringLiteral("warning"));
+  const QVariantList more = result.value(QStringLiteral("moreData")).toList();
+  QCOMPARE(more.size(), 1);
+  QCOMPARE(more.at(0).toMap().value(QStringLiteral("dataType")).toString(),
+           QStringLiteral("gcode"));
+  QCOMPARE(more.at(0).toMap().value(QStringLiteral("question")).toString(),
+           QStringLiteral("请提供出问题一层的 G-code 片段"));
+  const QVariantList changes = result.value(QStringLiteral("parameterChanges")).toList();
+  QCOMPARE(changes.size(), 1);
+  QCOMPARE(changes.at(0).toMap().value(QStringLiteral("key")).toString(),
+           QStringLiteral("wall_loops"));
+  QCOMPARE(changes.at(0).toMap().value(QStringLiteral("suggested")).toString(),
+           QStringLiteral("3"));
+  QCOMPARE(result.value(QStringLiteral("limits")).toList().size(), 1);
+  QVERIFY(result.value(QStringLiteral("elapsedMs")).toLongLong() >= 0);
+
+  // Markdown-fenced JSON still parses (the contract forbids fences, models
+  // add them anyway).
+  replyBody = cannedAnthropicReply(sampleDiagnosis(QStringLiteral("wall_loops"),
+                                                   QStringLiteral("4")),
+                                   /*fenced=*/true);
+  QVERIFY(svc.submitDiagnosis(QString()));
+  QTRY_COMPARE(finished.size(), 1);
+  const QVariantMap fencedResult = finished.takeFirst().at(0).toMap();
+  QCOMPARE(fencedResult.value(QStringLiteral("structured")).toBool(), true);
+  QCOMPARE(fencedResult.value(QStringLiteral("parameterChanges")).toList()
+               .at(0).toMap().value(QStringLiteral("suggested")).toString(),
+           QStringLiteral("4"));
+
+  // Plain prose without any JSON object degrades honestly to rawText.
+  QJsonObject plainBlock;
+  plainBlock.insert(QStringLiteral("type"), QStringLiteral("text"));
+  plainBlock.insert(QStringLiteral("text"), QStringLiteral("这张照片看起来是翘边。"));
+  QJsonObject plainResp;
+  plainResp.insert(QStringLiteral("content"), QJsonArray{plainBlock});
+  replyBody = QJsonDocument(plainResp).toJson(QJsonDocument::Compact);
+  QVERIFY(svc.submitDiagnosis(QString()));
+  QTRY_COMPARE(finished.size(), 1);
+  const QVariantMap rawResult = finished.takeFirst().at(0).toMap();
+  QCOMPARE(rawResult.value(QStringLiteral("structured")).toBool(), false);
+  QVERIFY(rawResult.value(QStringLiteral("rawText")).toString()
+              .contains(QStringLiteral("翘边")));
+  QVERIFY(rawResult.value(QStringLiteral("imageFindings")).toList().isEmpty());
+  QCOMPARE(failed.size(), 0);
+}
+
+void AppToolTests::photoDiagnosisCapabilityAndErrorPaths() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("fixture_failure.png"));
+  QVERIFY(paintFixturePhoto().save(path, "PNG"));
+
+  // CLI transports carry text only: refuse BEFORE any request, with an
+  // honest capability failure the UI can act on.
+  OWzx::PhotoDiagnosisService cliSvc;
+  OWzx::PhotoDiagnosisService::Config cliCfg;
+  cliCfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  cliCfg.apiKey = QStringLiteral("k");
+  cliCfg.protocol = OWzx::aiProtocolFromString(QStringLiteral("codex-cli"));
+  cliSvc.configure(cliCfg);
+  QCOMPARE(int(cliSvc.capability()),
+           int(OWzx::PhotoDiagnosisService::Capability::CliTextOnly));
+  QVERIFY(!cliSvc.configured());
+  QSignalSpy cliFailed(&cliSvc, &OWzx::PhotoDiagnosisService::diagnosisFailed);
+  QVERIFY(!cliSvc.submitDiagnosis(QString()));
+  QCOMPARE(cliFailed.size(), 1);
+  QCOMPARE(cliFailed.takeFirst().at(0).toMap().value(QStringLiteral("kind")).toString(),
+           QStringLiteral("capability"));
+
+  // No key on a non-loopback host is NOT configured: nothing may leave.
+  OWzx::PhotoDiagnosisService uncfg;
+  OWzx::PhotoDiagnosisService::Config uncfgCfg;
+  uncfgCfg.baseUrl = QStringLiteral("https://example.com/api/anthropic");
+  uncfg.configure(uncfgCfg);
+  QCOMPARE(int(uncfg.capability()),
+           int(OWzx::PhotoDiagnosisService::Capability::NotConfigured));
+  QSignalSpy uncfgFailed(&uncfg, &OWzx::PhotoDiagnosisService::diagnosisFailed);
+  QVERIFY(!uncfg.submitDiagnosis(QString()));
+  QCOMPARE(uncfgFailed.size(), 1);
+  QCOMPARE(uncfgFailed.takeFirst().at(0).toMap().value(QStringLiteral("kind")).toString(),
+           QStringLiteral("capability"));
+
+  // 400 on an image request -> vision_rejected + session flag; the next
+  // submit is refused locally without another request.
+  OWzx::PhotoDiagnosisService svc;
+  OWzx::PhotoDiagnosisService::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  cfg.apiKey = QStringLiteral("test-key");
+  svc.configure(cfg);
+  const QVariantMap prep = svc.preparePhoto(path);
+  QVERIFY(prep.value(QStringLiteral("ok")).toBool());
+
+  int senderCalls = 0;
+  auto refusedSender =
+      [&senderCalls](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+                     const QByteArray &,
+                     std::function<void(const QByteArray &)> onChunk,
+                     std::function<void(int, const QString &)> onFinished)
+      -> std::function<void()> {
+    ++senderCalls;
+    onChunk(QByteArrayLiteral("{\"error\":{\"type\":\"invalid_request_error\","
+                              "\"message\":\"image input not supported\"}}"));
+    onFinished(400, {});
+    return {};
+  };
+  svc.setRequestSenderForTest(refusedSender);
+  QSignalSpy failed(&svc, &OWzx::PhotoDiagnosisService::diagnosisFailed);
+  QVERIFY(svc.submitDiagnosis(QString()));
+  QCOMPARE(failed.size(), 1);
+  QVariantMap failure = failed.takeFirst().at(0).toMap();
+  QCOMPARE(failure.value(QStringLiteral("kind")).toString(), QStringLiteral("vision_rejected"));
+  QCOMPARE(failure.value(QStringLiteral("httpStatus")).toInt(), 400);
+  QCOMPARE(failure.value(QStringLiteral("retryable")).toBool(), false);
+  QVERIFY(failure.value(QStringLiteral("message")).toString()
+              .contains(QLatin1String("HTTP 400")));
+  QCOMPARE(int(svc.capability()),
+           int(OWzx::PhotoDiagnosisService::Capability::VisionRejected));
+  QVERIFY(!svc.submitDiagnosis(QString()));
+  QCOMPARE(senderCalls, 1);
+  QCOMPARE(failed.size(), 1);
+  QCOMPARE(failed.takeFirst().at(0).toMap().value(QStringLiteral("kind")).toString(),
+           QStringLiteral("capability"));
+  // A backend reconfiguration is a new session: the flag clears.
+  svc.configure(cfg);
+  QCOMPARE(int(svc.capability()),
+           int(OWzx::PhotoDiagnosisService::Capability::VisionReady));
+
+  // Network failure is retryable.
+  svc.setRequestSenderForTest(
+      [&senderCalls](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+                     const QByteArray &,
+                     std::function<void(const QByteArray &)>,
+                     std::function<void(int, const QString &)> onFinished)
+          -> std::function<void()> {
+        ++senderCalls;
+        onFinished(0, QStringLiteral("Connection refused"));
+        return {};
+      });
+  QVERIFY(svc.submitDiagnosis(QString()));
+  QCOMPARE(failed.size(), 1);
+  failure = failed.takeFirst().at(0).toMap();
+  QCOMPARE(failure.value(QStringLiteral("kind")).toString(), QStringLiteral("network"));
+  QVERIFY(failure.value(QStringLiteral("message")).toString()
+              .contains(QLatin1String("Connection refused")));
+  QCOMPARE(failure.value(QStringLiteral("retryable")).toBool(), true);
+
+  // 200 with no usable text -> invalid, retryable.
+  svc.setRequestSenderForTest(
+      [&senderCalls](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+                     const QByteArray &,
+                     std::function<void(const QByteArray &)> onChunk,
+                     std::function<void(int, const QString &)> onFinished)
+          -> std::function<void()> {
+        ++senderCalls;
+        onChunk(QByteArrayLiteral("{\"content\":[],\"stop_reason\":\"end_turn\"}"));
+        onFinished(200, {});
+        return {};
+      });
+  QVERIFY(svc.submitDiagnosis(QString()));
+  QCOMPARE(failed.size(), 1);
+  failure = failed.takeFirst().at(0).toMap();
+  QCOMPARE(failure.value(QStringLiteral("kind")).toString(), QStringLiteral("invalid"));
+  QCOMPARE(failure.value(QStringLiteral("retryable")).toBool(), true);
+
+  // Cancel: the in-flight request aborts; a late transport finish for the
+  // stale token must not touch state again.
+  std::function<void(int, const QString &)> pendingFinish;
+  svc.setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &,
+          std::function<void(const QByteArray &)>,
+          std::function<void(int, const QString &)> onFinished) -> std::function<void()> {
+        pendingFinish = onFinished;
+        return {};
+      });
+  QVERIFY(svc.submitDiagnosis(QString()));
+  QVERIFY(svc.busy());
+  QVERIFY(!svc.submitDiagnosis(QString())); // busy refusal, no extra signal
+  QCOMPARE(failed.size(), 0);
+  svc.cancelDiagnosis();
+  QCOMPARE(failed.size(), 1);
+  failure = failed.takeFirst().at(0).toMap();
+  QCOMPARE(failure.value(QStringLiteral("kind")).toString(), QStringLiteral("cancelled"));
+  QCOMPARE(failure.value(QStringLiteral("retryable")).toBool(), false);
+  QVERIFY(!svc.busy());
+  pendingFinish(200, {});
+  QCOMPARE(failed.size(), 0); // stale finish ignored (cancelled consumed above)
+  QCOMPARE(senderCalls, 3);
+}
+
+void AppToolTests::photoTroubleshootCardsConsentDoctorApply() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config runtimeCfg;
+  runtimeCfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  runtimeCfg.apiKey = QStringLiteral("test-key");
+  runtimeCfg.model = QStringLiteral("glm-5.3-flash");
+  runtime.configure(runtimeCfg);
+  QVERIFY(runtime.start());
+
+  OWzx::PhotoDiagnosisService svc;
+  OWzx::PhotoDiagnosisService::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("glm-5.3-flash");
+  svc.configure(cfg);
+
+  AiViewModel vm(&runtime, &svc);
+  vm.setEnabled(true);
+  QVERIFY(vm.photoTroubleshootCapable());
+
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("fixture_failure.png"));
+  QVERIFY(paintFixturePhoto().save(path, "PNG"));
+
+  // A pending consent card is replaced, not stacked: preparing a second
+  // photo withdraws the first (its payload was never submitted).
+  const QVariantMap first = vm.preparePhotoDiagnosis(path);
+  QVERIFY(first.value(QStringLiteral("ok")).toBool());
+  const QVariantMap second = vm.preparePhotoDiagnosis(path);
+  QVERIFY(second.value(QStringLiteral("ok")).toBool());
+  QVERIFY(first.value(QStringLiteral("consentId")).toString()
+              != second.value(QStringLiteral("consentId")).toString());
+  QVariantList msgs = vm.messages();
+  int pendingConsents = 0;
+  int cancelledConsents = 0;
+  QVariantMap pendingConsent;
+  for (const QVariant &m : msgs) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() != QLatin1String("photo_consent"))
+      continue;
+    const QString state = entry.value(QStringLiteral("state")).toString();
+    if (state == QLatin1String("pending")) {
+      ++pendingConsents;
+      pendingConsent = entry;
+    } else if (state == QLatin1String("cancelled")) {
+      ++cancelledConsents;
+    }
+  }
+  QCOMPARE(pendingConsents, 1);
+  QCOMPARE(cancelledConsents, 1);
+  QCOMPARE(pendingConsent.value(QStringLiteral("targetHost")).toString(),
+           QStringLiteral("open.bigmodel.cn"));
+  QVERIFY(pendingConsent.value(QStringLiteral("payloadBytes")).toInt() > 0);
+  QVERIFY(pendingConsent.value(QStringLiteral("previewUrl")).toString()
+              .startsWith(QLatin1String("data:image/jpeg;base64,")));
+
+  // Structured reply proposing one parameter change (wall_loops 2 -> 3).
+  // The doctor card grounds every row in the LIVE config at card-open time
+  // and re-validates at apply, so the reviewed value must be set BEFORE the
+  // diagnosis lands (a moved value refuses the batch — asserted below).
+  const OWzx::AppToolResult baselineWrite = registry_->execute(
+      QStringLiteral("set_config_value"),
+      QJsonObject{{QStringLiteral("key"), QStringLiteral("wall_loops")},
+                  {QStringLiteral("value"), 2}});
+  QVERIFY(baselineWrite.ok);
+  QByteArray replyBody =
+      cannedAnthropicReply(sampleDiagnosis(QStringLiteral("wall_loops"), QStringLiteral("3")),
+                           /*fenced=*/false);
+  svc.setRequestSenderForTest(
+      [&replyBody](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+                   const QByteArray &,
+                   std::function<void(const QByteArray &)> onChunk,
+                   std::function<void(int, const QString &)> onFinished)
+          -> std::function<void()> {
+        onChunk(replyBody);
+        onFinished(200, {});
+        return {};
+      });
+
+  const QString consentId = pendingConsent.value(QStringLiteral("consentId")).toString();
+  QVERIFY(vm.confirmPhotoDiagnosis(consentId, QStringLiteral("首层翘边")));
+  msgs = vm.messages();
+  QVariantMap consentRow;
+  QVariantMap diagRow;
+  for (const QVariant &m : msgs) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("photo_consent")
+        && entry.value(QStringLiteral("consentId")).toString() == consentId)
+      consentRow = entry;
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("photo_diagnosis"))
+      diagRow = entry;
+  }
+  QCOMPARE(consentRow.value(QStringLiteral("state")).toString(), QStringLiteral("submitted"));
+  // The injected sender completes synchronously, so by the time confirm
+  // returns the diagnosis row has already settled to "done" (the async
+  // real-transport path lands on the same row via the same signal).
+  QCOMPARE(diagRow.value(QStringLiteral("state")).toString(), QStringLiteral("done"));
+  const QString diagId = diagRow.value(QStringLiteral("diagId")).toString();
+  QVERIFY(!diagId.isEmpty());
+
+  QString doneDiagId;
+  QVariantMap doneResult;
+  QString doctorId;
+  QVariantMap doctorRow;
+  for (const QVariant &m : vm.messages()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("photo_diagnosis")
+        && entry.value(QStringLiteral("diagId")).toString() == diagId
+        && entry.value(QStringLiteral("state")).toString() == QLatin1String("done")) {
+      doneDiagId = entry.value(QStringLiteral("diagId")).toString();
+      doneResult = entry.value(QStringLiteral("result")).toMap();
+    }
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("slice_doctor")) {
+      doctorId = entry.value(QStringLiteral("doctorId")).toString();
+      doctorRow = entry;
+    }
+  }
+  QCOMPARE(doneDiagId, diagId);
+  QCOMPARE(doneResult.value(QStringLiteral("structured")).toBool(), true);
+  QVERIFY(!doctorId.isEmpty());
+  QCOMPARE(doctorRow.value(QStringLiteral("state")).toString(), QStringLiteral("pending"));
+  const QVariantList doctorChanges = doctorRow.value(QStringLiteral("changes")).toList();
+  QCOMPARE(doctorChanges.size(), 1);
+  QCOMPARE(doctorChanges.at(0).toMap().value(QStringLiteral("key")).toString(),
+           QStringLiteral("wall_loops"));
+  QCOMPARE(doctorChanges.at(0).toMap().value(QStringLiteral("checked")).toBool(), true);
+
+  // The card grounds the row in the live config (the authoritative current
+  // value is read from the pipeline, not trusted from the model reply).
+  for (const QVariant &m : vm.messages()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("slice_doctor")
+        && entry.value(QStringLiteral("doctorId")).toString() == doctorId) {
+      const QVariantMap row = entry.value(QStringLiteral("changes")).toList().at(0).toMap();
+      QCOMPARE(row.value(QStringLiteral("tier")).toString(), QStringLiteral("print"));
+      QCOMPARE(row.value(QStringLiteral("current")).toString(), QStringLiteral("2"));
+      QCOMPARE(row.value(QStringLiteral("baseline")).toString(), QStringLiteral("2"));
+    }
+  }
+
+  // Checkbox state patches the model row and survives the round trip.
+  vm.setDoctorChangeChecked(doctorId, 0, false);
+  for (const QVariant &m : vm.messages()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("slice_doctor")
+        && entry.value(QStringLiteral("doctorId")).toString() == doctorId) {
+      QCOMPARE(entry.value(QStringLiteral("changes")).toList()
+                   .at(0).toMap().value(QStringLiteral("checked")).toBool(),
+               false);
+    }
+  }
+  vm.setDoctorChangeChecked(doctorId, 0, true);
+
+  // Apply = ONE atomic transaction (re-validate -> plan -> all-or-nothing
+  // commit through the settings-UI preset pipeline).
+  QVERIFY(vm.applyDoctorChanges(doctorId, QVariantList{0}));
+  for (const QVariant &m : vm.messages()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("slice_doctor")
+        && entry.value(QStringLiteral("doctorId")).toString() == doctorId) {
+      QCOMPARE(entry.value(QStringLiteral("state")).toString(), QStringLiteral("applied"));
+      const QVariantMap appliedChange =
+          entry.value(QStringLiteral("changes")).toList().at(0).toMap();
+      QCOMPARE(appliedChange.value(QStringLiteral("applied")).toBool(), true);
+      QVERIFY(appliedChange.value(QStringLiteral("resultText")).toString()
+                  .contains(QLatin1String("3")));
+    }
+  }
+  // The write went through the real config pipeline (currentValue may be a
+  // string or a number; normalize like configListAndSetValueRoundTrip).
+  // The filter matches label substrings and vector options serialize
+  // currentValue as an array: take the row whose KEY is exactly the option
+  // and read its first element for per-extruder vectors.
+  const auto readConfigValue = [this](const QString &key) -> QString {
+    const OWzx::AppToolResult r = registry_->execute(
+        QStringLiteral("list_config_keys"),
+        QJsonObject{{QStringLiteral("filter"), key}});
+    if (!r.ok)
+      return {};
+    for (const auto &k : r.data.value(QStringLiteral("keys")).toArray()) {
+      const QJsonObject row = k.toObject();
+      if (row.value(QStringLiteral("key")).toString() != key)
+        continue;
+      const QJsonValue value = row.value(QStringLiteral("currentValue"));
+      if (value.isArray()) {
+        const QJsonArray items = value.toArray();
+        if (items.isEmpty())
+          return {};
+        const QJsonValue first = items.at(0);
+        return first.isDouble() ? QString::number(first.toDouble())
+                                : first.toString();
+      }
+      if (value.isDouble())
+        return QString::number(value.toDouble());
+      return value.toString();
+    }
+    return {};
+  };
+  QCOMPARE(readConfigValue(QStringLiteral("wall_loops")), QStringLiteral("3"));
+  // A resolved card is closed: applying again is refused, not double-applied.
+  QVERIFY(!vm.applyDoctorChanges(doctorId, QVariantList{0}));
+
+  // 单步撤销: one call restores every key of the batch and re-opens the
+  // card (fresh baselines), so the same proposal can be re-applied.
+  QVERIFY(vm.undoDoctorChanges(doctorId));
+  QCOMPARE(readConfigValue(QStringLiteral("wall_loops")), QStringLiteral("2"));
+  for (const QVariant &m : vm.messages()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("slice_doctor")
+        && entry.value(QStringLiteral("doctorId")).toString() == doctorId) {
+      QCOMPARE(entry.value(QStringLiteral("state")).toString(), QStringLiteral("pending"));
+      const QVariantMap row = entry.value(QStringLiteral("changes")).toList().at(0).toMap();
+      QCOMPARE(row.value(QStringLiteral("applied")).toBool(), false);
+      QCOMPARE(row.value(QStringLiteral("baseline")).toString(), QStringLiteral("2"));
+    }
+  }
+  QVERIFY(vm.applyDoctorChanges(doctorId, QVariantList{0}));
+  QCOMPARE(readConfigValue(QStringLiteral("wall_loops")), QStringLiteral("3"));
+  QVERIFY(vm.undoDoctorChanges(doctorId));
+  QCOMPARE(readConfigValue(QStringLiteral("wall_loops")), QStringLiteral("2"));
+
+  // 卡片过期: a value that moved AFTER the card opened refuses the WHOLE
+  // batch — nothing is written, the card stays pending with the stale
+  // reason on the row.
+  registry_->execute(QStringLiteral("set_config_value"),
+                     QJsonObject{{QStringLiteral("key"), QStringLiteral("wall_loops")},
+                                 {QStringLiteral("value"), 4}});
+  QVERIFY(!vm.applyDoctorChanges(doctorId, QVariantList{0}));
+  QCOMPARE(readConfigValue(QStringLiteral("wall_loops")), QStringLiteral("4"));
+  for (const QVariant &m : vm.messages()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("slice_doctor")
+        && entry.value(QStringLiteral("doctorId")).toString() == doctorId) {
+      QCOMPARE(entry.value(QStringLiteral("state")).toString(), QStringLiteral("pending"));
+      const QVariantMap row = entry.value(QStringLiteral("changes")).toList().at(0).toMap();
+      QVERIFY(row.value(QStringLiteral("resultText")).toString()
+                  .contains(QLatin1String("4")));
+      // Structured, locale-free outcome; the human text carries the live
+      // value (asserted above) and is matched with a real UTF-8 literal.
+      QCOMPARE(row.value(QStringLiteral("errorKind")).toString(),
+               QStringLiteral("stale_baseline"));
+      QVERIFY(row.value(QStringLiteral("resultText")).toString()
+                  .contains(QStringLiteral("过期")));
+    }
+  }
+  // Once the live value matches the card's baseline again, the batch applies.
+  registry_->execute(QStringLiteral("set_config_value"),
+                     QJsonObject{{QStringLiteral("key"), QStringLiteral("wall_loops")},
+                                 {QStringLiteral("value"), 2}});
+  QVERIFY(vm.applyDoctorChanges(doctorId, QVariantList{0}));
+  QCOMPARE(readConfigValue(QStringLiteral("wall_loops")), QStringLiteral("3"));
+  QVERIFY(vm.undoDoctorChanges(doctorId));
+  QCOMPARE(readConfigValue(QStringLiteral("wall_loops")), QStringLiteral("2"));
+
+  // Dismissal never touches settings.
+  replyBody = cannedAnthropicReply(
+      sampleDiagnosis(QStringLiteral("sparse_infill_density"), QStringLiteral("20%")),
+      /*fenced=*/false);
+  const QVariantMap third = vm.preparePhotoDiagnosis(path);
+  QVERIFY(third.value(QStringLiteral("ok")).toBool());
+  QVERIFY(vm.confirmPhotoDiagnosis(
+      third.value(QStringLiteral("consentId")).toString(), QString()));
+  QString doctorId2;
+  const auto pendingDoctorIdExcluding = [&vm](const QString &exclude) -> QString {
+    QString id;
+    for (const QVariant &m : vm.messages()) {
+      const QVariantMap entry = m.toMap();
+      if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("slice_doctor")
+          && entry.value(QStringLiteral("state")).toString() == QLatin1String("pending")
+          && entry.value(QStringLiteral("doctorId")).toString() != exclude)
+        id = entry.value(QStringLiteral("doctorId")).toString();
+    }
+    return id;
+  };
+  // The wall_loops card stays pending through its undo round-trips, so the
+  // wait must target a NEWLY opened card, not "any pending card".
+  const bool doctor2Appeared = QTest::qWaitFor(
+      [&]() { return !pendingDoctorIdExcluding(doctorId).isEmpty(); }, 5000);
+  QVERIFY2(doctor2Appeared,
+           qPrintable(QStringLiteral("new pending doctor card did not appear; doctorId=%1, last=%2")
+                          .arg(doctorId,
+                               pendingDoctorIdExcluding(QStringLiteral("#none#")))));
+  doctorId2 = pendingDoctorIdExcluding(doctorId);
+  const QString infillValueBefore =
+      readConfigValue(QStringLiteral("sparse_infill_density"));
+  QVERIFY(!infillValueBefore.isEmpty());
+  vm.dismissDoctorChanges(doctorId2);
+  for (const QVariant &m : vm.messages()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("slice_doctor")
+        && entry.value(QStringLiteral("doctorId")).toString() == doctorId2) {
+      QCOMPARE(entry.value(QStringLiteral("state")).toString(), QStringLiteral("dismissed"));
+    }
+  }
+  QCOMPARE(readConfigValue(QStringLiteral("sparse_infill_density")), infillValueBefore);
+
+  // 部分无效输入: a selection mixing a valid and an unknown key refuses as
+  // ONE batch — the valid row is NOT written and carries the batch reason.
+  replyBody =
+      cannedAnthropicReply(sampleDiagnosisMixed(QStringLiteral("wall_loops"),
+                                                QStringLiteral("3"),
+                                                QStringLiteral("not_a_real_option"),
+                                                QStringLiteral("42")),
+                           /*fenced=*/false);
+  const QVariantMap mixed = vm.preparePhotoDiagnosis(path);
+  QVERIFY(mixed.value(QStringLiteral("ok")).toBool());
+  QVERIFY(vm.confirmPhotoDiagnosis(
+      mixed.value(QStringLiteral("consentId")).toString(), QString()));
+  QVERIFY2(QTest::qWaitFor(
+               [&]() { return !pendingDoctorIdExcluding(doctorId).isEmpty(); },
+               5000),
+           "new pending mixed doctor card did not appear");
+  const QString doctorIdMixed = pendingDoctorIdExcluding(doctorId);
+  QVERIFY(!vm.applyDoctorChanges(doctorIdMixed, QVariantList{0, 1}));
+  QCOMPARE(readConfigValue(QStringLiteral("wall_loops")), QStringLiteral("2"));
+  for (const QVariant &m : vm.messages()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("slice_doctor")
+        && entry.value(QStringLiteral("doctorId")).toString() == doctorIdMixed) {
+      QCOMPARE(entry.value(QStringLiteral("state")).toString(), QStringLiteral("pending"));
+      const QVariantList mixedChanges = entry.value(QStringLiteral("changes")).toList();
+      QCOMPARE(mixedChanges.at(0).toMap().value(QStringLiteral("errorKind"))
+                   .toString(), QStringLiteral("batch_refused"));
+      QCOMPARE(mixedChanges.at(0).toMap().value(QStringLiteral("applied")).toBool(),
+               false);
+      QCOMPARE(mixedChanges.at(1).toMap().value(QStringLiteral("errorKind"))
+                   .toString(), QStringLiteral("unknown_key"));
+    }
+  }
+  vm.dismissDoctorChanges(doctorIdMixed);
+
+  // Cancel path: a never-finishing request aborts to a cancelled card.
+  svc.setRequestSenderForTest(
+      [](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+         const QByteArray &,
+         std::function<void(const QByteArray &)>,
+         std::function<void(int, const QString &)>) -> std::function<void()> {
+        return {};
+      });
+  const QVariantMap fourth = vm.preparePhotoDiagnosis(path);
+  QVERIFY(fourth.value(QStringLiteral("ok")).toBool());
+  QVERIFY(vm.confirmPhotoDiagnosis(
+      fourth.value(QStringLiteral("consentId")).toString(), QString()));
+  QString cancelDiagId;
+  for (const QVariant &m : vm.messages()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("photo_diagnosis")
+        && entry.value(QStringLiteral("state")).toString() == QLatin1String("analyzing"))
+      cancelDiagId = entry.value(QStringLiteral("diagId")).toString();
+  }
+  QVERIFY(!cancelDiagId.isEmpty());
+  vm.cancelPhotoDiagnosis(cancelDiagId);
+  QTRY_VERIFY_WITH_TIMEOUT((photoCardStateIs(vm, QStringLiteral("photo_diagnosis"),
+                                             QStringLiteral("diagId"), cancelDiagId,
+                                             QStringLiteral("cancelled"))), 5000);
+
+  // Vision rejection surfaces through the card AND drops the entry gate.
+  svc.setRequestSenderForTest(
+      [](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+         const QByteArray &,
+         std::function<void(const QByteArray &)> onChunk,
+         std::function<void(int, const QString &)> onFinished) -> std::function<void()> {
+        onChunk(QByteArrayLiteral("{\"error\":{\"message\":\"vision unsupported\"}}"));
+        onFinished(422, {});
+        return {};
+      });
+  svc.configure(cfg); // fresh session so the request goes out
+  const QVariantMap fifth = vm.preparePhotoDiagnosis(path);
+  QVERIFY(fifth.value(QStringLiteral("ok")).toBool());
+  QVERIFY(vm.confirmPhotoDiagnosis(
+      fifth.value(QStringLiteral("consentId")).toString(), QString()));
+  // The injected 422 settles INLINE during confirm, so no "analyzing" state
+  // survives: identify the diagnosis card this confirm created (newest
+  // photo_diagnosis row) and assert its settled state directly.
+  QString rejectedDiagId;
+  for (const QVariant &m : vm.messages()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("photo_diagnosis"))
+      rejectedDiagId = entry.value(QStringLiteral("diagId")).toString();
+  }
+  QVERIFY(!rejectedDiagId.isEmpty());
+  QVERIFY(photoCardStateIs(vm, QStringLiteral("photo_diagnosis"),
+                           QStringLiteral("diagId"), rejectedDiagId,
+                           QStringLiteral("failed"),
+                           QStringLiteral("errorKind"),
+                           QStringLiteral("vision_rejected")));
+  QVERIFY(!vm.photoTroubleshootCapable());
+}
+
+void AppToolTests::aiConversationLifecycleContract() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("glm-test");
+  runtime.configure(cfg);
+  QVERIFY(runtime.start());
+  AiViewModel vm(&runtime);
+  vm.setEnabled(true);
+  // runtimeReady fired inside start() before the view model existed; a
+  // manual replay proves the append path works while the conversation is
+  // open.
+  QVERIFY(vm.messages().isEmpty());
+  emit runtime.runtimeReady(QStringLiteral("contract-probe"));
+  QCOMPARE(vm.messages().size(), 1);
+
+  // 关闭 AI 即关闭并清除对话。
+  vm.setEnabled(false);
+  QVERIFY(vm.messages().isEmpty());
+
+  // 迟到的助手回调不得污染：banner/assistant delta/error after the close.
+  emit runtime.runtimeReady(QStringLiteral("late"));
+  emit runtime.assistantDelta(QStringLiteral("迟到"));
+  emit runtime.chatError(QStringLiteral("迟到的错误"));
+  emit runtime.turnFinished(true, 1, QString());
+  QCOMPARE(vm.messages().size(), 0);
+  // Re-opening the conversation accepts rows again (fresh session).
+  vm.setEnabled(true);
+  emit runtime.runtimeReady(QStringLiteral("reopen"));
+  QCOMPARE(vm.messages().size(), 1);
+}
+
+void AppToolTests::sliceDoctorControllerPreflightCard() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config runtimeCfg;
+  runtimeCfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  runtimeCfg.apiKey = QStringLiteral("test-key");
+  runtimeCfg.model = QStringLiteral("glm-5.3-flash");
+  runtime.configure(runtimeCfg);
+  QVERIFY(runtime.start());
+
+  // Null photo service: the view model now owns one (production wiring).
+  // 切片医生报告走独立存储（职责拆分）：与 AI 会话生命周期无关。
+  AiViewModel vm(&runtime);
+
+  // The filter matches label substrings and vector options serialize
+  // currentValue as an array: take the row whose KEY is exactly the option
+  // and read its first element for per-extruder vectors.
+  const auto readConfigValue = [this](const QString &key) -> QString {
+    const OWzx::AppToolResult r = registry_->execute(
+        QStringLiteral("list_config_keys"),
+        QJsonObject{{QStringLiteral("filter"), key}});
+    if (!r.ok)
+      return {};
+    for (const auto &k : r.data.value(QStringLiteral("keys")).toArray()) {
+      const QJsonObject row = k.toObject();
+      if (row.value(QStringLiteral("key")).toString() != key)
+        continue;
+      const QJsonValue value = row.value(QStringLiteral("currentValue"));
+      if (value.isArray()) {
+        const QJsonArray items = value.toArray();
+        if (items.isEmpty())
+          return {};
+        const QJsonValue first = items.at(0);
+        return first.isDouble() ? QString::number(first.toDouble())
+                                : first.toString();
+      }
+      if (value.isDouble())
+        return QString::number(value.toDouble());
+      return value.toString();
+    }
+    return {};
+  };
+
+  // Deterministic blocking pre-slice finding: layer height just above the
+  // configured nozzle (upstream Print::validate hard rule, mirrored by the
+  // config.layer_height_exceeds_nozzle finding).
+  const double nozzle = readConfigValue(QStringLiteral("nozzle_diameter")).toDouble();
+  QVERIFY(nozzle > 0.0);
+  const QString originalLayer = readConfigValue(QStringLiteral("layer_height"));
+  QVERIFY(!originalLayer.isEmpty());
+  const QString excessiveLayer = QString::number(nozzle + 0.02, 'f', 2);
+  QVERIFY(registry_->execute(
+      QStringLiteral("set_config_value"),
+      QJsonObject{{QStringLiteral("key"), QStringLiteral("layer_height")},
+                  {QStringLiteral("value"), excessiveLayer}}).ok);
+
+  // Function-scoped parent: the controller must die with the test — a
+  // test-object parent would keep it connected to the shared SliceService
+  // across tests, firing into dead stack view models.
+  QObject controllerScope;
+  auto *controller = OWzx::SliceDoctorController::attach(
+      slice_.get(), project_.get(), config_.get(), &vm, &controllerScope);
+  QVERIFY(controller);
+  QSignalSpy published(controller, &OWzx::SliceDoctorController::reportPublished);
+
+  // Manual entry (独立入口): the pre-slice check runs off the GUI thread and
+  // publishes the offline report card — no photo, no AI request, no slice.
+  QVERIFY(controller->runPreflightNow(project_->currentPlateIndex()));
+  QTRY_VERIFY_WITH_TIMEOUT(published.count() > 0, 10000);
+  QVariantMap card;
+  for (const QVariant &m : vm.sliceDoctorReports()->property("reports").toList()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("slice_report"))
+      card = entry;
+  }
+  QCOMPARE(card.value(QStringLiteral("kind")).toString(), QStringLiteral("slice_report"));
+  QVERIFY(!card.value(QStringLiteral("reportId")).toString().isEmpty());
+  const QVariantMap before = card.value(QStringLiteral("before")).toMap();
+  QCOMPARE(before.value(QStringLiteral("available")).toBool(), true);
+  QCOMPARE(before.value(QStringLiteral("hasBlocking")).toBool(), true);
+  bool hasLayerFinding = false;
+  const QVariantList findings = before.value(QStringLiteral("findings")).toList();
+  for (const QVariant &f : findings) {
+    if (f.toMap().value(QStringLiteral("id")).toString()
+        == QLatin1String("config.layer_height_exceeds_nozzle"))
+      hasLayerFinding = true;
+  }
+  QVERIFY2(hasLayerFinding,
+           "the live-config error must surface as a pre-slice finding");
+  // The audit section stays honestly absent: no slice result ever existed.
+  const QVariantMap after = card.value(QStringLiteral("after")).toMap();
+  QCOMPARE(after.value(QStringLiteral("available")).toBool(), false);
+  // The explicit-Analyze seed summarizes the executed check.
+  QVERIFY(card.value(QStringLiteral("aiPromptSeed")).toString()
+              .contains(QStringLiteral("切前体检")));
+  QVERIFY(card.value(QStringLiteral("aiPromptSeed")).toString()
+              .contains(QLatin1String("layer_height_exceeds_nozzle")));
+
+  // Out-of-range plates are refused instead of fabricating empty reports.
+  QVERIFY(!controller->runPreflightNow(999));
+
+  // Fix the config: a fresh manual run re-evaluates and publishes a clean
+  // report (cards are immutable snapshots; staleness is per-card).
+  QVERIFY(registry_->execute(
+      QStringLiteral("set_config_value"),
+      QJsonObject{{QStringLiteral("key"), QStringLiteral("layer_height")},
+                  {QStringLiteral("value"), originalLayer}}).ok);
+  QVERIFY(controller->runPreflightNow(project_->currentPlateIndex()));
+  QTRY_VERIFY_WITH_TIMEOUT(published.count() > 1, 10000);
+  QVariantMap secondCard;
+  int sliceReportCount = 0;
+  for (const QVariant &m : vm.sliceDoctorReports()->property("reports").toList()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("slice_report")) {
+      secondCard = entry;
+      ++sliceReportCount;
+    }
+  }
+  QCOMPARE(sliceReportCount, 2);
+  QCOMPARE(secondCard.value(QStringLiteral("before")).toMap()
+               .value(QStringLiteral("hasBlocking")).toBool(), false);
+  QVERIFY(!secondCard.value(QStringLiteral("reportId")).toString()
+              .isEmpty());
+  QVERIFY(secondCard.value(QStringLiteral("reportId")).toString()
+              != card.value(QStringLiteral("reportId")).toString());
+}
+
+// ── 切片医生竞态与状态修复：真实切片→审计→正确盘号/resultId ────────────────
+void AppToolTests::sliceDoctorAuditOnRealSlice() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config runtimeCfg;
+  runtimeCfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  runtimeCfg.apiKey = QStringLiteral("test-key");
+  runtimeCfg.model = QStringLiteral("glm-5.3-flash");
+  runtime.configure(runtimeCfg);
+  QVERIFY(runtime.start());
+  // 切片医生报告走独立存储（职责拆分）：与 AI 会话生命周期无关。
+  AiViewModel vm(&runtime);
+
+  // Function-scoped parent: the controller must die with the test — a
+  // test-object parent would keep it connected to the shared SliceService
+  // across tests, firing into dead stack view models.
+  QObject controllerScope;
+  auto *controller = OWzx::SliceDoctorController::attach(
+      slice_.get(), project_.get(), config_.get(), &vm, &controllerScope);
+  QVERIFY(controller);
+  QSignalSpy published(controller, &OWzx::SliceDoctorController::reportPublished);
+
+  // Real slice of the fixture model: the audit runs on the produced G-code.
+  QSignalSpy completed(slice_.get(), &SliceService::plateSliceCompleted);
+  slice_->startSlicePlate(project_->currentPlateIndex());
+  QTRY_VERIFY_WITH_TIMEOUT(completed.count() > 0, 120000);
+  const int plate = project_->currentPlateIndex();
+  const quint64 resultId = slice_->plateResultId(plate);
+  QVERIFY(resultId != 0);
+  const QString outputPath = slice_->plateOutputPath(plate);
+  QVERIFY(!outputPath.isEmpty());
+
+  // Exactly one combined card: the preflight and the audit may complete in
+  // either order — the first finisher holds until both exist.
+  QTRY_VERIFY_WITH_TIMEOUT(published.count() >= 1, 30000);
+  QCOMPARE(published.count(), 1);
+  QCOMPARE(published.at(0).at(0).toInt(), plate);
+  QVariantMap card;
+  int reportCards = 0;
+  for (const QVariant &m : vm.sliceDoctorReports()->property("reports").toList()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("slice_report")) {
+      card = entry;
+      ++reportCards;
+    }
+  }
+  QCOMPARE(reportCards, 1);
+  QCOMPARE(card.value(QStringLiteral("plateIndex")).toInt(), plate);
+  const QVariantMap before = card.value(QStringLiteral("before")).toMap();
+  QCOMPARE(before.value(QStringLiteral("available")).toBool(), true);
+  const QVariantMap after = card.value(QStringLiteral("after")).toMap();
+  QCOMPARE(after.value(QStringLiteral("available")).toBool(), true);
+  // The audited section is keyed to THIS result and THIS file.
+  QCOMPARE(after.value(QStringLiteral("resultId")).toString(),
+           QString::number(resultId));
+  QCOMPARE(after.value(QStringLiteral("gcodePath")).toString(), outputPath);
+  QVERIFY(after.value(QStringLiteral("layerCount")).toInt() > 0);
+  QCOMPARE(after.value(QStringLiteral("stale")).toBool(), false);
+}
+
+// ── 同盘重切竞态：在途审计被新 resultId 取代（注入式确定性断言） ────────────
+void AppToolTests::sliceDoctorReSliceSupersedesInFlightAudit() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config runtimeCfg;
+  runtimeCfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  runtimeCfg.apiKey = QStringLiteral("test-key");
+  runtimeCfg.model = QStringLiteral("glm-5.3-flash");
+  runtime.configure(runtimeCfg);
+  QVERIFY(runtime.start());
+  // 切片医生报告走独立存储（职责拆分）：与 AI 会话生命周期无关。
+  AiViewModel vm(&runtime);
+
+  // Function-scoped parent: the controller must die with the test — a
+  // test-object parent would keep it connected to the shared SliceService
+  // across tests, firing into dead stack view models.
+  QObject controllerScope;
+  auto *controller = OWzx::SliceDoctorController::attach(
+      slice_.get(), project_.get(), config_.get(), &vm, &controllerScope);
+  QVERIFY(controller);
+  QSignalSpy published(controller, &OWzx::SliceDoctorController::reportPublished);
+
+  // Gate the audit worker: call N blocks on gate N and returns a report
+  // whose layer count identifies the call (42 / 43). Bounded acquire keeps
+  // a failed test from hanging the pool at exit.
+  QMutex gateMutex;
+  int auditCalls = 0;
+  // Heap-anchored gates: the worker outlives the test function when an
+  // assert fails early, so the semaphores must not live on the stack; the
+  // guard below releases them on EVERY exit path.
+  auto gate1 = std::make_shared<QSemaphore>();
+  auto gate2 = std::make_shared<QSemaphore>();
+  struct GateReleaser {
+    QList<std::shared_ptr<QSemaphore>> gates;
+    ~GateReleaser() {
+      for (const auto &g : gates)
+        g->release();
+    }
+  } gateReleaser{{gate1, gate2}};
+  controller->setAuditFunctionForTest(
+      [&](const QString &, const OWzx::Doctor::AuditOptions &)
+          -> OWzx::Doctor::FileAuditResult {
+        QMutexLocker lock(&gateMutex);
+        const int call = ++auditCalls;
+        lock.unlock();
+        const std::shared_ptr<QSemaphore> gate = call == 1 ? gate1 : gate2;
+        if (!gate->tryAcquire(1, 60000))
+          return {};
+        OWzx::Doctor::FileAuditResult result;
+        result.ok = true;
+        // The audited layer count is derived from real layer markers, so
+        // the fixture emits one marker block per layer (42 vs 43).
+        QString gcode;
+        const int layers = call == 1 ? 42 : 43;
+        for (int i = 0; i < layers; ++i)
+            gcode += QStringLiteral(";LAYER_CHANGE\n;Z:%1\nG1 X1 Y1 E1\n")
+                         .arg(i * 0.2);
+        result.report = OWzx::Doctor::GCodeProcessAudit::auditGcodeText(gcode);
+        return result;
+      });
+
+  const int plate = project_->currentPlateIndex();
+  QSignalSpy completed(slice_.get(), &SliceService::plateSliceCompleted);
+  slice_->startSlicePlate(plate);
+  QTRY_VERIFY_WITH_TIMEOUT(completed.count() > 0, 120000);
+  const quint64 firstResultId = slice_->plateResultId(plate);
+  QVERIFY(firstResultId != 0);
+  // Audit #1 is dispatched and now gated inside the worker.
+  QTRY_VERIFY_WITH_TIMEOUT(
+      ([&]() { QMutexLocker lock(&gateMutex); return auditCalls == 1; })(),
+      30000);
+  QVERIFY(published.count() == 0); // gated audit: nothing published yet
+
+  // Re-slice the SAME plate while audit #1 is still in flight: the new
+  // completion must supersede it (a second audit is dispatched), not be
+  // dropped.
+  completed.clear();
+  slice_->startSlicePlate(plate);
+  QTRY_VERIFY_WITH_TIMEOUT(completed.count() > 0, 120000);
+  const quint64 secondResultId = slice_->plateResultId(plate);
+  QVERIFY(secondResultId != firstResultId);
+  QTRY_VERIFY_WITH_TIMEOUT(
+      ([&]() { QMutexLocker lock(&gateMutex); return auditCalls == 2; })(),
+      30000);
+
+  // Release the SUPERSEDED audit first: its late completion is dropped
+  // through the generation token. The surviving card must be audit #2's
+  // (43 layers, second resultId) — the broken behavior would publish #1's.
+  gate1->release();
+  gate2->release();
+  QTRY_VERIFY_WITH_TIMEOUT(published.count() >= 1, 30000);
+  QCOMPARE(published.count(), 1);
+  QVariantMap card;
+  int reportCards = 0;
+  for (const QVariant &m : vm.sliceDoctorReports()->property("reports").toList()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("slice_report")) {
+      card = entry;
+      ++reportCards;
+    }
+  }
+  QCOMPARE(reportCards, 1);
+  QCOMPARE(card.value(QStringLiteral("plateIndex")).toInt(), plate);
+  const QVariantMap after = card.value(QStringLiteral("after")).toMap();
+  QCOMPARE(after.value(QStringLiteral("available")).toBool(), true);
+  QCOMPARE(after.value(QStringLiteral("resultId")).toString(),
+           QString::number(secondResultId));
+  QCOMPARE(after.value(QStringLiteral("layerCount")).toInt(), 43);
+  QCOMPARE(after.value(QStringLiteral("stale")).toBool(), false);
+}
+
+// ── 失败先于切前体检完成：记录失败说明并在体检落地时发布仅切前卡 ────────────
+void AppToolTests::sliceDoctorFailureBeforePreflightPublishes() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config runtimeCfg;
+  runtimeCfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  runtimeCfg.apiKey = QStringLiteral("test-key");
+  runtimeCfg.model = QStringLiteral("glm-5.3-flash");
+  runtime.configure(runtimeCfg);
+  QVERIFY(runtime.start());
+  // 切片医生报告走独立存储（职责拆分）：与 AI 会话生命周期无关。
+  AiViewModel vm(&runtime);
+
+  // Function-scoped parent: the controller must die with the test — a
+  // test-object parent would keep it connected to the shared SliceService
+  // across tests, firing into dead stack view models.
+  QObject controllerScope;
+  auto *controller = OWzx::SliceDoctorController::attach(
+      slice_.get(), project_.get(), config_.get(), &vm, &controllerScope);
+  QVERIFY(controller);
+  QSignalSpy published(controller, &OWzx::SliceDoctorController::reportPublished);
+
+  // Gate the preflight worker deterministically (bounded acquire, heap
+  // anchored so an early test return cannot leave the worker touching a
+  // destroyed stack object).
+  auto preflightGate = std::make_shared<QSemaphore>();
+  controller->setPreflightFunctionForTest(
+      [&preflightGate](const std::vector<OWzx::SlicePreflight::PreflightObject> &,
+                       const OWzx::SlicePreflight::ConfigSnapshot &)
+          -> OWzx::SlicePreflight::Report {
+        if (!preflightGate->tryAcquire(1, 60000))
+          return {};
+        return {};
+      });
+
+  // Slice-start stage without a live slice (test hook), then the failure
+  // arrives BEFORE the preflight completes: the note is recorded and the
+  // publication is held.
+  controller->startSliceStartPreflightForTest(project_->currentPlateIndex());
+  QVERIFY(QMetaObject::invokeMethod(
+      slice_.get(), "plateSliceFailed", Q_ARG(int, project_->currentPlateIndex()),
+      Q_ARG(QString, QStringLiteral("注入失败：首层无法生成"))));
+  QCOMPARE(published.count(), 0);
+
+  // Landing the preflight into the failed cycle publishes the before-only
+  // card with the recorded note.
+  preflightGate->release();
+  QTRY_VERIFY_WITH_TIMEOUT(published.count() >= 1, 30000);
+  QCOMPARE(published.count(), 1);
+  QVariantMap card;
+  for (const QVariant &m : vm.sliceDoctorReports()->property("reports").toList()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("slice_report"))
+      card = entry;
+  }
+  QCOMPARE(card.value(QStringLiteral("source")).toString(),
+           QStringLiteral("slice_start"));
+  QCOMPARE(card.value(QStringLiteral("failureNote")).toString(),
+           QStringLiteral("注入失败：首层无法生成"));
+  QCOMPARE(card.value(QStringLiteral("before")).toMap()
+               .value(QStringLiteral("available")).toBool(), true);
+  QCOMPARE(card.value(QStringLiteral("after")).toMap()
+               .value(QStringLiteral("available")).toBool(), false);
+}
+
+// ── 清空后重放完成事件：审计重跑且缺失的切前段被补测 ────────────────────────
+void AppToolTests::sliceDoctorBackfillsMissingPreSliceOnCompletion() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config runtimeCfg;
+  runtimeCfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  runtimeCfg.apiKey = QStringLiteral("test-key");
+  runtimeCfg.model = QStringLiteral("glm-5.3-flash");
+  runtime.configure(runtimeCfg);
+  QVERIFY(runtime.start());
+  // 切片医生报告走独立存储（职责拆分）：与 AI 会话生命周期无关。
+  AiViewModel vm(&runtime);
+
+  // Function-scoped parent: the controller must die with the test — a
+  // test-object parent would keep it connected to the shared SliceService
+  // across tests, firing into dead stack view models.
+  QObject controllerScope;
+  auto *controller = OWzx::SliceDoctorController::attach(
+      slice_.get(), project_.get(), config_.get(), &vm, &controllerScope);
+  QVERIFY(controller);
+  QSignalSpy published(controller, &OWzx::SliceDoctorController::reportPublished);
+
+  // Cycle 1: real slice → combined card.
+  QSignalSpy completed(slice_.get(), &SliceService::plateSliceCompleted);
+  const int plate = project_->currentPlateIndex();
+  slice_->startSlicePlate(plate);
+  QTRY_VERIFY_WITH_TIMEOUT(completed.count() > 0, 120000);
+  const quint64 resultId = slice_->plateResultId(plate);
+  QVERIFY(resultId != 0);
+  const QString outputPath = slice_->plateOutputPath(plate);
+  QTRY_VERIFY_WITH_TIMEOUT(published.count() >= 1, 30000);
+
+  // Wipe the doctor's stored reports while idle (the slice result itself
+  // stays): stale-state handling, and the pre-slice section is gone.
+  QVERIFY(QMetaObject::invokeMethod(slice_.get(), "sliceResultCleared"));
+  QCOMPARE(published.count(), 1);
+
+  // Replay the completion for the SAME result: the audit re-runs and the
+  // missing pre-slice section is backfilled — combined card, marked as such.
+  QVERIFY(QMetaObject::invokeMethod(slice_.get(), "plateSliceCompleted",
+                                    Q_ARG(int, plate),
+                                    Q_ARG(QString, outputPath)));
+  QTRY_VERIFY_WITH_TIMEOUT(published.count() >= 2, 30000);
+  QCOMPARE(published.count(), 2);
+  QCOMPARE(published.at(1).at(0).toInt(), plate);
+  QVariantMap card;
+  for (const QVariant &m : vm.sliceDoctorReports()->property("reports").toList()) {
+    const QVariantMap entry = m.toMap();
+    if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("slice_report"))
+      card = entry;
+  }
+  QCOMPARE(card.value(QStringLiteral("before")).toMap()
+               .value(QStringLiteral("available")).toBool(), true);
+  QCOMPARE(card.value(QStringLiteral("before")).toMap()
+               .value(QStringLiteral("backfilled")).toBool(), true);
+  const QVariantMap after = card.value(QStringLiteral("after")).toMap();
+  QCOMPARE(after.value(QStringLiteral("available")).toBool(), true);
+  QCOMPARE(after.value(QStringLiteral("resultId")).toString(),
+           QString::number(resultId));
+  QCOMPARE(after.value(QStringLiteral("gcodePath")).toString(), outputPath);
 }
 
 QTEST_MAIN(AppToolTests)

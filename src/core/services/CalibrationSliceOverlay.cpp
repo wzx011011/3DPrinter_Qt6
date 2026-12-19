@@ -1,4 +1,5 @@
 #include "core/services/CalibrationSliceOverlay.h"
+#include "core/model/PartPlateGridLayout.h"
 #include "core/services/BeltCalibration.h"
 #include "core/services/CalibrationRange.h"
 
@@ -420,49 +421,60 @@ void configurePaPattern(DynamicPrintConfig &config, const Calib_Params &params)
     setAllElements<ConfigOptionFloatsNullable>(config, "outer_wall_speed", speed);
 }
 
-void applyPaPattern(DynamicPrintConfig &config, Model &model, Calib_Params &params,
-                    const Vec2d &plateOrigin, bool isBblPrinter)
+// Shared PA pattern layout core (planPaPattern + applyPaPattern):
+// config setup, single-pattern footprint construction and the full
+// speed x acceleration assignment over the resolved bed and exclusions
+// (upstream Plater.cpp:17034-17047). Items carry bed_idx = logical plate
+// ordinal; UNARRANGED (-1) = the pattern fits no bed. The scratch handle
+// only feeds the footprint math - its origin never reaches the geometry.
+struct PaPatternArrangement
+{
+  arrangement::ArrangePolygons items;
+  arrangement::ArrangePolygons exclusions; // z-filtered virtual obstacles
+  // Per-item (speed, accel) combination, parallel to `items`. The plan path
+  // takes both straight from the stable assignment; the self-arrange path
+  // derives them from the combo index like Plater does.
+  std::vector<double> itemSpeed;
+  std::vector<double> itemAccel;
+};
+
+// Plater::_calib_pa_pattern config setup: shared by the planner and the
+// slice job so both see identical suggested values.
+void preparePaPatternConfig(DynamicPrintConfig &config, Calib_Params &params)
 {
   configurePaPattern(config, params);
   params.print_numbers = true;
-  const Points bed = get_bed_shape(config);
-  if (bed.size() < 3 || !plateOrigin.allFinite())
-    throw std::invalid_argument("Invalid PA pattern bed");
-  const Vec3d origin(plateOrigin.x(), plateOrigin.y(), 0);
-  model.clear_objects();
-  auto *handle = model.add_object("pa_pattern", "", make_cube(1, 1, 1));
-  handle->center_around_origin();
-  handle->add_instance();
-  CalibPressureAdvancePattern pattern(params, config, isBblPrinter, *handle, origin);
+}
 
-  // Arrange the full footprint with Plater's 4 mm allowance. The actual
-  // printable mesh is only the handle, so ordinary object checks cannot
-  // detect a pattern that crosses the bed boundary or an exclusion.
-  const double width = pattern.print_size_x() + 4;
-  const double height = pattern.max_layer_z();
+// Footprint sanity before any arrangement or allocation. The +4 mm matches
+// Plater's arrangement allowance. A split can use every plate the project
+// can hold; beyond that there is no legal layout (the historical single-bed
+// bound, widened to the plate limit).
+void validatePaPatternFootprint(DynamicPrintConfig &config, double width, double depth,
+                                double height, const Calib_Params &params)
+{
   const Vec2d bedSize = get_extents(config.option<ConfigOptionPoints>("printable_area")->values).size();
   if (!std::isfinite(width) || width <= 0 || width > bedSize.x() ||
       height > config.opt_float("printable_height"))
     throw std::invalid_argument("PA pattern exceeds printable area or height");
-  const double depth = pattern.print_size_y() + 4;
   if (!std::isfinite(depth) || depth <= 0 || depth > bedSize.y())
     throw std::invalid_argument("PA pattern exceeds printable depth");
   const size_t speedCount = std::max<size_t>(1, params.speeds.size());
   const size_t accelCount = std::max<size_t>(1, params.accelerations.size());
   // Bound the Cartesian product before allocating any arrangement or G-code.
-  if (speedCount > std::numeric_limits<size_t>::max() / accelCount ||
-      speedCount * accelCount > (bedSize.x() / width) * (bedSize.y() / depth))
-    throw std::invalid_argument("PA patterns exceed one print bed");
-  const size_t count = speedCount * accelCount;
-  arrangement::ArrangeParams options;
-  const Point half = Point::new_scale(width / 2, depth / 2);
-  arrangement::ArrangePolygon footprint;
-  footprint.poly.contour = BoundingBox(Point(-half.x(), -half.y()), half).polygon();
-  footprint.bed_idx = 0;
-  footprint.height = height;
-  arrangement::ArrangePolygons items(count, footprint);
+  if (speedCount > std::numeric_limits<size_t>::max() / accelCount)
+    throw std::invalid_argument("Too many PA patterns");
+  const double fitPerBed = (bedSize.x() / width) * (bedSize.y() / depth);
+  if (double(speedCount * accelCount) > fitPerBed * double(kMaxPlateCount))
+    throw std::invalid_argument("PA patterns exceed the plate limit");
+}
+
+// Bed exclusion regions relevant to a pattern of the given height.
+arrangement::ArrangePolygons paPatternExclusions(const DynamicPrintConfig &config,
+                                                 int extruderId, double height)
+{
   arrangement::ArrangePolygons exclusions;
-  for (const auto &region : get_bed_excluded_regions(config, params.extruder_id)) {
+  for (const auto &region : get_bed_excluded_regions(config, extruderId)) {
     if (region.has_z_range && (region.z_min > height || region.z_max < 0))
       continue;
     arrangement::ArrangePolygon obstacle;
@@ -471,54 +483,186 @@ void applyPaPattern(DynamicPrintConfig &config, Model &model, Calib_Params &para
     obstacle.is_virt_object = true;
     exclusions.emplace_back(std::move(obstacle));
   }
-  arrangement::arrange(items, exclusions, arrangement::get_shrink_bedpts(&config, options), options);
+  return exclusions;
+}
+
+// Core self-arrangement over the resolved bed and exclusions. `pattern`
+// supplies the validated footprint; combos map to items by index like
+// Plater.cpp:17060-17061 (speed = i % speeds.size, accel = i / speeds.size).
+PaPatternArrangement arrangePaPatternItems(DynamicPrintConfig &config, Calib_Params &params,
+                                           const CalibPressureAdvancePattern &pattern)
+{
+  const double width = pattern.print_size_x() + 4;
+  const double height = pattern.max_layer_z();
+  const double depth = pattern.print_size_y() + 4;
+  validatePaPatternFootprint(config, width, depth, height, params);
+  const size_t speedCount = std::max<size_t>(1, params.speeds.size());
+  const size_t accelCount = std::max<size_t>(1, params.accelerations.size());
+  const size_t count = speedCount * accelCount;
+  arrangement::ArrangeParams options;
+  const Point half = Point::new_scale(width / 2, depth / 2);
+  arrangement::ArrangePolygon footprint;
+  footprint.poly.contour = BoundingBox(Point(-half.x(), -half.y()), half).polygon();
+  footprint.bed_idx = 0;
+  footprint.height = height;
+  arrangement::ArrangePolygons items(count, footprint);
+  PaPatternArrangement layout;
+  layout.exclusions = paPatternExclusions(config, params.extruder_id, height);
+  options.do_final_align = layout.exclusions.empty();
+  // The arranger attaches fixed items to one bin. A physical keep-out has
+  // the same position on each logical bed, so preload a copy per possible bin.
+  arrangement::ArrangePolygons fixed;
+  const int maxBeds = int(std::min(count, size_t(kMaxPlateCount)));
+  fixed.reserve(layout.exclusions.size() * size_t(maxBeds));
+  for (int bed = 0; bed < maxBeds; ++bed) {
+    for (auto obstacle : layout.exclusions) {
+      obstacle.bed_idx = bed;
+      fixed.push_back(std::move(obstacle));
+    }
+  }
+  arrangement::update_unselected_items_inflation(fixed, &config, options);
+  arrangement::arrange(items, fixed, arrangement::get_shrink_bedpts(&config, options), options);
+  const double fallbackSpeed = config.get_abs_value_at("outer_wall_speed", params.extruder_id);
+  const double fallbackAccel = config.get_abs_value_at("outer_wall_acceleration", params.extruder_id);
+  layout.items.reserve(count);
+  layout.itemSpeed.reserve(count);
+  layout.itemAccel.reserve(count);
+  for (size_t i = 0; i < count; ++i) {
+    layout.items.push_back(items[i]);
+    layout.itemSpeed.push_back(params.speeds.empty() ? fallbackSpeed
+                                                     : params.speeds[i % speedCount]);
+    layout.itemAccel.push_back(params.accelerations.empty() ? fallbackAccel
+                                                            : params.accelerations[i / speedCount]);
+  }
+  return layout;
+}
+
+// Planner entry: scratch handle + pattern, then the shared arrangement.
+PaPatternArrangement arrangePaPatternSet(DynamicPrintConfig &config, Calib_Params &params,
+                                         bool isBblPrinter)
+{
+  preparePaPatternConfig(config, params);
+  Model scratch;
+  auto *scratchHandle = scratch.add_object("pa_pattern", "", make_cube(1, 1, 1));
+  scratchHandle->center_around_origin();
+  scratchHandle->add_instance();
+  CalibPressureAdvancePattern pattern(params, config, isBblPrinter, *scratchHandle, Vec3d(0, 0, 0));
+  return arrangePaPatternItems(config, params, pattern);
+}
+
+// Stable assignment path: items come from the dispatch-time plan, never from
+// a per-job re-arrangement, so every plate of a run slices exactly the
+// subset the planner committed to. Only deterministic, config-derived facts
+// (exclusion geometry) are recomputed here; the caller has already validated
+// the footprint against its own config.
+PaPatternArrangement layoutFromPlan(const DynamicPrintConfig &config, const PaPatternPlan &plan,
+                                    int extruderId, double width, double depth, double height)
+{
+  PaPatternArrangement layout;
+  layout.exclusions = paPatternExclusions(config, extruderId, height);
+  const Point half = Point::new_scale(width / 2, depth / 2);
+  layout.items.reserve(plan.items.size());
+  layout.itemSpeed.reserve(plan.items.size());
+  layout.itemAccel.reserve(plan.items.size());
+  for (const auto &placement : plan.items) {
+    arrangement::ArrangePolygon item;
+    item.poly.contour = BoundingBox(Point(-half.x(), -half.y()), half).polygon();
+    item.translation = Point(scaled(placement.center.x()), scaled(placement.center.y()));
+    item.bed_idx = placement.plateOrdinal;
+    layout.items.push_back(std::move(item));
+    layout.itemSpeed.push_back(placement.speed);
+    layout.itemAccel.push_back(placement.accel);
+  }
+  return layout;
+}
+
+void applyPaPattern(DynamicPrintConfig &config, Model &model, Calib_Params &params,
+                    const Vec2d &plateOrigin, bool isBblPrinter, int plateOrdinal,
+                    const PaPatternPlan *patternPlan)
+{
+  const Points bed = get_bed_shape(config);
+  if (bed.size() < 3 || !plateOrigin.allFinite())
+    throw std::invalid_argument("Invalid PA pattern bed");
+  const Vec3d origin(plateOrigin.x(), plateOrigin.y(), 0);
+  preparePaPatternConfig(config, params);
+  model.clear_objects();
+  auto *handle = model.add_object("pa_pattern", "", make_cube(1, 1, 1));
+  handle->center_around_origin();
+  handle->add_instance();
+  // The generator re-reads per-object overrides inside every
+  // generate_custom_gcodes call; it is constructed on the job origin so the
+  // handle offsets match Plater's (calib.cpp handle_pos_offset rides on the
+  // starting point).
+  CalibPressureAdvancePattern pattern(params, config, isBblPrinter, *handle, origin);
+  const double width = pattern.print_size_x() + 4;
+  const double depth = pattern.print_size_y() + 4;
+  const double height = pattern.max_layer_z();
+  validatePaPatternFootprint(config, width, depth, height, params);
+  const bool hasPlan = patternPlan && patternPlan->plates > 0;
+  const PaPatternArrangement layout = hasPlan
+      ? layoutFromPlan(config, *patternPlan, params.extruder_id, width, depth, height)
+      : arrangePaPatternItems(config, params, pattern);
   const Polygon bedPolygon(bed);
   Polygons placed;
-  placed.reserve(count);
-  for (const auto &item : items) {
-    // Custom G-code is axis-aligned. A new logical bed is not available
-    // inside this single-plate slice job.
-    if (item.bed_idx != 0 || item.rotation != 0)
+  placed.reserve(layout.items.size());
+  // Multi-plate split (upstream Plater.cpp:17059-17077): the assignment
+  // gives each pattern a logical bed and the run slices one plate per bed.
+  // This job generates only the patterns of its own ordinal, at exactly the
+  // planned positions when a plan is present. The per-item geometry checks
+  // stay fail-closed: config drift between planning and slicing surfaces
+  // here instead of producing a wrong plate.
+  std::vector<size_t> plateItems;
+  plateItems.reserve(layout.items.size());
+  for (size_t i = 0; i < layout.items.size(); ++i) {
+    const auto &item = layout.items[i];
+    if (item.bed_idx < 0)
+      throw std::invalid_argument("PA patterns exceed one print bed");
+    if (item.bed_idx != plateOrdinal)
+      continue;
+    // Custom G-code is axis-aligned.
+    if (item.rotation != 0)
       throw std::invalid_argument("PA patterns do not fit one print bed");
     Polygon area = item.transformed_poly().contour;
     if (!diff(area, bedPolygon).empty())
       throw std::invalid_argument("PA pattern exceeds the print bed");
-    for (const auto &obstacle : exclusions)
+    for (const auto &obstacle : layout.exclusions)
       if (!intersection(area, obstacle.poly.contour).empty())
         throw std::invalid_argument("PA pattern overlaps a bed exclusion");
     for (const auto &previous : placed)
       if (!intersection(area, previous).empty())
         throw std::invalid_argument("Overlapping PA patterns");
     placed.push_back(std::move(area));
+    plateItems.push_back(i);
   }
+  if (plateItems.empty())
+    throw std::invalid_argument("PA patterns do not fit the requested plate");
 
   handle->scale(pattern.handle_xy_size(), pattern.handle_xy_size(), height);
   // Size and place every handle using the largest acceleration label before
   // generate_custom_gcodes refreshes the generator with per-object settings.
   const Vec3d offset = pattern.handle_pos_offset();
   CustomGCode::Info merged;
-  for (size_t i = 0; i < count; ++i) {
-    const double speed = params.speeds.empty()
-        ? config.get_abs_value_at("outer_wall_speed", params.extruder_id)
-        : params.speeds[i % speedCount];
-    const double accel = params.accelerations.empty()
-        ? config.get_abs_value_at("outer_wall_acceleration", params.extruder_id)
-        : params.accelerations[i / speedCount];
-    auto *object = i == 0 ? handle : model.add_object(*handle);
+  for (size_t plateItem = 0; plateItem < plateItems.size(); ++plateItem) {
+    const size_t i = plateItems[plateItem];
+    const double speed = layout.itemSpeed[i];
+    const double accel = layout.itemAccel[i];
+    auto *object = plateItem == 0 ? handle : model.add_object(*handle);
     object->name = "pa_pattern_" + std::to_string(static_cast<int>(speed)) + "_" +
                    std::to_string(static_cast<int>(accel));
+    const size_t speedCount = std::max<size_t>(1, params.speeds.size());
+    const size_t accelCount = std::max<size_t>(1, params.accelerations.size());
     if (speedCount > 1)
       object->config.set_key_value("outer_wall_speed", new ConfigOptionFloatsNullable(1, speed));
     if (accelCount > 1)
       object->config.set_key_value("outer_wall_acceleration", new ConfigOptionFloatsNullable(1, accel));
-    const auto &xy = items[i].translation;
+    const auto &xy = layout.items[i].translation;
     const Vec3d center(unscale<double>(xy.x()), unscale<double>(xy.y()), 0);
     object->instances.front()->set_offset(origin + center + offset);
     object->ensure_on_bed();
 
     // Merge as each object is generated, keeping one Custom entry per Z.
     auto codes = pattern.generate_custom_gcodes(config, isBblPrinter, *object, origin);
-    if (i == 0) {
+    if (plateItem == 0) {
       merged = std::move(codes);
       continue;
     }
@@ -854,7 +998,8 @@ void applyRetraction(DynamicPrintConfig &config, Model &model, const Calib_Param
 
 bool apply(Slic3r::DynamicPrintConfig &config,
            Slic3r::Model &model,
-           Calib_Params &params, const Vec2d &plateOrigin, bool isBblPrinter)
+           Calib_Params &params, const Vec2d &plateOrigin, bool isBblPrinter,
+           int plateOrdinal, const PaPatternPlan *patternPlan)
 {
   switch (params.mode)
   {
@@ -866,7 +1011,7 @@ bool apply(Slic3r::DynamicPrintConfig &config,
   case CalibMode::Calib_PA_Tower:
     applyPaCommon(config, params);
     if (params.mode == CalibMode::Calib_PA_Pattern)
-      applyPaPattern(config, model, params, plateOrigin, isBblPrinter);
+      applyPaPattern(config, model, params, plateOrigin, isBblPrinter, plateOrdinal, patternPlan);
     else if (params.mode == CalibMode::Calib_PA_Tower)
       applyPaTower(config, model, params, plateOrigin);
     return true;
@@ -894,5 +1039,33 @@ bool apply(Slic3r::DynamicPrintConfig &config,
   default:
     return false;
   }
+}
+
+PaPatternPlan planPaPattern(const DynamicPrintConfig &resolvedConfig, const Calib_Params &paramsIn,
+                            bool isBblPrinter)
+{
+  Calib_Params params = paramsIn;
+  DynamicPrintConfig config = resolvedConfig;
+  const PaPatternArrangement layout = arrangePaPatternSet(config, params, isBblPrinter);
+  const Polygon bed(get_bed_shape(config));
+  PaPatternPlan plan;
+  int beds = 0;
+  for (size_t i = 0; i < layout.items.size(); ++i) {
+    const auto &item = layout.items[i];
+    if (item.bed_idx < 0 || item.bed_idx >= kMaxPlateCount || item.rotation != 0)
+      return {};
+    const Polygon area = item.transformed_poly().contour;
+    if (!diff(area, bed).empty())
+      return {};
+    for (const auto &obstacle : layout.exclusions)
+      if (!intersection(area, obstacle.poly.contour).empty())
+        return {};
+    const Slic3r::Vec2d center(unscale<double>(item.translation.x()),
+                               unscale<double>(item.translation.y()));
+    plan.items.push_back({layout.itemSpeed[i], layout.itemAccel[i], item.bed_idx, center});
+    beds = std::max(beds, item.bed_idx + 1);
+  }
+  plan.plates = beds;
+  return plan;
 }
 } // namespace OWzx::CalibrationSliceOverlay

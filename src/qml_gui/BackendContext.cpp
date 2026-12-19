@@ -66,6 +66,7 @@ quint64 BackendContext::presetsFingerprintOf() const
 #include "core/ai/AiCliAdapter.h"
 #include "core/ai/NativeAiAgentRuntime.h"
 #include "core/services/CadParametricService.h"
+#include "core/services/doctor/SliceDoctorController.h"
 
 #include <QByteArray>
 #include <QGuiApplication>
@@ -552,7 +553,10 @@ BackendContext::BackendContext(QObject *parent)
       calibrationViewModel_, homeViewModel_, amsMaterialsViewModel_, cadParametricService_);
   aiMcp_ = new OWzx::McpHttpServer(aiRegistry_, this);
   aiRuntime_ = new OWzx::NativeAiAgentRuntime(aiRegistry_, this);
-  aiViewModel_ = new AiViewModel(aiRuntime_, this);
+  aiViewModel_ = new AiViewModel(aiRuntime_, nullptr, this);
+  // 切片医生接线（切前体检 + 切后 G-code 审计，后台非阻塞，docs/ai-control.md）。
+  OWzx::SliceDoctorController::attach(sliceService_, projectService_,
+                                      configViewModel_, aiViewModel_, this);
   connect(this, &BackendContext::languageChanged, aiViewModel_, &AiViewModel::suggestionPromptsChanged);
   // Preferences drive start/stop; re-apply on every settings change so the
   // sidebar reacts immediately to enable/key/model/port edits.
@@ -1019,6 +1023,11 @@ BackendContext::BackendContext(QObject *parent)
   // Establish the same clean baseline as File > New before the first import.
   // Without it the fingerprint comparison ignores edits until the first save.
   projectViewModel_->newProject();
+
+  // Release update check: shared service, channel wiring, startup probe
+  // (upstream check_new_version_sf, GUI_App.cpp:1145-1152). Implemented in
+  // BackendContextUpdate.cpp.
+  initUpdateChecks();
 }
 
 BackendContext::~BackendContext()
@@ -1142,42 +1151,8 @@ bool BackendContext::webEngineEnabled() const
 
 bool BackendContext::mockBackendAllowed() const { return OWzx::mockBackendAllowed(); }
 
-void BackendContext::applyAiSettings()
-{
-  const bool aiEnabled = settingsViewModel_->aiEnabled();
-  if (aiEnabled) {
-    OWzx::NativeAiAgentRuntime::Config cfg;
-    cfg.baseUrl = settingsViewModel_->aiBaseUrl();
-    cfg.apiKey = settingsViewModel_->aiApiKey();
-    cfg.model = settingsViewModel_->aiModel();
-    cfg.protocol = OWzx::aiProtocolFromString(settingsViewModel_->aiProtocol());
-    aiRuntime_->configure(cfg);
-  }
-
-  if (aiControlActive_ != aiEnabled) {
-    aiControlActive_ = aiEnabled;
-    emit stateChanged();
-  }
-
-  if (!aiEnabled || !aiRuntime_->configured() || !aiRuntime_->start()) {
-    aiRuntime_->stop();
-    aiMcp_->stop();
-    aiViewModel_->setEnabled(false);
-    return;
-  }
-
-  // Loopback MCP server for optional external clients (Claude Code / Cursor).
-  // Non-fatal if the port is already occupied: in-app chat runs in-process.
-  if (!aiMcp_->isActive()) {
-    if (!aiMcp_->start(quint16(settingsViewModel_->aiPort()),
-                       settingsViewModel_->aiControlToken())) {
-      postError(QStringLiteral("本地 MCP 控制服务端口被占用（外部客户端暂不可连，内置 AI 助手仍可正常使用）"),
-                NotiWarning);
-    }
-  }
-
-  aiViewModel_->setEnabled(true);
-}
+// applyAiSettings lives in BackendContextAi.cpp (AI product wiring; keeps
+// this file under its 1500-line cap).
 
 bool BackendContext::switchPage(int position)
 {

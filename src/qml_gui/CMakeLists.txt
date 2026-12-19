@@ -57,6 +57,8 @@ qt_add_qml_module(owzx_qml
     SOURCES
         BackendContext.h
         BackendContext.cpp
+        BackendContextAi.cpp
+        BackendContextUpdate.cpp
         BackendRecoveryDiagnostics.cpp
         BackendDialogRouter.cpp
         NotificationViewModel.h
@@ -92,6 +94,15 @@ qt_add_qml_module(owzx_qml
         panels/chat/AiPermissionCard.qml
         panels/chat/AiCadStageCard.qml
         panels/chat/AiLiveActivityBar.qml
+        # 打印失败照片排障 flow cards (kind-keyed like the rows above):
+        # consent -> structured diagnosis -> slice_doctor parameter gate.
+        panels/chat/AiPhotoConsentCard.qml
+        panels/chat/AiPhotoDiagnosisCard.qml
+        panels/chat/AiSliceDoctorCard.qml
+        # 切片医生 Before/After 离线报告卡 (SliceDoctorController payload).
+        panels/chat/AiSliceReportCard.qml
+        # 切片医生离线报告入口（切片域自包含：视口按钮 + 只读抽屉）。
+        panels/SliceDoctorPanel.qml
         panels/CadBuildTimelineBar.qml
         panels/CadParametricCard.qml
         panels/ObjectListPanel.qml

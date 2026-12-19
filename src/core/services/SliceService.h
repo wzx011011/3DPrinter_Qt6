@@ -10,10 +10,12 @@
 #include <QVector>
 #include <QPointF>
 #include <QFuture>
+#include <QElapsedTimer>
 #include <map>
 #include <memory>
 #include <atomic>
 #include <functional>
+#include <mutex>
 #include <vector>
 
 // Phase 108 (FMAP-01): PartPlate.h declares the OWzx::FilamentMapMode enum
@@ -21,7 +23,10 @@
 // FilamentMapResult POD below. Included here so the POD's mode field has the
 // complete type on every consumer of this header (EditorViewModel, tests).
 #include "core/model/PartPlate.h"
+#include "core/services/CalibrationSliceOverlay.h"
 #include "core/services/PreviewRenderPackage.h"
+// fillCalibrationConfigInputs snapshots the job config inputs by value.
+#include "core/services/SliceConfigBuilder.h"
 
 class ProjectService;
 class AppSettingsService;
@@ -44,6 +49,7 @@ namespace Slic3r
   class Print;
   class DynamicPrintConfig;
   class Model;
+  struct Calib_Params;
   // P1 (preview direct hand-off): the structured GCodeProcessorResult the
   // slice worker already produces (Print::export_gcode out-param). Declared
   // here so the GUI-thread hand-off accessors below can name it without
@@ -152,6 +158,47 @@ struct SequentialPrintClearance {
   std::vector<float> heightFill;
 };
 Q_DECLARE_METATYPE(SequentialPrintClearance)
+
+/// Job-granular progress throttle shared by EVERY engine status callback of
+/// one slice job. Print::process dispatches per-object steps through
+/// tbb::parallel_for (submodule Print.cpp:3504 run_parallel_objects), so
+/// slice() and make_perimeters() of DIFFERENT objects call PrintBase::
+/// set_status -- and therefore this throttle -- CONCURRENTLY from different
+/// TBB workers (ASan-confirmed 2026-12-19: the previous unlocked shared_ptr
+/// throttle state raced two QString assignments into a double refcount
+/// decrement and freed a buffer still captured by a queued GUI lambda --
+/// the flowRate heap-corruption flake). Every field is guarded by mutex;
+/// accept() must stay a leaf (no callbacks, no product or engine calls under
+/// the lock) so no reentry or lock-order inversion is possible. The decision
+/// contract is unchanged from the historical behavior: a label change, a
+/// 0/100 boundary percent, or >=33 ms since the last accepted emission.
+struct SliceProgressThrottle
+{
+  SliceProgressThrottle() { timer.start(); }
+
+  /// Returns true when the emission must go out; updates the shared state
+  /// under the lock. Callers emit OUTSIDE this call (never under lock).
+  bool accept(int percent, const QString &label)
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    const qint64 nowMs = timer.elapsed();
+    const bool labelChanged = (label != lastLabel);
+    const bool boundaryPct = (percent == 0 || percent >= 100) && (percent != lastPercent);
+    if (!labelChanged && !boundaryPct && (nowMs - lastMs) < 33)
+      return false;
+    lastMs = nowMs;
+    lastLabel = label;
+    lastPercent = percent;
+    return true;
+  }
+
+private:
+  QElapsedTimer timer;
+  qint64 lastMs = -100;
+  QString lastLabel;
+  int lastPercent = -1;
+  std::mutex mutex;
+};
 
 struct PlateSliceArtifacts {
   WipeTowerGeometry wipeTower;
@@ -419,6 +466,20 @@ public:
   void setPreSliceHook(std::function<void()> hook) { preSliceHook_ = std::move(hook); }
   Q_INVOKABLE void startSlice(const QString &projectName);
   void startCurrentPlate(const OWzx::CalibrationMaterial &material);
+  /// PA pattern auto-split dispatch (upstream Plater::_calib_pa_pattern
+  /// creates one plate per arrangement bed, Plater.cpp:17059-17077): slices
+  /// every listed plate with the armed calibration params and the STABLE
+  /// logical-bed assignment the caller planned (one arrangement per run -
+  /// plate jobs never re-arrange). Unlike the Slice-All batch path this
+  /// KEEPS calibConfig_, and per-plate completion/failure uses the batch
+  /// signals (plateSliceCompleted / plateSliceFailed / sliceAllCompleted).
+  /// A failed or cancelled calibration run leaves NO per-plate results: the
+  /// sweep is one unit and a half set is never exportable. Dropping any
+  /// requested plate (unprintable) or a plan that does not cover the plate
+  /// list fails the dispatch closed.
+  void startCalibrationPlates(const QList<int> &plateIndices,
+                              const OWzx::CalibrationMaterial &material,
+                              const OWzx::PaPatternPlan &patternPlan);
   Q_INVOKABLE void startSlicePlate(int plateIndex);
   /// Reuse valid results and slice pending plates with bounded concurrency.
   Q_INVOKABLE void startSliceAllPlates(const QList<int> &plateIndices);
@@ -534,6 +595,17 @@ public:
                       const QString &shaperType = QString(), bool nozzleBasedResize = true,
                       double vfaLayerHeight = 0, const QList<double> &speeds = {},
                       const QList<double> &accelerations = {});
+
+  /// PA pattern planning: the stable logical-bed assignment (which
+  /// speed x acceleration combination goes on which plate, at which position)
+  /// under the resolved job config. `plates == 0` = at least one pattern
+  /// cannot be placed on any bed; `plates == 1` = the historical
+  /// single-plate run. Pure read on the merged presets: same footprint +
+  /// arrangement the slice worker would apply, never touches presets or the
+  /// project. CalibrationService plans once per run and passes the result
+  /// back to startCalibrationPlates.
+  OWzx::PaPatternPlan planCalibrationPatternPlates(const Slic3r::Calib_Params &params,
+                                                   const OWzx::CalibrationMaterial &material) const;
 
   /// v2.8 W3: inject AppSettingsService for persisted bed size lookup.
   void setAppSettings(AppSettingsService *appSettings) { appSettings_ = appSettings; }
@@ -680,7 +752,16 @@ private:
   std::function<void()> preSliceHook_;
 
   void startSliceJobs(const QList<int> &plateIndices, bool batch,
-                      const OWzx::CalibrationMaterial &material = {});
+                      const OWzx::CalibrationMaterial &material = {},
+                      bool keepCalibParams = false,
+                      const OWzx::PaPatternPlan &patternPlan = {});
+  /// GUI-thread snapshot of the per-plate config inputs for a calibration
+  /// job (material override + resolved bed/preset/slot state). Shared by
+  /// startSliceJobs and planCalibrationPatternPlates so planning cannot
+  /// drift from the slice worker.
+  void fillCalibrationConfigInputs(OWzx::SliceConfigInputs &inputs, int plateIndex,
+                                   const OWzx::CalibrationMaterial &material,
+                                   bool calibrationMode) const;
   void beginSlice(const std::shared_ptr<SliceRequest> &request, const QString &label);
   void completePlate(const std::shared_ptr<SliceRequest> &request, OWzx::SlicePlateJobOutput &out);
   void storePlateResult(int plateIndex, OWzx::SlicePlateJobOutput &out);

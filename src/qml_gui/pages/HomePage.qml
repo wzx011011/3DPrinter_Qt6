@@ -1050,6 +1050,6 @@ Item {
 
         // G3 debt ③: Qt version is runtime truth (was hardcoded "Qt 6.10"
         // while the app ships 6.12).
-        Text { text: qsTr("版本 2.4.0-dev  |  Qt %1  |  EmberSlice").arg(Backend.qtVersion); color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS }
+        Text { text: qsTr("版本 %1  |  Qt %2  |  EmberSlice").arg(Backend.appVersion).arg(Backend.qtVersion); color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS }
     }
 }

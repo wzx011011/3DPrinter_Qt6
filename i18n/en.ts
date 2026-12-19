@@ -1702,13 +1702,21 @@ to assemble them together.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/ThemeViewModel.cpp" line="384" />
-            <source>发现新版本 %1，请到项目发布页下载。</source>
-            <translation>New version %1 found; download it from the project releases page.</translation>
+            <source>发现新版本 %1（当前版本 %2），请到项目发布页下载。</source>
+            <translation>A new version %1 is available (current version %2); download it from the project release page.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/ThemeViewModel.cpp" line="385" />
             <source>当前已是最新版本（%1）。</source>
             <translation>You are on the latest version (%1).</translation>
+        </message>
+        <message>
+            <source>发布源暂无可比较的版本。</source>
+            <translation>The release source has no comparable version yet.</translation>
+        </message>
+        <message>
+            <source>发现新版本 %1（预发布，当前版本 %2），请到项目发布页下载。</source>
+            <translation>A new version %1 (prerelease) is available (current version %2); download it from the project release page.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/ThemeViewModel.cpp" line="414" />
@@ -3853,6 +3861,446 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</transla
             <source>已暂不放入</source>
             <translation>Kept off the plate</translation>
         </message>
+        <message>
+            <source>AI 正在回复当前对话，结束后即可提交。</source>
+            <translation>The AI is replying to the current conversation; you can submit once it finishes.</translation>
+        </message>
+        <message>
+            <source>G-code</source>
+            <translation>G-code</translation>
+        </message>
+        <message>
+            <source>不会提交：工程文件、G-code、设备数据或其他文件；除本次分析外不做其他用途。</source>
+            <translation>Not submitted: project files, G-code, device data or other files; used for this analysis only.</translation>
+        </message>
+        <message>
+            <source>以上改动尚未生效，请在下方“切片医生”确认卡中逐项审批。</source>
+            <translation>These changes are not in effect yet — review each item on the Slice Doctor confirmation card below.</translation>
+        </message>
+        <message>
+            <source>全部改动应用失败，参数未变化。</source>
+            <translation>Every change failed to apply; no parameter was modified.</translation>
+        </message>
+        <message>
+            <source>全部放弃</source>
+            <translation>Discard all</translation>
+        </message>
+        <message>
+            <source>其他</source>
+            <translation>Other</translation>
+        </message>
+        <message>
+            <source>分析不会自动修改任何参数；建议的参数调整将在“切片医生”确认卡中逐项审批后才会生效。</source>
+            <translation>The analysis never changes parameters automatically; suggested adjustments only take effect after item-by-item approval on the Slice Doctor confirmation card.</translation>
+        </message>
+        <message>
+            <source>分析中…</source>
+            <translation>Analyzing…</translation>
+        </message>
+        <message>
+            <source>分析失败</source>
+            <translation>Analysis failed</translation>
+        </message>
+        <message>
+            <source>切片医生 · 参数变更确认</source>
+            <translation>Slice Doctor · Parameter Change Confirmation</translation>
+        </message>
+        <message>
+            <source>发送目标：%1</source>
+            <translation>Submission target: %1</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>响应无法解析</source>
+            <translation>Response could not be parsed</translation>
+        </message>
+        <message>
+            <source>图像可确认</source>
+            <translation>Confirmable from the image</translation>
+        </message>
+        <message>
+            <source>图片文件 (*.jpg *.jpeg *.png *.webp *.bmp *.gif)</source>
+            <translation>Image files (*.jpg *.jpeg *.png *.webp *.bmp *.gif)</translation>
+        </message>
+        <message>
+            <source>将提交：这张照片（已压缩重编码）和一条固定的排障提示词。</source>
+            <translation>Will submit: this photo (recompressed and re-encoded) plus a fixed troubleshooting prompt.</translation>
+        </message>
+        <message>
+            <source>将提交：这张照片（已压缩重编码）和一条固定的排障提示词到 %1。</source>
+            <translation>Will submit: this photo (recompressed and re-encoded) plus a fixed troubleshooting prompt to %1.</translation>
+        </message>
+        <message>
+            <source>已取消本次分析。</source>
+            <translation>This analysis was cancelled.</translation>
+        </message>
+        <message>
+            <source>已取消，未发送任何数据</source>
+            <translation>Cancelled — nothing was sent</translation>
+        </message>
+        <message>
+            <source>已应用全部所选参数改动（%1 项）。</source>
+            <translation>All selected parameter changes applied (%1 items).</translation>
+        </message>
+        <message>
+            <source>已应用部分改动，其余失败；详情见各行结果。</source>
+            <translation>Some changes applied, the rest failed; see each row's result for details.</translation>
+        </message>
+        <message>
+            <source>已提交分析</source>
+            <translation>Submitted for analysis</translation>
+        </message>
+        <message>
+            <source>已放弃全部建议，未改动任何参数。</source>
+            <translation>All suggestions discarded; no parameter was modified.</translation>
+        </message>
+        <message>
+            <source>应用所选</source>
+            <translation>Apply selected</translation>
+        </message>
+        <message>
+            <source>应用所选（%1）</source>
+            <translation>Apply selected (%1)</translation>
+        </message>
+        <message>
+            <source>建议参数调整（未生效）</source>
+            <translation>Suggested parameter changes (not applied)</translation>
+        </message>
+        <message>
+            <source>当前模型端点不支持图像输入</source>
+            <translation>The current model endpoint does not accept image input</translation>
+        </message>
+        <message>
+            <source>当前配置不支持照片分析</source>
+            <translation>The current configuration does not support photo analysis</translation>
+        </message>
+        <message>
+            <source>待确认</source>
+            <translation>Pending</translation>
+        </message>
+        <message>
+            <source>所有文件 (*)</source>
+            <translation>All files (*)</translation>
+        </message>
+        <message>
+            <source>打印历史</source>
+            <translation>Print history</translation>
+        </message>
+        <message>
+            <source>提交分析</source>
+            <translation>Submit for analysis</translation>
+        </message>
+        <message>
+            <source>服务返回错误</source>
+            <translation>The service returned an error</translation>
+        </message>
+        <message>
+            <source>本次分析未完成。</source>
+            <translation>This analysis did not complete.</translation>
+        </message>
+        <message>
+            <source>本次未提出参数修改建议。</source>
+            <translation>No parameter changes were suggested this time.</translation>
+        </message>
+        <message>
+            <source>模型未返回结构化诊断，以下为原文（仅供参考）：</source>
+            <translation>The model did not return a structured diagnosis; the raw reply is shown below (for reference only):</translation>
+        </message>
+        <message>
+            <source>正在按约定结构分析照片（仅提交了确认过的这张照片）…</source>
+            <translation>Analyzing the photo in the agreed structure (only the confirmed photo was submitted)…</translation>
+        </message>
+        <message>
+            <source>照片只能确认照片可见的缺陷；层高、温度等根因需按结果提示补充 G-code 或设备数据。</source>
+            <translation>A photo can only confirm defects visible in it; root causes like layer height or temperature need the G-code or device data the result asks for.</translation>
+        </message>
+        <message>
+            <source>照片排障</source>
+            <translation>Photo troubleshooting</translation>
+        </message>
+        <message>
+            <source>照片排障 · 提交确认</source>
+            <translation>Photo troubleshooting · Submission confirmation</translation>
+        </message>
+        <message>
+            <source>确认后才会写入当前工艺参数（与设置页同一管线）；不确认不会改动任何设置。</source>
+            <translation>Changes are written to the current process parameters only after confirmation (same pipeline as the settings page); without confirmation nothing is modified.</translation>
+        </message>
+        <message>
+            <source>结果仅供参考，不会自动修改任何参数。</source>
+            <translation>Results are for reference only; no parameter is modified automatically.</translation>
+        </message>
+        <message>
+            <source>网络错误</source>
+            <translation>Network error</translation>
+        </message>
+        <message>
+            <source>置信度：中</source>
+            <translation>Confidence: medium</translation>
+        </message>
+        <message>
+            <source>置信度：低</source>
+            <translation>Confidence: low</translation>
+        </message>
+        <message>
+            <source>置信度：高</source>
+            <translation>Confidence: high</translation>
+        </message>
+        <message>
+            <source>能力边界</source>
+            <translation>Capability limits</translation>
+        </message>
+        <message>
+            <source>补充照片</source>
+            <translation>More photos</translation>
+        </message>
+        <message>
+            <source>设备数据</source>
+            <translation>Device data</translation>
+        </message>
+        <message>
+            <source>选择一张打印失败照片，确认提交内容后再分析</source>
+            <translation>Pick a failed-print photo and confirm what will be submitted before analysis</translation>
+        </message>
+        <message>
+            <source>选择打印失败照片</source>
+            <translation>Select a failed-print photo</translation>
+        </message>
+        <message>
+            <source>重试</source>
+            <translation>Retry</translation>
+        </message>
+        <message>
+            <source>需 G-code / 设备数据确认</source>
+            <translation>Needs G-code / device data to confirm</translation>
+        </message>        <message>
+            <source> · 切前体检</source>
+            <translation> · Pre-slice check</translation>
+        </message>        <message>
+            <source> · 切后审计</source>
+            <translation> · Post-slice audit</translation>
+        </message>        <message>
+            <source> · 手动体检</source>
+            <translation> · Manual check</translation>
+        </message>        <message>
+            <source>内部桥接流速非正</source>
+            <translation>Internal bridge flow rate is not positive</translation>
+        </message>        <message>
+            <source>切前体检</source>
+            <translation>Pre-slice check</translation>
+        </message>        <message>
+            <source>切后审计</source>
+            <translation>Post-slice audit</translation>
+        </message>        <message>
+            <source>切片医生 · 切前/切后报告</source>
+            <translation>Slice Doctor · Pre/Post-Slice Report</translation>
+        </message>        <message>
+            <source>切片未完成：%1</source>
+            <translation>Slicing did not complete: %1</translation>
+        </message>        <message>
+            <source>另有 %1 项发现未展示（按行号截断）。</source>
+            <translation>%1 more findings not shown (truncated by line number).</translation>
+        </message>        <message>
+            <source>喷嘴直径无效</source>
+            <translation>Invalid nozzle diameter</translation>
+        </message>        <message>
+            <source>存在倾倒风险</source>
+            <translation>Tip-over risk</translation>
+        </message>        <message>
+            <source>存在未支撑悬垂</source>
+            <translation>Unsupported overhangs present</translation>
+        </message>        <message>
+            <source>存在薄壁</source>
+            <translation>Thin walls present</translation>
+        </message>        <message>
+            <source>存在长桥接</source>
+            <translation>Long bridges present</translation>
+        </message>        <message>
+            <source>层高无效</source>
+            <translation>Invalid layer height</translation>
+        </message>        <message>
+            <source>层高超出机型限值</source>
+            <translation>Layer height exceeds the printer model limit</translation>
+        </message>        <message>
+            <source>层高超过喷嘴直径</source>
+            <translation>Layer height exceeds the nozzle diameter</translation>
+        </message>        <message>
+            <source>已应用全部所选参数改动（%1 项），可一键撤销。</source>
+            <translation>All selected parameter changes applied (%1 items); one-click undo available.</translation>
+        </message>        <message>
+            <source>已过期：</source>
+            <translation>Stale: </translation>
+        </message>        <message>
+            <source>当前模型或后端协议不支持深度思考控制</source>
+            <translation>The current model or backend protocol does not support deep-thinking control</translation>
+        </message>        <message>
+            <source>快速</source>
+            <translation>Fast</translation>
+        </message>        <message>
+            <source>快速回答</source>
+            <translation>Fast answer</translation>
+        </message>        <message>
+            <source>快速回答已选：后续请求跳过深度思考</source>
+            <translation>Fast answer selected: upcoming requests skip deep thinking</translation>
+        </message>        <message>
+            <source>思考：%1</source>
+            <translation>Thinking: %1</translation>
+        </message>        <message>
+            <source>思考：不支持</source>
+            <translation>Thinking: unsupported</translation>
+        </message>        <message>
+            <source>撤销本次应用</source>
+            <translation>Undo this application</translation>
+        </message>        <message>
+            <source>最大体积速度过低</source>
+            <translation>Max volumetric speed too low</translation>
+        </message>        <message>
+            <source>未发现异常项</source>
+            <translation>No anomalies found</translation>
+        </message>        <message>
+            <source>未发现风险项</source>
+            <translation>No risk items found</translation>
+        </message>        <message>
+            <source>本批改动被拒绝，参数未变化；详见各行原因。</source>
+            <translation>This batch was rejected; parameters unchanged; see each row's reason for details.</translation>
+        </message>        <message>
+            <source>本次未执行切前体检</source>
+            <translation>No pre-slice check ran this time</translation>
+        </message>        <message>
+            <source>本次未执行切后审计</source>
+            <translation>No post-slice audit ran this time</translation>
+        </message>        <message>
+            <source>桥接流速非正</source>
+            <translation>Bridge flow rate is not positive</translation>
+        </message>        <message>
+            <source>桥接线宽无效</source>
+            <translation>Invalid bridge extrusion width</translation>
+        </message>        <message>
+            <source>流量超过最大体积速度</source>
+            <translation>Flow exceeds the max volumetric speed</translation>
+        </message>        <message>
+            <source>深度</source>
+            <translation>Deep</translation>
+        </message>        <message>
+            <source>深度思考</source>
+            <translation>Deep thinking</translation>
+        </message>        <message>
+            <source>深度思考已选：后续请求将开启深度思考</source>
+            <translation>Deep thinking selected: upcoming requests will enable deep thinking</translation>
+        </message>        <message>
+            <source>确认后整批原子写入全局工艺参数（与设置页同一管线）；任一行无效或已过期会拒绝整批，未确认不改动任何设置。应用后可一键撤销。</source>
+            <translation>On confirmation the whole batch is written atomically to the global process parameters (same pipeline as the settings page); any invalid or stale row rejects the entire batch, and nothing changes without confirmation. One-click undo is available after applying.</translation>
+        </message>        <message>
+            <source>线宽低于层高</source>
+            <translation>Extrusion width below layer height</translation>
+        </message>        <message>
+            <source>线宽过大</source>
+            <translation>Extrusion width too large</translation>
+        </message>        <message>
+            <source>网格几何无效</source>
+            <translation>Invalid mesh geometry</translation>
+        </message>        <message>
+            <source>耗材流速比非正</source>
+            <translation>Filament flow ratio is not positive</translation>
+        </message>        <message>
+            <source>耗材直径无效</source>
+            <translation>Invalid filament diameter</translation>
+        </message>        <message>
+            <source>请 AI 分析</source>
+            <translation>Ask AI to analyze</translation>
+        </message>        <message>
+            <source>超出可打印区域</source>
+            <translation>Outside the printable area</translation>
+        </message>        <message>
+            <source>超出可打印高度</source>
+            <translation>Exceeds the printable height</translation>
+        </message>        <message>
+            <source>跟随模型默认</source>
+            <translation>Follow model default</translation>
+        </message>        <message>
+            <source>跟随模型默认：GLM 默认快速回答，Claude 扩展思考带预算</source>
+            <translation>Follow model default: GLM answers fast by default; Claude uses extended thinking with a budget</translation>
+        </message>        <message>
+            <source>违规 %1 · 待核实 %2 · 警告 %3 · 共 %4 层</source>
+            <translation>Violations %1 · unverified %2 · warnings %3 · %4 layers total</translation>
+        </message>        <message>
+            <source>错误 %1 · 警告 %2 · 建议 %3 · 待确认 %4</source>
+            <translation>Errors %1 · warnings %2 · suggestions %3 · pending confirmation %4</translation>
+        </message>        <message>
+            <source>首层层高无效</source>
+            <translation>Invalid first-layer height</translation>
+        </message>        <message>
+            <source>首层接触面过小</source>
+            <translation>First-layer contact area too small</translation>
+        </message>        <message>
+            <source>默认</source>
+            <translation>Default</translation>
+        </message>        <message>
+            <source>（第 %1 行）</source>
+            <translation>(line %1)</translation>
+        </message>        <message>
+            <source>本盘体检为切片完成后补测；若切片期间有改动，可能与本次切片不完全对应。</source>
+            <translation>This plate check is measured after slicing completes; if anything changed during slicing, it may not exactly correspond to this slice.</translation>
+        </message>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
     </context>
     <context>
         <name>CloneDialog</name>
@@ -7447,8 +7895,8 @@ then enter it below.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/HomePage.qml" line="1072" />
-            <source>版本 2.4.0-dev  |  Qt %1  |  EmberSlice</source>
-            <translation>Version 2.4.0-dev  |  Qt %1  |  EmberSlice</translation>
+            <source>版本 %1  |  Qt %2  |  EmberSlice</source>
+            <translation>Version %1  |  Qt %2  |  EmberSlice</translation>
         </message>
         <message>
             <source>设备屏幕上显示的 PIN 码</source>
@@ -7863,6 +8311,10 @@ then enter it below.</translation>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/KBShortcutsDialog.qml" line="233" />
             <source>Switch between Prepare/Preview</source>
             <translation>Switch between Prepare/Preview</translation>
+        </message>
+        <message>
+            <source>Move: press to snap by 1mm</source>
+            <translation>Move: press to snap by 1mm</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/KBShortcutsDialog.qml" line="196" />
@@ -10097,6 +10549,80 @@ Instead of considering them as multiple objects, should the file be loaded as a 
         </message>
     </context>
     <context>
+        <name>OWzx::PhotoDiagnosisService</name>
+        <message>
+            <source>AI 助手尚未配置可用的 HTTP(S) 端点，无法进行照片分析。</source>
+            <translation>The AI assistant has no usable HTTP(S) endpoint configured; photo analysis is unavailable.</translation>
+        </message>
+        <message>
+            <source>AI 服务返回了空白响应，未包含任何诊断内容。</source>
+            <translation>The AI service returned an empty response with no diagnosis content.</translation>
+        </message>
+        <message>
+            <source>AI 服务返回了错误响应。</source>
+            <translation>The AI service returned an error response.</translation>
+        </message>
+        <message>
+            <source>图片尺寸过大（%1×%2 像素），请缩小后重试。</source>
+            <translation>The image is too large (%1×%2 pixels) — shrink it and try again.</translation>
+        </message>
+        <message>
+            <source>图片文件过大（超过 64 MB），请压缩后重试。</source>
+            <translation>The image file is too large (over 64 MB) — compress it and try again.</translation>
+        </message>
+        <message>
+            <source>图片编码失败，请换一张图片重试。</source>
+            <translation>Image encoding failed — try a different picture.</translation>
+        </message>
+        <message>
+            <source>已取消本次照片分析。</source>
+            <translation>This photo analysis was cancelled.</translation>
+        </message>
+        <message>
+            <source>当前 AI 后端为本机命令行模式（纯文本传输），无法提交照片。请在偏好设置中改用 HTTP(S) 端点后再试。</source>
+            <translation>The current AI backend is a local CLI mode (text-only transport) and cannot take photos. Switch to an HTTP(S) endpoint in Preferences and try again.</translation>
+        </message>
+        <message>
+            <source>无法解码该图片（%1）。请改用 JPG/PNG 等常见格式。</source>
+            <translation>The image could not be decoded (%1). Use a common format like JPG/PNG.</translation>
+        </message>
+        <message>
+            <source>无法读取所选文件，请重新选择图片。</source>
+            <translation>The selected file could not be read — pick an image again.</translation>
+        </message>
+        <message>
+            <source>没有待提交的照片，请重新选择图片。</source>
+            <translation>No photo is pending submission — pick an image again.</translation>
+        </message>
+        <message>
+            <source>该模型端点拒绝了图像输入（HTTP %1），本次分析未完成。可在偏好设置中更换支持视觉的模型后重试。</source>
+            <translation>The model endpoint rejected image input (HTTP %1); this analysis did not complete. Switch to a vision-capable model in Preferences and try again.</translation>
+        </message>
+        <message>
+            <source>该模型端点此前拒绝了图像输入（HTTP 400/422），本次会话内无法进行照片分析。可在偏好设置中更换模型或端点后重试。</source>
+            <translation>This endpoint rejected image input earlier (HTTP 400/422); photo analysis is unavailable for this session. Switch models or endpoints in Preferences and try again.</translation>
+        </message>
+    </context>
+    <context>
+        <name>OWzx::SliceDoctorController</name>
+        <message>
+            <source>几何在体检后已修改</source>
+            <translation>The geometry changed after the check</translation>
+        </message>        <message>
+            <source>切片参数在体检后已修改</source>
+            <translation>Slice parameters changed after the check</translation>
+        </message>        <message>
+            <source>已切换到其他打印盘</source>
+            <translation>Switched to a different plate</translation>
+        </message>        <message>
+            <source>已有更新的切片结果</source>
+            <translation>A newer slice result exists</translation>
+        </message>
+
+
+
+    </context>
+    <context>
         <name>OWzx::TextureDisplacementService</name>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/TextureDisplacementService.cpp" line="88" />
@@ -11454,6 +11980,10 @@ This discards this preset's overrides and uses the global configuration.</transl
             <translation>Click 'Check for Updates' to get the latest version info.</translation>
         </message>
         <message>
+            <source>通道决定检查筛选：稳定版只比较正式发布版本；测试版和开发版优先选取预发布版本，无可选预发布时按最新正式发布提示。结果以每次检查的实际返回为准。</source>
+            <translation>The channel filters what the check compares: Stable compares full releases only; Beta and Dev prefer prereleases and fall back to the newest full release when none applies. The result is whatever each check actually returns.</translation>
+        </message>
+                <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="91" />
             <source>通用</source>
             <translation>General</translation>
@@ -11791,8 +12321,8 @@ This discards this preset's overrides and uses the global configuration.</transl
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="793" />
-            <source>当前版本：2.4.0-dev (Qt6 Edition)</source>
-            <translation>Current version: 2.4.0-dev (Qt6 Edition)</translation>
+            <source>当前版本：%1 (Qt6 Edition)</source>
+            <translation>Current version: %1 (Qt6 Edition)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="797" />
@@ -14427,10 +14957,7 @@ This discards this preset's overrides and uses the global configuration.</transl
             <source>开启</source>
             <translation>On</translation>
         </message>
-        <message>
-            <source>关闭</source>
-            <translation>Close</translation>
-        </message>
+
         <message>
             <source>首层耗材顺序</source>
             <translation>First Layer Filament Order</translation>
@@ -15058,6 +15585,33 @@ This discards this preset's overrides and uses the global configuration.</transl
         <message>
             <source> | %1 errors repaired</source>
             <translation> | %1 errors repaired</translation>
+        </message>
+
+
+
+
+    </context>
+    <context>
+        <name>SliceDoctorPanel</name>
+        <message>
+            <source>关闭</source>
+            <translation>Close</translation>
+        </message>
+        <message>
+            <source>切片医生 · 离线报告</source>
+            <translation>Slice Doctor · Offline Report</translation>
+        </message>
+        <message>
+            <source>切片医生报告（%1）</source>
+            <translation>Slice Doctor reports (%1)</translation>
+        </message>
+        <message>
+            <source>暂无离线报告。切片后会在此显示切前体检与切后审计结果。</source>
+            <translation>No offline reports yet. Pre-slice check and post-slice audit results will appear here after slicing.</translation>
+        </message>
+        <message>
+            <source>查看离线切片体检与审计报告（独立于 AI 助手）</source>
+            <translation>View offline slicing check and audit reports (independent of the AI assistant)</translation>
         </message>
     </context>
     <context>
@@ -18744,6 +19298,10 @@ Note that saving will overwrite the current preset.</translation>
     </context>
     <context>
         <name>QObject</name>
+        <message>
+            <source>Calibration plate slice failed</source>
+            <translation>Calibration plate slice failed</translation>
+        </message>
     <message>
         <source>Update Parametric CAD</source>
         <translation>Update Parametric CAD</translation>
@@ -25575,7 +26133,79 @@ When changing filament, flush into supports, objects or infill to reduce waste.<
         <source>帮我建一个 2×1 Gridfinity 风格桌面收纳盒，总高 35 mm、带可调隔板与圆角内壁</source>
         <translation>Create a 2×1 Gridfinity-style desk organizer bin, 35 mm tall, with an adjustable divider and filleted inner corners</translation>
     </message>
-</context>
+        <message>
+            <source>AI 正在回复，请等待当前轮结束后再提交照片。</source>
+            <translation>The AI is replying — wait for the current turn to finish before submitting a photo.</translation>
+        </message>
+        <message>
+            <source>已应用：%1</source>
+            <translation>Applied: %1</translation>
+        </message>
+        <message>
+            <source>已有照片分析在进行中，请稍候。</source>
+            <translation>A photo analysis is already running — please wait.</translation>
+        </message>
+        <message>
+            <source>应用失败：%1</source>
+            <translation>Apply failed: %1</translation>
+        </message>
+        <message>
+            <source>照片已失效，请重新选择图片。</source>
+            <translation>The prepared photo is stale — please pick an image again.</translation>
+        </message>
+        <message>
+            <source>照片排障功能在本环境不可用。</source>
+            <translation>Photo troubleshooting is unavailable in this environment.</translation>
+        </message>
+        <message>
+            <source>请先启用并就绪 AI 助手，再使用照片排障。</source>
+            <translation>Enable and start the AI assistant before using photo troubleshooting.</translation>
+        </message>        <message>
+            <source>写入失败，已整批回滚：%1</source>
+            <translation>Write failed; the whole batch was rolled back: %1</translation>
+        </message>        <message>
+            <source>参数当前值已变为 %1，建议已过期，整批未应用</source>
+            <translation>The parameter's current value has changed to %1; the suggestion is stale and the batch was not applied</translation>
+        </message>        <message>
+            <source>只读参数，无法修改：%1</source>
+            <translation>Read-only parameter; cannot modify: %1</translation>
+        </message>        <message>
+            <source>已撤销，恢复为 %1</source>
+            <translation>Undone; restored to %1</translation>
+        </message>        <message>
+            <source>建议值无法写入该参数，整批未应用：%1</source>
+            <translation>The suggested value cannot be written to this parameter; batch not applied: %1</translation>
+        </message>        <message>
+            <source>撤销失败：%1</source>
+            <translation>Undo failed: %1</translation>
+        </message>        <message>
+            <source>撤销已拒绝，参数保持不变</source>
+            <translation>Undo was refused; parameters unchanged</translation>
+        </message>        <message>
+            <source>无法重验当前值（缺少基线），整批未应用</source>
+            <translation>Cannot re-verify current values (no baseline); batch not applied</translation>
+        </message>        <message>
+            <source>未知参数键，已拒绝：%1</source>
+            <translation>Unknown parameter key; refused: %1</translation>
+        </message>        <message>
+            <source>本批存在无效或已过期的行，整批未应用</source>
+            <translation>This batch contains invalid or stale rows; it was not applied</translation>
+        </message>        <message>
+            <source>；注意：%1</source>
+            <translation>; note: %1</translation>
+        </message>
+
+
+
+
+
+
+
+
+
+
+
+    </context>
     <context>
         <name>OWzx::NativeAiAgentRuntime</name>
         <message>

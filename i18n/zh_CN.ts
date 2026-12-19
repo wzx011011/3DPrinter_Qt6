@@ -1531,13 +1531,21 @@
         </message>
         <message>
             <location line="+7" />
-            <source>发现新版本 %1，请到项目发布页下载。</source>
-            <translation type="unfinished" />
+            <source>发现新版本 %1（当前版本 %2），请到项目发布页下载。</source>
+            <translation>发现新版本 %1（当前版本 %2），请到项目发布页下载。</translation>
         </message>
         <message>
             <location line="+1" />
             <source>当前已是最新版本（%1）。</source>
             <translation type="unfinished" />
+        </message>
+        <message>
+            <source>发布源暂无可比较的版本。</source>
+            <translation>发布源暂无可比较的版本。</translation>
+        </message>
+        <message>
+            <source>发现新版本 %1（预发布，当前版本 %2），请到项目发布页下载。</source>
+            <translation>发现新版本 %1（预发布，当前版本 %2），请到项目发布页下载。</translation>
         </message>
         <message>
             <location line="+29" />
@@ -3461,6 +3469,10 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <message>
             <source>已暂不放入</source>
             <translation>已暂不放入</translation>
+        </message>
+        <message>
+            <source>G-code</source>
+            <translation>G-code</translation>
         </message>
     </context>
     <context>
@@ -6252,7 +6264,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         </message>
         <message>
             <location line="+194" />
-            <source>版本 2.4.0-dev  |  Qt %1  |  EmberSlice</source>
+            <source>版本 %1  |  Qt %2  |  EmberSlice</source>
             <translation type="unfinished" />
         </message>
         <message>
@@ -6698,6 +6710,10 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
             <location line="-132" />
             <source>Open command palette</source>
             <translation>打开命令面板</translation>
+        </message>
+        <message>
+            <source>Move: press to snap by 1mm</source>
+            <translation>移动：以1mm为步进移动</translation>
         </message>
         <message>
             <location line="+95" />
@@ -9681,6 +9697,10 @@ This permanently removes the plugin folder.</source>
             <translation type="unfinished" />
         </message>
         <message>
+            <source>通道决定检查筛选：稳定版只比较正式发布版本；测试版和开发版优先选取预发布版本，无可选预发布时按最新正式发布提示。结果以每次检查的实际返回为准。</source>
+            <translation>通道决定检查筛选：稳定版只比较正式发布版本；测试版和开发版优先选取预发布版本，无可选预发布时按最新正式发布提示。结果以每次检查的实际返回为准。</translation>
+        </message>
+                <message>
             <location line="+29" />
             <source>通用</source>
             <translation>通用</translation>
@@ -10008,8 +10028,8 @@ This permanently removes the plugin folder.</source>
         </message>
         <message>
             <location line="+13" />
-            <source>当前版本：2.4.0-dev (Qt6 Edition)</source>
-            <translation>当前版本：2.4.0-dev (Qt6 Edition)</translation>
+            <source>当前版本：%1 (Qt6 Edition)</source>
+            <translation>当前版本：%1 (Qt6 Edition)</translation>
         </message>
         <message>
             <location line="+4" />
@@ -15045,6 +15065,10 @@ This permanently removes the plugin folder.</source>
     </context>
     <context>
         <name>QObject</name>
+        <message>
+            <source>Calibration plate slice failed</source>
+            <translation>校准盘切片失败</translation>
+        </message>
     <message>
         <source>Update Parametric CAD</source>
         <translation>更新参数化 CAD 模型</translation>

@@ -51,6 +51,9 @@
 #endif
 
 #include <cerrno>
+#include <atomic>
+#include <chrono>
+#include <thread>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #else
@@ -249,6 +252,11 @@ private slots:
     // ── 单实例守卫（QLocalServer 本地套接字） ──
     void singleInstanceBypassIsExplicitlyFlagged();
     void singleInstanceGuardForwardsPathsToPrimary();
+
+    // ── 切片进度节流(2026-12-19 ASan 确认的 TBB 并发 set_status 竞态回归锁) ──
+#if defined(HAS_LIBSLIC3R)
+    void sliceProgressThrottleKeepsContractUnderConcurrentEngineCallbacks();
+#endif
 
     // ── 崩溃恢复 AutoSaveService（异步快照 + 会话标记 + 恢复检测） ──
     void autoSaveDispatchesCaptureAndAtomicallyPromotesSnapshot();
@@ -1827,6 +1835,63 @@ void ServiceSeamTests::resliceAfterConfigChangeRecomputesGCode()
     const QString reuseGCode = slice.plateOutputPath(0);
     QVERIFY(QFileInfo::exists(reuseGCode));
     QCOMPARE(parseTotalLayersComment(reuseGCode), fineLayers);
+}
+#endif
+
+#if defined(HAS_LIBSLIC3R)
+// 锁定 SliceProgressThrottle 的两条契约（2026-12-19 ASan 确认的竞态回归锁）：
+//   1) 节流判定契约保持历史行为：label 变化 / 0 与 100 边界 / >=33ms 放行，
+//      其余合并——并行切片、阶段变化与终态的投递节奏不变。
+//   2) 引擎并发回调形状下的活性与自洽：Print::process 以 per-object
+//      parallel_for（子模块 Print.cpp:3504 run_parallel_objects）从多个
+//      TBB worker 并发调用 set_status，节流器即多线程入口。多线程并发
+//      accept 正常切片状态文本/百分比不得崩溃、死锁或写坏共享状态，
+//      收敛后共享状态保持判定自洽。
+// 仅使用正常切片阶段文本与百分比，不构造任何特殊触发输入。
+void ServiceSeamTests::sliceProgressThrottleKeepsContractUnderConcurrentEngineCallbacks()
+{
+    SliceProgressThrottle throttle;
+    // 契约 1（串行语义）：首个状态必放行。
+    QVERIFY(throttle.accept(2, QStringLiteral("Preparing current plate model")));
+    // 同 label 同 percent 且 <33ms -> 合并。
+    QVERIFY(!throttle.accept(2, QStringLiteral("Preparing current plate model")));
+    // label 变化 -> 放行（阶段变化保留）。
+    QVERIFY(throttle.accept(10, QStringLiteral("Preparing slice parameters")));
+    // 0 / 100 边界 -> 放行（终态保留）。
+    QVERIFY(throttle.accept(0, QStringLiteral("Preparing current plate model")));
+    QVERIFY(throttle.accept(100, QStringLiteral("Slice worker finished")));
+    // 边界后的同值立即合并（边界百分比已记录）。
+    QVERIFY(!throttle.accept(100, QStringLiteral("Slice worker finished")));
+
+    // 契约 2（并发）：与引擎 per-object set_status 相同的调用形状，
+    // 正常阶段标签 + 逐层进度 + 边界百分比交替。
+    constexpr int kThreads = 4;
+    constexpr int kCallsPerThread = 2000;
+    std::atomic<int> accepted{0};
+    std::atomic<int> rejected{0};
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (int t = 0; t < kThreads; ++t) {
+        workers.emplace_back([&throttle, &accepted, &rejected, t] {
+            const QString steady = QStringLiteral("Generating infill toolpath");
+            const QString perLayer = QStringLiteral("Z contoured layer %1/%2").arg(t).arg(64);
+            for (int i = 0; i < kCallsPerThread; ++i) {
+                const bool emittable = (i % 2 == 0)
+                    ? throttle.accept(i % 101, steady)
+                    : throttle.accept(40, perLayer);
+                (emittable ? accepted : rejected).fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+    }
+    for (std::thread &worker : workers)
+        worker.join();
+    // 活性：每个调用都得到判定，无崩溃、无死锁、无共享状态写坏导致的异常路径。
+    QCOMPARE(accepted.load(std::memory_order_relaxed) + rejected.load(std::memory_order_relaxed),
+             kThreads * kCallsPerThread);
+    // 收敛自洽：33ms 窗口耗尽后同值必放行，随后立即合并——共享状态未被并发写坏。
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    QVERIFY(throttle.accept(80, QStringLiteral("Generating G-code")));
+    QVERIFY(!throttle.accept(80, QStringLiteral("Generating G-code")));
 }
 #endif
 

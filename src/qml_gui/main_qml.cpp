@@ -930,6 +930,7 @@ int main(int argc, char *argv[])
   }
 #endif
 
+  backend->scheduleStartupUpdateCheck();
   appendStartupLog(QStringLiteral("entering app.exec() event loop"));
   return app.exec();
 }

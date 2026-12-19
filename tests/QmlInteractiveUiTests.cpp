@@ -368,9 +368,14 @@ private slots:
   void topbarPresetImportConflicts();
   void workflowAndTreeKeyboardAccess();
   void navigationPreferencesDriveSharedViewport();
+  void moveGizmoShiftDragSnapsTo1mmWithoutDrift();
   void translatedWorkflowAndAiGuide();
   void translatedHintKeepsNotificationIdentity();
   void aiEntrySettingsAndKeyboardReturn();
+  // 对话生命周期契约（docs/ai-control.md）：关闭 AI 即关闭并清除对话、
+  // 迟到回调不得污染、离线切片医生报告独立可读（职责拆分到
+  // SliceDoctorViewModel，不是对话行）。
+  void sliceDoctorReportsIndependentOfAiLifecycle();
   void previewPlateSwitchRendersActiveResult();
   // Launch Wave 2: the first-run ConfigWizard is a real modal in the shell;
   // selecting vendor/printer/filament and finishing it must apply presets,
@@ -11189,6 +11194,187 @@ void QmlInteractiveUiTests::navigationPreferencesDriveSharedViewport()
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
 }
 
+// UPSTREAM-SNAP: the move-gizmo drag quantizes the drag-start-relative
+// projection to 1 mm while Shift is held (GLGizmoMove3D::calc_projection,
+// "Move: press to snap by 1mm", KBShortcutsDialog.cpp:202). Driven through
+// the real window input path -- hover pick -> press -> modified moves -- so
+// every assertion observes the live drag chain, not source spelling. Locks:
+// (a) Shift frames land exactly on the 1 mm grid anchored at the drag
+// start; (b) releasing Shift mid-drag resumes raw pointer tracking (no
+// snap lock); (c) pressing Shift again re-quantizes the ABSOLUTE
+// displacement onto the same grid, which a per-increment rounding
+// implementation would fail (it would stay at the off-grid free position
+// and accumulate rounding drift); (d) the drag coalesces into one undo
+// step restoring the exact start pose.
+void QmlInteractiveUiTests::moveGizmoShiftDragSnapsTo1mmWithoutDrift()
+{
+  dismissInheritedNotifications();
+  QmlScriptErrorCapture scriptErrors;
+  auto *editor = qobject_cast<EditorViewModel *>(
+      backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(editor != nullptr);
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 1, 30000);
+  editor->selectObject(0);
+
+  auto *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+  RhiViewport *view = nullptr;
+  QTRY_VERIFY((view = window->findChild<RhiViewport *>()) && view->isVisible());
+  const auto cleanup = qScopeGuard([&] {
+    view->setGizmoMode(int(RhiViewport::GizmoMove));
+    backend_->setDirtyProjectChoice(2);
+    backend_->topbarNewProject();
+    QCoreApplication::processEvents();
+    QTest::qWait(60);
+    QCoreApplication::processEvents();
+    QVERIFY2(scriptErrors.messages().isEmpty(),
+             qPrintable(QStringLiteral("QML script errors: %1")
+                            .arg(scriptErrors.messages().join(QStringLiteral(" | ")))));
+    releaseMainWindow(window);
+  });
+
+  view->setGizmoMode(int(RhiViewport::GizmoMove));
+  // Straight-down camera (upstream select_view "top"): the +X axis runs
+  // horizontally on screen, so rayToAxisT stays well conditioned while the
+  // cursor travels along the projected arrow.
+  view->selectView(QStringLiteral("top"));
+  QTRY_VERIFY_WITH_TIMEOUT(!view->cameraInteracting(), 5000);
+  QCoreApplication::processEvents();
+
+  // The drawn gizmo pivots on the union AABB center of the selected
+  // object's batches (GizmoCenter::fromSelectedIndices contract) -- the
+  // snapshot batches carry exactly those bounds.
+  const auto snapshot = view->currentSceneSnapshot();
+  QVERIFY(snapshot && !snapshot->isEmpty());
+  QVector3D lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+  for (const OWzx::SceneBatchSnapshot &batch : snapshot->batches) {
+    if (batch.sourceObjectIndex != 0)
+      continue;
+    lo = QVector3D(qMin(lo.x(), batch.worldBounds.minX),
+                   qMin(lo.y(), batch.worldBounds.minY),
+                   qMin(lo.z(), batch.worldBounds.minZ));
+    hi = QVector3D(qMax(hi.x(), batch.worldBounds.maxX),
+                   qMax(hi.y(), batch.worldBounds.maxY),
+                   qMax(hi.z(), batch.worldBounds.maxZ));
+  }
+  QVERIFY2(lo.x() <= hi.x(), "the selected object must own pick-scene batches");
+  const QVector3D pivot = (lo + hi) * 0.5f;
+
+  // Grabber cone mid: the arrow body spans local 0.78..1.00 along its axis
+  // (GizmoGeometry kMoveVerts) scaled by gizmoWorldScale (GizmoMath.cpp:342)
+  // -- the exact body pickMoveAxis raycasts, so the hover probe and the
+  // press share one target without the test duplicating pick geometry.
+  const float gizmoScale =
+      std::max((pivot - view->cameraEye()).length() * 0.15f, 5.0f);
+  const QPointF coneMid = view->projectWorldToScreen(
+      pivot.x() + 0.89f * gizmoScale, pivot.y(), pivot.z());
+
+  const auto sendMove = [&](const QPointF &viewPos, Qt::MouseButtons buttons,
+                            Qt::KeyboardModifiers mods) {
+    const QPointF scene = view->mapToScene(viewPos);
+    QMouseEvent event(QEvent::MouseMove, scene, window->mapToGlobal(scene),
+                      Qt::NoButton, buttons, mods);
+    QCoreApplication::sendEvent(window, &event);
+    QCoreApplication::processEvents();
+  };
+
+  // Locate the +X grabber through the REAL hover pick (hoverMoveEvent ->
+  // updateGizmoHandleHover -> pickMoveAxis): probe a small screen
+  // neighborhood of the projected cone mid until the live hover reports
+  // handle 1.
+  QPointF grab = coneMid;
+  bool hovering = false;
+  const QPointF probes[] = {
+      {0, 0}, {4, 0}, {-4, 0}, {0, 4}, {0, -4}, {6, 3}, {6, -3},
+      {-6, 3}, {-6, -3}, {9, 0}, {12, 0}, {-9, 0}};
+  for (const QPointF &probe : probes) {
+    grab = coneMid + probe;
+    sendMove(grab, Qt::NoButton, Qt::NoModifier);
+    if (view->hoveredGizmoHandle() == 1) {
+      hovering = true;
+      break;
+    }
+  }
+  QVERIFY2(hovering,
+           "the +X move grabber cone must be hoverable at its projected tip");
+
+  QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, view->mapToScene(grab).toPoint());
+  QCoreApplication::processEvents();
+
+  const auto pos = [&] { return editor->projectService_->objectPosition(0); };
+  const QVector3D startPos = pos();
+  const auto onGrid = [](float delta) {
+    return qAbs(delta - std::round(delta)) < 1e-3f;
+  };
+
+  // 1) Shift-held drag: every frame lands EXACTLY on the 1 mm grid relative
+  //    to the drag start, only X moves, and the object advances each frame.
+  float lastX = startPos.x();
+  for (int step = 1; step <= 5; ++step) {
+    grab += QPointF(7, 0);
+    sendMove(grab, Qt::LeftButton, Qt::ShiftModifier);
+    const float x = pos().x();
+    QVERIFY2(x != lastX, "the Shift drag must translate the object every frame");
+    const float delta = x - startPos.x();
+    QVERIFY2(onGrid(delta),
+             qPrintable(QStringLiteral("Shift frame %1: delta %2 is off the 1 mm grid")
+                            .arg(step).arg(delta)));
+    QCOMPARE(pos().y(), startPos.y());
+    QCOMPARE(pos().z(), startPos.z());
+    lastX = x;
+  }
+
+  // 2) Shift released mid-drag: raw pointer tracking resumes -- the object
+  //    keeps moving and leaves the grid (no snap lock, no quantization of
+  //    the resumed motion).
+  bool sawOffGrid = false;
+  for (const int px : {3, 2, 3}) {
+    grab += QPointF(px, 0);
+    sendMove(grab, Qt::LeftButton, Qt::NoModifier);
+    const float x = pos().x();
+    QVERIFY2(x != lastX, "the free drag must keep following the pointer");
+    sawOffGrid = sawOffGrid || !onGrid(x - startPos.x());
+    lastX = x;
+  }
+  QVERIFY2(sawOffGrid,
+           "after releasing Shift the drag must leave the 1 mm grid");
+
+  // 3) Shift pressed again mid-drag: the ABSOLUTE displacement from the
+  //    drag start re-quantizes onto the SAME grid. A per-increment rounding
+  //    implementation would stay anchored at the off-grid free position
+  //    here and accumulate rounding drift instead.
+  for (int step = 1; step <= 2; ++step) {
+    grab += QPointF(7, 0);
+    sendMove(grab, Qt::LeftButton, Qt::ShiftModifier);
+    const float delta = pos().x() - startPos.x();
+    QVERIFY2(onGrid(delta),
+             qPrintable(QStringLiteral("re-snapped frame %1: delta %2 is off the 1 mm grid")
+                            .arg(step).arg(delta)));
+    lastX = pos().x();
+  }
+  QVERIFY2(qAbs(lastX - startPos.x()) > 1.f, "the drag must end displaced");
+  QCOMPARE(pos().y(), startPos.y());
+  QCOMPARE(pos().z(), startPos.z());
+
+  // 4) Release: the whole drag coalesces into ONE undo step that restores
+  //    the exact start pose (upstream on_stop_dragging do_move snapshot).
+  QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, view->mapToScene(grab).toPoint());
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+  QCoreApplication::processEvents();
+  QVERIFY(editor->canUndo());
+  editor->undo();
+  const QVector3D restored = pos();
+  QCOMPARE(restored.x(), startPos.x());
+  QCOMPARE(restored.y(), startPos.y());
+  QCOMPARE(restored.z(), startPos.z());
+}
+
 void QmlInteractiveUiTests::translatedWorkflowAndAiGuide()
 {
   QmlScriptErrorCapture errors;
@@ -11937,6 +12123,188 @@ void QmlInteractiveUiTests::aiEntrySettingsAndKeyboardReturn()
   QTest::keyClick(window, Qt::Key_Escape);
   QTRY_VERIFY(!find("aiEnabledSwitch") || !find("aiEnabledSwitch")->isVisible());
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
+}
+
+void QmlInteractiveUiTests::sliceDoctorReportsIndependentOfAiLifecycle() {
+  QmlScriptErrorCapture errors;
+  auto *settings = backend_->settingsViewModel();
+  auto *ai = backend_->aiViewModel();
+  auto *doctor = ai->property("sliceDoctorReports").value<QObject *>();
+  QVERIFY(settings && ai && doctor);
+  QVERIFY(!settings->property("aiEnabled").toBool());
+  QVERIFY(ai->property("messages").toList().isEmpty());
+
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] {
+    settings->setProperty("aiEnabled", false);
+    releaseMainWindow(window);
+  });
+  auto *editor = qobject_cast<EditorViewModel *>(
+      backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(editor != nullptr);
+  auto *slice = qobject_cast<SliceService *>(
+      backend_->property("sliceService").value<QObject *>());
+  auto *project = backend_->findChild<ProjectService *>();
+  QVERIFY(slice && project);
+  const int previousChoice = backend_->dirtyProjectChoice();
+  const auto restoreChoice = qScopeGuard(
+      [&] { backend_->setDirtyProjectChoice(previousChoice); });
+
+  // Start with a fresh project even when a preceding test sliced a model.
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QTRY_COMPARE(editor->property("modelCount").toInt(), 0);
+  QTRY_COMPARE(doctor->property("reportCount").toInt(), 0);
+
+  const QString modelPath =
+      QDir(tempDir_->path()).filePath(QStringLiteral("医生独立报告.stl"));
+  QVERIFY(QFile::copy(
+      fixturePath(QStringLiteral("third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl")),
+      modelPath));
+  auto sliceAndAssertOneReport = [&](quint64 previousResultId) -> qint64 {
+    // QTest 宏的 FAIL_ACTION 是 `return;`，与返回值 lambda 冲突；改用显式
+    // 失败路径：断言失败时记录并返回 -1（外层 QVERIFY 截停测试）。
+    auto check = [](bool ok, const char *what) {
+      if (!ok)
+        qWarning("[contract] %s", what);
+      return ok;
+    };
+    QSignalSpy imported(project, &ProjectService::loadFinished);
+    if (!check(editor->loadFile(modelPath), "loadFile failed"))
+      return -1;
+    if (!check(QTest::qWaitFor([&] { return !imported.isEmpty(); }, 30000),
+               "import did not complete") ||
+        !check(imported.last().at(0).toBool(), "import reported failure"))
+      return -1;
+    if (!check(QTest::qWaitFor(
+            [&] { return editor->property("modelCount").toInt() == 1; },
+            30000), "modelCount != 1 after load"))
+      return -1;
+    if (!check(QMetaObject::invokeMethod(slice, "startSlicePlate",
+                                         Q_ARG(int, 0)),
+               "startSlicePlate failed"))
+      return -1;
+    if (!check(QTest::qWaitFor(
+            [&] { return doctor->property("reportCount").toInt() >= 1; },
+            60000), "no report published after slice"))
+      return -1;
+    if (!check(ai->property("messages").toList().isEmpty(),
+               "transcript polluted by offline report"))
+      return -1;
+    const QVariantList reports = doctor->property("reports").toList();
+    if (!check(reports.size() == 1, "expected exactly one report"))
+      return -1;
+    const QVariantMap card = reports.last().toMap();
+    if (!check(card.value(QStringLiteral("kind")).toString()
+                   == QStringLiteral("slice_report"), "wrong report kind"))
+      return -1;
+    if (!check(card.value(QStringLiteral("plateIndex")).toInt() == 0,
+               "wrong plate index"))
+      return -1;
+    if (!check(card.value(QStringLiteral("before")).toMap()
+                   .value(QStringLiteral("available")).toBool(),
+               "pre-slice section missing"))
+      return -1;
+    const QVariantMap after = card.value(QStringLiteral("after")).toMap();
+    if (!check(after.value(QStringLiteral("available")).toBool(),
+               "post-slice section missing"))
+      return -1;
+    const quint64 resultId = slice->plateResultId(0);
+    if (previousResultId != 0
+        && !check(resultId != previousResultId,
+                  "re-slice reused the old resultId"))
+      return -1;
+    if (!check(after.value(QStringLiteral("resultId")).toString()
+                   == QString::number(resultId), "resultId mismatch"))
+      return -1;
+    return qint64(resultId);
+  };
+  const qint64 firstResultId = sliceAndAssertOneReport(0);
+  QVERIFY(firstResultId > 0);
+
+  // Cycle 2: 新建工程 → 报告与在途结果一起重置（跨工程零残留）→ 重切产生
+  // 全新周期（新 resultId），旧报告不在存储中。
+  backend_->topbarNewProject();
+  QTRY_COMPARE(editor->property("modelCount").toInt(), 0);
+  QTRY_COMPARE_WITH_TIMEOUT(doctor->property("reportCount").toInt(), 0, 30000);
+  QVERIFY(ai->property("messages").toList().isEmpty());
+  const qint64 secondResultId = sliceAndAssertOneReport(quint64(firstResultId));
+  QVERIFY(secondResultId > 0);
+
+  // 关闭 AI 即关闭并清除对话: a real settings enable (key + unreachable
+  // loopback URL — start() succeeds offline, no request is sent) puts a
+  // runtime banner row into the transcript; disabling then clears it.
+  const QString previousUrl = settings->property("aiBaseUrl").toString();
+  const auto restoreAi = qScopeGuard([&] {
+    settings->setProperty("aiApiKey", QString{});
+    settings->setProperty("aiBaseUrl", previousUrl);
+  });
+  settings->setProperty("aiBaseUrl", QStringLiteral("http://127.0.0.1:9/v1"));
+  settings->setProperty("aiApiKey", QStringLiteral("offline-test-key"));
+  settings->setProperty("aiEnabled", true);
+  QTRY_VERIFY_WITH_TIMEOUT(!ai->property("messages").toList().isEmpty(), 30000);
+  QVERIFY(ai->property("enabled").toBool());
+  settings->setProperty("aiEnabled", false);
+  QTRY_VERIFY_WITH_TIMEOUT(ai->property("messages").toList().isEmpty(), 30000);
+  QVERIFY(!ai->property("enabled").toBool());
+  settings->setProperty("aiBaseUrl", previousUrl);
+
+  // 正常切片界面入口（独立于 AI）：切到 3D 编辑页，浮层按钮打开抽屉。
+  backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+  auto *button = window->findChild<QQuickItem *>(QStringLiteral("sliceDoctorReportsButton"));
+  auto *drawer = window->findChild<QObject *>(QStringLiteral("sliceReportDrawer"));
+  QVERIFY(button && drawer);
+  QTRY_VERIFY(button->isVisible());
+  QVERIFY(clickItemCenter(window, button));
+  QTRY_VERIFY(drawer->property("opened").toBool());
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY(!drawer->property("visible").toBool());
+
+  // Enabled without credentials: the report is still independently reachable.
+  settings->setProperty("aiApiKey", QString{});
+  settings->setProperty("aiBaseUrl", QStringLiteral("https://example.invalid/v1"));
+  settings->setProperty("aiEnabled", true);
+  QTRY_VERIFY(!ai->property("available").toBool());
+  button->forceActiveFocus();
+  QTRY_VERIFY(button->hasActiveFocus());
+  QTest::keyClick(window, Qt::Key_Space);
+  QTRY_VERIFY(drawer->property("opened").toBool());
+
+  // 在当前窗口断言实际委托内容（而非只开抽屉）：报告列表的委托条目来自
+  // reportModel 的 role "entry"，内容与存储中的周期报告一致。
+  auto *reportList = window->findChild<QQuickItem *>(
+      QStringLiteral("sliceDoctorReportList"));
+  QVERIFY(reportList != nullptr);
+  QTRY_COMPARE_WITH_TIMEOUT(reportList->property("count").toInt(), 1, 30000);
+  QVariantList delegateEntries;
+  for (int i = 0; i < 1; ++i) {
+    QQuickItem *delegateItem = nullptr;
+    QVERIFY(QMetaObject::invokeMethod(reportList, "itemAtIndex",
+                                      Q_RETURN_ARG(QQuickItem *, delegateItem),
+                                      Q_ARG(int, i)));
+    QVERIFY(delegateItem != nullptr);
+    const QVariantMap entry =
+        delegateItem->property("entry").toMap();
+    QVERIFY(!entry.isEmpty());
+    delegateEntries.append(entry);
+  }
+  QCOMPARE(delegateEntries.size(), 1);
+  QCOMPARE(delegateEntries.first().toMap()
+               .value(QStringLiteral("kind")).toString(),
+           QStringLiteral("slice_report"));
+  QCOMPARE(delegateEntries.first().toMap()
+               .value(QStringLiteral("plateIndex")).toInt(), 0);
+  QCOMPARE(delegateEntries.first().toMap()
+               .value(QStringLiteral("after")).toMap()
+               .value(QStringLiteral("resultId")).toString(),
+           QString::number(quint64(secondResultId)));
+  QCOMPARE(doctor->property("reportCount").toInt(), 1);
+  QVERIFY(ai->property("messages").toList().isEmpty());
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY(!drawer->property("visible").toBool());
+  QVERIFY2(errors.messages().isEmpty(),
+           qPrintable(errors.messages().join(QStringLiteral(" | "))));
 }
 
 void QmlInteractiveUiTests::filamentCreationUsesEachPrinterChoice()

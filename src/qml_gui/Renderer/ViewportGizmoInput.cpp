@@ -102,6 +102,7 @@ void RhiViewport::resetGizmoDragState()
   m_gizmoAxis = 0;
   m_gizmoDragMode = GizmoMove;
   m_gizmoDragStartT = 0.f;
+  m_gizmoMoveEmittedT = 0.f;
   m_gizmoRotateStartAngle = 0.f;
   m_gizmoDragCenter = {};
 }
