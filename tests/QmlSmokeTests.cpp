@@ -726,7 +726,7 @@ const S1NotifyExpectation kS1NotifyExpectations[] = {
     {"canDeleteSelection", "selectionChanged"},
     {"canSetSelectionPrintable", "selectionChanged"},
     {"canTransformSelection", "selectionChanged"},
-    {"selectedObjectInfoText", "selectionChanged"},
+    {"selectedObjectInfoText", "selectedObjectInfoTextChanged"},
     {"selectedObjectTriangles", "selectionChanged"},
     {"selectedObjectOpenEdges", "selectionChanged"},
     {"selectedObjectRepairedErrors", "selectionChanged"},

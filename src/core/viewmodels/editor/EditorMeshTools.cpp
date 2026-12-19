@@ -533,7 +533,7 @@ QString EditorViewModel::selectedObjectInfoText() const
   if (idx < 0 || !projectService_)
     return {};
 
-  const QString name = projectService_->objectNames().value(idx);
+  const QString name = projectService_->objectDisplayName(idx);
   // Q8(1): read through the memoized getter so the info text tracks the
   // selected object's bbox, not a stale whole-plate value.
   const QVector4D dims = measureDimensions();

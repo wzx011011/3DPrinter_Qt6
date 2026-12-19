@@ -1305,6 +1305,7 @@ void EditorViewModel::rebuildAndNotify()
 EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *sliceService, QObject *parent)
     : QObject(parent), projectService_(projectService), sliceService_(sliceService)
 {
+  connect(this, &EditorViewModel::selectionChanged, this, &EditorViewModel::selectedObjectInfoTextChanged);
   // X6: the scene-tree bridge is created once per VM (sceneTreeModel is a
   // CONSTANT property). It subscribes to the S1 clusters itself; nothing else
   // re-creates it on load/unload (the model rebuilds its node tree off

@@ -389,6 +389,7 @@ BackendContext::BackendContext(QObject *parent)
   notificationViewModel_ = new OWzx::NotificationViewModel(this, this);
   themeViewModel_ = new OWzx::ThemeViewModel(this, this);
   editorViewModel_ = new EditorViewModel(projectService_, sliceService_, this);
+  connect(this, &BackendContext::languageChanged, editorViewModel_, &EditorViewModel::selectedObjectInfoTextChanged);
   editorViewModel_->setSceneRenderStore(sceneRenderStore_);
   // Primitive-size dialog + clone preferences ride the app settings store
   // (upstream app_config: enable_primitive_size_dialog / primitive_size /
@@ -571,7 +572,7 @@ BackendContext::BackendContext(QObject *parent)
   // 初始化提示数据库（对齐上游 HintDatabase::init）
   initHintDatabase();
   connect(this, &BackendContext::languageChanged, this, [this] {
-    refreshHintNotifications(false);
+    refreshLocalizedNotifications(false);
     emit dailyTipChanged();
   });
   m_hintTimer = new QTimer(this);
@@ -843,8 +844,8 @@ BackendContext::BackendContext(QObject *parent)
     // shows them as a notification while the slice continues). Errors keep
     // flowing through sliceFailed above.
     connect(sliceService_, &SliceService::validateWarning, this,
-            [this](const QString &message)
-            { postValidateWarning(message); });
+            [this](const QString &message, const QString &source)
+            { postValidateWarning(message, source); });
     // Per-step slicing warnings (upstream push_slicing_warning_notification).
     connect(sliceService_, &SliceService::sliceStepWarning, this,
             [this](const QString &message, bool serious)

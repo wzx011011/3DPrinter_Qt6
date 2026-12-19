@@ -48,6 +48,11 @@ Item {
     readonly property int leftPanelWidth: root.targetPreviewLeftWidth
     readonly property int rightPanelWidth: root.targetPreviewRightWidth
     readonly property bool hasPreviewData: root.previewVm && root.previewVm.previewReady
+    // Distances from the shell edges, including the AI overlay and layer rail.
+    readonly property real toastRightInset: hasPreviewData ? centerArea.width - rightPanel.x : rightOverlayWidth
+    readonly property real toastBottomInset: hasPreviewData
+        ? centerArea.height - (toolPosition.visible ? toolPosition.y : moveSliderBar.y) : 0
+
     // Express the clear area in canvas coordinates so the shared and
     // standalone viewports use the same projection at any device scale.
     readonly property rect cameraFrame: {
@@ -1175,6 +1180,8 @@ Item {
 
             // preview-10: ToolPosition HUD anchored above the floating move bar.
             ToolPositionTooltip {
+                id: toolPosition
+                objectName: "previewToolPosition"
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: moveSliderBar.top
                 anchors.bottomMargin: 8

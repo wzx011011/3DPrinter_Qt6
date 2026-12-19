@@ -1890,6 +1890,16 @@ int ProjectService::addTextObjectToPlate(const QString &text)
   }
 }
 
+// Only translate untouched generated names. Imported names and user edits
+// are project data, even when they happen to match a primitive label.
+QString ProjectService::objectDisplayName(int index) const
+{
+  const QString name = objectNames_.value(index);
+  if (!name.isEmpty() && primitiveNameKeys_.value(objectStableId(index)) == name)
+    return QCoreApplication::translate("ProjectService", name.toUtf8().constData());
+  return name;
+}
+
 int ProjectService::addPrimitiveToPlate(int type, const std::vector<double> &size)
 {
   // Object display names in OWzx::Primitives::Type order
@@ -1936,6 +1946,7 @@ int ProjectService::addPrimitiveToPlate(int type, const std::vector<double> &siz
     centerInstanceOnCurrentPlate(obj, primInstance);
     int newIdx = int(model_->objects.size()) - 1;
     objectNames_.push_back(QString::fromUtf8(primNames[type]));
+    primitiveNameKeys_.insert(objectStableId(newIdx), objectNames_.last());
     objectModuleNames_.push_back("default");
     objectPrintableStates_.push_back(true);
     objectVisibleStates_.push_back(true);

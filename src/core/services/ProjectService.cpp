@@ -1912,6 +1912,7 @@ bool ProjectService::isAssembleInitialized(int index)
 
 void ProjectService::clearProject()
 {
+  primitiveNameKeys_.clear();
   if (loading_)
     cancelLoad();
   if (m_parametricCadDeserializer)

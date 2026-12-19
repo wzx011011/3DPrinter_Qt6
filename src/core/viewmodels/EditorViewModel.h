@@ -287,7 +287,7 @@ class EditorViewModel final : public QObject, public OWzx::ICadStagingHost
   /// path that can move this bbox re-evaluates the binding.
   Q_PROPERTY(QVector4D measureDimensions READ measureDimensions NOTIFY transformChanged)
   /// 选中对象详细信息文本（对齐上游 Plater::show_object_info）
-  Q_PROPERTY(QString selectedObjectInfoText READ selectedObjectInfoText NOTIFY selectionChanged)
+  Q_PROPERTY(QString selectedObjectInfoText READ selectedObjectInfoText NOTIFY selectedObjectInfoTextChanged)
   /// 选中对象三角面数
   Q_PROPERTY(int selectedObjectTriangles READ selectedObjectTriangles NOTIFY selectionChanged)
   /// 选中对象未修复的非流形边数（对齐上游 TriangleMeshStats::open_edges）
@@ -3065,6 +3065,7 @@ signals:
   // umbrella is deleted once every consumer has migrated (S1 follow-up).
   void transformChanged();
   void selectionChanged();
+  void selectedObjectInfoTextChanged();
   void plateChanged();
   /// MP-THUMB: any plate's thumbnail cache changed (main or picking variant
   /// write landed, or the cache was cleared). The reactive carrier for the

@@ -1263,7 +1263,7 @@ CxDialog {
 
                     Text {
                         Layout.fillWidth: true
-                        text: qsTr("内置纯 C++ 原生 AI 引擎，直连 Anthropic / OpenAI 兼容端点，并通过进程内工具注册表控制软件。破坏性操作会在聊天中弹出确认卡。")
+                        text: qsTr("可连接兼容 Anthropic 或 OpenAI 的服务，也可使用本机 CLI。聊天助手会在执行破坏性操作前请你确认。")
                         color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                         Layout.bottomMargin: 8
@@ -1440,7 +1440,7 @@ CxDialog {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: qsTr("可选的 127.0.0.1 MCP 服务器供 Claude Code / Cursor 等外部客户端接入，仅监听本机并使用随机 Token 鉴权；内置 AI 聊天直接在进程内执行，无需安装任何外部组件。")
+                        text: qsTr("Claude Code、Cursor 等外部客户端可通过本机 MCP 服务连接。服务仅监听 127.0.0.1，使用随机令牌验证身份。内置聊天无需此服务。")
                         color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                     }

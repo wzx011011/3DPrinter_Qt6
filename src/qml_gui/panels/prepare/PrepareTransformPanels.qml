@@ -643,6 +643,7 @@ Item {
 
                 Label {
                     anchors.verticalCenter: parent.verticalCenter
+                    objectName: "selectedObjectInfoLabel"
                     text: root.editorVm ? root.editorVm.selectedObjectInfoText : ""
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontSizeSM

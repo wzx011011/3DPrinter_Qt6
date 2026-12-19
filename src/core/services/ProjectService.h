@@ -432,6 +432,7 @@ public:
 
   /// 返回已加载的模型对象名称列表
   Q_INVOKABLE QStringList objectNames() const;
+  QString objectDisplayName(int index) const;
   Q_INVOKABLE QStringList plateNames() const;
   Q_INVOKABLE QString objectModuleName(int index) const;
   Q_INVOKABLE bool setCurrentPlateIndex(int index);
@@ -1850,6 +1851,7 @@ private:
   };
   mutable std::map<const Slic3r::ModelVolume *, GrooveRaycastEntry> m_grooveRaycastCache;
   QStringList objectNames_;
+  QHash<quint64, QString> primitiveNameKeys_;
   QStringList objectModuleNames_;
   QList<bool> objectPrintableStates_;
   QList<bool> objectVisibleStates_;

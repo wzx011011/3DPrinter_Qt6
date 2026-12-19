@@ -1259,7 +1259,7 @@
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="1501" />
             <source>Calibration Center</source>
-            <translation>キャリブレーション 中央</translation>
+            <translation>キャリブレーションセンター</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="1506" />
@@ -1279,7 +1279,7 @@
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="1527" />
             <source>Hardware calibration pending</source>
-            <translation>Hardware キャリブレーション pending</translation>
+            <translation>ハードウェアのキャリブレーション待ち</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="1536" />
@@ -1508,7 +1508,7 @@
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendContext.cpp" line="709" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="642" />
             <source>导出完成</source>
-            <translation>エクスポート 完了</translation>
+            <translation>エクスポート完了</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendContext.cpp" line="711" />
@@ -1523,7 +1523,7 @@
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendContext.cpp" line="718" />
             <source>导入完成</source>
-            <translation>インポート 完了</translation>
+            <translation>インポート完了</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendContext.cpp" line="720" />
@@ -1543,22 +1543,22 @@
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendContext.cpp" line="776" />
             <source>切片已取消</source>
-            <translation>スライス中 cancelled</translation>
+            <translation>スライスをキャンセルしました</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendContext.cpp" line="778" />
             <source>切片失败</source>
-            <translation>スライス中 失敗</translation>
+            <translation>スライスに失敗しました</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendContext.cpp" line="792" />
             <source>切片警告</source>
-            <translation>スライス 警告</translation>
+            <translation>スライス時の警告</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendContext.cpp" line="824" />
             <source>导出已取消</source>
-            <translation>エクスポート cancelled</translation>
+            <translation>エクスポートをキャンセルしました</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendContext.cpp" line="826" />
@@ -1631,17 +1631,17 @@
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="407" />
             <source>正在取消切片...</source>
-            <translation>Cancelling スライス中…</translation>
+            <translation>スライスをキャンセル中…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="416" />
             <source>正在取消导出...</source>
-            <translation>Cancelling エクスポート…</translation>
+            <translation>エクスポートをキャンセル中…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="425" />
             <source>正在取消导入...</source>
-            <translation>Cancelling インポート…</translation>
+            <translation>インポートをキャンセル中…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="606" />
@@ -1651,7 +1651,7 @@
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="608" />
             <source>正在切片... %1%</source>
-            <translation>Slicing... %1%</translation>
+            <translation>スライス中… %1%</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="609" />
@@ -1662,57 +1662,57 @@
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="627" />
             <source>切片完成</source>
-            <translation>スライス中 完了</translation>
+            <translation>スライス完了</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="628" />
             <source>切片已完成，可以预览或导出 G-code</source>
-            <translation>スライス中 complete. あなた できます プレビュー または エクスポート  G-code.</translation>
+            <translation>G-code をプレビューまたはエクスポートできます。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="641" />
             <source>已导出到: %1</source>
-            <translation>エクスポート済み へ: %1</translation>
+            <translation>%1 にエクスポートしました</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="650" />
             <source>导出中</source>
-            <translation>Exporting</translation>
+            <translation>エクスポート中</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="651" />
             <source>正在导出 G-code...</source>
-            <translation>Exporting G-code...</translation>
+            <translation>G-code をエクスポート中…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="680" />
             <source>导入中</source>
-            <translation>Importing</translation>
+            <translation>インポート中</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="682" />
             <source>正在导入... %1%</source>
-            <translation>Importing… %1%</translation>
+            <translation>インポート中… %1%</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="693" />
             <source>工作区警告</source>
-            <translation>Workspace 警告</translation>
+            <translation>作業領域の警告</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="699" />
             <source>工作区错误</source>
-            <translation>Workspace エラー</translation>
+            <translation>作業領域のエラー</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="705" />
             <source>验证错误</source>
-            <translation>Validation エラー</translation>
+            <translation>検証エラー</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="710" />
             <source>验证警告</source>
-            <translation>Validation 警告</translation>
+            <translation>検証時の警告</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="720" />
@@ -2485,7 +2485,7 @@
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/CalibrationPage.qml" line="218" />
             <source>Calibration Center</source>
-            <translation>キャリブレーション 中央</translation>
+            <translation>キャリブレーションセンター</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/CalibrationPage.qml" line="246" />
@@ -2500,22 +2500,22 @@
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/CalibrationPage.qml" line="272" />
             <source>Slice Calibration</source>
-            <translation>スライス キャリブレーション</translation>
+            <translation>スライス調整</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/CalibrationPage.qml" line="273" />
             <source>Hardware Calibration</source>
-            <translation>Hardware キャリブレーション</translation>
+            <translation>ハードウェア調整</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/CalibrationPage.qml" line="336" />
             <source>HARDWARE CALIBRATION</source>
-            <translation>HARDWARE キャリブレーション</translation>
+            <translation>ハードウェア調整</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/CalibrationPage.qml" line="336" />
             <source>SLICE CALIBRATION</source>
-            <translation>スライス キャリブレーション</translation>
+            <translation>スライス調整</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/CalibrationPage.qml" line="477" />
@@ -7159,7 +7159,7 @@ Note: ノズル 温度, ベッド 温度 と 最大 volumetric 速度 significan
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/ErrorToast.qml" line="531" />
             <source>不再提示</source>
-            <translation>Don't 表示 again</translation>
+            <translation>今後表示しない</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/ErrorToast.qml" line="551" />
@@ -7184,12 +7184,12 @@ Note: ノズル 温度, ベッド 温度 と 最大 volumetric 速度 significan
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/ErrorToast.qml" line="612" />
             <source>已复制</source>
-            <translation>Copied</translation>
+            <translation>コピーしました</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/ErrorToast.qml" line="612" />
             <source>复制详情</source>
-            <translation>コピー Details</translation>
+            <translation>詳細をコピー</translation>
         </message>
         <message>
             <source>更多</source>
@@ -11106,37 +11106,37 @@ Instead の considering それら として multiple オブジェクト, should 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="47" />
             <source>精度</source>
-            <translation>Precision</translation>
+            <translation>精度</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="48" />
             <source>熨烫</source>
-            <translation>Ironing</translation>
+            <translation>アイロニング</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="49" />
             <source>Z 层抗锯齿</source>
-            <translation>Z Anti-Aliasing</translation>
+            <translation>Z 軸のアンチエイリアス</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="50" />
             <source>墙生成器</source>
-            <translation>壁 Generator</translation>
+            <translation>壁の生成方式</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="51" />
             <source>墙壁和表面</source>
-            <translation>Walls と Surfaces</translation>
+            <translation>壁と表面</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="52" />
             <source>搭桥</source>
-            <translation>Bridging</translation>
+            <translation>ブリッジ</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="53" />
             <source>悬垂</source>
-            <translation>Overhang</translation>
+            <translation>オーバーハング</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="54" />
@@ -11146,7 +11146,7 @@ Instead の considering それら として multiple オブジェクト, should 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="55" />
             <source>顶部/底部外壳</source>
-            <translation>上部/Bottom Shell</translation>
+            <translation>上面と底面のシェル</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="56" />
@@ -11166,12 +11166,12 @@ Instead の considering それら として multiple オブジェクト, should 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="59" />
             <source>其他层速度</source>
-            <translation>その他 レイヤー 速度</translation>
+            <translation>その他のレイヤーの速度</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="60" />
             <source>悬垂速度</source>
-            <translation>Overhang 速度</translation>
+            <translation>オーバーハング速度</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="61" />
@@ -11186,12 +11186,12 @@ Instead の considering それら として multiple オブジェクト, should 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="63" />
             <source>结点偏差</source>
-            <translation>Node Deviation</translation>
+            <translation>接合部の偏差</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="64" />
             <source>抖动（XY轴）</source>
-            <translation>Jitter (XY)</translation>
+            <translation>ジャーク (XY)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="65" />
@@ -11206,37 +11206,37 @@ Instead の considering それら として multiple オブジェクト, should 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="67" />
             <source>支撑耗材</source>
-            <translation>サポート フィラメント</translation>
+            <translation>サポート用フィラメント</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="68" />
             <source>支撑熨烫</source>
-            <translation>サポート Ironing</translation>
+            <translation>サポートのアイロニング</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="69" />
             <source>树状支撑</source>
-            <translation>Tree サポート</translation>
+            <translation>ツリーサポート</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="70" />
             <source>擦拭塔</source>
-            <translation>ワイプ Tower</translation>
+            <translation>ワイプタワー</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="71" />
             <source>特征用耗材</source>
-            <translation>機能 フィラメント</translation>
+            <translation>造形部位別のフィラメント</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="72" />
             <source>Ooze 预防</source>
-            <translation>Ooze Prevention</translation>
+            <translation>樹脂の垂れ防止</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="73" />
             <source>换料冲刷选项</source>
-            <translation>フラッシュ オプション</translation>
+            <translation>フラッシュ設定</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="74" />
@@ -11251,22 +11251,22 @@ Instead の considering それら として multiple オブジェクト, should 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="76" />
             <source>特殊模式</source>
-            <translation>Special モード</translation>
+            <translation>特殊モード</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="77" />
             <source>绒毛表面</source>
-            <translation>Fuzzy 表面</translation>
+            <translation>ファジースキン</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="78" />
             <source>G-code 输出</source>
-            <translation>G-code Output</translation>
+            <translation>G-code 出力</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="79" />
             <source>插件配置</source>
-            <translation>プラグイン 構成</translation>
+            <translation>後処理スクリプト</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="198" />
@@ -11286,22 +11286,22 @@ Instead の considering それら として multiple オブジェクト, should 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="201" />
             <source>钱/时</source>
-            <translation>Cost/hr</translation>
+            <translation>費用/時</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="201" />
             <source>金额/kg</source>
-            <translation>Cost/kg</translation>
+            <translation>費用/kg</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="297" />
             <source>继承</source>
-            <translation>Inherit</translation>
+            <translation>継承</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="299" />
             <source>多值</source>
-            <translation>Multi-value</translation>
+            <translation>複数の値</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="301" />
@@ -11321,7 +11321,7 @@ Instead の considering それら として multiple オブジェクト, should 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="752" />
             <source>未定义</source>
-            <translation>Undefined</translation>
+            <translation>未定義</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="859" />
@@ -11356,7 +11356,7 @@ Instead の considering それら として multiple オブジェクト, should 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/OptionRow.qml" line="1021" />
             <source>编辑热床形状…</source>
-            <translation>編集 ベッド 形状…</translation>
+            <translation>ベッド形状を編集…</translation>
         </message>
         <message>
             <source>Default</source>
@@ -11396,11 +11396,11 @@ Instead の considering それら として multiple オブジェクト, should 
         </message>
         <message>
             <source>Top shell layers</source>
-            <translation>上部シェル層数</translation>
+            <translation>上面シェルの層数</translation>
         </message>
         <message>
             <source>Bottom shell layers</source>
-            <translation>下部シェル層数</translation>
+            <translation>底面シェルの層数</translation>
         </message>
         <message>
             <source>Sparse infill density</source>
@@ -12119,7 +12119,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="62" />
             <source>点击“检查更新”获取最新版本信息。</source>
-            <translation>クリック '確認 用 更新' へ get  latest バージョン info.</translation>
+            <translation>「更新を確認」で最新バージョンを確認できます。</translation>
         </message>
         <message>
             <source>通道决定检查筛选：稳定版只比较正式发布版本；测试版和开发版优先选取预发布版本，无可选预发布时按最新正式发布提示。结果以每次检查的实际返回为准。</source>
@@ -12204,7 +12204,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="235" />
             <source>添加原始体时询问尺寸</source>
-            <translation>Ask 用 サイズ とき adding  プリミティブ</translation>
+            <translation>プリミティブの追加時に寸法を確認</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="247" />
@@ -12239,12 +12239,12 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="307" />
             <source>定期备份</source>
-            <translation>Periodic Backup</translation>
+            <translation>定期バックアップ</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="312" />
             <source>每</source>
-            <translation>毎</translation>
+            <translation>間隔</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="322" />
@@ -12254,7 +12254,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="329" />
             <source>开启后，每 N 分钟将未保存的项目快照写入应用数据 backup 目录（上游为秒级崩溃备份；本版本为分钟级定期备份）。</source>
-            <translation>とき enabled, writes  snapshot の unsaved projects へ  app データ backup ディレクトリ every N minutes (upstream  second-level crash backups; この バージョン  minute-level periodic backups).</translation>
+            <translation>指定した間隔で、未保存のプロジェクトをアプリデータの「backup」フォルダーに保存します。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="341" />
@@ -12264,27 +12264,27 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="353" />
             <source>导入 STEP 文件时显示选项</source>
-            <translation>表示 オプション とき importing ステップ ファイル</translation>
+            <translation>STEP 読み込み時に設定を表示</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="361" />
             <source>STEP 导入：线性偏差</source>
-            <translation>ステップ インポート: Linear Deflection</translation>
+            <translation>STEP の距離偏差</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="374" />
             <source>STEP 导入：角度偏差</source>
-            <translation>ステップ インポート: Angular Deflection</translation>
+            <translation>STEP の角度偏差</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="386" />
             <source>STEP 导入：拆分为多个对象</source>
-            <translation>ステップ インポート: 分割 に Multiple オブジェクト</translation>
+            <translation>STEP を複数のオブジェクトに分割</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="395" />
             <source>偏差越小网格质量越高，但处理时间更长。作为导入对话框的默认值；关闭导入对话框时直接使用。</source>
-            <translation>Smaller deviation gives  better メッシュ ただし かかります longer へ process. 使用済み として  デフォルト で  インポート ダイアログ; applied directly とき  ダイアログ です closed.</translation>
+            <translation>偏差を小さくするとメッシュが精細になりますが、処理時間が長くなります。読み込み設定を表示しない場合もこの初期値を使います。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="406" />
@@ -12294,7 +12294,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="413" />
             <source>配置通知的显示方式和自动消失行为。通知将在切片完成、导出等操作时弹出。</source>
-            <translation>通知の表示方法と自動非表示動作を設定します。通知はスライス完了やエクスポートなどで表示されます。</translation>
+            <translation>スライスやエクスポート時の通知と、通知が消えるまでの時間を設定します。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="421" />
@@ -12314,7 +12314,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="451" />
             <source>关闭后将不再显示切片进度弹窗，切片完成后仍会通知。</source>
-            <translation>閉じる后将不再显示スライス進行状況弹窗，スライス完了后仍会通知。</translation>
+            <translation>オフにすると、進捗は表示せずスライス完了時のみ通知します。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="458" />
@@ -12324,7 +12324,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="477" />
             <source>区域、云同步和设备上传依赖未迁移的网络服务，当前不可用。</source>
-            <translation>Regions, クラウド sync と デバイス アップロード depend オン unmigrated ネットワーク services と です 現在 unavailable.</translation>
+            <translation>地域設定、クラウド同期、デバイスへのアップロードは現在利用できません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="492" />
@@ -12339,7 +12339,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="499" />
             <source>浅色</source>
-            <translation>Light</translation>
+            <translation>ライト</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="518" />
@@ -12359,12 +12359,12 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="546" />
             <source>变暗下层</source>
-            <translation>Dim Lower レイヤー</translation>
+            <translation>下のレイヤーを暗くする</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="550" />
             <source>在切片预览中拖动层滑块时，将当前层之下的各层渲染为变暗状态，仅当前查看的层保持全亮。</source>
-            <translation>とき dragging  レイヤー slider で  スライス プレビュー, render レイヤー below  現在 1つ dimmed, keeping のみ  viewed レイヤー fully bright.</translation>
+            <translation>プレビューのスライダーを動かすと、選択したレイヤーより下が暗くなり、現在のレイヤーだけが明るく表示されます。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="563" />
@@ -12379,12 +12379,12 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="610" />
             <source>快捷键列表与《键盘快捷键》总览对话框同源渲染；部分快捷键仅在特定页面生效。</source>
-            <translation> shortcut リスト と  Keyboard Shortcuts overview ダイアログ です rendered から  同じ ソース; some shortcuts のみ work オン specific pages.</translation>
+            <translation>「キーボードショートカット」と同じ一覧です。一部の操作は特定のページでのみ有効です。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="632" />
             <source>%1 快捷键</source>
-            <translation>%1 Shortcuts</translation>
+            <translation>%1 のショートカット</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="672" />
@@ -12419,12 +12419,12 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="737" />
             <source>相机设置</source>
-            <translation>Camera 設定</translation>
+            <translation>カメラ設定</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="742" />
             <source>相机风格</source>
-            <translation>Camera Style</translation>
+            <translation>カメラの操作方法</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="744" />
@@ -12439,22 +12439,22 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="751" />
             <source>缩放到鼠标位置</source>
-            <translation>Zoom へ Mouse Position</translation>
+            <translation>ポインターの位置にズーム</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="756" />
             <source>自由相机</source>
-            <translation>Free Camera</translation>
+            <translation>フリーカメラ</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="761" />
             <source>反转滚轮缩放</source>
-            <translation>Invert wheel zoom</translation>
+            <translation>ホイールのズーム方向を反転</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="766" />
             <source>自动上传需要设备网络通道，当前不可用。</source>
-            <translation>自動 アップロード 必要です  デバイス ネットワーク channel, 現在 unavailable.</translation>
+            <translation>デバイスへの自動アップロードは現在利用できません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="780" />
@@ -12499,7 +12499,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="844" />
             <source>检查中…</source>
-            <translation>Checking…</translation>
+            <translation>確認中…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="844" />
@@ -12509,12 +12509,12 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="864" />
             <source>账号、隐私和云端备份依赖云服务，当前不可用。</source>
-            <translation>アカウント, privacy と クラウド backup depend オン クラウド services と です 現在 unavailable.</translation>
+            <translation>アカウント、プライバシー、クラウドバックアップに必要なクラウドサービスは現在利用できません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="887" />
             <source>工具与设备对话框</source>
-            <translation>Tools と デバイス ダイアログ</translation>
+            <translation>ツールとデバイス</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="894" />
@@ -12529,27 +12529,27 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="902" />
             <source>插件管理…</source>
-            <translation>プラグイン Management…</translation>
+            <translation>プラグイン管理…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="906" />
             <source>精简模式…</source>
-            <translation>ライト モード…</translation>
+            <translation>シンプルモード…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="910" />
             <source>擦料塔…</source>
-            <translation>ワイプ Tower…</translation>
+            <translation>ワイプタワー…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="918" />
             <source>网络测试…</source>
-            <translation>ネットワーク テスト…</translation>
+            <translation>ネットワークテスト…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="922" />
             <source>设备排错…</source>
-            <translation>デバイス Troubleshooting…</translation>
+            <translation>デバイス診断…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="929" />
@@ -12559,12 +12559,12 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="941" />
             <source>撤销栈上限</source>
-            <translation>元に戻す栈上限</translation>
+            <translation>取り消し回数の上限</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="966" />
             <source>设置撤销/重做的历史记录上限。值越大可回退的操作越多，但占用更多内存。</source>
-            <translation>設定元に戻す/やり直し的履歴記録上限。值越大可回退的操作越多，但占用更多内存。</translation>
+            <translation>保存する履歴を増やすと、より多くの操作を取り消せますが、メモリ使用量も増えます。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="983" />
@@ -12584,7 +12584,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1009" />
             <source>开发者模式控制本分类的显隐；下方各项当前仅持久化，尚未接入运行时。</source>
-            <translation>Developer モード controls  visibility の この category;  items below です 現在 のみ persisted と ではありません まだ wired へ runtime.</translation>
+            <translation>この項目は開発者モードで表示されます。以下の設定は保存されますが、まだ動作には反映されません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1019" />
@@ -12643,8 +12643,8 @@ This permanently removes the plugin folder.</source>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1102" />
-            <source>内置纯 C++ 原生 AI 引擎，直连 Anthropic / OpenAI 兼容端点，并通过进程内工具注册表控制软件。破坏性操作会在聊天中弹出确认卡。</source>
-            <translation> 組み込み pure C++ native AI engine connects directly へ Anthropic / OpenAI-compatible endpoints と controls  app through  in-process ツール registry. Destructive operations pop up  confirmation card で  chat.</translation>
+            <source>可连接兼容 Anthropic 或 OpenAI 的服务，也可使用本机 CLI。聊天助手会在执行破坏性操作前请你确认。</source>
+            <translation>Anthropic または OpenAI 互換のサービスやローカル CLI を使えます。データを削除するなどの操作を行う前に、チャットで確認を求めます。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1111" />
@@ -12674,17 +12674,17 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1152" />
             <source>API 端点</source>
-            <translation>API Endpoint</translation>
+            <translation>API エンドポイント</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1164" />
             <source>本地控制端口</source>
-            <translation>ローカル control port</translation>
+            <translation>ローカル制御ポート</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1173" />
-            <source>可选的 127.0.0.1 MCP 服务器供 Claude Code / Cursor 等外部客户端接入，仅监听本机并使用随机 Token 鉴权；内置 AI 聊天直接在进程内执行，无需安装任何外部组件。</source>
-            <translation> optional 127.0.0.1 MCP server lets 外部 clients such として Claude コード / Cursor 接続; それ listens ローカルで のみ と 使用します  random token 用 authentication.  組み込み AI chat runs in-process と 必要です なし 外部 components.</translation>
+            <source>Claude Code、Cursor 等外部客户端可通过本机 MCP 服务连接。服务仅监听 127.0.0.1，使用随机令牌验证身份。内置聊天无需此服务。</source>
+            <translation>Claude Code や Cursor などの外部クライアントは MCP サーバーに接続できます。127.0.0.1 でのみ接続を受け付け、ランダムなトークンで認証します。内蔵チャットには不要です。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1190" />
@@ -17684,7 +17684,7 @@ Note: 後 closing この ダイアログ,  newly 変更済み プリセット �
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/PreviewViewModel.cpp" line="424" />
             <source>正在切片，预览将在切片完成后更新</source>
-            <translation>スライス中;  プレビュー します 更新 とき スライス中 completes</translation>
+            <translation>スライスが完了するとプレビューが更新されます。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/PreviewViewModel.cpp" line="426" />
@@ -22014,42 +22014,42 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="83" />
             <source>Precision</source>
-            <translation>Precision</translation>
+            <translation>精度</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="84" />
             <source>Ironing</source>
-            <translation>Ironing</translation>
+            <translation>アイロニング</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="85" />
             <source>Wall generator</source>
-            <translation>壁 generator</translation>
+            <translation>壁の生成方式</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="86" />
             <source>Walls and surfaces</source>
-            <translation>Walls と surfaces</translation>
+            <translation>壁と表面</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="87" />
             <source>Bridging</source>
-            <translation>Bridging</translation>
+            <translation>ブリッジ</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="88" />
             <source>Overhangs</source>
-            <translation>Overhangs</translation>
+            <translation>オーバーハング</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="89" />
             <source>Walls</source>
-            <translation>Walls</translation>
+            <translation>壁</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="90" />
             <source>Top/bottom shells</source>
-            <translation>上部/bottom shells</translation>
+            <translation>上面と底面のシェル</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="91" />
@@ -22069,12 +22069,12 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="94" />
             <source>Other layers speed</source>
-            <translation>その他 レイヤー 速度</translation>
+            <translation>その他のレイヤーの速度</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="95" />
             <source>Overhang speed</source>
-            <translation>Overhang 速度</translation>
+            <translation>オーバーハング速度</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="96" />
@@ -22089,7 +22089,7 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="98" />
             <source>Jerk(XY)</source>
-            <translation>Jerk(XY)</translation>
+            <translation>ジャーク (XY)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="99" />
@@ -22099,32 +22099,32 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="100" />
             <source>Support filament</source>
-            <translation>サポート フィラメント</translation>
+            <translation>サポート用フィラメント</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="101" />
             <source>Tree supports</source>
-            <translation>Tree supports</translation>
+            <translation>ツリーサポート</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="102" />
             <source>Prime tower</source>
-            <translation>Prime tower</translation>
+            <translation>ワイプタワー</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="103" />
             <source>Filament for Features</source>
-            <translation>フィラメント 用 Features</translation>
+            <translation>造形部位別のフィラメント</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="104" />
             <source>Ooze prevention</source>
-            <translation>Ooze prevention</translation>
+            <translation>樹脂の垂れ防止</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="105" />
             <source>Flush options</source>
-            <translation>フラッシュ オプション</translation>
+            <translation>フラッシュ設定</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="106" />
@@ -22139,17 +22139,17 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="108" />
             <source>Special mode</source>
-            <translation>Special モード</translation>
+            <translation>特殊モード</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="109" />
             <source>G-code output</source>
-            <translation>G-code output</translation>
+            <translation>G-code 出力</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="110" />
             <source>Post-processing Scripts</source>
-            <translation>Post-processing Scripts</translation>
+            <translation>後処理スクリプト</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/SettingsDialog.qml" line="111" />
@@ -26885,7 +26885,7 @@ ABS など反りやすい材料を使うときは、ヒートベッドの温度�
 Orca will automatically cap the jerk speed to ensure it doesn't surpass the printer's capabilities.
 You can adjust the maximum jerk setting in your printer's configuration to get higher speeds.</source>
             <translation>Jerk設定がプリンターの最大Jerk (machine_max_jerk_x/machine_max_jerk_y) を超えています。
-Orcaはプリンターの能力を超えないよう、Jerk速度を自動的に制限します。
+EmberSliceはプリンターの能力を超えないよう、Jerk速度を自動的に制限します。
 より高い速度を得るには、プリンター設定で最大Jerkの値を調整してください。</translation>
         </message>
         <message>
@@ -26893,7 +26893,7 @@ Orcaはプリンターの能力を超えないよう、Jerk速度を自動的に
 Orca will automatically cap the junction deviation to ensure it doesn't surpass the printer's capabilities.
 You can adjust the machine_max_junction_deviation value in your printer's configuration to get higher limits.</source>
             <translation>接合偏差設定がプリンターの最大値 (machine_max_junction_deviation) を超えています。
-Orcaはプリンターの能力を超えないよう、接合偏差を自動的に制限します。
+EmberSliceはプリンターの能力を超えないよう、接合偏差を自動的に制限します。
 より高い上限を得るには、プリンター設定でmachine_max_junction_deviationの値を調整してください。</translation>
         </message>
         <message>
@@ -26901,7 +26901,7 @@ Orcaはプリンターの能力を超えないよう、接合偏差を自動的�
 Orca will automatically cap the acceleration speed to ensure it doesn't surpass the printer's capabilities.
 You can adjust the machine_max_acceleration_extruding value in your printer's configuration to get higher speeds.</source>
             <translation>加速度設定がプリンターの最大加速度 (machine_max_acceleration_extruding) を超えています。
-Orcaはプリンターの能力を超えないよう、加速度を自動的に制限します。
+EmberSliceはプリンターの能力を超えないよう、加速度を自動的に制限します。
 より高い速度を得るには、プリンター設定でmachine_max_acceleration_extrudingの値を調整してください。</translation>
         </message>
         <message>
@@ -26909,7 +26909,7 @@ Orcaはプリンターの能力を超えないよう、加速度を自動的に�
 Orca will automatically cap the travel acceleration speed to ensure it doesn't surpass the printer's capabilities.
 You can adjust the machine_max_acceleration_travel value in your printer's configuration to get higher speeds.</source>
             <translation>移動加速度の設定がプリンターの最大移動加速度 (machine_max_acceleration_travel) を超えています。
-Orcaはプリンターの能力を超えないよう、移動加速度を自動的に制限します。
+EmberSliceはプリンターの能力を超えないよう、移動加速度を自動的に制限します。
 より高い速度を得るには、プリンター設定でmachine_max_acceleration_travelの値を調整してください。</translation>
         </message>
     </context>

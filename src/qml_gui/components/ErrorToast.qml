@@ -89,14 +89,9 @@ Item {
     anchors.right: parent.right
     anchors.rightMargin: Theme.insetMD + rightClearWidth
     anchors.bottomMargin: Theme.insetMD + bottomClearHeight
-    Behavior on anchors.rightMargin { NumberAnimation { duration: Theme.motionNormal; easing.type: Theme.easingStandard } }
-    Behavior on anchors.bottomMargin { NumberAnimation { duration: Theme.motionNormal; easing.type: Theme.easingStandard } }
-    // Size from the column itself, NOT childrenRect: the column is anchored
-    // right/bottom, so its x/y depend on root.width/height and a childrenRect
-    // binding loops (the startup "Binding loop detected for width/height").
-    // The column's own implicit size comes from the fixed-width entries only.
-    width: toastColumn.width
-    height: toastColumn.height
+    // Follow moving controls synchronously during page and sidebar changes.
+    width: Math.min(450, Math.max(0, parent.width - anchors.rightMargin - Theme.insetMD))
+    height: Math.min(toastColumn.implicitHeight, Math.max(0, parent.height - anchors.bottomMargin - 88))
     z: 200
 
     // U12: system-clipboard bridge for the copy-details buttons. QML exposes
@@ -172,32 +167,30 @@ Item {
         // -- Upstream window geometry (scale 1) ----------------------------
         // Line height = ImGui font size (ImGuiWrapper.hpp:59 m_font_size 18).
         readonly property int lineHeight: 18
-        // m_window_width = m_line_height * 25 (count_spaces :498).
-        readonly property int windowWidth: entry.lineHeight * 25
+        // The shell caps the width at 25 line heights and clears adjacent panels.
+        readonly property int windowWidth: Math.floor(root.width)
         // m_left_indentation (:483 regular, :489-490 block = 32 + line height).
         readonly property int leftIndentation: entry.isBlock ? 32 + entry.lineHeight : entry.lineHeight
         // m_window_width_offset (:495-497 regular, :492-493 block = 90).
         readonly property int windowWidthOffset: entry.isBlock ? 90 : entry.lineHeight * 4
         readonly property int textAreaWidth: entry.windowWidth - entry.windowWidthOffset
-        // Expanded (multiline) state; init() only collapses behind "More" when
-        // the text wraps to more than 6 lines (:603-605).
-        property bool multiline: true
+        readonly property int messageWidth: textAreaWidth - (repeatCount > 1 ? 32 : 0)
+        // Keep preview warnings compact until explicitly expanded. Blocking
+        // errors retain the full upstream presentation.
+        property bool multiline: fullLineCount <= 6
+                                 && !(Backend.currentPage === Backend.tpPreview
+                                      && sev === 2 && fullLineCount > 3)
         readonly property int fullLineCount: measureLabel.lineCount
-        // set_next_window_size (:612-618): multiline uses max(lines, 2) rows.
-        readonly property int lineRows: entry.multiline ? Math.max(entry.fullLineCount, 2) : 2
+        // Completion already has an action row below its message.
+        readonly property int lineRows: entry.multiline
+            ? Math.max(entry.fullLineCount, entry.isSlicingComplete ? 1 : 2) : 2
         // Minimize button: multiline AND more than 3 lines (render :336-338).
         // Block notifications never get one (commented out upstream :431-434).
         readonly property bool minimizeVisible: !entry.isBlock && entry.multiline && entry.fullLineCount > 3
 
-        readonly property bool hasExtraButtons: entry.isHint || entry.isSlicingComplete || entry.requiresConfirm || entry.cancellable
         width: entry.windowWidth
-        // Height = (multiline ? max(lines, 2) : 2) * line_height + 1 * line_height
-        // (set_next_window_size :612-618). Progress bar / action button rows
-        // are Qt6 feature rows on top of the text window (slice-6 sizing).
-        height: (entry.lineRows + 1) * entry.lineHeight
-                + (entry.hasProgress ? 36 : 0)
-                + (entry.hasExtraButtons ? 30 : 0)
-                + (entry.canCopyDetails ? 30 : 0)
+        // Include the actual translated title, buttons, spacing and any link.
+        height: content.implicitHeight + 2 * Theme.insetMD
 
         // -- Colors --------------------------------------------------------
         // m_CurrentColor (use_bbl_theme :224-234): error -> m_ErrorColor,
@@ -230,10 +223,6 @@ Item {
             slideAnim.restart()
             if (!entry.isPersistent)
                 hideTimer.restart()
-            // init() :603-605: default state collapses texts wrapping to more
-            // than 6 lines behind the "More" link.
-            if (entry.fullLineCount > 6)
-                entry.multiline = false
         }
 
         // In-place updates (e.g. slicing progress -> slicing complete) flip
@@ -268,7 +257,7 @@ Item {
         Text {
             id: measureLabel
             visible: false
-            width: entry.textAreaWidth
+            width: entry.messageWidth
             text: modelData.message !== undefined ? modelData.message : ""
             font.pixelSize: Theme.fontSizeMD
             lineHeight: entry.lineHeight
@@ -323,6 +312,7 @@ Item {
             // -- Content column (text starts at m_left_indentation, wraps at
             // window_width - m_window_width_offset) -------------------------
             Column {
+                id: content
                 x: entry.leftIndentation
                 width: entry.textAreaWidth
                 anchors.verticalCenter: parent.verticalCenter
@@ -365,8 +355,8 @@ Item {
                         maximumLineCount: entry.multiline ? 1000 : 2
                         elide: Text.ElideRight
                         width: entry.multiline
-                               ? parent.width
-                               : parent.width - moreLink.width - 4
+                               ? entry.messageWidth
+                               : entry.messageWidth - moreLink.width - 4
                     }
 
                     // "More" expander: collapsed AND more than 2 lines
@@ -374,6 +364,7 @@ Item {
                     // Click re-expands to multiline and the window re-sizes.
                     Text {
                         id: moreLink
+                        objectName: visible ? "toastShowDetails" : ""
                         visible: !entry.multiline && entry.fullLineCount > 2
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
@@ -427,8 +418,8 @@ Item {
 
                         Text {
                             anchors.centerIn: parent
-                            text: "x" + entry.repeatCount
-                            color: Theme.accentDark
+                            text: "×" + entry.repeatCount
+                            color: Theme.textOnAccent
                             font.pixelSize: Theme.fontSizeXS
                             font.bold: true
                         }
@@ -727,17 +718,23 @@ Item {
         }
     }
 
-    Column {
-        id: toastColumn
-        anchors.bottom: parent.bottom
-        anchors.right: parent.right
-        // GAP_WIDTH = 10 between stacked notifications
-        // (NotificationManager.cpp:33, :3145, :3152).
-        spacing: Theme.spacingMD
+    Flickable {
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: toastColumn.implicitHeight
+        clip: true
+        interactive: contentHeight > height
+        boundsBehavior: Flickable.StopAtBounds
 
-        Repeater {
-            model: root.stack
-            delegate: ToastEntry {}
+        Column {
+            id: toastColumn
+            width: parent.width
+            spacing: Theme.spacingMD
+
+            Repeater {
+                model: root.stack
+                delegate: ToastEntry {}
+            }
         }
     }
 }

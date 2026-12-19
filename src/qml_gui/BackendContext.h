@@ -623,7 +623,7 @@ public:
   Q_INVOKABLE void postPlaterWarning(const QString &message);
   Q_INVOKABLE void postPlaterError(const QString &message);
   Q_INVOKABLE void postValidateError(const QString &message);
-  Q_INVOKABLE void postValidateWarning(const QString &message);
+  Q_INVOKABLE void postValidateWarning(const QString &message, const QString &source = {});
   Q_INVOKABLE void postArrangeOngoing(int percent);
 
   /// Post a hint notification aligned with upstream DidYouKnowHint behavior.
@@ -1144,6 +1144,7 @@ private:
     int repeatCount = 1;
     QString message;
     QString title;
+    QString validationSource;
     int severity = 0;                 ///< NotificationLevel
     int type = NotiTypeCustom;         ///< NotificationType
     bool persistent = false; ///< Persistent notifications stay visible until dismissed.
@@ -1251,7 +1252,7 @@ private:
   QTimer *m_backupTimer = nullptr;
   void initHintDatabase();
   QString translatedHint(int index) const;
-  void refreshHintNotifications(bool navigating);
+  void refreshLocalizedNotifications(bool navigating);
   void initFallbackHintDatabase();
   int selectNextHint(bool random = true);
 

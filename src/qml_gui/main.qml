@@ -1853,10 +1853,12 @@ ApplicationWindow {
         // bottom-right chrome of Preview (move bar + rail badges) and
         // Assemble (control bar / info box) instead of covering them.
         ErrorToast {
-            // Preview reserves an 8px inset plus the 38px vertical layer rail.
-            rightClearWidth: ((root.aiEntryEnabled && root.aiChatOpen) ? aiChatPanelLoader.width : 0)
-                             + (Backend.currentPage === Backend.tpPreview ? 46 : 0)
-            bottomClearHeight: Backend.currentPage === Backend.tpPreview ? 84
+            objectName: "notificationToasts"
+            readonly property var preview: Backend.currentPage === Backend.tpPreview && platerLoader.item
+                                           ? platerLoader.item.previewPageRef : null
+            rightClearWidth: preview ? preview.toastRightInset
+                            : (root.aiEntryEnabled && root.aiChatOpen ? aiChatPanelLoader.width : 0)
+            bottomClearHeight: preview ? preview.toastBottomInset
                              : Backend.currentPage === Backend.tp3DEditor && Backend.cadParametricService
                                && Backend.cadParametricService.timelineVisible ? 96
                              : (Backend.currentViewMode === Backend.vmAssembleView

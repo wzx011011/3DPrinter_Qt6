@@ -12687,8 +12687,8 @@ This discards this preset's overrides and uses the global configuration.</transl
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1102" />
-            <source>内置纯 C++ 原生 AI 引擎，直连 Anthropic / OpenAI 兼容端点，并通过进程内工具注册表控制软件。破坏性操作会在聊天中弹出确认卡。</source>
-            <translation>A built-in pure C++ native AI engine connects directly to Anthropic / OpenAI-compatible endpoints and controls the app through an in-process tool registry. Destructive operations pop up a confirmation card in the chat.</translation>
+            <source>可连接兼容 Anthropic 或 OpenAI 的服务，也可使用本机 CLI。聊天助手会在执行破坏性操作前请你确认。</source>
+            <translation>Connect to an Anthropic- or OpenAI-compatible service or use a local CLI. The assistant asks for confirmation in chat before destructive actions.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1111" />
@@ -12727,8 +12727,8 @@ This discards this preset's overrides and uses the global configuration.</transl
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1173" />
-            <source>可选的 127.0.0.1 MCP 服务器供 Claude Code / Cursor 等外部客户端接入，仅监听本机并使用随机 Token 鉴权；内置 AI 聊天直接在进程内执行，无需安装任何外部组件。</source>
-            <translation>An optional 127.0.0.1 MCP server lets external clients such as Claude Code / Cursor connect; it listens locally only and uses a random token for authentication. The built-in AI chat runs in-process and requires no external components.</translation>
+            <source>Claude Code、Cursor 等外部客户端可通过本机 MCP 服务连接。服务仅监听 127.0.0.1，使用随机令牌验证身份。内置聊天无需此服务。</source>
+            <translation>External clients such as Claude Code and Cursor can connect to the optional MCP server. It listens only on 127.0.0.1 and uses a random token. Built-in chat does not require it.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1190" />
@@ -26792,7 +26792,7 @@ When changing filament, flush into supports, objects or infill to reduce waste.<
 Orca will automatically cap the jerk speed to ensure it doesn't surpass the printer's capabilities.
 You can adjust the maximum jerk setting in your printer's configuration to get higher speeds.</source>
             <translation>The jerk setting exceeds the printer's maximum jerk (machine_max_jerk_x/machine_max_jerk_y).
-Orca will automatically cap the jerk speed to ensure it doesn't surpass the printer's capabilities.
+EmberSlice will automatically cap the jerk speed to ensure it doesn't surpass the printer's capabilities.
 You can adjust the maximum jerk setting in your printer's configuration to get higher speeds.</translation>
         </message>
         <message>
@@ -26800,7 +26800,7 @@ You can adjust the maximum jerk setting in your printer's configuration to get h
 Orca will automatically cap the junction deviation to ensure it doesn't surpass the printer's capabilities.
 You can adjust the machine_max_junction_deviation value in your printer's configuration to get higher limits.</source>
             <translation>Junction deviation setting exceeds the printer's maximum value (machine_max_junction_deviation).
-Orca will automatically cap the junction deviation to ensure it doesn't surpass the printer's capabilities.
+EmberSlice will automatically cap the junction deviation to ensure it doesn't surpass the printer's capabilities.
 You can adjust the machine_max_junction_deviation value in your printer's configuration to get higher limits.</translation>
         </message>
         <message>
@@ -26808,7 +26808,7 @@ You can adjust the machine_max_junction_deviation value in your printer's config
 Orca will automatically cap the acceleration speed to ensure it doesn't surpass the printer's capabilities.
 You can adjust the machine_max_acceleration_extruding value in your printer's configuration to get higher speeds.</source>
             <translation>The acceleration setting exceeds the printer's maximum acceleration (machine_max_acceleration_extruding).
-Orca will automatically cap the acceleration speed to ensure it doesn't surpass the printer's capabilities.
+EmberSlice will automatically cap the acceleration speed to ensure it doesn't surpass the printer's capabilities.
 You can adjust the machine_max_acceleration_extruding value in your printer's configuration to get higher speeds.</translation>
         </message>
         <message>
@@ -26816,7 +26816,7 @@ You can adjust the machine_max_acceleration_extruding value in your printer's co
 Orca will automatically cap the travel acceleration speed to ensure it doesn't surpass the printer's capabilities.
 You can adjust the machine_max_acceleration_travel value in your printer's configuration to get higher speeds.</source>
             <translation>The travel acceleration setting exceeds the printer's maximum travel acceleration (machine_max_acceleration_travel).
-Orca will automatically cap the travel acceleration speed to ensure it doesn't surpass the printer's capabilities.
+EmberSlice will automatically cap the travel acceleration speed to ensure it doesn't surpass the printer's capabilities.
 You can adjust the machine_max_acceleration_travel value in your printer's configuration to get higher speeds.</translation>
         </message>
     </context>

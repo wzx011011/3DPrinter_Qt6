@@ -11919,6 +11919,32 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
     QVERIFY(clickItemCenter(window, row(5)));
     QTRY_COMPARE(vm->roleVisibilityMask(), toggled);
     QVERIFY(settings->setProperty("languageIndex", 1));
+    verifySliceToast();
+    bool translatedCompletion = false;
+    for (const auto &value : backend_->notificationStack()) {
+      const auto toast = value.toMap();
+      if (toast.value("type").toInt() == NotiTypeSlicingProgress) {
+        QCOMPARE(toast.value("title").toString(), QStringLiteral("Slicing complete"));
+        translatedCompletion = true;
+      }
+      const auto text = toast.value("message").toString();
+      if (text.contains("machine_max_acceleration_extruding")) {
+        QVERIFY(text.contains("maximum acceleration"));
+        QVERIFY(!text.contains("Orca"));
+      }
+    }
+    QVERIFY(translatedCompletion);
+    auto *stack = namedVisualChild(window->contentItem(), "notificationToasts");
+    QVERIFY(stack && stack->isVisible());
+    QTRY_VERIFY(rect(stack).height() > 0 && window->contentItem()->boundingRect().contains(rect(stack)));
+    const auto verifyClearance = [&] {
+      for (const char *name : {"previewLegend", "previewToolPosition", "previewMoveBar"}) {
+        auto *control = namedVisualChild(window->contentItem(), name);
+        QVERIFY2(control, name);
+        QTRY_VERIFY2(!control->isVisible() || !rect(stack).intersects(rect(control)), name);
+      }
+    };
+    verifyClearance();
     QTRY_VERIFY(fits(5, QStringLiteral("Internal solid infill")) && fits(16, QStringLiteral("Internal bridge")));
     QTRY_VERIFY(selectionMatches());
     QVERIFY(config->mergedConfigValues() == merged);
@@ -11953,6 +11979,14 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
       QTRY_VERIFY(previous->property("selected").toBool() && rect(strip).contains(rect(previous).center()));
       if (native)
         capture(QStringLiteral("plate-b-narrow"));
+      const auto compactHeight = stack->height();
+      auto *more = namedVisualChild(stack, "toastShowDetails");
+      QVERIFY(more && more->isVisible());
+      QVERIFY(clickItemCenter(window, more));
+      QTRY_VERIFY(stack->height() > compactHeight);
+      verifyClearance();
+      if (native)
+        capture(QStringLiteral("plate-b-expanded"));
     }
     QCOMPARE(vm->roleVisibilityMask(), toggled);
     QCOMPARE(row(5)->property("checked").toBool(), toggled.at(5).toBool());
@@ -14755,6 +14789,7 @@ void QmlInteractiveUiTests::runVisualAcceptanceMatrix(QQuickWindow *window)
   // 5) Long-translation stress (zh / en / de / fr) at 1100x720 and 1440x900
   switchThemeVerified(QStringLiteral("light"), 1);
   for (const auto &lang : languages) {
+    editor->selectObject(0);
     switchLanguageVerified(lang.second);
     for (const QSize &sz : {QSize(1100, 720), QSize(1440, 900)}) {
       window->resize(sz);
@@ -14763,6 +14798,17 @@ void QmlInteractiveUiTests::runVisualAcceptanceMatrix(QQuickWindow *window)
                                QPair<QString, int>{QStringLiteral("multidevice"), backend_->property("tpMultiDevice").toInt()},
                                QPair<QString, int>{QStringLiteral("calibration"), backend_->property("tpCalibration").toInt()}}) {
         switchPageVerified(page.second, 0);
+        if (page.first == "prepare") {
+          auto *summary = namedVisualChild(window->contentItem(), "selectedObjectInfoLabel");
+          QVERIFY(summary && summary->isVisible());
+          const auto cube = QCoreApplication::translate("ProjectService", "立方体");
+          const auto faces = QCoreApplication::translate("EditorViewModel", "%1 个三角面").arg(12);
+          QCOMPARE(editor->selectedObjectInfoText().section(" | ", 0, 0), cube);
+          QTRY_COMPARE(summary->property("text").toString(), editor->selectedObjectInfoText());
+          QVERIFY(summary->property("text").toString().contains(faces));
+          if (lang.second != 0)
+            QVERIFY(!summary->property("text").toString().contains(QStringLiteral("个三角面")));
+        }
         for (auto *action : {"prepareSliceButton", "prepareExportGcodeButton"}) {
           auto *group = window->findChild<QQuickItem *>(QLatin1String(action));
           QVERIFY2(group && group->isVisible(), action);

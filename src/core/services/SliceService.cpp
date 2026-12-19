@@ -187,7 +187,7 @@ double filamentLengthMm(const QString &label)
 
 // Print::validate translates before it formats and combines warnings.
 // Keep the motion-limit messages discoverable by lupdate.
-[[maybe_unused]] static constexpr const char *motionWarnings[] = {
+static constexpr const char *motionWarnings[] = {
     QT_TRANSLATE_NOOP("SlicerEngine", "Setting the jerk speed too low could lead to artifacts on curved surfaces"),
     QT_TRANSLATE_NOOP("SlicerEngine", "The jerk setting exceeds the printer's maximum jerk (machine_max_jerk_x/machine_max_jerk_y).\n"
                       "Orca will automatically cap the jerk speed to ensure it doesn't surpass the printer's capabilities.\n"
@@ -205,6 +205,11 @@ double filamentLengthMm(const QString &label)
 
 static std::string translateEngineMessage(const char *source)
 {
+  // Preserve complete motion-limit source keys across the worker boundary.
+  // Other engine strings may be format templates and must be translated here.
+  for (const char *key : motionWarnings)
+    if (qstrcmp(source, key) == 0)
+      return source;
   return QCoreApplication::translate("SlicerEngine", source).toStdString();
 }
 
@@ -670,6 +675,16 @@ SliceService::~SliceService()
     f.waitForFinished();
   exportAllFuture_.waitForFinished();
   exportCopyFuture_.waitForFinished();
+}
+
+QString SliceService::translatedValidationWarning(QString source)
+{
+  for (const char *key : motionWarnings) {
+    const QString original = QString::fromUtf8(key);
+    if (source.contains(original))
+      source.replace(original, QCoreApplication::translate("SlicerEngine", key));
+  }
+  return source;
 }
 
 void SliceService::publishPlateArtifacts()
@@ -1425,7 +1440,7 @@ void SliceService::completePlate(const std::shared_ptr<SliceRequest> &request,
     const QString estimate = estimatedTimeLabel();
     const bool modelSlice = activeResult()->source == int(ResultSource::ModelSlice);
     if (!out.validationWarningText.trimmed().isEmpty())
-      emit validateWarning(out.validationWarningText.trimmed());
+      emit validateWarning(translatedValidationWarning(out.validationWarningText.trimmed()), out.validationWarningText.trimmed());
     if (modelSlice && stillActive())
       emit plateSliceCompleted(plateIndexForResultKey(key), path);
     if (!stillActive())
@@ -1522,7 +1537,7 @@ void SliceService::completePlate(const std::shared_ptr<SliceRequest> &request,
         continue;
       const QString path = result->outputPath;
       if (!output.validationWarningText.trimmed().isEmpty())
-        emit validateWarning(output.validationWarningText.trimmed());
+        emit validateWarning(translatedValidationWarning(output.validationWarningText.trimmed()), output.validationWarningText.trimmed());
       if (currentRequest() && plateResults_.contains(resultKey))
         emit plateSliceCompleted(plate, path);
     }

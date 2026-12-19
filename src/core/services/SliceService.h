@@ -358,6 +358,7 @@ class SliceService final : public QObject
   Q_PROPERTY(State sliceState READ sliceState NOTIFY sliceStateChanged)
 
 public:
+  static QString translatedValidationWarning(QString source);
   enum class State {
     Idle,
     Slicing,
@@ -661,7 +662,7 @@ signals:
   /// Print.cpp:1063 / layered_print_cleareance_valid Print.cpp:930-934, and
   /// the GUI shows it as a notification without aborting, Plater.cpp:13749).
   /// Empty messages are never emitted; errors still go through sliceFailed.
-  void validateWarning(const QString &message);
+  void validateWarning(const QString &message, const QString &source = {});
   /// Engine per-step slicing warning (empty layers, floating regions, ...);
   /// serious = upstream SeriousWarningNotificationLevel.
   void sliceStepWarning(const QString &message, bool serious);

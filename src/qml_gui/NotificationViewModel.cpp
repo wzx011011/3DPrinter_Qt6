@@ -1,5 +1,6 @@
 #include "NotificationViewModel.h"
 #include "BackendContext.h"
+#include "core/services/SliceService.h"
 
 #include <QFileInfo>
 
@@ -705,9 +706,17 @@ void BackendContext::postValidateError(const QString &message)
   postNotification(message, tr("验证错误"), NotiError);
 }
 
-void BackendContext::postValidateWarning(const QString &message)
+void BackendContext::postValidateWarning(const QString &message, const QString &source)
 {
-  postNotification(message, tr("验证警告"), NotiWarning);
+  if (!m_notificationsEnabled)
+    return;
+  NotificationEntry entry;
+  entry.validationSource = source.isEmpty() ? message : source;
+  entry.message = message;
+  entry.title = tr("验证警告");
+  entry.severity = NotiWarning;
+  entry.timestamp = QDateTime::currentDateTime();
+  pushNotificationEntry(entry, false);
 }
 
 void BackendContext::postArrangeOngoing(int percent)
@@ -894,7 +903,7 @@ void BackendContext::nextHint()
 
   m_currentHintIndex = idx;
   m_displayedHintIds.insert(m_hints[idx].id);
-  refreshHintNotifications(true);
+  refreshLocalizedNotifications(true);
   emit dailyTipChanged();
 }
 
@@ -903,7 +912,7 @@ void BackendContext::prevHint()
   if (m_hints.isEmpty() || m_currentHintIndex < 0)
     return;
   m_currentHintIndex = (m_currentHintIndex - 1 + m_hints.size()) % m_hints.size();
-  refreshHintNotifications(true);
+  refreshLocalizedNotifications(true);
   emit dailyTipChanged();
 }
 
@@ -929,13 +938,25 @@ QString BackendContext::currentHintText() const
   return translatedHint(m_currentHintIndex);
 }
 
-void BackendContext::refreshHintNotifications(bool navigating)
+void BackendContext::refreshLocalizedNotifications(bool navigating)
 {
   // Home, Help and live toasts share a cursor. Archived hints keep their
   // own identities and are retranslated without changing the unread count.
   const auto refresh = [this, navigating](auto &entries) {
     bool changed = false;
     for (auto &entry : entries) {
+      if (!navigating && !entry.validationSource.isEmpty()) {
+        entry.title = tr("验证警告");
+        entry.message = SliceService::translatedValidationWarning(entry.validationSource);
+        changed = true;
+        continue;
+      }
+      if (!navigating && entry.type == NotiTypeSlicingProgress && entry.showPreviewButton) {
+        entry.title = tr("切片完成");
+        entry.message = tr("切片已完成，可以预览或导出 G-code");
+        changed = true;
+        continue;
+      }
       if (entry.type != NotiTypeDidYouKnowHint || entry.hintIndex < 0)
         continue;
       if (navigating)
