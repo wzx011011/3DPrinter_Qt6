@@ -1747,12 +1747,12 @@
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="798" />
             <source>Brim（裙边）可以增加模型与热床的附着力，防止翘边。</source>
-            <translation>ブリム increases adhesion between  モデル と  印刷 ベッド へ prevent warping.</translation>
+            <translation>ブリムを追加すると造形プレートへの密着性が高まり、反りを抑えられます。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/NotificationViewModel.cpp" line="868" />
             <source>你知道吗</source>
-            <translation>Did あなた know</translation>
+            <translation>ヒント</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/ThemeViewModel.cpp" line="230" />
@@ -4464,12 +4464,12 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/CommandPalette.qml" line="88" />
             <source>输入命令…</source>
-            <translation>入力 command…</translation>
+            <translation>コマンドを入力…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/CommandPalette.qml" line="155" />
             <source>↑↓ 选择 · Enter 执行 · Esc 关闭</source>
-            <translation>↑↓ 選択 · 入力 Apply · Esc Close</translation>
+            <translation>↑↓ 選択 · Enter 実行 · Esc 閉じる</translation>
         </message>
         <message>
             <source>未找到匹配命令</source>
@@ -7038,7 +7038,15 @@ Note: ノズル 温度, ベッド 温度 と 最大 volumetric 速度 significan
             <source>%1 个三角面</source>
             <translation>三角形 %1 枚</translation>
         </message>
-</context>
+        <message>
+            <source>Move instances</source>
+            <translation>インスタンスを移動</translation>
+        </message>
+        <message>
+            <source>Move objects</source>
+            <translation>オブジェクトを移動</translation>
+        </message>
+    </context>
     <context>
         <name>EnableLiteModeDialog</name>
         <message>
@@ -10049,12 +10057,52 @@ Deleting それ します break those components と mark  混合 rows として
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/MoveSlider.qml" line="49" />
             <source>暂停</source>
-            <translation>Pause</translation>
+            <translation>一時停止</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/components/MoveSlider.qml" line="49" />
             <source>播放</source>
-            <translation>Play</translation>
+            <translation>再生</translation>
+        </message>
+        <message>
+            <source>后退 10 步</source>
+            <translation>10 ステップ戻る</translation>
+        </message>
+        <message>
+            <source>上一步</source>
+            <translation>前のステップ</translation>
+        </message>
+        <message>
+            <source>暂停预览播放</source>
+            <translation>プレビューを一時停止</translation>
+        </message>
+        <message>
+            <source>开始预览播放</source>
+            <translation>プレビューを再生</translation>
+        </message>
+        <message>
+            <source>播放速度</source>
+            <translation>再生速度</translation>
+        </message>
+        <message>
+            <source>移动进度</source>
+            <translation>移動の進捗</translation>
+        </message>
+        <message>
+            <source>%1，%2</source>
+            <translation>%1、%2</translation>
+        </message>
+        <message>
+            <source>无预览轨迹数据</source>
+            <translation>プレビューするツールパスがありません</translation>
+        </message>
+        <message>
+            <source>下一步</source>
+            <translation>次のステップ</translation>
+        </message>
+        <message>
+            <source>前进 10 步</source>
+            <translation>10 ステップ進む</translation>
         </message>
     </context>
     <context>
@@ -14320,6 +14368,10 @@ This permanently removes the plugin folder.</source>
             <source>DRC files (*.drc)</source>
             <translation>DRC ファイル (*.drc)</translation>
         </message>
+        <message>
+            <source>模型 (*.stl *.3mf *.obj *.amf *.step *.stp)</source>
+            <translation>モデル (*.stl *.3mf *.obj *.amf *.step *.stp)</translation>
+        </message>
     </context>
     <context>
         <name>PrepareMeasureAndMeshPanels</name>
@@ -16774,12 +16826,12 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="67" />
             <source>坐标系</source>
-            <translation>Coordinate システム</translation>
+            <translation>座標系</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="75" />
             <source>世界</source>
-            <translation>World</translation>
+            <translation>ワールド</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="85" />
@@ -16800,7 +16852,7 @@ This permanently removes the plugin folder.</source>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="111" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="269" />
             <source>相对</source>
-            <translation>Relative</translation>
+            <translation>相対</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="112" />
@@ -16810,7 +16862,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="204" />
             <source>贴底</source>
-            <translation>Bottom</translation>
+            <translation>プレートに接地</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="212" />
@@ -16820,32 +16872,32 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="222" />
             <source>等比:开</source>
-            <translation>Uniform: オン</translation>
+            <translation>等比スケール：オン</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="222" />
             <source>等比:关</source>
-            <translation>Uniform: Off</translation>
+            <translation>等比スケール：オフ</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="239" />
             <source>重置为打开旋转工具时的角度</source>
-            <translation>リセット へ  角度 とき  Rotate ツール was opened</translation>
+            <translation>回転ツールを開いたときの角度に戻す</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="248" />
             <source>旋转角度归零</source>
-            <translation>Zero rotation</translation>
+            <translation>回転角度をゼロにする</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="257" />
             <source>重置缩放</source>
-            <translation>リセット Zoom</translation>
+            <translation>スケールをリセット</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="326" />
             <source>绝对</source>
-            <translation>Absolute</translation>
+            <translation>絶対</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="369" />
@@ -16870,17 +16922,17 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="397" />
             <source>X分布</source>
-            <translation>X Distribution</translation>
+            <translation>X 軸に沿って分布</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="412" />
             <source>尺寸</source>
-            <translation>Dimensions</translation>
+            <translation>寸法</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="499" />
             <source>平放至面</source>
-            <translation>面に平面配置</translation>
+            <translation>面をプレートに接地</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PrepareTransformPanels.qml" line="506" />
@@ -17450,6 +17502,50 @@ Note: 後 closing この ダイアログ,  newly 変更済み プリセット �
         <message>
             <source>Add Template</source>
             <translation>テンプレートを追加</translation>
+        </message>
+        <message>
+            <source>跳到顶层</source>
+            <translation>最上層へ移動</translation>
+        </message>
+        <message>
+            <source>切换单层显示</source>
+            <translation>単一レイヤー表示を切り替え</translation>
+        </message>
+        <message>
+            <source>总层数 %1</source>
+            <translation>全 %1 層</translation>
+        </message>
+        <message>
+            <source>层范围上移</source>
+            <translation>レイヤー範囲を上へ移動</translation>
+        </message>
+        <message>
+            <source>预览层范围</source>
+            <translation>プレビューのレイヤー範囲</translation>
+        </message>
+        <message>
+            <source>第 %1 层，共 %2 层</source>
+            <translation>第 %1 層、全 %2 層</translation>
+        </message>
+        <message>
+            <source>第 %1 至 %2 层，共 %3 层</source>
+            <translation>第 %1～%2 層、全 %3 層</translation>
+        </message>
+        <message>
+            <source>无预览层数据</source>
+            <translation>プレビューするレイヤーがありません</translation>
+        </message>
+        <message>
+            <source>层范围下移</source>
+            <translation>レイヤー範囲を下へ移動</translation>
+        </message>
+        <message>
+            <source>当前层范围 %1</source>
+            <translation>現在のレイヤー範囲 %1</translation>
+        </message>
+        <message>
+            <source>跳到首层</source>
+            <translation>最初のレイヤーへ移動</translation>
         </message>
     </context>
     <context>
@@ -18576,7 +18672,7 @@ Note that saving します overwrite  現在 preset.</translation>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/ProjectPage.qml" line="51" />
             <source>模型 (*.stl *.3mf *.obj *.amf *.step *.stp)</source>
-            <translation>モデル (*.STL *.3mf *.OBJ *.amf *.ステップ *.stp)</translation>
+            <translation>モデル (*.stl *.3mf *.obj *.amf *.step *.stp)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/ProjectPage.qml" line="51" />
@@ -18667,27 +18763,27 @@ Note that saving します overwrite  現在 preset.</translation>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/ProjectPage.qml" line="167" />
             <source>● 未保存</source>
-            <translation>● Unsaved</translation>
+            <translation>● 未保存</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/ProjectPage.qml" line="192" />
             <source>项目资源</source>
-            <translation>プロジェクト Resources</translation>
+            <translation>プロジェクトのリソース</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/ProjectPage.qml" line="200" />
             <source>未加载项目：打开项目或导入模型后在此显示资源结构</source>
-            <translation>なし プロジェクト 読み込み済み: 開く  プロジェクト または インポート モデル へ see  resource tree here</translation>
+            <translation>プロジェクトを開くかモデルを読み込むと、リソースが表示されます。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/ProjectPage.qml" line="255" />
             <source>选择文件查看详情</source>
-            <translation>選択  ファイル へ 表示 details</translation>
+            <translation>詳細を表示するファイルを選択</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/ProjectPage.qml" line="272" />
             <source>属性</source>
-            <translation>Properties</translation>
+            <translation>プロパティ</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/ProjectPage.qml" line="289" />
@@ -24252,7 +24348,7 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="2289" />
             <source>打开：偏好设置</source>
-            <translation>開く: Preferences</translation>
+            <translation>環境設定を開く</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="2290" />
@@ -26869,7 +26965,7 @@ ABS など反りやすい材料を使うときは、ヒートベッドの温度�
             <source>未收到任何可见内容</source>
             <translation>表示可能なコンテンツが受信されませんでした</translation>
         </message>
-            <message>
+        <message>
             <source>正在调用本机 CLI...</source>
             <translation>ローカル CLI を呼び出し中...</translation>
         </message>

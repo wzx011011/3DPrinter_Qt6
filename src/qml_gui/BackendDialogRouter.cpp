@@ -458,6 +458,45 @@ QString BackendContext::urlToLocalPath(const QUrl &url) const
   return OWzx::urlToLocalPath(url);
 }
 
+void BackendContext::applyIsolatedDialogFolder(QObject *dialog) const
+{
+  const QString profile = qEnvironmentVariable("OWZX_ISOLATED_HOME");
+  if (profile.isEmpty() || !dialog
+      || dialog->metaObject()->indexOfProperty("currentFolder") < 0)
+    return;
+
+  const QFileInfo profileInfo(profile);
+  if (!profileInfo.isAbsolute() || !profileInfo.isDir()
+      || profileInfo.canonicalFilePath() != profile)
+    return;
+  const auto relativeToProfile = [&profile](const QString &directory) {
+    const QString path = QFileInfo(directory).canonicalFilePath();
+    return path == profile || path.startsWith(profile + QLatin1Char('/'));
+  };
+
+  const QDir profileDir(profile);
+  const QString jobs = profileDir.filePath(QStringLiteral("jobs"));
+  const QDir destination(QFileInfo(jobs).isDir() && relativeToProfile(jobs) ? jobs : profile);
+  const QUrl folder = QUrl::fromLocalFile(destination.absolutePath());
+  const QUrl file = dialog->property("selectedFile").toUrl();
+  if (file.isLocalFile()) {
+    const QFileInfo selected(file.toLocalFile());
+    if (relativeToProfile(selected.absolutePath())) {
+      dialog->setProperty("currentFolder", QUrl::fromLocalFile(selected.absolutePath()));
+      return;
+    }
+    dialog->setProperty("currentFolder", folder);
+    // Keep the suggested file name for save dialogs, without letting it
+    // change the panel's initial directory to a location outside the profile.
+    dialog->setProperty("selectedFile",
+                        QUrl::fromLocalFile(destination.filePath(selected.fileName())));
+    return;
+  }
+  const QUrl current = dialog->property("currentFolder").toUrl();
+  if (!current.isLocalFile() || !relativeToProfile(current.toLocalFile()))
+    dialog->setProperty("currentFolder", folder);
+}
+
 bool BackendContext::requestDesktopFile(const QString &filePath)
 {
   const QString path = OWzx::urlToLocalPath(filePath);

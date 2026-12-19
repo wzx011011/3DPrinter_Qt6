@@ -30,6 +30,11 @@ Item {
         root.reloadFileTree()
     }
 
+    function openDialog(dlg) {
+        Backend.applyIsolatedDialogFolder(dlg)
+        dlg.open()
+    }
+
     function reloadFileTree() {
         // Use Q_INVOKABLE accessors - never touch QVariantList to avoid Qt6 V4 VariantAssociationObject crash.
         // Phase 241 (PAGE-02): entries derive from the REAL loaded project
@@ -151,17 +156,17 @@ Item {
                                     if (root.projectVm.hasWritableProjectPath)
                                         Backend.topbarSaveProject()
                                     else
-                                        saveProjectDlg.open()
+                                        root.openDialog(saveProjectDlg)
                                     break
                                 case "saveAs":
-                                    saveProjectDlg.open()
+                                    root.openDialog(saveProjectDlg)
                                     break
                                 case "import":
-                                    importModelDlg.open()
+                                    root.openDialog(importModelDlg)
                                     break
                                 case "export":
                                     // v2.4 IO-03: Export the model with the selected format.
-                                    exportModelDlg.open()
+                                    root.openDialog(exportModelDlg)
                                     break
                             }
                         }

@@ -1658,6 +1658,8 @@ void EditorViewModel::selectObjectsInRect(int modifiers, const QRectF &rect,
     m_selectedVolumeObjectSourceIndex = -1;
     m_selectedVolumeIndices.clear();
     m_selectedVolumeIndex = -1;
+    m_selectedInstanceKeysSet.clear();
+    m_primaryInstanceIndex = -1;
     // S1: selection edits fan the transform cluster too -- the
         // manipulation panel re-reads the new selection's transform.
         emitSelectionClusterChanged();
@@ -1680,6 +1682,8 @@ void EditorViewModel::selectObjectsInRect(int modifiers, const QRectF &rect,
         m_selectedVolumeIndex = -1;
       }
     }
+    m_selectedInstanceKeysSet.clear();
+    m_primaryInstanceIndex = -1;
     ensureValidObjectSelection(false);
     // S1: selection edits fan the transform cluster too -- the
         // manipulation panel re-reads the new selection's transform.
@@ -1701,6 +1705,8 @@ void EditorViewModel::selectAllVisibleObjects()
   m_selectedVolumeObjectSourceIndex = -1;
   m_selectedVolumeIndices.clear();
   m_selectedVolumeIndex = -1;
+  m_selectedInstanceKeysSet.clear();
+  m_primaryInstanceIndex = -1;
   // S1: selection edits fan the transform cluster too -- the
   // manipulation panel re-reads the new selection's transform.
   emitSelectionClusterChanged();

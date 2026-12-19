@@ -1227,7 +1227,9 @@ bool EditorViewModel::canActivateGizmo(int gizmoMode) const
 
   switch (gizmoMode)
   {
-  case 0: // Move
+  case 0: // Move: upstream GLGizmoMove3D::on_is_activable allows any non-empty selection.
+    return hasSingleObject
+        || (m_activeCanvasType != 2 && !hasSelectedVolume() && !m_selectedSourceIndices.isEmpty());
   case 1: // Rotate
   case 2: // Scale
   case 4: // Flatten

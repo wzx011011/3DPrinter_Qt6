@@ -109,6 +109,8 @@
 #endif
 
 namespace {
+QQuickItem *namedVisualChild(QQuickItem *item, const QString &name);
+bool clickItemCenter(QQuickWindow *win, QQuickItem *item);
 
 #ifdef Q_OS_MACOS
 constexpr auto kPreferencesKey = Qt::Key_Comma;
@@ -370,6 +372,7 @@ private slots:
   void workflowAndTreeKeyboardAccess();
   void navigationPreferencesDriveSharedViewport();
   void moveGizmoShiftDragSnapsTo1mmWithoutDrift();
+  void moveGizmoMultiSelectTranslatesAllAndUndoesAsOne();
   void homeQuickActionsRouteToShell();
   void translatedWorkflowAndAiGuide();
   void translatedHintKeepsNotificationIdentity();
@@ -1388,6 +1391,36 @@ void QmlInteractiveUiTests::previewKeyboardRouting()
   press(Qt::Key_Right);
   QCOMPARE(preview.currentMove(), first + 1);
 
+  preview.setSingleLayer(false);
+  preview.setLayerRange(0, preview.layerCount() - 1);
+  auto *range = namedVisualChild(pageItem, QStringLiteral("previewLayerRangeSlider"));
+  QVERIFY(range && range->isVisible());
+  auto *rangeAccessible = QAccessible::queryAccessibleInterface(range);
+  QVERIFY(rangeAccessible);
+  auto *rangeValue = rangeAccessible->valueInterface();
+  QVERIFY(rangeValue);
+  rangeValue->setCurrentValue(4);
+  QTRY_COMPARE(preview.currentLayerMax(), 4);
+  QCOMPARE(preview.currentLayerMin(), 0);
+  range->forceActiveFocus();
+  press(Qt::Key_Up);
+  QCOMPARE(preview.currentLayerMax(), 5);
+
+  preview.setTopLayerOnly(false);
+  auto *move = namedVisualChild(pageItem, QStringLiteral("previewMoveSlider"));
+  QVERIFY(move && move->isVisible());
+  auto *moveAccessible = QAccessible::queryAccessibleInterface(move);
+  QVERIFY(moveAccessible);
+  auto *moveValue = moveAccessible->valueInterface();
+  QVERIFY(moveValue);
+  const int last = preview.moveWindowEnd();
+  QVERIFY(last > preview.moveWindowStart() + 3);
+  moveValue->setCurrentValue(last - 3);
+  QTRY_COMPARE(preview.currentMove(), last - 3);
+  auto *play = namedVisualChild(pageItem, QStringLiteral("previewPlayPauseButton"));
+  QVERIFY(play && clickItemCenter(&window, play));
+  QTRY_VERIFY(preview.currentMove() > last - 3);
+
   window.close();
   page.reset();
   QVERIFY2(errors.isEmpty(), qPrintable(errors.join(QStringLiteral("; "))));
@@ -1521,8 +1554,21 @@ void QmlInteractiveUiTests::speedDialSpaceRouting()
   searchField->forceActiveFocus();
   QCoreApplication::processEvents();
   QVERIFY2(!spaceEnabled(), "Space chord must stand down while a text field holds focus");
-  closePalette();
+  auto *emptyHint = palette->findChild<QQuickItem *>(QStringLiteral("commandPaletteEmptyHint"));
+  QVERIFY(emptyHint);
+  QVERIFY(!emptyHint->isVisible());
+  for (int i = 0; i < 12; ++i)
+    QTest::keyClick(window, Qt::Key_Z);
+  QTRY_VERIFY(emptyHint->isVisible() && emptyHint->height() > 0);
+  QTest::keyClick(window, Qt::Key_Return);
+  QVERIFY(paletteVisible());
+  QTest::keyClick(window, Qt::Key_Escape);
   QVERIFY(!paletteVisible());
+  fireSpace();
+  QVERIFY(paletteVisible());
+  QCOMPARE(searchField->property("text").toString(), QString());
+  QVERIFY(!emptyHint->isVisible());
+  closePalette();
 
   // Control focus keeps Space (button activation): with a visible button
   // focused, activeFocusControl is non-null and the chord disables.
@@ -11170,6 +11216,7 @@ void QmlInteractiveUiTests::navigationPreferencesDriveSharedViewport()
   auto *settings = backend_->settingsViewModel();
   QVERIFY(settings);
   const auto category = settings->property("prefCategory");
+  const auto language = settings->property("languageIndex");
   const auto style = settings->property("cameraNavStyle");
   const auto speed = settings->property("cameraOrbitMultiplier");
   auto *window = loadMainWindow();
@@ -11178,6 +11225,7 @@ void QmlInteractiveUiTests::navigationPreferencesDriveSharedViewport()
     settings->setProperty("cameraNavStyle", style);
     settings->setProperty("cameraOrbitMultiplier", speed);
     settings->setProperty("prefCategory", category);
+    settings->setProperty("languageIndex", language);
     releaseMainWindow(window);
   });
   backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
@@ -11217,6 +11265,15 @@ void QmlInteractiveUiTests::navigationPreferencesDriveSharedViewport()
   QVERIFY(prefsDlg);
   emit backend_->updateCheckFinished(true, false, QStringLiteral("MAC76-OK"));
   QTRY_COMPARE(prefsDlg->property("updateCheckMessage").toString(), QStringLiteral("MAC76-OK"));
+  // Exercise the language row with actual mouse and keyboard events.
+  QVERIFY(clickItemCenter(window, find("preferenceCategory2")));
+  QTRY_VERIFY(find("preferenceLanguageRow4") && find("preferenceLanguageRow4")->isVisible());
+  QVERIFY(clickItemCenter(window, find("preferenceLanguageRow4")));
+  QTRY_COMPARE(settings->property("languageIndex").toInt(), 4);
+  QTRY_VERIFY(find("preferenceLanguageRow4")->property("isSelected").toBool());
+  QTest::keyClick(window, Qt::Key_Down);
+  QTest::keyClick(window, Qt::Key_Space);
+  QTRY_COMPARE(settings->property("languageIndex").toInt(), 5);
   QTest::keyClick(window, Qt::Key_Escape);
   QTRY_VERIFY(!find("cameraNavStyleCombo") || !find("cameraNavStyleCombo")->isVisible());
   const auto eye = view->cameraEye();
@@ -11435,8 +11492,225 @@ void QmlInteractiveUiTests::moveGizmoShiftDragSnapsTo1mmWithoutDrift()
   QCOMPARE(restored.z(), startPos.z());
 }
 
+// Multi-select Move gizmo regression (upstream Selection::translate +
+// GLGizmoMove3D::on_is_activable / do_move): verifies (a) stale instance
+// selection clears on selectAllVisibleObjects(), (b) pressing M after
+// multi-selection re-enters Move from another tool, (c) dragging the
+// union-center +X grabber translates both selected objects by the exact same
+// delta while leaving an unselected object untouched, (d) one undo/redo step
+// restores/reapplies both objects, and (e) single-select dragging still moves
+// only the selected object.
+void QmlInteractiveUiTests::moveGizmoMultiSelectTranslatesAllAndUndoesAsOne()
+{
+  dismissInheritedNotifications();
+  QmlScriptErrorCapture scriptErrors;
+  auto *editor = qobject_cast<EditorViewModel *>(
+      backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(editor != nullptr);
+  auto *undo = editor->undoRedoManager();
+  QVERIFY(undo != nullptr);
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+
+  // Add 3 distinct objects on plate 0.
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 3, 30000);
+
+  // Stale instance selection must clear on selectAllVisibleObjects().
+  editor->selectSourceObject(0);
+  QVERIFY(editor->addSelectedInstance());
+  editor->selectInstanceBySource(0, 1);
+  QCOMPARE(editor->selectedInstanceIndex(), 1);
+  editor->selectAllVisibleObjects();
+  QCOMPARE(editor->selectedInstanceIndex(), -1);
+  QVERIFY(editor->selectedInstanceKeys().isEmpty());
+  QCOMPARE(editor->projectService_->objectInstanceCount(0), 2);
+  // Remove the temporary extra instance so objects 0..2 are single-instance.
+  editor->selectInstanceBySource(0, 1);
+  QVERIFY(editor->removeSelectedInstance());
+  QCoreApplication::processEvents();
+
+  // Separate the three objects cleanly on plate 0.
+  const QVector3D base0 = editor->projectService_->objectPosition(0);
+  const QVector3D base1 = editor->projectService_->objectPosition(1);
+  const QVector3D base2 = editor->projectService_->objectPosition(2);
+  QVERIFY(editor->projectService_->setObjectPosition(0, -40.0f, base0.y(), 0.0f));
+  QVERIFY(editor->projectService_->setObjectPosition(1, 40.0f, base1.y(), 0.0f));
+  QVERIFY(editor->projectService_->setObjectPosition(2, 0.0f, base2.y(), 50.0f));
+
+  auto *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+  RhiViewport *view = nullptr;
+  QTRY_VERIFY((view = window->findChild<RhiViewport *>()) && view->isVisible());
+  const auto cleanup = qScopeGuard([&] {
+    view->setGizmoMode(int(RhiViewport::GizmoMove));
+    backend_->setDirtyProjectChoice(2);
+    backend_->topbarNewProject();
+    QCoreApplication::processEvents();
+    QTest::qWait(60);
+    QCoreApplication::processEvents();
+    QVERIFY2(scriptErrors.messages().isEmpty(),
+             qPrintable(QStringLiteral("QML script errors: %1")
+                            .arg(scriptErrors.messages().join(QStringLiteral(" | ")))));
+    releaseMainWindow(window);
+  });
+
+  // Start from Rotate mode, select objects 0 and 1 (leave 2 unselected), then
+  // enter Move via the real M shortcut.
+  view->setGizmoMode(int(RhiViewport::GizmoRotate));
+  editor->selectSourceObject(0);
+  editor->toggleSourceObjectSelection(1);
+  QTRY_COMPARE(view->selectedSourceObjectIndices().size(), 2);
+  QVERIFY(editor->canActivateGizmo(int(RhiViewport::GizmoMove)));
+  QVERIFY((editor->availableGizmoMask() & (1 << int(RhiViewport::GizmoMove))) != 0);
+
+  view->forceActiveFocus();
+  QCoreApplication::processEvents();
+  QTest::keyClick(window, Qt::Key_M);
+  QTRY_COMPARE_WITH_TIMEOUT(view->gizmoMode(), int(RhiViewport::GizmoMove), 3000);
+
+  view->selectView(QStringLiteral("top"));
+  QTRY_VERIFY_WITH_TIMEOUT(!view->cameraInteracting(), 5000);
+  view->update();
+  QCoreApplication::processEvents();
+  QTest::qWait(50);
+  QCoreApplication::processEvents();
+
+  const auto unionPivot = [&](const QList<int> &targetIndices) {
+    const auto snapshot = view->currentSceneSnapshot();
+    QVector3D lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+    if (snapshot && !snapshot->isEmpty()) {
+      for (const OWzx::SceneBatchSnapshot &batch : snapshot->batches) {
+        if (!targetIndices.contains(batch.sourceObjectIndex))
+          continue;
+        lo = QVector3D(qMin(lo.x(), batch.worldBounds.minX),
+                       qMin(lo.y(), batch.worldBounds.minY),
+                       qMin(lo.z(), batch.worldBounds.minZ));
+        hi = QVector3D(qMax(hi.x(), batch.worldBounds.maxX),
+                       qMax(hi.y(), batch.worldBounds.maxY),
+                       qMax(hi.z(), batch.worldBounds.maxZ));
+      }
+    }
+    return std::pair<bool, QVector3D>{lo.x() <= hi.x(), (lo + hi) * 0.5f};
+  };
+
+  const auto sendMove = [&](const QPointF &viewPos, Qt::MouseButtons buttons,
+                            Qt::KeyboardModifiers mods) {
+    const QPointF scene = view->mapToScene(viewPos);
+    QMouseEvent event(QEvent::MouseMove, scene, window->mapToGlobal(scene),
+                      Qt::NoButton, buttons, mods);
+    QCoreApplication::sendEvent(window, &event);
+    QCoreApplication::processEvents();
+  };
+
+  const auto dragPlusX = [&](const QList<int> &targetIndices, int steps, int stepPx) {
+    const auto [ok, pivot] = unionPivot(targetIndices);
+    QVERIFY2(ok, "selected objects must own pick-scene batches");
+    const float gizmoScale =
+        std::max((pivot - view->cameraEye()).length() * 0.15f, 5.0f);
+    const QPointF coneMid = view->projectWorldToScreen(
+        pivot.x() + 0.89f * gizmoScale, pivot.y(), pivot.z());
+    QPointF grab = coneMid;
+    bool hovering = false;
+    const QPointF probes[] = {
+        {0, 0}, {4, 0}, {-4, 0}, {0, 4}, {0, -4}, {6, 3}, {6, -3},
+        {-6, 3}, {-6, -3}, {9, 0}, {12, 0}, {-9, 0}};
+    for (const QPointF &probe : probes) {
+      grab = coneMid + probe;
+      sendMove(grab, Qt::NoButton, Qt::NoModifier);
+      if (view->hoveredGizmoHandle() == 1) {
+        hovering = true;
+        break;
+      }
+    }
+    QVERIFY2(hovering, "the +X move grabber cone must be hoverable");
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, view->mapToScene(grab).toPoint());
+    QCoreApplication::processEvents();
+    for (int step = 0; step < steps; ++step) {
+      grab += QPointF(stepPx, 0);
+      sendMove(grab, Qt::LeftButton, Qt::ShiftModifier);
+    }
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, view->mapToScene(grab).toPoint());
+    QCoreApplication::processEvents();
+    QTest::qWait(60);
+    QCoreApplication::processEvents();
+  };
+
+  const int undoBefore = undo->stack()->index();
+  const QVector3D start0 = editor->projectService_->objectPosition(0);
+  const QVector3D start1 = editor->projectService_->objectPosition(1);
+  const QVector3D start2 = editor->projectService_->objectPosition(2);
+
+  // Drag multi-selection {0, 1} along +X.
+  dragPlusX({0, 1}, 3, 12);
+
+  const QVector3D moved0 = editor->projectService_->objectPosition(0);
+  const QVector3D moved1 = editor->projectService_->objectPosition(1);
+  const QVector3D moved2 = editor->projectService_->objectPosition(2);
+  const QVector3D delta0 = moved0 - start0;
+  const QVector3D delta1 = moved1 - start1;
+
+  QVERIFY2(delta0.x() > 1.0f, "multi-select drag must translate object 0 along +X");
+  QVERIFY2(qAbs(delta0.x() - delta1.x()) < 1e-3f
+               && qAbs(delta0.y() - delta1.y()) < 1e-3f
+               && qAbs(delta0.z() - delta1.z()) < 1e-3f,
+           "all selected objects must move by the exact same delta");
+  QVERIFY(qAbs(delta0.y()) < 1e-3f && qAbs(delta0.z()) < 1e-3f);
+  QCOMPARE(moved2, start2);
+  QCOMPARE(undo->stack()->index(), undoBefore + 1);
+
+  // Single undo restores both selected objects; single redo reapplies both.
+  editor->undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->projectService_->objectPosition(0), start0);
+  QCOMPARE(editor->projectService_->objectPosition(1), start1);
+  QCOMPARE(editor->projectService_->objectPosition(2), start2);
+
+  editor->redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->projectService_->objectPosition(0), moved0);
+  QCOMPARE(editor->projectService_->objectPosition(1), moved1);
+  QCOMPARE(editor->projectService_->objectPosition(2), start2);
+
+  // Single-select legacy behavior: dragging object 0 leaves 1 and 2 untouched.
+  editor->selectSourceObject(0);
+  QTRY_COMPARE(view->selectedSourceObjectIndices().size(), 1);
+  view->update();
+  QCoreApplication::processEvents();
+  dragPlusX({0}, 2, 12);
+
+  const QVector3D singleMoved0 = editor->projectService_->objectPosition(0);
+  QVERIFY2(singleMoved0.x() > moved0.x() + 1.0f, "single-select drag must move object 0");
+  QCOMPARE(editor->projectService_->objectPosition(1), moved1);
+  QCOMPARE(editor->projectService_->objectPosition(2), start2);
+  QCOMPARE(undo->stack()->index(), undoBefore + 2);
+
+  editor->undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->projectService_->objectPosition(0), moved0);
+  QCOMPARE(editor->projectService_->objectPosition(1), moved1);
+  QCOMPARE(editor->projectService_->objectPosition(2), start2);
+}
+
 void QmlInteractiveUiTests::homeQuickActionsRouteToShell()
 {
+  QTemporaryDir isolated;
+  QVERIFY(isolated.isValid());
+  const QString profile = QFileInfo(isolated.path()).canonicalFilePath();
+  const QString jobs = QDir(profile).filePath(QStringLiteral("jobs"));
+  QVERIFY(QDir().mkpath(jobs));
+  const auto previousProfile = qgetenv("OWZX_ISOLATED_HOME");
+  const auto restoreProfile = qScopeGuard([&] {
+    if (previousProfile.isNull())
+      qunsetenv("OWZX_ISOLATED_HOME");
+    else
+      qputenv("OWZX_ISOLATED_HOME", previousProfile);
+  });
+  qputenv("OWZX_ISOLATED_HOME", profile.toUtf8());
   backend_->topbarNewProject();
   backend_->requestSelectTab(backend_->tpHome());
   auto *window = loadMainWindow();
@@ -11451,6 +11725,7 @@ void QmlInteractiveUiTests::homeQuickActionsRouteToShell()
   QTRY_VERIFY(window->findChild<QObject *>("openProjectFileDialog"));
   auto *dialog = window->findChild<QObject *>("openProjectFileDialog");
   QTRY_VERIFY(dialog->property("visible").toBool());
+  QCOMPARE(dialog->property("currentFolder").toUrl(), QUrl::fromLocalFile(jobs));
   QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
   QTRY_VERIFY(!dialog->property("visible").toBool());
   QVERIFY(clickItemCenter(window, card("calibration")));
@@ -11465,6 +11740,7 @@ void QmlInteractiveUiTests::homeQuickActionsRouteToShell()
   auto *modelDialog = window->findChild<QObject *>("prepareOpenFileDialog");
   QVERIFY(modelDialog);
   QTRY_VERIFY(modelDialog->property("visible").toBool());
+  QCOMPARE(modelDialog->property("currentFolder").toUrl(), QUrl::fromLocalFile(jobs));
   QVERIFY(QMetaObject::invokeMethod(modelDialog, "reject"));
 }
 

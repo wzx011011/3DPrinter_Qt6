@@ -29,7 +29,7 @@ Rectangle {
     signal closed()
 
     function open() {
-        filterText = ""
+        searchField.clear()
         listView.currentIndex = 0
         visible = true
         searchField.forceActiveFocus()
@@ -96,17 +96,30 @@ Rectangle {
                 Keys.onEscapePressed: root.close()
             }
 
-            // Empty state: a zero-match filter used to collapse the window to
-            // search + footer with no feedback (UI-review-helium P1).
-            Text {
+            // Empty state: wrap the text in a container so its height never
+            // feeds back into QQuickText::implicitHeight (binding loop), and
+            // bind the id referenced by the card height formula above.
+            Item {
+                id: emptyHint
+                objectName: "commandPaletteEmptyHint"
                 width: parent.width
-                height: visible ? Math.max(40, implicitHeight + 16) : 0
+                height: visible ? Math.max(40, emptyHintText.implicitHeight + 16) : 0
                 visible: root.filteredCommands.length === 0
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                text: qsTr("未找到匹配命令")
-                color: Theme.textTertiary
-                font.pixelSize: Theme.fontSizeMD
+                Accessible.role: Accessible.StaticText
+                Accessible.name: emptyHintText.text
+
+                Text {
+                    id: emptyHintText
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    wrapMode: Text.WordWrap
+                    text: qsTr("未找到匹配命令")
+                    color: Theme.textTertiary
+                    font.pixelSize: Theme.fontSizeMD
+                }
             }
 
             ListView {

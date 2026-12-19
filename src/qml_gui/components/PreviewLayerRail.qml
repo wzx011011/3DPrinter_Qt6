@@ -130,22 +130,38 @@ Item {
         spacing: Theme.spacingXS
 
         CxStepButton {
+            id: topLayerButton
+            objectName: "previewTopLayerButton"
             label: "|^"
             tooltip: qsTr("Top layer")
             preferredWidth: 30
             preferredHeight: 24
             smallFont: true
             controlEnabled: root.previewVm && root.totalLayers > 0
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("跳到顶层")
+            Accessible.focusable: topLayerButton.controlEnabled
+            Accessible.focused: topLayerButton.activeFocus
+            Accessible.onPressAction: if (topLayerButton.controlEnabled) topLayerButton.triggered()
             onTriggered: root.previewVm.jumpToLayer(root.totalLayers)
         }
 
         CxStepButton {
+            id: singleLayerButton
+            objectName: "previewSingleLayerButton"
             label: root.previewVm && root.previewVm.singleLayer ? "1" : "2"
             tooltip: qsTr("Toggle single layer")
             preferredWidth: 30
             preferredHeight: 24
             smallFont: true
             controlEnabled: root.previewVm && root.totalLayers > 0
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("切换单层显示")
+            Accessible.checkable: true
+            Accessible.checked: !!(root.previewVm && root.previewVm.singleLayer)
+            Accessible.focusable: singleLayerButton.controlEnabled
+            Accessible.focused: singleLayerButton.activeFocus
+            Accessible.onPressAction: if (singleLayerButton.controlEnabled) singleLayerButton.triggered()
             onTriggered: root.previewVm.setSingleLayer(!root.previewVm.singleLayer)
         }
 
@@ -155,6 +171,7 @@ Item {
             color: Theme.accentLight
             font.pixelSize: Theme.fontSizeSM
             font.bold: true
+            Accessible.name: qsTr("总层数 %1").arg(root.totalLayers)
             // layer-rail-z-labels: Z of the top layer -- the Z readout of the
             // top-most slider position (upstream renders each handle's Z via
             // get_label ltHeightWithLayer, IMSlider.cpp:1733-1742).
@@ -167,12 +184,19 @@ Item {
         }
 
         CxStepButton {
+            id: layerUpButton
+            objectName: "previewLayerUpButton"
             label: "+"
             tooltip: qsTr("Move layer range up")
             preferredWidth: 30
             preferredHeight: 24
             smallFont: true
             controlEnabled: root.previewVm && root.totalLayers > 0
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("层范围上移")
+            Accessible.focusable: layerUpButton.controlEnabled
+            Accessible.focused: layerUpButton.activeFocus
+            Accessible.onPressAction: if (layerUpButton.controlEnabled) layerUpButton.triggered()
             onTriggered: root.previewVm.moveLayerRange(1)
         }
 
@@ -190,6 +214,7 @@ Item {
 
             RangeSlider {
                 id: layerRangeSlider
+                objectName: "previewLayerRangeSlider"
                 anchors.fill: parent
                 orientation: Qt.Vertical
                 from: 0
@@ -197,28 +222,164 @@ Item {
                 stepSize: 1
                 snapMode: RangeSlider.SnapAlways
                 enabled: root.previewVm && root.totalLayers > 0
+                activeFocusOnTab: true
                 property bool lowerHandleSelected: false
+                property bool _syncingFromVm: false
+                property real _lastFrom: 0
+                property real _lastTo: 0
+                // Expose the active handle layer on `value` so Qt's default
+                // QAccessibleQuickItem::currentValue/setCurrentValue (which
+                // reads and writes property "value") drives the real layer
+                // range instead of a dead dynamic property.
+                property real value: 0
+                Accessible.role: Accessible.Slider
+                Accessible.name: qsTr("预览层范围")
+                Accessible.description: root.previewVm && root.totalLayers > 0
+                    ? (root.previewVm.singleLayer
+                       ? qsTr("第 %1 层，共 %2 层").arg(root.previewVm.currentLayerMax + 1).arg(root.totalLayers)
+                       : qsTr("第 %1 至 %2 层，共 %3 层").arg(root.previewVm.currentLayerMin + 1).arg(root.previewVm.currentLayerMax + 1).arg(root.totalLayers))
+                    : qsTr("无预览层数据")
+                Accessible.focusable: layerRangeSlider.enabled
+                Accessible.focused: layerRangeSlider.activeFocus
+                Accessible.onIncreaseAction: {
+                    if (root.previewVm && root.totalLayers > 0)
+                        layerRangeSlider.commitHandleValue(layerRangeSlider.lowerHandleSelected,
+                                                           root.activeHandleLayer() + 1)
+                }
+                Accessible.onDecreaseAction: {
+                    if (root.previewVm && root.totalLayers > 0)
+                        layerRangeSlider.commitHandleValue(layerRangeSlider.lowerHandleSelected,
+                                                           root.activeHandleLayer() - 1)
+                }
                 // G-07: the handles are synced IMPERATIVELY from the viewmodel
                 // (syncFromVm below). The original declarative value bindings
                 // broke permanently on the first user drag — RangeSlider writes
                 // value imperatively while dragging, which severed the binding,
                 // after which jump-to-layer/playback/plate switches no longer
                 // moved the thumbs.
-                function syncFromVm() {
-                    if (!root.previewVm || first.pressed || second.pressed)
+                function syncValueProxy() {
+                    if (!root.previewVm)
                         return
-                    first.value = root.previewVm.currentLayerMin
-                    second.value = root.previewVm.currentLayerMax
+                    const target = root.activeHandleLayer()
+                    if (layerRangeSlider.value === target)
+                        return
+                    layerRangeSlider._syncingFromVm = true
+                    layerRangeSlider.value = target
+                    layerRangeSlider._syncingFromVm = false
+                }
+                function syncFromVm() {
+                    if (!root.previewVm)
+                        return
+                    layerRangeSlider._lastFrom = layerRangeSlider.from
+                    layerRangeSlider._lastTo = layerRangeSlider.to
+                    if (layerRangeSlider.first.pressed || layerRangeSlider.second.pressed) {
+                        layerRangeSlider.syncValueProxy()
+                        return
+                    }
+                    layerRangeSlider._syncingFromVm = true
+                    if (layerRangeSlider.first.value !== root.previewVm.currentLayerMin)
+                        layerRangeSlider.first.value = root.previewVm.currentLayerMin
+                    if (layerRangeSlider.second.value !== root.previewVm.currentLayerMax)
+                        layerRangeSlider.second.value = root.previewVm.currentLayerMax
+                    const activeTarget = root.activeHandleLayer()
+                    if (layerRangeSlider.value !== activeTarget)
+                        layerRangeSlider.value = activeTarget
+                    layerRangeSlider._syncingFromVm = false
+                }
+                function commitHandleValue(isLower, newValue) {
+                    if (layerRangeSlider._syncingFromVm || !root.previewVm || root.totalLayers <= 0)
+                        return
+                    const layer = root.clampedLayer(newValue)
+                    layerRangeSlider.lowerHandleSelected = isLower
+                    if (root.previewVm.singleLayer) {
+                        root.commitRange(layer, layer)
+                    } else {
+                        const targetFirst = isLower ? layer : root.clampedLayer(layerRangeSlider.first.value)
+                        const targetSecond = isLower ? root.clampedLayer(layerRangeSlider.second.value) : layer
+                        root.commitRange(targetFirst, targetSecond)
+                    }
+                    // Re-sync so out-of-range AX writes clamp back immediately
+                    // even when ViewModel::setLayerRange is a no-op.
+                    layerRangeSlider.syncFromVm()
                 }
                 Component.onCompleted: syncFromVm()
                 Connections {
                     target: root.previewVm
                     function onLayerRangeChanged() { layerRangeSlider.syncFromVm() }
                 }
-                first.onPressedChanged: if (first.pressed) layerRangeSlider.lowerHandleSelected = true
-                second.onPressedChanged: if (second.pressed) layerRangeSlider.lowerHandleSelected = false
-                first.onMoved: root.commitRange(first.value, second.value)
-                second.onMoved: root.commitRange(first.value, second.value)
+                first.onPressedChanged: {
+                    if (layerRangeSlider.first.pressed) {
+                        layerRangeSlider.lowerHandleSelected = true
+                        layerRangeSlider.syncValueProxy()
+                    }
+                }
+                second.onPressedChanged: {
+                    if (layerRangeSlider.second.pressed) {
+                        layerRangeSlider.lowerHandleSelected = false
+                        layerRangeSlider.syncValueProxy()
+                    }
+                }
+                first.onMoved: layerRangeSlider.commitHandleValue(true, layerRangeSlider.first.value)
+                second.onMoved: layerRangeSlider.commitHandleValue(false, layerRangeSlider.second.value)
+                first.onValueChanged: {
+                    if (layerRangeSlider._syncingFromVm || !root.previewVm || root.totalLayers <= 0)
+                        return
+                    if (layerRangeSlider.from !== layerRangeSlider._lastFrom
+                            || layerRangeSlider.to !== layerRangeSlider._lastTo)
+                        return
+                    layerRangeSlider.commitHandleValue(true, layerRangeSlider.first.value)
+                }
+                second.onValueChanged: {
+                    if (layerRangeSlider._syncingFromVm || !root.previewVm || root.totalLayers <= 0)
+                        return
+                    if (layerRangeSlider.from !== layerRangeSlider._lastFrom
+                            || layerRangeSlider.to !== layerRangeSlider._lastTo)
+                        return
+                    layerRangeSlider.commitHandleValue(false, layerRangeSlider.second.value)
+                }
+                onValueChanged: {
+                    if (layerRangeSlider._syncingFromVm || !root.previewVm || root.totalLayers <= 0)
+                        return
+                    if (layerRangeSlider.from !== layerRangeSlider._lastFrom
+                            || layerRangeSlider.to !== layerRangeSlider._lastTo)
+                        return
+                    layerRangeSlider.commitHandleValue(layerRangeSlider.lowerHandleSelected,
+                                                       layerRangeSlider.value)
+                }
+                Keys.onPressed: function(event) {
+                    if (!root.previewVm || root.totalLayers <= 0)
+                        return
+                    const accelerated = (event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier)) !== 0
+                    const step = accelerated ? 5 : 1
+                    const isLower = layerRangeSlider.lowerHandleSelected
+                    const base = root.activeHandleLayer()
+                    switch (event.key) {
+                    case Qt.Key_Up:
+                        layerRangeSlider.commitHandleValue(isLower, base + step)
+                        event.accepted = true
+                        break
+                    case Qt.Key_Down:
+                        layerRangeSlider.commitHandleValue(isLower, base - step)
+                        event.accepted = true
+                        break
+                    case Qt.Key_PageUp:
+                        layerRangeSlider.commitHandleValue(isLower, base + 10)
+                        event.accepted = true
+                        break
+                    case Qt.Key_PageDown:
+                        layerRangeSlider.commitHandleValue(isLower, base - 10)
+                        event.accepted = true
+                        break
+                    case Qt.Key_Home:
+                        layerRangeSlider.commitHandleValue(isLower, 0)
+                        event.accepted = true
+                        break
+                    case Qt.Key_End:
+                        layerRangeSlider.commitHandleValue(isLower, root.lastLayerIndex)
+                        event.accepted = true
+                        break
+                    }
+                }
                 // RACE hardening: when `to` (lastLayerIndex) updates after the
                 // stateChanged-driven syncFromVm already wrote the values, Qt
                 // re-clamps them against the stale `to` -- the slider then
@@ -226,6 +387,7 @@ Item {
                 // stuck at 0 with the VM at full range; dragging the upper
                 // handle could no longer move the range up). Re-sync on the
                 // bound change settles the final state deterministically.
+                onFromChanged: syncFromVm()
                 onToChanged: syncFromVm()
                 // IMSlider::on_mouse_wheel changes the active handle. The rail
                 // itself owns wheel input so the Backend remains the source of truth.
@@ -594,12 +756,19 @@ Item {
         }
 
         CxStepButton {
+            id: layerDownButton
+            objectName: "previewLayerDownButton"
             label: "-"
             tooltip: qsTr("Move layer range down")
             preferredWidth: 30
             preferredHeight: 24
             smallFont: true
             controlEnabled: root.previewVm && root.totalLayers > 0
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("层范围下移")
+            Accessible.focusable: layerDownButton.controlEnabled
+            Accessible.focused: layerDownButton.activeFocus
+            Accessible.onPressAction: if (layerDownButton.controlEnabled) layerDownButton.triggered()
             onTriggered: root.previewVm.moveLayerRange(-1)
         }
 
@@ -614,6 +783,7 @@ Item {
             color: Theme.textPrimary
             font.pixelSize: Theme.fontSizeSM
             font.family: Theme.fontMono
+            Accessible.name: qsTr("当前层范围 %1").arg(text)
             // layer-rail-z-labels: Z span of the current range on hover.
             HoverHandler { id: currentLayerHover }
             ToolTip.visible: currentLayerHover.hovered
@@ -622,12 +792,19 @@ Item {
         }
 
         CxStepButton {
+            id: firstLayerButton
+            objectName: "previewFirstLayerButton"
             label: "|v"
             tooltip: qsTr("First layer")
             preferredWidth: 30
             preferredHeight: 24
             smallFont: true
             controlEnabled: root.previewVm && root.totalLayers > 0
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("跳到首层")
+            Accessible.focusable: firstLayerButton.controlEnabled
+            Accessible.focused: firstLayerButton.activeFocus
+            Accessible.onPressAction: if (firstLayerButton.controlEnabled) firstLayerButton.triggered()
             onTriggered: root.previewVm.jumpToLayer(1)
         }
     }

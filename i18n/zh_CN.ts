@@ -19412,6 +19412,14 @@ Please note that saving will overwrite the current preset.</source>
             <source>模型修复完成：仍有 %1 条开放边未修复</source>
             <translation>模型修复完成：仍有 %1 条开放边未修复</translation>
         </message>
+        <message>
+            <source>Move instances</source>
+            <translation>移动实例</translation>
+        </message>
+        <message>
+            <source>Move objects</source>
+            <translation>移动对象</translation>
+        </message>
     </context>
     <context>
         <name>MixedFilamentDialog</name>

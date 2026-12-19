@@ -3726,13 +3726,26 @@ private:
   int m_booleanToolVolumeIndex = -1;
   bool m_booleanDeleteInputInter = false; ///< pin m_inter_delete_input default
 
-  // Phase 69: move-gizmo drag coalescing state.
+  // Phase 69: move-gizmo drag coalescing state (supports multi-selection).
+  struct GizmoMoveDragTarget {
+    int sourceIndex = -1;
+    int volumeIndex = -1;
+    int instanceIndex = -1;
+    quint64 objectId = 0;
+    QVector3D startPos;
+    QList<int> startPlates;
+    QString instanceKey;
+  };
+  QList<GizmoMoveDragTarget> resolveGizmoMoveTargets() const;
+  bool isGizmoMoveTargetValid(const GizmoMoveDragTarget &target, int canvasType) const;
+  bool matchesActiveGizmoMoveSelection(const QList<GizmoMoveDragTarget> &dragTargets) const;
   bool m_gizmoMoveDragActive = false;
-  QVector3D m_gizmoMoveDragStartPos;
-  int m_gizmoMoveDragSourceIndex = -1;
-  int m_gizmoMoveDragVolumeIndex = -1;
-  // PER-INSTANCE-SEL: instance row captured at drag begin (-1 = object level).
-  int m_gizmoMoveDragInstanceIndex = -1;
+  int m_gizmoMoveDragCanvasType = 0;
+  bool m_gizmoMoveDragIsMultiInstance = false;
+  bool m_gizmoMoveDragPlatesInvalidated = false;
+  int m_gizmoMoveDragInstanceKeyCount = 0;
+  QList<int> m_gizmoMoveDragAffectedPlates;
+  QList<GizmoMoveDragTarget> m_gizmoMoveDragTargets;
   QList<double> m_gizmoRotateStartBottoms;
   bool m_gizmoRotateDragActive = false;
   QVector3D m_gizmoRotateDragStartRot;

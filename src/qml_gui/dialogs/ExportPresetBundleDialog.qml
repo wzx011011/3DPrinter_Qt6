@@ -404,13 +404,19 @@ CxDialog {
                     text: qsTr("导出到文件夹…")
                     enabled: root.selectedNames.length > 0
                     cxStyle: CxButton.Style.Secondary
-                    onClicked: exportFolderDialog.open()
+                    onClicked: {
+                        Backend.applyIsolatedDialogFolder(exportFolderDialog)
+                        exportFolderDialog.open()
+                    }
                 }
                 CxButton {
                     objectName: "exportOrcaBundleButton"
                     text: root.exporting ? qsTr("正在导出…") : qsTr("保存预设包…")
                     enabled: root.selectedNames.length > 0
-                    onClicked: exportFileDialog.open()
+                    onClicked: {
+                        Backend.applyIsolatedDialogFolder(exportFileDialog)
+                        exportFileDialog.open()
+                    }
                 }
             }
         }

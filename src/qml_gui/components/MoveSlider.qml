@@ -31,25 +31,40 @@ Item {
 
         CxStepButton {
             id: prevMajorMoveButton
+            objectName: "previewPrevMajorMoveButton"
             label: "<<"
             stepValue: -10
             controlEnabled: root.previewVm && root.totalMoves > 0
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("后退 10 步")
+            Accessible.focusable: prevMajorMoveButton.controlEnabled
+            Accessible.focused: prevMajorMoveButton.activeFocus
+            Accessible.onPressAction: if (prevMajorMoveButton.controlEnabled) prevMajorMoveButton.triggered()
             onTriggered: root.previewVm.stepCurrentMove(prevMajorMoveButton.stepValue)
         }
 
         CxStepButton {
             id: prevMoveButton
+            objectName: "previewPrevMoveButton"
             label: "<"
             stepValue: -1
             controlEnabled: root.previewVm && root.totalMoves > 0
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("上一步")
+            Accessible.focusable: prevMoveButton.controlEnabled
+            Accessible.focused: prevMoveButton.activeFocus
+            Accessible.onPressAction: if (prevMoveButton.controlEnabled) prevMoveButton.triggered()
             onTriggered: root.previewVm.stepCurrentMove(prevMoveButton.stepValue)
         }
 
         CxButton {
+            id: playPauseButton
+            objectName: "previewPlayPauseButton"
             text: root.previewVm && root.previewVm.isPlaying ? qsTr("暂停") : qsTr("播放")
             compact: true
             implicitWidth: 52
             enabled: root.previewVm && root.totalMoves > 0
+            Accessible.name: root.previewVm && root.previewVm.isPlaying ? qsTr("暂停预览播放") : qsTr("开始预览播放")
             onClicked: if (root.previewVm) root.previewVm.togglePlayPause()
         }
 
@@ -58,10 +73,12 @@ Item {
         // 常用档（0.5x/1x/2x/4x），窄体 64px 不挤右侧时间标签。
         CxComboBox {
             id: speedCombo
+            objectName: "previewSpeedCombo"
             readonly property var speedSteps: [0.5, 1, 2, 4]
             model: ["0.5x", "1x", "2x", "4x"]
             implicitWidth: 64
             enabled: root.previewVm && root.totalMoves > 0
+            Accessible.name: qsTr("播放速度")
             currentIndex: {
                 if (!root.previewVm)
                     return 1
@@ -127,20 +144,59 @@ Item {
 
             CxSlider {
                 id: moveSlider
+                objectName: "previewMoveSlider"
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 from: root.windowStart
                 to: root.windowEnd
                 stepSize: 1
+                property bool _syncingFromVm: false
+                property real _lastFrom: 0
+                property real _lastTo: 0
+                Accessible.role: Accessible.Slider
+                Accessible.name: qsTr("移动进度")
+                Accessible.description: root.previewVm && root.totalMoves > 0
+                    ? qsTr("%1，%2").arg(root.previewVm.currentMoveLabel).arg(root.previewVm.currentTime)
+                    : qsTr("无预览轨迹数据")
+                Accessible.focusable: moveSlider.enabled
+                Accessible.focused: moveSlider.activeFocus
+                Accessible.onIncreaseAction: {
+                    if (root.previewVm && root.totalMoves > 0)
+                        root.previewVm.stepCurrentMove(1)
+                }
+                Accessible.onDecreaseAction: {
+                    if (root.previewVm && root.totalMoves > 0)
+                        root.previewVm.stepCurrentMove(-1)
+                }
                 // Keep slider synced with ViewModel without severing the binding on drag.
                 function syncFromVm() {
-                    if (!root.previewVm || pressed)
+                    if (!root.previewVm)
+                        return
+                    moveSlider._lastFrom = moveSlider.from
+                    moveSlider._lastTo = moveSlider.to
+                    if (moveSlider.pressed)
                         return
                     const vmMove = Math.round(root.previewVm.currentMove)
-                    value = Math.max(root.windowStart, Math.min(vmMove, root.windowEnd))
+                    const clamped = Math.max(root.windowStart, Math.min(vmMove, root.windowEnd))
+                    if (Math.round(moveSlider.value) !== clamped) {
+                        moveSlider._syncingFromVm = true
+                        moveSlider.value = clamped
+                        moveSlider._syncingFromVm = false
+                    }
+                }
+                function commitMove(rawValue) {
+                    if (moveSlider._syncingFromVm || !root.previewVm || root.totalMoves <= 0)
+                        return
+                    const target = Math.max(root.windowStart, Math.min(Math.round(rawValue), root.windowEnd))
+                    if (target !== Math.round(root.previewVm.currentMove))
+                        root.previewVm.setCurrentMove(target)
+                    // Clamp AX out-of-range writes back immediately even when
+                    // PreviewViewModel::setCurrentMove is a no-op.
+                    moveSlider.syncFromVm()
                 }
                 Component.onCompleted: syncFromVm()
+                onFromChanged: syncFromVm()
                 onToChanged: syncFromVm()
                 onPressedChanged: if (!pressed) syncFromVm()
                 Connections {
@@ -149,7 +205,48 @@ Item {
                     function onLayerRangeChanged() { moveSlider.syncFromVm() }
                 }
                 enabled: root.previewVm && root.totalMoves > 0
-                onMoved: if (root.previewVm) root.previewVm.setCurrentMove(Math.round(value))
+                onMoved: moveSlider.commitMove(moveSlider.value)
+                // AX setCurrentValue updates property "value" without emitting moved().
+                onValueChanged: {
+                    if (moveSlider._syncingFromVm || !root.previewVm || root.totalMoves <= 0)
+                        return
+                    if (moveSlider.from !== moveSlider._lastFrom
+                            || moveSlider.to !== moveSlider._lastTo)
+                        return
+                    moveSlider.commitMove(moveSlider.value)
+                }
+                Keys.onPressed: function(event) {
+                    if (!root.previewVm || root.totalMoves <= 0)
+                        return
+                    const accelerated = (event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier)) !== 0
+                    const step = accelerated ? 5 : 1
+                    switch (event.key) {
+                    case Qt.Key_Left:
+                        root.previewVm.stepCurrentMove(-step)
+                        event.accepted = true
+                        break
+                    case Qt.Key_Right:
+                        root.previewVm.stepCurrentMove(step)
+                        event.accepted = true
+                        break
+                    case Qt.Key_PageDown:
+                        root.previewVm.stepCurrentMove(-10)
+                        event.accepted = true
+                        break
+                    case Qt.Key_PageUp:
+                        root.previewVm.stepCurrentMove(10)
+                        event.accepted = true
+                        break
+                    case Qt.Key_Home:
+                        root.previewVm.setCurrentMove(root.windowStart)
+                        event.accepted = true
+                        break
+                    case Qt.Key_End:
+                        root.previewVm.setCurrentMove(root.windowEnd)
+                        event.accepted = true
+                        break
+                    }
+                }
             }
 
             Rectangle {
@@ -223,17 +320,29 @@ Item {
 
         CxStepButton {
             id: nextMoveButton
+            objectName: "previewNextMoveButton"
             label: ">"
             stepValue: 1
             controlEnabled: root.previewVm && root.totalMoves > 0
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("下一步")
+            Accessible.focusable: nextMoveButton.controlEnabled
+            Accessible.focused: nextMoveButton.activeFocus
+            Accessible.onPressAction: if (nextMoveButton.controlEnabled) nextMoveButton.triggered()
             onTriggered: root.previewVm.stepCurrentMove(nextMoveButton.stepValue)
         }
 
         CxStepButton {
             id: nextMajorMoveButton
+            objectName: "previewNextMajorMoveButton"
             label: ">>"
             stepValue: 10
             controlEnabled: root.previewVm && root.totalMoves > 0
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("前进 10 步")
+            Accessible.focusable: nextMajorMoveButton.controlEnabled
+            Accessible.focused: nextMajorMoveButton.activeFocus
+            Accessible.onPressAction: if (nextMajorMoveButton.controlEnabled) nextMajorMoveButton.triggered()
             onTriggered: root.previewVm.stepCurrentMove(nextMajorMoveButton.stepValue)
         }
     }

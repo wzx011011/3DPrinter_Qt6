@@ -720,6 +720,8 @@ public:
   /// with QUrl::toLocalFile() (CJK, spaces and '%' intact on every
   /// platform); a url that is not a file is handed back as its string.
   Q_INVOKABLE QString urlToLocalPath(const QUrl &url) const;
+  /// Start file panels inside the acceptance profile when isolation is enabled.
+  Q_INVOKABLE void applyIsolatedDialogFolder(QObject *dialog) const;
   Q_INVOKABLE bool requestDesktopFile(const QString &filePath);
   Q_INVOKABLE bool topbarOpenProject(const QString &filePath);
   Q_INVOKABLE bool topbarImportModel(const QString &filePath);

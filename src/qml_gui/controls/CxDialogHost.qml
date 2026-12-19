@@ -24,8 +24,10 @@ Loader {
     function open()
     {
         root.active = true
-        if (root.item)
+        if (root.item) {
+            Backend.applyIsolatedDialogFolder(root.item)
             root.item.open()
+        }
     }
 
     /// Non-modal dialogs (SettingsDialog) surface via present() — it

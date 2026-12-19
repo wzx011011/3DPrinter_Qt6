@@ -2208,7 +2208,9 @@ void QmlUiAuditTests::previewLayoutRestoresScreenshotRegionsAndGcodePanel()
                && statsPanel.contains(QStringLiteral("root.previewVm.setShowBed(checked)"))
                && statsPanel.contains(QStringLiteral("root.previewVm.setShowMarker(checked)")),
            "StatsPanel visibility toggles must route through PreviewViewModel invokable setters");
-  QVERIFY2(moveSlider.contains(QStringLiteral("root.previewVm.setCurrentMove(Math.round(value))")),
+  // previewKeyboardRouting exercises the cursor value through the Qt window
+  // and accessible slider. This guard keeps the viewmodel boundary explicit.
+  QVERIFY2(moveSlider.contains(QStringLiteral("root.previewVm.setCurrentMove(")),
            "MoveSlider must update the move range through PreviewViewModel");
 
   const QStringList phase80Sources = { previewPage, statsPanel, visibilityFilter, legend, moveSlider };

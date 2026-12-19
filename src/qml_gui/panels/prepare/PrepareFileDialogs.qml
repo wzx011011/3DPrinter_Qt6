@@ -10,13 +10,17 @@ Item {
     objectName: "prepareFileDialogs"
     required property var editorVm
 
-    function openFile() { openFileDlg.open() }
+    function openDialog(dlg) {
+        Backend.applyIsolatedDialogFolder(dlg)
+        dlg.open()
+    }
+    function openFile() { root.openDialog(openFileDlg) }
     function openExportGCode() {
         if (!root.editorVm || exportGCodeDlg.visible)
             return
         exportGCodeDlg.exportIdentity = root.editorVm.gcodeExportIdentity()
         exportGCodeDlg.selectedFile = root.editorVm.defaultExportGCodeUrl()
-        exportGCodeDlg.open()
+        root.openDialog(exportGCodeDlg)
     }
     function openExportPlateGCode(plateIndex) {
         if (!root.editorVm || plateIndex < 0 || exportPlateGCodeDlg.visible)
@@ -24,7 +28,7 @@ Item {
         exportPlateGCodeDlg.targetPlateIndex = plateIndex
         exportPlateGCodeDlg.exportIdentity = root.editorVm.gcodeExportIdentity(plateIndex)
         exportPlateGCodeDlg.selectedFile = root.editorVm.defaultExportGCodeUrl(plateIndex)
-        exportPlateGCodeDlg.open()
+        root.openDialog(exportPlateGCodeDlg)
     }
     function validateExport(identity, plateIndex) {
         if (!root.editorVm)
@@ -34,14 +38,14 @@ Item {
             Backend.postPlaterWarning(error)
         return error.length === 0
     }
-    function openReplaceWithStl() { replaceWithStlDlg.open() }
-    function openAddModels() { addModelsToContextPlateDlg.open() }
-    function openAddSvg() { addSvgObjectDlg.open() }
-    function openReplaceAll() { replaceAllOnPlateDlg.open() }
+    function openReplaceWithStl() { root.openDialog(replaceWithStlDlg) }
+    function openAddModels() { root.openDialog(addModelsToContextPlateDlg) }
+    function openAddSvg() { root.openDialog(addSvgObjectDlg) }
+    function openReplaceAll() { root.openDialog(replaceAllOnPlateDlg) }
     function openContextExport(separateFiles, drcFormat) {
         contextExportDialog.separateFiles = separateFiles
         contextExportDialog.drcFormat = drcFormat
-        contextExportDialog.open()
+        root.openDialog(contextExportDialog)
     }
     function openArrangePopup() { arrangeSettingsPopup.open() }
 
@@ -203,6 +207,7 @@ Item {
         objectName: "prepareOpenFileDialog"
         title: qsTr("打开模型文件")
         nameFilters: [
+            qsTr("模型 (*.stl *.3mf *.obj *.amf *.step *.stp)"),
             qsTr("3MF 文件 (*.3mf)"),
             qsTr("STL 文件 (*.stl)"),
             qsTr("OBJ 文件 (*.obj)"),

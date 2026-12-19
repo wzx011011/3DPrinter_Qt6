@@ -197,9 +197,14 @@ CxDialog {
                     contentHeight: pagesColumn.implicitHeight
                     boundsBehavior: Flickable.StopAtBounds
 
+                    Connections {
+                        target: root.settingsVm
+                        function onPrefCategoryChanged() { prefPagesScroll.contentY = 0 }
+                    }
+
                     ColumnLayout {
                         id: pagesColumn
-                        width: prefPagesScroll.availableWidth
+                        width: prefPagesScroll.width
                         spacing: 16
 
                 // No page-level title or separator: upstream scrolls straight
@@ -591,41 +596,98 @@ CxDialog {
                     }
                 }
 
-                // Language settings (index=1)
+                // Language settings (index=2)
                 ColumnLayout {
+                    id: languageColumn
                     visible: root.settingsVm.prefCategory === 2
                     Layout.fillWidth: true; spacing: 8
                     Repeater {
+                        id: languageRepeater
                         model: [qsTr("简体中文"),"English","日本語","한국어","Deutsch","Français"]
                         delegate: Rectangle {
+                            id: languageRow
                             required property var modelData
                             required property int index
-                            Layout.fillWidth: true; height: 40; radius: 4
-                            color: root.settingsVm.languageIndex === index ? Theme.chromePressed : Theme.bgSurface
-                            border.color: root.settingsVm.languageIndex === index ? Theme.accent : Theme.chromePressed
-                            border.width: 1
+                            readonly property bool isSelected: root.settingsVm.languageIndex === languageRow.index
+                            objectName: "preferenceLanguageRow" + languageRow.index
+                            // Keep explicit layout height so ColumnLayout does
+                            // not collapse the Rectangle and its MouseArea to 0.
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 40
+                            implicitHeight: 40
+                            radius: Theme.radiusSM
+                            activeFocusOnTab: true
+                            // Use content-pane tokens rather than dark chromePressed.
+                            color: languageRow.isSelected ? Theme.accentSubtle
+                                 : langRowMouse.containsMouse ? Theme.bgHover : Theme.bgSurface
+                            border.color: languageRow.activeFocus ? Theme.borderFocus
+                                        : languageRow.isSelected ? Theme.accent : Theme.borderSubtle
+                            border.width: languageRow.activeFocus ? 2 : 1
+                            Accessible.role: Accessible.RadioButton
+                            Accessible.name: languageRow.modelData
+                            Accessible.checkable: true
+                            Accessible.checked: languageRow.isSelected
+                            Accessible.focusable: true
+                            Accessible.focused: languageRow.activeFocus
+                            Accessible.onPressAction: {
+                                languageRow.forceActiveFocus()
+                                root.settingsVm.setLanguageIndex(languageRow.index)
+                            }
+                            Keys.onReturnPressed: (event) => {
+                                root.settingsVm.setLanguageIndex(languageRow.index)
+                                event.accepted = true
+                            }
+                            Keys.onEnterPressed: (event) => {
+                                root.settingsVm.setLanguageIndex(languageRow.index)
+                                event.accepted = true
+                            }
+                            Keys.onSpacePressed: (event) => {
+                                root.settingsVm.setLanguageIndex(languageRow.index)
+                                event.accepted = true
+                            }
+                            Keys.onUpPressed: (event) => {
+                                if (languageRow.index > 0) {
+                                    const prev = languageRepeater.itemAt(languageRow.index - 1)
+                                    if (prev)
+                                        prev.forceActiveFocus()
+                                    event.accepted = true
+                                }
+                            }
+                            Keys.onDownPressed: (event) => {
+                                if (languageRow.index + 1 < languageRepeater.count) {
+                                    const next = languageRepeater.itemAt(languageRow.index + 1)
+                                    if (next)
+                                        next.forceActiveFocus()
+                                    event.accepted = true
+                                }
+                            }
 
                             Row {
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.left: parent.left; anchors.leftMargin: 16; spacing: 12
                                 Text {
-                                    text: root.settingsVm.languageIndex === index ? "✓" : " "
+                                    text: languageRow.isSelected ? "✓" : " "
                                     color: Theme.accent; font.pixelSize: Theme.fontSize13; font.bold: true
                                 }
                                 Text {
-                                    text: modelData
-                                    // R1B-14 class: unselected row sits on the
-                                    // light bgSurface card — content token, not
-                                    // the pinned-white chromeText.
-                                    color: root.settingsVm.languageIndex === index ? Theme.accent : Theme.textPrimary
+                                    text: languageRow.modelData
+                                    // Content-pane text token keeps high contrast
+                                    // on both light and dark accentSubtle / bgSurface.
+                                    color: Theme.textPrimary
                                     font.pixelSize: Theme.fontSize13
+                                    font.bold: languageRow.isSelected
                                 }
                             }
 
                             MouseArea {
+                                id: langRowMouse
                                 anchors.fill: parent
+                                hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: root.settingsVm.setLanguageIndex(index)
+                                onClicked: {
+                                    languageRow.forceActiveFocus()
+                                    root.settingsVm.setLanguageIndex(languageRow.index)
+                                }
                             }
                         }
                     }
@@ -1567,6 +1629,7 @@ CxDialog {
                     }
 
                     CxButton {
+                        objectName: "preferencesResetButton"
                         text: qsTr("恢复默认")
                         cxStyle: CxButton.Style.Secondary
                         // UI-review fix: factory defaults for the three
@@ -1581,6 +1644,7 @@ CxDialog {
                         }
                     }
                     CxButton {
+                        objectName: "preferencesCancelButton"
                         text: qsTr("取消")
                         cxStyle: CxButton.Style.Secondary
                         onClicked: {
@@ -1589,6 +1653,7 @@ CxDialog {
                         }
                     }
                     CxButton {
+                        objectName: "preferencesApplyButton"
                         text: qsTr("应用")
                         cxStyle: CxButton.Style.Primary
                         onClicked: {
