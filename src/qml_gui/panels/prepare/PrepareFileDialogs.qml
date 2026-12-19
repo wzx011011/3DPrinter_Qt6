@@ -200,6 +200,7 @@ Item {
 
     FileDialog {
         id: openFileDlg
+        objectName: "prepareOpenFileDialog"
         title: qsTr("打开模型文件")
         nameFilters: [
             qsTr("3MF 文件 (*.3mf)"),

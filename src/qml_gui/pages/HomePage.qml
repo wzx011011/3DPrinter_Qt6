@@ -987,7 +987,9 @@ Item {
                     { icon: "🔧", title: qsTr("校准"),       sub: qsTr("打印机校准向导"),        action: "calibration" }
                 ]
                 delegate: Rectangle {
+                    id: quickCard
                     required property var modelData
+                    objectName: "homeQuick_" + modelData.action
                     Layout.fillWidth: true
                     height: 112
                     radius: Theme.radiusXXL
@@ -999,9 +1001,9 @@ Item {
                         anchors.fill: parent
                         anchors.margins: Theme.spacingXL
                         spacing: 8
-                        Text { text: parent.parent.modelData.icon; font.pixelSize: Theme.fontSizeDisplay; horizontalAlignment: Text.AlignHCenter; width: parent.width }
-                        Text { text: parent.parent.modelData.title; color: Theme.textPrimary; font.pixelSize: Theme.fontSize13; font.bold: true; horizontalAlignment: Text.AlignHCenter; width: parent.width }
-                        Text { text: parent.parent.modelData.sub; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; horizontalAlignment: Text.AlignHCenter; width: parent.width; wrapMode: Text.WordWrap }
+                        Text { text: quickCard.modelData.icon; font.pixelSize: Theme.fontSizeDisplay; horizontalAlignment: Text.AlignHCenter; width: parent.width }
+                        Text { text: quickCard.modelData.title; color: Theme.textPrimary; font.pixelSize: Theme.fontSize13; font.bold: true; horizontalAlignment: Text.AlignHCenter; width: parent.width }
+                        Text { text: quickCard.modelData.sub; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; horizontalAlignment: Text.AlignHCenter; width: parent.width; wrapMode: Text.WordWrap }
                     }
 
                     HoverHandler { id: qaHover }
@@ -1013,7 +1015,7 @@ Item {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
-                            switch (parent.parent.modelData.action) {
+                            switch (quickCard.modelData.action) {
                                 case "open":
                                     root.openProjectRequested("")
                                     break

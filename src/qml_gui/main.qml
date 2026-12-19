@@ -405,6 +405,7 @@ ApplicationWindow {
         id: openProjectDialog
         deferredGate: root.dialogsReady
         sourceComponent: FileDialog {
+        objectName: "openProjectFileDialog"
         title: qsTr("打开项目")
         nameFilters: [qsTr("项目文件 (*.3mf *.cxprj *.json)"), qsTr("所有文件 (*)")]
         onAccepted: root.requestOpenProject(selectedFile.toString())

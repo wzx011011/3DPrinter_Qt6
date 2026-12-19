@@ -302,6 +302,7 @@ Item {
 
             ActionToolButton {
                 iconName: "toolbar_open.svg"
+                objectName: "prepareAddModelButton"
                 // Upstream tooltip composes the shortkey suffix
                 // (GLCanvas3D.cpp:6871-6872).
                 toolTipText: qsTr("Add") + " [Ctrl+I]"

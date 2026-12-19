@@ -370,6 +370,7 @@ private slots:
   void workflowAndTreeKeyboardAccess();
   void navigationPreferencesDriveSharedViewport();
   void moveGizmoShiftDragSnapsTo1mmWithoutDrift();
+  void homeQuickActionsRouteToShell();
   void translatedWorkflowAndAiGuide();
   void translatedHintKeepsNotificationIdentity();
   void aiEntrySettingsAndKeyboardReturn();
@@ -11432,6 +11433,39 @@ void QmlInteractiveUiTests::moveGizmoShiftDragSnapsTo1mmWithoutDrift()
   QCOMPARE(restored.x(), startPos.x());
   QCOMPARE(restored.y(), startPos.y());
   QCOMPARE(restored.z(), startPos.z());
+}
+
+void QmlInteractiveUiTests::homeQuickActionsRouteToShell()
+{
+  backend_->topbarNewProject();
+  backend_->requestSelectTab(backend_->tpHome());
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  window->resize(1440, 900);
+  auto card = [&](const QString &action) {
+    return namedVisualChild(window->contentItem(), QStringLiteral("homeQuick_") + action);
+  };
+  QTRY_VERIFY(card("open") && card("open")->isVisible());
+  QVERIFY(clickItemCenter(window, card("open")));
+  QTRY_VERIFY(window->findChild<QObject *>("openProjectFileDialog"));
+  auto *dialog = window->findChild<QObject *>("openProjectFileDialog");
+  QTRY_VERIFY(dialog->property("visible").toBool());
+  QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+  QTRY_VERIFY(!dialog->property("visible").toBool());
+  QVERIFY(clickItemCenter(window, card("calibration")));
+  QTRY_COMPARE(backend_->currentPage(), backend_->tpCalibration());
+  backend_->requestSelectTab(backend_->tpHome());
+  QTRY_VERIFY(card("new") && card("new")->isVisible());
+  QVERIFY(clickItemCenter(window, card("new")));
+  QTRY_COMPARE(backend_->currentPage(), backend_->tp3DEditor());
+  auto addModel = [&] { return namedVisualChild(window->contentItem(), "prepareAddModelButton"); };
+  QTRY_VERIFY(addModel() && addModel()->isVisible());
+  QVERIFY(clickItemCenter(window, addModel()));
+  auto *modelDialog = window->findChild<QObject *>("prepareOpenFileDialog");
+  QVERIFY(modelDialog);
+  QTRY_VERIFY(modelDialog->property("visible").toBool());
+  QVERIFY(QMetaObject::invokeMethod(modelDialog, "reject"));
 }
 
 void QmlInteractiveUiTests::translatedWorkflowAndAiGuide()
