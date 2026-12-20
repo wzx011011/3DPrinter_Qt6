@@ -581,21 +581,69 @@ endif()
 set(CGAL_DO_NOT_WARN_ABOUT_CMAKE_BUILD_TYPE ON CACHE BOOL "" FORCE)
 find_package(CGAL REQUIRED CONFIG)
 
-set(OWZX_OPENCV_COMPONENTS core)
-if(APPLE)
-    # TexturePainting/TextureToColor also call cv::imdecode (imgcodecs) and
-    # cv::cvtColor (imgproc); Homebrew OpenCV ships those as separate dylibs,
-    # so they must be requested explicitly. (The Windows deps OpenCV is the
-    # all-in-one world lib, where "core" already pulls everything in.)
-    list(APPEND OWZX_OPENCV_COMPONENTS imgcodecs imgproc)
-endif()
-find_package(OpenCV QUIET COMPONENTS ${OWZX_OPENCV_COMPONENTS})
-if(NOT OpenCV_FOUND AND UNIX)
-    # Ubuntu's opencv4 config lives under the multiarch lib dir; help CMake
-    # find it when CMAKE_PREFIX_PATH only points at the deps prefix.
-    find_package(OpenCV QUIET COMPONENTS ${OWZX_OPENCV_COMPONENTS}
+# The pinned Windows deps build static opencv_world. The OpenCV Windows
+# dispatcher only searches staticlib when OpenCV_STATIC is enabled. Its
+# component list is not a substitute for the actual static world target.
+if(WIN32)
+    set(OpenCV_STATIC ON)
+    find_package(OpenCV CONFIG REQUIRED PATHS "${DEPS_PREFIX}" NO_DEFAULT_PATH)
+    if(OpenCV_SHARED)
+        message(FATAL_ERROR "Expected static OpenCV from ${DEPS_PREFIX}, got ${OpenCV_DIR}")
+    endif()
+else()
+    find_package(OpenCV CONFIG REQUIRED COMPONENTS core imgcodecs imgproc
         PATHS /usr/lib/x86_64-linux-gnu/cmake/opencv4 /usr/local/lib/cmake/opencv4)
 endif()
+
+if(WIN32 AND TARGET opencv_world)
+    set(OWZX_OPENCV_TARGETS opencv_world)
+else()
+    set(OWZX_OPENCV_TARGETS opencv_core opencv_imgcodecs opencv_imgproc)
+endif()
+foreach(_cv_target IN LISTS OWZX_OPENCV_TARGETS)
+    if(NOT TARGET ${_cv_target})
+        message(FATAL_ERROR "OpenCV config ${OpenCV_DIR} did not export ${_cv_target}")
+    endif()
+    if(WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Release")
+        get_target_property(_cv_lib ${_cv_target} IMPORTED_LOCATION_RELEASE)
+        if(NOT EXISTS "${_cv_lib}")
+            message(FATAL_ERROR "Missing Release library for ${_cv_target} in ${OpenCV_DIR}: ${_cv_lib}")
+        endif()
+        # NO_DEFAULT_PATH alone does not reject a stale cached OpenCV_DIR.
+        file(RELATIVE_PATH _cv_rel "${DEPS_PREFIX}" "${_cv_lib}")
+        if(IS_ABSOLUTE "${_cv_rel}" OR _cv_rel MATCHES "^[.][.](/|$)")
+            message(FATAL_ERROR "OpenCV library outside ${DEPS_PREFIX}: ${_cv_lib}")
+        endif()
+        message(STATUS "OpenCV ${_cv_target} Release: ${_cv_lib}")
+    endif()
+endforeach()
+
+# Link the same APIs as TexturePainting.cpp before compiling the full engine.
+# Recheck on reconfigure so a replaced dependency cache cannot reuse a pass.
+include(CheckCXXSourceCompiles)
+function(owzx_check_opencv_link)
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+    if(CMAKE_BUILD_TYPE)
+        set(CMAKE_TRY_COMPILE_CONFIGURATION "${CMAKE_BUILD_TYPE}")
+    endif()
+    set(CMAKE_REQUIRED_INCLUDES "${OpenCV_INCLUDE_DIRS}")
+    set(CMAKE_REQUIRED_LIBRARIES ${OWZX_OPENCV_TARGETS} PNG::PNG JPEG::JPEG ZLIB::ZLIB)
+    unset(OWZX_OPENCV_TEXTURE_LINKS CACHE)
+    check_cxx_source_compiles([=[
+        #include <opencv2/imgcodecs.hpp>
+        #include <opencv2/imgproc.hpp>
+        int main() {
+            cv::Mat bytes, bgr;
+            cv::Mat decoded = cv::imdecode(bytes, cv::IMREAD_COLOR);
+            cv::cvtColor(decoded, bgr, cv::COLOR_RGB2BGR);
+            return bgr.empty();
+        }
+    ]=] OWZX_OPENCV_TEXTURE_LINKS)
+    if(NOT OWZX_OPENCV_TEXTURE_LINKS)
+        message(FATAL_ERROR "Cannot link texture decoding (Mat, imdecode, cvtColor) with OpenCV ${OpenCV_VERSION} from ${OpenCV_DIR}: ${OWZX_OPENCV_TARGETS}")
+    endif()
+endfunction()
+owzx_check_opencv_link()
 
 # ─── 4. Build embedded deps from source ─────────────────────────────────────
 include("${CMAKE_SOURCE_DIR}/cmake/BuildDepsFromSource.cmake")
@@ -756,12 +804,8 @@ target_include_directories(libslic3r_cgal_from_source SYSTEM PRIVATE
     ${_cgal_inc}
 )
 
-# TexturePainting/TextureToColor include opencv2 headers directly; the
-# deps-tree OpenCV is Windows-only, so on UNIX consume the system OpenCV.
-if(OpenCV_FOUND)
-    target_include_directories(libslic3r_cgal_from_source SYSTEM PRIVATE ${OpenCV_INCLUDE_DIRS})
-    target_link_libraries(libslic3r_cgal_from_source PRIVATE ${OpenCV_LIBS})
-endif()
+target_include_directories(libslic3r_cgal_from_source SYSTEM PRIVATE ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(libslic3r_cgal_from_source PRIVATE ${OWZX_OPENCV_TARGETS})
 
 target_link_libraries(libslic3r_cgal_from_source PRIVATE
     Boost::log
@@ -998,14 +1042,9 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(libslic3r_from_source PUBLIC fontconfig freetype)
 endif()
 
-if(OpenCV_FOUND)
-    # ${OpenCV_LIBS} carries imported targets with their include dirs, but
-    # header resolution happens at compile time for TUs that include
-    # opencv2 headers directly (ObjColorUtils.hpp et al) — make the include
-    # dir explicit for the whole consumer chain.
-    target_include_directories(libslic3r_from_source SYSTEM PUBLIC ${OpenCV_INCLUDE_DIRS})
-    target_link_libraries(libslic3r_from_source PUBLIC ${OpenCV_LIBS})
-endif()
+# Public headers such as ObjColorUtils.hpp expose OpenCV types to consumers.
+target_include_directories(libslic3r_from_source SYSTEM PUBLIC ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(libslic3r_from_source PUBLIC ${OWZX_OPENCV_TARGETS})
 
 if(APPLE OR WIN32)
     message(STATUS "Linking OpenVDB ${OpenVDB_VERSION} for OpenVDBUtils")
