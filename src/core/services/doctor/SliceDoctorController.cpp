@@ -6,7 +6,7 @@
 #include "SlicePreflight.h"
 #include "core/services/ProjectService.h"
 #include "core/viewmodels/AiViewModel.h"
-#include "core/model/ConfigOptionModel.h"
+#include "core/viewmodels/SliceDoctorViewModel.h"
 #include "core/services/SliceService.h"
 #include "core/viewmodels/ConfigViewModel.h"
 
@@ -47,24 +47,11 @@ struct PreflightMeshSource
 
 struct PreflightPayload
 {
-  int plateIndex = -1;
-  int printIndex = -1;
   quint64 geometrySignature = 0;
   QString configFingerprint;
   SlicePreflight::ConfigSnapshot config;
   SlicePreflight::Thresholds thresholds;
   std::vector<PreflightMeshSource> sources;
-};
-
-// ── Post-slice payload (cheap key/value snapshot; the audit reads the file
-// on the worker) ──
-struct AuditPayload
-{
-  int plateIndex = -1;
-  int printIndex = -1;
-  quint64 resultId = 0;
-  QString gcodePath;
-  Doctor::AuditOptions options;
 };
 
 template <typename Opt>
@@ -258,7 +245,7 @@ SlicePreflight::ConfigSnapshot buildConfigSnapshot(
       v && !v->is_nil())
     snap.enableSupport = v->value;
   if (const auto *v =
-          engineOption<Slic3r::ConfigOptionFloat>(cfg, "support_threshold_angle");
+          engineOption<Slic3r::ConfigOptionInt>(cfg, "support_threshold_angle");
       v && !v->is_nil())
     snap.supportThresholdAngleDeg = v->value;
   if (const auto *v =
@@ -297,8 +284,6 @@ std::shared_ptr<const PreflightPayload> buildPreflightPayload(
     int plateIndex)
 {
   auto payload = std::make_shared<PreflightPayload>();
-  payload->plateIndex = plateIndex;
-  payload->printIndex = project.platePrintIndex(plateIndex);
   // Per-plate geometry signature (plate origin + membership + mesh bytes +
   // plate config timestamps, ProjectPlateSlicing.cpp): EVERY plate in a task
   // is stamped, not just the current one, so reuse/backfill/staleness work
@@ -521,19 +506,9 @@ Doctor::MachineFlavor flavorFromConfig(const QString &value)
   return Doctor::MachineFlavor::Unknown;
 }
 
-AuditPayload buildAuditPayload(ProjectService &project, ConfigViewModel &config,
-                               int plateIndex, const QString &gcodePath,
-                               quint64 resultId)
+Doctor::AuditOptions buildAuditOptions(const Slic3r::DynamicPrintConfig &resolved)
 {
-  AuditPayload payload;
-  payload.plateIndex = plateIndex;
-  payload.printIndex = project.platePrintIndex(plateIndex);
-  payload.resultId = resultId;
-  payload.gcodePath = gcodePath;
-
-  const Slic3r::DynamicPrintConfig resolved = SliceService::makeResolvedPlateConfig(
-      config.mergedConfigValues(), project.plateDynamicConfig(plateIndex));
-
+  Doctor::AuditOptions options;
   Doctor::MachineCapabilities machine;
   // gcode_flavor via serialize() (avoids depending on the enum option type);
   // an unknown flavor keeps the audit's judgment honestly disabled.
@@ -571,67 +546,37 @@ AuditPayload buildAuditPayload(ProjectService &project, ConfigViewModel &config,
           engineOption<Slic3r::ConfigOptionFloat>(resolved, "printable_height");
       h && !h->is_nil())
     machine.printableHeight = h->value;
-  payload.options.machine = machine;
+  options.machine = machine;
 
   // Per-slot material snapshots (index-aligned engine vectors; a slot with
   // no entry keeps the audit's judgment disabled for that slot).
-  const std::vector<double> tempLow =
-      engineOption<Slic3r::ConfigOptionFloats>(resolved,
-                                               "nozzle_temperature_range_low")
-          ? engineOption<Slic3r::ConfigOptionFloats>(resolved,
-                                                     "nozzle_temperature_range_low")
-                ->values
-          : std::vector<double>{};
-  const std::vector<double> tempHigh =
-      engineOption<Slic3r::ConfigOptionFloats>(resolved,
-                                               "nozzle_temperature_range_high")
-          ? engineOption<Slic3r::ConfigOptionFloats>(resolved,
-                                                     "nozzle_temperature_range_high")
-                ->values
-          : std::vector<double>{};
-  const std::vector<double> pa =
-      engineOption<Slic3r::ConfigOptionFloats>(resolved, "pressure_advance")
-          ? engineOption<Slic3r::ConfigOptionFloats>(resolved,
-                                                     "pressure_advance")
-                ->values
-          : std::vector<double>{};
-  const std::vector<unsigned char> paEnabled =
-      engineOption<Slic3r::ConfigOptionBools>(resolved,
-                                              "enable_pressure_advance")
-          ? engineOption<Slic3r::ConfigOptionBools>(resolved,
-                                                    "enable_pressure_advance")
-                ->values
-          : std::vector<unsigned char>{};
-  QStringList filamentTypes;
-  if (const auto *types =
-          engineOption<Slic3r::ConfigOptionStrings>(resolved, "filament_type");
-      types && !types->values.empty()) {
-    for (const std::string &t : types->values)
-      filamentTypes.append(QString::fromStdString(t));
-  }
-
-  const int slotCount = std::max({int(tempLow.size()), int(tempHigh.size()),
-                                  int(pa.size()), int(paEnabled.size()),
-                                  int(filamentTypes.size())});
-  payload.options.materials.reserve(slotCount);
-  for (int slot = 0; slot < slotCount; ++slot) {
+  const auto *low = engineOption<Slic3r::ConfigOptionInts>(resolved, "nozzle_temperature_range_low");
+  const auto *high = engineOption<Slic3r::ConfigOptionInts>(resolved, "nozzle_temperature_range_high");
+  const auto *pa = engineOption<Slic3r::ConfigOptionFloats>(resolved, "pressure_advance");
+  const auto *enabled = engineOption<Slic3r::ConfigOptionBools>(resolved, "enable_pressure_advance");
+  const auto *types = engineOption<Slic3r::ConfigOptionStrings>(resolved, "filament_type");
+  const auto size = [](const auto *option) { return option ? option->values.size() : size_t(0); };
+  const auto slotCount = std::max({size(low), size(high), size(pa), size(enabled), size(types)});
+  options.materials.reserve(slotCount);
+  for (size_t slot = 0; slot < slotCount; ++slot) {
     Doctor::ToolMaterialData material;
-    material.tool = slot;
-    if (slot < filamentTypes.size())
-      material.materialName = filamentTypes.at(slot);
-    if (slot < int(tempLow.size()) && slot < int(tempHigh.size())) {
+    material.tool = int(slot);
+    if (slot < size(types))
+      material.materialName = QString::fromStdString(types->values[slot]);
+    if (slot < size(low) && slot < size(high) && !low->is_nil(slot) && !high->is_nil(slot)
+        && high->values[slot] > 0
+        && low->values[slot] >= 0 && low->values[slot] <= high->values[slot]) {
       material.hasTemperatureRange = true;
-      material.temperatureMin = tempLow[size_t(slot)];
-      material.temperatureMax = tempHigh[size_t(slot)];
+      material.temperatureMin = low->values[slot];
+      material.temperatureMax = high->values[slot];
     }
-    if (slot < int(paEnabled.size()) && slot < int(pa.size())
-        && paEnabled[size_t(slot)]) {
+    if (slot < size(enabled) && slot < size(pa) && enabled->values[slot]) {
       material.hasPressureAdvance = true;
-      material.pressureAdvance = pa[size_t(slot)];
+      material.pressureAdvance = pa->values[slot];
     }
-    payload.options.materials.append(material);
+    options.materials.append(material);
   }
-  return payload;
+  return options;
 }
 
 } // namespace
@@ -640,113 +585,84 @@ SliceDoctorController *SliceDoctorController::attach(
     SliceService *slice, ProjectService *project, ConfigViewModel *config,
     AiViewModel *aiViewModel, QObject *parent)
 {
-  if (!slice || !project || !config || !aiViewModel)
+  auto *store = aiViewModel
+      ? qobject_cast<SliceDoctorViewModel *>(aiViewModel->sliceDoctorReports()) : nullptr;
+  if (!slice || !project || !config || !store)
     return nullptr;
-  return new SliceDoctorController(slice, project, config, aiViewModel,
-                                   parent);
+  return new SliceDoctorController(slice, project, config, store, parent);
 }
 
 SliceDoctorController::SliceDoctorController(SliceService *slice,
                                              ProjectService *project,
                                              ConfigViewModel *config,
-                                             AiViewModel *aiViewModel,
+                                             SliceDoctorViewModel *store,
                                              QObject *parent)
     : QObject(parent),
       m_slice(slice),
       m_project(project),
       m_config(config),
-      m_ai(aiViewModel)
+      m_store(store)
 {
-  connect(m_project, &ProjectService::plateRemoved, this, [this](int key) {
-    m_reports.remove(key);
-    m_preflightInFlight.remove(key);
-    m_auditGeneration.remove(key);
+  connect(store, &SliceDoctorViewModel::reportsCleared, this, [this] {
+    m_clearedGeneration = m_slice->slicing() ? m_slice->sliceGeneration() : 0;
+    m_reports.clear();
   });
-  // 切前: the snapshot+preflight runs as an advisory background stage
-  // alongside the slice worker; it never gates the job.
-  connect(m_slice, &SliceService::slicingChanged, this, [this] {
-    if (!m_slice->slicing())
+  connect(m_slice, &SliceService::sliceResultsInvalidated, this, [this](int key) {
+    if (key < 0) {
+      if (m_store)
+        m_store->clearReports();
       return;
-    for (int plate : m_slice->activeSlicePlateIndices())
-      startPreflight(plate, PreflightSource::SliceStart);
+    }
+    m_reports.remove(key);
+    if (m_store)
+      m_store->removePlateReports(key);
   });
-  // 切后: audit the produced G-code (read-only, worker thread). Publishing
-  // the audit card never blocks export or preview of the same result.
-  connect(m_slice, &SliceService::plateSliceCompleted, this,
-          [this](int plateIndex, const QString &gcodePath) {
-            const quint64 resultId = m_slice->plateResultId(plateIndex);
-            if (gcodePath.isEmpty() || resultId == 0)
-              return;
-            // 多盘按本次任务盘口: a job plate without a fresh pre-slice
-            // section (e.g. a batch plate other than the current one) gets
-            // its health check backfilled so the combined card carries a
-            // real before/after pair. Freshness is per plate — print
-            // identity + that plate's own geometry signature — so a
-            // different current plate never forces a re-run of an unchanged
-            // plate (不重复物化) and an edited plate never reuses a stale
-            // section (旧缓存失效). The bound is the live task's plate list
-            // (SliceService::activeSlicePlateIndices); an empty list means
-            // no task context (e.g. a test replay), which keeps the old
-            // accept-any-completion behavior.
-            const QList<int> taskPlates = m_slice->activeSlicePlateIndices();
-            if (!taskPlates.isEmpty() && !taskPlates.contains(plateIndex))
-              return;
-            startAudit(plateIndex, gcodePath, resultId);
-            StoredReport &report = m_reports[m_project->platePrintIndex(plateIndex)];
-            const bool beforeFresh =
-                report.printIndex == m_project->platePrintIndex(plateIndex)
-                && !report.before.isEmpty()
-                && report.before.value(QStringLiteral("geometrySignature"))
-                       .toString().toULongLong()
-                       == m_project->plateGeometrySignature(plateIndex);
-            if (!beforeFresh)
-              startPreflight(plateIndex, PreflightSource::Backfill);
-          });
-  // A failed slice records its note for the open cycle: the pre-slice
-  // findings usually explain the failure, so once the preflight lands the
-  // before-only card publishes with the note (a failed plate has no result
-  // and therefore no audit to wait for).
-  connect(m_slice, &SliceService::plateSliceFailed, this,
-          [this](int plateIndex, const QString &message) {
-            StoredReport &report = m_reports[m_project->platePrintIndex(plateIndex)];
-            if (report.published || report.manualPublished)
-              return;
-            report.failureNote = message;
-            if (!report.before.isEmpty()) {
-              report.published = true;
-              publishCard(plateIndex, QStringLiteral("slice_start"), message);
-              report.failureNote = QString();
-            }
-          });
-  // 报告过期: a USER/project-initiated result wipe (idle) drops every stored
-  // report and invalidates in-flight worker completions through the epoch.
-  // SliceService's OWN begin/finish clears are skipped: beginSlice emits
-  // sliceResultCleared right after slicingChanged (mid-cycle), and dropping
-  // then would kill the cycle's pre-slice section and the reuse cache.
-  connect(m_slice, &SliceService::sliceResultCleared, this, [this] {
-    if (m_slice->slicing())
-      return; // 普通切片开场的 clear 属于周期内信号，不得误清本周期报告
-    resetForStructuralChange();
+  // A service-only project replacement can happen without an editor or
+  // even while a worker is queued. clearProject sends plateDataLoaded(0).
+  connect(m_project, &ProjectService::plateDataLoaded, this, [this](int count) {
+    if (!count && m_store)
+      m_store->clearReports();
   });
-  // 工程身份兜底：打开/替换工程会走 idle clearResults（上面已覆盖），但
-  // 结构性生命周期信号这里再兜一层，保证任何到达顺序下报告都不跨工程
-  // 残留、在途结果一并失效。
   connect(m_project, &ProjectService::loadFinished, this, [this](bool success) {
-    if (success)
-      resetForStructuralChange();
+    if (success && m_store)
+      m_store->clearReports();
   });
-}
 
-void SliceDoctorController::resetForStructuralChange()
-{
-  ++m_epoch;
-  m_reports.clear();
-  m_preflightInFlight.clear();
-  m_auditGeneration.clear();
-  // 存储同清：控制器缓存只是协调面，用户可见的报告队列在
-  // AiViewModel 自持的 SliceDoctorViewModel 里；漏清即跨工程残留。
-  if (m_ai)
-    m_ai->resetSliceDoctorReports();
+  connect(m_slice, &SliceService::slicingChanged, this, [this] {
+    if (m_slice->slicing()) {
+      if (m_clearedGeneration == m_slice->sliceGeneration())
+        return;
+      for (int plate : m_slice->activeSlicePlateIndices())
+        startPreflight(plate, PreflightSource::SliceStart);
+    } else if (m_slice->sliceState() == SliceService::State::Cancelled) {
+      // Keep previous cards and the completed plates of a partial batch.
+      for (auto &report : m_reports) {
+        if (report.awaitingSlice && report.sliceGeneration == m_slice->sliceGeneration()) {
+          report.awaitingSlice = false;
+          report.preflightTicket = 0;
+        }
+      }
+    }
+  });
+  connect(m_slice, &SliceService::plateSliceCompleted, this,
+          [this](int plateIndex, const QString &path) {
+            if (m_clearedGeneration == m_slice->sliceGeneration()
+                || path.isEmpty() || path != m_slice->plateOutputPath(plateIndex))
+              return;
+            const quint64 resultId = m_slice->plateResultId(plateIndex);
+            if (resultId)
+              startAudit(plateIndex, path, resultId);
+          });
+  connect(m_slice, &SliceService::plateSliceFailed, this,
+          [this](int, const QString &message, int key, quint64 generation) {
+            const auto it = m_reports.find(key);
+            if (it == m_reports.end() || !it->awaitingSlice || it->sliceGeneration != generation)
+              return;
+            it->awaitingSlice = false;
+            it->failureNote = message;
+            if (!it->before.isEmpty())
+              publishCard(m_project->plateIndexForPrintIndex(key), QStringLiteral("slice_start"));
+          });
 }
 
 SliceDoctorController::~SliceDoctorController() = default;
@@ -758,11 +674,11 @@ void SliceDoctorController::startSliceStartPreflightForTest(int plateIndex)
 
 bool SliceDoctorController::runPreflightNow(int plateIndex)
 {
-  if (!m_ai || m_slice->slicing())
+  if (!m_store || m_slice->slicing() || plateIndex < 0 || plateIndex >= m_project->plateCount()
+      || !m_project->plateObjectCount(plateIndex))
     return false;
-  if (plateIndex < 0 || plateIndex >= m_project->plateCount())
-    return false;
-  if (m_project->plateObjectCount(plateIndex) == 0)
+  const auto it = m_reports.constFind(m_project->platePrintIndex(plateIndex));
+  if (it != m_reports.cend() && (it->preflightTicket || it->auditTicket))
     return false;
   startPreflight(plateIndex, PreflightSource::Manual);
   return true;
@@ -771,50 +687,30 @@ bool SliceDoctorController::runPreflightNow(int plateIndex)
 void SliceDoctorController::startPreflight(int plateIndex,
                                            PreflightSource source)
 {
-  if (!m_ai || plateIndex < 0 || plateIndex >= m_project->plateCount())
+  if (!m_store || plateIndex < 0 || plateIndex >= m_project->plateCount())
     return;
   const int printIndex = m_project->platePrintIndex(plateIndex);
-  if (printIndex < 0 || (source != PreflightSource::SliceStart && m_preflightInFlight.contains(printIndex)))
+  if (printIndex < 0)
     return;
-  if (m_project->plateObjectCount(plateIndex) == 0)
-    return;
-
-  // One resolved-config build serves both the reuse check and the snapshot
-  // (the previous code resolved the plate config twice per dispatch).
-  const Slic3r::DynamicPrintConfig resolved = SliceService::makeResolvedPlateConfig(
-      m_config->mergedConfigValues(), m_project->plateDynamicConfig(plateIndex));
 
   StoredReport &report = m_reports[printIndex];
-  // A slice attempt opens a new report cycle for this plate even when the
-  // pre-slice section is reused below: the previous cycle's published flag
-  // must not suppress THIS attempt's failure card (a failed plate has no
-  // audit, so the before-only card is its only report).
   if (source == PreflightSource::SliceStart) {
-    // Supersede both halves even if the new cycle reuses a cached snapshot.
-    m_preflightInFlight.remove(printIndex);
-    ++m_auditGeneration[printIndex];
-    report.auditWaiting = false;
-    report.published = false;
-    report.manualPublished = false;
-    report.failureNote.clear();
-    report.after.clear();
-    report.resultId = 0;
+    // Supersede even a failure whose worker has not landed yet.
+    auto cached = std::move(report.before);
+    report = {};
+    report.before = std::move(cached);
+    report.sliceGeneration = m_slice->sliceGeneration();
+    report.awaitingSlice = true;
   }
-  // Re-slice without edits: reuse the stored pre-slice section (same plate
-  // identity + per-plate geometry + config => the deterministic module would
-  // return the identical report; no mesh re-materialization). The per-plate
-  // signature and print identity make the reuse valid for EVERY task plate
-  // and for every capture origin (slice-start or backfill), so a re-slice of
-  // an unchanged plate never re-converts its meshes. Manual always re-runs
-  // (explicit user action: a repeated press must produce a fresh card).
-  const bool reusable =
-      !report.before.isEmpty()
-      && report.printIndex == m_project->platePrintIndex(plateIndex)
+  const auto resolved = SliceService::makeResolvedPlateConfig(
+      m_config->mergedConfigValues(), m_project->plateDynamicConfig(plateIndex));
+  // Freeze the audit inputs with the preflight, including on a cache hit.
+  // A later edit must not change the temperature limits of this job.
+  report.auditOptions = buildAuditOptions(resolved);
+  if (source != PreflightSource::Manual && !report.before.isEmpty()
       && report.before.value(QStringLiteral("geometrySignature")).toULongLong()
              == m_project->plateGeometrySignature(plateIndex)
-      && report.before.value(QStringLiteral("configFingerprint"))
-             == configFingerprint(resolved);
-  if (reusable && source != PreflightSource::Manual)
+      && report.before.value(QStringLiteral("configFingerprint")) == configFingerprint(resolved))
     return;
 
   report.before.clear();
@@ -825,16 +721,7 @@ void SliceDoctorController::startPreflight(int plateIndex,
   if (payload->sources.empty())
     return; // nothing printable to assess; no card
 
-  // A dispatched preflight opens a new cycle: a failure note from an older,
-  // superseded cycle is moot now, and a manual flag from a PREVIOUS cycle
-  // must not suppress this cycle's failure-card publication. A note recorded
-  // AFTER this point (the slice failing while this preflight is in flight)
-  // survives until the completion publishes it.
-  report.failureNote = QString();
-  report.manualPublished = false;
-  const quint64 ticket = ++m_nextPreflight;
-  m_preflightInFlight.insert(printIndex, ticket);
-  const quint64 epoch = m_epoch;
+  const quint64 ticket = report.preflightTicket = ++m_nextTicket;
   const bool backfilled = source == PreflightSource::Backfill;
   const QString sourceLabel =
       source == PreflightSource::SliceStart
@@ -847,20 +734,18 @@ void SliceDoctorController::startPreflight(int plateIndex,
 
   auto *watcher = new QFutureWatcher<SlicePreflight::Report>(this);
   connect(watcher, &QFutureWatcher<SlicePreflight::Report>::finished, this,
-          [this, watcher, epoch, ticket, printIndex, backfilled,
+          [this, watcher, ticket, printIndex, backfilled,
            sourceLabel, signature, fingerprint] {
             watcher->deleteLater();
-            // A user/project wipe while this was running invalidates the
-            // whole cycle: drop without touching any state.
-            if (epoch != m_epoch || m_preflightInFlight.value(printIndex) != ticket)
+            const auto it = m_reports.find(printIndex);
+            if (it == m_reports.end() || it->preflightTicket != ticket)
               return;
-            m_preflightInFlight.remove(printIndex);
+            StoredReport &report = *it;
+            report.preflightTicket = 0;
             const int plateIndex = m_project->plateIndexForPrintIndex(printIndex);
             if (plateIndex < 0)
               return;
             const SlicePreflight::Report preflight = watcher->result();
-            StoredReport &report = m_reports[printIndex];
-            report.printIndex = printIndex;
             QVariantMap before = preflightToSection(preflight);
             before.insert(QStringLiteral("geometrySignature"),
                           signature ? QString::number(signature) : QString());
@@ -868,40 +753,11 @@ void SliceDoctorController::startPreflight(int plateIndex,
             before.insert(QStringLiteral("stale"), false);
             before.insert(QStringLiteral("backfilled"), backfilled);
             report.before = before;
-            if (report.after.isEmpty())
-              report.published = false;
-            // A stale audit section (superseded resultId) is dropped: the
-            // next completion re-audits and republishes.
-            if (!report.after.isEmpty()
-                && report.resultId != m_slice->plateResultId(plateIndex))
-              report.after = QVariantMap();
-            const bool auditStored =
-                !report.after.isEmpty()
-                && report.resultId == m_slice->plateResultId(plateIndex)
-                && report.resultId != 0;
-            if (auditStored) {
-              // Order inversion (audit finished before preflight): publish
-              // the combined card now, carrying the cycle's failure note.
-              const QString note = report.failureNote;
-              report.failureNote = QString();
-              report.auditWaiting = false;
-              report.published = true;
-              publishCard(plateIndex, sourceLabel, note);
-            } else if (sourceLabel == QLatin1String("manual")) {
-              // Manual entry publishes immediately (独立入口).
-              report.manualPublished = true;
-              publishCard(plateIndex, QStringLiteral("manual"));
-            } else if (!report.failureNote.isEmpty()) {
-              // The slice already failed while this preflight was running:
-              // nothing else will publish for this cycle — emit the
-              // before-only card with the failure note now.
-              const QString note = report.failureNote;
-              report.failureNote = QString();
-              report.published = true;
-              publishCard(plateIndex, sourceLabel, note);
-            }
-            // Otherwise hold: the audit completion (combined) or a later
-            // plateSliceFailed (before-only) publishes the cycle's card.
+            if (!report.after.isEmpty() && report.resultId != m_slice->plateResultId(plateIndex))
+              report.after.clear();
+            if (!report.after.isEmpty() || !report.failureNote.isEmpty()
+                || sourceLabel == QLatin1String("manual"))
+              publishCard(plateIndex, sourceLabel);
           });
   watcher->setFuture(QtConcurrent::run(
       [payload, preflightFn]() -> SlicePreflight::Report {
@@ -918,93 +774,65 @@ void SliceDoctorController::startPreflight(int plateIndex,
 void SliceDoctorController::startAudit(int plateIndex, const QString &gcodePath,
                                        quint64 resultId)
 {
-  if (!m_ai)
-    return;
   const int printIndex = m_project->platePrintIndex(plateIndex);
-  if (printIndex < 0)
+  if (!m_store || printIndex < 0)
     return;
   StoredReport &report = m_reports[printIndex];
-  // Same resultId already audited: the stored section is still exact.
-  if (!report.after.isEmpty() && report.resultId == resultId
-      && report.gcodePath == gcodePath)
+  if (report.resultId == resultId)
     return;
-  // A NEW result supersedes any in-flight audit of this plate: bump the
-  // generation so the old worker's late completion is dropped instead of
-  // being discarded wholesale or double-publishing (同盘重切竞态). The new
-  // audit starts right away.
-  const int generation = ++m_auditGeneration[printIndex];
-  report.published = false;
-  report.auditWaiting = false;
-  report.manualPublished = false; // a fresh result opens a new cycle
-  report.failureNote = QString(); // a fresh result makes the old note moot
-
-  AuditPayload payload =
-      buildAuditPayload(*m_project, *m_config, plateIndex, gcodePath, resultId);
-  auto shared = std::make_shared<AuditPayload>(std::move(payload));
-
-  const quint64 epoch = m_epoch;
+  // A controller attached after dispatch may have missed the start.
+  if (!report.awaitingSlice && !report.preflightTicket)
+    startPreflight(plateIndex, PreflightSource::Backfill);
+  report.awaitingSlice = false;
+  report.failureNote.clear();
+  report.after.clear();
+  report.resultId = resultId;
+  const quint64 ticket = report.auditTicket = ++m_nextTicket;
   auto *watcher = new QFutureWatcher<Doctor::FileAuditResult>(this);
   connect(watcher, &QFutureWatcher<Doctor::FileAuditResult>::finished, this,
-          [this, watcher, printIndex, epoch, generation, shared] {
+          [this, watcher, printIndex, ticket, resultId, gcodePath] {
             watcher->deleteLater();
-            // A structural reset (project open / user wipe) invalidates the
-            // whole in-flight stage even before the generation check.
-            if (epoch != m_epoch)
+            const auto it = m_reports.find(printIndex);
+            if (it == m_reports.end() || it->auditTicket != ticket)
               return;
-            if (generation != m_auditGeneration.value(printIndex))
-              return; // superseded by a newer completion for this plate
-            const Doctor::FileAuditResult audit = watcher->result();
-            if (!audit.ok)
-              return; // unreadable/missing file: no card, output untouched
-            // The result vanished (idle clear / project switch) or was
-            // already re-sliced: the audited file no longer belongs to any
-            // live result — drop the section instead of publishing it.
+            it->auditTicket = 0;
             const int plateIndex = m_project->plateIndexForPrintIndex(printIndex);
-            if (plateIndex < 0 || m_slice->plateResultId(plateIndex) != shared->resultId)
+            if (plateIndex < 0 || m_slice->plateResultId(plateIndex) != resultId)
               return;
-            StoredReport &report = m_reports[printIndex];
-            report.printIndex = shared->printIndex;
-            report.after = auditToSection(audit.report, shared->resultId,
-                                          shared->gcodePath);
-            report.resultId = shared->resultId;
-            report.gcodePath = shared->gcodePath;
-            if (report.published)
-              return; // this cycle already emitted its card
-            if (report.before.isEmpty()
-                && m_preflightInFlight.contains(printIndex)) {
-              // Hold: the pending preflight publishes the combined card.
-              report.auditWaiting = true;
+            const auto audit = watcher->result();
+            if (!audit.ok)
               return;
-            }
-            report.published = true;
-            publishCard(plateIndex, QStringLiteral("audit"),
-                        report.failureNote);
-            report.failureNote = QString();
+            it->after = auditToSection(audit.report, resultId, gcodePath);
+            if (!it->preflightTicket)
+              publishCard(plateIndex, QStringLiteral("audit"));
           });
-  const AuditFn auditFn = m_auditFn;
   watcher->setFuture(QtConcurrent::run(
-      [shared, auditFn]() -> Doctor::FileAuditResult {
-        return auditFn ? auditFn(shared->gcodePath, shared->options)
-                       : Doctor::GCodeProcessAudit::auditGcodeFile(
-                             shared->gcodePath, shared->options);
+      [gcodePath, options = report.auditOptions, auditFn = m_auditFn] {
+        return auditFn ? auditFn(gcodePath, options)
+                       : Doctor::GCodeProcessAudit::auditGcodeFile(gcodePath, options);
       }));
 }
 
-void SliceDoctorController::publishCard(int plateIndex, const QString &source,
-                                        const QString &failureNote)
+void SliceDoctorController::publishCard(int plateIndex, const QString &source)
 {
-  const auto it = m_reports.constFind(m_project->platePrintIndex(plateIndex));
-  if (it == m_reports.constEnd() || !m_ai)
+  if (plateIndex < 0 || !m_store)
     return;
-  const StoredReport &report = it.value();
-  const QVariantMap &before = report.before;
-  const QVariantMap &after = report.after;
+  const int printIndex = m_project->platePrintIndex(plateIndex);
+  const auto it = m_reports.find(printIndex);
+  if (it == m_reports.end())
+    return;
+  // Consume pending sections before notifying observers. A direct handler
+  // may clear the store or start a new job for the same plate.
+  const QVariantMap before = it->before;
+  const QVariantMap after = std::exchange(it->after, {});
+  const QString failureNote = std::exchange(it->failureNote, {});
+  const auto resultId = it->resultId;
   if (before.isEmpty() && after.isEmpty())
     return;
 
   QVariantMap card;
   card.insert(QStringLiteral("plateIndex"), plateIndex);
-  card.insert(QStringLiteral("printIndex"), report.printIndex);
+  card.insert(QStringLiteral("printIndex"), printIndex);
   const QStringList plateNames = m_project->plateNames();
   card.insert(QStringLiteral("plateLabel"),
               plateIndex >= 0 && plateIndex < plateNames.size()
@@ -1023,7 +851,7 @@ void SliceDoctorController::publishCard(int plateIndex, const QString &source,
   QVariantMap beforeOut = before;
   if (!before.isEmpty()) {
     QString staleReason;
-    if (report.printIndex != m_project->platePrintIndex(plateIndex))
+    if (printIndex != m_project->platePrintIndex(plateIndex))
       staleReason = tr("打印盘已重排或已删除");
     else if (before.value(QStringLiteral("geometrySignature"))
                  .toString().toULongLong()
@@ -1040,9 +868,9 @@ void SliceDoctorController::publishCard(int plateIndex, const QString &source,
   QVariantMap afterOut = after;
   if (!after.isEmpty()) {
     QString staleReason;
-    if (report.printIndex != m_project->platePrintIndex(plateIndex))
+    if (printIndex != m_project->platePrintIndex(plateIndex))
       staleReason = tr("打印盘已重排或已删除");
-    else if (report.resultId != m_slice->plateResultId(plateIndex))
+    else if (resultId != m_slice->plateResultId(plateIndex))
       staleReason = tr("已有更新的切片结果");
     afterOut.insert(QStringLiteral("stale"), !staleReason.isEmpty());
     afterOut.insert(QStringLiteral("staleReason"), staleReason);
@@ -1054,9 +882,8 @@ void SliceDoctorController::publishCard(int plateIndex, const QString &source,
               buildAiPromptSeed(before.isEmpty() ? QVariantMap() : beforeOut,
                                 after.isEmpty() ? QVariantMap() : afterOut,
                                 card.value(QStringLiteral("plateLabel")).toString()));
-  m_ai->publishSliceDoctorReport(card);
-  emit reportPublished(plateIndex,
-                       card.value(QStringLiteral("reportId")).toString());
+  const QString id = m_store->appendReport(card);
+  emit reportPublished(plateIndex, id);
 }
 
 } // namespace OWzx

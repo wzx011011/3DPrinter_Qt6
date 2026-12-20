@@ -13,6 +13,7 @@
 #include "AiToolHelpers.h"
 
 #include <QDebug>
+#include <QFileInfo>
 #include <QMetaObject>
 #include <QMetaProperty>
 
@@ -20,6 +21,7 @@
 #include "core/services/CadParametricService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
+#include "core/util/LocalPath.h"
 #include "core/viewmodels/CalibrationViewModel.h"
 #include "core/viewmodels/ConfigViewModel.h"
 #include "core/viewmodels/EditorViewModel.h"
@@ -40,9 +42,11 @@ void AppToolRegistry::registerSliceStatusTool() {
       objSchema({}), false,
       [this](const QJsonObject &) -> AppToolResult {
         QJsonObject st;
-        st.insert(QStringLiteral("state"), sliceStateName(slice_->sliceState()));
+        const bool exporting = slice_->exportBusy() || project_->isExportingGcode3mf();
+        st.insert(QStringLiteral("state"), exporting ? QStringLiteral("exporting")
+            : sliceStateName(slice_->sliceState()));
         st.insert(QStringLiteral("progressPercent"), slice_->progress());
-        st.insert(QStringLiteral("busy"), slice_->slicing());
+        st.insert(QStringLiteral("busy"), slice_->slicing() || exporting);
         st.insert(QStringLiteral("statusLabel"), slice_->statusLabel());
         st.insert(QStringLiteral("resultPlateIndex"), slice_->resultPlateIndex());
         QJsonArray results;
@@ -262,19 +266,12 @@ void AppToolRegistry::registerSliceJobTools() {
       }),
       false,
       [this](const QJsonObject &args) -> AppToolResult {
-        if (cad_)
-          cad_->ensureFinalGeometryActive();
-        const int plate = args.value(QStringLiteral("plateIndex")).toInt(
-            project_->currentPlateIndex());
+        const auto requested = args.value(QStringLiteral("plateIndex"));
+        const int plate = requested.isUndefined() ? project_->currentPlateIndex() : requested.toInt(-1);
         if (plate < 0 || plate >= project_->plateCount())
           return AppToolResult::failure(QStringLiteral("plateIndex out of range"));
-        if (!project_->isPlateReadyForSlice(plate))
-          return AppToolResult::failure(
-              QStringLiteral("Plate %1 is not ready (empty, outside printable "
-                             "area or apply-invalid)").arg(plate));
-        if (slice_->slicing())
-          return AppToolResult::failure(QStringLiteral("a slice job is already running"));
-        slice_->startSlicePlate(plate);
+        if (!editor_->requestPlateSlice(plate, true))
+          return AppToolResult::failure(QStringLiteral("Plate %1 is not ready or another job is busy").arg(plate));
         QJsonObject d;
         d.insert(QStringLiteral("started"), true);
         d.insert(QStringLiteral("plateIndex"), plate);
@@ -288,11 +285,11 @@ void AppToolRegistry::registerSliceJobTools() {
                      "Poll get_slice_status."),
       objSchema({}), false,
       [this](const QJsonObject &) -> AppToolResult {
-        if (slice_->slicing())
-          return AppToolResult::failure(QStringLiteral("a slice job is already running"));
-        editor_->requestSliceAll();
+        if (!editor_->requestSliceAll())
+          return AppToolResult::failure(QStringLiteral("No ready plates or another job is busy"));
         return AppToolResult::success(
-            QJsonObject{{QStringLiteral("started"), true},
+            QJsonObject{{QStringLiteral("started"), slice_->slicing()},
+                        {QStringLiteral("reused"), !slice_->slicing()},
                         {QStringLiteral("poll"), QStringLiteral("get_slice_status")}});
       }});
 
@@ -301,35 +298,66 @@ void AppToolRegistry::registerSliceJobTools() {
       QStringLiteral("Cancel the in-flight slice or export job."),
       objSchema({}), false,
       [this](const QJsonObject &) -> AppToolResult {
-        slice_->cancelSlice();
+        if (slice_->exportBusy())
+          slice_->cancelExport();
+        else if (project_->isExportingGcode3mf())
+          project_->cancelGcode3mfExport();
+        else if (slice_->slicing())
+          slice_->cancelSlice();
+        else
+          return AppToolResult::failure(QStringLiteral("No slice or G-code export is running"));
         return AppToolResult::success();
       }});
 
+  const auto exportNew = [this](const QJsonObject &args, std::function<void(AppToolResult)> done,
+                                 ToolCallGuard guard) -> AppToolResult {
+    const auto input = args.value(QStringLiteral("path")).toString();
+    if (input.contains(QStringLiteral("://")) && !QUrl(input).isLocalFile())
+      return AppToolResult::failure(QStringLiteral("A local G-code path is required"));
+    const auto path = urlToLocalPath(input);
+    if (path.trimmed().isEmpty())
+      return AppToolResult::failure(QStringLiteral("path is required"));
+    const QFileInfo destInfo(path);
+    if (!destInfo.isAbsolute() || destInfo.isSymLink()
+        || !path.endsWith(QStringLiteral(".gcode"), Qt::CaseInsensitive))
+      return AppToolResult::failure(QStringLiteral("An absolute, non-symlink .gcode destination path is required"));
+    const auto index = args.value(QStringLiteral("plateIndex"));
+    const int plate = index.isUndefined() ? slice_->resultPlateIndex() : index.toInt(-1);
+    if (plate < 0 || !slice_->hasPlateResult(plate))
+      return AppToolResult::failure(QStringLiteral("Plate %1 has no slice result; slice it first").arg(plate));
+    const auto reason = slice_->exportBlockReason(plate);
+    if (!reason.isEmpty())
+      return AppToolResult::failure(reason);
+
+    SliceService::ExportCompletion completion;
+    if (done) {
+      completion = [done = std::move(done), plate](bool ok, const QString &value) {
+        if (!ok)
+          return done(AppToolResult::failure(value));
+        done(AppToolResult::success({{QStringLiteral("exported"), true},
+                                     {QStringLiteral("plateIndex"), plate},
+                                     {QStringLiteral("path"), value}}));
+      };
+    }
+    if (!slice_->exportNewPlateGCodeToPath(plate, path, std::move(guard), std::move(completion)))
+      return AppToolResult::failure(slice_->statusLabel());
+    return AppToolResult::success({{QStringLiteral("accepted"), true}, {QStringLiteral("started"), true},
+                                   {QStringLiteral("pending"), true}, {QStringLiteral("exported"), false},
+                                   {QStringLiteral("plateIndex"), plate}, {QStringLiteral("path"), path}});
+  };
   tools_.push_back(AppTool{
       QStringLiteral("export_gcode"),
-      QStringLiteral("Export a sliced plate's G-code to a path (plate must "
-                     "already be sliced — check get_slice_status)."),
+      QStringLiteral("Export a sliced plate to a new G-code file. Existing destinations are refused."),
       objSchema(
           {{QStringLiteral("path"), stringProp(QStringLiteral("Destination .gcode file path"))},
            {QStringLiteral("plateIndex"), intProp(QStringLiteral("Plate to export (default: last result plate)"))}},
           {QStringLiteral("path")}),
-      false,
-      [this](const QJsonObject &args) -> AppToolResult {
-        const QString path = args.value(QStringLiteral("path")).toString();
-        if (path.isEmpty())
-          return AppToolResult::failure(QStringLiteral("path is required"));
-        const int plate = args.value(QStringLiteral("plateIndex")).toInt(
-            slice_->resultPlateIndex());
-        if (plate < 0 || !slice_->hasPlateResult(plate))
-          return AppToolResult::failure(
-              QStringLiteral("Plate %1 has no slice result; slice it first").arg(plate));
-        if (!slice_->exportPlateGCodeToPath(plate, path))
-          return AppToolResult::failure(QStringLiteral("export failed to start"));
-        QJsonObject d;
-        d.insert(QStringLiteral("started"), true);
-        d.insert(QStringLiteral("plateIndex"), plate);
-        d.insert(QStringLiteral("path"), path);
-        return AppToolResult::success(d);
+      true,
+      [exportNew](const QJsonObject &args) { return exportNew(args, {}, {}); },
+      [exportNew](const QJsonObject &args, std::function<void(AppToolResult)> done, ToolCallGuard guard) {
+        const auto dispatch = exportNew(args, done, std::move(guard));
+        if (!dispatch.ok)
+          done(dispatch);
       }});
 }
 
@@ -683,6 +711,7 @@ void AppToolRegistry::registerPreviewTools() {
         false,
         [this](const QJsonObject &) -> AppToolResult {
           QJsonObject d;
+          d.insert(QStringLiteral("externalReadOnly"), preview_->externalGcodeReadOnly());
           d.insert(QStringLiteral("viewModeIndex"), preview_->viewModeIndex());
           d.insert(QStringLiteral("layerCount"), preview_->layerCount());
           d.insert(QStringLiteral("currentLayerMin"),
@@ -761,6 +790,15 @@ void AppToolRegistry::registerPreviewTools() {
           return AppToolResult::success({{QStringLiteral("stepped"), true}});
         }});
 
+    // Tool layers are 1-based. The rail and model conversion use zero-based
+    // ticks. Reject no-ops and read-only edits before claiming success.
+    const auto tickLayer = [this](const QJsonObject &args, bool remove) {
+      const int number = args.value(QStringLiteral("layer")).toInt();
+      if (!preview_->canEditLayerInstructions() || number < 1 || number > preview_->layerCount())
+        return -1;
+      const int index = number - 1;
+      return preview_->tickAtLayer(index).isEmpty() == remove ? -1 : index;
+    };
     tools_.push_back(AppTool{
         QStringLiteral("add_color_change"),
         QStringLiteral("Insert a filament (color) change tick at a layer: "
@@ -772,9 +810,11 @@ void AppToolRegistry::registerPreviewTools() {
                   {QStringLiteral("layer"), QStringLiteral("extruder"),
                    QStringLiteral("color")}),
         false,
-        [this](const QJsonObject &args) -> AppToolResult {
-          preview_->addColorChangeAtLayer(
-              args.value(QStringLiteral("layer")).toInt(1),
+        [this, tickLayer](const QJsonObject &args) -> AppToolResult {
+          const int layer = tickLayer(args, false);
+          if (layer < 0)
+            return AppToolResult::failure(QStringLiteral("Layer instruction unavailable or invalid"));
+          preview_->addColorChangeAtLayer(layer,
               qMax(0, args.value(QStringLiteral("extruder")).toInt(1) - 1),
               args.value(QStringLiteral("color")).toString());
           return AppToolResult::success({{QStringLiteral("added"), true}});
@@ -786,9 +826,11 @@ void AppToolRegistry::registerPreviewTools() {
         objSchema({{QStringLiteral("layer"), intProp(QStringLiteral("1-based layer"))}},
                   {QStringLiteral("layer")}),
         false,
-        [this](const QJsonObject &args) -> AppToolResult {
-          preview_->addPauseAtLayer(
-              args.value(QStringLiteral("layer")).toInt(1));
+        [this, tickLayer](const QJsonObject &args) -> AppToolResult {
+          const int layer = tickLayer(args, false);
+          if (layer < 0)
+            return AppToolResult::failure(QStringLiteral("Layer instruction unavailable or invalid"));
+          preview_->addPauseAtLayer(layer);
           return AppToolResult::success({{QStringLiteral("added"), true}});
         }});
 
@@ -799,9 +841,11 @@ void AppToolRegistry::registerPreviewTools() {
         objSchema({{QStringLiteral("layer"), intProp(QStringLiteral("1-based layer"))}},
                   {QStringLiteral("layer")}),
         false,
-        [this](const QJsonObject &args) -> AppToolResult {
-          preview_->removeTickAtLayer(
-              args.value(QStringLiteral("layer")).toInt(1));
+        [this, tickLayer](const QJsonObject &args) -> AppToolResult {
+          const int layer = tickLayer(args, true);
+          if (layer < 0)
+            return AppToolResult::failure(QStringLiteral("Layer instruction unavailable or invalid"));
+          preview_->removeTickAtLayer(layer);
           return AppToolResult::success({{QStringLiteral("removed"), true}});
         }});
 
@@ -830,20 +874,29 @@ void AppToolRegistry::registerPreviewTools() {
 void AppToolRegistry::registerExternalGcodeTool() {
   tools_.push_back(AppTool{
       QStringLiteral("open_gcode_preview"),
-      QStringLiteral("Load a .gcode file into the preview page (external "
-                     "G-code viewer mode)."),
-      objSchema({{QStringLiteral("path"), stringProp(QStringLiteral(".gcode file path"))}},
+      QStringLiteral("Open a local .gcode as a new read-only preview document. "
+                     "Replaces the current workspace after confirmation."),
+      objSchema({{QStringLiteral("path"), stringProp(QStringLiteral("Absolute local .gcode path"))}},
                 {QStringLiteral("path")}),
-      false,
-      [this](const QJsonObject &args) -> AppToolResult {
-        if (!preview_)
-          return AppToolResult::failure(
-              QStringLiteral("preview view model unavailable"));
-        if (!preview_->loadGCodeForPreview(
-                args.value(QStringLiteral("path")).toString()))
-          return AppToolResult::failure(
-              QStringLiteral("loadGCodeForPreview failed"));
-        return AppToolResult::success({{QStringLiteral("loaded"), true}});
+      true,
+      [](const QJsonObject &) {
+        return AppToolResult::failure(QStringLiteral("Opening G-code requires asynchronous UI confirmation"));
+      },
+      [ui = ui_](const QJsonObject &args, std::function<void(AppToolResult)> done, ToolCallGuard guard) {
+        const QString input = args.value(QStringLiteral("path")).toString();
+        const QString path = urlToLocalPath(input);
+        if (!ui || !guard || !guard() || args.size() != 1 || path.contains(QChar::Null)
+            || (input.contains(QStringLiteral("://")) && !QUrl(input).isLocalFile())
+            || !QFileInfo(path).isAbsolute()) {
+          done(AppToolResult::failure(QStringLiteral("Preview unavailable or invalid local path")));
+          return;
+        }
+        ui->openGcodePreview(path, [done = std::move(done)](bool ok, const QString &committed) {
+          if (ok)
+            done(AppToolResult::success({{QStringLiteral("loaded"), true}, {QStringLiteral("path"), committed}}));
+          else
+            done(AppToolResult::failure(QStringLiteral("Opening G-code was rejected, cancelled or failed")));
+        }, std::move(guard));
       }});
 }
 
@@ -948,7 +1001,7 @@ void AppToolRegistry::registerMonitorTools() {
                     stringProp(QStringLiteral("LAN access code (empty for "
                                               "open devices)"))}},
                   {QStringLiteral("name"), QStringLiteral("ip")}),
-        false,
+        true,
         [this](const QJsonObject &args) -> AppToolResult {
           if (!monitor_->addManualDevice(
                   args.value(QStringLiteral("name")).toString(),
@@ -1371,74 +1424,157 @@ void AppToolRegistry::registerCalibrationTools() {
   }
 }
 
+namespace {
+
+// The public surface is deliberately smaller than the settings dialog.
+// A missing default marks a read-only value. Never reflect a caller's bytes,
+// including embedded NULs, against an instance or a dynamic meta-object.
+struct Preference {
+  const char *name;
+  QVariant defaultValue;
+  double minimum = 0;
+  double maximum = 1;
+
+  QMetaProperty property() const {
+    const auto &meta = SettingsViewModel::staticMetaObject;
+    return meta.property(meta.indexOfProperty(name));
+  }
+
+  QVariant parse(const QJsonValue &input) const {
+    if (!defaultValue.isValid())
+      return {};
+    const auto type = defaultValue.typeId();
+    if (type == QMetaType::Bool) {
+      if (input.isBool())
+        return input.toBool();
+      const auto text = input.toString();
+      if (text == QLatin1String("true") || text == QLatin1String("false"))
+        return text == QLatin1String("true");
+      return {};
+    }
+    // The model schema uses strings for compatibility with strict providers.
+    // Also accept native JSON numbers without QVariant's lossy coercions.
+    bool valid = input.isDouble();
+    const double number = input.isString() ? input.toString().toDouble(&valid) : input.toDouble();
+    if (!valid || !qIsFinite(number) || number < minimum || number > maximum)
+      return {};
+    if (type == QMetaType::Int)
+      return int(number) == number ? QVariant(int(number)) : QVariant();
+    return number;
+  }
+};
+
+const Preference preferences[] = {
+    {"language", {}}, {"themeIndex", 1}, {"fontSize", 12, 10, 16},
+    {"uiScaleIndex", 0, 0, 4}, {"languageIndex", 0, 0, 5},
+    {"showHomePage", true}, {"defaultPage", 1}, {"units", 0},
+    // The backup timer consumes a positive signed millisecond interval.
+    {"autoSave", true}, {"autoSaveInterval", 10, 1, std::numeric_limits<int>::max() / 60000},
+    {"undoLimit", 100, 1, 200}, {"defaultNozzleIndex", 1, 0, 3},
+    {"defaultBedShape", 0}, {"cameraOrbitMultiplier", 1.0, 0.05, 2.0},
+    {"leftMouseDragAction", 2, 0, 2}, {"middleMouseDragAction", 1, 0, 2},
+    {"rightMouseDragAction", 1, 0, 2}, {"cameraNavStyle", 0},
+    {"zoomToMouse", true}, {"freeCamera", false}, {"reverseZoom", false},
+    {"show3DNavigator", true}, {"previewDimPreviousLayers", false},
+    {"notificationsEnabled", true}, {"hintsEnabled", true},
+    {"autoDismissSec", 5, 3, 15}, {"showProgressNotifications", true},
+    {"stepMeshDialogEnabled", true}, {"stepLinearDeflection", 0.003, 0.001, 0.1},
+    {"stepAngleDeflection", 0.5, 0.01, 1.0}, {"stepSplitCompound", false}};
+
+const Preference *preferenceFor(const QString &name) {
+  for (const auto &entry : preferences)
+    if (name == QLatin1String(entry.name))
+      return &entry;
+  return nullptr;
+}
+
+QJsonObject preferenceInput(const QJsonObject &args, bool write) {
+  const auto name = args.value(QStringLiteral("name")).toString();
+  const auto *entry = preferenceFor(name);
+  if (!entry || args.size() != (write ? 2 : 1))
+    return {};
+  QJsonObject allowed{{QStringLiteral("name"), name}};
+  if (write) {
+    const auto typed = entry->parse(args.value(QStringLiteral("value")));
+    if (!typed.isValid())
+      return {};
+    allowed.insert(QStringLiteral("value"), QJsonValue::fromVariant(typed));
+  }
+  return allowed;
+}
+
+} // namespace
+
+QJsonObject AppToolRegistry::publicInput(const QString &name, const QJsonObject &args) {
+  // Legacy prefixed names are display aliases, not executable registry keys.
+  if (name.startsWith(QLatin1String("mcp__owzx__")))
+    return {};
+  if (name == QLatin1String("get_preference") || name == QLatin1String("set_preference"))
+    return preferenceInput(args, name == QLatin1String("set_preference"));
+  if (name == QLatin1String("reset_preferences") || name == QLatin1String("cloud_login")
+      || name == QLatin1String("bind_cloud_device") || name == QLatin1String("add_device_manual"))
+    return {};
+  return args;
+}
+
 void AppToolRegistry::registerPreferenceTools() {
-  // ── WYSIWYG P5: preferences, cloud, notifications, misc ──────────────────
+  if (!settings_)
+    return;
 
-  if (settings_) {
+  const QPointer<SettingsViewModel> settings(settings_);
+  for (const bool write : {false, true}) {
+    QStringList names;
+    for (const auto &entry : preferences) {
+      if (!write || entry.defaultValue.isValid())
+        names.append(QString::fromLatin1(entry.name));
+    }
+    QJsonObject properties{{QStringLiteral("name"), enumProp(QStringLiteral("Preference"), names)}};
+    QJsonArray required{QStringLiteral("name")};
+    if (write) {
+      properties.insert(QStringLiteral("value"), stringProp(
+          QStringLiteral("Boolean (true or false), integer or decimal as text")));
+      required.append(QStringLiteral("value"));
+    }
+    auto schema = objSchema(properties, required);
+    schema.insert(QStringLiteral("additionalProperties"), false);
     tools_.push_back(AppTool{
-        QStringLiteral("get_preference"),
-        QStringLiteral("Read one user preference by its SettingsViewModel "
-                       "property name (e.g. themeIndex, language, units, "
-                       "autoSave, aiEnabled, undoLimit)."),
-        objSchema({{QStringLiteral("name"), stringProp(QStringLiteral("Preference property name"))}},
-                  {QStringLiteral("name")}),
-        false,
-        [this](const QJsonObject &args) -> AppToolResult {
-          const QString name =
-              args.value(QStringLiteral("name")).toString();
-          const QVariant v = settings_->property(name.toUtf8().constData());
-          if (!v.isValid())
-            return AppToolResult::failure(
-                QStringLiteral("unknown preference: %1").arg(name));
+        write ? QStringLiteral("set_preference") : QStringLiteral("get_preference"),
+        write ? QStringLiteral("Change one allowed local preference in the live settings draft.")
+              : QStringLiteral("Read one allowed local preference."),
+        schema, false,
+        [settings, write](const QJsonObject &args) -> AppToolResult {
+          const auto input = preferenceInput(args, write);
+          const auto name = input.value(QStringLiteral("name")).toString();
+          const auto *entry = preferenceFor(name);
+          if (!settings || !entry)
+            return AppToolResult::failure(QStringLiteral("Preference or value not allowed"));
+          const auto property = entry->property();
+          if (!property.isReadable() || (write && (!property.isWritable()
+              || property.typeId() != entry->defaultValue.typeId()
+              || !property.write(settings, input.value(QStringLiteral("value")).toVariant()))))
+            return AppToolResult::failure(QStringLiteral("Preference unavailable"));
+          if (!settings)
+            return AppToolResult::failure(QStringLiteral("Preference unavailable"));
           return AppToolResult::success({{QStringLiteral("name"), name},
-                                         {QStringLiteral("value"),
-                                          QJsonValue::fromVariant(v)}});
-        }});
-
-    tools_.push_back(AppTool{
-        QStringLiteral("set_preference"),
-        QStringLiteral("Write one user preference by SettingsViewModel "
-                       "property name (typed: bool/int/string/double). "
-                       "Applied immediately."),
-        objSchema({{QStringLiteral("name"), stringProp(QStringLiteral("Preference property name"))},
-                   {QStringLiteral("value"),
-                    prop(QStringLiteral("string"),
-                         QStringLiteral("Value (typed coercion attempted)"))}},
-                  {QStringLiteral("name"), QStringLiteral("value")}),
-        false,
-        [this](const QJsonObject &args) -> AppToolResult {
-          const QString name =
-              args.value(QStringLiteral("name")).toString();
-          const QMetaObject *mo = settings_->metaObject();
-          const int idx = mo->indexOfProperty(
-              name.toUtf8().constData());
-          if (idx < 0)
-            return AppToolResult::failure(
-                QStringLiteral("unknown preference: %1").arg(name));
-          const QMetaProperty prop = mo->property(idx);
-          if (!prop.isWritable())
-            return AppToolResult::failure(
-                QStringLiteral("preference is read-only: %1").arg(name));
-          const QVariant v = args.value(QStringLiteral("value"))
-                                 .toVariant();
-          if (!prop.write(settings_, v))
-            return AppToolResult::failure(
-                QStringLiteral("write failed for %1").arg(name));
-          return AppToolResult::success(
-              {{QStringLiteral("name"), name},
-               {QStringLiteral("value"), QJsonValue::fromVariant(
-                                             prop.read(settings_))}});
-        }});
-
-    tools_.push_back(AppTool{
-        QStringLiteral("reset_preferences"),
-        QStringLiteral("Reset ALL user preferences to factory defaults."),
-        objSchema({}), true,
-        [this](const QJsonObject &) -> AppToolResult {
-          settings_->resetPreferences();
-          return AppToolResult::success({{QStringLiteral("reset"), true}});
+                                        {QStringLiteral("value"), QJsonValue::fromVariant(property.read(settings))}});
         }});
   }
+
+  auto resetSchema = objSchema({});
+  resetSchema.insert(QStringLiteral("additionalProperties"), false);
+  tools_.push_back(AppTool{
+      QStringLiteral("reset_preferences"),
+      QStringLiteral("Reset only preferences listed by set_preference to factory defaults."),
+      resetSchema, true,
+      [settings](const QJsonObject &args) -> AppToolResult {
+        if (!args.isEmpty())
+          return AppToolResult::failure(QStringLiteral("Unexpected arguments"));
+        // The full UI reset also changes AI endpoints, logging and backends.
+        for (const auto &entry : preferences)
+          if (entry.defaultValue.isValid() && (!settings || !entry.property().write(settings, entry.defaultValue)))
+            return AppToolResult::failure(QStringLiteral("Preference unavailable"));
+        return AppToolResult::success({{QStringLiteral("reset"), true}});
+      }});
 }
 
 void AppToolRegistry::registerCloudTools() {
@@ -1473,7 +1609,7 @@ void AppToolRegistry::registerCloudTools() {
                    {QStringLiteral("password"),
                     stringProp(QStringLiteral("Password"))}},
                   {QStringLiteral("user"), QStringLiteral("password")}),
-        false,
+        true,
         [this](const QJsonObject &args) -> AppToolResult {
           home_->cloudLogin(args.value(QStringLiteral("user")).toString(),
                             args.value(QStringLiteral("password"))
@@ -1499,7 +1635,7 @@ void AppToolRegistry::registerCloudTools() {
         objSchema({{QStringLiteral("name"), stringProp(QStringLiteral("Device name"))},
                    {QStringLiteral("pin"), stringProp(QStringLiteral("Binding pin code"))}},
                   {QStringLiteral("name"), QStringLiteral("pin")}),
-        false,
+        true,
         [this](const QJsonObject &args) -> AppToolResult {
           home_->cloudBindDevice(
               args.value(QStringLiteral("name")).toString(),

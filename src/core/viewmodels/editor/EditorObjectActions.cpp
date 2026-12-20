@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <QSignalBlocker>
 
 using namespace OWzx::EditorInternal;
 
@@ -189,28 +190,7 @@ void EditorViewModel::splitSelectedObject()
 
 bool EditorViewModel::fixMeshSelected()
 {
-  if (!canTransformSelection())
-    return false;
-
-  bool anyFixed = false;
-  for (int srcIdx : m_selectedSourceIndices)
-  {
-    if (projectService_->fixMesh(srcIdx))
-      anyFixed = true;
-  }
-
-  if (anyFixed)
-  {
-    refreshMeshCacheAndFitHint();
-    invalidateSliceResultsForCurrentPlate();
-    statusText_ = tr("网格修复完成");
-  }
-  else
-  {
-    statusText_ = tr("网格修复失败");
-  }
-  emit stateChanged();
-  return anyFixed;
+  return repairSelectedObject();
 }
 
 bool EditorViewModel::simplifyMeshSelected()
@@ -781,8 +761,10 @@ bool EditorViewModel::setSelectedInstanceCount(int count)
     m_undoManager->endMacro();
   }
 
+  ensureValidObjectSelection(false);
   refreshMeshCacheAndFitHint();
   invalidateSliceResultsForCurrentPlate();
+  emit selectionChanged();
   emit stateChanged();
   return true;
 }
@@ -974,11 +956,8 @@ bool EditorViewModel::addFilesToContextPlate(const QStringList &filePaths)
     return false;
   // Dialog picks and drops arrive as local paths or file:// URL strings.
   const QStringList localPaths = OWzx::urlsToLocalPaths(filePaths);
-  // U4: Slic3r::Model::read_from_file parses each dropped file synchronously
-  // on the GUI thread -- the same import family as the async load worker, so
-  // the central busy cursor must cover it too (state, not call-site cursor).
-  // U9: 模型文件导入走上游同款快照——拖放/导入在 load 之前 take_snapshot
-  // "Import Object(s)"（Plater.cpp:15717/17531），导入后 Ctrl+Z 可整体撤下。
+  if (containsObjFile(localPaths))
+    return loadObjFiles(m_contextPlateIndex, localPaths, false, false, false);
   auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Import"), projectService_) : nullptr;
   const SyncBusyScope busy(this, &EditorViewModel::m_importing);
   if (!projectService_->addFilesToPlate(m_contextPlateIndex, localPaths)) {
@@ -1011,9 +990,8 @@ bool EditorViewModel::addFilesToCurrentPlate(const QStringList &filePaths)
   if (plate < 0 || !projectService_->setCurrentPlateIndex(plate))
     return false;
   const QStringList localPaths = OWzx::urlsToLocalPaths(filePaths);
-  // U4: same synchronous file parse as addFilesToContextPlate (drop/import).
-  // U9: same "Import Object(s)" snapshot as the context-plate variant
-  // (upstream Plater.cpp:15717/17531) so drops and Ctrl+I both undo.
+  if (containsObjFile(localPaths))
+    return loadObjFiles(plate, localPaths, false, false, false);
   auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Import"), projectService_) : nullptr;
   const SyncBusyScope busy(this, &EditorViewModel::m_importing);
   if (!projectService_->addFilesToPlate(plate, localPaths)) {
@@ -1043,12 +1021,13 @@ bool EditorViewModel::addFilesToCurrentPlateGrouped(const QStringList &filePaths
   const int plate = currentPlateIndex();
   if (plate < 0 || !projectService_->setCurrentPlateIndex(plate))
     return false;
-  // Same "Import Object(s)" snapshot as addFilesToCurrentPlate so the whole
-  // grouped import (conversion included) is one undo step.
+  const QStringList localPaths = OWzx::urlsToLocalPaths(filePaths);
+  if (containsObjFile(localPaths))
+    return loadObjFiles(plate, localPaths, true, singleObject, autoDrop);
   auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Import"), projectService_) : nullptr;
   const SyncBusyScope busy(this, &EditorViewModel::m_importing);
   int imported = 0, skipped = 0;
-  if (!projectService_->addFilesToPlateGrouped(plate, OWzx::urlsToLocalPaths(filePaths), singleObject,
+  if (!projectService_->addFilesToPlateGrouped(plate, localPaths, singleObject,
                                                autoDrop, &imported, &skipped)) {
     delete cmd;
     statusText_ = projectService_->lastError();
@@ -1339,7 +1318,7 @@ bool EditorViewModel::selectionHasModifierVolume() const
 
 namespace
 {
-class AppliedEditCommand final : public QUndoCommand
+class AppliedEditCommand : public QUndoCommand
 {
 public:
   AppliedEditCommand(const QString &text, std::function<void(bool)> apply)
@@ -1358,6 +1337,23 @@ private:
   std::function<void(bool)> m_apply;
   bool m_firstRedo = true;
 };
+class AppliedPaintCommand final : public AppliedEditCommand
+{
+public:
+  using AppliedEditCommand::AppliedEditCommand;
+};
+}
+
+bool EditorViewModel::isPaintOnly(const QUndoCommand *command)
+{
+  if (!command)
+    return false;
+  if (!command->childCount())
+    return dynamic_cast<const PlateScopedPaintCommand *>(command) || dynamic_cast<const AppliedPaintCommand *>(command);
+  for (int i = 0; i < command->childCount(); ++i)
+    if (!isPaintOnly(command->child(i)))
+      return false;
+  return true;
 }
 
 bool EditorViewModel::selectionAutoDrop() const
@@ -1427,24 +1423,6 @@ bool EditorViewModel::deleteFilamentSlot(int index)
   return removeFilamentSlot(index, -1);
 }
 
-QVariantMap EditorViewModel::commitMixedFilamentSlot(int slot, const QVariantMap &draft)
-{
-  QVariantMap result{{QStringLiteral("ok"), false}, {QStringLiteral("slot"), slot}};
-  if (!configViewModel_ || !projectService_)
-    return result;
-  const bool adding = slot < 0;
-  using Edit = OWzx::FilamentSlotEdit;
-  const Edit edit{adding ? Edit::Insert : Edit::Update,
-                  adding ? configViewModel_->filamentSlotCount() : slot};
-  const bool ok = changeFilamentSlot(edit, adding ? tr("Add mixed filament") : tr("Edit mixed filament"),
-                                     [this, slot, &draft, &result] {
-                                       result = configViewModel_->commitMixedFilamentSlot(slot, draft);
-                                       return result.value(QStringLiteral("ok")).toBool();
-                                     });
-  result.insert(QStringLiteral("ok"), ok);
-  return result;
-}
-
 bool EditorViewModel::mergeFilamentSlots(int from, int to)
 {
   return to >= 0 && removeFilamentSlot(from, to);
@@ -1465,10 +1443,28 @@ bool EditorViewModel::removeFilamentSlot(int from, int to)
 }
 
 bool EditorViewModel::changeFilamentSlot(OWzx::FilamentSlotEdit edit, const QString &label,
-                                         const std::function<bool()> &applyConfig)
+                                         const std::function<bool()> &applyConfig,
+                                         const std::function<void(bool)> &applyScene,
+                                         const std::function<bool()> &sceneValid)
 {
   using Edit = OWzx::FilamentSlotEdit;
-  if (!projectService_ || !configViewModel_)
+  if (!projectService_ || projectService_->loading() || (sceneValid && !sceneValid()))
+    return false;
+  if (!applyConfig) {
+    if (!applyScene)
+      return false;
+    const auto apply = [editor = QPointer<EditorViewModel>(this), applyScene, sceneValid](bool forward) {
+      if (editor && (!sceneValid || sceneValid())) {
+        applyScene(forward);
+        editor->emitPaintClusterChanged();
+      }
+    };
+    apply(true);
+    if (m_undoManager)
+      m_undoManager->push(new AppliedPaintCommand(label, apply));
+    return true;
+  }
+  if (!configViewModel_)
     return false;
   edit.previousCount = configViewModel_->filamentSlotCount();
   if (edit.kind == Edit::Insert)
@@ -1477,6 +1473,12 @@ bool EditorViewModel::changeFilamentSlot(OWzx::FilamentSlotEdit edit, const QStr
     if (!volumes.empty())
       edit.defaultVolume = volumes.front();
   }
+  const int selectedBefore = m_mmuSelectedExtruder;
+  const int selectedAfter = edit.remapId(selectedBefore + 1, std::max(1, edit.replacement())) - 1;
+  // Never wrap a displaced active brush onto another filament.
+  if (edit.kind == Edit::Insert && selectedAfter > selectedBefore
+      && selectedAfter >= int(Slic3r::EnforcerBlockerType::ExtruderMax))
+    return false;
   const auto remap = projectService_->prepareFilamentSlotRemap(edit);
   if (!remap)
   {
@@ -1489,10 +1491,9 @@ bool EditorViewModel::changeFilamentSlot(OWzx::FilamentSlotEdit edit, const QStr
     return false;
   }
 
-  const auto before = configViewModel_->filamentSlots();
+  auto before = configViewModel_->filamentSlots();
+  const auto sublayers = configViewModel_->mixedSublayerOverride();
   const auto globalBefore = configViewModel_->filamentSlotKeyValues();
-  const int selectedBefore = m_mmuSelectedExtruder;
-  const int selectedAfter = edit.remapId(selectedBefore + 1, std::max(1, edit.replacement())) - 1;
   const bool movesIds = edit.kind == Edit::Remove
                      || (edit.kind == Edit::Insert && edit.slot < edit.previousCount);
   const auto refresh = [this, movesIds](int selected) {
@@ -1517,15 +1518,31 @@ bool EditorViewModel::changeFilamentSlot(OWzx::FilamentSlotEdit edit, const QStr
     emitPaintClusterChanged();
   };
 
-  // A rejected draft must leave the project and undo stack untouched.
-  if (!applyConfig())
-    return false;
-  if (!projectService_->applyFilamentSlotRemap(*remap, true))
+  // No observer may see half of a compound insertion. The scene callback
+  // only exchanges prevalidated, already computed annotations.
+  const auto publish = [](ProjectService *project, ConfigViewModel *config) {
+    emit project->projectChanged();
+    emit config->filamentSlotCompatibilityChanged();
+    emit config->stateChanged();
+    emit config->sliceAffectingConfigChanged();
+  };
+  const bool atomic = applyScene || edit.kind == Edit::Insert || edit.kind == Edit::Update;
+  QSignalBlocker blockConfig(atomic ? configViewModel_ : nullptr);
+  QSignalBlocker blockProject(atomic ? projectService_ : nullptr);
+  const bool accepted = applyConfig();
+  if (sublayers != configViewModel_->mixedSublayerOverride())
+    before.sublayerOverride = sublayers;
+  if (!accepted || (sceneValid && !sceneValid())
+      || !projectService_->applyFilamentSlotRemap(*remap, true))
   {
-    configViewModel_->restoreFilamentSlots(before);
-    configViewModel_->applyFilamentSlotKeyValues(globalBefore);
+    if (accepted || applyScene || before.sublayerOverride) {
+      configViewModel_->restoreFilamentSlots(before);
+      configViewModel_->applyFilamentSlotKeyValues(globalBefore);
+    }
     return false;
   }
+  if (applyScene)
+    applyScene(true);
   auto globalAfter = globalBefore;
   for (auto it = globalAfter.begin(); it != globalAfter.end(); ++it)
   {
@@ -1537,21 +1554,39 @@ bool EditorViewModel::changeFilamentSlot(OWzx::FilamentSlotEdit edit, const QStr
   configViewModel_->applyFilamentSlotKeyValues(globalAfter);
   if (m_undoManager)
   {
-    const auto after = configViewModel_->filamentSlots();
+    auto after = configViewModel_->filamentSlots();
+    if (before.sublayerOverride)
+      after.sublayerOverride = configViewModel_->mixedSublayerOverride();
     const QPointer<EditorViewModel> editor(this);
     const QPointer<ConfigViewModel> config(configViewModel_);
     m_undoManager->push(new AppliedEditCommand(
         label, [editor, config, remap, before, after, globalBefore, globalAfter,
-                selectedBefore, selectedAfter, refresh](bool forward) {
-          if (editor && config && editor->configViewModel_ == config.data()
-              && editor->projectService_
-              && editor->projectService_->applyFilamentSlotRemap(*remap, forward))
+                selectedBefore, selectedAfter, refresh, applyScene, sceneValid, publish, atomic](bool forward) {
+          if (!editor || !config || editor->configViewModel_ != config.data()
+              || !editor->projectService_ || (sceneValid && !sceneValid()))
+            return;
           {
+            QSignalBlocker configGuard(atomic ? config.data() : nullptr);
+            QSignalBlocker projectGuard(atomic ? editor->projectService_ : nullptr);
+            if (!editor->projectService_->applyFilamentSlotRemap(*remap, forward))
+              return;
             config->restoreFilamentSlots(forward ? after : before);
             config->applyFilamentSlotKeyValues(forward ? globalAfter : globalBefore);
-            refresh(forward ? selectedAfter : selectedBefore);
+            if (applyScene)
+              applyScene(forward);
           }
+          if (atomic) {
+            editor->m_mmuSelectedExtruder = forward ? selectedAfter : selectedBefore;
+            publish(editor->projectService_, config);
+          }
+          refresh(forward ? selectedAfter : selectedBefore);
         }));
+  }
+  if (atomic) {
+    m_mmuSelectedExtruder = selectedAfter;
+    blockProject.unblock();
+    blockConfig.unblock();
+    publish(projectService_, configViewModel_);
   }
   if (edit.kind == Edit::Remove)
     statusText_ = edit.mergeTarget < 0 ? tr("已删除耗材槽位 %1").arg(edit.slot + 1)
@@ -1579,14 +1614,7 @@ void EditorViewModel::fixMeshForObject(int i)
   if (sourceIndex < 0)
     return;
 
-  // Align upstream MeshRepairDialog / fix_mesh via its_quadric_edge_collapse + repair
-  statusText_ = tr("正在修复网格...");
-  emit stateChanged();
-  projectService_->fixMeshForObject(sourceIndex);
-  refreshMeshCacheAndFitHint();
-  invalidateSliceResultsForCurrentPlate();
-  statusText_ = tr("网格修复完成");
-  emit stateChanged();
+  runMeshRepair(meshRepairTargets(sourceIndex), false, false);
 }
 
 void EditorViewModel::exportObjectAsStl(int i)
@@ -1875,6 +1903,7 @@ bool EditorViewModel::addPlate()
   PlateCommand *cmd = m_undoManager
       ? new PlateCommand(PlateCommand::AddPlate, projectService_, this)
       : nullptr;
+  const int oldColumns = projectService_->plateCols();
   if (projectService_->addPlate())
   {
     if (cmd)
@@ -1883,6 +1912,8 @@ bool EditorViewModel::addPlate()
       m_undoManager->push(cmd);
     }
     rebuildObjectEntriesFromService();
+    if (oldColumns != projectService_->plateCols())
+      refreshMeshCacheAndFitHint();
     emit stateChanged();
     return true;
   }
@@ -1899,9 +1930,7 @@ bool EditorViewModel::deletePlate(int plateIndex)
 {
   if (!canDeletePlate(plateIndex))
     return false;
-  // v5.16 (UNDO-03): DeletePlate embeds per-object 3MF snapshots for the
-  // plate's members in the BEFORE capture (upstream "delete partplate",
-  // PartPlate.cpp:14074) so undo restores them with mesh fidelity.
+  // Deleted members are parked off-grid and remain in the document.
   PlateCommand *cmd = m_undoManager
       ? new PlateCommand(PlateCommand::DeletePlate, projectService_, this)
       : nullptr;

@@ -70,9 +70,10 @@ private:
     Slic3r::ModelObject *obj = vlhObject(m_ps, m_objectIndex);
     if (!obj) return;
     restoreProfile(obj, state);
+    if (m_vm)
+      m_vm->invalidateSliceResultsForPlates(m_ps->platesForObjectInstances(m_objectIndex));
     QMetaObject::invokeMethod(m_ps, "projectChanged");
     if (m_vm) {
-      m_vm->invalidateAllSliceResults();
       emit m_vm->variableLayerHeightChanged();
       emit m_vm->stateChanged();
     }
@@ -182,9 +183,7 @@ int EditorViewModel::variableLayerHeightEstimatedLayers() const
   Slic3r::ModelObject *obj = vlhObject(projectService_, idx);
   if (!obj) return 0;
   const auto params = OWzx::VariableLayerHeightService::makeSlicingParameters(*obj, configViewModel_ ? configViewModel_->mergedConfigValues() : QHash<QString,QVariant>{});
-  if (!params.valid) return 0;
-  const auto bands = OWzx::VariableLayerHeightService::sampleBands(*obj, params, 4096);
-  return int(bands.size());
+  return OWzx::VariableLayerHeightService::estimateLayerCount(*obj, params);
 }
 
 void EditorViewModel::setVariableLayerHeightQuality(float quality)
@@ -224,9 +223,9 @@ bool EditorViewModel::applyAdaptiveVariableLayerHeight(float quality)
   const float q = quality >= 0.0f ? quality : m_variableLayerHeightQuality;
   if (!OWzx::VariableLayerHeightService::applyAdaptive(*obj, params, q)) return false;
   const QByteArray after = captureProfile(obj);
+  invalidateSliceResultsForPlates(projectService_->platesForObjectInstances(idx));
   QMetaObject::invokeMethod(projectService_, "projectChanged");
   pushVlhUndo(this, projectService_, idx, before, after, tr("Adaptive layer height"));
-  invalidateSliceResultsForCurrentPlate();
   emit variableLayerHeightChanged();
   emit stateChanged();
   return true;
@@ -244,9 +243,9 @@ bool EditorViewModel::applySmoothVariableLayerHeight(int radius, bool keepMin)
   const int r = radius > 0 ? radius : m_variableLayerHeightSmoothRadius;
   if (!OWzx::VariableLayerHeightService::applySmooth(*obj, params, static_cast<unsigned int>(r), keepMin)) return false;
   const QByteArray after = captureProfile(obj);
+  invalidateSliceResultsForPlates(projectService_->platesForObjectInstances(idx));
   QMetaObject::invokeMethod(projectService_, "projectChanged");
   pushVlhUndo(this, projectService_, idx, before, after, tr("Smooth layer height"));
-  invalidateSliceResultsForCurrentPlate();
   emit variableLayerHeightChanged();
   emit stateChanged();
   return true;
@@ -261,9 +260,9 @@ bool EditorViewModel::resetVariableLayerHeight()
   const QByteArray before = captureProfile(obj);
   OWzx::VariableLayerHeightService::resetProfile(*obj);
   const QByteArray after = captureProfile(obj);
+  invalidateSliceResultsForPlates(projectService_->platesForObjectInstances(idx));
   QMetaObject::invokeMethod(projectService_, "projectChanged");
   pushVlhUndo(this, projectService_, idx, before, after, tr("Reset layer height"));
-  invalidateSliceResultsForCurrentPlate();
   emit variableLayerHeightChanged();
   emit stateChanged();
   return true;
@@ -282,6 +281,7 @@ bool EditorViewModel::sculptVariableLayerHeight(double zMm, double radiusMm, dou
     m_variableLayerHeightDragActive = true;
   }
   if (!OWzx::VariableLayerHeightService::sculptAtZ(*obj, params, zMm, radiusMm, deltaMm)) return false;
+  invalidateSliceResultsForPlates(projectService_->platesForObjectInstances(idx));
   QMetaObject::invokeMethod(projectService_, "projectChanged");
   if (commitUndo) {
     const QByteArray after = captureProfile(obj);
@@ -291,7 +291,6 @@ bool EditorViewModel::sculptVariableLayerHeight(double zMm, double radiusMm, dou
     }
     m_variableLayerHeightDragActive = false;
     m_variableLayerHeightBefore.clear();
-    invalidateSliceResultsForCurrentPlate();
   }
   emit variableLayerHeightChanged();
   if (commitUndo)

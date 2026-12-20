@@ -1,0 +1,18 @@
+diff --git a/src/libslic3r/GCode/GCodeProcessor.cpp b/src/libslic3r/GCode/GCodeProcessor.cpp
+--- a/src/libslic3r/GCode/GCodeProcessor.cpp
++++ b/src/libslic3r/GCode/GCodeProcessor.cpp
+@@ -4053,4 +4053,14 @@
++    // Bare files have no preset to initialize the implicit tool used by
++    // get_filament_id() and get_extruder_id(). T0 reselects that same tool.
++    // Spare entries in the material arrays are capacity, not extra tools.
++    if (m_producer == EProducer::Unknown && m_result.filaments_count == 0 && !m_nozzle_group_result) {
++        m_result.filaments_count = 1;
++        m_filament_maps.assign(1, 0);
++        m_extruder_id = 0;
++        m_filament_id[0] = 0;
++    }
++
+     // process gcode
+     m_result.filename = filename;
+     m_result.id = ++s_result_id;
+     initialize_result_moves();

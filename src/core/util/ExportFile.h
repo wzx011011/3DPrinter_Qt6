@@ -6,6 +6,7 @@
 #ifdef Q_OS_MACOS
 #include <cerrno>
 #include <stdio.h>
+#include <unistd.h>
 #endif
 
 namespace OWzx {
@@ -21,7 +22,25 @@ inline QString availableExportPath(const QDir &directory, const QString &stem, c
   }
 }
 
-// Check again at publication, including a file created while encoding.
+#ifdef Q_OS_MACOS
+namespace ExportFileDetail {
+// A same-volume hard link publishes a complete file atomically. Even a
+// dangling symlink at the destination prevents the link from being made.
+inline bool publishByLink(const QByteArray &src, const QByteArray &dst)
+{
+  if (::link(src.constData(), dst.constData()) != 0)
+    return false;
+  // Publication has already succeeded. Do not roll back a name another
+  // process may now own if the private staging link cannot be removed.
+  if (::unlink(src.constData()) != 0)
+    qWarning("Unable to remove the temporary export link");
+  return true;
+}
+} // namespace ExportFileDetail
+#endif
+
+// A separate existence check followed by rename can clobber a file
+// created by another writer. Require an exclusive filesystem operation.
 inline bool publishNewFile(const QString &source, const QString &target)
 {
 #ifdef Q_OS_MACOS
@@ -29,16 +48,9 @@ inline bool publishNewFile(const QString &source, const QString &target)
   const QByteArray dst = QFile::encodeName(target);
   if (::renamex_np(src.constData(), dst.constData(), RENAME_EXCL) == 0)
     return true;
-  // SMB, exFAT, FAT32, and NFS volumes on macOS do not support RENAME_EXCL
-  // and return ENOTSUP/EOPNOTSUPP/EINVAL; fall back to an existence check +
-  // rename so SD card, USB, and NAS exports succeed without overwriting.
-  if (errno == ENOTSUP || errno == EOPNOTSUPP || errno == EINVAL) {
-    const QFileInfo dstInfo(target);
-    if (dstInfo.exists() || dstInfo.isSymLink())
-      return false;
-    return ::rename(src.constData(), dst.constData()) == 0;
-  }
-  return false;
+  if (errno != ENOTSUP && errno != EOPNOTSUPP && errno != EINVAL)
+    return false;
+  return ExportFileDetail::publishByLink(src, dst);
 #else
   return QFile::rename(source, target);
 #endif

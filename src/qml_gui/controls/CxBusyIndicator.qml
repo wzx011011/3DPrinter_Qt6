@@ -21,7 +21,7 @@ Item {
     visible: root.running
 
     RotationAnimation on rotation {
-        running: root.running
+        running: root.visible && !Theme.reducedMotion
         loops: Animation.Infinite
         duration: 900
         from: 0

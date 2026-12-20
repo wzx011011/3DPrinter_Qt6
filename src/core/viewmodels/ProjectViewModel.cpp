@@ -136,7 +136,17 @@ void ProjectViewModel::refreshFileTree()
 
 bool ProjectViewModel::hasWritableProjectPath() const
 {
-  return OWzx::isProjectArchivePath(m_currentProjectPath);
+  // A title or recent entry alone cannot authorize overwriting a file.
+  return OWzx::isProjectArchivePath(m_currentProjectPath)
+      && m_projectService && m_projectService->currentProjectPath() == m_currentProjectPath;
+}
+
+bool ProjectViewModel::hasUnsavedChanges()
+{
+  // A new/open request can arrive synchronously from the same turn as an
+  // edit, before markDirty's zero-delay timer (even before its signal).
+  recomputeDirty();
+  return m_isDirty;
 }
 
 QString ProjectViewModel::windowTitle() const

@@ -28,6 +28,8 @@ Rectangle {
     property bool expanded: false
     // upstream static table_shown (GCodeViewer.cpp:560)
     property bool speedProfileShown: false
+    readonly property real companionWidth: speedProfileVisible ? profileWindow.width + 5 : 0
+    readonly property real combinedHeight: speedProfileVisible ? Math.max(height, profileWindow.height) : height
     // Hovered segment in the speed-profile plot (upstream plot() return id).
     property int plotHoverId: -1
 

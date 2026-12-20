@@ -1,4 +1,5 @@
 #pragma once
+#include "core/rendering/GizmoCenter.h"
 
 #include <QColor>
 #include <QElapsedTimer>
@@ -32,6 +33,7 @@ class TextureDisplacementPass; // B5-B preview-surface pass (friend below)
 #include "IRenderPass.h"
 #include "RhiDeviceContext.h"
 #include "passes/PreviewGpuCache.h"
+#include "passes/MetalPreviewPasses.h"
 
 #include <rhi/qrhi.h>
 #include <rhi/qshader.h>
@@ -191,9 +193,6 @@ private:
   void renderSequentialClearance(QRhiCommandBuffer *cb);
   bool uploadCutPlaneBuffers(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags);
   bool uploadWipeTowerBuffer(QRhiResourceUpdateBatch *updates);
-  // Phase 121 (PAINT-02/OV-03): parse m_paintOverlayData bytes -> GizmoVertex
-  // (per-state color) -> ensureBuffer + uploadStaticBuffer. Reuses the mesh
-  // pipeline (m_fillPipeline); no new shader/pipeline.
   bool uploadPaintOverlayBuffer(QRhiResourceUpdateBatch *updates);
   void renderPaintOverlay(QRhiCommandBuffer *cb);
   // Phase HOLLOW: drain-hole marker disc upload + render (translucent fill).
@@ -821,9 +820,14 @@ private:
   std::unique_ptr<QRhiBuffer> m_cutPlaneFillBuffer;
   std::unique_ptr<QRhiBuffer> m_cutPlaneOutlineBuffer;
   std::unique_ptr<QRhiBuffer> m_wipeTowerBuffer;
-  // Phase 121 (PAINT-02/OV-03): painted-facet overlay buffer. Reuses the mesh
-  // pipeline (m_fillPipeline + GizmoVertex). Uploaded from m_paintOverlayData.
   std::unique_ptr<QRhiBuffer> m_paintOverlayBuffer;
+  std::unique_ptr<QRhiBuffer> m_paintIndexBuffer;
+  std::unique_ptr<QRhiBuffer> m_paintInstanceBuffer;
+  quint32 m_paintIndexBytes = 0;
+  quint32 m_paintInstanceBytes = 0;
+  struct PaintInstance { float world[16], color[4]; };
+  struct PaintDraw { quint32 firstIndex, count, firstInstance, instances; };
+  QVector<PaintDraw> m_paintDraws;
   // Phase HOLLOW: drain-hole marker disc buffer (translucent fill pipeline).
   std::unique_ptr<QRhiBuffer> m_hollowMarkerBuffer;
   std::unique_ptr<QRhiBuffer> m_brimEarsMarkerBuffer;
@@ -1014,8 +1018,6 @@ private:
   quint32 m_cutPlaneFillVertexCount = 0;
   quint32 m_cutPlaneOutlineVertexCount = 0;
   quint32 m_wipeTowerVertexCount = 0;
-  // Phase 121 (PAINT-02/OV-03): overlay + brush-cursor vertex counts.
-  quint32 m_paintOverlayVertexCount = 0;
   quint32 m_hollowMarkerVertexCount = 0;
   quint32 m_brimEarsMarkerVertexCount = 0;
   quint32 m_advancedCutMarkerVertexCount = 0;  // v5.13
@@ -1027,6 +1029,7 @@ private:
   quint32 m_assemblyMeasureLineVertexCount = 0;
   quint32 m_assemblyMeasureTriVertexCount = 0;
   quint32 m_assemblyMeasureValueVertexCount = 0;
+  GizmoCenter::InstanceSet m_selectedInstances;
   int m_canvasType = 0;
   // Phase 91 (ASMEXPLODE-02): explosion ratio mirrored from RhiViewport in
   // synchronize(). Drives the per-volume offset in buildModelVertices when the
@@ -1034,36 +1037,11 @@ private:
   // re-upload when the ratio changes (default 1.0 == no offset).
   float m_explosionRatio = 1.0f;
   float m_lastExplosionRatio = 1.0f;
-  // Phase 138 (ASM-01): per-source-object assemble offset (GL X,Y,Z), mirrored
-  // from RhiViewport::m_assembleOffsets in synchronize(). Applied as a per-object
-  // translation in buildModelVertices on the CanvasAssembleView path.
-  QVariantList m_assembleOffsets;
-  // Phase 141 (DEBT-04): per-source-object assemble rotation (Euler XYZ, radians)
-  // and scale (XYZ), mirrored from RhiViewport. Composed with the offset into the
-  // per-source transform matrix below (v4.8 tech-debt closure: translate-only → full).
-  QVariantList m_assembleRotations;
-  QVariantList m_assembleScales;
-  // Phase 138 (ASM-01): offset map keyed by sourceObjectIndex, built in
-  // synchronize() by zipping m_assembleOffsets with the viewport's parallel
-  // meshBatchSourceObjectIndices list. Consumed by buildModelVertices.
-  QHash<int, QVector3D> m_assembleOffsetBySource;
-  // Phase 141 (DEBT-04): full per-source assemble transform (translate * rotate *
-  // scale), built in synchronize() from the three parallel lists. Empty entry =
-  // identity (no compose). Applied to each vertex in buildModelVertices on the
-  // CanvasAssembleView branch.
-  QHash<int, QMatrix4x4> m_assembleTransformBySource;
   // 5.2 batch 3: hidden assemble volume set, rebuilt in synchronize() from
   // the viewport's assembleHiddenVolumeKeys. Consumed by the assemble render
   // pass (MODEL_HIDDEN_COL tint, GLCanvas3D.cpp:3107-3117); Prepare/Preview
   // canvases ignore it entirely.
   QSet<QPair<int, int>> m_assembleHiddenPairs;
-  // Phase 92 (ASMMEASURE-02): the two selected source indices the overlay
-  // annotates. Mirrored from RhiViewport in synchronize(); a change forces an
-  // overlay re-upload. Default -1 = not set (nothing drawn).
-  int m_assemblyMeasureSelectedA = -1;
-  int m_assemblyMeasureSelectedB = -1;
-  int m_assemblyMeasureLastSelectedA = -1;
-  int m_assemblyMeasureLastSelectedB = -1;
   int m_meshBytes = 0;
   int m_previewBytes = 0;
   qint64 m_sceneGeneration = 0;
@@ -1118,13 +1096,7 @@ private:
   std::vector<float> m_wipeTowerMeshVertices;
 
   // ── Phase 121 (PAINT-02/PAINT-03): paint overlay + brush cursor state ──
-  // Mirrored from RhiViewport in synchronize(). m_paintOverlayData is the byte
-  // stream from EditorViewModel::paintOverlayData (world-transformed facets).
-  // m_extrudersColors carries the MMU hex strings for ExtruderN coloring.
-  // Brush fields drive the sphere cursor (position/color/radius).
-  QByteArray m_paintOverlayData;
-  quint64 m_paintOverlayGeneration = 0;
-  qint32 m_paintOverlayModeLabel = 0;
+  std::shared_ptr<const OWzx::PaintOverlay> m_paintOverlay;
   std::array<float, 4> m_paintPlane{};
   std::shared_ptr<const OWzx::SceneSnapshot> m_paintScene;
   std::shared_ptr<const std::vector<Vertex>> m_sectionFill;
@@ -1188,6 +1160,8 @@ private:
   using GpuPreviewMarkerInstance = OWzx::GpuPreviewMarkerInstance;
   bool m_previewInstancedMode = false;
   OWzx::PreviewGpuCache m_previewGpuCache;
+  OWzx::MetalPreviewPasses m_previewPasses;
+  bool m_previewTargetFailed = false;
   bool m_previewUniformDirty = true;
   bool m_previewTemplateUploaded = false;
   std::unique_ptr<QRhiBuffer> m_previewTemplateBuffer;
@@ -1270,8 +1244,8 @@ private:
   std::unique_ptr<QRhiBuffer> m_nozzleNormalBuffer;
   quint32 m_nozzleNormalBufferBytes = 0;
   quint32 m_toolMarkerBufferBytes = 0;
+  // Zero until the static nozzle mesh is uploaded. Visibility is independent.
   quint32 m_toolMarkerVertexCount = 0;
-  bool m_toolMarkerBufferUploaded = false;
   std::unique_ptr<QRhiGraphicsPipeline> m_nozzlePipeline;
   std::unique_ptr<QRhiShaderResourceBindings> m_nozzleSrb;
   std::unique_ptr<QRhiBuffer> m_nozzleUniformBuffer;
@@ -1315,6 +1289,12 @@ private:
   mutable int m_lastLoggedPreviewLayerLow = std::numeric_limits<int>::min();
   mutable int m_lastLoggedPreviewLayerHigh = std::numeric_limits<int>::min();
   mutable int m_lastLoggedPreviewMoveEnd = std::numeric_limits<int>::min();
+
+  // Cached in synchronize() so render() never reads QQuickItem::isVisible()
+  // across threads.
+  bool m_effectivelyVisible = false;
+  bool m_hasLastMirroredVpm = false;
+  QMatrix4x4 m_lastMirroredVpm;
 
   // ── Phase 27: Preview performance instrumentation (PERF-01) ──
   QElapsedTimer m_previewFrameTimer;

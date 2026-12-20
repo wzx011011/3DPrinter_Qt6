@@ -1,6 +1,10 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 
+#include "core/rendering/GizmoGeometry.h"
+#include "core/rendering/PaintOverlayBuilder.h"
+
 using namespace OWzx::EditorInternal;
+static_assert(GizmoGeometry::kMaxPaintState == int(Slic3r::EnforcerBlockerType::ExtruderMax));
 
 namespace {
 // Build the shared typed clipping state from the selection bounding sphere and
@@ -56,7 +60,7 @@ QVector4D EditorViewModel::paintHoverPoint(int source, QVector3D rayOrigin,
                                       cameraForward);
   const auto pick = raycastObjectVolumes(
       projectService_, m_sceneRaycaster, source, rayOrigin, rayDir, -1, -1,
-      clip.active ? &clip : nullptr, paintInstanceIndex(source));
+      clip.active ? &clip : nullptr, paintInstanceIndex(source), this);
   if (!pick.hasHit)
     return {};
   const auto &point = pick.hit.worldPosition;
@@ -102,7 +106,7 @@ QByteArray EditorViewModel::measureOverlayData() const
   // The dimension line exists when a "from" feature is stashed; a hover
   // anchor alone gets its cross marker.
   const bool hasFrom = m_measureFromFeatureValid;
-  const bool hasTo = to.lengthSquared() > 1e-12f;
+  const bool hasTo = m_measureReadout.valid;
   if (!hasFrom && !hasTo)
     return {};
 
@@ -174,6 +178,14 @@ int EditorViewModel::measureEngineCachedCount() const
   return m_measureEngine ? int(m_measureEngine->cachedMeasuringCount()) : 0;
 }
 
+void EditorViewModel::clearMeasureSecondFeature()
+{
+  m_measureReadout = {};
+  m_measureHoverFeatureKind = 0;
+  m_measureHoverWorldPosition = {};
+  emit measureReadoutChanged();
+}
+
 void EditorViewModel::clearMeasureReadout()
 {
   // Phase 114 (MEASURE-03): reset the cached readout to the invalid defaults
@@ -222,6 +234,9 @@ OWzx::PaintEngine *EditorViewModel::ensurePaintEngineForKind(int kind) const
 {
   const int slot = (kind >= 0 && kind <= 3) ? kind : 0;
   if (!m_paintEngines[size_t(slot)] && projectService_) {
+    // Passive, restored overlays can populate the cache before the first pick.
+    connect(this, &EditorViewModel::sceneTopologyChanged, this,
+            &EditorViewModel::invalidateMeasureEngine, Qt::UniqueConnection);
     m_paintEngines[size_t(slot)] = std::make_unique<OWzx::PaintEngine>(
         [svc = projectService_](int objIdx, int volIdx)
             -> std::shared_ptr<const Slic3r::TriangleMesh> {
@@ -306,7 +321,8 @@ bool EditorViewModel::computeMeasureReadoutFromHit(int objectIndex,
                                                    QVector3D volumeRotationRad,
                                                    QVector3D volumeScale,
                                                    bool onlySelectPlane,
-                                                   bool forcePointFeature)
+                                                   bool forcePointFeature,
+                                                   int instanceIndex)
 {
   // Phase 114 (MEASURE-03): drive a measurement readout from a Phase 113
   // SceneRaycaster hit. This is the production wiring of MeasureEngine to
@@ -347,10 +363,10 @@ bool EditorViewModel::computeMeasureReadoutFromHit(int objectIndex,
   // decomposed QML seam).
   const Slic3r::Vec3d worldPt(double(worldPoint.x()), double(worldPoint.y()),
                               double(worldPoint.z()));
-  const VolumeChainSource chainSource = loadVolumeChainSource(projectService_);
+  const VolumeChainSource chainSource = loadVolumeChainSource(projectService_, true, this);
   const Slic3r::Transform3d worldTran =
-      volumeChainResolves(chainSource, objectIndex, volumeIndex)
-          ? volumeChainFor(chainSource, objectIndex, volumeIndex)
+      volumeChainResolves(chainSource, objectIndex, volumeIndex, instanceIndex)
+          ? rawVolumeChainFor(*projectService_, chainSource, objectIndex, volumeIndex, instanceIndex)
           : rebuildWorldTransform(volumeTranslation, volumeRotationRad,
                                   volumeScale);
 
@@ -387,6 +403,7 @@ bool EditorViewModel::computeMeasureReadoutFromHit(int objectIndex,
     // First click: stash as the "from" feature, no readout yet.
     m_measureFromFeatureValid = true;
     m_measureFromObjectIndex = objectIndex;
+    m_measureFromInstanceIndex = instanceIndex;
     m_measureFromVolumeIndex = volumeIndex;
     m_measureFromFacetIdx = facetIdx;
     m_measureFromWorldPoint = worldPoint;
@@ -411,9 +428,9 @@ bool EditorViewModel::computeMeasureReadoutFromHit(int objectIndex,
       double(m_measureFromWorldPoint.z()));
   const Slic3r::Transform3d fromWorldTran =
       volumeChainResolves(chainSource, m_measureFromObjectIndex,
-                          m_measureFromVolumeIndex)
-          ? volumeChainFor(chainSource, m_measureFromObjectIndex,
-                           m_measureFromVolumeIndex)
+                          m_measureFromVolumeIndex, m_measureFromInstanceIndex)
+          ? rawVolumeChainFor(*projectService_, chainSource, m_measureFromObjectIndex,
+                              m_measureFromVolumeIndex, m_measureFromInstanceIndex)
           : rebuildWorldTransform(m_measureFromVolumeTranslation,
                                   m_measureFromVolumeRotationRad,
                                   m_measureFromVolumeScale);
@@ -435,6 +452,7 @@ bool EditorViewModel::computeMeasureReadoutFromHit(int objectIndex,
     // invalidate). Fall back: this hit becomes the new "from" feature.
     m_measureFromFeatureValid = true;
     m_measureFromObjectIndex = objectIndex;
+    m_measureFromInstanceIndex = instanceIndex;
     m_measureFromVolumeIndex = volumeIndex;
     m_measureFromFacetIdx = facetIdx;
     m_measureFromWorldPoint = worldPoint;
@@ -471,7 +489,7 @@ bool EditorViewModel::computeMeasureReadoutFromHit(int objectIndex,
 bool EditorViewModel::pickMeasureFeatureAt(QVector3D rayOrigin,
                                            QVector3D rayDirection,
                                            int pickedSourceIndex,
-                                           bool shiftHeld)
+                                           bool shiftHeld, int instanceIndex)
 {
   // Phase 115 (MEASURE-04): the snap UX entry point. Mirrors the upstream
   // GLGizmoMeasure mouse-move/click flow:
@@ -508,7 +526,7 @@ bool EditorViewModel::pickMeasureFeatureAt(QVector3D rayOrigin,
   // chain, so the resolved hit is the facet the render drew.
   const VolumeRaycastResult pick = raycastObjectVolumes(
       projectService_, m_sceneRaycaster, pickedSourceIndex,
-      rayOrigin, rayDirection);
+      rayOrigin, rayDirection, -1, -1, nullptr, instanceIndex, this);
   if (!pick.hasHit) {
     // Ray missed every candidate volume: clear the hover highlight so no
     // stale marker follows the cursor off the mesh.
@@ -536,7 +554,7 @@ bool EditorViewModel::pickMeasureFeatureAt(QVector3D rayOrigin,
   computeMeasureReadoutFromHit(hit.objectIndex, hit.volumeIndex,
                                int(hit.facetIdx), worldHit,
                                QVector3D(), QVector3D(), QVector3D(),
-                               onlySelectPlane, /*forcePointFeature=*/shiftHeld);
+                               onlySelectPlane, /*forcePointFeature=*/shiftHeld, instanceIndex);
   return true;
 }
 
@@ -567,6 +585,8 @@ bool EditorViewModel::paintAtFacet(int obj, int vol, int facetIdx,
   // own engine (one selector cache per slot, one annotation per slot).
   const bool textureKind = (m_activePaintKind == 4);
   const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 4) ? m_activePaintKind : 0;
+  if (kindSlot == int(PaintKind::Mmu) && (state < 0 || state > mmuExtruderCount()))
+    return false;
   const int textureSlot = textureKind ? clampedTextureSlot(m_activeTextureLayerIndex) : 0;
   OWzx::PaintEngine *paintEngine =
       textureKind ? ensurePaintEngineForTextureSlot(textureSlot)
@@ -592,7 +612,7 @@ bool EditorViewModel::paintAtFacet(int obj, int vol, int facetIdx,
       rayOrigin, rayDir,
       /*candidateObjectIndex=*/narrowVolume ? obj : -1,
       /*onlyVolumeIndex=*/narrowVolume ? vol : -1,
-      clip.active ? &clip : nullptr, paintInstanceIndex(pickedSourceIndex));
+      clip.active ? &clip : nullptr, paintInstanceIndex(pickedSourceIndex), this);
   if (!pick.hasHit)
     return false; // ray missed every candidate volume -- nothing to paint
   const OWzx::SceneRaycasterHit &hit = pick.hit;
@@ -652,7 +672,8 @@ void EditorViewModel::commitPaintedSelector(int objectIndex, int volumeIndex,
   // with m_paintData / setTriangleSupportState consumers). The authoritative
   // paint state lives in PaintEngine; this is a thin enum mirror so existing
   // QML that reads paintDataChanged still refreshes.
-  setTriangleSupportState(objectIndex, facetIdx, state);
+  if (m_activePaintKind != int(PaintKind::Mmu))
+    setTriangleSupportState(objectIndex, facetIdx, state);
 
   // Phase 122/123 (PAINT-04/05): write the painted TriangleSelector back to
   // the ModelVolume FacetsAnnotation member so the slice consumes the paint.
@@ -680,13 +701,15 @@ void EditorViewModel::commitPaintedSelector(int objectIndex, int volumeIndex,
     // stroke enters the undo stack (upstream Plater::_take_snapshot(
     // GizmoAction) per GLGizmoPainterBase stroke; consecutive strokes on
     // the same (volume, kind, slot) merge via PaintCommand::mergeWith).
-    const QByteArray paintBefore = projectService_->capturePaintSnapshot(
-        objectIndex, volumeIndex, kindInt, textureSlot);
-    projectService_->writePaintToModelVolume(objectIndex, volumeIndex, kind,
-                                             *selector, textureSlot);
+    const QByteArray paintBefore = m_undoManager
+        ? projectService_->capturePaintSnapshot(objectIndex, volumeIndex, kindInt, textureSlot)
+        : QByteArray{};
+    if (!projectService_->writePaintToModelVolume(objectIndex, volumeIndex, kind, *selector, textureSlot))
+      return;
+    invalidateSliceResultsForPlates(projectService_->platesForObjectInstances(objectIndex));
     if (!paintBefore.isEmpty() && m_undoManager)
     {
-      auto *cmd = new PaintCommand(objectIndex, volumeIndex, kindInt,
+      auto *cmd = new PlateScopedPaintCommand(objectIndex, volumeIndex, kindInt,
                                    paintBefore, projectService_, this,
                                    textureKind ? textureSlot : -1);
       cmd->setNewResult(projectService_->capturePaintSnapshot(
@@ -718,6 +741,8 @@ bool EditorViewModel::smartFillAtFacet(int state,
 
   const bool textureKind = (m_activePaintKind == 4);
   const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 4) ? m_activePaintKind : 0;
+  if (kindSlot == int(PaintKind::Mmu) && (state < 0 || state > mmuExtruderCount()))
+    return false;
   const int textureSlot = textureKind ? clampedTextureSlot(m_activeTextureLayerIndex) : 0;
   OWzx::PaintEngine *paintEngine =
       textureKind ? ensurePaintEngineForTextureSlot(textureSlot)
@@ -736,7 +761,7 @@ bool EditorViewModel::smartFillAtFacet(int state,
   const VolumeRaycastResult pick = raycastObjectVolumes(
       projectService_, m_sceneRaycaster, pickedSourceIndex, rayOrigin, rayDir,
       /*candidateObjectIndex=*/ -1, /*onlyVolumeIndex=*/ -1,
-      clip.active ? &clip : nullptr, paintInstanceIndex(pickedSourceIndex));
+      clip.active ? &clip : nullptr, paintInstanceIndex(pickedSourceIndex), this);
   if (!pick.hasHit)
     return false;
   const OWzx::SceneRaycasterHit &hit = pick.hit;
@@ -769,8 +794,8 @@ bool EditorViewModel::smartFillAtFacet(int state,
 // upstream POINTER brush + BUCKET_FILL tool click
 // (GLGizmoPainterBase.cpp:778-787): the stage-2 hit seeds
 // TriangleSelector::bucket_fill_select_triangles (flood bounded by
-// seedFillAngle / the hit facet only), after seed_fill_apply_on_triangles
-// commits the region staged by the previous click. Same two-stage pick
+// seedFillAngle / the hit facet only), then seed_fill_apply_on_triangles
+// commits that region on the same press. Same two-stage pick
 // contract as smartFillAtFacet.
 // ===========================================================================
 bool EditorViewModel::bucketFillAtFacet(int state,
@@ -785,6 +810,8 @@ bool EditorViewModel::bucketFillAtFacet(int state,
 
   const bool textureKind = (m_activePaintKind == 4);
   const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 4) ? m_activePaintKind : 0;
+  if (kindSlot == int(PaintKind::Mmu) && (state < 0 || state > mmuExtruderCount()))
+    return false;
   const int textureSlot = textureKind ? clampedTextureSlot(m_activeTextureLayerIndex) : 0;
   OWzx::PaintEngine *paintEngine =
       textureKind ? ensurePaintEngineForTextureSlot(textureSlot)
@@ -802,7 +829,7 @@ bool EditorViewModel::bucketFillAtFacet(int state,
   const VolumeRaycastResult pick = raycastObjectVolumes(
       projectService_, m_sceneRaycaster, pickedSourceIndex, rayOrigin, rayDir,
       /*candidateObjectIndex=*/ -1, /*onlyVolumeIndex=*/ -1,
-      clip.active ? &clip : nullptr, paintInstanceIndex(pickedSourceIndex));
+      clip.active ? &clip : nullptr, paintInstanceIndex(pickedSourceIndex), this);
   if (!pick.hasHit)
     return false;
   const OWzx::SceneRaycasterHit &hit = pick.hit;
@@ -849,6 +876,8 @@ bool EditorViewModel::paintHeightRangeAt(int state, double height,
 
   const bool textureKind = (m_activePaintKind == 4);
   const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 4) ? m_activePaintKind : 2;
+  if (kindSlot == int(PaintKind::Mmu) && (state < 0 || state > mmuExtruderCount()))
+    return false;
   const int textureSlot = textureKind ? clampedTextureSlot(m_activeTextureLayerIndex) : 0;
   OWzx::PaintEngine *paintEngine =
       textureKind ? ensurePaintEngineForTextureSlot(textureSlot)
@@ -867,7 +896,7 @@ bool EditorViewModel::paintHeightRangeAt(int state, double height,
   const VolumeRaycastResult pick = raycastObjectVolumes(
       projectService_, m_sceneRaycaster, pickedSourceIndex, rayOrigin, rayDir,
       /*candidateObjectIndex=*/ -1, /*onlyVolumeIndex=*/ -1,
-      clip.active ? &clip : nullptr, paintInstanceIndex(pickedSourceIndex));
+      clip.active ? &clip : nullptr, paintInstanceIndex(pickedSourceIndex), this);
   if (!pick.hasHit)
     return false;
   const OWzx::SceneRaycasterHit &hit = pick.hit;
@@ -929,7 +958,7 @@ bool EditorViewModel::paintHeightRangeAt(int state, double height,
   // through ITS OWN chain (per-volume render batches differ once volume
   // matrices are non-identity).
   const VolumeChainSource chainSource =
-      loadVolumeChainSource(projectService_, true);
+      loadVolumeChainSource(projectService_, true, this);
   const int instance = paintInstanceIndex(pickedSourceIndex);
   const int volumeCount = projectService_->objectVolumeCount(pickedSourceIndex);
   for (int v = 0; v < std::max(1, volumeCount); ++v) {
@@ -1011,6 +1040,8 @@ void EditorViewModel::resyncPaintSelector(int objectIndex, int volumeIndex, int 
 {
   if (!projectService_ || objectIndex < 0 || kind < 0 || kind > 4)
     return;
+  // Undo has already restored the model, even if the display cache cannot rebuild.
+  invalidateSliceResultsForPlates(projectService_->platesForObjectInstances(objectIndex));
   // B5-A: kind 4 with slot -1 re-syncs EVERY texture slot of the volume --
   // a stack reorder/remove moved masks between slots, so drop the cached
   // selectors (the next paint rebuilds from the model). A concrete slot
@@ -1020,7 +1051,6 @@ void EditorViewModel::resyncPaintSelector(int objectIndex, int volumeIndex, int 
       if (OWzx::PaintEngine *slotEngine = cachedPaintEngineForTextureSlot(slot))
         slotEngine->invalidateVolume(objectIndex, volumeIndex);
     emit paintDataChanged();
-    invalidateSliceResultsForCurrentPlate();
     return;
   }
   const int slot = kind == 4 ? clampedTextureSlot(textureSlot) : 0;
@@ -1034,11 +1064,10 @@ void EditorViewModel::resyncPaintSelector(int objectIndex, int volumeIndex, int 
   if (projectService_->deserializePaintIntoSelector(
           objectIndex, volumeIndex, static_cast<PaintKind>(kind), *selector, slot)) {
     emit paintDataChanged();
-    invalidateSliceResultsForCurrentPlate();
   }
 }
 
-QByteArray EditorViewModel::paintOverlayData() const
+std::shared_ptr<const OWzx::PaintOverlay> EditorViewModel::paintOverlayData() const
 {
   if (!projectService_)
     return {};
@@ -1059,170 +1088,73 @@ QByteArray EditorViewModel::paintOverlayData() const
   if (!engine)
     return {};
 
-  const VolumeChainSource chainSource =
-      loadVolumeChainSource(projectService_, true);
-
-  struct TriRecord
-  {
-    qint32 state;
-    float verts[9]; // 3 verts x (x,y,z)
-  };
-  std::vector<TriRecord> records;
+  const auto scene = m_sceneRenderStore ? m_sceneRenderStore->sceneSnapshot() : nullptr;
+  if (!scene || scene->isEmpty())
+    return {};
+  auto overlay = std::make_shared<OWzx::PaintOverlay>();
+  overlay->topologyRevision = scene->topologyRevision;
+  overlay->modeLabel = mmuPersistentMode ? 3
+      : (m_activePaintKind == 1 ? 2 : (m_activePaintKind == 3 ? 4
+                              : (m_activePaintKind == 4 ? 5 : 1)));
 
   const int selectedObj = selectedSourceObjectIndex();
-  QList<int> targetObjects;
-  // InstancesHider isolates the active target in all three painters.
-  if (m_activePaintKind < 0) {
-    const int objCount = projectService_->modelCount();
-    targetObjects.reserve(objCount);
-    for (int i = 0; i < objCount; ++i)
-      targetObjects.append(i);
-  } else if (selectedObj >= 0) {
-    targetObjects.append(selectedObj);
-  } else {
-    return {};
-  }
-
   const bool gapFillToolActive =
       (m_activePaintKind == 0 && m_supportPaintToolType == 3) ||
       (m_activePaintKind == 2 && m_mmuPaintTool == 3);
 
-  for (const int obj : targetObjects) {
-    const int instance = obj == selectedObj ? paintInstanceIndex(obj) : -1;
-    const int volumeCount = std::max(1, projectService_->objectVolumeCount(obj));
-    for (int v = 0; v < volumeCount; ++v) {
-      if (!volumeChainResolves(chainSource, obj, v, instance))
+  QSet<QPair<int, int>> seen;
+  for (const auto &batch : scene->batches) {
+    const int obj = batch.sourceObjectIndex;
+    const int v = batch.volumeIndex;
+    if (batch.volumeType != 0 || obj < 0 || v < 0 || obj >= projectService_->modelCount()
+        || v >= projectService_->objectVolumeCount(obj)
+        || (m_activePaintKind >= 0 && (obj != selectedObj || batch.instanceIndex != paintInstanceIndex(obj)))
+        || seen.contains({obj, v}))
+      continue;
+    seen.insert({obj, v});
+    hydratePaintSelectorIfNeeded(engine, obj, v, kindSlot, textureSlot);
+    if (!engine->cachedSelectorForVolume(obj, v))
+      continue;
+
+    const auto matrix = projectService_->volumeLocalMatrix(obj, v);
+    const Eigen::Map<const Eigen::Matrix4d> volume(matrix.data());
+    const auto local = OWzx::volumeWorldTransform(QMatrix4x4(), Slic3r::Transform3d(volume));
+    const auto *used = mmuPersistentMode
+        ? &projectService_->rawModel()->objects[obj]->volumes[v]->mmu_segmentation_facets.get_data().used_states
+        : nullptr;
+    const int last = used ? int(Slic3r::EnforcerBlockerType::ExtruderMax) : 16;
+    for (int stateInt = 1; stateInt <= last; ++stateInt) {
+      const Slic3r::EnforcerBlockerType state =
+          static_cast<Slic3r::EnforcerBlockerType>(stateInt);
+      // The annotation already knows its used states. Avoid an additional
+      // full selector traversal for every unused (and every present) slot.
+      if (used ? (size_t(stateInt) >= used->size() || !(*used)[stateInt])
+               : !engine->hasFacets(obj, v, state))
         continue;
-      hydratePaintSelectorIfNeeded(engine, obj, v, kindSlot, textureSlot);
-      if (engine->cachedSelectorForVolume(obj, v) == nullptr)
+      auto its = engine->getFacets(obj, v, state);
+      if (!its || its->indices.empty())
         continue;
-
-      const Slic3r::Transform3d worldTransform =
-          rawVolumeChainFor(*projectService_, chainSource, obj, v, instance);
-      for (int stateInt = 1; stateInt <= 16; ++stateInt) {
-        const Slic3r::EnforcerBlockerType state =
-            static_cast<Slic3r::EnforcerBlockerType>(stateInt);
-        if (!engine->hasFacets(obj, v, state))
-          continue;
-        auto its = engine->getFacets(obj, v, state);
-        if (!its || its->indices.empty())
-          continue;
-        std::vector<Slic3r::Vec3f> worldVerts(its->vertices.size());
-        for (size_t vi = 0; vi < its->vertices.size(); ++vi) {
-          const Slic3r::Vec3f &ml = its->vertices[vi];
-          const Slic3r::Vec3d w =
-              worldTransform * Slic3r::Vec3d(double(ml.x()), double(ml.y()),
-                                             double(ml.z()));
-          worldVerts[vi] = Slic3r::Vec3f(float(w.x()), float(w.y()),
-                                         float(w.z()));
-        }
-        for (const auto &idx : its->indices) {
-          bool valid = true;
-          for (int t = 0; t < 3; ++t) {
-            if (idx[t] < 0 || size_t(idx[t]) >= worldVerts.size()) {
-              valid = false;
-              break;
-            }
-          }
-          if (!valid)
-            continue;
-
-          TriRecord rec;
-          rec.state = stateInt;
-          for (int t = 0; t < 3; ++t) {
-            const Slic3r::Vec3f &wv = worldVerts[size_t(idx[t])];
-            rec.verts[t * 3 + 0] = wv.x();
-            rec.verts[t * 3 + 1] = wv.y();
-            rec.verts[t * 3 + 2] = wv.z();
-          }
-          records.push_back(rec);
-        }
-      }
-
-      if (gapFillToolActive && obj == selectedObj && m_supportPaintGapArea > 0.f) {
-        auto fragments = engine->getGapFragments(obj, v, m_supportPaintGapArea);
-        if (fragments && !fragments->indices.empty()) {
-          std::vector<Slic3r::Vec3f> worldVerts(fragments->vertices.size());
-          for (size_t vi = 0; vi < fragments->vertices.size(); ++vi) {
-            const Slic3r::Vec3f &ml = fragments->vertices[vi];
-            const Slic3r::Vec3d w =
-                worldTransform * Slic3r::Vec3d(double(ml.x()), double(ml.y()),
-                                               double(ml.z()));
-            worldVerts[vi] = Slic3r::Vec3f(float(w.x()), float(w.y()),
-                                           float(w.z()));
-          }
-          for (const auto &idx : fragments->indices) {
-            bool valid = true;
-            for (int t = 0; t < 3; ++t) {
-              if (idx[t] < 0 || size_t(idx[t]) >= worldVerts.size()) {
-                valid = false;
-                break;
-              }
-            }
-            if (!valid)
-              continue;
-
-            TriRecord rec;
-            rec.state = -3;
-            for (int t = 0; t < 3; ++t) {
-              const Slic3r::Vec3f &wv = worldVerts[size_t(idx[t])];
-              rec.verts[t * 3 + 0] = wv.x();
-              rec.verts[t * 3 + 1] = wv.y();
-              rec.verts[t * 3 + 2] = wv.z();
-            }
-            records.push_back(rec);
-          }
-        }
-      }
+      OWzx::appendPaintSurface(*overlay, *its, local, obj, v, stateInt);
+    }
+    if (gapFillToolActive && obj == selectedObj && m_supportPaintGapArea > 0.f) {
+      auto fragments = engine->getGapFragments(obj, v, m_supportPaintGapArea);
+      if (fragments && !fragments->indices.empty())
+        OWzx::appendPaintSurface(*overlay, *fragments, local, obj, v, -3);
     }
   }
-
-  QByteArray bytes;
-  bytes.reserve(int(sizeof(qint32) * 2 + records.size() * sizeof(TriRecord)));
-  // modeLabel: 1=support, 2=seam, 3=MMU(persistent), 4=FuzzySkin (Batch 4B),
-  // 5=texture displacement, active slot (B5-A; Batch B's renderer keys the
-  // layer-slot styling off this).
-  const qint32 modeLabel = mmuPersistentMode ? 3
-      : (m_activePaintKind == 1 ? 2 : (m_activePaintKind == 3 ? 4
-                              : (m_activePaintKind == 4 ? 5 : 1)));
-  const qint32 triCount = qint32(records.size());
-  bytes.append(reinterpret_cast<const char *>(&modeLabel), sizeof(qint32));
-  bytes.append(reinterpret_cast<const char *>(&triCount), sizeof(qint32));
-  if (!records.empty())
-    bytes.append(reinterpret_cast<const char *>(records.data()),
-                 int(records.size() * sizeof(TriRecord)));
-  return bytes;
+  return overlay;
 }
 
-// Phase 121 (PAINT-02/OV-04): MMU per-extruder filament colors as hex strings.
-// Mirrors PreviewViewModel::extruderColor (upstream 8-color cycle). The overlay
-// renderer maps ExtruderN -> colors[N-1] (QColor(hex)); missing entries fall
-// back to the cycle so an out-of-range index never yields an empty color.
+// Painting and display use the same 1-based palette. Missing or unsupported
+// states remain neutral in GizmoGeometry rather than aliasing a real slot.
 QVariantList EditorViewModel::extrudersColors() const
 {
-  // Phase 223 (FIL-COLOUR-UNIFY): read the configured filament colours (same
-  // source as mmuExtruderColors / plateFilamentColours) so the painted MMU
-  // faces match the swatch UI. Falls back to the 8-colour cycle only to pad
-  // out-of-range extruder indices or a missing config source.
-  static const char *kCycle[] = {
-      "#009688", "#f44336", "#2196f3", "#ff9800",
-      "#9c27b0", "#4caf50", "#ff5722", "#607d8b",
-  };
-  const QStringList cfg = projectService_ ? projectService_->plateFilamentColours() : QStringList{};
-  // C6: slot i's swatch is the project colour of slot i (falling back to
-  // its preset's colour) -- the same value the slice config carries.
-  QVariantList out;
-  const int n = std::max(1, m_mmuExtruderCount);
-  out.reserve(n);
-  for (int i = 0; i < n; ++i) {
-    QString c;
-    if (configViewModel_ && i < configViewModel_->filamentSlotCount())
-      c = configViewModel_->filamentColourForSlot(i);
-    if (c.isEmpty())
-      c = i < cfg.size() ? cfg[i] : QString::fromUtf8(kCycle[size_t(i) % 8]);
-    out.append(QVariant(c));
-  }
-  return out;
+  QVariantList result;
+  const auto colors = mmuExtruderColors();
+  result.reserve(colors.size());
+  for (const auto &color : colors)
+    result.append(color);
+  return result;
 }
 
 namespace {
@@ -1254,141 +1186,61 @@ int countSupportFacetsFromEngine(const ProjectService *projectService,
 
 }  // namespace
 
-void EditorViewModel::clearSupportPaintOnSelection()
+void EditorViewModel::clearSelectedPaint(PaintKind kind, const QString &label)
 {
   const int obj = primarySelectedSourceIndex(this);
-  if (obj >= 0 && projectService_ && projectService_->rawModel()
-      && size_t(obj) < projectService_->rawModel()->objects.size()) {
-    const auto *mo = projectService_->rawModel()->objects[size_t(obj)];
-    QList<std::pair<int, QByteArray>> beforeSnaps;
-    if (mo) {
-      beforeSnaps.reserve(int(mo->volumes.size()));
-      for (int vi = 0; vi < int(mo->volumes.size()); ++vi) {
-        if (mo->volumes[size_t(vi)])
-          beforeSnaps.append({vi, projectService_->capturePaintSnapshot(obj, vi, int(PaintKind::Support))});
-      }
-    }
-    if (OWzx::PaintEngine *engine = cachedPaintEngineForKind(int(PaintKind::Support)))
+  if (obj >= 0 && projectService_) {
+    if (auto *engine = cachedPaintEngineForKind(int(kind)))
       engine->clearObject(obj);
-    for (auto &entry : m_paintData) {
-      if (entry.objectIndex == obj)
-        entry.clearAll();
-    }
-    for (const auto &[vi, _] : beforeSnaps)
-      projectService_->clearPaintOnModelVolume(obj, vi, PaintKind::Support);
+    if (kind == PaintKind::Support)
+      for (auto &entry : m_paintData)
+        if (entry.objectIndex == obj)
+          entry.clearAll();
 
-    QList<PaintCommand *> cmds;
-    for (const auto &[vi, before] : beforeSnaps) {
-      const QByteArray after = projectService_->capturePaintSnapshot(obj, vi, int(PaintKind::Support));
-      if (!before.isEmpty() && after != before) {
-        auto *cmd = new PaintCommand(obj, vi, int(PaintKind::Support), before, projectService_, this);
-        cmd->setNewResult(after);
-        cmds.append(cmd);
+    // Capture only painted volumes, once, and group them separately from
+    // the last stroke. The model can be painted even with no cached selector.
+    bool changed = false;
+    bool recording = false;
+    const int count = projectService_->objectVolumeCount(obj);
+    for (int vi = 0; vi < count; ++vi) {
+      if (!projectService_->hasPaintOnModelVolume(obj, vi, kind))
+        continue;
+      const auto before = m_undoManager
+          ? projectService_->capturePaintSnapshot(obj, vi, int(kind)) : QByteArray{};
+      if (!projectService_->clearPaintOnModelVolume(obj, vi, kind))
+        continue;
+      changed = true;
+      if (!m_undoManager || before.isEmpty())
+        continue;
+      if (!recording) {
+        m_undoManager->beginMacro(label);
+        recording = true;
       }
+      auto *cmd = new PlateScopedPaintCommand(obj, vi, int(kind), before, projectService_, this);
+      cmd->setNewResult(projectService_->capturePaintSnapshot(obj, vi, int(kind)));
+      m_undoManager->push(cmd);
     }
-    if (!cmds.isEmpty()) {
-      if (m_undoManager) {
-        // Macro prevents mergeWith from collapsing Clear into the previous stroke.
-        m_undoManager->beginMacro(tr("Clear Support Paint"));
-        for (PaintCommand *cmd : cmds)
-          m_undoManager->push(cmd);
-        m_undoManager->endMacro();
-      } else {
-        qDeleteAll(cmds);
-      }
-      invalidateSliceResultsForPlate(projectService_->plateIndexForObject(obj));
-    }
+    if (changed)
+      invalidateSliceResultsForPlates(projectService_->platesForObjectInstances(obj));
+    if (recording)
+      m_undoManager->endMacro();
   }
   emitPaintClusterChanged();
-  emit paintDataChanged();
+}
+
+void EditorViewModel::clearSupportPaintOnSelection()
+{
+  clearSelectedPaint(PaintKind::Support, tr("Clear Support Paint"));
 }
 
 void EditorViewModel::clearSeamPaintOnSelection()
 {
-  const int obj = primarySelectedSourceIndex(this);
-  if (obj >= 0 && projectService_ && projectService_->rawModel()
-      && size_t(obj) < projectService_->rawModel()->objects.size()) {
-    const auto *mo = projectService_->rawModel()->objects[size_t(obj)];
-    QList<std::pair<int, QByteArray>> beforeSnaps;
-    if (mo) {
-      beforeSnaps.reserve(int(mo->volumes.size()));
-      for (int vi = 0; vi < int(mo->volumes.size()); ++vi) {
-        if (mo->volumes[size_t(vi)])
-          beforeSnaps.append({vi, projectService_->capturePaintSnapshot(obj, vi, int(PaintKind::Seam))});
-      }
-    }
-    if (OWzx::PaintEngine *engine = cachedPaintEngineForKind(int(PaintKind::Seam)))
-      engine->clearObject(obj);
-    for (const auto &[vi, _] : beforeSnaps)
-      projectService_->clearPaintOnModelVolume(obj, vi, PaintKind::Seam);
-
-    QList<PaintCommand *> cmds;
-    for (const auto &[vi, before] : beforeSnaps) {
-      const QByteArray after = projectService_->capturePaintSnapshot(obj, vi, int(PaintKind::Seam));
-      if (!before.isEmpty() && after != before) {
-        auto *cmd = new PaintCommand(obj, vi, int(PaintKind::Seam), before, projectService_, this);
-        cmd->setNewResult(after);
-        cmds.append(cmd);
-      }
-    }
-    if (!cmds.isEmpty()) {
-      if (m_undoManager) {
-        m_undoManager->beginMacro(tr("Clear Seam Paint"));
-        for (PaintCommand *cmd : cmds)
-          m_undoManager->push(cmd);
-        m_undoManager->endMacro();
-      } else {
-        qDeleteAll(cmds);
-      }
-      invalidateSliceResultsForPlate(projectService_->plateIndexForObject(obj));
-    }
-  }
-  emitPaintClusterChanged();
-  emit paintDataChanged();
+  clearSelectedPaint(PaintKind::Seam, tr("Clear Seam Paint"));
 }
 
 bool EditorViewModel::clearMmuSegmentation()
 {
-  const int obj = primarySelectedSourceIndex(this);
-  if (obj >= 0 && projectService_ && projectService_->rawModel()
-      && size_t(obj) < projectService_->rawModel()->objects.size()) {
-    const auto *mo = projectService_->rawModel()->objects[size_t(obj)];
-    QList<std::pair<int, QByteArray>> beforeSnaps;
-    if (mo) {
-      beforeSnaps.reserve(int(mo->volumes.size()));
-      for (int vi = 0; vi < int(mo->volumes.size()); ++vi) {
-        if (mo->volumes[size_t(vi)])
-          beforeSnaps.append({vi, projectService_->capturePaintSnapshot(obj, vi, int(PaintKind::Mmu))});
-      }
-    }
-    if (OWzx::PaintEngine *engine = cachedPaintEngineForKind(int(PaintKind::Mmu)))
-      engine->clearObject(obj);
-    for (const auto &[vi, _] : beforeSnaps)
-      projectService_->clearPaintOnModelVolume(obj, vi, PaintKind::Mmu);
-
-    QList<PaintCommand *> cmds;
-    for (const auto &[vi, before] : beforeSnaps) {
-      const QByteArray after = projectService_->capturePaintSnapshot(obj, vi, int(PaintKind::Mmu));
-      if (!before.isEmpty() && after != before) {
-        auto *cmd = new PaintCommand(obj, vi, int(PaintKind::Mmu), before, projectService_, this);
-        cmd->setNewResult(after);
-        cmds.append(cmd);
-      }
-    }
-    if (!cmds.isEmpty()) {
-      if (m_undoManager) {
-        m_undoManager->beginMacro(tr("Clear Color Paint"));
-        for (PaintCommand *cmd : cmds)
-          m_undoManager->push(cmd);
-        m_undoManager->endMacro();
-      } else {
-        qDeleteAll(cmds);
-      }
-      invalidateSliceResultsForPlate(projectService_->plateIndexForObject(obj));
-    }
-  }
-  emit stateChanged();
-  emit paintDataChanged();
+  clearSelectedPaint(PaintKind::Mmu, tr("Clear Color Paint"));
   return true;
 }
 

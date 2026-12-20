@@ -46,7 +46,7 @@ MCP 服务器不在仓库里单独注册为可执行入口——它**运行在 G
 | 方法 | 仅 `POST /mcp`；`GET` → 405，其他路径 → 404 |
 | 鉴权 | 请求头 `Authorization: Bearer <token>`；错误 token → 401 |
 | 防护 | Host/Origin 必须为回环（否则 403，防 DNS rebinding）；请求体上限 4 MiB（超限 413） |
-| 连接 | 一请求一连接（响应带 `Connection: close`）；空闲 30 秒被回收 |
+| 连接 | 每个连接处理一个请求。接收请求时空闲 30 秒会断开。工具执行和等待确认合计限时 120 秒 |
 | 协议版本 | 回显客户端 `protocolVersion`，缺省 `2025-06-18` |
 | serverInfo | `{"name": "owzx-slicer", "version": "1.0"}` |
 
@@ -147,7 +147,7 @@ claude mcp add --transport http ember-slice http://127.0.0.1:27417/mcp \
 URL `http://127.0.0.1:<port>/mcp` + 请求头 `Authorization: Bearer <token>`；
 具体配置文件格式以各客户端官方文档为准。
 
-## 4. 工具面（128 个，其中 12 个标注为破坏性）
+## 4. 工具与权限
 
 - 运行时发现：`tools/list`（权威，含每工具 JSON Schema 与 annotations）。
 - 离线发现：注册顺序即 wire 顺序——
@@ -157,19 +157,14 @@ URL `http://127.0.0.1:<port>/mcp` + 请求头 `Authorization: Bearer <token>`；
   作用域参数与预设、切片与导出、G-code 预览、多盘操作、设备监控（17）、校准（10）、
   偏好、通知、云同步（6）、参数化 CAD（`cad_build_parametric` / `cad_update_params` /
   `cad_get_parametric_info`）、项目文件与系统工具。
-**12 个 `destructiveHint=true` 工具**（全部经源码逐一提取核对）：
-`delete_object`、`delete_plate`、`clear_project`、`delete_preset`、`send_print`、
-`print_device_file`、`delete_device_file`、`delete_calibration_entry`、
-`reset_calibration_params`、`reset_preferences`、`cloud_logout`、`unbind_cloud_device`。
 
-> **安全不对称（务必注意）**：确认卡门禁只存在于**应用内**助手运行时
-> （NativeAiAgentRuntime 的 permissionRequested 流程）。
-> **MCP 通道的服务端不拦截破坏性工具**——`tools/call` 直接执行
-> （McpHttpServer::dispatch → registry_->execute，无 destructive 检查）。
-> 外部 MCP 客户端**必须自行**依据 `annotations.destructiveHint` 落实人工确认，
-> 否则 `clear_project` 等会立刻生效。当前 `readOnlyHint` 由 `!destructive` 派生，载入文件、改参及其他会变更状态的工具也可能标为 true。客户端应通过工具名和实际语义明确列出允许自动执行的查询。另注意 `print_control` 的注解是
-> `destructiveHint=false`，但其 `action=stop` 会取消打印（破坏性体现在描述里）——
-> 对待 stop 请按破坏性处理。
+**如何解读权限**
+
+- `readOnlyHint=true` 只用于已核实的查询。导入、切换、切片、取消、参数修改、恢复偏好、保存和导出都会改变状态。
+- `destructiveHint` 表示工具各变体中风险最高的一种。例如 `print_control` 的停止动作需要确认，暂停和恢复仍可直接请求。局域网运动和温控等 `device_lan_control` 动作也要确认。
+- 应用对需要确认的 `tools/call` 显示一次性对话框。用户应核对动作和目标。未接入确认界面、拒绝、取消或目标变化时，调用无法执行。参数中的 `confirmed` 或 `overwrite` 均不授予任何权限。
+- 新建、打开、保存工程和导出模型需要确认，请等待实际结果。覆盖已存在的工程文件还需要在应用中确认具体目标。模型和 G-code 导出工具只能新建文件。
+- `get_preference` 与 `set_preference` 的名称枚举分别限定可读和可改的普通偏好。`reset_preferences` 只重置允许修改的项目。
 
 无 ViewModel 注入的环境（headless 测试）按契约降级：预览（10）、设备（17）、
 校准（10）、偏好（3）、云（6）五族**不注册**而非半注册
@@ -217,10 +212,7 @@ cd build && ./AppToolTests toolDefinitionsExposeSchemaForEveryTool \
    ConfigViewModel 已可无头运行，测试已证明）+ 现成 `McpHttpServer` + 空
    `AppToolUiProvider`（UI 族工具按既有契约诚实降级），事件循环用 QCoreApplication。
    改动集中在 src/cli/CliRunner.{h,cpp}，不动 GUI。
-2. **MCP 通道无服务端破坏性确认**（§4 安全不对称）。短期：外部客户端按
-   annotations 自行门禁（本文档已写明）；中期：可加 QSettings 开关
-   （如 `aiControl/requireConfirmation`），对 destructiveHint=true 的 tools/call
-   返回需要确认的错误而非直接执行。
+2. **并发与取消**。同一时刻只能有一个待确认的问题。进行中的工具调用须使用不同的请求 ID。关闭连接或发送带 `params.requestId` 的 `notifications/cancelled` 可撤销待确认请求并阻止仍在途的 CAD 构建写回。已经完成的操作保留原结果。
 3. **协议子集**：无 resources/prompts/completions/SSE 推送/listChanged。
    这是刻意的稳定核心子集（对齐多数客户端的公共交集）；客户端只需
    initialize → tools/list → tools/call 三件事。建议保持，不扩面。

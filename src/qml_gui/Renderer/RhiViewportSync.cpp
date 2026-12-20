@@ -21,18 +21,6 @@ bool rhiPreviewPerfEnabled()
   return enabled;
 }
 
-bool assembleVecListEqual(const QVariantList &a, const QVariantList &b)
-{
-  if (a.size() != b.size())
-    return false;
-  for (int i = 0; i < a.size(); ++i) {
-    const QVector3D va = a.at(i).value<QVector3D>();
-    const QVector3D vb = b.at(i).value<QVector3D>();
-    if (va != vb)
-      return false;
-  }
-  return true;
-}
 } // namespace
 
 void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
@@ -64,10 +52,12 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     for (const QQuickItem *it = viewport; it; it = it->parentItem()) {
       if (!it->isVisible()) { effectivelyVisible = false; break; }
     }
-    if (!effectivelyVisible || viewport->window() == nullptr)
+    m_effectivelyVisible = effectivelyVisible && viewport->window() != nullptr;
+    if (!m_effectivelyVisible)
       return;
   }
 
+  m_previewTargetFailed = viewport->previewTargetFailed();
   const bool canvasTypeChanged = (m_lastCanvasType != viewport->m_canvasType);
   m_canvasType = viewport->m_canvasType;
   if (canvasTypeChanged) {
@@ -94,25 +84,16 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     m_assembleHiddenPairs = nextAssembleHiddenPairs;
     m_instancedModelFrameDirty = true;
   }
-  // Phase 91 (ASMEXPLODE-02): mirror upstream m_explosion_ratio
-  // (GLCanvas3D.hpp:596). On the GPU-matrix indexed path, explosion offsets are
-  // folded into BatchBlock matrices (64B UBO update, no VB rebuild); the legacy
-  // soup fallback re-uploads model vertices. Prepare/Preview are unaffected.
   m_explosionRatio = viewport->m_explosionRatio;
   if (!qFuzzyCompare(m_explosionRatio, m_lastExplosionRatio))
   {
     m_lastExplosionRatio = m_explosionRatio;
-    m_batchMatrixUboDirty = true;
-    m_instancedModelFrameDirty = true;
-    if (!indexedModelPathActive())
-      m_modelVertexBufferUploaded = false;
-    else
-      m_prepareScene.markDirty(PrepareSceneData::DirtySceneBuffers);
     // Connector guide lines appear/disappear when the ratio crosses 1.0.
     m_assemblyConnectorBufferUploaded = false;
   }
   const auto sceneSnap = viewport->currentSceneSnapshot();
   const auto previewSnap = viewport->currentPreviewSnapshot();
+  const bool displayChanged = m_sceneSnapshot != sceneSnap;
   m_sceneSnapshot = sceneSnap;
   const auto &section = viewport->m_paintSection;
   const bool paintSceneChanged = m_paintScene != section.scene();
@@ -159,91 +140,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   activeObjectIndices.reserve(viewport->m_activePlateObjectIndices.size());
   for (const QVariant &value : viewport->m_activePlateObjectIndices)
     activeObjectIndices.append(value.toInt());
-  QList<int> batchSourceObjectIndices;
-  if (sceneSnap) {
-    batchSourceObjectIndices.reserve(sceneSnap->batches.size());
-    for (const OWzx::SceneBatchSnapshot &b : sceneSnap->batches)
-      batchSourceObjectIndices.append(b.sourceObjectIndex);
-  }
-  const bool filterActiveSources = (viewport->m_canvasType == RhiViewport::CanvasPreview);
-
-  // Phase 138 (ASM-01): build the sourceObjectIndex -> assemble offset map by
-  // zipping m_assembleOffsets with the parallel meshBatchSourceObjectIndices
-  // list. Skip zero offsets (they translate nothing). Used by buildModelVertices
-  // on the CanvasAssembleView path.
-  // OWZX-PERF (2026-11-09): QVariant's operator== has no registered equality
-  // for QVector3D elements, so list compare fell back to unequal for
-  // value-identical lists — the ViewModel getter builds a fresh list per
-  // binding evaluation, and the mismatch reset the model upload flag at frame
-  // rate (a full 15M-corner rebuild every frame on the assemble canvas).
-  // Compare element values directly instead.
-  bool assembleChanged = false;
-  if (!assembleVecListEqual(m_assembleOffsets, viewport->m_assembleOffsets))
-  {
-    m_assembleOffsets = viewport->m_assembleOffsets;
-    assembleChanged = true;
-  }
-  if (!assembleVecListEqual(m_assembleRotations, viewport->m_assembleRotations))
-  {
-    m_assembleRotations = viewport->m_assembleRotations;
-    assembleChanged = true;
-  }
-  if (!assembleVecListEqual(m_assembleScales, viewport->m_assembleScales))
-  {
-    m_assembleScales = viewport->m_assembleScales;
-    assembleChanged = true;
-  }
-  if (assembleChanged)
-  {
-    m_batchMatrixUboDirty = true;
-    m_instancedModelFrameDirty = true;
-    if (!indexedModelPathActive())
-      m_modelVertexBufferUploaded = false;
-    else
-      m_prepareScene.markDirty(PrepareSceneData::DirtySceneBuffers);
-  }
-  m_assembleOffsetBySource.clear();
-  m_assembleOffsetBySource.reserve(m_assembleOffsets.size() * 2);
-  m_assembleTransformBySource.clear();
-  m_assembleTransformBySource.reserve(m_assembleOffsets.size() * 2);
-  {
-    const int offsetCount = int(m_assembleOffsets.size());
-    const int rotCount = int(m_assembleRotations.size());
-    const int scaleCount = int(m_assembleScales.size());
-    const int idxCount = batchSourceObjectIndices.size();
-    const int pairCount = std::min({offsetCount, idxCount});
-    for (int i = 0; i < pairCount; ++i)
-    {
-      const QVector3D off = m_assembleOffsets[i].value<QVector3D>();
-      const bool hasRot = i < rotCount;
-      const bool hasScale = i < scaleCount;
-      const QVector3D rot = hasRot ? m_assembleRotations[i].value<QVector3D>() : QVector3D();
-      const QVector3D scl = hasScale ? m_assembleScales[i].value<QVector3D>() : QVector3D(1.0f, 1.0f, 1.0f);
-      const bool offZero = (off.x() == 0.0f && off.y() == 0.0f && off.z() == 0.0f);
-      const bool rotZero = (rot.x() == 0.0f && rot.y() == 0.0f && rot.z() == 0.0f);
-      const bool sclIdentity = (scl.x() == 1.0f && scl.y() == 1.0f && scl.z() == 1.0f);
-      // Keep the legacy offset-only map populated (other readers + the regression
-      // slot anchor on its presence); the composed transform is the source of truth
-      // for rendering once any non-translate component is present.
-      if (!offZero)
-        m_assembleOffsetBySource.insert(batchSourceObjectIndices[i], off);
-      if (offZero && rotZero && sclIdentity)
-        continue; // identity — no compose needed
-      // Build translate * rotateZ * rotateY * rotateX * scale (matches the
-      // gizmo Euler XYZ convention used by EditorViewModel assembleRotation).
-      QMatrix4x4 m;
-      m.translate(off);
-      if (!rotZero)
-      {
-        m.rotate(rot.z(), QVector3D(0.0f, 0.0f, 1.0f));
-        m.rotate(rot.y(), QVector3D(0.0f, 1.0f, 0.0f));
-        m.rotate(rot.x(), QVector3D(1.0f, 0.0f, 0.0f));
-      }
-      if (!sclIdentity)
-        m.scale(scl);
-      m_assembleTransformBySource.insert(batchSourceObjectIndices[i], m);
-    }
-  }
+  const bool filterActiveSources = viewport->m_canvasType == RhiViewport::CanvasPreview;
   const quint64 incomingTopoRev = sceneSnap ? sceneSnap->topologyRevision : 0;
   const quint64 incomingXformRev = sceneSnap ? sceneSnap->transformRevision : 0;
   const bool modelGenerationChanged =
@@ -372,6 +269,12 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     if (sceneSnap && incomingXformRev != m_syncedSceneTransformRevision) {
       m_syncedSceneTransformRevision = incomingXformRev;
       m_prepareScene.setInstanceTransforms(sceneSnap->extractWorldTransforms());
+      m_instancedModelFrameDirty = true;
+      m_highlightVertexBufferUploaded = false;
+      m_assemblyConnectorBufferUploaded = false;
+      m_assemblyMeasureLineBufferUploaded = false;
+      m_assemblyMeasureTriBufferUploaded = false;
+      m_assemblyMeasureValueBufferUploaded = false;
     }
   }
   const int prevSelectedSourceObjectIndex = m_prepareScene.selectedSourceObjectIndex();
@@ -396,7 +299,10 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   // Fresnel rim); re-arm it whenever selection changes even with a stationary camera.
   if (prevSelectedSourceObjectIndex != m_prepareScene.selectedSourceObjectIndex()
       || prevSelectedSourceObjectIndices != m_prepareScene.selectedSourceObjectIndices()
-      || prevSelectedInstanceIndex != m_prepareScene.selectedInstanceIndex()) {
+      || prevSelectedInstanceIndex != m_prepareScene.selectedInstanceIndex()
+      || m_selectedInstances != viewport->m_selectedInstances) {
+    m_selectedInstances = viewport->m_selectedInstances;
+    m_prepareScene.markDirty(PrepareSceneData::DirtySelection);
     m_instancedModelFrameDirty = true;
     m_highlightVertexBufferUploaded = false;
   }
@@ -652,7 +558,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     }
   }
   if (canvasTypeChanged && m_canvasType != RhiViewport::CanvasPreview
-      && m_previewGpuCache.active()) {
+      && (m_previewGpuCache.active() || m_previewGpuCache.pending())) {
     // A hidden preview is subject to the same budget as other inactive plates.
     m_previewGpuCache.deactivate();
     m_previewFirstFrameDone = false;
@@ -712,7 +618,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     // Batch 4A (transform-only nozzle): a move re-arms ONLY the 16-byte
     // NozzleBlock offset UBO write. The static nozzle mesh uploads once per
     // device and is never rebuilt on playback ticks -- the old code cleared
-    // m_toolMarkerBufferUploaded here, which rebuilt vertices +
+    // the cached mesh here, which rebuilt vertices +
     // uploadStaticBuffer every 24ms of playback.
     m_nozzleOffsetDirty = true;
     m_prepareScene.markDirty(PrepareSceneData::DirtyToolMarker);
@@ -800,25 +706,6 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     m_cutPlaneOutlineBufferUploaded = false;
   }
 
-  // Phase 92 (ASMMEASURE-02): mirror the two Assembly-measure selection indices
-  // and force an overlay re-upload when they change OR the gizmo mode flips
-  // to/from GizmoAssemblyMeasure (19). This closes the re-render loop:
-  // selection change -> viewmodel stateChanged -> QML binding ->
-  // RhiViewport setter -> update() -> synchronize() copies here ->
-  // uploadAssemblyMeasureBuffers rebuilds the overlay.
-  m_assemblyMeasureSelectedA = viewport->m_assemblyMeasureSelectedA;
-  m_assemblyMeasureSelectedB = viewport->m_assemblyMeasureSelectedB;
-  if (m_assemblyMeasureSelectedA != m_assemblyMeasureLastSelectedA
-      || m_assemblyMeasureSelectedB != m_assemblyMeasureLastSelectedB
-      || m_gizmoMode != prevGizmoMode)
-  {
-    m_assemblyMeasureLastSelectedA = m_assemblyMeasureSelectedA;
-    m_assemblyMeasureLastSelectedB = m_assemblyMeasureSelectedB;
-    m_assemblyMeasureLineBufferUploaded = false;
-    m_assemblyMeasureTriBufferUploaded = false;
-    m_assemblyMeasureValueBufferUploaded = false;
-  }
-
   const bool prevShowWipeTower = m_showWipeTower;
   const float prevWipeTowerWidth = m_wipeTowerWidth;
   const float prevWipeTowerDepth = m_wipeTowerDepth;
@@ -826,7 +713,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   const float prevWipeTowerX = m_wipeTowerX;
   const float prevWipeTowerZ = m_wipeTowerZ;
   const bool prevWipeTowerHasRealMesh = m_wipeTowerHasRealMesh;
-  const std::vector<float> prevWipeTowerMeshVertices = m_wipeTowerMeshVertices;
+  const bool wipeTowerMeshChanged = (m_wipeTowerMeshVertices != viewport->m_wipeTowerMeshVertices);
   m_showWipeTower = viewport->m_showWipeTower;
   m_wipeTowerWidth = viewport->m_wipeTowerWidth;
   m_wipeTowerDepth = viewport->m_wipeTowerDepth;
@@ -835,11 +722,11 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   m_wipeTowerZ = viewport->m_wipeTowerZ;
   // Phase 109 (WTMESH-05): pull the Option B real-mesh state from the viewport
   // item. The mesh vertices are flattened XYZ triples (libslic3r world frame);
-  // the builder applies the upstream Y -> Qt Z transform. The dirty-flag
-  // comparison uses size + content equality so a re-slice that produces the
-  // same hull does NOT trigger a rebuild, but a real change does.
+  // the builder applies the upstream Y -> Qt Z transform. Only copy when
+  // contents actually change so idle orbit frames avoid a deep vector clone.
   m_wipeTowerHasRealMesh = viewport->m_wipeTowerHasRealMesh;
-  m_wipeTowerMeshVertices = viewport->m_wipeTowerMeshVertices;
+  if (wipeTowerMeshChanged)
+    m_wipeTowerMeshVertices = viewport->m_wipeTowerMeshVertices;
   if (m_showWipeTower != prevShowWipeTower ||
       !qFuzzyCompare(m_wipeTowerWidth, prevWipeTowerWidth) ||
       !qFuzzyCompare(m_wipeTowerDepth, prevWipeTowerDepth) ||
@@ -847,7 +734,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
       !qFuzzyCompare(m_wipeTowerX, prevWipeTowerX) ||
       !qFuzzyCompare(m_wipeTowerZ, prevWipeTowerZ) ||
       m_wipeTowerHasRealMesh != prevWipeTowerHasRealMesh ||
-      m_wipeTowerMeshVertices != prevWipeTowerMeshVertices)
+      wipeTowerMeshChanged)
   {
     m_wipeTowerDirty = true;
     m_wipeTowerBufferUploaded = false;
@@ -875,7 +762,12 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
       prevClearancePreviewMode != m_sequentialClearancePreviewMode)
     m_prepareScene.markDirty(PrepareSceneData::DirtySequentialClearance);
 
-  const quint64 prevPaintOverlayGen = m_paintOverlayGeneration;
+  const auto overlay = viewport->m_renderStore ? viewport->m_renderStore->paintOverlay() : nullptr;
+  const bool overlayChanged = m_paintOverlay != overlay;
+  if (overlayChanged) {
+    m_paintOverlay = overlay;
+    m_paintOverlayBufferUploaded = false;
+  }
   const QVariantList prevExtrudersColors = m_extrudersColors;
   const auto previousPlane = m_paintPlane;
   const bool prevPaintOverhangsOnly = m_paintOnOverhangsOnly;
@@ -888,10 +780,6 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   const QVector3D prevBrushWorldNormal = m_brushCursorWorldNormal;
   const QVector3D prevBrushWorldHit = m_brushCursorWorldHit;
   const bool prevBrushHasHit = m_brushCursorHasHit;
-  if (viewport->m_paintOverlayGeneration != m_paintOverlayGeneration) {
-    m_paintOverlayData = viewport->m_paintOverlayData;
-    m_paintOverlayGeneration = viewport->m_paintOverlayGeneration;
-  }
   m_extrudersColors = viewport->m_extrudersColors;
   m_paintPlane = section.plane();
   m_paintOnOverhangsOnly = viewport->m_paintOnOverhangsOnly;
@@ -905,10 +793,9 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   m_brushCursorWorldHit = viewport->m_brushCursorWorldHit;
   m_brushCursorWorldNormal = viewport->m_brushCursorWorldNormal;
   m_brushCursorHasHit = viewport->m_brushCursorHasHit;
-  if (m_paintOverlayGeneration != prevPaintOverlayGen
-      || m_extrudersColors != prevExtrudersColors
-      || m_gizmoMode != prevGizmoMode) {
-    m_paintOverlayBufferUploaded = false;
+  if (overlayChanged || displayChanged || paintSceneChanged
+      || m_extrudersColors != prevExtrudersColors || m_gizmoMode != prevGizmoMode) {
+    m_paintDraws.clear();
     m_prepareScene.markDirty(PrepareSceneData::DirtyPaintOverlay);
   }
   if (previousPlane != m_paintPlane
@@ -971,6 +858,13 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   // Phase 240 (GIZ-05): measure overlay line stream (same pipe pattern).
   const QByteArray prevMeasureOverlay = m_measureOverlayData;
   m_measureOverlayData = viewport->m_measureOverlayData;
+  if ((m_gizmoMode == RhiViewport::GizmoAssemblyMeasure || prevGizmoMode == RhiViewport::GizmoAssemblyMeasure)
+      && (m_gizmoMode != prevGizmoMode || m_measureOverlayData != prevMeasureOverlay)) {
+    m_assemblyMeasureLineBufferUploaded = false;
+    m_assemblyMeasureTriBufferUploaded = false;
+    m_assemblyMeasureValueBufferUploaded = false;
+    m_prepareScene.markDirty(PrepareSceneData::DirtySceneBuffers);
+  }
   if (m_measureOverlayData != prevMeasureOverlay) {
     m_measureOverlayBufferUploaded = false;
     m_prepareScene.markDirty(PrepareSceneData::DirtyMeasureOverlay);

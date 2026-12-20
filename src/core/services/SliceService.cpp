@@ -9,6 +9,7 @@
 #include <libslic3r/Utils.hpp>
 
 #include "SliceService.h"
+#include "SliceDataCache.h"
 
 #include "core/services/AppSettingsService.h"
 #include "core/services/GCodeExportService.h"
@@ -24,7 +25,6 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
-#include <QStandardPaths>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -141,7 +141,8 @@ struct SlicePlateJobInput
   std::unique_ptr<Slic3r::Model> modelForSlice;
   struct RangeFallback {
     Slic3r::ModelConfig config;
-    Slic3r::ConfigOptionFloat *height = nullptr; // owned by config until swapped
+    Slic3r::ConfigOptionFloat *height = nullptr; // consumed once, before the first swap
+    bool applied = false;
   };
   std::map<Slic3r::ModelConfig *, RangeFallback> rangeFallbacks;
   std::shared_ptr<PersistentSlice> persistentSlot;
@@ -186,8 +187,9 @@ double filamentLengthMm(const QString &label)
 }
 
 // Print::validate translates before it formats and combines warnings.
-// Keep the motion-limit messages discoverable by lupdate.
-static constexpr const char *motionWarnings[] = {
+// Keep complete, unformatted warnings discoverable by lupdate.
+static constexpr const char *retranslatableWarnings[] = {
+    QT_TRANSLATE_NOOP("SlicerEngine", "A gradient mixed filament is used, but 'Mixed color sublayer' is disabled. The gradient will not be printed."),
     QT_TRANSLATE_NOOP("SlicerEngine", "Setting the jerk speed too low could lead to artifacts on curved surfaces"),
     QT_TRANSLATE_NOOP("SlicerEngine", "The jerk setting exceeds the printer's maximum jerk (machine_max_jerk_x/machine_max_jerk_y).\n"
                       "Orca will automatically cap the jerk speed to ensure it doesn't surpass the printer's capabilities.\n"
@@ -205,20 +207,12 @@ static constexpr const char *motionWarnings[] = {
 
 static std::string translateEngineMessage(const char *source)
 {
-  // Preserve complete motion-limit source keys across the worker boundary.
+  // Preserve complete warning source keys across the worker boundary.
   // Other engine strings may be format templates and must be translated here.
-  for (const char *key : motionWarnings)
+  for (const char *key : retranslatableWarnings)
     if (qstrcmp(source, key) == 0)
       return source;
   return QCoreApplication::translate("SlicerEngine", source).toStdString();
-}
-
-void initSlic3rPathsOnGuiThread()
-{
-  const QString tempDir = QDir::tempPath();
-  Slic3r::set_temporary_dir(tempDir.toStdString());
-  Slic3r::set_data_dir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation).toStdString());
-  Slic3r::set_resources_dir(OWzx::runtimeResources().absolutePath().toStdString());
 }
 
 // Upstream libslic3r holds process-global mutable static state (e.g.
@@ -289,13 +283,8 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
     }
 
     Slic3r::Model *modelForSlicePtr = job.persistentSlot->model.get();
-    Slic3r::Print &print = *job.persistentSlot->print;
-    job.cancellation->setPrint(&print);
+    auto &engine = job.persistentSlot->print;
     const auto unregister = qScopeGuard([&] { job.cancellation->setPrint(nullptr); });
-    if (job.targetPlateIndex >= 0)
-      print.set_plate_index(job.targetPlateIndex);
-    print.set_plate_origin(job.plateOrigin);
-    print.is_BBL_printer() = job.configInputs.isBblPrinter;
     if (modelForSlicePtr)
       modelForSlicePtr->curr_plate_index = job.targetPlateIndex >= 0 ? job.targetPlateIndex : 0;
 
@@ -344,8 +333,6 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
       const QString label = st.text.empty() ? QObject::tr("Slicing") : QString::fromStdString(st.text);
       emitThrottledProgress(p, label);
     };
-    print.set_status_callback(printStatusCb);
-
     notify("param_apply", 18, QObject::tr("Applying slice parameters"));
     // WP4: the calibration params must exist before print.apply so the
     // job-scoped generation-time overlay (upstream Plater.cpp:17916-18118)
@@ -391,6 +378,7 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
                                            job.patternPlan.plates > 0 ? &job.patternPlan : nullptr);
       OWzx::applyBeltCalibration(config, *modelForSlicePtr, cp, job.plateOrigin.head<2>());
     }
+    OWzx::SliceConfigBuilder::preparePlateMixes(config, job.configInputs, *modelForSlicePtr);
     // Print::apply already builds layer ranges. A non-positive layer height
     // can stall it before the subsequent geometry validation is reached.
     const auto errors = config.validate();
@@ -398,14 +386,23 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
       const auto &[key, reason] = *errors.begin();
       throw std::runtime_error(key + ": " + reason);
     }
-    {
+    job.persistentSlot->cacheConfigDigest = OWzx::SliceDataCache::configDigest(config);
+    const auto apply = [&] {
+      job.cancellation->setPrint(engine.get());
+      if (job.targetPlateIndex >= 0)
+        engine->set_plate_index(job.targetPlateIndex);
+      engine->set_plate_origin(job.plateOrigin);
+      engine->is_BBL_printer() = job.configInputs.isBblPrinter;
+      engine->set_status_callback(printStatusCb);
       // Slicing.cpp:258 reads layer_height unconditionally, even for a
       // range imported with only other overrides. Print::apply copies the
       // ranges. Restore the reusable input so the next job inherits anew.
       const auto restore = qScopeGuard([&] {
         for (auto &[range, fallback] : job.rangeFallbacks)
-          if (!fallback.height)
+          if (fallback.applied) {
             std::swap(*range, fallback.config);
+            fallback.applied = false;
+          }
       });
       for (auto *object : modelForSlicePtr->objects) {
         if (!object || object->layer_config_ranges.empty())
@@ -424,25 +421,29 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
             if (it == job.rangeFallbacks.end())
               throw std::runtime_error("layer_height: unprepared height range");
             auto &fallback = it->second;
-            fallback.height->value = height;
+            // The resolved height is the same for both applies. The
+            // option pointer must never be reused after a config swap.
+            if (fallback.height)
+              std::exchange(fallback.height, nullptr)->value = height;
             std::swap(range, fallback.config);
-            fallback.height = nullptr;
+            fallback.applied = true;
           }
         }
       }
-      print.apply(*modelForSlicePtr, config);
-    }
+      engine->apply(*modelForSlicePtr, config);
+    };
+    apply();
 
     if (job.calibMode != 0) {
       // Overhang provini switch temperatures via discrete custom G-code.
       if (!(cp.mode == Slic3r::CalibMode::Calib_Temp_Tower && cp.test_model >= 1
             && config.opt_bool("belt_printer")))
-        print.set_calib_params(cp);
+        engine->set_calib_params(cp);
       job.persistentSlot->calibParamsApplied = true;
     }
 
     if (job.cancellation->cancelled.load()) {
-      print.cancel();
+      engine->cancel();
       throw std::runtime_error("Slicing cancelled");
     }
 
@@ -452,7 +453,7 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
       std::vector<std::pair<Slic3r::Polygon, float>> heightPolygons;
       stepRecorder->record(QStringLiteral("validate"),
                            QObject::tr("Pre-slice validation"), 24);
-      Slic3r::StringObjectException validationError = print.validate(
+      Slic3r::StringObjectException validationError = engine->validate(
           &validationWarnings, &collisionPolygons, &heightPolygons);
       artifacts->clearance =
           OWzx::SliceArtifactExtractor::packSequentialClearance(collisionPolygons, heightPolygons);
@@ -477,38 +478,30 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
     bool usedCachedData = false;
     if (!job.loadCachedDataDir.isEmpty() && job.calibMode == 0)
     {
-      const std::string plateDir =
-          QDir(job.loadCachedDataDir)
-              .filePath(QString::number(job.targetPlateIndex + 1))
-              .toStdString();
-      if (print.load_cached_data(plateDir) == 0)
-      {
-        print.process(nullptr, true);
-        usedCachedData = true;
+      const QDir plateDir(QDir(job.loadCachedDataDir).filePath(QString::number(job.targetPlateIndex + 1)));
+      try {
+        usedCachedData = OWzx::SliceDataCache::load(plateDir, *job.persistentSlot);
+      } catch (const std::exception &) {
+        // File-system errors and malformed engine payloads are misses.
+        usedCachedData = false;
       }
-      else if (stepWarningCb)
-      {
-        stepWarningCb(QObject::tr("Cached slice data not usable — slicing normally"), false);
-      }
-      if (!usedCachedData)
-      {
-        // load_cached_data clears layers before parsing; a failed load
-        // leaves partial state behind on a reused slot (steps still DONE).
-        // Rebuild the slot's Print in place and re-apply so the fallback
-        // slice runs from scratch — upstream's fresh-Print CLI path never
-        // hits this (its fallback process() starts from a clean Print).
-        Slic3r::Print *printStorage = job.persistentSlot->print.get();
+      if (job.cancellation->cancelled.load())
+        throw std::runtime_error("Slicing cancelled");
+      if (usedCachedData) {
+        engine->process(nullptr, true);
+        stepRecorder->record(QStringLiteral("cache_hit"), QStringLiteral("Verified cached layers"), 25);
+      } else {
+        if (stepWarningCb)
+          stepWarningCb(QObject::tr("Cached slice data not usable — slicing normally"), false);
+        // load_cached_data clears layers before it parses them. Never
+        // process a partial Print or one with old steps marked DONE.
         job.cancellation->setPrint(nullptr);
-        printStorage->~Print();
-        new (printStorage) Slic3r::Print();
-        job.cancellation->setPrint(printStorage);
-        if (job.targetPlateIndex >= 0)
-          print.set_plate_index(job.targetPlateIndex);
-        print.set_plate_origin(job.plateOrigin);
-        print.set_status_callback(printStatusCb);
-        print.apply(*modelForSlicePtr, config);
+        out.reusedPersistentPrint = false;
+        engine = std::make_unique<Slic3r::Print>();
+        apply();
       }
     }
+    auto &print = *engine;
     if (!usedCachedData)
       print.process();
     if (job.cancellation->cancelled.load()) {
@@ -566,8 +559,12 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
     // PartPlateList::store_to_3mf_structure reads the same pair at export
     // time; here the export happens after the worker is gone, so the capture
     // must ride out with the result).
-    result.sliceInfo = std::make_shared<const OWzx::PlateSliceExportInfo>(
+    auto info = std::make_shared<OWzx::PlateSliceExportInfo>(
         OWzx::SliceArtifactExtractor::extractSliceInfo(print, *processorResult));
+    info->outputPath = result.outputPath;
+    info->outputVersion = OWzx::ExportDestination::fileVersion(result.outputPath);
+    if (info->outputVersion.size <= 0)
+      throw std::runtime_error("G-code export verification failed");
     const int targetPlateIndex = job.targetPlateIndex;
     artifacts->wipeTower =
         OWzx::SliceArtifactExtractor::extractWipeTowerGeometry(print, targetPlateIndex);
@@ -581,7 +578,7 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
     if (job.cancellation->cancelled.load())
       return out;
 
-    if (job.buildPreviewPackage && !processorResult->moves.empty()) {
+    if (!processorResult->moves.empty()) {
       // Same resolved config the slice ran with -> printable_height for the
       // upstream contained_in_bed toolpath check (BuildVolume::all_paths_inside).
       double printableHeightMm = 0.0;
@@ -594,20 +591,25 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
           bed.polygonMm.append(QPointF(pt.x() + job.plateOrigin.x(), pt.y() + job.plateOrigin.y()));
       }
       bed.maxPrintHeightMm = printableHeightMm;
-      // Ghost-shell raft offset: upstream load_shells raises each object's
-      // shell volume by its SlicingParameters::object_print_z_min when a raft
-      // is present (GCodeViewer.cpp:3146-3155). The plate-wide shell offset
-      // is the tallest object's raft height (per-object offsets need a
-      // source-object -> PrintObject mapping the preview scene does not carry).
-      for (const Slic3r::PrintObject *obj : print.objects())
-        bed.shellZOffsetMm = std::max(bed.shellZOffsetMm,
-                                      obj->slicing_parameters().object_print_z_min);
-      out.previewPackage = OWzx::PreviewGeometryBuilder::buildFromProcessorResult(
-          *processorResult, result.outputPath, job.packOptions, bed);
-      processorResult.reset();
-    } else if (!processorResult->moves.empty()) {
-      out.processorResult = std::move(processorResult);
+      // The artifact extractor already checked the back-transformed
+      // envelope for belts. The raw vertices are in machine coordinates.
+      if (print.config().belt_printer.value && processorResult->belt_tilt_angle > 0.f)
+        bed.polygonMm.clear();
+      if (job.buildPreviewPackage) {
+        for (const Slic3r::PrintObject *obj : print.objects())
+          bed.shellZOffsetMm = std::max(bed.shellZOffsetMm,
+                                        obj->slicing_parameters().object_print_z_min);
+        out.previewPackage = OWzx::PreviewGeometryBuilder::buildFromProcessorResult(
+            *processorResult, result.outputPath, job.packOptions, bed);
+        info->toolpathOutside |= !out.previewPackage->toolpathsContainedInBed;
+        out.previewPackage->toolpathsContainedInBed = !info->toolpathOutside;
+        processorResult.reset();
+      } else {
+        info->toolpathOutside |= !OWzx::toolpathsContainedInBed(*processorResult, bed);
+        out.processorResult = std::move(processorResult);
+      }
     }
+    result.sliceInfo = std::move(info);
 
     // The status callback captures job-local references. Never leave it
     // attached to a Print handed back to the persistent cache.
@@ -638,6 +640,7 @@ struct SliceService::SliceRequest
   QString firstError;
   QHash<int, std::shared_ptr<PlateCancellation>> plates;
   std::map<int, OWzx::SlicePlateJobOutput> pendingCalibrationResults;
+  std::shared_ptr<const OWzx::PreviewRenderPackage> uncachedPreview;
 
   void cancel()
   {
@@ -650,6 +653,7 @@ struct SliceService::SliceRequest
 SliceService::SliceService(ProjectService *projectService, QObject *parent)
     : QObject(parent), projectService_(projectService)
 {
+  OWzx::initializeEnginePaths();
   // Install once before slicing. The callback resolves the active Qt
   // catalog on each call and never retains a UI or service instance.
   static std::once_flag translation;
@@ -679,7 +683,7 @@ SliceService::~SliceService()
 
 QString SliceService::translatedValidationWarning(QString source)
 {
-  for (const char *key : motionWarnings) {
+  for (const char *key : retranslatableWarnings) {
     const QString original = QString::fromUtf8(key);
     if (source.contains(original))
       source.replace(original, QCoreApplication::translate("SlicerEngine", key));
@@ -737,13 +741,13 @@ int SliceService::plateIndexForResultKey(int resultKey) const
 QList<int> SliceService::activeSlicePlateIndices() const
 {
   QList<int> indices;
-  if (!activeRequest_)
+  if (!activeRequest_ || activeRequest_->generation != sliceGeneration_)
     return indices;
   const auto &plates = activeRequest_->plates;
   indices.reserve(plates.size());
   for (auto it = plates.cbegin(); it != plates.cend(); ++it) {
     const int index = plateIndexForResultKey(it.key());
-    if (index >= 0)
+    if (index >= 0 && !it.value()->cancelled.load())
       indices.append(index);
   }
   std::sort(indices.begin(), indices.end());
@@ -855,6 +859,7 @@ void SliceService::setActiveResultKey(int resultKey)
 
 void SliceService::resetResults(bool preservePrints)
 {
+  pendingBatchReplacements_.clear();
   ++sliceGeneration_;
   if (activeRequest_)
     activeRequest_->cancel();
@@ -870,6 +875,10 @@ void SliceService::resetResults(bool preservePrints)
   if (!preservePrints)
     persistentSlices_.clear();
   setAllDomainResultsValid(false);
+  const auto generation = sliceGeneration_;
+  emit sliceResultsInvalidated(-1);
+  if (generation != sliceGeneration_)
+    return;
   publishPlateArtifacts();
   emit progressChanged();
   emit resultChanged();
@@ -1012,12 +1021,12 @@ OWzx::PaPatternPlan SliceService::planCalibrationPatternPlates(const Slic3r::Cal
   // executed per-plate subsets cannot drift from the plan.
   OWzx::SliceConfigInputs inputs;
   fillCalibrationConfigInputs(inputs, 0, material, /*calibrationMode=*/true);
-  const Slic3r::DynamicPrintConfig resolved = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
   try {
+    const auto resolved = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
     return OWzx::CalibrationSliceOverlay::planPaPattern(resolved, params, inputs.isBblPrinter);
   } catch (const std::exception &) {
-    // Invalid inputs stay on the real slice path, which reports the exact
-    // error through sliceFailed; planning only reports "no fit".
+    // Invalid configuration and impossible footprints both reject the run
+    // before any plate is built or any one-shot parameters are armed.
     return {};
   }
 }
@@ -1093,10 +1102,10 @@ void SliceService::startSlicePlate(int plateIndex)
   startSlice(projectService_->projectName());
 }
 
-void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
+bool SliceService::startSliceAllPlates(const QList<int> &plateIndices)
 {
   if (slicing() || exportActive_ || !projectService_)
-    return;
+    return false;
   if (preSliceHook_)
     preSliceHook_();
 
@@ -1113,7 +1122,7 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
       pendingPlates.append(idx);
   }
   if (uniquePlates.isEmpty())
-    return;
+    return false;
   if (pendingPlates.isEmpty()) {
     const int current = projectService_->currentPlateIndex();
     int succeeded = int(uniquePlates.size());
@@ -1121,18 +1130,20 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
       const quint64 generation = sliceGeneration_;
       activatePlateResult(current);
       if (generation != sliceGeneration_)
-        return;
+        return false;
       succeeded = int(std::count_if(uniquePlates.cbegin(), uniquePlates.cend(),
                                     [this](int index) { return hasPlateResult(index); }));
     }
     emit sliceAllCompleted(succeeded, int(uniquePlates.size()) - succeeded);
-    return;
+    return true;
   }
   startSliceJobs(pendingPlates, true);
+  return slicing();
 }
 
 void SliceService::beginSlice(const std::shared_ptr<SliceRequest> &request, const QString &label)
 {
+  pendingBatchReplacements_.clear();
   // Install every cancellation before the first signal. A direct slot can
   // edit a plate even while the GUI is announcing the start of a batch.
   request->generation = ++sliceGeneration_;
@@ -1294,7 +1305,6 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
     lastSliceOutcome_ = {};
   }
   calibConfig_ = {};
-  initSlic3rPathsOnGuiThread();
   const int total = int(jobs->size());
   qInfo("[SliceService] slice start plates=%d source=%s", total, qPrintable(sourcePath));
   beginSlice(request, batch ? QObject::tr("Slicing %1 plates").arg(total)
@@ -1373,7 +1383,7 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
   }
 }
 
-void SliceService::storePlateResult(int plateIndex, OWzx::SlicePlateJobOutput &out)
+void SliceService::storePlateResult(SliceRequest &request, int plateIndex, OWzx::SlicePlateJobOutput &out)
 {
   const int key = out.targetResultKey;
   setActiveResultKey(key);
@@ -1391,12 +1401,15 @@ void SliceService::storePlateResult(int plateIndex, OWzx::SlicePlateJobOutput &o
     out.previewPackage->outputOwner = out.result.outputOwner;
     out.previewPackage->resultId = out.result.resultId;
     out.previewPackage->plateResultKey = key;
-    previewCache_.insert(out.result.outputPath, key, out.previewPackage);
-    if (projectService_)
-      projectService_->setPlateToolpathOutside(plateIndex, !out.previewPackage->toolpathsContainedInBed);
+    if (!previewCache_.insert(out.result.outputPath, key, out.previewPackage)
+        && (!request.batch || (projectService_ && projectService_->currentPlateIndex() == plateIndex)))
+      request.uncachedPreview = std::move(out.previewPackage);
   } else if (out.processorResult && !out.processorResult->moves.empty()) {
     activeProcessorResult_ = std::move(out.processorResult);
   }
+  if (auto *plates = projectService_ ? projectService_->plateListMut() : nullptr)
+    if (auto *plate = plates->plate(plateIndex))
+      plate->setSliceOutputChecks(out.result.sliceInfo);
   plateResults_.insert(key, std::move(out.result));
   setDomainResultValid(plateIndex, true);
 }
@@ -1420,12 +1433,12 @@ void SliceService::completePlate(const std::shared_ptr<SliceRequest> &request,
   if (success && request->calibrationPlates) {
     request->pendingCalibrationResults.emplace(key, std::move(out));
   } else if (success) {
-    storePlateResult(plateIndexForResultKey(key), out);
+    storePlateResult(*request, plateIndexForResultKey(key), out);
   } else if (currentPlate()) {
     if (request->firstError.isEmpty())
       request->firstError = out.errorText;
-    if (request->batch)
-      emit plateSliceFailed(plateIndexForResultKey(key), out.errorText);
+    if (out.result.source != int(ResultSource::PreviousGCode))
+      emit plateSliceFailed(plateIndexForResultKey(key), out.errorText, key, request->generation);
   }
 
   // Direct signal handlers may invalidate the result or replace the project.
@@ -1450,7 +1463,9 @@ void SliceService::completePlate(const std::shared_ptr<SliceRequest> &request,
   };
 
   if (request->batch && success && !request->calibrationPlates) {
+    publishingPreview_ = request->uncachedPreview;
     emit resultChanged();
+    publishingPreview_.reset();
     publishSuccess();
   }
 
@@ -1489,7 +1504,7 @@ void SliceService::completePlate(const std::shared_ptr<SliceRequest> &request,
       && (request->cancelled || requestSucceeded < int(request->plates.size()));
   if (request->calibrationPlates && !calibrationRunFailed) {
     for (auto &[resultKey, output] : request->pendingCalibrationResults)
-      storePlateResult(plateIndexForResultKey(resultKey), output);
+      storePlateResult(*request, plateIndexForResultKey(resultKey), output);
   }
   if (request->batch) {
     const int current = projectService_->currentPlateIndex();
@@ -1519,7 +1534,10 @@ void SliceService::completePlate(const std::shared_ptr<SliceRequest> &request,
   publishPlateArtifacts();
   emit progressChanged();
   emit progressUpdated(progress_, statusLabel_);
+  publishingPreview_ = request->uncachedPreview;
   emit resultChanged();
+  publishingPreview_.reset();
+  request->uncachedPreview.reset();
   if (!activeResult() && currentRequest())
     emit sliceResultCleared();
   emit stateChanged();
@@ -1581,6 +1599,10 @@ OWzx::PlatePreviewCache::LookupResult SliceService::cachedPreviewPackage(
 {
   if (resultId)
     *resultId = processorResultId_;
+  if (const auto package = publishingPreview_.lock();
+      package && package->plateResultKey == activeResultKey_ && package->sourceGcodePath == gcodePath
+      && activeResult() && activeResult()->resultId == package->resultId)
+    return {package, package->sourceIndex};
   return previewCache_.find(gcodePath, gcodePath == outputPath() ? activeResultKey_ : -1);
 }
 
@@ -1656,13 +1678,27 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
     return false;
   }
 
+  const auto version = OWzx::ExportDestination::fileVersion(localPath);
   const auto *previous = resultForPlateIndex(targetPlateIndex);
+  if (previous && previous->sliceInfo && previous->outputPath == localPath
+      && !(previous->sliceInfo->outputVersion == version)) {
+    invalidatePlateKey(targetResultKey);
+    failSliceStart(QObject::tr("G-code export verification failed"));
+    return false;
+  }
   auto out = std::make_shared<OWzx::SlicePlateJobOutput>();
   out->targetResultKey = targetResultKey;
   auto &metadata = out->result;
-  if (previous && previous->outputPath == localPath)
-    metadata = *previous;
-  metadata.outputOwner = retainOutput(localPath);
+  // Re-parsing a generated file cannot reconstruct GCode.cpp's final
+  // quality checks. Preserve the original verdict even through aliases.
+  for (const auto &known : std::as_const(plateResults_)) {
+    if (!known.sliceInfo || !(known.sliceInfo->outputVersion == version))
+      continue;
+    metadata = known;
+    break;
+  }
+  auto previousBed = bedShape_;
+  const auto merged = mergedPresetConfig_;
   lastSliceOutcome_ = {};
   metadata.source = int(ResultSource::PreviousGCode);
   metadata.outputPath = localPath;
@@ -1682,7 +1718,7 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
 
   sliceFutures_.append(QtConcurrent::run(
       [receiver, request, token, out, localPath, targetPlateIndex,
-       plateOrigin, packOptionsSnapshot, buildPreviewPackage]()
+       plateOrigin, packOptionsSnapshot, buildPreviewPackage, version, previousBed, merged]()
       {
         try
         {
@@ -1700,15 +1736,48 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
               processorResult->print_statistics.modes[0].time);
           if (!estimate.isEmpty())
             out->result.estimatedTimeLabel = estimate;
-          if (!processorResult->moves.empty() && !token->cancelled.load()) {
-            if (!out->result.sliceInfo)
-              out->result.sliceInfo = std::make_shared<const OWzx::PlateSliceExportInfo>(
+          if (!(OWzx::ExportDestination::fileVersion(localPath) == version))
+            throw std::runtime_error("G-code export verification failed");
+          if (!token->cancelled.load()) {
+            OWzx::PreviewBedContext bed;
+            auto &captured = out->result.sliceInfo;
+            if (!captured) {
+              auto info = std::make_shared<OWzx::PlateSliceExportInfo>(
                   OWzx::SliceArtifactExtractor::extractSliceInfo(print, *processorResult));
-            if (buildPreviewPackage)
+              info->outputPath = localPath;
+              info->outputVersion = version;
+              bed.polygonMm = previousBed;
+              if (bed.polygonMm.isEmpty())
+                for (const auto &pt : processorResult->printable_area)
+                  bed.polygonMm.append({pt.x(), pt.y()});
+              for (auto &pt : bed.polygonMm)
+                pt += QPointF(plateOrigin.x(), plateOrigin.y());
+              bed.maxPrintHeightMm = merged.value(QStringLiteral("printable_height"),
+                                                 processorResult->printable_height).toDouble();
+              // Belt G-code stores machine travel in Z; skip raw Cartesian XY bounds.
+              if (merged.value(QStringLiteral("belt_printer")).toBool() && processorResult->belt_tilt_angle > 0.f)
+                bed.polygonMm.clear();
+              info->toolpathOutside |= !OWzx::toolpathsContainedInBed(*processorResult, bed);
+              const double limit = merged.value(QStringLiteral("machine_max_printed_mass")).toDouble();
+              if (limit > EPSILON) {
+                double bedMass = 0;
+                for (const auto &filament : std::as_const(info->filaments))
+                  bedMass += filament.usedG;
+                for (const auto &[id, volume] : processorResult->print_statistics.flush_per_filament)
+                  if (size_t(id) < processorResult->filament_densities.size())
+                    bedMass -= volume * processorResult->filament_densities[size_t(id)] * 0.001;
+                if (bedMass > limit)
+                  info->gcodeCheckErrorCode |= 1 << 11;
+              }
+              captured = std::move(info);
+            }
+            if (buildPreviewPackage && !processorResult->moves.empty()) {
               out->previewPackage = OWzx::PreviewGeometryBuilder::buildFromProcessorResult(
                   *processorResult, localPath, packOptionsSnapshot);
-            else
+              out->previewPackage->toolpathsContainedInBed = !captured->toolpathOutside;
+            } else if (!processorResult->moves.empty()) {
               out->processorResult = std::move(processorResult);
+            }
           }
         }
         catch (const std::exception &ex)
@@ -1730,20 +1799,57 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
   return true;
 }
 
+QString SliceService::exportBusyReason() const
+{
+  if (slicing())
+    return QObject::tr("Cannot export while slicing");
+  if (exportActive_)
+    return QObject::tr("A G-code export is already in progress");
+  if (projectService_) {
+    if (projectService_->loading())
+      return ProjectService::tr("已有任务正在加载");
+    if (projectService_->isSaving())
+      return ProjectService::tr("已有保存任务进行中");
+    if (projectService_->isExportingGcode3mf() || projectService_->isExportingProject3mf())
+      return ProjectService::tr("3MF export already in progress");
+  }
+  return {};
+}
+
+QString SliceService::exportBlockReason(int plateIndex) const
+{
+  const QString busy = exportBusyReason();
+  if (!busy.isEmpty())
+    return busy;
+  const auto *result = resultForPlateIndex(plateIndex);
+  const auto *plates = projectService_ ? projectService_->plateListConst() : nullptr;
+  const auto *plate = plates ? plates->plate(plateIndex) : nullptr;
+  if (result && result->sliceInfo && result->sliceInfo->blocksPrint())
+    return OWzx::SliceArtifactExtractor::exportBlockReason(*result->sliceInfo);
+  if (plate && plate->toolpathOutside())
+    return QObject::tr("G-code exceeds the printable area or height");
+  if (!result || result->outputPath.isEmpty() || !result->sliceInfo || !result->sliceInfo->valid
+      || !plate || !plate->isSliceResultReadyForPrint() || plate->sliceOutputChecks() != result->sliceInfo.get())
+    return QObject::tr("No G-code result for plate %1").arg(plateIndex + 1);
+  if (!(OWzx::ExportDestination::fileVersion(result->outputPath) == result->sliceInfo->outputVersion))
+    return QObject::tr("G-code export verification failed");
+  return {};
+}
+
 bool SliceService::exportGCodeToPath(const QString &targetPath)
 {
-  std::shared_ptr<const OWzx::PlateSliceExportInfo> sliceInfo;
-  if (const PlateSliceResult *result = resultForPlateIndex(resultPlateIndex()))
-    sliceInfo = result->sliceInfo;
-  return exportSourceToPath(outputPath(), targetPath, defaultExportGCodeFileName(resultPlateIndex()),
-                            std::move(sliceInfo));
+  return exportSourceToPath(resultPlateIndex(), targetPath, true);
 }
 
 bool SliceService::exportNewGCodeToPath(const QString &targetPath)
 {
-  const auto *result = resultForPlateIndex(resultPlateIndex());
-  return exportSourceToPath(outputPath(), targetPath, QFileInfo(targetPath).fileName(),
-                            result ? result->sliceInfo : nullptr, false);
+  return exportNewPlateGCodeToPath(resultPlateIndex(), targetPath);
+}
+
+bool SliceService::exportNewPlateGCodeToPath(int plateIndex, const QString &targetPath,
+                                            std::function<bool()> authorized, ExportCompletion done)
+{
+  return exportSourceToPath(plateIndex, targetPath, false, std::move(authorized), std::move(done));
 }
 
 QString SliceService::defaultExportGCodeFileName(int plateIndex) const
@@ -1828,64 +1934,36 @@ QString SliceService::defaultExportGCodeFileName(int plateIndex) const
 
 bool SliceService::exportPlateGCodeToPath(int plateIndex, const QString &targetPath)
 {
-  const PlateSliceResult *result = resultForPlateIndex(plateIndex);
-  if (!result)
-  {
-    setExportStatus(State::Completed, progress_, QObject::tr("No G-code result for plate %1").arg(plateIndex + 1));
-    OWzx::GCodeExportService::logExportFailure(QStringLiteral("plate"), QString{}, targetPath, statusLabel_);
-    emit exportFailed(statusLabel_);
-    return false;
-  }
-  return exportSourceToPath(result->outputPath, targetPath, defaultExportGCodeFileName(plateIndex),
-                            result->sliceInfo);
+  return exportSourceToPath(plateIndex, targetPath, true);
 }
 
 bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, const QString &baseName,
-                                                   const QStringList &approvedPaths)
+                                                  const QStringList &approvedPaths)
 {
-  if (!projectService_ || !projectService_->isAllSliceResultReadyForExport())
-  {
-    setExportStatus(State::Completed, progress_, QObject::tr("Not all plates are ready for export"));
-    OWzx::GCodeExportService::logExportFailure(QStringLiteral("all"), QString{}, directoryPath, statusLabel_);
-    emit exportFailed(statusLabel_);
+  if (!exportBusyReason().isEmpty())
     return false;
-  }
-
-  const QString cleanDirectory =
-      QDir::cleanPath(OWzx::urlToLocalPath(directoryPath).trimmed());
-  if (cleanDirectory.isEmpty())
-  {
-    setExportStatus(State::Completed, progress_, QObject::tr("Choose a G-code export directory"));
-    OWzx::GCodeExportService::logExportFailure(QStringLiteral("all"), QString{}, directoryPath, statusLabel_);
-    emit exportFailed(statusLabel_);
-    return false;
-  }
-
-  QDir dir(cleanDirectory);
-  if (!dir.exists() && !dir.mkpath(QStringLiteral(".")))
-  {
-    setExportStatus(State::Completed, progress_, QObject::tr("Failed to create export directory"));
-    OWzx::GCodeExportService::logExportFailure(QStringLiteral("all"), QString{}, cleanDirectory, statusLabel_);
-    emit exportFailed(statusLabel_);
-    return false;
-  }
-  if (!QFileInfo(cleanDirectory).isDir())
-  {
-    setExportStatus(State::Completed, progress_, QObject::tr("G-code export target is not a directory"));
-    OWzx::GCodeExportService::logExportFailure(QStringLiteral("all"), QString{}, cleanDirectory, statusLabel_);
-    emit exportFailed(statusLabel_);
-    return false;
-  }
-
-  if (slicing() || exportActive_)
-  {
-    const QString reason = slicing()
-        ? QObject::tr("Cannot export while slicing")
-        : QObject::tr("A G-code export is already in progress");
-    OWzx::GCodeExportService::logExportFailure(QStringLiteral("all"), QString{}, cleanDirectory, reason);
+  const auto fail = [&](const QString &reason) {
+    OWzx::GCodeExportService::logExportFailure(QStringLiteral("all"), {}, directoryPath, reason);
+    setExportStatus(sliceState_, progress_, reason);
     emit exportFailed(reason);
     return false;
+  };
+  if (!projectService_ || !projectService_->isAllSliceResultReadyForExport()) {
+    for (int i = 0; projectService_ && i < projectService_->plateCount(); ++i) {
+      const auto *result = resultForPlateIndex(i);
+      if (result && result->sliceInfo && result->sliceInfo->blocksPrint()
+          && projectService_->isPlatePrintable(i) && !projectService_->isPlateLocked(i))
+        return fail(exportBlockReason(i));
+    }
+    return fail(QObject::tr("Not all plates are ready for export"));
   }
+
+  const QString localDirectory = OWzx::urlToLocalPath(directoryPath);
+  if (localDirectory.trimmed().isEmpty() || localDirectory.contains(QChar::Null))
+    return fail(QObject::tr("Choose a G-code export directory"));
+  QDir dir(localDirectory);
+  if (!dir.exists() && !dir.mkpath(QStringLiteral(".")))
+    return fail(QObject::tr("Failed to create export directory"));
 
   QString stem = OWzx::GCodeExportService::sanitizeFileStem(baseName);
   if (baseName.trimmed().isEmpty())
@@ -1895,121 +1973,58 @@ bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, 
       stem = OWzx::GCodeExportService::sanitizeFileStem(QFileInfo(projectService_->sourceFilePath()).completeBaseName());
   }
 
-  QList<QPair<int, OWzx::GCodePlateExportJob>> indexedJobs;
-  qInfo("[SliceService] export all start dir=%s base=%s storedPlates=%d",
-        dir.absolutePath().toUtf8().constData(),
-        stem.toUtf8().constData(),
-        int(plateResults_.size()));
-  int brokenPlateIndex = -1;
-  for (auto it = plateResults_.constBegin(); it != plateResults_.constEnd(); ++it)
-  {
-    const int plateIndex = plateIndexForResultKey(it.key());
-    if (plateIndex < 0)
-      continue;
-    if (projectService_ && (projectService_->isPlateLocked(plateIndex) || !projectService_->isPlatePrintable(plateIndex)))
-      continue;
-    if (it->outputPath.isEmpty())
-    {
-      // A ready, printable plate whose stored result carries no G-code file
-      // is a broken result, not a plate to skip silently: reporting success
-      // would leave the user with a missing plate file unnoticed.
-      brokenPlateIndex = plateIndex;
-      continue;
-    }
-
-    OWzx::GCodePlateExportJob job;
-    job.sourceAbs = it->outputPath;
-    job.outputOwner = it->outputOwner;
-    job.targetAbs = dir.filePath(
-        OWzx::GCodeExportService::ensureGcodeSuffix(QStringLiteral("%1_plate%2").arg(stem).arg(plateIndex + 1)));
-    // Batch 4A (post_process): per-plate scripts + SLIC3R_* env ride the job
-    // so the batch worker runs them on each exported copy (upstream
-    // finalize_gcode per exported file).
-    if (it->sliceInfo)
-    {
-      job.postProcessScripts = it->sliceInfo->postProcessScripts;
-      job.postProcessEnv = it->sliceInfo->postProcessEnv;
-    }
-    indexedJobs.append({plateIndex, job});
-  }
-
-  // Copy in plate order (plateResults_ is keyed by stable print identity, so
-  // its iteration order is not the plate order after a reorder). A
-  // deterministic order makes the partial-artifact set on a mid-batch
-  // failure deterministic too: plates before the failing one are exported,
-  // the failing and later plates are not.
-  std::stable_sort(indexedJobs.begin(), indexedJobs.end(),
-                   [](const QPair<int, OWzx::GCodePlateExportJob> &a,
-                      const QPair<int, OWzx::GCodePlateExportJob> &b) { return a.first < b.first; });
+  const auto protectedPaths = OWzx::ExportDestination::protectedPaths(projectService_);
   QList<OWzx::GCodePlateExportJob> jobs;
-  jobs.reserve(indexedJobs.size());
-  for (const auto &indexed : indexedJobs)
-    jobs.append(indexed.second);
-
-  if (brokenPlateIndex >= 0)
-  {
-    setExportStatus(State::Completed, progress_,
-                    QObject::tr("No G-code result for plate %1").arg(brokenPlateIndex + 1));
-    OWzx::GCodeExportService::logExportFailure(QStringLiteral("all"), QString{}, cleanDirectory, statusLabel_);
-    emit exportFailed(statusLabel_);
-    return false;
-  }
-
-  // Pre-validate every job synchronously so detectable failures (missing or
-  // empty source, directory/colliding/same-as-source target) are
-  // all-or-nothing: no plate file is created before the worker launches.
-  // Mid-copy I/O failures remain possible and stop the batch at the failing
-  // plate via exportFailed, with earlier plates already exported.
-  {
-    QStringList seenTargets;
-    QStringList existing;
-    QSet<QString> sources;
-    for (const auto &job : std::as_const(jobs))
-      sources.insert(OWzx::GCodeExportService::comparablePath(QFileInfo(job.sourceAbs)));
-    for (auto &job : jobs)
-    {
-      const QFileInfo srcInfo(job.sourceAbs);
-      const QFileInfo targetInfo(job.targetAbs);
-      QString reason;
-      if (!srcInfo.exists() || !srcInfo.isFile())
-        reason = QObject::tr("G-code source file does not exist");
-      else if (srcInfo.size() <= 0)
-        reason = QObject::tr("G-code source file is empty");
-      else if (targetInfo.exists() && targetInfo.isDir())
-        reason = QObject::tr("G-code export target is a directory");
-      else if (targetInfo.isSymLink() || sources.contains(OWzx::GCodeExportService::comparablePath(targetInfo)))
-        reason = QObject::tr("Choose a different G-code export path");
-      const QString comparableTarget = OWzx::GCodeExportService::comparablePath(targetInfo);
-      if (reason.isEmpty() && seenTargets.contains(comparableTarget))
-        reason = QObject::tr("G-code export targets collide");
-      seenTargets.append(comparableTarget);
-      job.replaceExisting = targetInfo.exists();
-      if (job.replaceExisting)
-        existing.append(targetInfo.absoluteFilePath());
-      if (!reason.isEmpty())
-      {
-        setExportStatus(State::Completed, progress_, reason);
-        OWzx::GCodeExportService::logExportFailure(
-            QStringLiteral("all"), job.sourceAbs, job.targetAbs, reason);
-        emit exportFailed(reason);
-        return false;
-      }
+  QStringList existing;
+  QMap<QString, OWzx::SliceFileVersion> replacements;
+  for (int index = 0; index < projectService_->plateCount(); ++index) {
+    const auto *result = resultForPlateIndex(index);
+    if (projectService_->isPlateLocked(index) || !projectService_->isPlatePrintable(index))
+      continue;
+    if (!result && projectService_->plateObjectCount(index) == 0)
+      continue;
+    QString error = exportBlockReason(index);
+    if (!error.isEmpty())
+      return fail(error);
+    OWzx::GCodePlateExportJob job;
+    job.sourceAbs = result->outputPath;
+    job.sourceVersion = result->sliceInfo->outputVersion;
+    job.outputOwner = result->outputOwner;
+    job.targetAbs = dir.absoluteFilePath(stem + QStringLiteral("_plate%1.gcode").arg(index + 1));
+    job.protectedPaths = protectedPaths;
+    job.postProcessScripts = result->sliceInfo->postProcessScripts;
+    job.postProcessEnv = result->sliceInfo->postProcessEnv;
+    job.replaceExisting = true;
+    if (!OWzx::GCodeExportService::prepareJob(job, error))
+      return fail(error);
+    if (job.destination.replacesFile()) {
+      existing.append(job.targetAbs);
+      replacements.insert(job.targetAbs, job.destination.approved);
     }
-    // A folder picker never confirms replacement of individual files.
-    // Recompute the complete collision set on each approval attempt.
-    if (!existing.isEmpty() && existing != approvedPaths) {
-      emit batchGcodeOverwriteRequested(dir.absolutePath(), baseName, existing);
-      return false;
-    }
+    jobs.append(std::move(job));
   }
 
   if (jobs.isEmpty())
-  {
-    setExportStatus(State::Completed, progress_, QObject::tr("No sliced plates to export"));
-    OWzx::GCodeExportService::logExportFailure(QStringLiteral("all"), QString{}, cleanDirectory, statusLabel_);
-    emit exportFailed(statusLabel_);
+    return fail(QObject::tr("No sliced plates to export"));
+
+  // A script may redirect its own output, but cannot take the name
+  // assigned to another plate even before that file has been created.
+  for (auto &job : jobs) {
+    if (job.postProcessScripts.isEmpty())
+      continue;
+    for (const auto &other : std::as_const(jobs))
+      if (other.targetAbs != job.targetAbs)
+        job.protectedPaths.append(other.targetAbs);
+  }
+
+  // A folder pick cannot approve individual files. Confirm again if the
+  // same name now refers to another file or its contents have changed.
+  if (!existing.isEmpty() && (existing != approvedPaths || replacements != pendingBatchReplacements_)) {
+    pendingBatchReplacements_ = replacements;
+    emit batchGcodeOverwriteRequested(dir.absolutePath(), baseName, existing);
     return false;
   }
+  pendingBatchReplacements_.clear();
 
   activeExportCancelFlag_ = std::make_shared<std::atomic_bool>(false);
   exportActive_ = true;
@@ -2057,9 +2072,9 @@ bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, 
         return;
       }
 
+      receiver->setExportStatus(State::Completed, 100, QObject::tr("Exported all sliced plates"));
       for (const QString &path : batch.exportedPaths)
         emit receiver->exportFinished(path);
-      receiver->setExportStatus(State::Completed, 100, QObject::tr("Exported all sliced plates"));
     }, Qt::QueuedConnection);
   });
 
@@ -2076,45 +2091,60 @@ void SliceService::setExportStatus(State state, int progress, const QString &lab
   emit sliceStateChanged();
 }
 
-bool SliceService::exportSourceToPath(const QString &sourcePath, const QString &targetPath, const QString &displayName,
-                                      std::shared_ptr<const OWzx::PlateSliceExportInfo> sliceInfo, bool replaceExisting)
+bool SliceService::exportSourceToPath(int plateIndex, const QString &targetPath, bool allowReplacement,
+                                      std::function<bool()> authorized, ExportCompletion done)
 {
-  const auto failExport = [this, &sourcePath, &targetPath](const QString &reason) {
-    if (!slicing() && !exportActive_)
-      setExportStatus(sliceState_, progress_, reason);
-    OWzx::GCodeExportService::logExportFailure(QStringLiteral("single"), sourcePath, targetPath, reason);
+  // A rejected second request has no terminal signal of its own. The
+  // first job still owns progress, status and completion.
+  if (!exportBusyReason().isEmpty())
+    return false;
+  const auto fail = [&](const QString &reason) {
+    OWzx::GCodeExportService::logExportFailure(QStringLiteral("single"), plateOutputPath(plateIndex), targetPath, reason);
+    setExportStatus(sliceState_, progress_, reason);
     emit exportFailed(reason);
     return false;
   };
+  QString error = exportBlockReason(plateIndex);
+  if (!error.isEmpty())
+    return fail(error);
+  const auto *result = resultForPlateIndex(plateIndex);
+  const auto checks = result->sliceInfo;
+  OWzx::GCodePlateExportJob job;
+  job.sourceAbs = result->outputPath;
+  job.sourceVersion = result->sliceInfo->outputVersion;
+  job.outputOwner = result->outputOwner;
+  job.targetAbs = OWzx::urlToLocalPath(targetPath);
+  job.replaceExisting = allowReplacement;
+  job.protectedPaths = OWzx::ExportDestination::protectedPaths(projectService_);
+  job.postProcessScripts = result->sliceInfo->postProcessScripts;
+  job.postProcessEnv = result->sliceInfo->postProcessEnv;
+  if (!OWzx::GCodeExportService::prepareJob(job, error))
+    return fail(error);
 
-  QString sourceAbs;
-  QString targetAbs;
-  qint64 totalBytes = 0;
-  QString validationError;
-  if (!OWzx::GCodeExportService::validateSingleExportPaths(
-          sourcePath, targetPath, &sourceAbs, &targetAbs, &totalBytes, &validationError))
-  {
-    return failExport(validationError);
-  }
-
-  if (slicing())
-    return failExport(QObject::tr("Cannot export while slicing"));
-  if (exportActive_)
-    return failExport(QObject::tr("A G-code export is already in progress"));
-
-  // exportStarted can synchronously invalidate the plate.
-  const auto outputOwner = retainOutput(sourcePath);
   activeExportCancelFlag_ = std::make_shared<std::atomic_bool>(false);
   exportActive_ = true;
   const quint64 generation = ++exportGeneration_;
   const QPointer<SliceService> receiver(this);
   const auto cancelFlag = activeExportCancelFlag_;
-
+  if (!allowReplacement) {
+    // A tool request can outlive its connection or the plate it addressed.
+    // GUI Save As deliberately retains the snapshot selected by the user.
+    auto stillCurrent = [receiver, plateIndex, id = result->resultId, guard = std::move(authorized)] {
+      if ((guard && !guard()) || !receiver)
+        return false;
+      const auto *current = receiver->resultForPlateIndex(plateIndex);
+      const auto *plates = receiver->projectService_ ? receiver->projectService_->plateListConst() : nullptr;
+      const auto *plate = plates ? plates->plate(plateIndex) : nullptr;
+      return current && current->resultId == id && plate && plate->isSliceResultReadyForPrint()
+          && plate->sliceOutputChecks() == current->sliceInfo.get();
+    };
+    job.canPublish = OWzx::ExportDestination::workerGuard(this, std::move(stillCurrent), cancelFlag);
+  }
   setExportStatus(State::Exporting, 0, QObject::tr("Exporting G-code"));
   emit exportStarted(statusLabel_);
 
-  exportCopyFuture_ = QtConcurrent::run([receiver, cancelFlag, sourceAbs, targetAbs, displayName, totalBytes, generation,
-                                         sliceInfo, outputOwner, replaceExisting]() {
+  exportCopyFuture_ = QtConcurrent::run([receiver, cancelFlag, job, generation, plateIndex, checks,
+                                         done = std::move(done)]() {
     const auto onProgress = [receiver](int percent) {
       if (!receiver)
         return;
@@ -2127,15 +2157,6 @@ bool SliceService::exportSourceToPath(const QString &sourcePath, const QString &
       }, Qt::QueuedConnection);
     };
 
-    OWzx::GCodePlateExportJob job;
-    job.sourceAbs = sourceAbs;
-    job.targetAbs = targetAbs;
-    job.replaceExisting = replaceExisting;
-    job.outputOwner = outputOwner;
-    if (sliceInfo) {
-      job.postProcessScripts = sliceInfo->postProcessScripts;
-      job.postProcessEnv = sliceInfo->postProcessEnv;
-    }
     const auto onScripts = [receiver]() {
       if (receiver)
         QMetaObject::invokeMethod(receiver, [receiver]() {
@@ -2146,43 +2167,32 @@ bool SliceService::exportSourceToPath(const QString &sourcePath, const QString &
         }, Qt::QueuedConnection);
     };
     const auto outcome = OWzx::GCodeExportService::copyGcodeChunked(
-        job, totalBytes, cancelFlag, onProgress, onScripts);
+        job, job.sourceVersion.size, cancelFlag, onProgress, onScripts);
     if (!receiver)
       return;
-    QMetaObject::invokeMethod(receiver, [receiver, outcome, sourceAbs, targetAbs, displayName, generation]() {
+    QMetaObject::invokeMethod(receiver, [receiver, outcome, generation, plateIndex, checks, done]() {
       if (!receiver || receiver->exportGeneration_ != generation)
         return;
-
       receiver->exportActive_ = false;
       receiver->activeExportCancelFlag_.reset();
-
-      if (outcome.cancelled)
-      {
-        receiver->setExportStatus(State::Cancelled, receiver->progress_, outcome.error);
-        OWzx::GCodeExportService::logExportFailure(QStringLiteral("single"), sourceAbs, targetAbs, outcome.error);
-        emit receiver->exportFailed(receiver->statusLabel());
-        return;
+      if (!outcome.ok) {
+        receiver->setExportStatus(outcome.cancelled ? State::Cancelled : State::Completed,
+                                  receiver->progress_, outcome.error);
+        emit receiver->exportFailed(outcome.error);
+      } else {
+        auto *plates = receiver->projectService_ ? receiver->projectService_->plateListMut() : nullptr;
+        auto *plate = plates ? plates->plate(plateIndex) : nullptr;
+        if (plate && plate->sliceOutputChecks() == checks.get())
+          plate->setPublishedSliceFile(outcome.finalVersion);
+        receiver->setExportStatus(State::Completed, 100,
+            QObject::tr("Exported: %1").arg(QFileInfo(outcome.finalPath).fileName()));
+        qInfo("[SliceService] export finished bytes=%lld", static_cast<long long>(outcome.finalBytes));
+        emit receiver->exportFinished(outcome.finalPath);
       }
-
-      if (!outcome.ok)
-      {
-        receiver->setExportStatus(State::Completed, receiver->progress_, outcome.error);
-        OWzx::GCodeExportService::logExportFailure(QStringLiteral("single"), sourceAbs, targetAbs, outcome.error);
-        emit receiver->exportFailed(receiver->statusLabel_);
-        return;
-      }
-
-      const QFileInfo finalInfo(outcome.finalPath);
-      const QString exportedName = finalInfo.fileName().isEmpty() ? displayName : finalInfo.fileName();
-      receiver->setExportStatus(State::Completed, 100, QObject::tr("Exported: %1").arg(exportedName));
-      qInfo("[SliceService] export finished source=%s target=%s bytes=%lld",
-            sourceAbs.toUtf8().constData(),
-            outcome.finalPath.toUtf8().constData(),
-            static_cast<long long>(outcome.finalBytes));
-      emit receiver->exportFinished(outcome.finalPath);
+      if (done)
+        done(outcome.ok, outcome.ok ? outcome.finalPath : outcome.error);
     }, Qt::QueuedConnection);
   });
-
   return true;
 }
 
@@ -2381,6 +2391,7 @@ void SliceService::removePlateResult(int plateIndex)
 
 void SliceService::invalidatePlateKey(int key)
 {
+  pendingBatchReplacements_.clear();
   if (key == lastOutcomeKey_)
     lastSliceOutcome_ = {};
   if (activeRequest_) {
@@ -2392,22 +2403,29 @@ void SliceService::invalidatePlateKey(int key)
   const int plateIndex = plateIndexForResultKey(key);
   if (plateIndex >= 0)
     setDomainResultValid(plateIndex, false);
-  if (!plateResults_.remove(key))
-    return;
-
-  const bool clearedOutput = activeResultKey_ == key;
+  const bool removed = plateResults_.remove(key);
+  const bool clearedOutput = removed && activeResultKey_ == key;
+  const bool resetProgress = clearedOutput && !slicing();
   if (clearedOutput) {
     setActiveResultKey(-1);
-    if (!slicing()) {
+    if (resetProgress) {
       progress_ = 0;
       sliceState_ = State::Idle;
       statusLabel_ = QStringLiteral("Waiting to slice");
-      emit progressChanged();
     }
-    publishPlateArtifacts();
   }
-  emit resultChanged();
+  const auto generation = sliceGeneration_;
+  // A pending preflight or a failed slice has no output to remove.
+  if (key >= 0)
+    emit sliceResultsInvalidated(key);
+  if (!removed || generation != sliceGeneration_)
+    return;
+  if (resetProgress)
+    emit progressChanged();
   if (clearedOutput)
+    publishPlateArtifacts();
+  emit resultChanged();
+  if (clearedOutput && !activeResult() && generation == sliceGeneration_)
     emit sliceResultCleared();
   emit stateChanged();
   emit sliceStateChanged();
@@ -2422,21 +2440,24 @@ bool SliceService::exportPlateCachedData(int plateIndex, const QString &dir, QSt
 {
   const int key = resultKeyForPlateIndex(plateIndex);
   const auto it = persistentSlices_.find(key);
-  if (it == persistentSlices_.end() || !it->second || !it->second->print)
+  if (it == persistentSlices_.end() || !it->second || !it->second->print
+      || !it->second->model || it->second->calibParamsApplied || !hasPlateResult(plateIndex)
+      || plateResultSource(plateIndex) != int(ResultSource::ModelSlice))
   {
     error = tr("No sliced result for plate %1").arg(plateIndex + 1);
     return false;
   }
-  // export_cached_data creates only the leaf plate directory.
-  QDir().mkpath(QFileInfo(dir).absolutePath());
-  const int ret = it->second->print->export_cached_data(QDir(dir).absolutePath().toStdString(), false);
-  if (ret != 0)
-  {
-    error = tr("export_cached_data failed for plate %1 (code %2)").arg(plateIndex + 1).arg(ret);
-    return false;
+  try {
+    if (!dir.trimmed().isEmpty() && OWzx::SliceDataCache::store(
+            QDir(dir), *it->second, OWzx::ExportDestination::protectedPaths(projectService_))) {
+      error.clear();
+      return true;
+    }
+  } catch (const std::exception &) {
+    // Filesystem and archive errors follow the same CLI failure path.
   }
-  error.clear();
-  return true;
+  error = tr("Could not write verified slice data for plate %1 to %2").arg(plateIndex + 1).arg(dir);
+  return false;
 }
 
 void SliceService::setCalibParams(int mode, double start, double end, double step,

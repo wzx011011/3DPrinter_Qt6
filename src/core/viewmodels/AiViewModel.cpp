@@ -450,7 +450,7 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service,
   // The CAD sandbox finished while the target plate already had models: the
   // runtime path staged the build (the plate, selection and camera stay
   // untouched) and AiViewModel inserts a kind:"cad_stage" confirmation card
-  // with three actions (place here / new plate / dismiss).
+  // with three actions (original plate / new plate / dismiss).
   if (OWzx::CadParametricService *cad = cadParametricService()) {
     connect(cad, &OWzx::CadParametricService::buildStaged, this,
             [this](const QString &stagedId, const QVariantMap &card) {
@@ -461,6 +461,16 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service,
               entry.insert(QStringLiteral("stagedId"), stagedId);
               entry.insert(QStringLiteral("stagedState"), QStringLiteral("pending"));
               appendEntry(entry);
+            });
+    connect(cad, &OWzx::CadParametricService::stagedTargetChanged, this,
+            [this](const QString &stagedId, int index) {
+              const int row = rowOfCard(QStringLiteral("cad_stage"), QStringLiteral("stagedId"), stagedId);
+              if (row < 0)
+                return;
+              auto entry = messageModel_.entryAt(row);
+              entry.insert(QStringLiteral("targetPlateIndex"), index);
+              patchEntry(row, entry, {AiMessageListModel::EntryRole});
+              emit messagesChanged();
             });
     connect(cad, &OWzx::CadParametricService::stagedBuildResolved, this,
             [this](const QString &stagedId, const QString &resolution) {

@@ -2,15 +2,21 @@
 // with libslic3r headers.
 #include <libslic3r/Preset.hpp>
 #include <libslic3r/PrintConfig.hpp>
+#include <libslic3r/FilamentMixer.hpp>
+#include <libslic3r/Model.hpp>
 
 #include "SliceConfigBuilder.h"
 #include "FilamentFlushConfig.h"
 #include "core/util/PrintableArea.h"
 #include "core/util/ProjectConfigOverlay.h"
 
+#include <QCoreApplication>
+
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -333,7 +339,10 @@ void SliceConfigBuilder::injectPresetConfig(Slic3r::DynamicPrintConfig &config,
       if (opt->type() == Slic3r::coBools || opt->type() == Slic3r::coBool)
         scalar = owzx::projectBoolValues(scalar);
       const std::string strVal = scalar.toStdString();
-      if (!strVal.empty())
+      if (strVal.empty() && value.typeId() == QMetaType::QString && !value.isNull() &&
+          opt->type() == Slic3r::coString && it.key().endsWith(QLatin1String("_gcode")))
+        static_cast<Slic3r::ConfigOptionString *>(opt)->value.clear();
+      else if (!strVal.empty())
       {
         try
         {
@@ -591,6 +600,9 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
 {
   auto config = buildFilamentBase(inputs);
 
+  // Merge full per-plate overrides on top of preset config.
+  applyPlateConfig(config, inputs.plateDynamicConfig ? &*inputs.plateDynamicConfig : nullptr);
+
   // v2.5.3 B4 (混色): the 7 project-level mixed-filament keys ride into the
   // engine config as typed per-slot vectors, sized to the slot count with
   // the upstream resize_mixed_filament_metadata defaults (PrintConfig.cpp
@@ -598,11 +610,10 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
   // shape in DynamicPrintConfig::validate (PrintConfig.cpp:12698-12714) and
   // resolves the virtual slots to physical extruders at slicing time
   // (PrintApply.cpp:1335 expand_mixed_filaments / ToolOrdering::resolve_mixed).
+  // Recipes follow the project's slot order. A stale plate snapshot must
+  // never replace them. The process switch and minimum remain plate-local.
   writeMixedFilamentKeys(config, inputs.mixedFilamentConfig,
                          inputs.filamentSlotValues.size());
-
-  // Merge full per-plate overrides on top of preset config.
-  applyPlateConfig(config, inputs.plateDynamicConfig ? &*inputs.plateDynamicConfig : nullptr);
 
   // Per-plate filament mapping (upstream Plater.cpp:11431-11440): concrete
   // per-plate filament_map_mode and authored filament_map override global
@@ -828,6 +839,165 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
     ensureFilamentFlushConfig(config, int(colours->size()));
   }
   return config;
+}
+
+// Conservative union, before Print::apply creates the effective regions.
+// Include inherited selectors, modifiers and paint without expanding meshes.
+static std::set<unsigned> plateFilamentReferences(const Slic3r::DynamicPrintConfig &config,
+                                                  const Slic3r::Model &model)
+{
+  std::set<unsigned> used;
+  const auto add = [&](int id) {
+    if (id > 0)
+      used.insert(unsigned(id - 1));
+  };
+  const auto roles = [&](const Slic3r::DynamicPrintConfig &source) {
+    for (const char *key : {"extruder", "outer_wall_filament_id", "inner_wall_filament_id",
+                            "sparse_infill_filament_id", "internal_solid_filament_id",
+                            "top_surface_filament_id", "bottom_surface_filament_id"})
+      if (const auto *option = source.option(key))
+        add(option->getInt());
+  };
+  roles(config);
+  if (config.opt_bool("enable_prime_tower"))
+    add(config.opt_int("wipe_tower_filament"));
+  for (const auto *object : model.objects)
+  {
+    if (!object || std::none_of(object->instances.begin(), object->instances.end(),
+                                [](const auto *inst) { return inst && inst->is_printable(); }))
+      continue;
+    roles(object->config.get());
+    const auto effective = [&](const char *key) {
+      const auto *local = object->config.option(key);
+      return local ? local : config.option(key);
+    };
+    if (effective("enable_support")->getBool() || effective("enforce_support_layers")->getInt() > 0
+        || effective("raft_layers")->getInt() > 0)
+    {
+      add(effective("support_filament")->getInt());
+      add(effective("support_interface_filament")->getInt());
+    }
+    for (const auto &range : object->layer_config_ranges)
+      roles(range.second.get());
+    for (const auto *volume : object->volumes)
+    {
+      if (!volume || (!volume->is_model_part() && !volume->is_modifier()))
+        continue;
+      roles(volume->config.get());
+      add(volume->extruder_id());
+      if (!volume->material_id().empty() && volume->material())
+        roles(volume->material()->config.get());
+      for (size_t id : volume->get_extruders_from_multi_material_painting())
+        used.insert(unsigned(id));
+    }
+  }
+  if (auto it = model.plates_custom_gcodes.find(model.curr_plate_index); it != model.plates_custom_gcodes.end())
+    for (const auto &item : it->second.gcodes)
+      if (item.type == Slic3r::CustomGCode::Type::ToolChange)
+        add(item.extruder);
+  return used;
+}
+
+void SliceConfigBuilder::preparePlateMixes(Slic3r::DynamicPrintConfig &config,
+                                           const SliceConfigInputs &inputs, const Slic3r::Model &model)
+{
+  auto *flags = config.option<Slic3r::ConfigOptionBools>("filament_is_mixed");
+  if (!flags || !Slic3r::has_any_mixed_filament(flags->values))
+    return;
+  const auto &mixed = flags->values;
+  const auto &components = config.option<Slic3r::ConfigOptionStrings>("filament_mixed_components")->values;
+  const auto used = plateFilamentReferences(config, model);
+  const size_t physical = size_t(std::count(mixed.begin(), mixed.end(), 0));
+  const auto invalid = Slic3r::check_mixed_filament_integrity(mixed, components, physical);
+  for (size_t index : invalid)
+    if (used.count(unsigned(index)))
+      throw std::runtime_error("filament_mixed_components: " + QCoreApplication::translate(
+          "SlicerEngine", "Mixed filament %1 has a missing component. Reselect its physical filaments.")
+          .arg(index + 1).toStdString());
+
+  // A deleted component is retained as ID 0 in the project. Exclude only
+  // dormant broken rows in this job. Never renumber slots, change a reference
+  // to another virtual filament into a physical one, or skip config.validate().
+  if (!invalid.empty())
+  {
+    std::set<unsigned> referenced;
+    for (size_t i = 0; i < mixed.size() && i < components.size(); ++i)
+      if (mixed[i])
+        for (unsigned id : Slic3r::parse_mixed_components(components[i]))
+          if (id > 0)
+            referenced.insert(id - 1);
+    for (size_t index : invalid)
+    {
+      // Only a missing reference is local to this plate. Preserve malformed
+      // lists for the engine's strict validation, even when the slot is idle.
+      if (referenced.count(unsigned(index)) || index >= components.size())
+        continue;
+      const auto ids = Slic3r::parse_mixed_components(components[index]);
+      if (std::none_of(ids.begin(), ids.end(), [physical](unsigned id) { return id == 0 || id > physical; }))
+        continue;
+      for (const char *key : {"filament_is_mixed", "filament_mixed_gradient", "filament_mixed_gradient_per_part"})
+        if (auto *column = config.option<Slic3r::ConfigOptionBools>(key); column && index < column->size())
+          column->values[index] = 0;
+      for (const char *key : {"filament_mixed_components", "filament_mixed_sublayer_ratios",
+                              "filament_mixed_gradient_range", "filament_mixed_gradient_curve"})
+        if (auto *column = config.option<Slic3r::ConfigOptionStrings>(key); column && index < column->size())
+          column->values[index].clear();
+    }
+  }
+  if (std::none_of(used.begin(), used.end(), [&](unsigned id) { return id < mixed.size() && mixed[id]; }))
+    return;
+
+  const auto &nozzles = config.option<Slic3r::ConfigOptionFloats>("nozzle_diameter")->values;
+  const auto supplied = [&](const char *key) {
+    return inputs.mergedPresetConfig.contains(QString::fromLatin1(key))
+        || (inputs.plateDynamicConfig && inputs.plateDynamicConfig->has(key));
+  };
+  // The upstream SEMM option defaults to true, and multicolor_method may
+  // have been synthesized for a G-code template. Neither proves hardware.
+  const bool canChange = inputs.isBblPrinter || config.opt_bool("manual_filament_change")
+      || (supplied("single_extruder_multi_material") && config.opt_bool("single_extruder_multi_material"))
+      || (supplied("multicolor_method") && config.opt_bool("multicolor_method"));
+  const auto tools = Slic3r::expand_mixed_filaments({used.begin(), used.end()}, mixed, components);
+  // Defer raw slot-index bounds when an explicit filament_map or auto mode
+  // can map distinct used physical filaments onto available nozzles.
+  const bool autoMap = Slic3r::is_auto_filament_map_mode(config.opt_enum<Slic3r::FilamentMapMode>("filament_map_mode"));
+  if (nozzles.empty() || (!canChange && tools.size() > nozzles.size()))
+    throw std::runtime_error("filament_map: " + QCoreApplication::translate(
+        "SlicerEngine", "Select a multi-material printer or configure manual filament changes.").toStdString());
+
+  // The normal builder pads and clamps maps for older projects. A manual
+  // assignment to a missing nozzle must not silently reroute a mixed print.
+  if (autoMap)
+    return;
+  const std::vector<int> *authored = &inputs.plateFilamentMaps;
+  Slic3r::DynamicPrintConfig preset;
+  if (authored->empty())
+  {
+    const auto *plateMap = inputs.plateDynamicConfig
+        ? inputs.plateDynamicConfig->option<Slic3r::ConfigOptionInts>("filament_map") : nullptr;
+    if (plateMap)
+      authored = &plateMap->values;
+    else if (const auto it = inputs.mergedPresetConfig.constFind(QStringLiteral("filament_map"));
+             it != inputs.mergedPresetConfig.cend())
+    {
+      preset.option("filament_map", true);
+      injectPresetConfig(preset, {{it.key(), it.value()}});
+      authored = &preset.option<Slic3r::ConfigOptionInts>("filament_map")->values;
+    }
+  }
+  if (!authored->empty())
+  {
+    std::set<int> assigned;
+    for (unsigned id : tools)
+    {
+      if (id >= authored->size() && nozzles.size() == 1 && canChange)
+        continue;
+      if (id >= authored->size() || authored->at(id) < 1 || size_t(authored->at(id)) > nozzles.size()
+          || (!canChange && !assigned.insert(authored->at(id)).second))
+        throw std::runtime_error("filament_map: " + QCoreApplication::translate(
+            "SlicerEngine", "Assign an available nozzle to filament %1.").arg(id + 1).toStdString());
+    }
+  }
 }
 
 } // namespace OWzx

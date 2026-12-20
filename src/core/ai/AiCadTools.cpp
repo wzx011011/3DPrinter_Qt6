@@ -54,7 +54,7 @@ void AppToolRegistry::registerCadTools() {
     return snap.toMetadataJson();
   };
 
-  // Shared import tail of cad_build_parametric (synchronous MCP path AND the
+  // Shared import tail of cad_build_parametric (synchronous direct calls and the
   // async runtime path on an empty plate): import onto the plate, cross-check
   // open edges via libslic3r, register the parametric record (auto-starts the
   // step-by-step timeline replay) and attach the 4-view visual inspection.
@@ -248,8 +248,7 @@ void AppToolRegistry::registerCadTools() {
                   numberProp(QStringLiteral("STL linear tessellation tolerance in mm (default 0.005)"))}},
                 {QStringLiteral("script")}),
       false,
-      // Synchronous execute (MCP transport / headless): sandbox on the GUI
-      // thread, always imports — the historical contract, unchanged.
+      // Synchronous headless execution always imports the finished model.
       [this, validateCadBuildArgs, importFinishedBuild](const QJsonObject &args) -> AppToolResult {
         ValidatedCadBuildArgs parsed;
         if (const auto err = validateCadBuildArgs(args, &parsed))
@@ -270,15 +269,14 @@ void AppToolRegistry::registerCadTools() {
         res.data.insert(QStringLiteral("staged"), false);
         return res;
       },
-      // Async handler (NativeAiAgentRuntime): the sandbox subprocess runs on
+      // Async handler (native chat and MCP): the sandbox subprocess runs on
       // the global thread pool via executeScriptAsync, so the GUI thread
       // never freezes while build123d / Three.js + Manifold3D works; the
       // completion (and `done`) is delivered back on the GUI thread by the
-      // service's QMetaObject::invokeMethod hop. The registry liveness flag
-      // drops the completion cleanly if the registry died while the sandbox
-      // ran (the runtime-side token guard covers cancelTurn/stop).
+      // service's QMetaObject::invokeMethod hop. Guard the commit itself;
+      // checking only done() would still allow a stale import or staging.
       [this, validateCadBuildArgs, resolveFinishedBuild](
-          const QJsonObject &args, std::function<void(AppToolResult)> done) {
+          const QJsonObject &args, std::function<void(AppToolResult)> done, ToolCallGuard guard) {
         ValidatedCadBuildArgs parsed;
         if (const auto err = validateCadBuildArgs(args, &parsed)) {
           done(AppToolResult::failure(*err));
@@ -296,13 +294,17 @@ void AppToolRegistry::registerCadTools() {
         parsed.plateCountAtDispatch = project_->plateCount();
         parsed.modelCountAtDispatch = project_->modelCount();
         parsed.plateObjectCountAtDispatch = project_->plateObjectCount(parsed.plate);
-        const std::shared_ptr<std::atomic_bool> alive = registryAliveFlag();
         cad_->executeScriptAsync(
             parsed.script, parsed.name, parsed.overrides, parsed.stlTol, 0.1,
             false, parsed.engine,
-            [this, alive, resolveFinishedBuild, done, parsed](const CadBuildResult &buildRes) {
-              if (!alive->load(std::memory_order_acquire))
+            [guard, resolveFinishedBuild, done, parsed, project = QPointer(project_),
+             editor = QPointer(editor_)](const CadBuildResult &buildRes) {
+              if (!guard())
                 return;
+              if (!project || !editor) {
+                done(AppToolResult::failure(QStringLiteral("CAD workspace unavailable")));
+                return;
+              }
               done(resolveFinishedBuild(buildRes, parsed.script, parsed.plate,
                                         parsed));
             });
@@ -436,11 +438,11 @@ void AppToolRegistry::registerCadTools() {
             rec.script, rec.name, merged, 0.005, 0.1, false, rec.engine);
         return applyCadUpdate(rec, objIdx, buildRes);
       },
-      // Async handler (NativeAiAgentRuntime): the PARAMS rebuild re-runs the
+      // Async handler (native chat and MCP): the PARAMS rebuild re-runs the
       // sandbox subprocess off the GUI thread; the in-place mesh apply happens
-      // in the GUI-thread completion, guarded by the registry liveness flag.
+      // in the GUI-thread completion, only while this request is active.
       [this, applyCadUpdate, validateCadUpdateArgs](
-          const QJsonObject &args, std::function<void(AppToolResult)> done) {
+          const QJsonObject &args, std::function<void(AppToolResult)> done, ToolCallGuard guard) {
         CadParametricRecord rec;
         int objIdx = -1;
         QVariantMap merged;
@@ -459,13 +461,17 @@ void AppToolRegistry::registerCadTools() {
             (objIdx >= 0 && objIdx < project_->modelCount())
                 ? project_->objectStableId(objIdx)
                 : 0;
-        const std::shared_ptr<std::atomic_bool> alive = registryAliveFlag();
         cad_->executeScriptAsync(
             rec.script, rec.name, merged, 0.005, 0.1, false, rec.engine,
-            [this, alive, applyCadUpdate, rec, objIdx, cadEpochAtDispatch,
-             sceneSidAtDispatch, done](const CadBuildResult &buildRes) {
-              if (!alive->load(std::memory_order_acquire))
+            [this, guard, applyCadUpdate, rec, objIdx, cadEpochAtDispatch, target = cad_->editGuard(rec),
+             sceneSidAtDispatch, done, project = QPointer(project_),
+             editor = QPointer(editor_)](const CadBuildResult &buildRes) {
+              if (!guard())
                 return;
+              if (!project || !editor) {
+                done(AppToolResult::failure(QStringLiteral("CAD workspace unavailable")));
+                return;
+              }
               if (cad_->projectEpoch() != cadEpochAtDispatch) {
                 done(AppToolResult::failure(QStringLiteral(
                     "Project changed while the parametric recompute was "
@@ -483,8 +489,16 @@ void AppToolRegistry::registerCadTools() {
                         .arg(objIdx)));
                 return;
               }
-              done(applyCadUpdate(rec, objIdx, buildRes));
-            });
+              const auto current = cad_->recordByCadId(rec.cadId);
+              if (!target() || !current || current->revision != rec.revision || current->stableId != rec.stableId
+                  || cad_->resolveObjectIndex(*current) != objIdx) {
+                done(AppToolResult::failure(QStringLiteral("Parametric record changed during recompute")));
+                return;
+              }
+              auto ready = buildRes;
+              ready.canCommit = [guard, target] { return guard() && target(); };
+              done(applyCadUpdate(rec, objIdx, ready));
+            }, true);
       }});
 
   tools_.push_back(AppTool{

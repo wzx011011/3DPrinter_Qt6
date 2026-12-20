@@ -651,6 +651,10 @@ Paramètres → Réseau → LAN Accès Code</translation>
             <source>确定要删除选中的对象吗？可通过撤销（%1）恢复。</source>
             <translation>Supprimer les objets sélectionnés ? Cette action peut être annulée (%1).</translation>
         </message>
+        <message>
+            <source>多色涂装</source>
+            <translation>Peinture multicolore</translation>
+        </message>
     </context>
     <context>
         <name>BBLTopbar</name>
@@ -1470,7 +1474,7 @@ Paramètres → Réseau → LAN Accès Code</translation>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendContext.cpp" line="602" />
             <source>导入失败</source>
-            <translation>Importer échec</translation>
+            <translation>Échec de l’importation</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendContext.cpp" line="671" />
@@ -1868,6 +1872,10 @@ Paramètres → Réseau → LAN Accès Code</translation>
         <message>
             <source>无法确认 %1 条 CAD 记录对应的对象。已保留模型，未恢复这些记录的参数。</source>
             <translation>Impossible d’associer %1 enregistrements CAO à des objets. Les modèles ont été conservés sans ces paramètres.</translation>
+        </message>
+        <message>
+            <source>未能打开 G-code 预览，请检查文件和当前工程后重试</source>
+            <translation>Impossible d’ouvrir l’aperçu du G-code. Vérifiez le fichier et le projet en cours, puis réessayez.</translation>
         </message>
     </context>
     <context>
@@ -4389,6 +4397,34 @@ Activez les options nécessaires dans Paramètres de l’imprimante → Capacit�
             <source>AI 切片助手</source>
             <translation>Assistant IA de tranchage</translation>
         </message>
+        <message>
+            <source>放入后自动播放 %1 个建模步骤</source>
+            <translation>Lire les %1 étapes de modélisation après le placement</translation>
+        </message>
+        <message>
+            <source>原打印盘空间不足时，将新开一盘。</source>
+            <translation>Si l’espace manque, un plateau sera ajouté.</translation>
+        </message>
+        <message>
+            <source>原打印盘已删除，可放入新盘或暂不放入。</source>
+            <translation>Le plateau d’origine a été supprimé. Choisissez un nouveau plateau ou attendez.</translation>
+        </message>
+        <message>
+            <source>放入原打印盘（第 %1 盘）</source>
+            <translation>Placer sur le plateau d’origine (%1)</translation>
+        </message>
+        <message>
+            <source>放入新打印盘</source>
+            <translation>Placer sur un nouveau plateau</translation>
+        </message>
+        <message>
+            <source>已放入原打印盘</source>
+            <translation>Placé sur le plateau d’origine</translation>
+        </message>
+        <message>
+            <source>暂存模型已失效</source>
+            <translation>Le modèle en attente n’est plus valide</translation>
+        </message>
     </context>
     <context>
         <name>CloneDialog</name>
@@ -4735,6 +4771,18 @@ Activez les options nécessaires dans Paramètres de l’imprimante → Capacit�
         <message>
             <source>覆盖当前耗材预设前，请先保存或放弃未保存的修改。</source>
             <translation>Enregistrez ou abandonnez vos modifications avant d’écraser le préréglage de filament actuel.</translation>
+        </message>
+        <message>
+            <source>混色槽已更改，请重新打开编辑器。</source>
+            <translation>L’emplacement du mélange a changé. Rouvrez l’éditeur.</translation>
+        </message>
+        <message>
+            <source>可涂装槽已满，请先移除未使用的耗材。</source>
+            <translation>Tous les emplacements de peinture sont pris. Retirez les filaments inutilisés.</translation>
+        </message>
+        <message>
+            <source>请选择不同的有效实体耗材。</source>
+            <translation>Choisissez des filaments physiques valides et distincts.</translation>
         </message>
     </context>
     <context>
@@ -6512,17 +6560,17 @@ Note: buse température, plateau température et max volumetric vitesse signific
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/editor/EditorObjectActions.cpp" line="1033" />
             <source>Dropped %1 file(s) imported</source>
-            <translation>Dropped %1 fichier(s) imported</translation>
+            <translation>Fichiers importés par glisser-déposer (%1)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/editor/EditorObjectActions.cpp" line="1067" />
             <source>Imported %1 of %2 file(s); skipped %3</source>
-            <translation>Imported %1 de %2 fichier(s); skipped %3</translation>
+            <translation>Fichiers importés (%1 sur %2) · Ignorés (%3)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/editor/EditorObjectActions.cpp" line="1068" />
             <source>Imported %1 file(s)</source>
-            <translation>Imported %1 fichier(s)</translation>
+            <translation>Fichiers importés (%1)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/editor/EditorObjectActions.cpp" line="1197" />
@@ -7045,6 +7093,70 @@ Note: buse température, plateau température et max volumetric vitesse signific
         <message>
             <source>Move objects</source>
             <translation>Déplacer les objets</translation>
+        </message>
+        <message>
+            <source>Some painting was removed during repair.</source>
+            <translation>La réparation a supprimé une partie de la peinture.</translation>
+        </message>
+        <message>
+            <source>添加配方所需实体耗材</source>
+            <translation>Ajouter les filaments requis</translation>
+        </message>
+        <message>
+            <source>保留未涂色</source>
+            <translation>Ne pas peindre</translation>
+        </message>
+        <message>
+            <source>新增同色实体耗材</source>
+            <translation>Ajouter un filament de même couleur</translation>
+        </message>
+        <message>
+            <source>%1 · 混色</source>
+            <translation>%1 · Mélange</translation>
+        </message>
+        <message>
+            <source>%1 · %2</source>
+            <translation>%1 · %2</translation>
+        </message>
+        <message>
+            <source>正在加载...</source>
+            <translation>Chargement…</translation>
+        </message>
+        <message>
+            <source>模型已更改，无法应用 OBJ 颜色。</source>
+            <translation>Le modèle a changé. Impossible d’appliquer les couleurs OBJ.</translation>
+        </message>
+        <message>
+            <source>最多还可新增 %1 个可涂色耗材。请重新分配颜色。</source>
+            <translation>Il reste %1 emplacements de peinture. Réaffectez les couleurs.</translation>
+        </message>
+        <message>
+            <source>新增后混色槽将超出可涂色范围（1–%1）。</source>
+            <translation>Cet ajout placerait un mélange hors des emplacements 1 à %1.</translation>
+        </message>
+        <message>
+            <source>耗材已更改。请重置后重新分配。</source>
+            <translation>Filaments modifiés. Réinitialisez et réaffectez les couleurs.</translation>
+        </message>
+        <message>
+            <source>工程正在读写，请稍后重试。</source>
+            <translation>Lecture ou écriture en cours. Réessayez plus tard.</translation>
+        </message>
+        <message>
+            <source>分配 OBJ 颜色</source>
+            <translation>Affecter les couleurs OBJ</translation>
+        </message>
+        <message>
+            <source>无法分配颜色。请检查涂装和耗材槽位后重试。</source>
+            <translation>Affectation impossible. Vérifiez la peinture et les emplacements, puis réessayez.</translation>
+        </message>
+        <message>
+            <source>曲面混色</source>
+            <translation>Mélange de surface</translation>
+        </message>
+        <message>
+            <source>添加混色色卡</source>
+            <translation>Ajouter un échantillon de mélange</translation>
         </message>
     </context>
     <context>
@@ -8966,6 +9078,10 @@ Deleting il va break those components et mark le mélangé rows comme invalid. C
             <source>添加或移除耗材</source>
             <translation>Ajouter ou retirer des filaments</translation>
         </message>
+        <message>
+            <source>拆解颜色…</source>
+            <translation>Décomposer la couleur…</translation>
+        </message>
     </context>
     <context>
         <name>Legend</name>
@@ -9113,6 +9229,90 @@ Deleting il va break those components et mark le mélangé rows comme invalid. C
             <source>点击添加锚点 · 拖动编辑 · 双击删除</source>
             <translation>Cliquer à ajouter un anchor · drag à modifier · double-click à retirer</translation>
         </message>
+        <message>
+            <source>编辑混色耗材 %1</source>
+            <translation>Modifier le mélange %1</translation>
+        </message>
+        <message>
+            <source>拆解耗材 %1 的颜色</source>
+            <translation>Décomposer la couleur du filament %1</translation>
+        </message>
+        <message>
+            <source>调色与混色耗材</source>
+            <translation>Mélange de couleurs et de filaments</translation>
+        </message>
+        <message>
+            <source>正在读取本地色表…</source>
+            <translation>Chargement du nuancier local…</translation>
+        </message>
+        <message>
+            <source>预测色 %1  %2</source>
+            <translation>Couleur prévue %1  %2</translation>
+        </message>
+        <message>
+            <source>预测色</source>
+            <translation>Couleur prévue</translation>
+        </message>
+        <message>
+            <source>请选择组分或输入目标色</source>
+            <translation>Choisissez les composants ou indiquez une couleur cible</translation>
+        </message>
+        <message>
+            <source>重新加载色表</source>
+            <translation>Recharger le nuancier</translation>
+        </message>
+        <message>
+            <source>组分与比例</source>
+            <translation>Composants et proportions</translation>
+        </message>
+        <message>
+            <source>双色</source>
+            <translation>Deux couleurs</translation>
+        </message>
+        <message>
+            <source>三色</source>
+            <translation>Trois couleurs</translation>
+        </message>
+        <message>
+            <source>兼容编辑 · 保留原组分和低比例。选择双色或三色会重新分配比例。</source>
+            <translation>Le mode compatible conserve les composants et les faibles proportions. Choisir deux ou trois couleurs répartit à nouveau les proportions.</translation>
+        </message>
+        <message>
+            <source> 原配比 %1</source>
+            <translation> Proportion initiale %1</translation>
+        </message>
+        <message>
+            <source>组分 %1</source>
+            <translation>Composant %1</translation>
+        </message>
+        <message>
+            <source>组分 %1 的比例</source>
+            <translation>Proportion du composant %1</translation>
+        </message>
+        <message>
+            <source>按高度渐变</source>
+            <translation>Dégradé en hauteur</translation>
+        </message>
+        <message>
+            <source>使用耗材 %1</source>
+            <translation>Utiliser le filament %1</translation>
+        </message>
+        <message>
+            <source>保存配方</source>
+            <translation>Enregistrer la formule</translation>
+        </message>
+        <message>
+            <source>添加混色耗材</source>
+            <translation>Ajouter un mélange</translation>
+        </message>
+        <message>
+            <source>曲面与色卡</source>
+            <translation>Surfaces et échantillons</translation>
+        </message>
+        <message>
+            <source>返回配方</source>
+            <translation>Retour à la recette</translation>
+        </message>
     </context>
     <context>
         <name>MixedFilamentSection</name>
@@ -9161,6 +9361,14 @@ Deleting il va break those components et mark le mélangé rows comme invalid. C
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/MixedFilamentSection.qml" line="226" />
             <source>移除混色耗材丝</source>
             <translation>Supprimer le filament mélangé</translation>
+        </message>
+        <message>
+            <source>调色与混色耗材</source>
+            <translation>Mélange de couleurs et de filaments</translation>
+        </message>
+        <message>
+            <source>添加同材质实体卷，或按目标色查找所需卷</source>
+            <translation>Ajoutez une bobine du même matériau ou cherchez par couleur cible</translation>
         </message>
     </context>
     <context>
@@ -11068,6 +11276,74 @@ Le charger non pas comme objets séparés mais comme un seul objet à plusieurs 
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ObjColorDialog.qml" line="173" />
             <source>确定</source>
             <translation>OK</translation>
+        </message>
+        <message>
+            <source>分配 OBJ 颜色</source>
+            <translation>Affecter les couleurs OBJ</translation>
+        </message>
+        <message>
+            <source>%1 个部件 · %2 种颜色</source>
+            <translation>%1 pièces · %2 couleurs</translation>
+        </message>
+        <message>
+            <source>%1 · %2 种颜色</source>
+            <translation>%1 · %2 couleurs</translation>
+        </message>
+        <message>
+            <source>颜色上限</source>
+            <translation>Limite de couleurs</translation>
+        </message>
+        <message>
+            <source>匹配现有耗材</source>
+            <translation>Associer aux filaments</translation>
+        </message>
+        <message>
+            <source>按色差为每一行选择最接近的项目耗材</source>
+            <translation>Choisir pour chaque ligne le filament du projet avec le plus faible écart de couleur</translation>
+        </message>
+        <message>
+            <source>重置</source>
+            <translation>Réinitialiser</translation>
+        </message>
+        <message>
+            <source>模型颜色</source>
+            <translation>Couleur du modèle</translation>
+        </message>
+        <message>
+            <source>打印耗材</source>
+            <translation>Filament d’impression</translation>
+        </message>
+        <message>
+            <source>颜色 %1 的打印耗材</source>
+            <translation>Filament pour la couleur %1</translation>
+        </message>
+        <message>
+            <source>调色</source>
+            <translation>Mélanger</translation>
+        </message>
+        <message>
+            <source>为 %1 调色</source>
+            <translation>Mélanger pour %1</translation>
+        </message>
+        <message>
+            <source>%1 个三角面没有颜色或缺少材质，将保留未涂色状态。</source>
+            <translation>%1 triangles sans couleur ou matériau resteront sans peinture.</translation>
+        </message>
+        <message>
+            <source>正在生成面涂装…</source>
+            <translation>Peinture des faces en cours…</translation>
+        </message>
+        <message>
+            <source>应用时新增 %1 个项目耗材，沿用首个实体耗材的预设。请核对实际装料。</source>
+            <translation>L’application ajoute %1 filaments au projet avec le profil de la première bobine. Vérifiez les bobines chargées.</translation>
+        </message>
+        <message>
+            <source>取消将保留模型，不应用颜色分配。</source>
+            <translation>Annuler conserve le modèle sans appliquer les couleurs.</translation>
+        </message>
+        <message>
+            <source>应用涂装</source>
+            <translation>Appliquer la peinture</translation>
         </message>
     </context>
     <context>
@@ -14124,6 +14400,18 @@ Ce discards ce préréglage's overrides et utilise le global configuration.</tra
             <source>否</source>
             <translation>Aucun</translation>
         </message>
+        <message>
+            <source>修复模型</source>
+            <translation>Réparer le modèle</translation>
+        </message>
+        <message>
+            <source>正在修复网格...</source>
+            <translation>Réparation du maillage…</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>Annuler</translation>
+        </message>
     </context>
     <context>
         <name>PrepareEmbossAndTextPanels</name>
@@ -16289,6 +16577,22 @@ Ce discards ce préréglage's overrides et utilise le global configuration.</tra
             <source>确定要清除当前对象的全部多色分段数据吗？可通过撤销（Ctrl+Z）恢复。</source>
             <translation>Effacer toutes les données de segments multicolores de l'objet actuel ? Cette action peut être annulée (Ctrl+Z).</translation>
         </message>
+        <message>
+            <source>涂装耗材 %1</source>
+            <translation>Filament de peinture %1</translation>
+        </message>
+        <message>
+            <source>耗材缺失或不匹配。点击修复混色。</source>
+            <translation>Filament absent ou incompatible. Cliquez pour corriger le mélange.</translation>
+        </message>
+        <message>
+            <source>调色</source>
+            <translation>Mélanger</translation>
+        </message>
+        <message>
+            <source>编辑混色</source>
+            <translation>Modifier le mélange</translation>
+        </message>
     </context>
     <context>
         <name>PreparePlateDialogs</name>
@@ -18150,6 +18454,14 @@ Note: après closing ce boîte de dialogue, le newly modifié préréglage va ê
             <source>压力前进</source>
             <translation>Pressure Advance</translation>
         </message>
+        <message>
+            <source>Edit layer instructions</source>
+            <translation>Modifier les instructions de couche</translation>
+        </message>
+        <message>
+            <source>正在加载预览</source>
+            <translation>Chargement de l’aperçu</translation>
+        </message>
     </context>
     <context>
         <name>PrimitiveSizeDialog</name>
@@ -18953,12 +19265,12 @@ Note that saving va overwrite le actuel preset.</translation>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/GroupedImport.cpp" line="37" />
             <source>Invalid model file</source>
-            <translation>Invalide modèle fichier</translation>
+            <translation>Fichier de modèle non valide</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/GroupedImport.cpp" line="64" />
             <source>Model file has no objects</source>
-            <translation>Modèle fichier a aucun objets</translation>
+            <translation>Le fichier de modèle ne contient aucun objet.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/GroupedImport.cpp" line="91" />
@@ -18969,18 +19281,18 @@ Note that saving va overwrite le actuel preset.</translation>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/GroupedImport.cpp" line="107" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectIOService.cpp" line="1470" />
             <source>Invalid plate import request</source>
-            <translation>Invalide plateau importer request</translation>
+            <translation>Demande d’importation sur le plateau non valide</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/GroupedImport.cpp" line="126" />
             <source>No importable model files</source>
-            <translation>Aucun importable modèle fichiers</translation>
+            <translation>Aucun fichier de modèle à importer</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/GroupedImport.cpp" line="172" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectIOService.cpp" line="1686" />
             <source>Target plate is unavailable</source>
-            <translation>Target plateau est unavailable</translation>
+            <translation>Le plateau cible n’est pas disponible.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/GroupedImport.cpp" line="195" />
@@ -19964,6 +20276,58 @@ Note that saving va overwrite le actuel preset.</translation>
             <source>已有保存任务进行中</source>
             <translation>Un enregistrer tâche est déjà dans progression</translation>
         </message>
+        <message>
+            <source>Cannot import into this plate now.</source>
+            <translation>Impossible d’importer sur ce plateau pour le moment.</translation>
+        </message>
+        <message>
+            <source>完成导入</source>
+            <translation>Importation terminée</translation>
+        </message>
+        <message>
+            <source>已取消加载</source>
+            <translation>Chargement annulé</translation>
+        </message>
+        <message>
+            <source>Imported %1 of %2 file(s); skipped %3</source>
+            <translation>Fichiers importés (%1 sur %2) · Ignorés (%3)</translation>
+        </message>
+        <message>
+            <source>Imported %1 file(s)</source>
+            <translation>Fichiers importés (%1)</translation>
+        </message>
+        <message>
+            <source>读取数据</source>
+            <translation>Lecture des données…</translation>
+        </message>
+        <message>
+            <source>Model import failed</source>
+            <translation>Échec de l’importation du modèle</translation>
+        </message>
+        <message>
+            <source>Invalid repair target</source>
+            <translation>Cible de réparation non valide</translation>
+        </message>
+        <message>
+            <source>The mesh does not enclose any volume.</source>
+            <translation>Le maillage ne délimite aucun volume.</translation>
+        </message>
+        <message>
+            <source>The repaired mesh still has self-intersections.</source>
+            <translation>Le maillage réparé comporte encore des auto-intersections.</translation>
+        </message>
+        <message>
+            <source>The mesh does not enclose a valid solid.</source>
+            <translation>Le maillage ne délimite pas un solide valide.</translation>
+        </message>
+        <message>
+            <source>The repair target has changed.</source>
+            <translation>La cible de réparation a changé.</translation>
+        </message>
+        <message>
+            <source>无法导出工程副本，请选择其他 3MF 文件名。</source>
+            <translation>Impossible d’exporter une copie du projet. Choisissez un autre nom de fichier 3MF.</translation>
+        </message>
     </context>
     <context>
         <name>QObject</name>
@@ -20604,7 +20968,7 @@ Remarque : une FlashAir avec un firmware 2.00.02 ou ultérieur et la fonction de
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/Project3mfPersistence.cpp" line="1171" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectIOService.cpp" line="901" />
             <source>已取消加载</source>
-            <translation>Charger cancelled</translation>
+            <translation>Chargement annulé</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/Project3mfPersistence.cpp" line="1171" />
@@ -20703,7 +21067,7 @@ Remarque : une FlashAir avec un firmware 2.00.02 ou ultérieur et la fonction de
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectIOService.cpp" line="495" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectServiceInternal.cpp" line="99" />
             <source>读取数据</source>
-            <translation>Lire Données</translation>
+            <translation>Lecture des données…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectIOService.cpp" line="528" />
@@ -20730,7 +21094,7 @@ Remarque : une FlashAir avec un firmware 2.00.02 ou ultérieur et la fonction de
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectIOService.cpp" line="948" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectServiceInternal.cpp" line="107" />
             <source>完成导入</source>
-            <translation>Importer Terminer</translation>
+            <translation>Importation terminée</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectIOService.cpp" line="1154" />
@@ -21344,6 +21708,88 @@ Remarque : une FlashAir avec un firmware 2.00.02 ou ultérieur et la fonction de
         <source>Instance Transform</source>
         <translation>Transformation d'instance</translation>
     </message>
+        <message>
+            <source>导入失败</source>
+            <translation>Échec de l’importation</translation>
+        </message>
+        <message>
+            <source>Printed mass exceeds the printer limit (machine_max_printed_mass)</source>
+            <translation>La masse imprimée dépasse la limite de l’imprimante (machine_max_printed_mass)</translation>
+        </message>
+        <message>
+            <source>G-code exceeds the printable area or height</source>
+            <translation>Le G-code dépasse la zone ou la hauteur d’impression</translation>
+        </message>
+        <message>
+            <source>The first-layer filament is incompatible with the selected bed</source>
+            <translation>Le filament de la première couche est incompatible avec le plateau choisi</translation>
+        </message>
+        <message>
+            <source>G-code check failed (code %1)</source>
+            <translation>Échec du contrôle du G-code (code %1)</translation>
+        </message>
+        <message>
+            <source>Clear Plate</source>
+            <translation>Vider le plateau</translation>
+        </message>
+        <message>
+            <source>当前工程：%1</source>
+            <translation>Projet actuel : %1</translation>
+        </message>
+        <message>
+            <source>目标文件：%1</source>
+            <translation>Fichier cible : %1</translation>
+        </message>
+        <message>
+            <source>仅选中对象</source>
+            <translation>Objets sélectionnés uniquement</translation>
+        </message>
+        <message>
+            <source>所有对象</source>
+            <translation>Tous les objets</translation>
+        </message>
+        <message>
+            <source>%1
+目标文件：%2</source>
+            <translation>%1
+Fichier cible : %2</translation>
+        </message>
+        <message>
+            <source>%1
+目标目录：%2
+按对象名逐个新建，重名时追加序号：%3</source>
+            <translation>%1
+Dossier cible : %2
+Un fichier par objet, numéroté en cas de doublon : %3</translation>
+        </message>
+        <message>
+            <source>第 %1 块打印板</source>
+            <translation>Plateau %1</translation>
+        </message>
+        <message>
+            <source>第 %1 项</source>
+            <translation>Élément %1</translation>
+        </message>
+        <message>
+            <source>仅重置助手可以修改的偏好设置。AI 连接和凭据将保持不变。</source>
+            <translation>Seules les préférences modifiables par l’assistant seront réinitialisées. Connexions et identifiants IA resteront inchangés.</translation>
+        </message>
+        <message>
+            <source>如需替换已有文件，应用将另行确认目标。</source>
+            <translation>L’application demandera de confirmer la cible avant de remplacer un fichier.</translation>
+        </message>
+        <message>
+            <source>仅新建文件，不会覆盖已有文件。</source>
+            <translation>Seuls de nouveaux fichiers seront créés. Les fichiers existants seront conservés.</translation>
+        </message>
+        <message>
+            <source>此操作会替换当前工作区。</source>
+            <translation>L’espace de travail actuel sera remplacé.</translation>
+        </message>
+        <message>
+            <source>将停止当前打印任务。</source>
+            <translation>L’impression en cours sera arrêtée.</translation>
+        </message>
 </context>
     <context>
         <name>RecenterDialog</name>
@@ -22651,6 +23097,10 @@ Définir il à 100% à activer micrologiciel retraction?</translation>
             <source>export_cached_data failed for plate %1 (code %2)</source>
             <translation>export_cached_data échec pour plateau %1 (code %2)</translation>
         </message>
+        <message>
+            <source>Could not write verified slice data for plate %1 to %2</source>
+            <translation>Impossible d’écrire les données de tranchage vérifiées du plateau %1 dans %2.</translation>
+        </message>
     </context>
     <context>
         <name>StatsPanel</name>
@@ -22826,6 +23276,22 @@ Définir il à 100% à activer micrologiciel retraction?</translation>
         <message>
             <source>预计成本</source>
             <translation>Coût estimé</translation>
+        </message>
+        <message>
+            <source>换入 %1 次 · 运动 %2 s · 材料费 %3</source>
+            <translation>%1 passages à cet outil · Mouvement %2 s · Coût %3</translation>
+        </message>
+        <message>
+            <source>模型 %1 g · 支撑 %2 g · 冲刷 %3 g · 擦料塔 %4 g</source>
+            <translation>Modèle %1 g · Supports %2 g · Purge %3 g · Tour %4 g</translation>
+        </message>
+        <message>
+            <source>查看实体耗材路径</source>
+            <translation>Trajectoires des filaments physiques</translation>
+        </message>
+        <message>
+            <source>配方 %1 · 预测色 %2</source>
+            <translation>Recette %1 · Prévision %2</translation>
         </message>
     </context>
     <context>
@@ -24594,6 +25060,36 @@ Enregistrer?</translation>
 是否继续？</source>
             <translation>Un nouveau projet sera créé, les modifications non enregistrées seront perdues.
 Continuer ?</translation>
+        </message>
+        <message>
+            <source>外部助手请求操作</source>
+            <translation>Action demandée par un assistant externe</translation>
+        </message>
+        <message>
+            <source>只允许本次请求。请核对操作和目标。</source>
+            <translation>Autoriser uniquement cette demande. Vérifiez l’action et la cible.</translation>
+        </message>
+        <message>
+            <source>请选择导入方式</source>
+            <translation>Choisir le mode d’importation</translation>
+        </message>
+        <message>
+            <source>作为项目打开</source>
+            <translation>Ouvrir comme projet</translation>
+        </message>
+        <message>
+            <source>仅导入几何</source>
+            <translation>Importer la géométrie seule</translation>
+        </message>
+        <message>
+            <source>覆盖已有项目文件？</source>
+            <translation>Écraser le fichier de projet existant ?</translation>
+        </message>
+        <message>
+            <source>覆盖后无法恢复原文件。
+%1</source>
+            <translation>Le fichier d’origine ne pourra pas être récupéré après écrasement.
+%1</translation>
         </message>
     </context>
     <context>
@@ -26973,6 +27469,14 @@ Lors d’un changement de filament, économisez du matériau en purgeant dans le
     <context>
         <name>SlicerEngine</name>
         <message>
+            <source>Cannot separate painted regions. Check the model and repaint the affected areas.</source>
+            <translation>Impossible de séparer les zones peintes. Vérifiez le modèle et repeignez les zones concernées.</translation>
+        </message>
+        <message>
+            <source>A painted region has an invalid setting. Select a valid setting and repaint the region.</source>
+            <translation>Le réglage d’une zone peinte est incorrect. Sélectionnez un réglage valide et repeignez la zone.</translation>
+        </message>
+        <message>
             <source>Setting the jerk speed too low could lead to artifacts on curved surfaces</source>
             <translation>Un réglage trop bas de la vitesse de jerk peut entraîner des artefacts sur les surfaces courbes</translation>
         </message>
@@ -27007,6 +27511,98 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
             <translation>Le réglage de l’accélération de déplacement dépasse l’accélération de déplacement maximale de l’imprimante (machine_max_acceleration_travel).
 EmberSlice plafonnera automatiquement la vitesse d’accélération du déplacement pour s’assurer qu’elle ne dépasse pas les capacités de l’imprimante.
 Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configuration de votre imprimante pour obtenir des vitesses plus élevées.</translation>
+        </message>
+        <message>
+            <source>A mixed filament cannot be resolved. Reselect its physical filaments before slicing.</source>
+            <translation>Mélange non résolu. Resélectionnez ses filaments physiques avant le découpage.</translation>
+        </message>
+        <message>
+            <source>Change filament G-code selects a virtual mixed filament. Select a physical tool instead.</source>
+            <translation>Le G-code de changement sélectionne un mélange virtuel. Choisissez un outil physique.</translation>
+        </message>
+        <message>
+            <source>Change filament G-code ends on tool T%1% instead of T%2%. Select the correct tool or pause for manual filament change after the selection.</source>
+            <translation>Le G-code de changement finit sur T%1% au lieu de T%2%. Sélectionnez le bon outil ou faites une pause après la sélection pour changer le filament manuellement.</translation>
+        </message>
+        <message>
+            <source>Manual filament change uses an unverified firmware command. Check that the macro pauses or switches filament at every change before printing.</source>
+            <translation>Le changement manuel utilise une commande de micrologiciel non vérifiée. Avant d’imprimer, vérifiez que la macro suspend l’impression ou change le filament à chaque fois.</translation>
+        </message>
+        <message>
+            <source>Manual change from filament %1% to %2% contains no pause or matching tool selection. Add M600, PAUSE or the printer's filament change command to Change filament G-code.</source>
+            <translation>Le passage manuel de %1% à %2% ne contient ni pause ni sélection du bon outil. Ajoutez M600, PAUSE ou la commande de changement de l’imprimante au G-code de changement.</translation>
+        </message>
+        <message>
+            <source>Object '%1%' (ID %2%), layer %3% at Z=%4% mm: mixed filament %5% cannot fit %6% colors in %7% mm at a minimum of %8% mm each. Increase the layer height, reduce the number of colors or lower Minimum mixed sublayer thickness.</source>
+            <translation>Objet « %1% » (ID %2%), couche %3% à Z=%4% mm : le mélange %5% ne peut contenir %6% couleurs dans %7% mm à raison de %8% mm minimum chacune. Augmentez la hauteur de couche ou réduisez le nombre de couleurs ou l’épaisseur minimale des sous-couches.</translation>
+        </message>
+        <message>
+            <source>No tool for filament %1%. Assign a physical tool or configure multi-material or manual filament changes.</source>
+            <translation>Aucun outil pour le filament %1%. Affectez un outil physique ou configurez le mode multimatériau ou le changement manuel.</translation>
+        </message>
+        <message>
+            <source>Complete the filament to nozzle mapping before slicing this mixed plate.</source>
+            <translation>Avant de découper ce plateau de mélanges, affectez une buse à chaque filament.</translation>
+        </message>
+        <message>
+            <source>Assign an available nozzle to filament %1% or configure filament changes.</source>
+            <translation>Affectez une buse disponible au filament %1% ou configurez les changements.</translation>
+        </message>
+        <message>
+            <source>Use nozzles of the same diameter for all filaments printed on this mixed plate.</source>
+            <translation>Utilisez des buses de même diamètre pour tous les filaments de ce plateau.</translation>
+        </message>
+        <message>
+            <source>Mixed filament %1% has a missing component. Reselect the physical filaments.</source>
+            <translation>Un composant du mélange %1% manque. Resélectionnez les filaments physiques.</translation>
+        </message>
+        <message>
+            <source>Select filaments of the same material type for mixed filament %1%.</source>
+            <translation>Pour le mélange %1%, choisissez des filaments du même matériau.</translation>
+        </message>
+        <message>
+            <source>Disable Z contouring on '%1%' to print mixed sublayers.</source>
+            <translation>Désactivez le contournage Z de « %1% » pour imprimer les sous-couches de mélange.</translation>
+        </message>
+        <message>
+            <source>Disable scarf joint seams on '%1%' to print mixed sublayers.</source>
+            <translation>Désactivez les coutures en biseau de « %1% » pour imprimer les sous-couches de mélange.</translation>
+        </message>
+        <message>
+            <source>Minimum mixed sublayer thickness</source>
+            <translation>Épaisseur minimale des sous-couches de mélange</translation>
+        </message>
+        <message>
+            <source>Adjust mixed and gradient ratios to keep each sublayer at least this thick. The total layer height stays the same. Set to 0 to disable the limit.</source>
+            <translation>Ajuste les proportions de mélange et de dégradé pour garantir cette épaisseur minimale à chaque sous-couche. La hauteur totale reste identique. Saisissez 0 pour désactiver la limite.</translation>
+        </message>
+        <message>
+            <source>Use a finite, non-negative thickness in mm.</source>
+            <translation>Indiquez une épaisseur finie et non négative en mm.</translation>
+        </message>
+        <message>
+            <source>Mixed color sublayer</source>
+            <translation>Sous-couche de mélange</translation>
+        </message>
+        <message>
+            <source>Enable mixed color sublayer splitting. When enabled, layers containing mixed color filaments will be split into sub-layers to achieve color mixing effects.</source>
+            <translation>Divise les couches contenant des mélanges en sous-couches pour combiner les couleurs.</translation>
+        </message>
+        <message>
+            <source>Mixed filament %1 has a missing component. Reselect its physical filaments.</source>
+            <translation>Un composant du mélange %1 manque. Resélectionnez les filaments physiques.</translation>
+        </message>
+        <message>
+            <source>Select a multi-material printer or configure manual filament changes.</source>
+            <translation>Choisissez une imprimante multimatériau ou configurez le changement manuel.</translation>
+        </message>
+        <message>
+            <source>Assign an available nozzle to filament %1.</source>
+            <translation>Affectez une buse disponible au filament %1.</translation>
+        </message>
+        <message>
+            <source>A gradient mixed filament is used, but 'Mixed color sublayer' is disabled. The gradient will not be printed.</source>
+            <translation>Un mélange dégradé est utilisé, mais « Sous-couche de mélange » est désactivé. Le dégradé ne sera pas imprimé.</translation>
         </message>
     </context>
     <context>
@@ -27368,6 +27964,18 @@ Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configurat
     <context>
         <name>OWzx::Vibe3DViewModel</name>
         <message>
+            <source>新版本尚未评审。</source>
+            <translation>Cette version n’a pas encore été évaluée.</translation>
+        </message>
+        <message>
+            <source>模型响应超时，工程未更改。</source>
+            <translation>Le modèle n’a pas répondu à temps. Le projet reste inchangé.</translation>
+        </message>
+        <message>
+            <source>此网格无法安全地局部编辑，请先修复模型。</source>
+            <translation>Les retouches locales sont risquées sur ce maillage. Réparez d’abord le modèle.</translation>
+        </message>
+        <message>
             <source>无法预览此部件。</source>
             <translation>Aperçu de cette pièce indisponible.</translation>
         </message>
@@ -27395,9 +28003,45 @@ Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configurat
             <source>请选择未涂装的普通实体。</source>
             <translation>Sélectionnez une pièce solide non peinte.</translation>
         </message>
-    </context>
+        <message>
+            <source>无法可靠识别选中的部件。</source>
+            <translation>Impossible d’identifier la pièce sélectionnée avec certitude.</translation>
+        </message>
+        <message>
+            <source>模型未返回有效的评审结果。</source>
+            <translation>Le modèle n’a pas fourni d’évaluation valide.</translation>
+        </message>
+        <message>
+            <source>请选择 PNG 或 JPEG 图片。</source>
+            <translation>Choisissez une image PNG ou JPEG.</translation>
+        </message>
+        <message>
+        <source>几何检查失败，已保留之前的版本。</source>
+        <translation>Échec du contrôle géométrique. Version précédente conservée.</translation>
+    </message>
+    <message>
+        <source>未能定位关节，请手动标记。</source>
+        <translation>Articulations introuvables. Placez les points manuellement.</translation>
+    </message>
+    <message>
+        <source>评审 %1 / %2</source>
+        <translation>Évaluation %1 sur %2</translation>
+    </message>
+    <message>
+        <source>请在绿色模型上标记关节。</source>
+        <translation>Placez les articulations sur le modèle vert.</translation>
+    </message>
+</context>
     <context>
         <name>Vibe3DDialog</name>
+        <message>
+            <source>使用 Max 推理</source>
+            <translation>Utiliser le raisonnement Max</translation>
+        </message>
+        <message>
+            <source>预览已修复局部自交，点击应用后才会写入工程。</source>
+            <translation>Les auto-intersections locales ont été corrigées dans l’aperçu. Cliquez sur Appliquer pour mettre à jour le projet.</translation>
+        </message>
         <message>
             <source>中心对齐</source>
             <translation>Aligner les centres</translation>
@@ -27499,8 +28143,8 @@ Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configurat
             <translation>Tirer vers le bas</translation>
         </message>
         <message>
-            <source>在 AI 设置中配置 HTTP 模型即可使用文字创作。</source>
-            <translation>Pour utiliser du texte, configurez un modèle HTTP dans les réglages IA.</translation>
+            <source>在 AI 设置中选择 Codex CLI 或 HTTP 模型即可使用文字创作。</source>
+            <translation>Pour utiliser des instructions textuelles, choisissez Codex CLI ou un modèle HTTP dans les réglages IA.</translation>
         </message>
         <message>
             <source>在绿色表面拖动圈选。</source>
@@ -27562,7 +28206,143 @@ Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configurat
             <source>重塑预览</source>
             <translation>Aperçu</translation>
         </message>
-    </context>
+        <message>
+            <source>AI 评审并按需修正一次</source>
+            <translation>Avis IA et une correction si nécessaire</translation>
+        </message>
+        <message>
+            <source>从图片重建 3D</source>
+            <translation>Reconstruire en 3D à partir d’une image</translation>
+        </message>
+        <message>
+            <source>使用白底或透明背景的 PNG、JPEG 图片，在本机重建。</source>
+            <translation>Choisissez un PNG ou JPEG sur fond blanc ou transparent pour une reconstruction locale.</translation>
+        </message>
+        <message>
+            <source>允许发送模型视图</source>
+            <translation>Autoriser l’envoi des vues du modèle</translation>
+        </message>
+        <message>
+            <source>历史版本</source>
+            <translation>Historique</translation>
+        </message>
+        <message>
+            <source>右键拖动旋转</source>
+            <translation>Glisser avec le bouton droit pour pivoter</translation>
+        </message>
+        <message>
+            <source>右键拖动旋转 · 左键拖动圈选</source>
+            <translation>Bouton droit pour pivoter · Bouton gauche pour sélectionner</translation>
+        </message>
+        <message>
+            <source>向 %1 发送本次描述、所选版本的指令、尺寸和连接信息。</source>
+            <translation>Envoie à %1 la description, les consignes de la version choisie, les dimensions et les données de raccordement.</translation>
+        </message>
+        <message>
+            <source>图片重建需要本机安装 TripoSR。</source>
+            <translation>La reconstruction à partir d’une image nécessite l’installation locale de TripoSR.</translation>
+        </message>
+        <message>
+            <source>圈选替换</source>
+            <translation>Remplacer la sélection</translation>
+        </message>
+        <message>
+            <source>圈选要替换的部分，保留其余网格。</source>
+            <translation>Entourez la pièce à remplacer. Le reste du maillage sera conservé.</translation>
+        </message>
+        <message>
+            <source>平滑</source>
+            <translation>Lisser</translation>
+        </message>
+        <message>
+            <source>平滑强度</source>
+            <translation>Intensité du lissage</translation>
+        </message>
+        <message>
+            <source>弯曲</source>
+            <translation>Courber</translation>
+        </message>
+        <message>
+            <source>扭转</source>
+            <translation>Tordre</translation>
+        </message>
+        <message>
+            <source>描述下一步修改</source>
+            <translation>Décrivez la prochaine modification</translation>
+        </message>
+        <message>
+            <source>旋转角度</source>
+            <translation>Angle de rotation</translation>
+        </message>
+        <message>
+            <source>正在更新视角…</source>
+            <translation>Mise à jour de la vue…</translation>
+        </message>
+        <message>
+            <source>版本 %1 / %2</source>
+            <translation>Version %1 / %2</translation>
+        </message>
+        <message>
+            <source>生成新版本</source>
+            <translation>Générer une nouvelle version</translation>
+        </message>
+        <message>
+            <source>发送模型视图及已有的选区和深度图。评审还会发送修改后的视图和几何数据。</source>
+            <translation>Envoie les vues du modèle et, le cas échéant, la sélection et la carte de profondeur. L’évaluation inclut aussi les vues modifiées et les mesures géométriques.</translation>
+        </message>
+        <message>
+            <source>继续创作</source>
+            <translation>Affiner le modèle</translation>
+        </message>
+        <message>
+            <source>自由视角</source>
+            <translation>Vue libre</translation>
+        </message>
+        <message>
+        <source>AI 标记关节</source>
+        <translation>Détecter les articulations par IA</translation>
+    </message>
+    <message>
+        <source>AI 识别部件</source>
+        <translation>Identifier la pièce par IA</translation>
+    </message>
+    <message>
+        <source>例如，双手抱拳</source>
+        <translation>Ex. Rapprocher les poings</translation>
+    </message>
+    <message>
+        <source>手臂姿态</source>
+        <translation>Pose des bras</translation>
+    </message>
+    <message>
+        <source>按顺序点击肩、肘、腕和目标点。可拖动调整，再标记另一条手臂。</source>
+        <translation>Cliquez sur l’épaule, le coude, le poignet puis la cible. Faites glisser les points ou marquez l’autre bras.</translation>
+    </message>
+    <message>
+        <source>撤回一点</source>
+        <translation>Annuler le point</translation>
+    </message>
+    <message>
+        <source>朝向镜头 %1%</source>
+        <translation>Vers la caméra %1%</translation>
+    </message>
+    <message>
+        <source>自动优化 · 最多 %1 次请求</source>
+        <translation>Optimiser · %1 requêtes max.</translation>
+    </message>
+    <message>
+        <source>请核对金色选区，再生成或载入配件。</source>
+        <translation>Vérifiez la sélection dorée avant de générer ou charger la pièce.</translation>
+    </message>
+    <message>
+        <source>预览姿态</source>
+        <translation>Aperçu de la pose</translation>
+    </message>
+    <message>
+        <source>允许第三轮评审</source>
+        <translation>Autoriser une troisième évaluation</translation>
+    </message>
+</context>
     <context>
         <name>VibePartEdit</name>
         <message>
@@ -27583,6 +28363,766 @@ Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configurat
         <message>
             <source>无法安全重塑，请扩大选区或减小幅度。</source>
             <translation>Forme non valide. Agrandissez la sélection ou réduisez le déplacement.</translation>
+        </message>
+    </context>
+    <context>
+        <name>VibeSegmentation</name>
+        <message>
+            <source>无法可靠融合替换件，请调整尺寸和位置。</source>
+            <translation>Fusion de la pièce incertaine. Ajustez sa taille et sa position.</translation>
+        </message>
+        <message>
+            <source>无法识别唯一可分离的小部件，请只圈选一个独立壳体或窄颈外侧。</source>
+            <translation>Impossible d’isoler une seule petite pièce. Entourez une coque distincte ou la partie au-delà d’un étranglement.</translation>
+        </message>
+        <message>
+            <source>无法读取替换部件。</source>
+            <translation>Impossible de lire la pièce de remplacement.</translation>
+        </message>
+        <message>
+            <source>替换件与主体连接不足或嵌入过深，请调整部件。</source>
+            <translation>La pièce pénètre trop ou trop peu dans le corps principal. Ajustez-la.</translation>
+        </message>
+        <message>
+            <source>替换件未覆盖选定的连接位置。</source>
+            <translation>La pièce ne couvre pas le point de fixation choisi.</translation>
+        </message>
+        <message>
+            <source>网格处理失败，请检查原模型和替换部件。</source>
+            <translation>Échec du traitement du maillage. Vérifiez le modèle d’origine et la pièce de remplacement.</translation>
+        </message>
+        <message>
+            <source>请选择单个无破损的封闭实体。</source>
+            <translation>Sélectionnez un seul solide fermé et intact.</translation>
+        </message>
+        <message>
+        <source>无法可靠识别选中的部件。</source>
+        <translation>Impossible d’identifier la pièce sélectionnée avec certitude.</translation>
+    </message>
+</context>
+    <context>
+        <name>VibeReconstruction</name>
+        <message>
+            <source>无法保存重建文件。</source>
+            <translation>Impossible d’enregistrer le fichier de reconstruction.</translation>
+        </message>
+        <message>
+            <source>无法创建重建文件。</source>
+            <translation>Impossible de créer le fichier de reconstruction.</translation>
+        </message>
+        <message>
+            <source>无法启动本地重建进程。</source>
+            <translation>Impossible de lancer le processus de reconstruction locale.</translation>
+        </message>
+        <message>
+            <source>本地重建失败，请检查模型安装，使用透明或白底的单主体 PNG 或 JPEG。</source>
+            <translation>Échec de la reconstruction locale. Vérifiez l’installation du modèle et utilisez un PNG ou JPEG montrant un seul objet sur fond transparent ou blanc.</translation>
+        </message>
+        <message>
+            <source>本地重建超时。</source>
+            <translation>Délai de reconstruction locale dépassé.</translation>
+        </message>
+        <message>
+            <source>请先安装本地 TripoSR 重建环境。</source>
+            <translation>Installez d’abord l’environnement local TripoSR.</translation>
+        </message>
+        <message>
+            <source>请检查图片和重建尺寸。</source>
+            <translation>Vérifiez l’image et les dimensions de reconstruction.</translation>
+        </message>
+        <message>
+            <source>重建已取消。</source>
+            <translation>Reconstruction annulée.</translation>
+        </message>
+    </context>
+    <context>
+        <name>VibeQuality</name>
+        <message>
+            <source>无法验证候选网格。</source>
+            <translation>Impossible de valider le maillage proposé.</translation>
+        </message>
+        <message>
+            <source>装配检查不完整</source>
+            <translation>Vérification de l’assemblage incomplète</translation>
+        </message>
+        <message>
+            <source>未测到原件交叠</source>
+            <translation>Aucun chevauchement détecté sur la pièce d’origine</translation>
+        </message>
+        <message>
+            <source>未测到原连接处交叠</source>
+            <translation>Aucun chevauchement détecté à la jonction d’origine</translation>
+        </message>
+        <message>
+            <source>连接交叠约 %1 mm³，偏移 %2 mm</source>
+            <translation>Chevauchement à la jonction ≈ %1 mm³, décalage de %2 mm</translation>
+        </message>
+        <message>
+            <source>连接偏移较大</source>
+            <translation>Décalage important à la jonction</translation>
+        </message>
+        <message>
+            <source>其他位置新增 %1 处交叠，约 %2 mm³</source>
+            <translation>Nouveaux chevauchements ailleurs (%1), environ %2 mm³ au total</translation>
+        </message>
+        <message>
+            <source>评审数据无效，已停止。</source>
+            <translation>Arrêt dû à des données d’évaluation non valides.</translation>
+        </message>
+        <message>
+            <source>装配检查不完整，已停止。</source>
+            <translation>Arrêt dû à une vérification incomplète de l’assemblage.</translation>
+        </message>
+        <message>
+            <source>候选网格重复，已停止。</source>
+            <translation>Arrêt car ce maillage a déjà été évalué.</translation>
+        </message>
+        <message>
+            <source>装配风险升高或评分下降，已保留较佳候选。</source>
+            <translation>Le risque d’assemblage a augmenté ou la note a baissé. La meilleure proposition a été conservée.</translation>
+        </message>
+        <message>
+            <source>仍有装配风险，请手动核对。</source>
+            <translation>Des risques subsistent pour l’assemblage. Vérifiez l’ajustement manuellement.</translation>
+        </message>
+        <message>
+            <source>已达到评审目标。</source>
+            <translation>Critères d’évaluation remplis.</translation>
+        </message>
+        <message>
+            <source>已达到评审轮数上限。</source>
+            <translation>Nombre maximal d’évaluations atteint.</translation>
+        </message>
+        <message>
+            <source>修订建议重复，已停止。</source>
+            <translation>Arrêt car la même modification a été proposée à nouveau.</translation>
+        </message>
+    </context>
+<context>
+    <name>VibePose</name>
+    <message>
+        <source>姿态可能导致网格折叠、自交或部件冲突，请调整关节或目标位置。</source>
+        <translation>Risque de pli ou d’intersection du maillage. Ajustez les articulations ou la cible.</translation>
+    </message>
+    <message>
+        <source>目标超出手臂可达范围，或无法确定弯肘方向。</source>
+        <translation>Cible hors de portée ou sens de flexion du coude ambigu.</translation>
+    </message>
+    <message>
+        <source>请在同一条清晰可见的手臂上依次标出肩、肘和腕。</source>
+        <translation>Sur un bras bien visible, marquez l’épaule, le coude puis le poignet.</translation>
+    </message>
+</context>
+    <context>
+        <name>AiMessageDecorate</name>
+        <message>
+            <source>新建工程</source>
+            <translation>Nouveau projet</translation>
+        </message>
+        <message>
+            <source>打开工程</source>
+            <translation>Ouvrir un projet</translation>
+        </message>
+        <message>
+            <source>导出模型</source>
+            <translation>Exporter le modèle</translation>
+        </message>
+        <message>
+            <source>导出对象</source>
+            <translation>Exporter l’objet</translation>
+        </message>
+        <message>
+            <source>删除打印板</source>
+            <translation>Supprimer le plateau</translation>
+        </message>
+        <message>
+            <source>保存预设</source>
+            <translation>Enregistrer les profils</translation>
+        </message>
+        <message>
+            <source>删除预设</source>
+            <translation>Supprimer le préréglage</translation>
+        </message>
+        <message>
+            <source>发送打印</source>
+            <translation>Envoyer pour impression</translation>
+        </message>
+        <message>
+            <source>控制打印任务</source>
+            <translation>Contrôler l’impression</translation>
+        </message>
+        <message>
+            <source>控制局域网打印机</source>
+            <translation>Contrôler l’imprimante du réseau local</translation>
+        </message>
+        <message>
+            <source>打印设备文件</source>
+            <translation>Imprimer un fichier de l’appareil</translation>
+        </message>
+        <message>
+            <source>删除设备文件</source>
+            <translation>Supprimer un fichier de l’appareil</translation>
+        </message>
+        <message>
+            <source>删除校准记录</source>
+            <translation>Supprimer l’enregistrement d’étalonnage</translation>
+        </message>
+        <message>
+            <source>重置校准参数</source>
+            <translation>Réinitialiser les paramètres d’étalonnage</translation>
+        </message>
+        <message>
+            <source>保存校准结果到预设</source>
+            <translation>Enregistrer l’étalonnage dans le préréglage</translation>
+        </message>
+        <message>
+            <source>重置助手可修改的偏好设置</source>
+            <translation>Réinitialiser les préférences modifiables par l’assistant</translation>
+        </message>
+        <message>
+            <source>退出云端账号</source>
+            <translation>Se déconnecter du compte cloud</translation>
+        </message>
+        <message>
+            <source>解绑云端设备</source>
+            <translation>Dissocier l’appareil du cloud</translation>
+        </message>
+        <message>
+            <source>读取偏好设置</source>
+            <translation>Lire les préférences</translation>
+        </message>
+        <message>
+            <source>修改偏好设置</source>
+            <translation>Modifier les préférences</translation>
+        </message>
+    </context>
+    <context>
+        <name>CadParametricCard</name>
+        <message>
+            <source>已取消未提交的参数修改</source>
+            <translation>Modifications en attente annulées</translation>
+        </message>
+    </context>
+    <context>
+        <name>MixedFilamentEditor</name>
+        <message>
+            <source>%1 · %2</source>
+            <translation>%1 · %2</translation>
+        </message>
+        <message>
+            <source>按项目耗材预测。请核对实际装料和换料设置，首层使用整层。</source>
+            <translation>Prévision selon les filaments du projet. Vérifiez les bobines chargées et les changements. La première couche reste entière.</translation>
+        </message>
+        <message>
+            <source>切片前请为各实体卷分配等径喷嘴，或在打印机设置中启用多材料或手动换料。</source>
+            <translation>Avant le découpage, affectez des buses de même diamètre aux bobines ou activez le mode multimatériau ou le changement manuel dans les réglages de l’imprimante.</translation>
+        </message>
+        <message>
+            <source>原工程 · 来源未知</source>
+            <translation>Projet d’origine · Source inconnue</translation>
+        </message>
+        <message>
+            <source>项目耗材</source>
+            <translation>Filaments du projet</translation>
+        </message>
+        <message>
+            <source>%1 · 参考表实测</source>
+            <translation>%1 · Mesure du nuancier</translation>
+        </message>
+        <message>
+            <source>%1 · 参考表插值</source>
+            <translation>%1 · Interpolation du nuancier</translation>
+        </message>
+        <message>
+            <source>%1 · 参考光谱预测</source>
+            <translation>%1 · Prévision spectrale</translation>
+        </message>
+        <message>
+            <source>%1 · 颜料模型估算</source>
+            <translation>%1 · Estimation par pigments</translation>
+        </message>
+        <message>
+            <source>%1 · 单色</source>
+            <translation>%1 · Couleur unie</translation>
+        </message>
+        <message>
+            <source>%1 · 高度渐变估算</source>
+            <translation>%1 · Dégradé estimé</translation>
+        </message>
+        <message>
+            <source>%1 · 等待色表</source>
+            <translation>%1 · Nuancier en attente</translation>
+        </message>
+        <message>
+            <source>%1 · 请重新配色</source>
+            <translation>%1 · Mélange à refaire</translation>
+        </message>
+        <message>
+            <source>未知来源</source>
+            <translation>Source inconnue</translation>
+        </message>
+        <message>
+            <source>工程、耗材或工艺已更改。请关闭后重新打开。</source>
+            <translation>Le projet, les filaments ou le procédé ont changé. Fermez puis rouvrez.</translation>
+        </message>
+        <message>
+            <source>请从准备页打开混色编辑器。</source>
+            <translation>Ouvrez l’éditeur de mélange depuis Préparer.</translation>
+        </message>
+        <message>
+            <source>请在新增配方时复用单色，编辑混色槽需要至少两卷。</source>
+            <translation>Réutilisez une couleur unie pour une nouvelle formule. Modifier un mélange nécessite deux bobines au minimum.</translation>
+        </message>
+        <message>
+            <source>请重新选择可用的单色耗材。</source>
+            <translation>Resélectionnez un filament uni disponible.</translation>
+        </message>
+        <message>
+            <source>可涂装槽已满。请移除未使用的耗材或复用单色。</source>
+            <translation>Aucun emplacement libre. Retirez les filaments inutilisés ou réutilisez une couleur unie.</translation>
+        </message>
+        <message>
+            <source>请在准备页添加两卷同材质耗材，或按目标色查找所需卷。</source>
+            <translation>Ajoutez deux bobines du même matériau dans Préparer ou cherchez par couleur cible.</translation>
+        </message>
+        <message>
+            <source>缺少实体卷。请选择有效耗材或先添加同材质卷。</source>
+            <translation>Bobine manquante. Choisissez un filament valide ou ajoutez une bobine du même matériau.</translation>
+        </message>
+        <message>
+            <source>请选择不同的实体卷，不能使用待拆解的耗材。</source>
+            <translation>Choisissez des bobines distinctes, sauf le filament à décomposer.</translation>
+        </message>
+        <message>
+            <source>请选择同系列的非支撑材料，并核对耗材预设。</source>
+            <translation>Choisissez des filaments hors support de la même gamme et vérifiez leurs préréglages.</translation>
+        </message>
+        <message>
+            <source>原配比无法按整数显示。请明确调整比例或取消以保留原值。</source>
+            <translation>Les proportions initiales ne sont pas entières. Modifiez-les ou annulez pour les conserver.</translation>
+        </message>
+        <message>
+            <source>高度渐变需要两种耗材。</source>
+            <translation>Le dégradé nécessite deux filaments.</translation>
+        </message>
+        <message>
+            <source>此建议缺少实体卷。请先核对所需耗材。</source>
+            <translation>Il manque des bobines pour cette suggestion. Vérifiez les filaments requis.</translation>
+        </message>
+        <message>
+            <source>高度 %1% · 颜料模型估算</source>
+            <translation>Hauteur %1% · Estimation par pigments</translation>
+        </message>
+        <message>
+            <source>颜料模型估算</source>
+            <translation>Estimation par pigments</translation>
+        </message>
+        <message>
+            <source>ΔE00 %1</source>
+            <translation>ΔE00 %1</translation>
+        </message>
+        <message>
+            <source>原色组已失效，请重新选择组分或色组。</source>
+            <translation>Palette initiale non valide. Resélectionnez les composants ou la palette.</translation>
+        </message>
+        <message>
+            <source>层高不足。请增大层高、减少组分或降低最小子层厚度。</source>
+            <translation>Couche trop fine. Augmentez la hauteur, réduisez le nombre de composants ou diminuez l’épaisseur minimale des sous-couches.</translation>
+        </message>
+        <message>
+            <source>%1% (%2 mm)</source>
+            <translation>%1% (%2 mm)</translation>
+        </message>
+        <message>
+            <source>按常规层高 %1 mm 取样 · %2</source>
+            <translation>Échantillon à la hauteur standard de %1 mm · %2</translation>
+        </message>
+        <message>
+            <source>请按 #RRGGBB 输入六位十六进制颜色。</source>
+            <translation>Saisissez six chiffres hexadécimaux au format #RRGGBB.</translation>
+        </message>
+        <message>
+            <source>请从搜索结果选择配方，或清空目标色后手动调色。</source>
+            <translation>Choisissez une formule ou effacez la cible pour mélanger manuellement.</translation>
+        </message>
+        <message>
+            <source>无法保存混色。请检查耗材、冲刷设置与工程状态后重试。</source>
+            <translation>Enregistrement impossible. Vérifiez filaments, purge et état du projet, puis réessayez.</translation>
+        </message>
+        <message>
+            <source>Cyan</source>
+            <translation>Cyan</translation>
+        </message>
+        <message>
+            <source>Magenta</source>
+            <translation>Magenta</translation>
+        </message>
+        <message>
+            <source>Yellow</source>
+            <translation>Jaune</translation>
+        </message>
+        <message>
+            <source>White</source>
+            <translation>Blanc</translation>
+        </message>
+        <message>
+            <source>Red</source>
+            <translation>Rouge</translation>
+        </message>
+        <message>
+            <source>Blue</source>
+            <translation>Bleu</translation>
+        </message>
+        <message>
+            <source>参考色表缺失或损坏。请修复安装后重新加载。</source>
+            <translation>Nuancier manquant ou endommagé. Réparez l’installation et rechargez.</translation>
+        </message>
+        <message>
+            <source>光谱数据缺失或损坏。请修复安装后重新加载。</source>
+            <translation>Données spectrales absentes ou endommagées. Réparez l’installation et rechargez.</translation>
+        </message>
+        <message>
+            <source>标准观察者数据缺失或损坏。请修复安装后重新加载。</source>
+            <translation>Données de l’observateur standard absentes ou endommagées. Réparez l’installation et rechargez.</translation>
+        </message>
+        <message>
+            <source>标准色组需要 PLA Basic 或 Hyper PLA。请更换材质或选择项目耗材。</source>
+            <translation>Les palettes standard nécessitent du PLA Basic ou Hyper PLA. Changez de matériau ou utilisez les filaments du projet.</translation>
+        </message>
+        <message>
+            <source>符合条件的实体卷不足。请添加同系列耗材或显示缺卷建议。</source>
+            <translation>Bobines compatibles insuffisantes. Ajoutez des filaments de la même gamme ou affichez les suggestions avec bobines manquantes.</translation>
+        </message>
+        <message>
+            <source>当前层高无法容纳配方。请调整最小子层厚度或层高。</source>
+            <translation>Couche trop fine pour cette formule. Ajustez l’épaisseur minimale des sous-couches ou la hauteur de couche.</translation>
+        </message>
+        <message>
+            <source>找不到对应光谱。请检查耗材系列和颜色。</source>
+            <translation>Spectre introuvable. Vérifiez la gamme et la couleur du filament.</translation>
+        </message>
+        <message>
+            <source>请核对颜色及耗材是否属于所选色组，或切换到项目耗材。</source>
+            <translation>Vérifiez que couleurs et filaments correspondent à la palette ou passez aux filaments du projet.</translation>
+        </message>
+        <message>
+            <source>%1 · %2 %3 %4</source>
+            <translation>%1 · %2 %3 %4</translation>
+        </message>
+        <message>
+            <source>请先选择具有材料类型的耗材预设。</source>
+            <translation>Choisissez d’abord un profil de filament avec un type de matériau.</translation>
+        </message>
+        <message>
+            <source>缺 %1</source>
+            <translation>%1 manque</translation>
+        </message>
+        <message>
+            <source>槽 %1</source>
+            <translation>Emplacement %1</translation>
+        </message>
+        <message>
+            <source>%1 · %2%</source>
+            <translation>%1 · %2%</translation>
+        </message>
+        <message>
+            <source>未添加耗材。请检查可用槽位、涂面映射和冲刷设置。</source>
+            <translation>Aucun filament ajouté. Vérifiez les places libres, la peinture et la purge.</translation>
+        </message>
+        <message>
+            <source>槽 %1 · %2%</source>
+            <translation>Emplacement %1 · %2%</translation>
+        </message>
+        <message>
+            <source>按配方顺序输入每卷的批次，用 / 分隔。</source>
+            <translation>Saisissez les lots dans l’ordre de la recette, séparés par /.</translation>
+        </message>
+        <message>
+            <source>无法读写本地色卡库，请稍后重试。</source>
+            <translation>Bibliothèque locale inaccessible. Réessayez plus tard.</translation>
+        </message>
+        <message>
+            <source>未能应用。请检查当前选区、可用宽度和配方。</source>
+            <translation>Échec de l’application. Vérifiez la sélection, la largeur disponible et la recette.</translation>
+        </message>
+        <message>
+            <source>样本编号已存在。请使用独立的新样本。</source>
+            <translation>Identifiant déjà utilisé. Utilisez un nouvel échantillon distinct.</translation>
+        </message>
+        <message>
+            <source>记录已变更，请重新读取。</source>
+            <translation>Données modifiées. Rechargez-les.</translation>
+        </message>
+        <message>
+            <source>请先保存固定比例配方，核对喷嘴和层高，待操作完成后重新打开。</source>
+            <translation>Enregistrez une proportion fixe, vérifiez la buse et la hauteur de couche, puis rouvrez après la fin de l’opération.</translation>
+        </message>
+        <message>
+            <source>请先记录同一批次与表面的基准样本。</source>
+            <translation>Enregistrez d’abord une référence pour les mêmes lots et la même surface.</translation>
+        </message>
+        <message>
+            <source>请切换到未锁定的空盘。</source>
+            <translation>Choisissez un plateau vide et déverrouillé.</translation>
+        </message>
+        <message>
+            <source>请填写样本编号、目标色和实测色（#RRGGBB）。</source>
+            <translation>Saisissez l’identifiant, la couleur cible et la couleur mesurée (#RRGGBB).</translation>
+        </message>
+        <message>
+            <source>请选择使用该配方、尚未涂色的单部件对象。所有副本须同向、同尺寸且未锁定。</source>
+            <translation>Choisissez un objet non peint en une seule pièce utilisant cette recette. Les copies doivent avoir les mêmes dimensions et orientation et être déverrouillées.</translation>
+        </message>
+    </context>
+    <context>
+        <name>MixedGradientCurve</name>
+        <message>
+            <source>逐零件渐变</source>
+            <translation>Dégradé par pièce</translation>
+        </message>
+        <message>
+            <source>反转 B → A</source>
+            <translation>Inverser B → A</translation>
+        </message>
+        <message>
+            <source>反转 A → B</source>
+            <translation>Inverser A → B</translation>
+        </message>
+        <message>
+            <source>恢复线性</source>
+            <translation>Rétablir la droite</translation>
+        </message>
+        <message>
+            <source>横轴为从底部到顶部的高度，纵轴为 A 的比例。单击添加锚点，拖动调整，双击删除。</source>
+            <translation>Axe horizontal : hauteur du bas vers le haut. Axe vertical : part de A. Cliquez pour ajouter un point, faites glisser pour l’ajuster, double-cliquez pour le retirer.</translation>
+        </message>
+        <message>
+            <source>高度曲线</source>
+            <translation>Courbe de hauteur</translation>
+        </message>
+        <message>
+            <source>底部</source>
+            <translation>Bas</translation>
+        </message>
+        <message>
+            <source>顶部</source>
+            <translation>Dessus</translation>
+        </message>
+        <message>
+            <source>混色子层已关闭。整层切片不会打印渐变，仍可保存配方。</source>
+            <translation>Sous-couches désactivées. Les couches entières ne reproduiront pas le dégradé. Vous pouvez enregistrer la formule.</translation>
+        </message>
+        <message>
+            <source>保存时启用全局混色子层</source>
+            <translation>Activer les sous-couches de mélange partout à l’enregistrement</translation>
+        </message>
+    </context>
+    <context>
+        <name>MixedRatioPicker</name>
+        <message>
+            <source>三色比例，方向键调节</source>
+            <translation>Trois proportions, réglage avec les flèches</translation>
+        </message>
+        <message>
+            <source>双色比例，左右键调节</source>
+            <translation>Deux proportions, réglage avec les flèches gauche et droite</translation>
+        </message>
+        <message>
+            <source>上 A · 左 B · 右 C   每卷至少 %1%</source>
+            <translation>Haut A · Gauche B · Droite C   Min. %1% par bobine</translation>
+        </message>
+        <message>
+            <source>左 A · 右 B   每卷至少 %1%</source>
+            <translation>Gauche A · Droite B   Min. %1% par bobine</translation>
+        </message>
+        <message>
+            <source>推荐色</source>
+            <translation>Couleur proposée</translation>
+        </message>
+    </context>
+    <context>
+        <name>MixedRecipePane</name>
+        <message>
+            <source>目标色</source>
+            <translation>Couleur cible</translation>
+        </message>
+        <message>
+            <source>目标色十六进制值</source>
+            <translation>Valeur hexadécimale cible</translation>
+        </message>
+        <message>
+            <source>取色</source>
+            <translation>Pipette</translation>
+        </message>
+        <message>
+            <source>清空</source>
+            <translation>Effacer</translation>
+        </message>
+        <message>
+            <source>选择目标色</source>
+            <translation>Choisir la couleur cible</translation>
+        </message>
+        <message>
+            <source>项目耗材</source>
+            <translation>Filaments du projet</translation>
+        </message>
+        <message>
+            <source>配方材料</source>
+            <translation>Matériau du mélange</translation>
+        </message>
+        <message>
+            <source>ΔE00 容差</source>
+            <translation>Tolérance ΔE00</translation>
+        </message>
+        <message>
+            <source>目标色差容差</source>
+            <translation>Écart de couleur admissible</translation>
+        </message>
+        <message>
+            <source>仅看项目已有的实体卷</source>
+            <translation>Bobines du projet uniquement</translation>
+        </message>
+        <message>
+            <source>正在计算本地配方…</source>
+            <translation>Recherche locale en cours…</translation>
+        </message>
+        <message>
+            <source>已从最接近的 8 种颜色中搜索。</source>
+            <translation>Recherche parmi les 8 couleurs les plus proches.</translation>
+        </message>
+        <message>
+            <source>按目标色差选配方 · 每卷至少 %1%</source>
+            <translation>Choix par écart de couleur · Min. %1% par bobine</translation>
+        </message>
+        <message>
+            <source>输入目标色查找配方。项目耗材按预设与颜色匹配，请自行核对实际装料。</source>
+            <translation>Indiquez une couleur cible. Les filaments sont associés par profil et couleur. Vérifiez les bobines chargées.</translation>
+        </message>
+        <message>
+            <source>缺卷</source>
+            <translation>Bobine absente</translation>
+        </message>
+        <message>
+            <source>容差内</source>
+            <translation>Conforme</translation>
+        </message>
+        <message>
+            <source>超出容差</source>
+            <translation>Hors tolérance</translation>
+        </message>
+        <message>
+            <source>可涂装槽不足，请先移除未使用的耗材。</source>
+            <translation>Places insuffisantes. Retirez les filaments inutilisés.</translation>
+        </message>
+        <message>
+            <source>请核对所需卷。确认仅新增项目耗材，不会确认设备装料。</source>
+            <translation>Vérifiez les bobines. La confirmation ajoute les filaments au projet sans confirmer leur chargement sur l’imprimante.</translation>
+        </message>
+        <message>
+            <source>确认所需卷并添加到项目</source>
+            <translation>Confirmer et ajouter au projet</translation>
+        </message>
+        <message>
+            <source>容差内低料费</source>
+            <translation>Coût minimal dans la tolérance</translation>
+        </message>
+        <message>
+            <source>成色优先</source>
+            <translation>Couleur la plus proche</translation>
+        </message>
+        <message>
+            <source>按候选配方每 100 cm³ 估算材料费，未含冲刷和擦料塔。</source>
+            <translation>Coût matière par recette pour 100 cm³, hors purge et tour d’amorçage.</translation>
+        </message>
+        <message>
+            <source>最近单色</source>
+            <translation>Teinte unie proche</translation>
+        </message>
+    </context>
+    <context>
+        <name>MixedStudyPane</name>
+        <message>
+            <source>45° 斜面</source>
+            <translation>Pente à 45°</translation>
+        </message>
+        <message>
+            <source>卷料批次</source>
+            <translation>Lots de filament</translation>
+        </message>
+        <message>
+            <source>圆弧</source>
+            <translation>Arrondi</translation>
+        </message>
+        <message>
+            <source>实测色 #RRGGBB</source>
+            <translation>Mesure #RRGGBB</translation>
+        </message>
+        <message>
+            <source>实测记录 · 每卷批次用 / 分隔，留出样本请另打印一份</source>
+            <translation>Mesures · Séparez les lots par / et imprimez un échantillon de validation distinct</translation>
+        </message>
+        <message>
+            <source>左侧为比例示意，右侧为预测色。切片后在预览中按耗材核对实际路径。</source>
+            <translation>Proportions à gauche, couleur prévue à droite. Après le tranchage, vérifiez les trajectoires dans l’aperçu par filament.</translation>
+        </message>
+        <message>
+            <source>平缓顶面用 XY 分色，陡面保留 Z 叠层</source>
+            <translation>Bandes XY sur les dessus peu inclinés, couches Z sur les pentes fortes</translation>
+        </message>
+        <message>
+            <source>当前条件没有记录。</source>
+            <translation>Aucune mesure pour ces paramètres.</translation>
+        </message>
+        <message>
+            <source>撤销记录</source>
+            <translation>Annuler la saisie</translation>
+        </message>
+        <message>
+            <source>样本编号</source>
+            <translation>Identifiant</translation>
+        </message>
+        <message>
+            <source>涂装所选对象的全部副本</source>
+            <translation>Peindre toutes les copies de la sélection</translation>
+        </message>
+        <message>
+            <source>目标 %1 · 预测 %2</source>
+            <translation>Cible %1 · Prévision %2</translation>
+        </message>
+        <message>
+            <source>目标色 #RRGGBB</source>
+            <translation>Cible #RRGGBB</translation>
+        </message>
+        <message>
+            <source>空盘生成色卡 · 32 × 18 mm</source>
+            <translation>Échantillon sur plateau vide · 32 × 18 mm</translation>
+        </message>
+        <message>
+            <source>竖壁</source>
+            <translation>Paroi verticale</translation>
+        </message>
+        <message>
+            <source>记录基准</source>
+            <translation>Enregistrer la référence</translation>
+        </message>
+        <message>
+            <source>读取</source>
+            <translation>Charger</translation>
+        </message>
+        <message>
+            <source>顶面</source>
+            <translation>Dessus</translation>
+        </message>
+        <message>
+            <source>验证留出样本</source>
+            <translation>Vérifier l’échantillon test</translation>
+        </message>
+    </context>
+    <context>
+        <name>Plater</name>
+        <message>
+            <source>无法分配刀路预览所需的图形资源。请缩小窗口或减少显示层数后重试。</source>
+            <translation>Impossible d’allouer les ressources graphiques pour l’aperçu des trajectoires. Réduisez la fenêtre ou affichez moins de couches.</translation>
         </message>
     </context>
 </TS>

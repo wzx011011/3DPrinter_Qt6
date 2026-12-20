@@ -44,6 +44,12 @@ Item {
     property var sidebarToggleRequested: null
     property var sidebarWidthChanged: null
     property real rightOverlayWidth: 0
+    property real previewNotificationHeight: 0
+    // Only requested sizes participate in this decision. Never feed the
+    // resulting collapsed width back into the next layout pass.
+    readonly property bool sidebarConstrained: rightOverlayWidth > 0
+        && width - rightOverlayWidth - sidebarWidth < previewPage.sideBySideWidth
+    readonly property bool sidebarHidden: sidebarCollapsed || sidebarConstrained
 
     focus: true
 
@@ -52,6 +58,36 @@ Item {
     readonly property int vmAssembleView: 2
 
     readonly property bool hasPreviewData: root.previewVm && root.previewVm.previewReady
+
+    // This message belongs to the failed viewport. Switching results or
+    // successfully reallocating the target removes only this alert.
+    Label {
+        objectName: "previewTargetError"
+        parent: previewPage.viewportHost
+        visible: root.viewMode === root.vmPreview && sharedViewport.previewTargetFailed
+        z: 6
+        readonly property rect frame: sharedViewport.previewCameraFrame
+        readonly property real frameWidthPx: frame.width > 0 ? parent.width * frame.width : parent.width
+        readonly property real frameCenterX: frame.width > 0 ? parent.width * (frame.x + frame.width / 2) : parent.width / 2
+        readonly property real frameCenterY: frame.height > 0 ? parent.height * (frame.y + frame.height / 2) : parent.height / 2
+        x: Math.round(frameCenterX - width / 2)
+        y: Math.round(frameCenterY - height / 2)
+        width: Math.max(0, Math.min(420, Math.max(Math.min(260, parent.width - 16), frameWidthPx - 16)))
+        padding: 12
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+        color: Theme.textPrimary
+        font.pixelSize: Theme.fontSizeMD
+        text: qsTr("无法分配刀路预览所需的图形资源。请缩小窗口或减少显示层数后重试。")
+        Accessible.role: Accessible.AlertMessage
+        Accessible.name: text
+        background: Rectangle {
+            color: Theme.bgFloating
+            radius: Theme.radiusMD
+            border.color: Theme.statusError
+            border.width: 1
+        }
+    }
 
     // Single shared 3D viewport instance reparented into the active page's viewportHost.
     GLViewport {
@@ -118,6 +154,8 @@ Item {
         meshBatchPrintableFlags: root.editorVm ? root.editorVm.meshBatchPrintableFlags : []
         meshBatchInstanceTransforms: root.editorVm ? root.editorVm.meshBatchInstanceTransforms : []
         selectedSourceObjectIndex: root.editorVm ? root.editorVm.selectedSourceObjectIndex : -1
+        selectedInstanceIndex: root.editorVm ? root.editorVm.selectedInstanceIndex : -1
+        selectedInstanceKeys: root.editorVm ? root.editorVm.selectedInstanceKeys : []
         selectedSourceObjectIndices: root.editorVm ? root.editorVm.selectedSourceObjectIndices : []
         extrudersColors: root.editorVm ? root.editorVm.extrudersColors : []
 
@@ -142,7 +180,6 @@ Item {
         wipeTowerZ: root.editorVm ? root.editorVm.wipeTowerZ : 25
         wipeTowerHasRealMesh: root.editorVm ? root.editorVm.wipeTowerHasRealMesh : false
         wipeTowerMeshVertices: root.editorVm ? root.editorVm.wipeTowerMeshVertices : []
-        paintOverlayData: root.editorVm ? root.editorVm.paintOverlayData : null
         hollowMarkerData: root.editorVm ? root.editorVm.hollowMarkerData : null
         advancedCutMarkerData: root.editorVm ? root.editorVm.advancedCutMarkerData : null
         // 5.2 batch B4: pin world positions for the viewport pin hit test.
@@ -181,6 +218,7 @@ Item {
         layerMin: root.previewVm ? root.previewVm.currentLayerMin : 0
         layerMax: root.previewVm ? root.previewVm.currentLayerMax : 0
         moveEnd: root.previewVm ? root.previewVm.currentMove : 0
+        showShells: root.previewVm ? root.previewVm.showShells : true
         showTravelMoves: root.previewVm ? root.previewVm.showTravelMoves : true
         roleVisibility: root.previewVm ? root.previewVm.roleVisibilityMask : []
         showMarker: root.previewVm
@@ -195,14 +233,9 @@ Item {
 
         // Assemble-mode bindings
         explosionRatio: root.editorVm ? root.editorVm.explosionRatio : 1.0
-        assembleOffsets: root.editorVm ? root.editorVm.assembleOffsets : []
-        assembleRotations: root.editorVm ? root.editorVm.assembleRotations : []
-        assembleScales: root.editorVm ? root.editorVm.assembleScales : []
         // 5.2 batch 3: the assemble hidden-volume set rides the same property
         // family; the tint applies only on the CanvasAssembleView path.
         assembleHiddenVolumeKeys: root.editorVm ? root.editorVm.assembleHiddenVolumeKeys : []
-        assemblyMeasureSelectedA: assemblePage.assemblyMeasureSelectedAValue
-        assemblyMeasureSelectedB: assemblePage.assemblyMeasureSelectedBValue
     }
 
     // Override gizmoMode while AssemblePage is active and automatically restore
@@ -218,6 +251,7 @@ Item {
     // ═══ View3D slot (Prepare) ═══════════════════════════════════════════════
     PreparePage {
         id: preparePage
+        anchors.rightMargin: root.rightOverlayWidth
         anchors.fill: parent
         visible: root.viewMode === root.vmView3D
         sharedViewport: sharedViewport
@@ -225,35 +259,36 @@ Item {
         configVm: root.configVm
         leftPanelVisible: root.leftPanelVisible
         processCategory: root.processCategory
-        sidebarCollapsed: root.sidebarCollapsed
+        sidebarCollapsed: root.sidebarHidden
         sidebarWidth: root.sidebarWidth
         sidebarMinWidth: root.sidebarMinWidth
         sidebarMaxWidth: root.sidebarMaxWidth
         sidebarDockArea: root.sidebarDockArea
         sidebarToggleRequested: root.sidebarToggleRequested
         sidebarWidthChanged: root.sidebarWidthChanged
-        rightOverlayWidth: root.rightOverlayWidth
     }
 
     // ═══ Preview slot (G-code preview) ═══════════════════════════════════════
     PreviewPage {
         id: previewPage
+        anchors.rightMargin: root.rightOverlayWidth
         anchors.fill: parent
         visible: root.viewMode === root.vmPreview
         sharedViewport: sharedViewport
         previewVm: root.previewVm
+        drawerOpen: root.rightOverlayWidth > 0
+        notificationHeight: root.previewNotificationHeight
         editorVm: root.editorVm
         configVm: root.configVm
         processCategory: root.processCategory
-        // UI-review-helium P1: the AI chat overlay and the persisted sidebar
-        // collapse state reach Preview like they already reach Prepare.
-        rightOverlayWidth: root.rightOverlayWidth
-        sidebarCollapsed: root.sidebarCollapsed
+        sidebarToggleRequested: root.sidebarToggleRequested
+        sidebarCollapsed: root.sidebarHidden
     }
 
     // ═══ AssembleView slot ═══════════════════════════════════════════════════
     AssemblePage {
         id: assemblePage
+        anchors.rightMargin: root.rightOverlayWidth
         shortcutsBlocked: root.shortcutsBlocked
         anchors.fill: parent
         visible: root.viewMode === root.vmAssembleView
@@ -261,8 +296,7 @@ Item {
         editorVm: root.editorVm
         configVm: root.configVm
         processCategory: root.processCategory
-        // UI-review-helium P1: same overlays, same avoidance contract.
-        rightOverlayWidth: root.rightOverlayWidth
-        sidebarCollapsed: root.sidebarCollapsed
+        sidebarToggleRequested: root.sidebarToggleRequested
+        sidebarCollapsed: root.sidebarHidden
     }
 }

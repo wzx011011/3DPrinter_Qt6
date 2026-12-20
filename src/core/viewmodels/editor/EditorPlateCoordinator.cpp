@@ -1,6 +1,10 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 #include "core/services/CadParametricService.h"
 #include "core/services/project/MeshExport.h"
+#include "core/util/LocalPath.h"
+
+#include <QFutureWatcher>
+#include <QPointer>
 
 using namespace OWzx::EditorInternal;
 bool EditorViewModel::canDeletePlate(int plateIndex) const
@@ -26,16 +30,23 @@ void EditorViewModel::selectAllOnPlate(int plateIndex)
 
 void EditorViewModel::removeAllOnPlate(int plateIndex)
 {
-  if (!projectService_)
+  if (!projectService_ || projectService_->plateObjectCount(plateIndex) == 0)
     return;
-  if (projectService_->removeAllOnPlate(plateIndex))
-  {
-    invalidateSliceResultsForPlate(plateIndex);
-    m_selectedSourceIndices.clear();
-    m_primarySelectedSourceIndex = -1;
-    rebuildObjectEntriesFromService();
-    emit stateChanged();
+  if (m_undoManager) {
+    auto cmd = std::make_unique<PlateCommand>(PlateCommand::ClearPlate, projectService_, this);
+    if (!cmd->clearPlate(plateIndex)) return;
+    cmd->setAfterState();
+    m_undoManager->push(cmd.release());
+  } else if (!projectService_->removeAllOnPlate(plateIndex)) {
+    return;
   }
+  invalidateSliceResultsForPlate(plateIndex);
+  m_selectedSourceIndices.clear();
+  m_primarySelectedSourceIndex = -1;
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  emitSelectionClusterChanged();
+  emit stateChanged();
 }
 
 bool EditorViewModel::renamePlate(int plateIndex, const QString &newName)
@@ -84,9 +95,7 @@ bool EditorViewModel::clonePlate(int sourceIndex)
 {
   if (!projectService_)
     return false;
-  // v5.16 (UNDO-03): the BEFORE snapshot records the pre-clone object-name
-  // list so undo deletes the duplicated copies (upstream duplicate_plate
-  // takes a whole-model snapshot).
+  // PlateCommand retains only the clone objects while they are absent.
   PlateCommand *cmd = m_undoManager
       ? new PlateCommand(PlateCommand::ClonePlate, projectService_, this)
       : nullptr;
@@ -97,6 +106,8 @@ bool EditorViewModel::clonePlate(int sourceIndex)
       cmd->setAfterState();
       m_undoManager->push(cmd);
     }
+    rebuildObjectEntriesFromService();
+    refreshMeshCacheAndFitHint();
     invalidateAllSliceResults();
     emit stateChanged();
   }
@@ -1478,11 +1489,18 @@ bool EditorViewModel::hasSliceResult() const
   return projectService_ && hasValidSliceResultForPlate(projectService_->currentPlateIndex());
 }
 
+bool EditorViewModel::sliceDispatchAvailable() const
+{
+  return projectService_ && sliceService_ && !sliceService_->slicing()
+      && !sliceService_->exportBusy() && !m_exporting && !importing() && !arranging()
+      && !projectService_->loadInFlight()
+      && !projectService_->isSaving() && !projectService_->isExportingProject3mf()
+      && !projectService_->isExportingGcode3mf();
+}
+
 bool EditorViewModel::canRequestSlice() const
 {
-  if (!projectService_ || !sliceService_)
-    return false;
-  if (projectService_->loading() || sliceService_->slicing())
+  if (!sliceDispatchAvailable())
     return false;
   if (projectService_->modelCount() == 0)
     return false;
@@ -1513,14 +1531,16 @@ bool EditorViewModel::previewReusedPreviousGcode() const
   return m_previewReusedPreviousGcode;
 }
 
+bool EditorViewModel::canExportPlateGCode(int plateIndex) const
+{
+  return sliceService_ && plateIndex >= 0 && sliceService_->exportBlockReason(plateIndex).isEmpty();
+}
+
 bool EditorViewModel::canExportGCode() const
 {
-  return hasSliceResult()
-      && sliceService_
+  return hasSliceResult() && sliceService_ && projectService_
       && sliceService_->resultPlateIndex() == projectService_->currentPlateIndex()
-      && !sliceService_->outputPath().isEmpty()
-      && sliceService_->sliceState() != SliceService::State::Exporting
-      && !sliceService_->slicing();
+      && canExportPlateGCode(projectService_->currentPlateIndex());
 }
 
 QString EditorViewModel::sliceReadinessReason() const
@@ -1575,6 +1595,11 @@ QString EditorViewModel::exportActionHint() const
     return QStringLiteral("当前切片任务进行中");
   if (projectService_->loading())
     return QStringLiteral("模型导入完成后可导出");
+  if (hasSliceResult() && sliceService_) {
+    const auto reason = sliceService_->exportBlockReason(currentPlateIndex());
+    if (!reason.isEmpty())
+      return reason;
+  }
   if (projectService_->modelCount() == 0)
     return QStringLiteral("请先导入模型文件");
   if (!currentPlateHasPrintableObjects())
@@ -1637,11 +1662,14 @@ bool EditorViewModel::exportModel(const QString &filePath, const QString &format
     }
     if (ext == QLatin1String("3mf"))
     {
+      const QPointer<EditorViewModel> alive(this);
       m_pendingExportSnapshotPath = filePath;
       // FB-R11-02: the export must carry the OWzx plate-state sidecar so a
       // re-open restores plate membership (the plain snapshot writer omits
       // it); bookkeeping stays off — exporting is not a Save-As.
       const bool dispatched = projectService_->export3mfAsync(filePath);
+      if (!alive)
+        return dispatched;
       if (!dispatched)
       {
         m_pendingExportSnapshotPath.clear();
@@ -1651,60 +1679,87 @@ bool EditorViewModel::exportModel(const QString &filePath, const QString &format
       }
       m_exporting = true;
       statusText_ = tr("正在导出 3MF...");
-      emit stateChanged();
+      emit busyStateChanged();
+      if (alive)
+        emit stateChanged();
       return true;
     }
     if (ext == QLatin1String("stl") || ext == QLatin1String("obj"))
-    {
-      Slic3r::Model *liveModel = projectService_->rawModel();
-      if (!liveModel)
-      {
-        statusText_ = tr("没有可导出的模型");
-        emit stateChanged();
-        return false;
-      }
-      if (projectService_->loading())
-      {
-        statusText_ = tr("模型正在加载，请稍后再导出");
-        emit stateChanged();
-        return false;
-      }
-      m_exporting = true;
-      statusText_ = tr("正在导出 %1...").arg(ext.toUpper());
-      emit stateChanged();
-      // GUI-thread deep copy while the model state is stable (memcpy-grade
-      // cost — the U8 save engine accepts the same). The worker owns the
-      // snapshot exclusively afterwards.
-      auto snapshot = std::make_shared<Slic3r::Model>(*liveModel);
-      const QPointer<EditorViewModel> receiver(this);
-      (void)QtConcurrent::run([receiver, snapshot, filePath, ext]() {
-        const auto result = OWzx::exportModelMesh(*snapshot, filePath, ext);
-        const bool ok = result == OWzx::MeshExportResult::Written;
-        QString error;
-        if (result == OWzx::MeshExportResult::Empty)
-          error = EditorViewModel::tr("没有可导出的网格");
-        else if (!ok)
-          error = ext == QLatin1String("stl")
-              ? EditorViewModel::tr("STL 写入失败: %1").arg(filePath)
-              : EditorViewModel::tr("模型导出失败");
-        if (!receiver)
-          return;
-        QMetaObject::invokeMethod(receiver, [receiver, ok, error, filePath]() {
-          if (!receiver)
-            return;
-          receiver->m_exporting = false;
-          receiver->statusText_ = ok
-              ? EditorViewModel::tr("模型已导出: %1").arg(QFileInfo(filePath).fileName())
-              : error;
-          emit receiver->modelExportFinished(ok, filePath, error);
-          emit receiver->stateChanged();
-        }, Qt::QueuedConnection);
-      });
-      return true;
-    }
+      return dispatchMeshExport(OWzx::urlToLocalPath(filePath), ext, false, false, true, {}, {});
     statusText_ = tr("不支持的导出格式: %1").arg(format);
     emit stateChanged();
     return false;
+}
+
+bool EditorViewModel::exportNewMeshes(const QString &path, const QString &format, bool selectedOnly,
+                                      bool separateFiles, std::function<bool()> authorized,
+                                      std::function<void(bool, const QStringList &)> done)
+{
+  return dispatchMeshExport(path, format, selectedOnly, separateFiles, false,
+                            std::move(authorized), std::move(done));
+}
+
+bool EditorViewModel::dispatchMeshExport(const QString &path, const QString &format, bool selectedOnly,
+                                         bool separateFiles, bool allowReplacement, std::function<bool()> authorized,
+                                         std::function<void(bool, const QStringList &)> done)
+{
+  if (!projectService_ || m_exporting || projectService_->loading() || projectService_->isSaving()
+      || projectService_->isExportingProject3mf() || projectService_->isExportingGcode3mf())
+    return false;
+  QList<int> indices;
+  if (selectedOnly)
+    indices = m_selectedSourceIndices.values();
+  else
+    for (int i = 0; i < projectService_->modelCount(); ++i)
+      indices.append(i);
+  OWzx::MeshExportPlan plan;
+  if (!OWzx::prepareMeshExport(*projectService_, std::move(indices), path, format, separateFiles,
+                               allowReplacement, plan, statusText_)) {
+    emit stateChanged();
+    return false;
+  }
+  // Capture the names, selection and geometry before any signal can edit
+  // the scene. Only the authorization check runs on the GUI thread later.
+  auto snapshot = std::make_shared<Slic3r::Model>(*projectService_->rawModel());
+  if (!allowReplacement && !authorized)
+    authorized = [] { return true; };
+  plan.canPublish = OWzx::ExportDestination::workerGuard(this, std::move(authorized));
+  auto *watcher = new QFutureWatcher<OWzx::MeshExportOutcome>(this);
+  connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, path, done = std::move(done)] {
+    const auto outcome = watcher->result();
+    watcher->deleteLater();
+    const bool ok = outcome.result == OWzx::MeshExportResult::Written;
+    QString error;
+    if (outcome.result == OWzx::MeshExportResult::Empty)
+      error = tr("没有可导出的网格");
+    else if (!ok)
+      error = tr("模型导出失败");
+    m_exporting = false;
+    statusText_ = ok ? tr("模型已导出: %1").arg(QFileInfo(path).fileName()) : error;
+    const QPointer<EditorViewModel> alive(this);
+    emit busyStateChanged();
+    if (!alive)
+      return;
+    emit modelExportFinished(ok, path, error);
+    if (alive)
+      emit stateChanged();
+    if (alive && done)
+      done(ok, outcome.paths);
+  }, Qt::QueuedConnection);
+  m_exporting = true;
+  statusText_ = tr("正在导出 %1...").arg(format.toUpper());
+  // A direct observer can close the editor and delete its watcher. Do
+  // not start any I/O if the request was retired by either notification.
+  const QPointer<EditorViewModel> alive(this);
+  emit busyStateChanged();
+  if (alive)
+    emit stateChanged();
+  if (!alive)
+    return true;
+  watcher->setFuture(QtConcurrent::run([snapshot, plan = std::move(plan)] {
+    return OWzx::exportModelMesh(*snapshot, plan);
+  }));
+  return true;
 }
 
 bool EditorViewModel::consumePendingExportSnapshot(bool success, const QString &filePath, const QString &error)
@@ -1721,8 +1776,12 @@ bool EditorViewModel::consumePendingExportSnapshot(bool success, const QString &
     statusText_ = tr("模型已导出: %1").arg(QFileInfo(filePath).fileName());
   else
     statusText_ = error.isEmpty() ? tr("模型导出失败") : error;
-  emit modelExportFinished(success, filePath, error);
-  emit stateChanged();
+  const QPointer<EditorViewModel> alive(this);
+  emit busyStateChanged();
+  if (alive)
+    emit modelExportFinished(success, filePath, error);
+  if (alive)
+    emit stateChanged();
   return true;
 }
 
@@ -1759,15 +1818,28 @@ void EditorViewModel::pushSliceConfigToService()
 
 void EditorViewModel::requestSlice()
 {
+  requestPlateSlice(currentPlateIndex(), false);
+}
+
+bool EditorViewModel::requestPlateSlice(int plateIndex, bool force)
+{
+  // Check busy before restoring CAD geometry or changing the active plate.
+  if (!sliceDispatchAvailable() || plateIndex < 0 || plateIndex >= projectService_->plateCount())
+    return false;
+  const int key = projectService_->platePrintIndex(plateIndex);
   if (m_cadParametricService)
     m_cadParametricService->ensureFinalGeometryActive();
 
-  if (!canRequestSlice())
+  if (!sliceDispatchAvailable() || projectService_->platePrintIndex(plateIndex) != key
+      || !projectService_->isPlateReadyForSlice(plateIndex)
+      || (!force && !canRequestSlice()))
   {
     statusText_ = sliceActionHint();
     emit stateChanged();
-    return;
+    return false;
   }
+  if (plateIndex != currentPlateIndex() && !setCurrentPlateIndex(plateIndex))
+    return false;
 
   // Inject merged preset config into SliceService before slicing
   // (对齐上游 PresetBundle::full_fff_config → BackgroundSlicingProcess)
@@ -1791,9 +1863,12 @@ void EditorViewModel::requestSlice()
 
   // Phase 239 (ENGN-02): a fresh model slice is not a previous-G-code reuse.
   m_previewReusedPreviousGcode = false;
-  // MP9-followup: a single slice always belongs to the current plate.
-  m_activeSlicePlateIndex = projectService_->currentPlateIndex();
+  if (!sliceDispatchAvailable() || currentPlateIndex() != plateIndex
+      || projectService_->platePrintIndex(plateIndex) != key)
+    return false;
+  m_activeSlicePlateIndex = plateIndex;
   sliceService_->startSlice(projectService_->projectName());
+  return sliceService_->slicing();
 }
 
 void EditorViewModel::cancelSlice()

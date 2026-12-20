@@ -32,7 +32,7 @@ import OWzx
 //    "2026-03-03", ...) replaced with systemInfo() truth (qtVersion /
 //    platform / buildDate / appVersion) or removed — upstream has no such
 //    table.
-// Defer: brand logo asset (current emoji placeholder), License Info popup.
+// Defer: License Info popup.
 CxDialog {
     id: root
 
@@ -87,27 +87,98 @@ CxDialog {
     }
 
     dialogTitle: qsTr("关于 EmberSlice")
-    titleIcon: "❓"
     showCloseButton: true
 
-    anchors.centerIn: parent
+    anchors.centerIn: Overlay.overlay
     width:  560   // upstream panel FromDIP(560), AboutDialog.cpp:218
-    height: contentCol.implicitHeight + 80
+    height: Math.min(contentCol.implicitHeight + 80 + aboutFooter.implicitHeight + 2 * Theme.spacingMD,
+                     Overlay.overlay ? Overlay.overlay.height - Theme.spacingXXL : Infinity)
 
     contentItem: ColumnLayout {
-        id: contentCol
-        width: root.width - 32
+        spacing: Theme.spacingMD
+        CxScrollView {
+            id: aboutScroll
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            clip: true
+            contentWidth: availableWidth
+            contentHeight: contentCol.implicitHeight
+
+            AboutBody {
+                id: contentCol
+                width: Math.max(0, aboutScroll.availableWidth - Theme.spacingLG)
+            }
+        }
+
+        // Divider
+        // UI-review fix (2026-12-19): bgCard-on-bg separator → border token.
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.borderSubtle }
+
+        // Footer — upstream bottom-left copyright + website link
+        // (AboutDialog.cpp:311-341); confirm button kept on the right.
+        RowLayout {
+            id: aboutFooter
+            Layout.fillWidth: true
+            spacing: Theme.spacingMD
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spacingXS
+
+                Text {
+                    // untranslated upstream (AboutDialog.cpp:315 plain string)
+                    text: "Copyright(C) 2026 OWzx All Rights Reserved"
+                    color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS
+                }
+
+                Text {
+                    text: "https://www.orcaslicer.com"
+                    color: Theme.accent; font.pixelSize: Theme.fontSizeSM
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: Qt.openUrlExternally("https://www.orcaslicer.com")
+                    }
+                }
+            }
+
+            // Confirm button (X2: hand-drawn Rectangle+MouseArea → CxButton
+            // Primary)
+            CxButton {
+                Layout.alignment: Qt.AlignVCenter
+                text: qsTr("确认")
+                cxStyle: CxButton.Style.Primary
+                onClicked: root.close()
+            }
+        }
+    }
+
+    component InfoRow: RowLayout {
+        required property string label
+        required property string value
+        Layout.fillWidth: true; spacing: Theme.spacingXS
+        Text { text: parent.label; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSM; Layout.preferredWidth: 120 }
+        // UI-review fix (2026-12-19): chromeText is the pinned-white
+        // top-chrome text token — on the bgSurface info card in
+        // light mode it rendered near-invisible. Content text uses
+        // the content token.
+        Text { text: parent.value; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSM; Layout.fillWidth: true; elide: Text.ElideRight }
+    }
+
+    component AboutBody: ColumnLayout {
         spacing: Theme.spacingLG
         // Logo + product name + real version/build strings
         ColumnLayout {
             Layout.alignment: Qt.AlignHCenter
             spacing: Theme.spacingSM
-            Rectangle {
+            Image {
                 Layout.alignment: Qt.AlignHCenter
-                width: 64; height: 64; radius: Theme.radiusXL
-                color: Theme.chromeSurface
-                border.color: Theme.accent; border.width: 2
-                Text { anchors.centerIn: parent; text: "🖨"; font.pixelSize: Theme.fontSizeDisplay }
+                Layout.preferredWidth: 64
+                Layout.preferredHeight: 64
+                source: "qrc:/qml/assets/branding/EmberSlice.png"
+                sourceSize: Qt.size(64 * Screen.devicePixelRatio, 64 * Screen.devicePixelRatio)
+                fillMode: Image.PreserveAspectFit
             }
 
             Text {
@@ -170,23 +241,11 @@ CxDialog {
         Rectangle {
             // UI-review fix (2026-12-19): bgCard as border → border token
             // (surface-on-surface border was invisible).
-            Layout.fillWidth: true; radius: Theme.radiusMD; color: Theme.bgSurface; border.color: Theme.borderSubtle; height: infoCols.implicitHeight + 16
+            Layout.fillWidth: true; radius: Theme.radiusMD; color: Theme.bgSurface; border.color: Theme.borderSubtle; implicitHeight: infoCols.implicitHeight + 16
 
             ColumnLayout {
                 id: infoCols
                 anchors.fill: parent; anchors.margins: Theme.spacingMD; spacing: Theme.spacingSM
-                component InfoRow: RowLayout {
-                    required property string label
-                    required property string value
-                    Layout.fillWidth: true; spacing: Theme.spacingXS
-                    Text { text: parent.label; color: Theme.textDisabled; font.pixelSize: Theme.fontSizeSM; Layout.preferredWidth: 120 }
-                    // UI-review fix (2026-12-19): chromeText is the pinned-white
-                    // top-chrome text token — on the bgSurface info card in
-                    // light mode it rendered near-invisible. Content text uses
-                    // the content token.
-                    Text { text: parent.value; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSM; Layout.fillWidth: true; elide: Text.ElideRight }
-                }
-
                 InfoRow { label: qsTr("Qt 版本");     value: root.sysInfo.qtVersion || "" }
                 InfoRow { label: qsTr("目标平台");    value: root.sysInfo.platform || "" }
                 InfoRow { label: qsTr("构建日期");    value: root.sysInfo.buildDate || "" }
@@ -197,7 +256,7 @@ CxDialog {
         // Open-source components — upstream m_entries, AboutDialog.cpp:86-122
         // (rendered inline; the standalone "License Info" popup is deferred).
         Rectangle {
-            Layout.fillWidth: true; radius: Theme.radiusMD; color: Theme.bgInset; height: libsCol.implicitHeight + 16
+            Layout.fillWidth: true; radius: Theme.radiusMD; color: Theme.bgInset; implicitHeight: libsCol.implicitHeight + 16
 
             ColumnLayout {
                 id: libsCol
@@ -213,91 +272,43 @@ CxDialog {
                 Text {
                     Layout.fillWidth: true
                     text: qsTr("本软件使用的开源组件的版权及其他专有权利归其各自所有者：")
-                    color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS
+                    color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS
                     wrapMode: Text.WordWrap
                     lineHeight: 1.4
                 }
 
-                CxScrollView {
-                    id: libsScroll
+                Column {
+                    id: libsList
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.min(libsList.implicitHeight, 190)
-                    clip: true
+                    spacing: Theme.spacingXXS
 
-                    Column {
-                        id: libsList
-                        x: 0; y: 0
-                        width: libsScroll.availableWidth
-                        spacing: Theme.spacingXXS
-
-                        Repeater {
-                            model: root.libEntries
-                            delegate: RowLayout {
-                                required property var modelData
-                                width: libsList.width
-                                spacing: Theme.spacingMD
-                                Text {
-                                    text: modelData.name
-                                    color: Theme.textPrimary; font.pixelSize: Theme.fontSizeXS
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideRight
-                                }
-                                Text {
-                                    text: modelData.url
-                                    color: Theme.accent; font.pixelSize: Theme.fontSizeXS
-                                    Layout.maximumWidth: libsList.width * 0.55
-                                    elide: Text.ElideMiddle
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: Qt.openUrlExternally(modelData.url)
-                                    }
+                    Repeater {
+                        model: root.libEntries
+                        delegate: RowLayout {
+                            id: libraryEntry
+                            required property var modelData
+                            width: libsList.width
+                            spacing: Theme.spacingMD
+                            Text {
+                                text: libraryEntry.modelData.name
+                                color: Theme.textPrimary; font.pixelSize: Theme.fontSizeXS
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                text: libraryEntry.modelData.url
+                                color: Theme.accent; font.pixelSize: Theme.fontSizeXS
+                                Layout.maximumWidth: libsList.width * 0.55
+                                elide: Text.ElideMiddle
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: Qt.openUrlExternally(libraryEntry.modelData.url)
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
-
-        // Divider
-        // UI-review fix (2026-12-19): bgCard-on-bg separator → border token.
-        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
-
-        // Footer — upstream bottom-left copyright + website link
-        // (AboutDialog.cpp:311-341); confirm button kept on the right.
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: Theme.spacingMD
-
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: Theme.spacingXS
-
-                Text {
-                    // untranslated upstream (AboutDialog.cpp:315 plain string)
-                    text: "Copyright(C) 2026 OWzx All Rights Reserved"
-                    color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS
-                }
-
-                Text {
-                    text: "https://www.orcaslicer.com"
-                    color: Theme.accent; font.pixelSize: Theme.fontSizeSM
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: Qt.openUrlExternally("https://www.orcaslicer.com")
-                    }
-                }
-            }
-
-            // Confirm button (X2: hand-drawn Rectangle+MouseArea → CxButton
-            // Primary)
-            CxButton {
-                Layout.alignment: Qt.AlignVCenter
-                text: qsTr("确认")
-                cxStyle: CxButton.Style.Primary
-                onClicked: root.close()
             }
         }
     }

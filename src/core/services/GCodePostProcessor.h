@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <QHash>
 #include <QString>
 #include <QStringList>
@@ -48,14 +49,16 @@ public:
                                             const QString &gcodePath,
                                             const QHash<QString, QString> &env,
                                             const QString &host = QStringLiteral("File"),
-                                            const QString &outputName = QString());
+                                            const QString &outputName = QString(),
+                                            const std::atomic_bool *cancel = nullptr);
 
   /// Upstream run_script POSIX arm (PostProcessor.cpp:194-225): executes
   /// `script` through the user's shell ($SHELL, fallback /bin/sh) with the
   /// single-quoted `gcodePath` argument. Returns the exit code; `stdErr`
   /// collects the child's stderr.
   static int runScript(const QString &script, const QString &gcodePath,
-                       QString &stdErr, const QHash<QString, QString> &env);
+                       QString &stdErr, const QHash<QString, QString> &env,
+                       const std::atomic_bool *cancel = nullptr);
 };
 
 } // namespace OWzx

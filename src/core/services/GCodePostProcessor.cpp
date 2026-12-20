@@ -4,6 +4,10 @@
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
+#ifndef Q_OS_WIN
+#include <signal.h>
+#include <unistd.h>
+#endif
 
 namespace OWzx
 {
@@ -40,7 +44,8 @@ QString userShell()
 } // namespace
 
 int GCodePostProcessor::runScript(const QString &script, const QString &gcodePath,
-                                  QString &stdErr, const QHash<QString, QString> &env)
+                                  QString &stdErr, const QHash<QString, QString> &env,
+                                  const std::atomic_bool *cancel)
 {
   QProcess process;
   // The upstream implementation mutates the process environment once per
@@ -60,19 +65,40 @@ int GCodePostProcessor::runScript(const QString &script, const QString &gcodePat
   process.setNativeArguments(
       QStringLiteral("/d /c \"%1 \"%2\"\"").arg(script, nativeGcode));
 #else
+  // The shell can fork a script and wait for it. Keep the entire script
+  // pipeline in its own group so cancelling the shell also stops the writer.
+  if (cancel)
+    process.setChildProcessModifier([] {
+      if (::setpgid(0, 0) != 0)
+        ::_exit(127);
+    });
   process.setProgram(userShell());
   process.setArguments({QStringLiteral("-c"),
                         script + QLatin1Char(' ') + quotedGcodePath(gcodePath)});
 #endif
   process.setProcessChannelMode(QProcess::SeparateChannels);
+  if (cancel && cancel->load())
+    return -1;
   process.start();
   if (!process.waitForStarted(10000))
   {
     stdErr = QStringLiteral("Failed to start the shell for the post-processing script");
     return -1;
   }
-  if (!process.waitForFinished(-1))
+  while (!process.waitForFinished(cancel ? 100 : -1))
   {
+    if (cancel && cancel->load()) {
+#ifndef Q_OS_WIN
+      const auto pid = static_cast<pid_t>(process.processId());
+      if (pid > 1)
+        ::kill(-pid, SIGKILL);
+#endif
+      process.kill();
+      process.waitForFinished(5000);
+      return -1;
+    }
+    if (process.error() == QProcess::Timedout && process.state() == QProcess::Running)
+      continue;
     stdErr = QStringLiteral("Post-processing script timed out or the shell crashed");
     process.kill();
     process.waitForFinished(5000);
@@ -86,7 +112,8 @@ GCodePostProcessOutcome GCodePostProcessor::runScripts(const QStringList &script
                                                        const QString &gcodePath,
                                                        const QHash<QString, QString> &env,
                                                        const QString &host,
-                                                       const QString &outputName)
+                                                       const QString &outputName,
+                                                       const std::atomic_bool *cancel)
 {
   GCodePostProcessOutcome outcome;
   if (gcodePath.isEmpty() || !QFileInfo::exists(gcodePath))
@@ -125,7 +152,11 @@ GCodePostProcessOutcome GCodePostProcessor::runScripts(const QStringList &script
   for (const QString &script : flattened)
   {
     QString stdErr;
-    const int result = runScript(script, gcodePath, stdErr, scriptEnv);
+    const int result = runScript(script, gcodePath, stdErr, scriptEnv, cancel);
+    if (cancel && cancel->load()) {
+      outcome.error = QObject::tr("Export cancelled");
+      return outcome;
+    }
     if (result != 0)
     {
       // Upstream failure message shape (PostProcessor.cpp:437-447).

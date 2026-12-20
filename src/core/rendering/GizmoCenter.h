@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QSet>
 #include <QList>
 #include <QVector3D>
 
@@ -14,6 +15,13 @@
 // forwards to fromSelectedIndices().
 namespace GizmoCenter
 {
+using InstanceSet = QSet<QPair<int, int>>;
+
+inline bool matchesInstance(const InstanceSet &rows, int primaryRow, int source, int row)
+{
+  return rows.isEmpty() ? primaryRow < 0 || row == primaryRow : rows.contains({source, row});
+}
+
 // P15.11 (MULTICENTER): midpoint of the union AABB of all batches belonging to
 // ANY of `selectedSourceObjectIndices` (upstream Selection::get_bounding_box()
 // unions the bounds of every selected volume before taking the center).
@@ -24,7 +32,8 @@ namespace GizmoCenter
 // the object-level union.
 QVector3D fromSelectedIndices(const QList<int> &selectedSourceObjectIndices,
                               const QList<PrepareSceneData::ModelBatch> &batches,
-                              int instanceIndex = -1);
+                              int instanceIndex = -1,
+                              const InstanceSet &rows = {});
 
 // Single-index convenience overload (kept for the picking-path callers and the
 // GWIRE-02 tests); delegates to fromSelectedIndices().

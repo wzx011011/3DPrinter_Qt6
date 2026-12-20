@@ -4,7 +4,6 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
-#include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
@@ -127,9 +126,9 @@ public:
             return false;
         connect(&server_, &QTcpServer::newConnection, this, [this]() {
             QTcpSocket *socket = server_.nextPendingConnection();
-            auto &buffer = buffers_[socket];
-            connect(socket, &QTcpSocket::readyRead, socket, [this, socket]() {
-                QByteArray &buffer = buffers_[socket];
+            // Keep partial requests with their connection. The server can
+            // disconnect pending sockets while destroying its children.
+            connect(socket, &QTcpSocket::readyRead, socket, [this, socket, buffer = QByteArray{}]() mutable {
                 buffer += socket->readAll();
                 const int split = buffer.indexOf("\r\n\r\n");
                 if (split == -1)
@@ -150,10 +149,7 @@ public:
                 Q_UNUSED(body); // multipart body 逐请求丢弃（端点命中计数为准）
                 handleRequest(socket, path);
             });
-            connect(socket, &QTcpSocket::disconnected, socket, [this, socket]() {
-                buffers_.remove(socket);
-                socket->deleteLater();
-            });
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
         });
         return true;
     }
@@ -250,7 +246,6 @@ private:
     }
 
     QTcpServer server_;
-    QHash<QTcpSocket *, QByteArray> buffers_;
 };
 
 class MoonrakerDeviceServiceTests : public QObject

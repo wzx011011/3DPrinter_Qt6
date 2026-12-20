@@ -16,8 +16,10 @@
 #include <QHash>
 #include <QImage>
 #include <memory>
+#include <optional>
 
 #include "core/services/UndoCommands.h"
+#include "core/services/project/AssemblyTransform.h"
 // AppSettingsService backs the primitive-size dialog and clone preferences.
 #include "core/services/AppSettingsService.h"
 #include "core/rendering/SupportPaintTypes.h"
@@ -45,10 +47,13 @@
 // plain-value structs (no libslic3r types) -- safe to include unconditionally.
 #include "core/services/SequentialClearanceCompute.h"
 
+namespace Slic3r { class Model; class TriangleSelector; }
 class ProjectService;
+enum class PaintKind;
 class SceneSnapshotCommand;
 namespace OWzx {
 class CadParametricService;
+class CadTimelinePreview;
 struct CadBuildResult;
 }
 class UndoRedoManager;
@@ -80,6 +85,7 @@ namespace OWzx
   // project/CutContourSelection.h; unique_ptr member only needs the
   // declaration because the EditorViewModel destructor lives in the .cpp).
   class CutContourSelection;
+  class MeshRepairTransaction;
 }
 
 class EditorViewModel final : public QObject, public OWzx::ICadStagingHost
@@ -148,20 +154,6 @@ class EditorViewModel final : public QObject, public OWzx::ICadStagingHost
   // batches. Legacy world-baked blobs ignore the channel viewport-side
   // (inert).
   Q_PROPERTY(QVariantList meshBatchInstanceTransforms READ meshBatchInstanceTransforms NOTIFY transformChanged)
-  // Phase 138 (ASM-01): per-source-object assemble offset (GL X,Y,Z), one entry
-  // per source object index, paralleling meshBatchSourceObjectIndices. Consumed
-  // by RhiViewport on the CanvasAssembleView path so assembled volumes render at
-  // their moved pose. Source: ModelInstance::m_assemble_transformation offset
-  // (Model.hpp:1289) via ProjectService::assembleOffset.
-  Q_PROPERTY(QVariantList assembleOffsets READ assembleOffsets NOTIFY transformChanged)
-  // Phase 141 (DEBT-04): per-source-object assemble rotation (Euler XYZ, radians)
-  // and scale (XYZ), parallel to assembleOffsets. Read via ProjectService
-  // assembleRotation/assembleScale (ModelInstance::m_assemble_transformation).
-  // Bound to RhiViewport on CanvasAssembleView; the renderer composes the full
-  // transform matrix (translate * rotate * scale) in buildModelVertices so
-  // rotate/scale drags reflect in the live render (v4.8 tech debt: translate-only).
-  Q_PROPERTY(QVariantList assembleRotations READ assembleRotations NOTIFY transformChanged)
-  Q_PROPERTY(QVariantList assembleScales READ assembleScales NOTIFY transformChanged)
   // 5.2 batch 3 (upstream GLCanvas3D.cpp:3107-3117 pure render state): the
   // assemble-canvas hidden volume set as compact [sourceObjectIndex,
   // volumeIndex] pairs. Render-only: the renderer dims hidden assemble
@@ -231,12 +223,10 @@ class EditorViewModel final : public QObject, public OWzx::ICadStagingHost
   // object whose estimated footprint leaves the printable area. Refreshed by
   // checkObjectsOutsideBed() via stateChanged (upstream RecenterDialog input).
   Q_PROPERTY(QVariantList objectsOutsideBed READ objectsOutsideBed NOTIFY viewportWarningChanged)
-  // Phase 236 (DLG-03): ObjColorDialog data — "#RRGGBB" strings parsed from
-  // the .mtl next to a freshly imported .obj (upstream
-  // ObjImportColorDialog). Non-empty only between load completion and
-  // applyPendingObjColors/dismiss; objColorMappingRequested announces it.
-  Q_PROPERTY(QVariantList pendingObjColors READ pendingObjColors NOTIFY sceneTopologyChanged)
-  Q_PROPERTY(int pendingObjObjectIndex READ pendingObjObjectIndex NOTIFY sceneTopologyChanged)
+  Q_PROPERTY(QVariantList pendingObjColors READ pendingObjColors NOTIFY pendingObjColorsChanged)
+  Q_PROPERTY(int pendingObjObjectIndex READ pendingObjObjectIndex NOTIFY pendingObjColorsChanged)
+  Q_PROPERTY(QVariantMap objColorChoices READ objColorChoices NOTIFY pendingObjColorsChanged)
+  Q_PROPERTY(QVariantMap objColorMapping READ objColorMapping NOTIFY objColorMappingChanged)
   Q_PROPERTY(int selectedObjectIndex READ selectedObjectIndex NOTIFY selectionChanged)
   Q_PROPERTY(int selectedSourceObjectIndex READ selectedSourceObjectIndex NOTIFY selectionChanged)
   // PER-INSTANCE-SEL: the instance row of selectedSourceObjectIndex the
@@ -340,11 +330,12 @@ class EditorViewModel final : public QObject, public OWzx::ICadStagingHost
   // computed via AssemblyMeasureGeometry (AABB-center distance + longest-axis
   // angle — documented Phase 92 simplification of the full feature-picking
   // engine, which needs ITS + raycaster + data pool from Phase 93).
-  Q_PROPERTY(bool assemblyMeasureGizmoActive READ assemblyMeasureGizmoActive NOTIFY selectionChanged)
-  Q_PROPERTY(QString assemblyMeasureDistanceText READ assemblyMeasureDistanceText NOTIFY selectionChanged)
-  Q_PROPERTY(QString assemblyMeasureAngleText READ assemblyMeasureAngleText NOTIFY selectionChanged)
-  Q_PROPERTY(QVector3D assemblyMeasureDistanceXyz READ assemblyMeasureDistanceXyz NOTIFY selectionChanged)
-  Q_PROPERTY(QString assemblyMeasurePlaneText READ assemblyMeasurePlaneText NOTIFY selectionChanged)
+  Q_PROPERTY(int measureFeatureCount READ measureFeatureCount NOTIFY measureReadoutChanged)
+  Q_PROPERTY(bool assemblyMeasureGizmoActive READ assemblyMeasureGizmoActive NOTIFY assemblyMeasureGizmoActiveChanged)
+  Q_PROPERTY(QString assemblyMeasureDistanceText READ assemblyMeasureDistanceText NOTIFY measureReadoutChanged)
+  Q_PROPERTY(QString assemblyMeasureAngleText READ assemblyMeasureAngleText NOTIFY measureReadoutChanged)
+  Q_PROPERTY(QVector3D assemblyMeasureDistanceXyz READ assemblyMeasureDistanceXyz NOTIFY measureReadoutChanged)
+  Q_PROPERTY(QString assemblyMeasurePlaneText READ assemblyMeasurePlaneText NOTIFY measureReadoutChanged)
   // Phase 114 (MEASURE-03): real feature-picking measurement readouts. The
   // Assembly Q_PROPERTYs above are the COARSE AABB-center multi-volume
   // fallback (AssemblyMeasureGeometry, Phase 92). These are the PRECISE
@@ -427,12 +418,6 @@ public:
   // state through ProjectService::meshBatchInstanceTransforms on every
   // read, so no transform-family refresh call is needed anywhere.
   QVariantList meshBatchInstanceTransforms() const;
-  // Phase 138 (ASM-01): per-source-object assemble offset list (one QVector3D
-  // per source object index). Mirrors meshBatchSourceObjectIndices indexing.
-  QVariantList assembleOffsets() const;
-  // Phase 141 (DEBT-04): per-source-object assemble rotation/scale lists.
-  QVariantList assembleRotations() const;
-  QVariantList assembleScales() const;
   // 5.2 batch 3: the assemble-canvas hidden volume set (render-only; see
   // the property comment above). The label probes mirror upstream
   // append_menu_item_set_visible's has_one_shown (GUI_Factories.cpp:571-581)
@@ -773,11 +758,7 @@ public:
   int enforcedSupportCount() const;
   int blockedSupportCount() const;
   int totalPaintedTriangleCount() const;
-  // Phase 121 (PAINT-02): reverse-channel getter. Flattens the selected
-  // object's painted facets (state set chosen by the current gizmo) into a
-  // world-transformed byte stream for the RHI overlay renderer + Software
-  // mirror. See the Q_PROPERTY comment above for the wire format.
-  QByteArray paintOverlayData() const;
+  std::shared_ptr<const OWzx::PaintOverlay> paintOverlayData() const;
   // Phase 121 (PAINT-02/OV-04): MMU per-extruder filament colors as hex strings
   // (matches PreviewViewModel::extruderColor). Used by the overlay renderer to
   // color ExtruderN facets.
@@ -1007,6 +988,7 @@ public:
   Q_INVOKABLE bool alignSelected(int axis, int kind, bool alignParent);
   /// Instance-scoped selection (scene-tree instance rows / viewport picks):
   /// plain click replaces, Ctrl toggles. Empty = whole-object semantics.
+  Q_INVOKABLE void selectViewportInstance(int sourceIndex, int instanceIndex, bool toggle, bool drag);
   Q_INVOKABLE void selectInstanceBySource(int sourceObjectIndex, int instanceIndex);
   Q_INVOKABLE void toggleInstanceSelectionBySource(int sourceObjectIndex, int instanceIndex);
   Q_INVOKABLE void selectInstance(int filteredObjectIndex, int instanceIndex);
@@ -1268,8 +1250,10 @@ public:
   /// Phase 236 (DLG-03): backing store of the objectsOutsideBed Q_PROPERTY
   /// (populated by checkObjectsOutsideBed()).
   QVariantList objectsOutsideBed() const { return m_objectsOutsideBed; }
-  QVariantList pendingObjColors() const { return m_pendingObjColors; }
-  int pendingObjObjectIndex() const { return m_pendingObjObjectIndex; }
+  QVariantList pendingObjColors() const;
+  int pendingObjObjectIndex() const;
+  QVariantMap objColorChoices() const;
+  QVariantMap objColorMapping() const;
   int selectedObjectIndex() const;
   int selectedSourceObjectIndex() const;
   // PER-INSTANCE-SEL: getter backing the selectedInstanceIndex Q_PROPERTY.
@@ -1288,11 +1272,12 @@ public:
   /// Shared scene service accessor (read-only use from the transform-gizmo
   /// helpers and tests).
   ProjectService *projectService() const { return projectService_; }
-  /// "修复模型 (Fix Model)": CGAL-repairs the selected object's model-part
-  /// volumes as ONE undoable ObjectSnapshotCommand, invalidates slice
-  /// results, refreshes the mesh cache, and reports the repaired open-edge
-  /// count through objectRepairFinished (BackendContext posts the toast).
-  /// Returns true when the object is (or became) watertight.
+  // UI requests run off the GUI thread. The synchronous entry points
+  // return the final outcome to tool callers.
+  Q_PROPERTY(bool meshRepairBusy READ meshRepairBusy NOTIFY meshRepairBusyChanged)
+  bool meshRepairBusy() const { return bool(m_meshRepair); }
+  Q_INVOKABLE void requestMeshRepair(bool cutResults);
+  Q_INVOKABLE void cancelMeshRepair();
   Q_INVOKABLE bool repairSelectedObject();
   /// P15.11 (MULTICENTER): getter backing the selectedSourceObjectIndices
   /// Q_PROPERTY. Sorted ascending so the renderer's union AABB is order-stable
@@ -1531,7 +1516,6 @@ public:
   /// SceneSnapshotCommand / CadParametricUpdateCommand undo parity, mesh cache
   /// refresh, and slice invalidation inside the ViewModel.
   void bindCadParametricService(OWzx::CadParametricService *cad);
-  bool applyCadTimelinePreviewMesh(int objectIndex, const QString &stlPath);
   int importCadParametricModel(const QString &stlPath, const QString &displayName,
                                int plateIndex = -1);
   // ICadStagingHost (staged async CAD builds, 方案 1): imports via
@@ -1601,6 +1585,7 @@ public:
   /// refresh the plater colour mirror + paint swatches the same way the
   /// per-slot colour edit does (validation errors return {ok:false,...}).
   Q_INVOKABLE QVariantMap commitMixedFilamentSlot(int slot, const QVariantMap &draft);
+  bool addMixedFilamentRolls(int templateSlot, const QStringList &colors);
   /// 合并两个耗材槽位的预设（对齐上游 filament slot merge）
   Q_INVOKABLE bool mergeFilamentSlots(int from, int to);
   Q_INVOKABLE void fixMeshForObject(int i);
@@ -1785,16 +1770,6 @@ public:
   Q_PROPERTY(int enforcedSupportCount READ enforcedSupportCount NOTIFY paintDataChanged)
   Q_PROPERTY(int blockedSupportCount READ blockedSupportCount NOTIFY paintDataChanged)
   Q_PROPERTY(int totalPaintedTriangleCount READ totalPaintedTriangleCount NOTIFY paintDataChanged)
-  // Phase 121 (PAINT-02): reverse data channel for the painted-facet overlay.
-  // paintOverlayData flattens the selected object's painted facets (Enforcer +
-  // Blocker; MMU: Extruder1..N) into a byte stream the RHI renderer + Software
-  // mirror consume. Wire format: a header (int32 paintGizmoMode, int32 triangle
-  // count) followed by triangleCount records of [int32 state, float vx,vy,vz x3]
-  // (3 verts per triangle, already world-transformed via rebuildWorldTransform).
-  // Mirrors the meshData Q_PROPERTY pattern (QByteArray over QML). The getter
-  // drives PaintEngine::getFacets per (object, volume) for the active gizmo's
-  // state set so the renderer reuses the mesh pipeline (GizmoVertex fill).
-  Q_PROPERTY(QByteArray paintOverlayData READ paintOverlayData NOTIFY paintDataChanged)
   // Phase 121 (PAINT-02/OV-04): MMU per-extruder filament colors so the overlay
   // renderer can map ExtruderN -> a real color (mirrors PreviewViewModel::
   // extruderColor, upstream 8-color cycle). Exposed as a hex-string list so QML
@@ -1926,7 +1901,7 @@ public:
   /// 扁平可用面数（对齐上游 GLGizmoFlatten 面）
   Q_PROPERTY(int flattenFaceCount READ flattenFaceCount NOTIFY paintDataChanged)
   /// Phase 240 (GIZ-03): hovered-facet highlight stream for the renderer.
-  Q_PROPERTY(QByteArray flattenHoverData READ flattenHoverData NOTIFY paintDataChanged)
+  Q_PROPERTY(QByteArray flattenHoverData READ flattenHoverData NOTIFY flattenHoverChanged)
   /// Phase 240 (GIZ-06): simplify preview state (upstream GLGizmoSimplify
   /// three-stage start/preview/apply).
   Q_PROPERTY(bool simplifyPreviewRunning READ simplifyPreviewRunning NOTIFY meshToolChanged)
@@ -2541,6 +2516,9 @@ private:
   void onArrangeFinished();
   void onGcode3mfExportFinished(bool success, const QString &filePath, const QString &error);
   void onProject3mfExportFinished(bool success, const QString &filePath, const QString &error);
+  bool dispatchMeshExport(const QString &path, const QString &format, bool selectedOnly,
+                          bool separateFiles, bool allowReplacement, std::function<bool()> authorized,
+                          std::function<void(bool, const QStringList &)> done);
   bool dispatchGcode3mfExport(int plateIndex, const QString &targetPath);
   void setArranging(bool value);
 public:
@@ -2690,6 +2668,7 @@ public:
   bool canRequestSlice() const;
   bool canPreview() const;
   bool canExportGCode() const;
+  Q_INVOKABLE bool canExportPlateGCode(int plateIndex) const;
   QString sliceReadinessReason() const;
   QString previewActionHint() const;
   QString exportActionHint() const;
@@ -2698,7 +2677,10 @@ public:
   Q_INVOKABLE int plateSliceResultStatus(int plateIndex) const;
 
   Q_INVOKABLE void requestSlice();
-  Q_INVOKABLE void requestSliceAll();
+  // An explicit tool request may reslice a fresh plate. The Prepare button
+  // continues to require a missing or stale result.
+  bool requestPlateSlice(int plateIndex, bool force);
+  Q_INVOKABLE bool requestSliceAll();
   // v2.4 IO: 项目保存/导出转发（EditorVM 持有 projectService_）
   Q_INVOKABLE bool saveProjectAs(const QString &filePath) const;
   /// U13: the model export no longer blocks the GUI thread. STL/OBJ run on a
@@ -2713,6 +2695,12 @@ public:
   /// state for BackendContext's central busy cursor) for the whole export
   /// flight. Q_INVOKABLE signature is unchanged for QML/tests.
   Q_INVOKABLE bool exportModel(const QString &filePath, const QString &format);
+  // Tool requests may only create new files. A rejected dispatch returns
+  // false without a callback. Otherwise report the actual published paths,
+  // including successful files preceding a failed batch entry.
+  bool exportNewMeshes(const QString &path, const QString &format, bool selectedOnly,
+                       bool separateFiles, std::function<bool()> authorized,
+                       std::function<void(bool, const QStringList &)> done);
   Q_INVOKABLE void cancelSlice();
   Q_INVOKABLE QString defaultExportGCodeFileName(int plateIndex = -1) const;
   Q_INVOKABLE QUrl defaultExportGCodeUrl(int plateIndex = -1, bool slicedProject = false) const;
@@ -2788,14 +2776,12 @@ public:
   /// when the sequence started; the imported count is delivered through
   /// archiveImportFinished when the last entry's load settles.
   Q_INVOKABLE bool importArchiveEntries(const QString &archivePath, const QStringList &entries);
-  /// Phase 236 (DLG-03): apply the user's ObjColorDialog mapping — sets every
-  /// volume of the pending object to the chosen extruder (upstream
-  /// ObjImportColorDialog on_confirm sets the object extruder per color).
-  Q_INVOKABLE bool applyPendingObjColors(int extruderId);
-  /// U02: ObjColorDialog cancel / ✕ path (upstream ObjImportColorDialog
-  /// closing without confirm discards the mapping). Clears the pending
-  /// payload without touching the model so a dismissed import cannot re-open
-  /// the dialog; applyPendingObjColors keeps the confirm path.
+  // 1-based project ID, 0 = keep unpainted, -1 = stage a new physical colour.
+  Q_INVOKABLE bool assignObjColor(int row, int filamentId);
+  Q_INVOKABLE bool setObjColorLimit(int count);
+  Q_INVOKABLE void resetObjColors(bool nearestOnly = false);
+  bool syncObjRecipe(int row, int assignedId = -1, int inserted = 0, bool appended = false);
+  Q_INVOKABLE bool applyPendingObjColors();
   Q_INVOKABLE void dismissPendingObjColors();
   /// 清空当前场景与项目状态（用于顶部工具栏新建）
   Q_INVOKABLE void clearWorkspace();
@@ -2911,11 +2897,15 @@ public:
                                                 QVector3D volumeRotationRad,
                                                 QVector3D volumeScale,
                                                 bool onlySelectPlane,
-                                                bool forcePointFeature = false);
+                                                bool forcePointFeature = false,
+                                                int instanceIndex = 0);
   /// Phase 114 (MEASURE-03): clear the cached measurement readout (sends
   /// the measure* Q_PROPERTYs back to their invalid defaults). Call on
   /// cursor-leave / gizmo-deactivate so no stale readout lingers.
   Q_INVOKABLE void clearMeasureReadout();
+  Q_INVOKABLE void clearMeasureSecondFeature();
+  int measureFeatureCount() const { return !m_measureFromFeatureValid ? 0 : m_measureReadout.valid ? 2 : 1; }
+
   /// Phase 115 (MEASURE-04): drive the snap UX from a mouse event. Runs the
   /// two-stage pick (Phase 113 SceneRaycaster over the picked source object's
   /// volumes only -- pitfall 7 mitigation, NO whole-scene loop) and feeds the
@@ -2932,7 +2922,7 @@ public:
   Q_INVOKABLE bool pickMeasureFeatureAt(QVector3D rayOrigin,
                                         QVector3D rayDirection,
                                         int pickedSourceIndex,
-                                        bool shiftHeld);
+                                        bool shiftHeld, int instanceIndex = 0);
   /// Phase 115 (MEASURE-04): the FeatureKind of the most recently picked
   /// feature (0=Undef, 1=Point, 2=Edge, 4=Circle, 8=Plane -- mirrors
   /// OWzx::FeatureKind / Measure::SurfaceFeatureType). Drives the gizmo
@@ -2988,10 +2978,6 @@ public:
   /// count for the measureEngineInstantiatedPerVolume smoke assertion.
   /// Returns 0 when no Measuring is cached (or HAS_LIBSLIC3R is off).
   int measureEngineCachedCount() const;
-  // Phase 92: first-two selected source indices, for the RhiViewport overlay
-  // selection bindings (AssemblePage calls it from QML -- the gizmo's A/B
-  // overlay selection source -- so it must stay Q_INVOKABLE).
-  Q_INVOKABLE QList<int> assemblyMeasureSelectedSourceIndices() const;
   /// Config preset injection (对齐上游 PresetBundle::full_fff_config → BackgroundSlicingProcess)
   void setConfigViewModel(ConfigViewModel *vm);
   Q_INVOKABLE void undo();
@@ -3035,6 +3021,7 @@ signals:
   /// the failure paths so the user always gets feedback.
   void objectRepairFinished(bool success, int openEdgesBefore,
                             int openEdgesAfter, const QString &message);
+  void meshRepairBusyChanged();
   // ── S1 (2026-10-15): semantic-cluster NOTIFY signals ────────────────────
   // The audit ④ S1 god-signal split. stateChanged stays as the TRANSITION
   // umbrella: every discrete mutation still emits it (unmigrated consumers
@@ -3101,6 +3088,7 @@ signals:
   void busyStateChanged();
   void gcode3mfExportingChanged();
   void project3mfExportingChanged();
+  void flattenHoverChanged();
   void paintDataChanged();
   /// B5-A: texture layer stack mutated (service op, undo/redo of a stack
   /// command, or layer enablement flip). Carries textureDisplacementLayers.
@@ -3161,8 +3149,8 @@ signals:
   // v2.5.3 collision volumes (B2): the resolved prism list changed (see the
   // collisionVolumes Q_PROPERTY contract).
   void collisionVolumesChanged();
-  /// Phase 236 (DLG-03): an .obj with a multi-color .mtl finished loading —
-  /// pendingObjColors holds the colors, the ObjColorDialog should open.
+  void pendingObjColorsChanged();
+  void objColorMappingChanged();
   void objColorMappingRequested(const QString &objectName);
   /// Phase 237 (VIEW-04): a freshly imported object tripped the upstream
   /// saved-unit heuristic (Plater.cpp:4237-4253) — the shell should offer the
@@ -3192,6 +3180,7 @@ signals:
   /// measurement readout is refreshed (valid or cleared). Drives the nine
   /// measure* Q_PROPERTYs above.
   void measureReadoutChanged();
+  void assemblyMeasureGizmoActiveChanged();
   void selectionSettingsRequested();
   /// Phase 198 (PHASE198): emitted by requestObjectLayerRanges() so the host
   /// page opens the per-object layer-range editor (对齐上游 GUI_ObjectLayers).
@@ -3212,6 +3201,8 @@ private:
   bool applySelectionDrop(bool toggleAutoDrop);
   bool addHandyModelToPlate(int plateIndex, const QString &modelId);
   void refreshMeshCacheAndFitHint();
+  bool m_paintRefreshPending = false;
+  void schedulePaintOverlay();
   void syncSceneRenderStoreTransforms();
   /// Re-resolve the published paint clipping anchor from the current active
   /// source/instance + published SceneSnapshot (one O(batches) scan).
@@ -3235,8 +3226,21 @@ private:
   /// re-evaluate off the pre-existing paintDataChanged carrier.
   void emitPaintClusterChanged();
   bool removeFilamentSlot(int from, int to);
+  // Only commands with this editor as their resync target invalidate their
+  // own plates. Other PaintCommand users can supply a null view model.
+  class PlateScopedPaintCommand final : public PaintCommand {
+  public:
+    using PaintCommand::PaintCommand;
+  };
+  static bool isPaintOnly(const QUndoCommand *command);
+  bool commitStudyCoupon(Slic3r::Model *model);
+  bool commitStudyPaint(int index, const Slic3r::TriangleSelector &selector);
+  friend class MixedFilamentEditor;
+  friend class ObjColorMappingTests; // fault injection at the compound edit boundary
   bool changeFilamentSlot(OWzx::FilamentSlotEdit edit, const QString &label,
-                          const std::function<bool()> &applyConfig);
+                          const std::function<bool()> &applyConfig,
+                          const std::function<void(bool)> &applyScene = {},
+                          const std::function<bool()> &sceneValid = {});
   void invalidateSliceResultsForCurrentPlate();
   void invalidateSliceResultsForPlate(int plateIndex);
   void markPublishedSlicesStale();
@@ -3276,6 +3280,7 @@ private:
   /// caller, so a slice-all that ran before the first single-plate slice
   /// sliced with factory defaults (layer_height 0.2 instead of the preset).
   void pushSliceConfigToService();
+  bool sliceDispatchAvailable() const;
   /// Shared tail of every plane-cut dispatch (plain, rotated, groove,
   /// connector): whole-scene undo snapshot around \a cutOperation,
   /// selection of the cut pieces, refresh. \a cutOperation returns the index
@@ -3291,6 +3296,7 @@ private:
   /// consumes the paint) and pushes a PaintCommand (undoable). Used by both
   /// paintAtFacet (brush) and smartFillAtFacet (seed fill).
   void commitPaintedSelector(int objectIndex, int volumeIndex, int facetIdx, int state);
+  void clearSelectedPaint(PaintKind kind, const QString &label);
   bool deleteSelectedVolumesBySource();
   void ensureValidObjectSelection(bool preferFirstVisible);
   void clearContextState();
@@ -3350,21 +3356,10 @@ private:
   // active canvas is AssembleView (2) AND explosion ratio ~= 1.0 (within 1e-2,
   // matching upstream abs(ratio-1.0f) < 1e-2) AND >=2 volumes selected. Used by
   // availableGizmoMask() AssembleView branch and activateAssemblyMeasureGizmo().
+  int assemblySelectedVolumeCount() const;
   bool isAssemblyMeasureActivable() const;
-  // Phase 92 (ASMMEASURE-02): parse the cached mesh blob to extract per-volume
-  // AABBs for the first two selected source indices. Returns the bounds in the
-  // same order as assemblyMeasureSelectedSourceIndices(). Empty when fewer than
-  // two volumes are selected or the blob is malformed. The blob format mirrors
-  // PrepareSceneData::setModelMeshData (objectCount header + per-batch
-  // [renderObjectId, triangleCount, verts...]); bounds are derived from the
-  // vertices, matching the renderer's batch.bounds derivation.
-  // X3: selectedVolumeBoundsForAssemblyMeasure() is REMOVED — the assembly
-  // measure readouts re-route to the picked-feature flow (MeasureEngine =
-  // upstream Measure::get_measurement); the renderer's overlay anchors read
-  // the batch AABBs directly. Phase 93 (ASMROUTE-02): refresh the
-  // AssembleView data pool's
-  // ModelObjectsInfo resource from the same bounds source Phase 92 used (the
-  // cached mesh blob + m_cachedMeshBatchSourceObjectIndices). Called ONLY when
+  bool setAssemblyMeasureGizmoActive(bool active);
+  // Refresh the assembly object data pool from the displayed scene when
   // m_activeCanvasType == 2 (CanvasAssembleView), mirroring upstream
   // GLGizmosManager.cpp:427-431 running in the AssembleView-only gizmo
   // update. Prepare/Preview never call this (isolation constraint).
@@ -3390,6 +3385,7 @@ private:
   // plateThumbnailBase64 invokable live.
   int m_plateThumbnailRevision = 0;
   OWzx::CadParametricService *m_cadParametricService = nullptr;
+  OWzx::CadTimelinePreview *m_cadTimeline = nullptr;
   // Service this editor registered itself with as ICadStagingHost (cleared
   // symmetrically in bindCadParametricService / ~EditorViewModel so the raw
   // staging-host pointer in the service never dangles).
@@ -3440,13 +3436,17 @@ private:
   AssembleViewDataPool m_assembleViewDataPool;
   QString statusText_ = tr("就绪");
   QList<ObjectEntry> m_objects;
-  /// Phase 236 (DLG-03): outside-bed detection results (source indices +
-  /// names) and the pending ObjColorDialog payload. m_pendingObjCheckPath
-  /// carries the .obj path between loadFile() and the loadFinished handler.
   QVariantList m_objectsOutsideBed;
-  QVariantList m_pendingObjColors;
-  int m_pendingObjObjectIndex = -1;
-  QString m_pendingObjCheckPath;
+  struct ObjDraft;
+  std::shared_ptr<ObjDraft> m_objDraft;
+  static bool containsObjFile(const QStringList &paths);
+  bool loadObjFiles(int plate, const QStringList &paths, bool grouped, bool singleObject, bool autoDrop);
+  void beginObjColorMapping(int first);
+  void matchObjColors(int count, bool nearestOnly, bool keepAssignments = false);
+  void discardStaleObjColors();
+  void finishObjColorMapping(bool resume);
+  void promptImportedUnits(int first);
+  bool m_objBatchLoading = false;
   /// Phase 237 (VIEW-04): set by loadFile and consumed by the loadFinished
   /// handler so the zero-volume / unit-inference checks only run for model
   /// imports (upstream gates them on !is_project_file, Plater.cpp:4229).
@@ -3616,7 +3616,7 @@ private:
   bool  m_arrangeMultiMaterial = true; ///< 允许多耗材同板
   bool  m_arrangeAvoidCalibration = true; ///< 避免校准区域
   // Support painting (对齐上游 GLGizmoFdmSupports)
-  int m_activePaintKind = 0;               ///< 0=Support, 1=Seam, 2=Mmu, 3=FuzzySkin, 4=TextureDisplacement (B5-A) write-back routing
+  int m_activePaintKind = -1;              ///< -1=passive MMU, 0=Support, 1=Seam, 2=Mmu, 3=FuzzySkin, 4=TextureDisplacement (B5-A) write-back routing
   // B5-A: the texture layer slot (0..7) Paint Kind 4 strokes write into
   // (upstream GLGizmoTextureDisplacement m_active_layer_slot).
   int m_activeTextureLayerIndex = 0;
@@ -3692,7 +3692,6 @@ private:
   int m_simplifyWantedCount = 0;          ///< target triangle count (0=auto)
   float m_simplifyMaxError = 0.0f;       ///< max quadric error (0=auto)
   int m_mmuSelectedExtruder = 0;          ///< currently selected extruder for MMU painting
-  int m_mmuExtruderCount = 4;             ///< number of available extruders
   // Drill (对齐上游 GLGizmoDrill)
   float m_drillRadius = 5.0f;
   float m_drillDepth = 50.0f;
@@ -3726,6 +3725,23 @@ private:
   int m_booleanToolVolumeIndex = -1;
   bool m_booleanDeleteInputInter = false; ///< pin m_inter_delete_input default
 
+  enum class AssemblyTool { Move, Rotate, Scale };
+  struct AssemblyDrag {
+    AssemblyTool tool;
+    OWzx::AssemblyTransform start;
+    OWzx::AssemblyTransform preview;
+    Slic3r::Vec3d cumulative;
+  };
+  std::optional<AssemblyDrag> m_assemblyDrag;
+  std::optional<OWzx::AssemblyTransform> selectedAssemblyTransform() const;
+  void beginAssemblyDrag(AssemblyTool tool);
+  void applyAssemblyDelta(AssemblyTool tool, const Slic3r::Vec3d &delta);
+  void endAssemblyDrag(AssemblyTool tool);
+  void finishActiveAssemblyDrag();
+  void cancelAssemblyDrag(bool restore = true);
+  void commitAssemblyEdit(const OWzx::AssemblyTransform &before, const OWzx::AssemblyTransform &after,
+                          const QString &dragLabel = {});
+
   // Phase 69: move-gizmo drag coalescing state (supports multi-selection).
   struct GizmoMoveDragTarget {
     int sourceIndex = -1;
@@ -3737,7 +3753,7 @@ private:
     QString instanceKey;
   };
   QList<GizmoMoveDragTarget> resolveGizmoMoveTargets() const;
-  bool isGizmoMoveTargetValid(const GizmoMoveDragTarget &target, int canvasType) const;
+  bool isGizmoMoveTargetValid(const GizmoMoveDragTarget &target) const;
   bool matchesActiveGizmoMoveSelection(const QList<GizmoMoveDragTarget> &dragTargets) const;
   bool m_gizmoMoveDragActive = false;
   int m_gizmoMoveDragCanvasType = 0;
@@ -3768,6 +3784,12 @@ private:
   // repair prompt decision (upstream once-per-cut prompt state).
   QList<int> m_advancedCutSelectedConnectors;
   QList<QPair<int, int>> m_pendingNonManifoldVolumes;
+  QList<quint64> m_pendingCutVolumeIds;
+  std::shared_ptr<OWzx::MeshRepairTransaction> m_meshRepair;
+  QList<QPair<int, int>> meshRepairTargets(int singleObject = -1) const;
+  bool runMeshRepair(const QList<QPair<int, int>> &targets, bool cutResults, bool background);
+  bool finishMeshRepair(const std::shared_ptr<OWzx::MeshRepairTransaction> &job, bool cutResults);
+  static bool isMeshRepair(const QUndoCommand *command);
   // 5.2 batch B6: contour part classification (upstream GLGizmoCut3D
   // m_part_selection) owned by the VM; rebuilt on demand and reset whenever
   // the cut plane frame, cut mode, connector editing or selection changes.
@@ -3919,6 +3941,7 @@ private:
   // members and cannot cross QML). The valid flag + world point moved
   // outside the guard (Phase 240 GIZ-05 overlay getters).
   int m_measureFromObjectIndex = -1;
+  int m_measureFromInstanceIndex = 0;
   int m_measureFromVolumeIndex = -1;
   QVector3D m_measureFromVolumeTranslation;
   QVector3D m_measureFromVolumeRotationRad;

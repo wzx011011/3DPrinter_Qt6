@@ -2387,8 +2387,8 @@ void PrepareSceneData::setInstanceTransforms(
       const QMatrix4x4 previous = m_batchWorldTransforms.value(blobIdx);
       // Handedness flip: the winding lives in the index triples (the
       // vertices are volume-local), so flip them in place.
-      if ((next.determinant() < 0.0f) != (previous.determinant() < 0.0f)
-          && batch.indexCount >= 3) {
+      if (!m_metadataOnlySnapshot && batch.indexCount >= 3
+          && (next.determinant() < 0.0f) != (previous.determinant() < 0.0f)) {
         for (int t = batch.firstIndex; t + 2 < batch.firstIndex + batch.indexCount; t += 3)
           std::swap(m_modelIndices[t + 1], m_modelIndices[t + 2]);
         // O2: the batch's index bytes changed -- bump its revision so the

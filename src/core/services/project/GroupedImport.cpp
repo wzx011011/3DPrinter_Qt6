@@ -3,20 +3,29 @@
 #include "core/services/project/ProjectServiceInternal.h"
 #include "core/services/project/BinaryStlFastReader.h"
 
-using namespace OWzx::ProjectInternal;
-
+#include "core/services/project/ObjColorImport.h"
+#include <QtConcurrent/QtConcurrentRun>
+#include <QFutureWatcher>
+#include <QPointer>
 #include <QDir>
 #include <QFileInfo>
 #include "core/util/LocalPath.h"
+
+using namespace OWzx::ProjectInternal;
 
 // AU-grouping: grouped multi-file plate import (extracted from
 // ProjectIOService.cpp for the file-size gate). Shared temp-model loading
 // (fail-fast legacy + tolerant grouped), append/centring, and the
 // ask_multi grouping entry points.
 
-bool ProjectService::loadImportModels(const QStringList &filePaths, bool failFast,
+namespace {
+bool readImportModels(const QStringList &filePaths, bool failFast,
                       QList<Slic3r::Model> &outModels, QStringList &outLoadedPaths,
-                      QStringList &outErrors, int &cancelledCount)
+                      QStringList &outErrors, int &cancelledCount, QString &lastError,
+                      const std::shared_ptr<StepMeshPrompt> &stepPrompt,
+                      const std::shared_ptr<MultipartPrompt> &multipartPrompt,
+                      OWzx::ObjColor::Sources *colors = nullptr,
+                      const std::shared_ptr<std::atomic_bool> &cancel = {})
 {
   const QSet<QString> supportedSuffixes = {
       QStringLiteral("3mf"), QStringLiteral("stl"), QStringLiteral("obj"),
@@ -29,6 +38,8 @@ bool ProjectService::loadImportModels(const QStringList &filePaths, bool failFas
   outModels.reserve(filePaths.size());
   for (const QString &pathValue : filePaths)
   {
+    if (cancel && cancel->load())
+      return false;
     const QString localPath = OWzx::urlToLocalPath(pathValue);
     const QFileInfo fileInfo(localPath);
     QString error;
@@ -46,13 +57,17 @@ bool ProjectService::loadImportModels(const QStringList &filePaths, bool failFas
         Slic3r::Model imported;
         if (isStepModelPath(localPath))
         {
-          imported = readStepModel(fileInfo.absoluteFilePath(), loadStrategy, stepMeshPrompt_, &stepCancelled);
+          imported = readStepModel(fileInfo.absoluteFilePath(), loadStrategy, stepPrompt, &stepCancelled);
         }
-        else if (!tryReadBinaryStlFast(fileInfo.absoluteFilePath(), loadStrategy, imported, {}))
+        else if (colors && fileInfo.suffix().compare(QStringLiteral("obj"), Qt::CaseInsensitive) == 0)
+          imported = OWzx::ObjColor::read(fileInfo.absoluteFilePath(), *colors, *cancel);
+        else if (!tryReadBinaryStlFast(fileInfo.absoluteFilePath(), loadStrategy, imported, cancel))
         {
           imported = Slic3r::Model::read_from_file(
               QDir::toNativeSeparators(fileInfo.absoluteFilePath()).toStdString(), nullptr, nullptr, loadStrategy);
         }
+        if (cancel && cancel->load())
+          return false;
         if (stepCancelled)
         {
           ++cancelledCount;  // upstream skips a cancelled STEP file without an error
@@ -71,7 +86,7 @@ bool ProjectService::loadImportModels(const QStringList &filePaths, bool failFas
           // every file (upstream load_files LoadModel path) — no suffix
           // exclusion. Asked once per file, before any append.
           if (imported.looks_like_multipart_object()
-              && multipartPrompt_->ask(fileInfo.fileName(), int(imported.objects.size())))
+              && multipartPrompt->ask(fileInfo.fileName(), int(imported.objects.size())))
             imported.convert_multipart_object(1);
           outModels.append(std::move(imported));
           outLoadedPaths.append(fileInfo.absoluteFilePath());
@@ -80,19 +95,182 @@ bool ProjectService::loadImportModels(const QStringList &filePaths, bool failFas
       }
       catch (const std::exception &exception)
       {
-        error = QString::fromLatin1(exception.what());
+        error = QString::fromUtf8(exception.what());
       }
     }
     if (failFast)
     {
-      lastError_ = error;
+      lastError = error;
       return false;
     }
-    outErrors.append(tr("%1: %2").arg(fileInfo.fileName(), error));
+    outErrors.append(ProjectService::tr("%1: %2").arg(fileInfo.fileName(), error));
   }
   return !outModels.isEmpty();
 }
 
+
+void groupModels(QList<Slic3r::Model> &importedModels, bool asSingleMultipart)
+{
+  if (asSingleMultipart)
+  {
+    // Upstream convert-before-load (Plater.cpp:10109): merge every loaded
+    // object's volumes into one multi-part object on a scratch model so
+    // relative positioning survives exactly. With <2 objects there is
+    // nothing to convert. Fall through to separate append.
+    Slic3r::Model scratch;
+    size_t totalObjects = 0;
+    for (const Slic3r::Model &imported : importedModels)
+      for (const Slic3r::ModelObject *obj : imported.objects)
+        if (obj)
+        {
+          scratch.add_object(*obj);
+          ++totalObjects;
+        }
+    if (totalObjects >= 2)
+    {
+      scratch.convert_multipart_object(0);
+      if (!scratch.objects.empty())
+      {
+        importedModels.clear();
+        importedModels.append(std::move(scratch));
+      }
+    }
+  }
+}
+
+struct ObjBatch {
+  QList<Slic3r::Model> models;
+  QStringList paths;
+  QString error;
+  int skipped = 0;
+  std::vector<std::shared_ptr<const OWzx::MeshChunk>> chunks;
+  std::shared_ptr<const OWzx::ObjColor::Import> colors;
+};
+} // namespace
+
+bool ProjectService::loadImportModels(const QStringList &filePaths, bool failFast,
+                      QList<Slic3r::Model> &outModels, QStringList &outLoadedPaths,
+                      QStringList &outErrors, int &cancelledCount)
+{
+  return readImportModels(filePaths, failFast, outModels, outLoadedPaths, outErrors,
+                          cancelledCount, lastError_, stepMeshPrompt_, multipartPrompt_);
+}
+
+bool ProjectService::loadObjFilesForEditor(int plate, const QStringList &paths, bool grouped,
+                                           bool singleObject, bool autoDrop)
+{
+  if (loading_ || activeCancelFlag_ || saving_ || !m_plateList || !m_plateList->plate(plate)
+      || paths.empty()) {
+    lastError_ = saving_ ? saveBusyReason() : tr("Cannot import into this plate now.");
+    return false;
+  }
+  loading_ = true;
+  lastLoadCanceled_ = false;
+  loadProgress_ = 0;
+  const auto cancel = activeCancelFlag_ = std::make_shared<std::atomic_bool>(false);
+  const int targetPrintIndex = platePrintIndex(plate);
+  auto *watcher = new QFutureWatcher<std::shared_ptr<ObjBatch>>(this);
+  connect(this, &QObject::destroyed, watcher, [cancel] { cancel->store(true); });
+  connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, cancel, plate, targetPrintIndex, grouped, autoDrop] {
+    watcher->deleteLater();
+    if (cancel != activeCancelFlag_)
+      return;
+    const auto batch = watcher->result();
+    QPointer<ProjectService> guard(this);
+    // Keep the token through the final notifications. Append as a document
+    // edit after loading, so the normal dirty and file-tree observers run.
+    loading_ = false;
+    emit loadingChanged();
+    if (!guard || activeCancelFlag_ != cancel)
+      return;
+    const auto cancelled = [&] {
+      return cancel->load() || saving_ || !m_plateList || platePrintIndex(plate) != targetPrintIndex;
+    };
+    loadProgress_ = !cancelled() && batch->error.isEmpty() ? 100 : 0;
+    emit loadProgressChanged();
+    if (!guard || activeCancelFlag_ != cancel)
+      return;
+    if (loadProgress_ == 100)
+      emit loadProgressUpdated(100, tr("完成导入"));
+    if (!guard || activeCancelFlag_ != cancel)
+      return;
+    lastLoadCanceled_ = cancelled();
+    bool success = false;
+    m_lastImportMergedIntoScene = false;
+    if (!lastLoadCanceled_ && batch->error.isEmpty()) {
+      for (const auto &chunk : batch->chunks)
+        m_meshBufferPool.store(chunk);
+      emit editorImportCommitting(false);
+      if (!guard || activeCancelFlag_ != cancel)
+        return;
+      if (cancelled())
+        lastLoadCanceled_ = true;
+      else
+        success = appendImportedModels(plate, batch->models, batch->paths.first(), grouped, autoDrop);
+      if (!guard || activeCancelFlag_ != cancel)
+        return;
+      m_lastImportMergedIntoScene = success;
+    } else {
+      lastError_ = batch->error;
+    }
+    if (lastLoadCanceled_)
+      lastError_ = tr("已取消加载");
+    activeCancelFlag_.reset();
+    if (success)
+      importedObjColors_ = batch->colors;
+    const auto message = !success ? lastError_ : batch->skipped
+        ? tr("Imported %1 of %2 file(s); skipped %3").arg(batch->paths.size())
+             .arg(batch->paths.size() + batch->skipped).arg(batch->skipped)
+        : tr("Imported %1 file(s)").arg(batch->paths.size());
+    emit loadFinished(success, message);
+    if (guard)
+      importedObjColors_.reset();
+  }, Qt::QueuedConnection);
+  QPointer<ProjectService> self(this);
+  QPointer<QFutureWatcher<std::shared_ptr<ObjBatch>>> watcherGuard(watcher);
+  emit loadingChanged();
+  if (!self || !watcherGuard || activeCancelFlag_ != cancel)
+    return false;
+  emit loadProgressChanged();
+  if (!self || !watcherGuard || activeCancelFlag_ != cancel)
+    return false;
+  emit loadProgressUpdated(0, tr("读取数据"));
+  if (!self || !watcherGuard || activeCancelFlag_ != cancel)
+    return false;
+  watcherGuard->setFuture(QtConcurrent::run([paths, grouped, singleObject, cancel,
+                                         step = stepMeshPrompt_, multipart = multipartPrompt_] {
+    auto batch = std::make_shared<ObjBatch>();
+    try {
+      OWzx::ObjColor::Sources sources;
+      QStringList errors;
+      int skipped = 0;
+      if (!readImportModels(paths, !grouped, batch->models, batch->paths, errors, skipped,
+                            batch->error, step, multipart, &sources, cancel)) {
+        if (batch->error.isEmpty())
+          batch->error = errors.empty() ? tr("No importable model files") : errors.join('\n');
+        return batch;
+      }
+      batch->skipped = skipped + int(errors.size());
+      groupModels(batch->models, singleObject);
+      QList<const Slic3r::Model *> models;
+      for (auto &model : batch->models) {
+        if (cancel->load())
+          return batch;
+        model.add_default_instances();
+        models.append(&model);
+        auto chunks = prepareImportedChunks(model, *cancel);
+        batch->chunks.insert(batch->chunks.end(), chunks.begin(), chunks.end());
+      }
+      batch->colors = OWzx::ObjColor::prepare(std::move(sources), models, *cancel);
+    } catch (const std::exception &error) {
+      batch->error = QString::fromUtf8(error.what());
+    } catch (...) {
+      batch->error = tr("Model import failed");
+    }
+    return batch;
+  }));
+  return true;
+}
 
 bool ProjectService::addFilesToPlateGrouped(int plateIndex, const QStringList &filePaths,
                                             bool asSingleMultipart, bool autoDrop,
@@ -127,33 +305,8 @@ bool ProjectService::addFilesToPlateGrouped(int plateIndex, const QStringList &f
     return false;
   }
 
-  QList<Slic3r::Model> toAppend;
-  if (asSingleMultipart)
-  {
-    // Upstream convert-before-load (Plater.cpp:10109): merge every loaded
-    // object's volumes into one multi-part object on a scratch model so
-    // relative positioning survives exactly. With <2 objects there is
-    // nothing to convert — fall through to separate append.
-    Slic3r::Model scratch;
-    size_t totalObjects = 0;
-    for (const Slic3r::Model &imported : importedModels)
-      for (const Slic3r::ModelObject *obj : imported.objects)
-        if (obj)
-        {
-          scratch.add_object(*obj);
-          ++totalObjects;
-        }
-    if (totalObjects >= 2)
-    {
-      scratch.convert_multipart_object(0);
-      if (!scratch.objects.empty())
-        toAppend.append(std::move(scratch));
-    }
-  }
-  if (toAppend.isEmpty())
-    toAppend = std::move(importedModels);
-
-  const bool ok = appendImportedModels(plateIndex, toAppend,
+  groupModels(importedModels, asSingleMultipart);
+  const bool ok = appendImportedModels(plateIndex, importedModels,
                                        loadedPaths.isEmpty() ? QString() : loadedPaths.first(),
                                        true, autoDrop);
   if (importedFileCount)

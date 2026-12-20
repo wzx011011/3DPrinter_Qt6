@@ -9,6 +9,7 @@
 #include <QJsonValue>
 #include <QThread>
 #include <QTimer>
+#include <QUrl>
 
 namespace OWzx {
 namespace {
@@ -47,6 +48,11 @@ QString headerValue(const QByteArray &headers, const char *name) {
 
 McpHttpServer::McpHttpServer(AppToolRegistry *registry, QObject *parent)
     : QObject(parent), registry_(registry) {
+  if (registry_)
+    connect(registry_, &QObject::destroyed, this, [this] {
+      registry_ = nullptr;
+      stop();
+    });
   connect(&server_, &QTcpServer::newConnection, this,
           &McpHttpServer::onNewConnection);
 }
@@ -75,10 +81,14 @@ bool McpHttpServer::start(quint16 port, const QString &token) {
 }
 
 void McpHttpServer::stop() {
-  if (server_.isListening()) {
-    server_.close();
+  const bool wasListening = server_.isListening();
+  server_.close();
+  // Closing the listener alone leaves authenticated requests alive.
+  for (auto *socket : server_.findChildren<QTcpSocket *>(QString(), Qt::FindDirectChildrenOnly))
+    socket->abort();
+  token_.clear();
+  if (wasListening)
     emit stopped();
-  }
 }
 
 void McpHttpServer::onNewConnection() {
@@ -132,13 +142,21 @@ void McpHttpServer::onSocketReadyRead(QTcpSocket *socket) {
     socket->disconnectFromHost();
     return;
   }
-  if (contentLength > kMaxRequestBytes || body.size() < contentLength) {
+  if (contentLength > kMaxRequestBytes) {
+    sendHttpResponse(socket, 413, {});
+    socket->disconnectFromHost();
+    return;
+  }
+  if (body.size() < contentLength) {
     socket->setProperty("buf", buf);  // wait for the rest (idle timer reaps)
     return;
   }
-  if (handleRequest(socket, headers, body.left(contentLength))) {
-    socket->disconnectFromHost();
-  }
+  // Consume exactly once, including while waiting for an asynchronous answer.
+  disconnect(socket, &QTcpSocket::readyRead, this, nullptr);
+  socket->setProperty("buf", QVariant());
+  const QPointer<QTcpSocket> client(socket);
+  if (handleRequest(socket, headers, body.left(contentLength)) && client)
+    client->disconnectFromHost();
 }
 
 bool McpHttpServer::handleRequest(QTcpSocket *socket, const QByteArray &headers,
@@ -152,14 +170,54 @@ bool McpHttpServer::handleRequest(QTcpSocket *socket, const QByteArray &headers,
   const QByteArray path = requestLine.at(1).trimmed();
 
   // DNS-rebinding guard: Host must be loopback; Origin, when present, too.
-  const QString host = headerValue(headers, "Host");
-  const QString origin = headerValue(headers, "Origin");
-  const bool hostOk = host.startsWith(QLatin1String("127.0.0.1")) ||
-                      host.startsWith(QLatin1String("localhost")) ||
-                      host.startsWith(QLatin1String("[::1]"));
-  const bool originOk = origin.isEmpty() ||
-                        origin.startsWith(QLatin1String("http://127.0.0.1")) ||
-                        origin.startsWith(QLatin1String("http://localhost"));
+  const QString host = headerValue(headers, "Host").trimmed();
+  const QString origin = headerValue(headers, "Origin").trimmed();
+  const auto isLoopbackHost = [](const QString &value) {
+    if (value.isEmpty())
+      return false;
+    QString name;
+    QString port;
+    if (value.startsWith(QLatin1Char('['))) {
+      const int close = value.indexOf(QLatin1Char(']'));
+      if (close < 0)
+        return false;
+      name = value.left(close + 1);
+      if (close + 1 < value.size()) {
+        if (value.at(close + 1) != QLatin1Char(':'))
+          return false;
+        port = value.mid(close + 2);
+      }
+    } else {
+      const int colon = value.indexOf(QLatin1Char(':'));
+      if (colon >= 0) {
+        if (value.indexOf(QLatin1Char(':'), colon + 1) >= 0)
+          return false;
+        name = value.left(colon);
+        port = value.mid(colon + 1);
+      } else {
+        name = value;
+      }
+    }
+    if (!port.isEmpty()) {
+      bool portOk = false;
+      const int p = port.toInt(&portOk);
+      if (!portOk || p < 1 || p > 65535)
+        return false;
+    }
+    const QString lower = name.toLower();
+    return lower == QLatin1String("127.0.0.1") ||
+           lower == QLatin1String("localhost") ||
+           lower == QLatin1String("[::1]");
+  };
+  const bool hostOk = isLoopbackHost(host);
+  bool originOk = origin.isEmpty();
+  if (!originOk) {
+    const QUrl originUrl(origin, QUrl::StrictMode);
+    const QString oHost = originUrl.host().toLower();
+    originOk = originUrl.isValid() && originUrl.scheme() == QLatin1String("http")
+        && (oHost == QLatin1String("127.0.0.1") || oHost == QLatin1String("localhost")
+            || oHost == QLatin1String("::1"));
+  }
   if (!hostOk || !originOk) {
     sendHttpResponse(socket, 403, {});
     return true;
@@ -188,11 +246,66 @@ bool McpHttpServer::handleRequest(QTcpSocket *socket, const QByteArray &headers,
   const QJsonObject request = doc.object();
   const QString method = request.value(QStringLiteral("method")).toString();
 
+  const auto params = request.value(QStringLiteral("params")).toObject();
   // MCP notifications (no "id") get no response body.
   if (!request.contains(QStringLiteral("id"))) {
-    emit requestLogged(method, QString(), true);
+    if (method == QLatin1String("notifications/cancelled")) {
+      const auto id = params.value(QStringLiteral("requestId"));
+      for (auto *pending : server_.findChildren<QTcpSocket *>(QString(), Qt::FindDirectChildrenOnly)) {
+        if (pending->property("mcpRequestId").isValid()
+            && pending->property("mcpRequestId").value<QJsonValue>() == id)
+          pending->abort();
+      }
+    }
+    emit requestLogged(method == QLatin1String("notifications/cancelled")
+                           ? method : QStringLiteral("notification"), QString(), true);
     sendHttpResponse(socket, 202, {});
     return true;
+  }
+
+  if (method == QLatin1String("tools/call")) {
+    const auto name = params.value(QStringLiteral("name")).toString();
+    const auto args = params.value(QStringLiteral("arguments"));
+    const auto id = request.value(QStringLiteral("id"));
+    // This transport has no MCP session id. Keep an outstanding request id
+    // unambiguous so notifications/cancelled cannot cancel multiple clients.
+    const auto inUse = [&] {
+      for (auto *other : server_.findChildren<QTcpSocket *>(QString(), Qt::FindDirectChildrenOnly))
+        if (other->property("mcpRequestId").value<QJsonValue>() == id)
+          return true;
+      return false;
+    };
+    if (registry_ && registry_->hasTool(name) && (args.isUndefined() || args.isObject())
+        && (id.isDouble() || id.isString()) && !inUse()) {
+      // The request, independent of the transport's JSON-RPC id, owns both
+      // the single-use approval and the asynchronous commit guard.
+      auto *lifetime = new QObject(socket);
+      socket->setProperty("mcpRequestId", QVariant::fromValue(id));
+      connect(socket, &QTcpSocket::disconnected, lifetime, [socket, lifetime] {
+        socket->setProperty("mcpRequestId", QVariant());
+        delete lifetime;
+      });
+      if (auto *timeout = socket->findChild<QTimer *>())
+        timeout->start(120000);
+      registry_->executeExternal(name, args.toObject(), lifetime,
+          [server = QPointer(this), socket = QPointer(socket), id, name](const AppToolResult &result) {
+            if (!server || !socket || socket->state() != QAbstractSocket::ConnectedState)
+              return;
+            socket->setProperty("mcpRequestId", QVariant());
+            const auto data = QJsonDocument(result.toJson()).toJson(QJsonDocument::Compact);
+            const QJsonObject item{{QStringLiteral("type"), QStringLiteral("text")},
+                                   {QStringLiteral("text"), QString::fromUtf8(data)}};
+            const QJsonObject payload{{QStringLiteral("content"), QJsonArray{item}},
+                                      {QStringLiteral("isError"), !result.ok}};
+            const QJsonObject response{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                                       {QStringLiteral("id"), id}, {QStringLiteral("result"), payload}};
+            sendHttpResponse(socket, 200, QJsonDocument(response).toJson(QJsonDocument::Compact));
+            socket->disconnectFromHost();
+            if (server)
+              emit server->requestLogged(QStringLiteral("tools/call"), name, result.ok);
+          });
+      return false;
+    }
   }
 
   bool isError = false;
@@ -250,29 +363,11 @@ QJsonObject McpHttpServer::dispatch(const QJsonObject &request, bool *isError,
   }
 
   if (method == QStringLiteral("tools/call")) {
-    const QString name = params.value(QStringLiteral("name")).toString();
-    const QJsonObject arguments =
-        params.value(QStringLiteral("arguments")).toObject();
-    if (!registry_->hasTool(name)) {
-      *isError = true;
-      *errorCode = -32602;  // Invalid params: unknown tool (per MCP spec)
-      *errorMessage = QStringLiteral("Unknown tool: %1").arg(name);
-      emit requestLogged(method, name, false);
-      return {};
-    }
-    const AppToolResult result = registry_->execute(name, arguments);
-    emit requestLogged(method, name, result.ok);
-    // MCP tools/call result: text content carrying the tool JSON envelope.
-    QJsonObject contentItem;
-    contentItem.insert(QStringLiteral("type"), QStringLiteral("text"));
-    contentItem.insert(QStringLiteral("text"),
-                       QString::fromUtf8(QJsonDocument(result.toJson())
-                                             .toJson(QJsonDocument::Compact)));
-    QJsonObject out;
-    out.insert(QStringLiteral("content"),
-               QJsonArray{contentItem});
-    out.insert(QStringLiteral("isError"), !result.ok);
-    return out;
+    *isError = true;
+    *errorCode = -32602;
+    *errorMessage = QStringLiteral("Invalid tool or arguments");
+    emit requestLogged(method, QString(), false);
+    return {};
   }
 
   if (method == QStringLiteral("ping")) {
@@ -282,8 +377,8 @@ QJsonObject McpHttpServer::dispatch(const QJsonObject &request, bool *isError,
 
   *isError = true;
   *errorCode = -32601;  // Method not found
-  *errorMessage = QStringLiteral("Method not supported: %1").arg(method);
-  emit requestLogged(method, QString(), false);
+  *errorMessage = QStringLiteral("Method not supported");
+  emit requestLogged(QStringLiteral("unknown"), QString(), false);
   return {};
 }
 

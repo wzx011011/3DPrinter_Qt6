@@ -18,8 +18,6 @@ bool EditorViewModel::loadFile(const QString &filePath)
   {
     // Import is transactional. Keep the live selection, geometry and slice
     // available until the service actually adopts the candidate.
-    m_pendingObjCheckPath = QFileInfo(localPath).suffix().compare(
-        QStringLiteral("obj"), Qt::CaseInsensitive) == 0 ? localPath : QString();
     m_pendingLoadIsModelImport = true;
     m_preLoadModelCount = projectService_->modelCount();
     statusText_ = QStringLiteral("正在加载...");
@@ -188,7 +186,8 @@ double EditorViewModel::scaleSelectionToFitBed()
 // terminal outcome lands in onGcode3mfExportFinished.
 bool EditorViewModel::dispatchGcode3mfExport(int plateIndex, const QString &targetPath)
 {
-  if (!projectService_ || !sliceService_ || m_gcode3mfExporting)
+  if (!projectService_ || !sliceService_ || m_gcode3mfExporting
+      || sliceService_->slicing() || sliceService_->exportBusy())
     return false;
   QString localPath = OWzx::urlToLocalPath(targetPath);
   if (localPath.isEmpty())
@@ -591,51 +590,9 @@ void EditorViewModel::finishArchiveImportSequence()
   emit stateChanged();
 }
 
-bool EditorViewModel::applyPendingObjColors(int extruderId)
-{
-  // Phase 236 (DLG-03): ObjColorDialog confirm — route the pending object's
-  // volumes onto the chosen extruder (upstream sets the object extruder from
-  // the color mapping; OWzx applies it to every volume of the new object).
-  if (!projectService_ || m_pendingObjObjectIndex < 0 || extruderId < 0)
-    return false;
-  const int objectIndex = m_pendingObjObjectIndex;
-  if (objectIndex >= projectService_->modelCount())
-  {
-    m_pendingObjColors.clear();
-    m_pendingObjObjectIndex = -1;
-    emit stateChanged();
-    return false;
-  }
-  const int volumeCount = projectService_->objectVolumeCount(objectIndex);
-  bool applied = false;
-  for (int v = 0; v < volumeCount; ++v)
-    applied = projectService_->setVolumeExtruderId(objectIndex, v, extruderId) || applied;
-  m_pendingObjColors.clear();
-  m_pendingObjObjectIndex = -1;
-  invalidateSliceResultsForCurrentPlate();
-  if (applied)
-    checkViewportWarnings();
-  emit stateChanged();
-  return applied;
-}
-
-void EditorViewModel::dismissPendingObjColors()
-{
-  // U02: ObjColorDialog cancel / ✕ path (upstream ObjImportColorDialog
-  // closing without confirm discards the mapping — no extruder write).
-  // Guarded clear so a dismissed import cannot re-open the dialog.
-  if (m_pendingObjColors.isEmpty() && m_pendingObjObjectIndex < 0)
-    return;
-  m_pendingObjColors.clear();
-  m_pendingObjObjectIndex = -1;
-  // S1: pure VM-local pending-state clear -- no service signal fires, so the
-  // topology cluster (which carries the pendingObj* properties) is emitted
-  // here directly.
-  emitSceneTopologyClusterChanged();
-}
-
 void EditorViewModel::clearWorkspace()
 {
+  cancelAssemblyDrag(false);
   if (projectService_)
     projectService_->clearProject();
   if (sliceService_)
@@ -668,10 +625,12 @@ void EditorViewModel::clearWorkspace()
   // signal + the full cluster fan-out.
   emit currentPlateIndexChanged();
   emitSceneTopologyClusterChanged();
+  emit paintDataChanged();
 }
 
 void EditorViewModel::refreshAfterLoad()
 {
+  cancelAssemblyDrag(false);
   m_collapsedGroupKeys.clear();
   m_collapsedObjectSourceIndices.clear();
   m_selectedVolumeObjectSourceIndex = -1;
@@ -703,14 +662,14 @@ void EditorViewModel::refreshAfterExternalSceneChange()
   emit stateChanged();
 }
 
-void EditorViewModel::requestSliceAll()
+bool EditorViewModel::requestSliceAll()
 {
+  if (!sliceDispatchAvailable())
+    return false;
   if (m_cadParametricService)
     m_cadParametricService->ensureFinalGeometryActive();
-
-  if (!projectService_ || projectService_->plateCount() <= 0 || !sliceService_
-      || sliceService_->slicing() || sliceService_->exportBusy())
-    return;
+  if (!sliceDispatchAvailable())
+    return false;
 
   QList<int> plates;
   for (int i = 0; i < projectService_->plateCount(); ++i) {
@@ -725,18 +684,24 @@ void EditorViewModel::requestSliceAll()
     plates.append(i);
   }
   if (plates.isEmpty())
-    return;
+    return false;
 
   // Slice All always applies the service's reuse policy. A locked or empty
   // second plate must not turn it into an explicit single-plate reslice.
   if (plates.size() == 1) {
     if (!projectService_->setCurrentPlateIndex(plates.first()))
-      return;
+      return false;
     emit sliceAllAdvanced(plates.first());
   }
+  if (!sliceDispatchAvailable())
+    return false;
   pushSliceConfigToService();
+  m_previewReusedPreviousGcode = false;
   m_slicingAll = true;
-  sliceService_->startSliceAllPlates(plates);
+  if (sliceService_->startSliceAllPlates(plates))
+    return true;
+  m_slicingAll = false;
+  return false;
 }
 
 namespace {
@@ -834,9 +799,9 @@ bool EditorViewModel::requestExportGCode(const QString &targetPath)
 
 void EditorViewModel::requestExportPlateGCode(int plateIndex)
 {
-  if (plateIndex < 0 || !isPlateSliced(plateIndex))
+  if (!canExportPlateGCode(plateIndex))
   {
-    statusText_ = exportActionHint();
+    statusText_ = sliceService_ ? sliceService_->exportBlockReason(plateIndex) : exportActionHint();
     emit stateChanged();
     return;
   }
@@ -847,9 +812,9 @@ bool EditorViewModel::exportPlateGCodeToPath(int plateIndex, const QString &targ
 {
   if (!sliceService_ || plateIndex < 0)
     return false;
-  if (!isPlateSliced(plateIndex))
+  if (!canExportPlateGCode(plateIndex))
   {
-    statusText_ = exportActionHint();
+    statusText_ = sliceService_ ? sliceService_->exportBlockReason(plateIndex) : exportActionHint();
     emit stateChanged();
     return false;
   }
@@ -1222,6 +1187,8 @@ bool EditorViewModel::canActivateGizmo(int gizmoMode) const
 {
   if (!projectService_)
     return false;
+  if (m_activeCanvasType == 2)
+    return gizmoMode >= 0 && gizmoMode < 31 && (availableGizmoMask() & (1 << gizmoMode));
 
   const bool hasSingleObject = !hasSelectedVolume() && m_selectedSourceIndices.size() == 1;
 
@@ -1232,9 +1199,12 @@ bool EditorViewModel::canActivateGizmo(int gizmoMode) const
         || (m_activeCanvasType != 2 && !hasSelectedVolume() && !m_selectedSourceIndices.isEmpty());
   case 1: // Rotate
   case 2: // Scale
-  case 4: // Flatten
   case 5: // Cut
     return hasSingleObject;
+  case 4: // Flatten
+    return hasSingleObject && (m_selectedInstanceKeysSet.size() == 1
+        || (m_selectedInstanceKeysSet.isEmpty()
+            && objectInstanceCountForSource(selectedSourceObjectIndex()) == 1));
   case 9: // Simplify
     return hasSingleObject || hasSelectedVolume();
   case 3: // Measure

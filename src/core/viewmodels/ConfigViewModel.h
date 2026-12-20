@@ -18,6 +18,7 @@ class QTranslator;
 class ConfigOptionModel;
 class PresetListModel;
 class EditorViewModel;
+class MixedFilamentEditor;
 
 class ConfigViewModel final : public QObject
 {
@@ -109,6 +110,7 @@ class ConfigViewModel final : public QObject
   // filamentSlotCompatibility pattern above). The total / physical slot
   // counts ride the same pattern so QML bindings re-evaluate on
   // stateChanged instead of pinning the Q_INVOKABLE call result.
+  Q_PROPERTY(QObject *mixedEditor READ mixedEditor CONSTANT)
   Q_PROPERTY(QVariantList mixedFilamentSlotList READ mixedFilamentSlots NOTIFY stateChanged)
   Q_PROPERTY(int filamentSlotTotal READ filamentSlotCount NOTIFY stateChanged)
   Q_PROPERTY(int physicalFilamentSlotCount READ physicalFilamentSlotCount NOTIFY stateChanged)
@@ -319,8 +321,15 @@ public:
     std::optional<QHash<QString, QVariant>> primaryEdits;
     QList<QHash<QString, QVariant>> additionalEdits;
     QVariant flushMatrix, flushVolumes;
+    QStringList mixedSources;
+    // Engaged only in commands that explicitly switch on sublayers.
+    std::optional<QVariant> sublayerOverride;
   };
   FilamentSlots filamentSlots() const;
+  QObject *mixedEditor();
+  QVariant mixedSublayerOverride() const;
+  QString recipeMaterialAt(int slot) const;
+  bool insertRecipeRolls(int templateSlot, const QStringList &colors);
   void restoreFilamentSlots(const FilamentSlots &state);
   bool insertPhysicalFilamentSlots(int count);
   Q_INVOKABLE bool removeFilamentSlotAt(int slot);
@@ -403,9 +412,8 @@ public:
   /// v2.5.3 B4: the 7 project-level mixed-filament keys for the slice
   /// config (upstream full_fff_config applies project_config; the Qt slice
   /// builder writes them sized to the slot count). Values are QStringList
-  /// columns (bools as "0"/"1" engine texts). Non-const: repairs the
-  /// metadata sizing invariant as a side effect.
-  QHash<QString, QVariant> mixedFilamentConfigOverlay();
+  /// columns (bools as "0"/"1" engine texts). Also used by project I/O.
+  QHash<QString, QVariant> mixedFilamentConfigOverlay() const;
   Q_INVOKABLE bool isFilamentCompatibleForSlot(int slot) const;
   Q_INVOKABLE bool requestCurrentPrintPreset(const QString &name);
   Q_INVOKABLE bool saveCurrentPreset();
@@ -1037,6 +1045,12 @@ private:
   QStringList filamentMixedGradientRange_;
   QStringList filamentMixedGradientCurve_;
   QStringList filamentMixedGradientPerPart_;
+  QStringList filamentMixedSources_;
+  friend class MixedFilamentEditor;
+  MixedFilamentEditor *mixedEditor_ = nullptr;
+  void refreshDependentMixes(int physicalSlot);
+  void refreshRecipePrediction(int slot, const QList<int> &ids);
+  bool refreshPendingMixes();
   /// Compatibility bitmap mirror of filamentSlotPresets_ (+ slot 0), see
   /// refreshFilamentSlotCompatibility().
   QList<int> filamentSlotCompatibility_;

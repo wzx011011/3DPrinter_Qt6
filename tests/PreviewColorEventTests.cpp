@@ -1,0 +1,434 @@
+// Exercise the streaming slicer hand-off and the external text reader on
+// identical input. Keep libslic3r before Qt to avoid the emit macro.
+#include <libslic3r/GCode/GCodeProcessor.hpp>
+#include <libslic3r/LocalesUtils.hpp>
+#include <libslic3r/PrintConfig.hpp>
+
+#include "core/services/PreviewRenderPackage.h"
+#include "core/util/RuntimeResources.h"
+
+#include <QScopedValueRollback>
+#include <QTemporaryFile>
+#include <QtTest>
+
+#include <cstring>
+
+using namespace OWzx;
+
+namespace
+{
+const QStringList toolColors{"#db1436", "#111111", "#127ec7"};
+const QString gray = "#404040";
+
+std::shared_ptr<PreviewRenderPackage> fromText(const QByteArray &data,
+                                               const PreviewPackOptions &options = {})
+{
+  QTemporaryFile file;
+  if (!file.open() || file.write(data) != data.size() || !file.flush())
+    return {};
+  file.close();
+  return PreviewGeometryBuilder::buildFromGCodeFile(file.fileName(), options);
+}
+
+std::shared_ptr<PreviewRenderPackage> fromProcessor(const QByteArray &data)
+{
+  // Use the same streaming entry as GCode::do_export. The compatible tag
+  // table accepts ;LAYER_CHANGE, ;PAUSE_PRINT and ;COLOR_CHANGE.
+  QScopedValueRollback<bool> tags(Slic3r::GCodeProcessor::s_IsBBLPrinter, false);
+  Slic3r::CNumericLocalesSetter locale;
+  Slic3r::FullPrintConfig config;
+  config.gcode_flavor.value = Slic3r::gcfMarlinFirmware;
+  config.filament_diameter.values = {1.75, 1.75, 1.75};
+  config.filament_map.values = {1, 1, 1};
+  Slic3r::GCodeProcessor processor;
+  processor.initialize("preview-color-events.gcode");
+  processor.initialize_result_moves();
+  processor.apply_config(config);
+  processor.process_buffer(data.constData(), size_t(data.size()));
+  processor.finalize(false);
+  return PreviewGeometryBuilder::buildFromProcessorResult(processor.get_result(), {});
+}
+
+QVector<PreviewPackedSegment> unpack(const PreviewPackOutput &packed)
+{
+  const auto &bytes = packed.gcv1Data;
+  int count = 0;
+  if (bytes.size() < 8 || !bytes.startsWith("GCV1"))
+    return {};
+  std::memcpy(&count, bytes.constData() + 4, sizeof(count));
+  if (count <= 0 || bytes.size() != 8 + qsizetype(count) * qsizetype(sizeof(PreviewPackedSegment)))
+    return {};
+  QVector<PreviewPackedSegment> rows(count);
+  std::memcpy(rows.data(), bytes.constData() + 8, size_t(bytes.size() - 8));
+  return rows;
+}
+
+QString rgb(const PreviewPackedSegment &row)
+{
+  return PreviewStyle::colorHex({row.r, row.g, row.b});
+}
+
+QVector<PreviewPackedSegment> extrusions(const PreviewRenderPackage &pkg, int mode)
+{
+  PreviewPackOptions options;
+  options.viewMode = mode;
+  options.configuredExtruderColors = toolColors;
+  options.showToolChanges = options.showSeamMarks = false;
+  return unpack(PreviewGeometryBuilder::packSegments(pkg, options));
+}
+
+void verifySwitches(const PreviewRenderPackage &pkg, const QList<int> &targets)
+{
+  QCOMPARE(pkg.toolChangeCount, targets.size());
+  QCOMPARE(pkg.toolChangePositions.size(), targets.size());
+  QCOMPARE(pkg.kindCounts[PreviewKindToolChange], targets.size());
+  for (int i = 0; i < targets.size(); ++i)
+  {
+    const auto &pos = pkg.toolChangePositions[i];
+    QCOMPARE(pos.extruderId, targets[i]);
+    QVERIFY(pos.moveIndex >= 0 && pos.moveIndex < pkg.moveCount);
+    const auto &marker = pkg.segments.at(size_t(pos.moveIndex));
+    QCOMPARE(marker.kind, int(PreviewKindToolChange));
+    QCOMPARE(marker.move, pos.moveIndex);
+    QCOMPARE(marker.extruder_id, targets[i]);
+    QVERIFY(marker.gcodeLine > 0);
+    if (!pkg.sourceIndex)
+    {
+      QCOMPARE(pkg.directMoveLineIndex.size(), pkg.segments.size());
+      QCOMPARE(pkg.directMoveLineIndex[size_t(pos.moveIndex)], quint32(marker.gcodeLine));
+    }
+  }
+}
+} // namespace
+
+class PreviewColorEventTests final : public QObject
+{
+  Q_OBJECT
+
+private slots:
+  void initTestCase()
+  {
+    // This suite invokes GCodeProcessor directly without a project service.
+    OWzx::initializeEnginePaths();
+  }
+
+  void layerEvents_data()
+  {
+    QTest::addColumn<QByteArray>("second");
+    QTest::addColumn<QByteArray>("third");
+    QTest::addColumn<QStringList>("bands");
+    QTest::addColumn<QList<int>>("neutral");
+    QTest::addColumn<QStringList>("expected");
+    const QByteArray change = ";COLOR_CHANGE,T0,#00FF88\n";
+    const QByteArray again = ";COLOR_CHANGE,T0,#8822DD\n";
+    const QByteArray pause = ";PAUSE_PRINT\n";
+    const QByteArray custom = ";CUSTOM_GCODE\n";
+    const QString base = toolColors[0];
+    const QString green = "#00ff88";
+    const QString violet = "#8822dd";
+    QTest::newRow("no-events") << QByteArray{} << QByteArray{} << QStringList{}
+        << QList<int>{} << QStringList{base, base, base, base};
+    QTest::newRow("pause-only") << pause << QByteArray{} << QStringList{}
+        << QList<int>{1} << QStringList{base, gray, base, base};
+    QTest::newRow("custom-only") << custom << QByteArray{} << QStringList{}
+        << QList<int>{1} << QStringList{base, gray, base, base};
+    QTest::newRow("change-then-pause") << change << pause << QStringList{"#00FF88"}
+        << QList<int>{2} << QStringList{base, green, gray, green};
+    QTest::newRow("change-and-pause") << (change + pause) << QByteArray{} << QStringList{"#00FF88"}
+        << QList<int>{1} << QStringList{base, gray, green, green};
+    QTest::newRow("options-before-change") << (custom + pause + change) << again
+        << QStringList{"#00FF88", "#8822DD"} << QList<int>{1}
+        << QStringList{base, gray, violet, violet};
+    QTest::newRow("two-changes-one-layer") << (change + again) << QByteArray{}
+        << QStringList{"#00FF88", "#8822DD"} << QList<int>{}
+        << QStringList{base, violet, violet, violet};
+    QTest::newRow("missing-colors") << QByteArray(";COLOR_CHANGE,T0\n") << QByteArray(";COLOR_CHANGE,T0\n")
+        << QStringList{"#0B2C7A", "#1C8891"} << QList<int>{}
+        << QStringList{base, "#0b2c7a", "#1c8891", "#1c8891"};
+  }
+
+  void layerEvents()
+  {
+    QFETCH(QByteArray, second);
+    QFETCH(QByteArray, third);
+    QFETCH(QStringList, bands);
+    QFETCH(QList<int>, neutral);
+    QFETCH(QStringList, expected);
+    const QByteArray code =
+        "G90\nM83\nT0\n;LAYER_CHANGE\n;TYPE:Inner wall\nG1 Z0.2 F1200\nG1 X10 E1\n"
+        ";LAYER_CHANGE\n" + second + "G1 Z0.4\nG1 X20 E1\n"
+        ";LAYER_CHANGE\n" + third + "G1 Z0.6\nG1 X30 E1\n"
+        ";LAYER_CHANGE\nG1 Z0.8\nG1 X40 E1\n";
+    for (const auto &pkg : {fromProcessor(code), fromText(code)})
+    {
+      QVERIFY(pkg);
+      QCOMPARE(pkg->layerCount, 4);
+      QCOMPARE(pkg->tickMarks.size(), second.count('\n') + third.count('\n'));
+      for (int i = 0; i < pkg->tickMarks.size(); ++i)
+        QCOMPARE(pkg->tickMarks[i].tick, i < second.count('\n') ? 1 : 2);
+      QCOMPARE(pkg->colorPrintBands, bands);
+      QCOMPARE(pkg->colorPrintOptionLayers, neutral);
+      QCOMPARE(pkg->hasColorPrintBands(), !bands.isEmpty() || !neutral.isEmpty());
+      QCOMPARE(pkg->extruderUsedLength.keys(), QList<int>{0});
+      QCOMPARE(pkg->extruderUsedLength.value(0), 4.);
+      for (int mode : {PreviewVT_Filament, PreviewVT_Summary, PreviewVT_Tool})
+      {
+        const auto rows = extrusions(*pkg, mode);
+        QCOMPARE(rows.size(), 4);
+        for (int layer = 0; layer < rows.size(); ++layer)
+        {
+          QCOMPARE(rows[layer].layer, layer);
+          QCOMPARE(rows[layer].extruder_id, 0);
+          QCOMPARE(rgb(rows[layer]), mode == PreviewVT_Tool ? toolColors[0] : expected[layer]);
+          const int band = pkg->colorPrintBandIdFor(layer, 0);
+          if (neutral.contains(layer))
+            QCOMPARE(band, pkg->colorPrintBandCount() - 1);
+          if (!pkg->hasColorPrintBands())
+            QCOMPARE(band, -1);
+        }
+      }
+    }
+  }
+
+  void sparseToolsKeepIndependentChanges()
+  {
+    const QByteArray code =
+        "G90\nM83\nT0\n;LAYER_CHANGE\n;TYPE:Inner wall\nG1 Z0.2 F1200\nG1 X10 E1\n"
+        ";LAYER_CHANGE\n;COLOR_CHANGE,T0,#00FF88\nG1 Z0.4\nG1 X20 E1\n"
+        "T2\n;COLOR_CHANGE,T2,#8822DD\nG1 X30 E2\n"
+        "T0\nG1 X40 E1\n;LAYER_CHANGE\nG1 Z0.6\nT2\nG1 X50 E2\n";
+    for (const auto &pkg : {fromProcessor(code), fromText(code)})
+    {
+      QVERIFY(pkg);
+      verifySwitches(*pkg, {2, 0, 2});
+      QCOMPARE(pkg->extruderUsedLength.keys(), (QList<int>{0, 2}));
+      QCOMPARE(pkg->extruderUsedLength.value(0), 3.);
+      QCOMPARE(pkg->extruderUsedLength.value(2), 4.);
+      QCOMPARE(pkg->colorPrintExtruderCount, 3);
+      QCOMPARE(pkg->colorPrintBandIdFor(1, 0), 3);
+      QCOMPARE(pkg->colorPrintBandIdFor(1, 2), 4);
+      QCOMPARE(pkg->colorPrintBandIdFor(2, 2), 4);
+      const QList<int> layers{0, 1, 1, 1, 2};
+      const QList<int> tools{0, 0, 2, 0, 2};
+      const QStringList colors{toolColors[0], "#00ff88", "#8822dd", "#00ff88", "#8822dd"};
+      for (int mode : {PreviewVT_Filament, PreviewVT_Summary, PreviewVT_Tool})
+      {
+        const auto rows = extrusions(*pkg, mode);
+        QCOMPARE(rows.size(), layers.size());
+        for (int i = 0; i < rows.size(); ++i)
+        {
+          QCOMPARE(rows[i].layer, layers[i]);
+          QCOMPARE(rows[i].extruder_id, tools[i]);
+          QCOMPARE(rgb(rows[i]), mode == PreviewVT_Tool ? toolColors[tools[i]] : colors[i]);
+        }
+      }
+    }
+  }
+
+  void printZOnlyEventsAreSortedBeforeIndexing()
+  {
+    Slic3r::GCodeProcessorResult result{};
+    for (int i = 1; i <= 4; ++i)
+    {
+      Slic3r::GCodeProcessorResult::MoveVertex move;
+      move.type = Slic3r::EMoveType::Extrude;
+      move.extrusion_role = Slic3r::erPerimeter;
+      move.position = Slic3r::Vec3f(float(i), 0.f, 0.2f * i);
+      move.delta_extruder = 1.f;
+      move.extruder_id = 2;
+      result.moves.push_back(move);
+    }
+    result.custom_gcode_per_print_z = {
+        {0.8, Slic3r::CustomGCode::ColorChange, 3, "#123456", ""},
+        {0.4, Slic3r::CustomGCode::ColorChange, 3, "#00FF88", ""},
+        {0.6, Slic3r::CustomGCode::Custom, 3, "", "M117 hello"},
+        {1.0, Slic3r::CustomGCode::PausePrint, 3, "", ""}};
+    const auto pkg = PreviewGeometryBuilder::buildFromProcessorResult(result, {});
+    QVERIFY(pkg);
+    QCOMPARE(pkg->tickMarks.size(), 3);
+    QCOMPARE(pkg->tickMarks.first().extruder, 2);
+    QCOMPARE(pkg->colorPrintBands, (QStringList{"#00FF88", "#123456"}));
+    QCOMPARE(pkg->colorPrintOptionLayers, QList<int>{2});
+    const auto rows = extrusions(*pkg, PreviewVT_Filament);
+    QCOMPARE(rows.size(), 4);
+    QCOMPARE(rgb(rows[0]), toolColors[2]);
+    QCOMPARE(rgb(rows[1]), "#00ff88");
+    QCOMPARE(rgb(rows[2]), gray);
+    QCOMPARE(rgb(rows[3]), "#123456");
+  }
+
+  void relocatedMarkerDoesNotReselectTool()
+  {
+    const QByteArray code =
+        "G90\nM83\nT0\n;LAYER_CHANGE\n;TYPE:Inner wall\nG1 Z0.2 F1200\nG1 X10 E1\n"
+        ";LAYER_CHANGE\n;COLOR_CHANGE,T0,#00FF88\nT2\nG1 Z0.4\nG1 X20 E1\n"
+        "T0\nG1 X30 E1\n";
+    for (const auto &pkg : {fromProcessor(code), fromText(code)})
+    {
+      QVERIFY(pkg);
+      verifySwitches(*pkg, {2, 0});
+      const auto rows = extrusions(*pkg, PreviewVT_Filament);
+      QCOMPARE(rows.size(), 3);
+      QCOMPARE(rgb(rows[0]), toolColors[0]);
+      QCOMPARE(rgb(rows[1]), toolColors[2]);
+      QCOMPARE(rgb(rows[2]), "#00ff88");
+    }
+  }
+
+  void optionVertexWithoutMetadata()
+  {
+    Slic3r::GCodeProcessorResult result{};
+    Slic3r::GCodeProcessorResult::MoveVertex move;
+    move.type = Slic3r::EMoveType::Pause_Print;
+    result.moves.push_back(move);
+    move.type = Slic3r::EMoveType::Extrude;
+    move.position = Slic3r::Vec3f(10.f, 0.f, 0.2f);
+    move.delta_extruder = 1.f;
+    result.moves.push_back(move);
+    const auto pkg = PreviewGeometryBuilder::buildFromProcessorResult(result, {});
+    QVERIFY(pkg);
+    QCOMPARE(pkg->colorPrintOptionLayers, QList<int>{0});
+    const auto rows = extrusions(*pkg, PreviewVT_Summary);
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rgb(rows.first()), gray);
+  }
+
+  void invalidToolsLeaveNoTrace()
+  {
+    const QList<QByteArray> ignored{"T255", "T1000", "T1001", "T1100", "T65279", "T65535",
+                                   "T-1", "T-0", "T256", "T99999999999999999999",
+                                   "T?", "Tx", "Tc", "T1x", "T1.5", "T+1", "T 1"};
+    QByteArray code = "G90\nM83\nT2 H0\nG1 Z0.2 F1200\nG1 X1 E1\n";
+    for (int i = 0; i < ignored.size(); ++i)
+      code += ignored[i] + " ; ignored\nG1 X" + QByteArray::number(i + 2) + " E1\n";
+    code += ";COLOR_CHANGE,T255,#121212\n; MANUAL_TOOL_CHANGE T65535\n"
+            "; machine_start_gcode = ;COLOR_CHANGE,T0,#111111\n"
+            "; note PAUSE_PRINT or CUSTOM_GCODE\nT2\n";
+    const auto pkg = fromText(code);
+    QVERIFY(pkg);
+    verifySwitches(*pkg, {2});
+    QVERIFY(pkg->tickMarks.isEmpty());
+    QVERIFY(!pkg->hasColorPrintBands());
+    QCOMPARE(pkg->colorPrintExtruderCount, 3);
+    QCOMPARE(pkg->extruderUsedLength.keys(), QList<int>{2});
+    QCOMPARE(pkg->extruderUsedWeight.keys(), QList<int>{2});
+    QCOMPARE(pkg->extruderSegmentCounts.keys(), QList<int>{2});
+    QCOMPARE(pkg->extruderUsedLength.value(2), double(ignored.size() + 1));
+    const auto rows = extrusions(*pkg, PreviewVT_Filament);
+    QCOMPARE(rows.size(), ignored.size() + 1);
+    for (const auto &row : rows)
+    {
+      QCOMPARE(row.extruder_id, 2);
+      QCOMPARE(rgb(row), toolColors[2]);
+    }
+  }
+
+  void externalFileDeterminesToolLimits()
+  {
+    const QByteArray moves = "M83\nT1\nG1 X10 Z0.2 E1 F1200\nT2\nG1 X20 E2\n";
+    for (const auto &code : {
+        "; HEADER_BLOCK_START\n; filament_diameter: 1.75,1.75\n; HEADER_BLOCK_END\n" + moves,
+        moves + "; CONFIG_BLOCK_START\n; filament_diameter = 1.75,1.75\n; CONFIG_BLOCK_END\n"})
+    {
+      const auto pkg = fromText(code);
+      QVERIFY(pkg);
+      verifySwitches(*pkg, {1});
+      QCOMPARE(pkg->extruderUsedLength.keys(), QList<int>{1});
+      QCOMPARE(pkg->extruderUsedLength.value(1), 3.);
+      QCOMPARE(pkg->colorPrintExtruderCount, 2);
+    }
+    PreviewPackOptions local;
+    local.configuredExtruderColors = {"#ffffff"};
+    const auto external = fromText(
+        "; filament_diameter = 1.75\nM83\nT254\nG1 X10 Z0.2 E1 F1200\n"
+        "T255\nG1 X20 E2\n; MANUAL_TOOL_CHANGE T2\nG1 X30 E1\n", local);
+    QVERIFY(external);
+    verifySwitches(*external, {254, 2});
+    QCOMPARE(external->extruderUsedLength.keys(), (QList<int>{2, 254}));
+    QCOMPARE(external->extruderUsedLength.value(254), 3.);
+    QCOMPARE(external->extruderUsedLength.value(2), 1.);
+    QCOMPARE(external->colorPrintExtruderCount, 255);
+  }
+
+  void optionAndMotionColors()
+  {
+    const auto pkg = fromText(
+        "M83\nT2\n; PAUSE_PRINTING\n;TYPE:Outer wall\n;HEIGHT:0.2\n"
+        "M204 S100\nM205 X1\nG1 X10 E1 F600\nG1 X0 E1\n"
+        "M204 S200\nM205 X2\nG1 X20 F1200\n"
+        "M204 S300\nM205 X3\n;WIPE_START\nG1 X30 F1800\n;WIPE_END\nG10\nG11\n");
+    QVERIFY(pkg);
+    for (int count : pkg->kindCounts)
+      QVERIFY(count > 0);
+    PreviewPackOptions options;
+    options.configuredExtruderColors = toolColors;
+    options.showTravelMoves = options.showWipeMoves = true;
+    options.showRetractMoves = options.showUnretractMoves = true;
+    const QStringList fixed{"", "#38489b", "#cd22d6", "#49adcf", "#ffff00", "#e6e6e6", "#c1be63"};
+    for (int mode = 0; mode < PreviewVT_ModeCount; ++mode)
+    {
+      options.viewMode = mode;
+      const auto packed = PreviewGeometryBuilder::packSegments(*pkg, options);
+      const auto rows = unpack(packed);
+      QCOMPARE(rows.size(), pkg->moveCount);
+      const bool motion = mode == PreviewVT_Speed || mode == PreviewVT_ActualSpeed
+          || mode == PreviewVT_Acceleration || mode == PreviewVT_Jerk;
+      if (motion)
+      {
+        const float step = mode == PreviewVT_Acceleration ? 100.f : mode == PreviewVT_Jerk ? 1.f : 10.f;
+        QCOMPARE(packed.minValue, step);
+        QCOMPARE(packed.maxValue, 3.f * step);
+      }
+      for (int i = 0; i < rows.size(); ++i)
+      {
+        const auto &row = rows[i];
+        const int kind = pkg->segments.at(size_t(i)).kind;
+        QCOMPARE(row.move, i);
+        QCOMPARE(row.extruder_id, 2);
+        if (kind == PreviewKindExtrude)
+          continue;
+        if (motion && (kind == PreviewKindWipe || kind == PreviewKindTravel))
+          QCOMPARE(rgb(row), PreviewStyle::colorHex(PreviewStyle::valueToGradient(
+              kind == PreviewKindWipe ? 3.f : 2.f, 1.f, 3.f)));
+        else if (kind == PreviewKindTravel && (mode == PreviewVT_Filament || mode == PreviewVT_Summary))
+          QCOMPARE(rgb(row), gray);
+        else if (kind == PreviewKindTravel && mode == PreviewVT_Tool)
+          QCOMPARE(rgb(row), toolColors[2]);
+        else if (kind != PreviewKindTravel || mode != PreviewVT_FilamentId)
+          QCOMPARE(rgb(row), fixed[kind]);
+      }
+    }
+    options = {};
+    options.viewMode = PreviewVT_Speed;
+    const auto defaults = PreviewGeometryBuilder::packSegments(*pkg, options);
+    QCOMPARE(defaults.minValue, 10.f);
+    QCOMPARE(defaults.maxValue, 10.f);
+  }
+
+  void manyChangesKeepExactIds()
+  {
+    QByteArray code = "M83\nT2\n";
+    constexpr int count = 300;
+    for (int i = 0; i < count; ++i)
+    {
+      code += ";COLOR_CHANGE,T2,#" + QByteArray::number(0x120000 + i, 16)
+          + "\nG1 X" + QByteArray::number(i + 1) + " Z" + QByteArray::number((i + 1) * 0.2, 'f', 2)
+          + " E1 F600\n";
+    }
+    const auto pkg = fromText(code);
+    QVERIFY(pkg);
+    QCOMPARE(pkg->colorPrintBandCount(), 3 + count + 1);
+    const auto rows = extrusions(*pkg, PreviewVT_Summary);
+    QCOMPARE(rows.size(), count);
+    for (int i = 0; i < count; ++i)
+    {
+      QCOMPARE(rows[i].layer, i);
+      QCOMPARE(pkg->colorPrintBandIdFor(i, 2), i + 3);
+      QCOMPARE(pkg->colorPrintBandIdFor(i, 0), 0);
+      QCOMPARE(rgb(rows[i]), "#" + QString::number(0x120000 + i, 16));
+    }
+  }
+};
+
+QTEST_GUILESS_MAIN(PreviewColorEventTests)
+#include "PreviewColorEventTests.moc"

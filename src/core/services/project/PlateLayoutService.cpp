@@ -9,6 +9,7 @@
 #include <libslic3r/CSGMesh/PerformCSGMeshBooleans.hpp> // X3: mcut CSG union
 
 #include "core/services/project/MeshBounds.h"
+#include "core/services/project/PlateContents.h"
 #include "core/services/ProjectService.h"
 #include "core/services/project/ArrangeJob.h"
 #include <libslic3r/ClipperUtils.hpp>        // AU-3: union_ex/diff_ex for first-layer slice
@@ -125,76 +126,20 @@ bool ProjectService::setCurrentPlateIndex(int index)
   return true;
 }
 
-// MP6 (dev plan 多盘 2026-10-20): upstream moves every plate's instances
-// with the plate whenever the grid reflows (update_all_plates_pos_and_size
-// with_instance_move=true, PartPlate.cpp:5141-5161; the Orca reflow
-// reload_all_objects note at :4684-4686). The Qt6 membership sets already
-// travel with the plates (erase+reindex), but the OBJECTS' world positions
-// are the visual and decode truth -- without this shift a deleted middle
-// plate leaves its successors' models floating at stale grid slots, and any
-// later position-decoded rebuild (arrange / membership pass) would re-home
-// them onto the wrong plates. Positions are (x, height, z=slic3r Y) -- the
-// same convention the delete-plate dock teleport uses.
-void ProjectService::shiftObjectsForPlateReflow(
-    int oldCount, const QList<int> &oldToNewPlateIndex)
-{
-  if (!m_plateList || oldToNewPlateIndex.size() != oldCount)
-    return;
-  const int newCount = m_plateList->plateCount();
-  const double w = m_plateList->plateWidth();
-  const double d = m_plateList->plateDepth();
-  if (w <= 0.0 || d <= 0.0)
-    return;
-  for (int oldIdx = 0; oldIdx < oldCount; ++oldIdx) {
-    const int newIdx = oldToNewPlateIndex.value(oldIdx, -1);
-    if (newIdx < 0 || newIdx >= newCount || newIdx == oldIdx)
-      continue;
-    double oldX = 0.0, oldY = 0.0, newX = 0.0, newY = 0.0;
-    OWzx::PartPlateGridLayout::gridOffset(oldIdx, oldCount, w, d, &oldX, &oldY);
-    OWzx::PartPlateGridLayout::gridOffset(newIdx, newCount, w, d, &newX, &newY);
-    const float dx = float(newX - oldX);
-    const float dy = float(newY - oldY);
-    if (std::abs(dx) < 1e-6f && std::abs(dy) < 1e-6f)
-      continue;
-    // Read AFTER the list update -- the membership sets already sit at the
-    // new indexes, so this plate's members are the survivors to move.
-    // gridOffset Y is the slic3r-space row stride while objectPosition()
-    // reports GL coords (slic3r.y = -GL.z, setObjectPosition), so the row
-    // delta NEGATES on the way into the GL z slot.
-    const QList<int> objects = m_plateList->objectIndicesOnPlate(newIdx);
-    for (int objIdx : objects) {
-      const QVector3D pos = objectPosition(objIdx);
-      setObjectPosition(objIdx, pos.x() + dx, pos.y(), pos.z() - dy);
-    }
-  }
-}
-
 bool ProjectService::addPlate()
 {
   if (loading_ || !m_plateList)
     return false;
-
-  const int oldCount = m_plateList->plateCount();
-  OWzx::PartPlate *p = m_plateList->createPlate();
-  if (!p)
-    return false;  // kMaxPlateCount reached
-  // MP6: appending a plate can flip the sudoku column count (e.g. 4 -> 5
-  // plates re-wraps the grid); every surviving plate keeps its index but
-  // its slot may move -- shift the member objects with it.
-  QList<int> identity;
-  identity.reserve(oldCount);
-  for (int k = 0; k < oldCount; ++k)
-    identity.append(k);
-  shiftObjectsForPlateReflow(oldCount, identity);
-  // GAP-7 (upstream PartPlate.cpp:3581): new plates are UNNAMED -- upstream
-  // leaves m_name empty and the UI falls back to a positional label. The Qt6
-  // consumers already do that (PreparePage plate card shows "Plate N +
-  // Untitled"; the JSON save falls back for display; the 3MF writes an empty
-  // plate_name like upstream store_to_3mf_structure).
-  // The rename action (renamePlate / the plate-name dialog) still names it.
-
+  m_plateList->setModel(model_);
+  if (m_plateList->plateWidth() <= 0 || m_plateList->plateDepth() <= 0)
+    m_plateList->setPlateSize(m_bedWidthMm, m_bedDepthMm, m_plateList->plateHeight());
+  const int oldCols = plateCols();
+  if (!m_plateList->createPlate())
+    return false;
+  if (model_ && oldCols != plateCols())
+    syncObjectMetadataMirrors();
   emit projectChanged();
-  emit plateDataLoaded(m_plateList->plateCount());
+  emit plateDataLoaded(plateCount());
   return true;
 }
 
@@ -202,64 +147,17 @@ bool ProjectService::deletePlate(int plateIndex)
 {
   if (loading_ || !m_plateList)
     return false;
-
-  const int prevCurrent = m_plateList->currentPlateIndex();
-  // PLATE-PRINT-LIFECYCLE (batch 2): capture the stable print identity BEFORE
-  // removal so identity-keyed stores (SliceService persistent Print slot and
-  // per-plate result) can release their entries; identities are never reused.
-  const int removedPrintIndex = platePrintIndex(plateIndex);
-  // PLATE-DELETE-DOCK (GAP-2): capture the dying plate's memberships so the
-  // orphaned objects can be moved to the upstream unprintable dock slot
-  // (PartPlate.cpp:3761 teleport + :3810 move_instances_to) after the plate
-  // leaves the list.
-  std::set<std::pair<int, int>> orphanedInstances;
-  if (const OWzx::PartPlate *dying = m_plateList->plate(plateIndex))
-    orphanedInstances = dying->objToInstanceSet();
+  const int prevCurrent = currentPlateIndex();
+  const int removed = platePrintIndex(plateIndex);
+  m_plateList->setModel(model_);
   if (!m_plateList->deletePlate(plateIndex))
-    return false;  // refuses last plate / invalid index
-
-  // MP6: plates after the deleted one slide down an index (and the column
-  // count may re-wrap) -- shift their member objects to the new slots so
-  // world positions keep matching the plates they belong to.
-  {
-    const int oldCount = m_plateList->plateCount() + 1;
-    QList<int> remap;
-    remap.reserve(oldCount);
-    for (int k = 0; k < oldCount; ++k)
-      remap.append(k < plateIndex ? k : (k == plateIndex ? -1 : k - 1));
-    shiftObjectsForPlateReflow(oldCount, remap);
-  }
-
-  // Physically move each fully-orphaned object to the dock slot one grid
-  // position past the last plate (upstream compute_origin_for_unprintable,
-  // PartPlate.cpp:3196-3202) so later rebuildPlateMembership /
-  // rebuildPlatesAfterArrangement passes cannot silently reabsorb it.
-  // Per-instance orphans whose object still has another plate membership are
-  // left untouched (Qt6 moves whole objects).
-  if (!orphanedInstances.empty())
-  {
-    const Slic3r::Vec3d dock =
-        m_plateList->computeOrigin(m_plateList->plateCount(),
-                                   m_plateList->plateCols());
-    std::set<int> dockedObjects;
-    for (const auto &key : orphanedInstances)
-    {
-      const int objIdx = key.first;
-      if (dockedObjects.count(objIdx) > 0)
-        continue;
-      dockedObjects.insert(objIdx);
-      if (plateIndexForObject(objIdx) >= 0)
-        continue;  // another instance of the object still lives on a plate
-      // GL(X,Z,Y) -> slic3r(X,Y,Z): GL.y carries the slic3r z (keep 0).
-      setObjectPosition(objIdx, float(dock.x()), 0.0f, float(dock.y()));
-    }
-  }
-
-  if (removedPrintIndex >= 0)
-    emit plateRemoved(removedPrintIndex);
+    return false;
+  if (model_)
+    syncObjectMetadataMirrors();
+  emit plateRemoved(removed);
   emit projectChanged();
-  emit plateDataLoaded(m_plateList->plateCount());
-  if (m_plateList->currentPlateIndex() != prevCurrent)
+  emit plateDataLoaded(plateCount());
+  if (prevCurrent != currentPlateIndex() || prevCurrent == plateIndex)
     emit plateSelectionChanged();
   return true;
 }
@@ -276,22 +174,8 @@ bool ProjectService::renamePlate(int plateIndex, const QString &newName)
 
 bool ProjectService::removeAllOnPlate(int plateIndex)
 {
-  if (loading_ || !m_plateList)
-    return false;
-  if (plateIndex < 0 || plateIndex >= m_plateList->plateCount())
-    return false;
-
-  const QList<int> objs = m_plateList->objectIndicesOnPlate(plateIndex);
-  if (objs.isEmpty())
-    return true;
-
-  // Delete objects in reverse order to keep indices stable
-  QList<int> sorted = objs;
-  std::sort(sorted.begin(), sorted.end(), std::greater<int>());
-  for (int objIdx : sorted)
-    deleteObject(objIdx);
-
-  return true;
+  OWzx::PlateContents discarded;
+  return discarded.take(*this, plateIndex);
 }
 
 bool ProjectService::isPlateLocked(int plateIndex) const
@@ -718,19 +602,9 @@ bool ProjectService::movePlate(int oldIndex, int newIndex)
 {
   if (loading_ || !m_plateList) return false;
   const int prevCurrent = m_plateList->currentPlateIndex();
-  const int count = m_plateList->plateCount();
-  // MP6: the reorder map the index shift produces (mirrors the in-between
-  // element shifts PartPlateList::movePlate performs).
-  QList<int> remap;
-  remap.reserve(count);
-  for (int k = 0; k < count; ++k) {
-    if (k == oldIndex) remap.append(newIndex);
-    else if (oldIndex < newIndex && k > oldIndex && k <= newIndex) remap.append(k - 1);
-    else if (oldIndex > newIndex && k >= newIndex && k < oldIndex) remap.append(k + 1);
-    else remap.append(k);
-  }
+  m_plateList->setModel(model_);
   if (!m_plateList->movePlate(oldIndex, newIndex)) return false;
-  shiftObjectsForPlateReflow(count, remap);
+  if (model_) syncObjectMetadataMirrors();
   emit projectChanged();
   emit plateDataLoaded(m_plateList->plateCount());
   if (m_plateList->currentPlateIndex() != prevCurrent)
@@ -740,30 +614,22 @@ bool ProjectService::movePlate(int oldIndex, int newIndex)
 
 bool ProjectService::clonePlate(int sourceIndex)
 {
-  // D-06: deep copy including ModelObjects (upstream duplicate_plate).
-  if (loading_ || !m_plateList) return false;
-  if (sourceIndex < 0 || sourceIndex >= m_plateList->plateCount()) return false;
-
+  if (loading_ || !m_plateList || !model_) return false;
   const OWzx::PartPlate *src = m_plateList->plate(sourceIndex);
-  if (!src) return false;
-
-  // Create the destination plate.
-  const int oldCount = m_plateList->plateCount();
-  OWzx::PartPlate *dst = m_plateList->createPlate();
-  if (!dst) return false;  // kMaxPlateCount reached
-  {
-    QList<int> identity;
-    identity.reserve(oldCount);
-    for (int k = 0; k < oldCount; ++k)
-      identity.append(k);
-    shiftObjectsForPlateReflow(oldCount, identity);
+  if (!src || plateCount() >= OWzx::kMaxPlateCount) return false;
+  const auto objects = m_plateList->objectIndicesOnPlate(sourceIndex);
+  for (const auto &[oi, ii] : src->objToInstanceSet()) {
+    if (size_t(oi) >= model_->objects.size()) return false;
+    const auto *object = model_->objects[size_t(oi)];
+    if (!object || size_t(ii) >= object->instances.size() || !object->instances[size_t(ii)])
+      return false;
   }
-  // Re-fetch src after createPlate/reflow; compute the exact plate-to-plate
-  // world delta (upstream PartPlateList::duplicate_plate, PartPlate.cpp:6674).
-  src = m_plateList->plate(sourceIndex);
-  const Slic3r::Vec3d plateDelta =
-      (src && dst) ? Slic3r::Vec3d(dst->origin() - src->origin())
-                   : Slic3r::Vec3d(0.0, 0.0, 0.0);
+  m_plateList->setModel(model_);
+  if (m_plateList->plateWidth() <= 0 || m_plateList->plateDepth() <= 0)
+    m_plateList->setPlateSize(m_bedWidthMm, m_bedDepthMm, m_plateList->plateHeight());
+  auto *dst = m_plateList->createPlate();
+  if (!dst) return false;
+  const Slic3r::Vec3d plateDelta = dst->origin() - src->origin();
 
   // Copy plate metadata from source.
   std::string newName = src->name();
@@ -781,45 +647,31 @@ bool ProjectService::clonePlate(int sourceIndex)
   dst->setOtherLayersSeqEntries(src->otherLayersSeqEntries());
   dst->config() = src->config();
 
-  // Deep-copy the objects onto the destination plate. Reuse duplicateObject to
-  // clone the ModelObject + parallel-array metadata. duplicateObject's two
-  // branches differ: the HAS branch appends a new ModelObject (no plate
-  // membership set), while the mock branch INSERTS at sourceIndex+1 (shifting
-  // higher indices up) AND adds the new object to currentPlate(). To make the
-  // mock branch target dst (not whatever current happens to be), temporarily
-  // switch current to dst for the duration of the loop. Iterate source indices
-  // DESCENDING so the mock branch's index-shift doesn't invalidate unprocessed
-  // lower indices. (HAS appends to the end, so descending is a no-op there but
-  // harmless.) After each duplicate, dst->addInstance(dupIdx, 0) ensures the
-  // HAS path assigns membership (the mock path already added it via the
-  // currentPlate() route; the std::set membership dedupes the duplicate pair).
-  const int savedCurrent = m_plateList->currentPlateIndex();
-  m_plateList->setCurrentPlateIndex(dst->plateIndex());
-  QList<int> srcObjs = m_plateList->objectIndicesOnPlate(sourceIndex);
-  std::sort(srcObjs.begin(), srcObjs.end(), std::greater<int>());
-  for (int srcObjIdx : srcObjs) {
-    const int modelCountBefore = int(model_ ? model_->objects.size() : 0);
-    const int dupIdx = duplicateObject(srcObjIdx);  // returns new object index
-    int resolvedDupIdx = dupIdx;
-    if (resolvedDupIdx < 0) {
-      // Fallback: derive new index from model object-count growth.
-      const int modelCountAfter = int(model_ ? model_->objects.size() : 0);
-      if (modelCountAfter > modelCountBefore)
-        resolvedDupIdx = modelCountAfter - 1;
-    }
-    if (resolvedDupIdx >= 0) {
-      dst->addInstance(resolvedDupIdx, 0);
-      if (std::abs(plateDelta.x()) > 1e-6 || std::abs(plateDelta.y()) > 1e-6) {
-        const QVector3D pos = objectPosition(resolvedDupIdx);
-        setObjectPosition(resolvedDupIdx,
-                          pos.x() + float(plateDelta.x()),
-                          pos.y(),
-                          pos.z() - float(plateDelta.y()));
-      }
-    }
-  }
-  m_plateList->setCurrentPlateIndex(savedCurrent);
+  dst->setFilamentMaps(src->filamentMaps());
+  dst->setFilamentMapMode(src->filamentMapMode());
+  const auto &codes = model_->plates_custom_gcodes;
+  if (auto it = codes.find(sourceIndex); it != codes.end())
+    model_->plates_custom_gcodes.emplace(dst->plateIndex(), it->second);
 
+  // A plate copy has no paste displacement. Clone each object once and only
+  // retain the instances on the source bed, in their original relative order.
+  for (int oi : objects) {
+    const auto *original = model_->objects[size_t(oi)];
+    const int newIndex = int(model_->objects.size());
+    auto *copy = model_->add_object(*original);
+    copy->cut_connectors = original->cut_connectors;
+    copy->name = original->name + " " + QObject::tr("(副本)").toStdString();
+    for (int ii = int(copy->instances.size()) - 1; ii >= 0; --ii)
+      if (!src->containsInstance(oi, ii))
+        copy->delete_instance(size_t(ii));
+    for (int ii = 0; ii < int(copy->instances.size()); ++ii) {
+      auto *inst = copy->instances[size_t(ii)];
+      inst->set_offset(inst->get_offset() + plateDelta);
+      dst->addInstance(newIndex, ii);
+    }
+    copy->invalidate_bounding_box();
+  }
+  syncObjectMetadataMirrors();
   emit projectChanged();
   emit plateDataLoaded(m_plateList->plateCount());
   return true;
@@ -866,7 +718,7 @@ int ProjectService::plateIndexForObject(int objectIndex) const
     return found;
   // Preserve previous single-plate fallback behavior: an unassigned object on a
   // single-plate project is considered to be on plate 0.
-  if (m_plateList->plateCount() == 1)
+  if (!model_ && m_plateList->plateCount() == 1)
     return 0;
   return -1;
 }
@@ -1664,6 +1516,10 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareArrangeJob(
     job->snapshotInput = captureArrangeSnapshotInput();
     job->plateCountBefore = m_plateList ? m_plateList->plateCount() : 1;
 
+    // The common nozzle reach constrains packing on each bed. Grid
+    // spacing and the world origin of every plate use the full footprint.
+    const auto footprint = bed_shape.size() >= 3
+        ? Slic3r::BoundingBox(bed_shape) : Slic3r::BoundingBox{};
     // Pin get_bed_shape(use_share=true): when the preset carries
     // per-extruder printable areas, arrange/fill pack into their shared
     // intersection, not the full printable_area. Empty intersection
@@ -1699,8 +1555,9 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareArrangeJob(
     job->hasBedShape = true;
     if (m_plateList)
     {
-      const double width_mm = unscale_(bed_bb.size().x());
-      const double depth_mm = unscale_(bed_bb.size().y());
+      const auto &grid = footprint.defined ? footprint : bed_bb;
+      const double width_mm = unscale_(grid.size().x());
+      const double depth_mm = unscale_(grid.size().y());
       job->plateWidthMm = static_cast<int>(std::lround(width_mm));
       job->plateDepthMm = static_cast<int>(std::lround(depth_mm));
       m_plateList->setModel(model_);  // backref for rebuildPlatesAfterArrangement
@@ -1820,17 +1677,6 @@ OWzx::ArrangeApplyResult ProjectService::applyArrangeJob(
     while (m_plateList->plateCount() <= maxBedIdx
            && m_plateList->plateCount() < OWzx::kMaxPlateCount)
       m_plateList->createPlate();
-  if (onlyPlateIndex >= 0 && m_plateList
-      && m_plateList->plateCount() != plateCountBefore)
-  {
-    // Appending plates can re-wrap the grid (sudoku column count); the
-    // untouched plates keep their index but their slot may move.
-    QList<int> identity;
-    identity.reserve(plateCountBefore);
-    for (int k = 0; k < plateCountBefore; ++k)
-      identity.append(k);
-    shiftObjectsForPlateReflow(plateCountBefore, identity);
-  }
   const int plateCapacity = m_plateList ? m_plateList->plateCount() : 1;
   const double plateW = m_plateList ? m_plateList->plateWidth() : 0.0;
   const double plateD = m_plateList ? m_plateList->plateDepth() : 0.0;

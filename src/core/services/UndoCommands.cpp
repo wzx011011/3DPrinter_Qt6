@@ -2,6 +2,8 @@
 #include <utility>
 #include "UndoCommands.h"
 #include "ProjectService.h"
+#include "project/PlateContents.h"
+#include "project/VolumeRemoval.h"
 #include "CadParametricService.h"
 #include "core/viewmodels/EditorViewModel.h"
 
@@ -67,60 +69,35 @@ bool TransformCommand::mergeWith(const QUndoCommand *other)
   return true;
 }
 
-// ── AssembleTransformCommand (ASM-01 Phase 138) ────────────────────────────
-// Mirrors TransformCommand but writes the assemble transform (ModelInstance::
-// m_assemble_transformation, Model.hpp:1253-1298) via setAssembleOffset/Rotation/
-// Scale so assembly-canvas edits round-trip through undo/redo without disturbing
-// the Prepare transform. Distinct id (7) so mergeWith never crosses the two kinds.
-
-AssembleTransformCommand::AssembleTransformCommand(int objectIndex,
-                                                   const QVector3D &oldPos, const QVector3D &oldRot, const QVector3D &oldScale,
-                                                   ProjectService *service,
-                                                   QUndoCommand *parent)
-    : QUndoCommand(QObject::tr("Assemble Transform")), m_objectIndex(objectIndex),
-      m_oldPos(oldPos), m_oldRot(oldRot), m_oldScale(oldScale),
-      m_service(service)
+AssembleTransformCommand::AssembleTransformCommand(ProjectService *service, const OWzx::AssemblyTransform &before,
+                                                   const OWzx::AssemblyTransform &after, const QString &dragLabel)
+    : QUndoCommand(dragLabel.isEmpty() ? QObject::tr("Assemble Transform") : dragLabel),
+      m_service(service), m_before(before), m_after(after), m_mergeable(dragLabel.isEmpty())
 {
-  Q_UNUSED(parent)
-}
-
-void AssembleTransformCommand::setNewTransform(const QVector3D &newPos, const QVector3D &newRot, const QVector3D &newScale)
-{
-  m_newPos = newPos;
-  m_newRot = newRot;
-  m_newScale = newScale;
 }
 
 void AssembleTransformCommand::undo()
 {
-  if (m_service && m_objectIndex >= 0)
-  {
-    m_service->setAssembleOffset(m_objectIndex, m_oldPos.x(), m_oldPos.y(), m_oldPos.z());
-    m_service->setAssembleRotation(m_objectIndex, m_oldRot.x(), m_oldRot.y(), m_oldRot.z());
-    m_service->setAssembleScale(m_objectIndex, m_oldScale.x(), m_oldScale.y(), m_oldScale.z());
-  }
+  if (!m_service || !m_service->setAssemblyTransform(m_before))
+    setObsolete(true);
 }
 
 void AssembleTransformCommand::redo()
 {
-  if (m_service && m_objectIndex >= 0)
-  {
-    m_service->setAssembleOffset(m_objectIndex, m_newPos.x(), m_newPos.y(), m_newPos.z());
-    m_service->setAssembleRotation(m_objectIndex, m_newRot.x(), m_newRot.y(), m_newRot.z());
-    m_service->setAssembleScale(m_objectIndex, m_newScale.x(), m_newScale.y(), m_newScale.z());
-  }
+  if (std::exchange(m_firstRedo, false))
+    return;
+  if (!m_service || !m_service->setAssemblyTransform(m_after))
+    setObsolete(true);
 }
 
 bool AssembleTransformCommand::mergeWith(const QUndoCommand *other)
 {
-  if (other->id() != id())
+  const auto *next = dynamic_cast<const AssembleTransformCommand *>(other);
+  if (!m_mergeable || !next || !next->m_mergeable || m_service != next->m_service
+      || !(m_after == next->m_before))
     return false;
-  const auto *otherCmd = static_cast<const AssembleTransformCommand *>(other);
-  if (otherCmd->m_objectIndex != m_objectIndex)
-    return false;
-  m_newPos = otherCmd->m_newPos;
-  m_newRot = otherCmd->m_newRot;
-  m_newScale = otherCmd->m_newScale;
+  m_after = next->m_after;
+  setObsolete(m_before == m_after);
   return true;
 }
 
@@ -166,222 +143,91 @@ void MultiTransformCommand::redo()
 
 // ── DeleteObjectsCommand ────────────────────────────────────────────────────
 
-DeleteObjectsCommand::DeleteObjectsCommand(const QList<int> &indicesToDelete,
-                                           ProjectService *service,
-                                           EditorViewModel *viewModel,
-                                           QUndoCommand *parent)
-    : QUndoCommand(QObject::tr("Delete Objects")), m_service(service), m_viewModel(viewModel)
+DeleteObjectsCommand::DeleteObjectsCommand(const QList<int> &indices, ProjectService *service,
+                                           EditorViewModel *editor, QUndoCommand *parent)
+    : PlateScopedEditCommand(QObject::tr("Delete Objects"), parent), m_service(service), m_editor(editor),
+      m_indices(indices), m_modelId(service->rawModel() ? service->rawModel()->id().id : 0)
 {
-  Q_UNUSED(parent)
-  // Capture snapshots in reverse order (largest index first) for stable undo
-  QList<int> sorted = indicesToDelete;
-  std::sort(sorted.begin(), sorted.end(), std::greater<int>());
-  for (int idx : sorted)
-  {
-    if (idx < 0 || !service)
-      continue;
-    ObjectSnapshot snap;
-    snap.name = service->objectNames().value(idx);
-    snap.pos = service->objectPosition(idx);
-    snap.rot = service->objectRotation(idx);
-    snap.scale = service->objectScale(idx);
-    snap.printable = service->objectPrintable(idx);
-    snap.visible = service->objectVisible(idx);
-    snap.volumeCount = service->objectVolumeCount(idx);
-    snap.plateIndex = service->plateIndexForObject(idx);
-    snap.originalIndex = idx;
-    // v5.16 (UNDO-01): full-object 3MF snapshot (mesh + volumes + config) —
-    // mirrors upstream Plater::_take_snapshot whole-object fidelity. Empty in
-    // mock mode / on capture failure; undo falls back to the name-only path.
-    snap.full3mf = service->captureFullObjectSnapshot(idx, ProjectService::SnapshotPurpose::Undo);
-    m_snapshots.append(snap);
+  for (int index : indices)
+    m_origins.append(service->undoObjectId(index));
+}
+
+DeleteObjectsCommand::~DeleteObjectsCommand() = default;
+
+bool DeleteObjectsCommand::remove()
+{
+  if (m_removed || !m_service->rawModel() || m_service->rawModel()->id().id != m_modelId)
+    return false;
+  QSet<int> plates;
+  for (int i = 0; i < m_indices.size(); ++i) {
+    const int index = m_indices.at(i);
+    if (!m_origins.at(i) || m_service->undoObjectId(index) != m_origins.at(i))
+      return false;
+    for (int plate : m_service->platesForObjectInstances(index))
+      plates.insert(plate);
   }
+  auto removed = std::make_unique<OWzx::PlateContents>();
+  if (!removed->takeObjects(*m_service, m_indices))
+    return false;
+  m_removed = std::move(removed);
+  m_editor->invalidateSliceResultsForPlates(plates.values());
+  return true;
 }
 
 void DeleteObjectsCommand::undo()
 {
-  if (!m_service)
+  if (!m_removed || !m_removed->restore(*m_service)) {
+    setObsolete(true);
     return;
-
-  // Re-insert objects. The snapshots are in reverse-index order,
-  // so we re-insert from back to front (smallest index first)
-  // to maintain correct ordering.
-  for (int i = m_snapshots.size() - 1; i >= 0; --i)
-  {
-    const auto &snap = m_snapshots[i];
-    int newIdx = -1;
-    if (!snap.full3mf.isEmpty())
-    {
-      // v5.16 (UNDO-01): restore mesh + volumes + name/printable/visible/plate,
-      // then re-apply the instance transform (restore leaves transforms alone).
-      newIdx = m_service->restoreFullObjectSnapshot(snap.full3mf, snap.originalIndex,
-                                                    snap.name, snap.printable,
-                                                    snap.visible, snap.plateIndex);
-      if (newIdx >= 0)
-      {
-        m_service->setObjectPosition(newIdx, snap.pos.x(), snap.pos.y(), snap.pos.z());
-        m_service->setObjectRotation(newIdx, snap.rot.x(), snap.rot.y(), snap.rot.z());
-        m_service->setObjectScale(newIdx, snap.scale.x(), snap.scale.y(), snap.scale.z());
-      }
-    }
-    if (newIdx < 0)
-    {
-      // Fallback (mock mode / snapshot failure): old name-only restore.
-      newIdx = m_service->addObject(snap.name);
-      if (newIdx < 0)
-        continue;
-      m_service->setObjectPosition(newIdx, snap.pos.x(), snap.pos.y(), snap.pos.z());
-      m_service->setObjectRotation(newIdx, snap.rot.x(), snap.rot.y(), snap.rot.z());
-      m_service->setObjectScale(newIdx, snap.scale.x(), snap.scale.y(), snap.scale.z());
-      m_service->setObjectPrintable(newIdx, snap.printable);
-      m_service->setObjectVisible(newIdx, snap.visible);
-      if (snap.plateIndex >= 0)
-        m_service->setObjectPlateForIndex(newIdx, snap.plateIndex);
-    }
-    m_snapshots[i].restoredIndex = newIdx;
   }
-
-  // Trigger view model rebuild
-  if (m_viewModel)
-    QMetaObject::invokeMethod(m_viewModel, "rebuildAfterArrangeUndo", Qt::QueuedConnection);
+  m_removed.reset();
+  QSet<int> plates;
+  for (int index : m_indices)
+    for (int plate : m_service->platesForObjectInstances(index))
+      plates.insert(plate);
+  m_editor->invalidateSliceResultsForPlates(plates.values());
+  m_editor->rebuildAfterArrangeUndo();
 }
 
 void DeleteObjectsCommand::redo()
 {
-  // The actual deletion was already performed before the command was pushed.
-  // This is a no-op for the initial redo. For subsequent redos after undo,
-  // we need to delete the re-inserted objects.
-  if (!m_service)
-    return;
-  // QUndoStack::push() invokes redo() once right after the deletion — skip it
-  // (Qt skip-first pattern; the old name-matching no-op could mis-delete a
-  // same-named survivor on push).
-  if (!m_firstRedoDone)
-  {
-    m_firstRedoDone = true;
+  if (m_removed) return; // Initial push after a successful removal.
+  if (!remove()) {
+    setObsolete(true);
     return;
   }
-
-  // v5.16 (UNDO-01): prefer the restore indices captured by undo (identity,
-  // immune to duplicate-name mismatches); name matching stays as the fallback
-  // for snapshots restored through the mock path (restoredIndex < 0).
-  QList<int> deleteIndices;
-  bool haveRestoreIndices = true;
-  for (const auto &snap : m_snapshots)
-  {
-    int idx = snap.restoredIndex;
-    if (idx < 0)
-    {
-      haveRestoreIndices = false;
-      break;
-    }
-    deleteIndices.append(idx);
-  }
-  if (!haveRestoreIndices)
-  {
-    deleteIndices.clear();
-    const QStringList currentNames = m_service->objectNames();
-    for (const auto &snap : m_snapshots)
-    {
-      // Find the first object matching this name
-      for (int i = 0; i < currentNames.size(); ++i)
-      {
-        if (currentNames[i] == snap.name)
-        {
-          deleteIndices.append(i);
-          break;
-        }
-      }
-    }
-  }
-
-  // Delete highest index first so lower indices stay stable mid-loop.
-  std::sort(deleteIndices.begin(), deleteIndices.end(), std::greater<int>());
-  deleteIndices.erase(std::unique(deleteIndices.begin(), deleteIndices.end()),
-                      deleteIndices.end());
-  for (int idx : deleteIndices)
-  {
-    if (idx >= 0 && idx < m_service->objectNames().size())
-      m_service->deleteObject(idx);
-  }
-
-  if (m_viewModel)
-    QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
+  m_editor->rebuildAfterArrangeUndo();
 }
 
 // ── AddObjectCommand ────────────────────────────────────────────────────────
 
-AddObjectCommand::AddObjectCommand(int objectIndex, const QString &objectName,
-                                   ProjectService *service,
+AddObjectCommand::AddObjectCommand(int objectIndex, const QString &, ProjectService *service,
                                    QUndoCommand *parent)
-    : QUndoCommand(QObject::tr("Add Object")), m_objectIndex(objectIndex),
-      m_objectName(objectName), m_service(service)
-{
-  Q_UNUSED(parent)
-  // v5.16 (UNDO-01/UNDO-05): the object exists at push time (paste pushes
-  // after addObject), so capture the full state here — redo restores the
-  // mesh-bearing object instead of re-adding an empty one. The capture may
-  // legitimately come back empty (mock mode / IO failure): redo then falls
-  // back to the old name-only path.
-  if (m_service && m_objectIndex >= 0 && m_objectIndex < m_service->objectNames().size())
-  {
-    m_full3mf = m_service->captureFullObjectSnapshot(m_objectIndex, ProjectService::SnapshotPurpose::Undo);
-    m_pos = m_service->objectPosition(m_objectIndex);
-    m_rot = m_service->objectRotation(m_objectIndex);
-    m_scale = m_service->objectScale(m_objectIndex);
-    m_printable = m_service->objectPrintable(m_objectIndex);
-    m_visible = m_service->objectVisible(m_objectIndex);
-    m_plateIndex = m_service->plateIndexForObject(m_objectIndex);
-  }
-}
+    : QUndoCommand(QObject::tr("Add Object"), parent), m_objectIndex(objectIndex),
+      m_origin(service->undoObjectId(objectIndex)), m_service(service)
+{}
+
+AddObjectCommand::~AddObjectCommand() = default;
 
 void AddObjectCommand::undo()
 {
-  if (!m_service || m_objectIndex < 0)
+  auto removed = std::make_unique<OWzx::PlateContents>();
+  if (!m_origin || m_service->undoObjectId(m_objectIndex) != m_origin
+      || !removed->takeObjects(*m_service, {m_objectIndex})) {
+    setObsolete(true);
     return;
-  // Delete the added object. The recorded index may have drifted if other
-  // commands shifted the list; prefer the index when the name still matches
-  // at that slot, else locate by name (name-collision risk is low here: the
-  // object was just added — upstream undo of an add simply removes it).
-  const QStringList currentNames = m_service->objectNames();
-  int idx = -1;
-  if (m_objectIndex < currentNames.size() && currentNames.value(m_objectIndex) == m_objectName)
-    idx = m_objectIndex;
-  else
-    idx = currentNames.indexOf(m_objectName);
-  if (idx >= 0)
-    m_service->deleteObject(idx);
+  }
+  m_removed = std::move(removed);
 }
 
 void AddObjectCommand::redo()
 {
-  if (!m_service)
-    return;
-  // QUndoStack::push() invokes redo() once while the object already exists —
-  // skip that first call (Qt skip-first pattern).
-  if (!m_firstRedoDone)
-  {
-    m_firstRedoDone = true;
+  if (!m_removed) return; // Initial push after a successful add.
+  if (!m_removed->restore(*m_service)) {
+    setObsolete(true);
     return;
   }
-  if (!m_full3mf.isEmpty())
-  {
-    // v5.16 (UNDO-01/UNDO-05): restore the full mesh + volumes + state at the
-    // tail (matches the original addObject append position).
-    const int newIdx = m_service->restoreFullObjectSnapshot(
-        m_full3mf, -1, m_objectName, m_printable, m_visible, m_plateIndex);
-    if (newIdx >= 0)
-    {
-      m_service->setObjectPosition(newIdx, m_pos.x(), m_pos.y(), m_pos.z());
-      m_service->setObjectRotation(newIdx, m_rot.x(), m_rot.y(), m_rot.z());
-      m_service->setObjectScale(newIdx, m_scale.x(), m_scale.y(), m_scale.z());
-    }
-  }
-  else
-  {
-    int newIdx = m_service->addObject(m_objectName);
-    Q_UNUSED(newIdx)
-  }
+  m_removed.reset();
 }
 
 // ── SelectionCommand ────────────────────────────────────────────────────────
@@ -515,74 +361,46 @@ void CloneCommand::redo()
 
 // ── VolumeDeleteCommand ─────────────────────────────────────────────────────
 
-VolumeDeleteCommand::VolumeDeleteCommand(int objectIndex, int volumeIndex,
-                                         ProjectService *service,
-                                         EditorViewModel *viewModel,
+VolumeDeleteCommand::VolumeDeleteCommand(int objectIndex, const QList<int> &indices,
+                                         ProjectService *service, EditorViewModel *editor,
                                          QUndoCommand *parent)
-    : QUndoCommand(QObject::tr("Delete Volume")), m_objectIndex(objectIndex),
-      m_volumeIndex(volumeIndex), m_service(service), m_viewModel(viewModel)
+    : PlateScopedEditCommand(indices.size() == 1 ? QObject::tr("Delete Volume")
+                                                : QObject::tr("Delete %1 Volumes").arg(indices.size()), parent),
+      m_objectIndex(objectIndex), m_indices(indices), m_service(service), m_editor(editor),
+      m_parts(std::make_unique<OWzx::VolumeRemoval>())
+{}
+
+VolumeDeleteCommand::~VolumeDeleteCommand() = default;
+
+bool VolumeDeleteCommand::remove()
 {
-  Q_UNUSED(parent)
-  // Capture volume data before deletion
-  if (m_service)
-  {
-    m_volumeName = m_service->objectVolumeName(m_objectIndex, m_volumeIndex);
-    // Map type label back to int type
-    QString typeLabel = m_service->objectVolumeTypeLabel(m_objectIndex, m_volumeIndex);
-    if (typeLabel == QLatin1String("Modifier"))
-      m_volumeType = 2;
-    else if (typeLabel == QLatin1String("Support Blocker"))
-      m_volumeType = 3;
-    else if (typeLabel == QLatin1String("Support Enforcer"))
-      m_volumeType = 4;
-    else
-      m_volumeType = 0;
-    m_extruderId = m_service->volumeExtruderId(m_objectIndex, m_volumeIndex);
-    // v5.16 (UNDO-02): serialize the real mesh + type/transform/extruder so
-    // undo rebuilds the true volume (addVolume fallback inherits the first
-    // model_part mesh, which is wrong for a deleted part with own geometry).
-    m_volumeMesh = m_service->captureVolumeMeshSnapshot(m_objectIndex, m_volumeIndex);
-  }
+  if (m_removed || !m_parts->take(*m_service, m_objectIndex, m_indices))
+    return false;
+  m_removed = true;
+  m_editor->invalidateSliceResultsForPlates(m_service->platesForObjectInstances(m_objectIndex));
+  return true;
 }
 
 void VolumeDeleteCommand::undo()
 {
-  if (!m_service)
+  if (!m_removed || !m_parts->restore(*m_service)) {
+    setObsolete(true);
     return;
-  if (!m_volumeMesh.isEmpty())
-  {
-    // v5.16 (UNDO-02): rebuild the exact volume (its + type + transform +
-    // extruder) at its original slot.
-    m_service->restoreVolumeSnapshot(m_objectIndex, m_volumeIndex, m_volumeMesh,
-                                     m_volumeName, m_volumeType);
   }
-  else
-  {
-    // Fallback (mock mode / capture failure): re-create a placeholder volume.
-    m_service->addVolume(m_objectIndex, m_volumeType);
-    // Set the extruder if it was non-default
-    if (m_extruderId >= 0)
-      m_service->setVolumeExtruderId(m_objectIndex, m_volumeIndex, m_extruderId);
-  }
-  if (m_viewModel)
-    QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
+  m_removed = false;
+  m_editor->invalidateSliceResultsForPlates(m_service->platesForObjectInstances(m_objectIndex));
+  m_editor->rebuildAfterArrangeUndo();
 }
 
 void VolumeDeleteCommand::redo()
 {
-  if (!m_service)
-    return;
-  // QUndoStack::push() invokes redo() once after the volume was already
-  // deleted — skip that first call, otherwise it would delete the successor
-  // volume that shifted into m_volumeIndex.
-  if (!m_firstRedoDone)
-  {
-    m_firstRedoDone = true;
+  if (m_removed) return;
+  if (!remove()) {
+    setObsolete(true);
     return;
   }
-  m_service->deleteObjectVolume(m_objectIndex, m_volumeIndex);
-  if (m_viewModel)
-    QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
+  m_editor->restoreSelection({m_objectIndex}, m_objectIndex);
+  m_editor->rebuildAfterArrangeUndo();
 }
 
 // ── BooleanCommand ──────────────────────────────────────────────────────────
@@ -1017,22 +835,16 @@ void AddVolumeCommand::redo()
 }
 
 // ── PlateCommand (v5.16 UNDO-03) ──────────────────────────────────────────
-// Upstream truth: plate ops take whole-model snapshots (PartPlate.cpp:7060
-// "add partplate", :13993 "lock partplate", :14033 "move plate",
-// :14074 "delete partplate"). This command swaps before/after plate-list
-// snapshots captured around the operation, so every plate action (add /
-// delete / move / clone / lock / printable) round-trips through the stack.
-
 PlateCommand::PlateCommand(Action action, ProjectService *service,
                            EditorViewModel *viewModel, QUndoCommand *parent)
     : QUndoCommand(QObject::tr("Plate Operation")), m_action(action),
       m_service(service), m_viewModel(viewModel)
 {
   Q_UNUSED(parent)
-  // DeletePlate embeds per-object 3MF snapshots for the plate's members so
-  // undo can restore them with full mesh fidelity if they die with the plate.
-  if (m_service)
-    m_before = m_service->capturePlateListSnapshot(action == DeletePlate);
+  if (m_service) {
+    if (const auto *model = m_service->rawModel()) m_modelId = model->id().id;
+    m_before = m_service->capturePlateListSnapshot();
+  }
   switch (action)
   {
   case AddPlate:     setText(QObject::tr("Add Plate")); break;
@@ -1041,42 +853,79 @@ PlateCommand::PlateCommand(Action action, ProjectService *service,
   case ClonePlate:   setText(QObject::tr("Clone Plate")); break;
   case LockPlate:    setText(QObject::tr("Lock Plate")); break;
   case SetPrintable: setText(QObject::tr("Plate Printable")); break;
+  case ClearPlate:   setText(QObject::tr("Clear Plate")); break;
   }
+}
+
+PlateCommand::~PlateCommand() = default;
+
+bool PlateCommand::clearPlate(int plateIndex)
+{
+  if (m_action != ClearPlate || !m_service || !m_service->plateObjectCount(plateIndex))
+    return false;
+  m_printIndex = m_service->platePrintIndex(plateIndex);
+  m_contents = std::make_unique<OWzx::PlateContents>();
+  return m_contents->take(*m_service, plateIndex);
 }
 
 void PlateCommand::setAfterState()
 {
-  if (m_service)
-    m_after = m_service->capturePlateListSnapshot(false);
+  if (!m_service) return;
+  if (m_action == ClonePlate) {
+    m_printIndex = m_service->platePrintIndex(m_service->plateCount() - 1);
+    if (m_service->plateObjectCount(m_service->plateCount() - 1))
+      m_contents = std::make_unique<OWzx::PlateContents>();
+  }
+  m_after = m_service->capturePlateListSnapshot();
+}
+
+void PlateCommand::apply(bool undoing)
+{
+  const auto &layout = undoing ? m_before : m_after;
+  if (!m_service || layout.isEmpty() || m_service->loading()) return;
+  const auto *model = m_service->rawModel();
+  if (m_modelId != (model ? model->id().id : 0)) return;
+  const int plate = m_contents ? m_service->plateIndexForPrintIndex(m_printIndex) : -1;
+  bool took = false;
+  bool restored = false;
+  if (m_contents) {
+    // Do not expose the intermediate renumbering to the renderer or slicer.
+    const QSignalBlocker block(m_service);
+    if (undoing == (m_action == ClearPlate)) {
+      if (!m_contents->restore(*m_service)) return;
+      restored = true;
+    } else {
+      if (!m_contents->take(*m_service, plate)) return;
+      took = true;
+    }
+  }
+  if (!m_service->restorePlateListSnapshot(layout)) {
+    // Roll back intermediate m_contents mutation so state stays consistent.
+    if (m_contents) {
+      const QSignalBlocker block(m_service);
+      if (restored)
+        m_contents->take(*m_service, m_service->plateIndexForPrintIndex(m_printIndex));
+      else if (took)
+        m_contents->restore(*m_service);
+    }
+    emit m_service->projectChanged();
+    return;
+  }
+  if (!m_viewModel) return;
+  if (m_action == ClearPlate)
+    m_viewModel->invalidateSliceResultsForPlates({m_service->plateIndexForPrintIndex(m_printIndex)});
+  m_viewModel->rebuildAfterArrangeUndo();
 }
 
 void PlateCommand::undo()
 {
-  if (!m_service || m_before.isEmpty())
-    return;
-  m_service->restorePlateListSnapshot(m_before);
-  // Paint state follows the objects (a restored/removed object changes the
-  // cached selectors), and the scene/object lists must be rebuilt.
-  if (m_viewModel)
-    QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
+  apply(true);
 }
 
 void PlateCommand::redo()
 {
-  if (!m_service)
-    return;
-  // QUndoStack::push() invokes redo() once right after the operation already
-  // applied its effect — skip that first call (Qt skip-first pattern).
-  if (!m_firstRedoDone)
-  {
-    m_firstRedoDone = true;
-    return;
-  }
-  if (m_after.isEmpty())
-    return;
-  m_service->restorePlateListSnapshot(m_after);
-  if (m_viewModel)
-    QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
+  if (m_firstRedoDone) apply(false);
+  m_firstRedoDone = true;
 }
 
 // ── PaintCommand (v5.16 UNDO-04) ──────────────────────────────────────────
@@ -1502,68 +1351,55 @@ void BrimPointsCommand::redo()
 
 // ── CadParametricUpdateCommand ──────────────────────────────────────────────
 
-CadParametricUpdateCommand::CadParametricUpdateCommand(
-    int objectIndex,
-    quint64 stableId,
-    const QString &cadId,
-    const QByteArray &beforeMesh,
-    const QByteArray &afterMesh,
-    const OWzx::CadParametricRecord &beforeRecord,
-    const OWzx::CadParametricRecord &afterRecord,
-    ProjectService *service,
-    EditorViewModel *viewModel,
-    OWzx::CadParametricService *cadService,
-    QUndoCommand *parent)
-    : QUndoCommand(QObject::tr("Update Parametric CAD"), parent),
-      m_objectIndex(objectIndex),
-      m_stableId(stableId),
-      m_cadId(cadId),
-      m_beforeMesh(beforeMesh),
-      m_afterMesh(afterMesh),
-      m_beforeRecord(std::make_shared<OWzx::CadParametricRecord>(beforeRecord)),
-      m_afterRecord(std::make_shared<OWzx::CadParametricRecord>(afterRecord)),
-      m_service(service),
-      m_viewModel(viewModel),
-      m_cadService(cadService)
+CadParametricUpdateCommand::State::State(
+    ProjectService &project, int index, const OWzx::CadParametricRecord &snapshot)
+    : mesh(project.volumeMeshTriangleMesh(index, 0)),
+      state(project.captureSimplifyUndoState(index, 0)),
+      record(std::make_shared<OWzx::CadParametricRecord>(snapshot))
 {
 }
 
-void CadParametricUpdateCommand::applyState(
-    const QByteArray &meshSnapshot,
-    const OWzx::CadParametricRecord &recordSnapshot)
+CadParametricUpdateCommand::CadParametricUpdateCommand(
+    State before, State after, EditorViewModel *viewModel,
+    OWzx::CadParametricService *cadService)
+    : QUndoCommand(QObject::tr("Update Parametric CAD")),
+      m_before(std::move(before)), m_after(std::move(after)),
+      m_viewModel(viewModel), m_cadService(cadService),
+      m_projectEpoch(cadService->projectEpoch())
 {
-  if (!m_service || meshSnapshot.isEmpty())
-    return;
-  int idx = -1;
-  if (m_stableId != 0)
-  {
-    const int n = m_service->modelCount();
-    for (int i = 0; i < n; ++i)
-    {
-      if (m_service->objectStableId(i) == m_stableId)
-      {
-        idx = i;
-        break;
-      }
-    }
-  }
-  if (idx < 0 || idx >= m_service->modelCount())
-    idx = m_objectIndex;
-  if (idx < 0 || idx >= m_service->modelCount())
-    return;
+}
 
-  if (m_service->restoreObjectMeshSnapshot(idx, meshSnapshot))
-    m_service->dropObjectToBed(idx);
-  if (m_cadService && !m_cadId.isEmpty())
-    m_cadService->restoreRecordSnapshot(m_cadId, recordSnapshot);
+void CadParametricUpdateCommand::applyState(const State &snapshot)
+{
+  if (!m_cadService || !m_viewModel || !snapshot.mesh
+      || m_cadService->projectEpoch() != m_projectEpoch)
+    return;
+  auto *project = m_cadService->projectService();
+  const auto &record = *snapshot.record;
+  const auto live = m_cadService->recordByCadId(record.cadId);
+  if (!project || project != m_viewModel->projectService() || !record.stableId
+      || !live || live->stableId != record.stableId)
+    return;
+  // A deep restore may have assigned a fresh engine id. Only the logical
+  // undo identity can find the object; its previous row may now be occupied.
+  const int index = m_cadService->resolveObjectIndex(record);
+  if (index < 0)
+    return;
+  {
+    const QSignalBlocker block(project);
+    if (!project->restoreVolumeMeshHandleExact(index, 0, snapshot.mesh, snapshot.state))
+      return;
+  }
+  if (!m_cadService->restoreRecordSnapshot(record.cadId, record))
+    return;
+  emit project->projectChanged();
   if (m_viewModel)
     m_viewModel->rebuildAndNotify();
 }
 
 void CadParametricUpdateCommand::undo()
 {
-  if (m_beforeRecord)
-    applyState(m_beforeMesh, *m_beforeRecord);
+  applyState(m_before);
 }
 
 void CadParametricUpdateCommand::redo()
@@ -1573,6 +1409,5 @@ void CadParametricUpdateCommand::redo()
     m_firstRedoDone = true;
     return;
   }
-  if (m_afterRecord)
-    applyState(m_afterMesh, *m_afterRecord);
+  applyState(m_after);
 }

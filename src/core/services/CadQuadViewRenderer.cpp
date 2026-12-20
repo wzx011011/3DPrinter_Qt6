@@ -241,6 +241,22 @@ QImage renderSingleView(const indexed_triangle_set &its,
 
 }  // namespace
 
+QString renderOrbitView(const indexed_triangle_set &scene, size_t firstPart, double yaw, double pitch,
+                        SurfaceView &map)
+{
+  const auto box = Slic3r::bounding_box(scene);
+  const auto q = [](const auto &v) { return QVector3D(v.x(), v.y(), v.z()); };
+  constexpr double rad = 3.141592653589793 / 180.;
+  const float cp = std::cos(pitch * rad);
+  const QVector3D eye(cp * std::sin(yaw * rad), -cp * std::cos(yaw * rad), std::sin(pitch * rad));
+  const ViewSpec camera{"orbit", "", eye, {0,0,1}};
+  const auto image = renderSingleView(scene, q(box.min), q(box.max), camera, 480, firstPart, &map);
+  QByteArray png;
+  QBuffer out(&png);
+  if (!out.open(QIODevice::WriteOnly) || !image.save(&out,"PNG")) return {};
+  return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
+}
+
 QStringList renderPartViews(const indexed_triangle_set &scene, const Slic3r::BoundingBoxf3 &box,
                             size_t firstPart, QVector<SurfaceView> *maps)
 {

@@ -26,7 +26,7 @@
 //   callId / pending / granted : permission card fields
 //   cad_stage rows (non-intrusive AI CAD staging confirmation, 方案 1):
 //     stagedId / stagedState ("pending" | "placed_current" | "placed_new" |
-//     "dismissed") plus the CadParametricService::stagedBuildCard payload
+//     "dismissed" | "expired") plus the CadParametricService::stagedBuildCard payload
 //     (name, engine, sizeMm, watertight, fitsBed, thumbnail, buildStepCount,
 //     targetPlateIndex). Resolutions patch the row in place via dataChanged.
 //   photo_consent rows (打印失败照片排障, informed submission):
@@ -236,7 +236,7 @@ class AiViewModel final : public QObject {
   Q_INVOKABLE void clearHistory();
   Q_INVOKABLE void answerPermission(int callId, bool allow);
   // Staged async CAD builds (方案 1, kind:"cad_stage" cards): place onto the
-  // current plate at a non-overlapping free spot (onNewPlate == false) or
+  // original plate at a non-overlapping free spot (onNewPlate == false) or
   // onto a fresh last plate, then auto-start the build-timeline replay; or
   // dismiss cleanly. Both resolve the card in place via stagedBuildResolved
   // (dataChanged on the row — the buttons/state update without a model reset).

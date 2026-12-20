@@ -218,20 +218,20 @@ Item {
         objectName: "prepareToolbarViewport"
         anchors.top: parent.top
         anchors.topMargin: 8
+        // Match the usable canvas, including standalone hosts that still
+        // supply an overlay. Never pass a negative fit width to the strip.
+        readonly property real availableWidth: Math.max(0, root.width - 16)
+        readonly property real excludedWidth: Math.min(availableWidth, Math.max(0, root.rightOverlayWidth))
         anchors.horizontalCenter: parent.horizontalCenter
-        // Scale shrinks symmetrically around the item center, so shifting the
-        // anchor center left by half the overlay lands the strip exactly in
-        // the visible area's center (viewport minus the chat panel).
-        anchors.horizontalCenterOffset: -root.rightOverlayWidth / 2
-        width: Math.max(0, Math.min(root.width - 16,
-                                    root.width - 16 - root.rightOverlayWidth))
+        anchors.horizontalCenterOffset: -excludedWidth / 2
+        width: availableWidth - excludedWidth
         height: root.viewportToolbarHeight + root.scrollIndicatorZone
         contentHeight: height
         // Displayed strip width drives both the scrollable extent and the
         // centering slot; at least the viewport width so the strip centers
         // when it fits.
-        contentWidth: Math.max(width, viewportActionToolbar.width * viewportActionToolbar.scale)
-        interactive: viewportActionToolbar.width * viewportActionToolbar.scale > width
+        contentWidth: Math.max(width, viewportActionToolbar.displayWidth)
+        interactive: width > 0 && viewportActionToolbar.width * root.minToolbarScale > width
         flickableDirection: Flickable.HorizontalFlick
         clip: true
 
@@ -261,21 +261,13 @@ Item {
             objectName: "prepareActionToolbar"
             // GLCanvas3D::_check_and_update_toolbar_icon_scale fits the whole
             // row to the available canvas. Scale hit targets with the artwork.
-            transformOrigin: Item.Top
-            scale: width > 0
-                   ? Math.min(1, Math.max(root.minToolbarScale,
-                                          (root.width - 16 - root.rightOverlayWidth) / width))
-                   : 1
-            // Center the DISPLAYED strip inside the scrollable extent.
-            // transformOrigin Item.Top scales around the item's horizontal
-            // center, so the visual rect is x + W/2 ± W*scale/2: solving for
-            // a centered visual rect gives x = (contentWidth - W) / 2 (the
-            // scale term cancels; x itself may go negative, the visual rect
-            // never leaves [0, contentWidth], so scrolling reaches every
-            // button — the former scale-aware formula pinned the visual
-            // right edge at (contentWidth + W) / 2 and pushed the last
-            // buttons past the scrollable range).
-            x: (toolbarFlick.contentWidth - width) / 2
+            // Scale from the leading edge. Center-origin compensation
+            // subtracts two large translations and can map the first edge
+            // just outside the content item at fractional fit scales.
+            transformOrigin: Item.TopLeft
+            scale: width > 0 ? Math.min(1, Math.max(root.minToolbarScale, toolbarFlick.width / width)) : 1
+            readonly property real displayWidth: width * scale
+            x: Math.max(0, (toolbarFlick.width - displayWidth) / 2)
             width: stripRow.implicitWidth + 16
             height: root.viewportToolbarHeight
             radius: Theme.radiusXL

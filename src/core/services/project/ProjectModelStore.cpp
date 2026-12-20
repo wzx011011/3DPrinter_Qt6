@@ -10,6 +10,7 @@
 
 #include "core/services/ProjectService.h"
 #include "core/services/project/PrimitiveGeometry.h"
+#include "core/services/project/VolumeRemoval.h"
 #include "core/services/project/ProjectServiceInternal.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/StepMeshPrompt.h"
@@ -171,61 +172,8 @@ QList<int> ProjectService::meshBatchPrintableFlags() const
 
 bool ProjectService::deleteObjectVolume(int objectIndex, int volumeIndex)
 {
-  if (loading_)
-  {
-    lastError_ = tr("加载中，无法删除部件");
-    emit projectChanged();
-    return false;
-  }
-
-  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
-  {
-    lastError_ = tr("删除失败：对象索引无效");
-    emit projectChanged();
-    return false;
-  }
-
-  auto *obj = model_->objects[size_t(objectIndex)];
-  if (!obj || volumeIndex < 0 || size_t(volumeIndex) >= obj->volumes.size())
-  {
-    lastError_ = tr("删除失败：部件索引无效");
-    emit projectChanged();
-    return false;
-  }
-
-  auto *volume = obj->volumes[size_t(volumeIndex)];
-  if (!volume)
-  {
-    lastError_ = tr("删除失败：部件无效");
-    emit projectChanged();
-    return false;
-  }
-
-  int solidPartCount = 0;
-  for (const auto *candidate : obj->volumes)
-  {
-    if (candidate && candidate->is_model_part())
-      ++solidPartCount;
-  }
-
-  if (volume->is_model_part() && solidPartCount <= 1)
-  {
-    lastError_ = tr("不能删除最后一个实体部件");
-    emit projectChanged();
-    return false;
-  }
-
-  if (obj->is_cut() && (volume->is_model_part() || volume->is_negative_volume()))
-  {
-    lastError_ = tr("当前切割对象暂不支持删除该部件");
-    emit projectChanged();
-    return false;
-  }
-
-  obj->delete_volume(size_t(volumeIndex));
-  lastError_.clear();
-  emit projectChanged();
-  return true;
+  OWzx::VolumeRemoval removal;
+  return removal.take(*this, objectIndex, {volumeIndex});
 }
 
 bool ProjectService::addVolume(int objectIndex, int volumeType)
@@ -1858,7 +1806,7 @@ std::shared_ptr<OWzx::SceneSnapshot> ProjectService::buildSceneSnapshot() const
   }
 }
 
-QList<QMatrix4x4> ProjectService::meshBatchInstanceTransforms() const
+QList<QMatrix4x4> ProjectService::meshBatchInstanceTransforms(bool assembly, float explosionRatio) const
 {
   QList<QMatrix4x4> transforms;
   if (!model_)
@@ -1882,16 +1830,28 @@ QList<QMatrix4x4> ProjectService::meshBatchInstanceTransforms() const
     for (int instanceIndex = 0; instanceIndex < instanceCount; ++instanceIndex)
     {
       Slic3r::Transform3d instMat = Slic3r::Transform3d::Identity();
-      if (!object->instances.empty())
+      auto *inst = object->instances.empty() ? nullptr : object->instances[size_t(instanceIndex)];
+      if (inst)
+        instMat = (assembly && inst->is_assemble_initialized()
+                       ? inst->get_assemble_transformation() : inst->get_transformation()).get_matrix();
+      else if (!object->instances.empty())
+        continue;
+
+      for (const auto *vol : object->volumes)
       {
-        const Slic3r::ModelInstance *inst = object->instances[size_t(instanceIndex)];
-        if (!inst)
+        if (!hasRenderableTriangle(vol))
           continue;
-        instMat = inst->get_transformation().get_matrix();
-      }
-      for (int volumeIndex = 0; volumeIndex < int(object->volumes.size()); ++volumeIndex)
-      {
-        if (hasRenderableTriangle(object->volumes[size_t(volumeIndex)]))
+        // GLVolume::world_matrix post-translates I * V. V is already in the
+        // shared chunk, so only its linear part acts on this displacement.
+        if (assembly && inst && explosionRatio != 1.0f)
+        {
+          const Slic3r::Vec3d shiftLocal =
+              (inst->get_offset_to_assembly() + vol->get_offset()) * double(explosionRatio - 1.0f);
+          auto placed = instMat;
+          placed.translate(vol->get_transformation().get_matrix().linear() * shiftLocal);
+          transforms.append(glWorldInstanceMatrix(placed, shift));
+        }
+        else
           transforms.append(glWorldInstanceMatrix(instMat, shift));
       }
     }

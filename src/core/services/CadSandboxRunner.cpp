@@ -1,4 +1,5 @@
 #include "core/services/CadSandboxRunner.h"
+#include "core/services/CadProjectPersistence.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -17,59 +18,6 @@ namespace OWzx {
 namespace CadSandbox {
 
 namespace {
-
-QVector3D arrayToVec3(const QJsonArray &arr) {
-  if (arr.size() < 3)
-    return {};
-  return QVector3D(float(arr.at(0).toDouble()), float(arr.at(1).toDouble()),
-                   float(arr.at(2).toDouble()));
-}
-
-QVector3D objectToVec3(const QJsonObject &obj) {
-  return QVector3D(float(obj.value(QStringLiteral("x")).toDouble()),
-                   float(obj.value(QStringLiteral("y")).toDouble()),
-                   float(obj.value(QStringLiteral("z")).toDouble()));
-}
-
-CadParamDescriptor parseParamDescriptor(const QJsonObject &obj) {
-  CadParamDescriptor d;
-  d.name = obj.value(QStringLiteral("name")).toString();
-  d.type = obj.value(QStringLiteral("type")).toString(QStringLiteral("number"));
-  d.value = obj.value(QStringLiteral("value")).toVariant();
-  if (obj.contains(QStringLiteral("min")))
-    d.minValue = obj.value(QStringLiteral("min")).toVariant();
-  if (obj.contains(QStringLiteral("max")))
-    d.maxValue = obj.value(QStringLiteral("max")).toVariant();
-  if (obj.contains(QStringLiteral("step")))
-    d.step = obj.value(QStringLiteral("step")).toVariant();
-  d.unit = obj.value(QStringLiteral("unit")).toString();
-  d.label = obj.value(QStringLiteral("label")).toString(d.name);
-  d.inferredBounds = obj.value(QStringLiteral("inferredBounds")).toBool(false);
-  return d;
-}
-
-CadGeometryCheck parseGeometryCheck(const QJsonObject &obj) {
-  CadGeometryCheck g;
-  if (obj.isEmpty())
-    return g;
-  g.valid = true;
-  g.bboxMinMm = arrayToVec3(obj.value(QStringLiteral("bboxMinMm")).toArray());
-  g.bboxMaxMm = arrayToVec3(obj.value(QStringLiteral("bboxMaxMm")).toArray());
-  g.sizeMm = objectToVec3(obj.value(QStringLiteral("sizeMm")).toObject());
-  g.volumeMm3 = obj.value(QStringLiteral("volumeMm3")).toDouble();
-  g.volumeCm3 = obj.value(QStringLiteral("volumeCm3")).toDouble(g.volumeMm3 / 1000.0);
-  g.surfaceAreaMm2 = obj.value(QStringLiteral("surfaceAreaMm2")).toDouble();
-  g.solidCount = obj.value(QStringLiteral("solidCount")).toInt();
-  g.shellCount = obj.value(QStringLiteral("shellCount")).toInt();
-  g.triangleCount = obj.value(QStringLiteral("triangleCount")).toInt();
-  g.openEdges = obj.value(QStringLiteral("openEdges")).toInt();
-  g.nonManifoldEdges = obj.value(QStringLiteral("nonManifoldEdges")).toInt();
-  g.brepValid = obj.value(QStringLiteral("brepValid")).toBool();
-  g.brepManifold = obj.value(QStringLiteral("brepManifold")).toBool();
-  g.meshWatertight = obj.value(QStringLiteral("meshWatertight")).toBool();
-  g.watertight = obj.value(QStringLiteral("watertight")).toBool();
-  return g;
-}
 
 /// RAII guard removing the per-run scratch directory unless disarmed.
 /// Guarantees deterministic cleanup on every failure path (environment
@@ -459,21 +407,40 @@ bool buildOsSandboxAssets(const QString &outDirIn, const QString &runtimeExe,
   readDirs << outDir;
 
   QStringList readRules;
+  const auto escapeSbpl = [](QString s) -> std::optional<QString> {
+    for (QChar ch : s) {
+      if (ch.unicode() < 0x20 || ch.unicode() == 0x7f)
+        return std::nullopt;
+    }
+    s.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+    s.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+    return s;
+  };
   for (const QString &d : readDirs) {
     if (d.isEmpty())
       continue;
-    const QString rule = QStringLiteral("  (subpath \"%1\")").arg(d);
+    const auto escaped = escapeSbpl(d);
+    if (!escaped)
+      return fail(QStringLiteral("invalid control character in sandbox read path"));
+    const QString rule = QStringLiteral("  (subpath \"%1\")").arg(*escaped);
     if (!readRules.contains(rule))
       readRules << rule;
   }
   QStringList execRules;
-  for (const QString &lit : std::as_const(execAllows))
-    execRules << QStringLiteral("  (literal \"%1\")").arg(lit);
+  for (const QString &lit : std::as_const(execAllows)) {
+    const auto escaped = escapeSbpl(lit);
+    if (!escaped)
+      return fail(QStringLiteral("invalid control character in sandbox exec path"));
+    execRules << QStringLiteral("  (literal \"%1\")").arg(*escaped);
+  }
+  const auto escapedOutDir = escapeSbpl(outDir);
+  if (!escapedOutDir)
+    return fail(QStringLiteral("invalid control character in sandbox output path"));
 
   QString profile = QString::fromUtf8(kSandboxProfileTemplate);
   profile.replace(QStringLiteral("@EXEC_ALLOW@"), execRules.join(QLatin1Char('\n')));
   profile.replace(QStringLiteral("@READ_ALLOW@"), readRules.join(QLatin1Char('\n')));
-  profile.replace(QStringLiteral("@OUT_DIR@"), outDir);
+  profile.replace(QStringLiteral("@OUT_DIR@"), *escapedOutDir);
   // Placeholder check must match the exact tokens — legal paths may contain
   // '@' (e.g. /opt/homebrew/Cellar/icu4c@79/...).
   if (profile.contains(QLatin1String("@EXEC_ALLOW@")) ||
@@ -555,7 +522,8 @@ bool isOsSandboxEnforced(QString *reason) {
 
 QString resolveRelativeCadAsset(const QString &explicitPath,
                                 const char *envVar,
-                                const QString &relPath) {
+                                const QString &relPath,
+                                const QString &applicationDir) {
   if (!explicitPath.isEmpty() && QFileInfo::exists(explicitPath))
     return explicitPath;
 
@@ -565,10 +533,15 @@ QString resolveRelativeCadAsset(const QString &explicitPath,
       return envVal;
   }
 
-  const QStringList roots = {
-      QCoreApplication::applicationDirPath(),
-      QDir::currentPath(),
-  };
+  // The process may be started inside a source tree. Resolve the runner
+  // and adjacent node_modules from the installed app before dev paths.
+  const QString appDir = applicationDir.isEmpty() ? QCoreApplication::applicationDirPath()
+                                                 : applicationDir;
+  const QString bundlePath = QDir::cleanPath(appDir + QStringLiteral("/../Resources/") + relPath);
+  if (appDir.endsWith(QStringLiteral(".app/Contents/MacOS")) && QFileInfo(bundlePath).isFile())
+    return bundlePath;
+
+  const QStringList roots = {appDir, QDir::currentPath()};
   for (const QString &start : roots) {
     if (start.isEmpty())
       continue;
@@ -581,12 +554,6 @@ QString resolveRelativeCadAsset(const QString &explicitPath,
         break;
     }
   }
-
-  const QString bundlePath = QDir::cleanPath(
-      QCoreApplication::applicationDirPath() +
-      QStringLiteral("/../Resources/") + relPath);
-  if (QFileInfo::exists(bundlePath))
-    return bundlePath;
 
 #ifdef OWZX_CAD_SOURCE_DIR
   const QString srcPath = QDir(QStringLiteral(OWZX_CAD_SOURCE_DIR)).filePath(relPath);
@@ -616,15 +583,14 @@ QString resolvePythonExecutable(const QString &explicitPath) {
   const QString appDir = QCoreApplication::applicationDirPath();
   QStringList candidates = {
 #ifdef Q_OS_WIN
+      appDir + QStringLiteral("/cad-venv/Scripts/python.exe"),
       QDir::homePath() + QStringLiteral("/.cache/owzx-cad-venv/Scripts/python.exe"),
       qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/owzx-cad-venv/Scripts/python.exe"),
-      appDir + QStringLiteral("/cad-venv/Scripts/python.exe"),
 #else
+      appDir + QStringLiteral("/../Resources/cad-venv/bin/python"),
+      appDir + QStringLiteral("/cad-venv/bin/python"),
       QDir::homePath() + QStringLiteral("/.cache/owzx-cad-venv/bin/python"),
       QDir::homePath() + QStringLiteral("/.cache/owzx-cad-venv/bin/python3"),
-      QStringLiteral("/tmp/owzx-build123d-env/bin/python"),
-      appDir + QStringLiteral("/cad-venv/bin/python"),
-      appDir + QStringLiteral("/../Resources/cad-venv/bin/python"),
 #endif
   };
 
@@ -654,10 +620,10 @@ QString resolveNodeExecutable(const QString &explicitPath) {
       qEnvironmentVariable("ProgramFiles") + QStringLiteral("/nodejs/node.exe"),
       qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Programs/nodejs/node.exe"),
 #else
+      appDir + QStringLiteral("/../Resources/node"),
+      appDir + QStringLiteral("/node"),
       QStringLiteral("/opt/homebrew/bin/node"),
       QStringLiteral("/usr/local/bin/node"),
-      appDir + QStringLiteral("/node"),
-      appDir + QStringLiteral("/../Resources/node"),
 #endif
   };
   for (const QString &c : candidates) {
@@ -692,8 +658,7 @@ QString resolveThreejsNodeModulesDir() {
              << qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/owzx-threejs-sandbox/node_modules")
 #endif
              << appDir + QStringLiteral("/threejs-sandbox/node_modules")
-             << appDir + QStringLiteral("/../Resources/threejs-sandbox/node_modules")
-             << QStringLiteral("/tmp/owzx-threejs-sandbox/node_modules");
+             << appDir + QStringLiteral("/../Resources/threejs-sandbox/node_modules");
 
   for (const QString &c : candidates) {
     const QString cleaned = QDir::cleanPath(c);
@@ -832,7 +797,8 @@ CadBuildResult runSandboxProcess(const QString &engineRaw,
                                  int timeoutMs,
                                  double bedWidthMm,
                                  double bedDepthMm,
-                                 double bedHeightMm) {
+                                 double bedHeightMm,
+                                 CadStlFrame stlFrame) {
   const QString engine = normalizeCadEngine(engineRaw);
   const bool isThreejs = (engine == QLatin1String("threejs"));
 
@@ -944,6 +910,8 @@ CadBuildResult runSandboxProcess(const QString &engineRaw,
   };
   if (isThreejs)
     childArgs << QStringLiteral("--timeout-ms") << QString::number(timeoutMs);
+  if (stlFrame == CadStlFrame::PartLocal)
+    childArgs << QStringLiteral("--part-local");
   if (checkOnly)
     childArgs << QStringLiteral("--check-only");
 
@@ -1037,6 +1005,14 @@ CadBuildResult runSandboxProcess(const QString &engineRaw,
   }
 
   res.ok = payload.value(QStringLiteral("ok")).toBool(false);
+  // An older runner silently ignores unknown switches. Reject its bed-aligned output.
+  if (res.ok && stlFrame == CadStlFrame::PartLocal &&
+      !payload.value(QStringLiteral("partLocal")).toBool()) {
+    res.ok = false;
+    res.errorType = QStringLiteral("environment_error");
+    res.error = QStringLiteral("CAD runner did not preserve part-local coordinates");
+    return res;
+  }
   if (payload.contains(QStringLiteral("engine")))
     res.engine = normalizeCadEngine(payload.value(QStringLiteral("engine")).toString(engine));
   res.errorType = payload.value(QStringLiteral("errorType")).toString();
@@ -1059,7 +1035,7 @@ CadBuildResult runSandboxProcess(const QString &engineRaw,
   const QJsonArray schemaArr = payload.value(QStringLiteral("paramSchema")).toArray();
   for (const QJsonValue &v : schemaArr) {
     if (v.isObject())
-      res.paramSchema.append(parseParamDescriptor(v.toObject()));
+      res.paramSchema.append(CadProjectPersistence::parseParamDescriptor(v.toObject()));
   }
 
   const QJsonArray stepsArr = payload.value(QStringLiteral("buildSteps")).toArray();
@@ -1079,7 +1055,7 @@ CadBuildResult runSandboxProcess(const QString &engineRaw,
   }
 
   if (payload.contains(QStringLiteral("geometry"))) {
-    res.geometry = parseGeometryCheck(payload.value(QStringLiteral("geometry")).toObject());
+    res.geometry = CadProjectPersistence::parseGeometryCheck(payload.value(QStringLiteral("geometry")).toObject());
     evaluateBedFit(res.geometry, bedWidthMm, bedDepthMm, bedHeightMm);
   }
 
@@ -1089,7 +1065,8 @@ CadBuildResult runSandboxProcess(const QString &engineRaw,
   // Success: the scratch dir holds the .step/.stl artifacts referenced by
   // the result — keep it and hand cleanup responsibility to the caller's
   // work-root lifecycle.
-  outDirGuard.keep();
+  if (res.ok)
+    outDirGuard.keep();
   return res;
 }
 

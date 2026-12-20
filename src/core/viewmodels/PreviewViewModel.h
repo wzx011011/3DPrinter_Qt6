@@ -1,15 +1,18 @@
 #pragma once
 
+#include <QAbstractItemModel>
 #include <QByteArray>
 #include <QColor>
 #include <QFuture>
 #include <QHash>
 #include <QObject>
+#include <QPointer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QVector>
 #include <array>
 #include <atomic>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -21,6 +24,8 @@ class QTimer;
 
 class SliceService;
 class ProjectService;
+class ConfigViewModel;
+class UndoRedoManager;
 
 // P1 (preview direct hand-off): the structured slice result delivered by
 // SliceService::activeProcessorResult(). Declared so the direct entry point
@@ -124,6 +129,8 @@ class PreviewViewModel final : public QObject
   // block (upstream apply_config(DynamicPrintConfig) from the gcode file).
   Q_PROPERTY(QVariantMap fullConfig READ fullConfig NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(QString totalTime READ totalTime NOTIFY statisticsAndLegendChanged)
+  /// A new package or time mode can replace all samples at the same count.
+  Q_PROPERTY(int layerTimeSampleCount READ layerTimeCount NOTIFY layerTimesChanged)
   Q_PROPERTY(QString filamentUsed READ filamentUsed NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(QString filamentWeight READ filamentWeight NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(int extrudeMoveCount READ extrudeMoveCount NOTIFY statisticsAndLegendChanged)
@@ -207,12 +214,12 @@ class PreviewViewModel final : public QObject
   /// DEFAULT_FILAMENT_COST 29.99, GCodeProcessor.cpp:49). 0 when no price is
   /// known at all.
   Q_PROPERTY(double filamentPricePerKg READ filamentPricePerKg NOTIFY statisticsAndLegendChanged)
-  /// Phase 238 (PREV-06): per-extruder legend rows {extruderId,label,color,
-  /// visible} using the CONFIGURED extruder colors (upstream
-  /// m_tools.m_tool_colors from plater extruder_colors config,
-  /// GCodeViewer.cpp:1109-1127) instead of a fixed palette. Visibility toggles
-  /// mirror upstream m_tool_visibles (GCodeViewer.cpp:5088, ColorPrint view).
-  Q_PROPERTY(QVariantList extruderVisibilities READ extruderVisibilities NOTIFY viewOptionsChanged)
+  /// Used tools carry their zero-based IDs, display labels, colors, visibility
+  /// and formatted usage. The menu also offers unused physical spools.
+  Q_PROPERTY(QVariantList mixedRecipeRows READ mixedRecipeRows NOTIFY extruderRowsChanged)
+  Q_PROPERTY(QVariantList extruderVisibilities READ extruderVisibilities NOTIFY extruderRowsChanged)
+  Q_PROPERTY(QVariantList configuredTools READ configuredTools NOTIFY configuredToolsChanged)
+  Q_PROPERTY(QAbstractItemModel *toolChangeBands READ toolChangeBands CONSTANT)
   /// Tool-position tooltip data aligned with upstream GCodeViewer::Marker::render.
   Q_PROPERTY(bool hasToolPosition READ hasToolPosition NOTIFY cursorChanged)
   Q_PROPERTY(double toolX READ toolX NOTIFY cursorChanged)
@@ -274,7 +281,7 @@ class PreviewViewModel final : public QObject
   /// is the active filament color, each ToolChange/ColorChange tick recolors
   /// the span FROM its layer upward with the tick's target color. Recomputed
   /// whenever ticks are added/edited/removed or the plate/result switches.
-  Q_PROPERTY(QVariantList layerRailBands READ layerRailBands NOTIFY tickMarksChanged)
+  Q_PROPERTY(QVariantList layerRailBands READ layerRailBands NOTIFY layerRailBandsChanged)
   /// Per-role extrusion visibility (render-side filter, no repack).
   /// Rows are emitted in ascending canonical libvgcode EGCodeExtrusionRole
   /// index order (1..19 except 0 None and 14 Custom).
@@ -292,6 +299,7 @@ public:
   // trigger a re-slice. Mirrors EditorViewModel's injection.
   explicit PreviewViewModel(ProjectService *projectService, SliceService *sliceService, QObject *parent = nullptr);
   ~PreviewViewModel() override;
+  void setUndoRedoManager(UndoRedoManager *manager);
 
   int progress() const;
   bool slicing() const;
@@ -300,6 +308,7 @@ public:
   double playbackSpeed() const;
   QString estimatedTime() const;
   bool previewReady() const;
+  bool canEditLayerInstructions() const;
   bool externalGcodeReadOnly() const { return externalGcodeReadOnly_; }
   bool canExportToolpathsObj() const;
   bool toolpathsExportRunning() const { return toolpathsExportRunning_; }
@@ -307,6 +316,9 @@ public:
   Q_INVOKABLE bool exportToolpathsToObj(const QString &objPath);
   Q_INVOKABLE void cancelToolpathsExport();
   bool packageIsPreviewable(const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg) const;
+  using ExternalGcodeDone = std::function<void(std::shared_ptr<const OWzx::PreviewRenderPackage>)>;
+  void prepareExternalGcodeAsync(const QString &filePath, ExternalGcodeDone done);
+  // Synchronous C++ entry points for parser tests and benchmarks.
   std::shared_ptr<const OWzx::PreviewRenderPackage> prepareExternalGcode(const QString &filePath);
   bool applyPreparedExternalGcode(const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg,
                                   const QString &filePath);
@@ -332,6 +344,7 @@ public:
   // Shared C++ render bus (Phase C): preview payloads publish directly into
   // SceneRenderStore instead of crossing QML as a QByteArray binding.
   void setSceneRenderStore(OWzx::SceneRenderStore *store);
+  void setConfigViewModel(ConfigViewModel *config);
   OWzx::SceneRenderStore *sceneRenderStore() const { return m_sceneRenderStore; }
   // C++-only accessor retained for unit tests inspecting packed GCV1 output
   // (materialized lazily on demand from activePackage_).
@@ -408,20 +421,15 @@ public:
   Q_INVOKABLE int toolChangePositionCount() const;
   Q_INVOKABLE int toolChangePositionAt(int i) const;  // move index
   Q_INVOKABLE int toolChangeExtruderIdAt(int i) const; // extruder ID at that point
-  /// Extruder colors aligned with upstream extruder_colors. Phase 238
-  /// (PREV-06): sourced from the CONFIGURED filament colors
-  /// (ProjectService::plateFilamentColours, i.e. the filament_colour /
-  /// default_filament_colour presets -- upstream plater
-  /// get_extruder_colors_from_plater_config, GCodeViewer.cpp:1109-1127).
-  /// Falls back to the legacy fixed 8-color cycle only when the config has
-  /// no colors.
+  QAbstractItemModel *toolChangeBands() const;
+  QVariantList configuredTools() const;
+  Q_INVOKABLE int initialExtruderId() const;
+  /// External files can carry their own palette. For editor results, use
+  /// ConfigViewModel colors (or plate colors when running without a config).
   Q_INVOKABLE QString extruderColor(int extruderId) const;
-  /// Phase 238 (PREV-06): configured color list for the Tool/Filament view
-  /// modes (may be empty -> caller uses the fixed-cycle fallback).
+  /// Configured physical colors indexed by the actual tool ID, with gaps.
   QStringList configuredExtruderColors() const;
-  /// Phase 238 (PREV-04): CONFIGURED extruder count (gates the rail's
-  /// "Change Filament" submenu, upstream m_extruder_colors.size(),
-  /// IMSlider.cpp:1374).
+  /// Physical spool count. Use configuredTools() for selectable IDs.
   Q_INVOKABLE int configuredExtruderCount() const;
   /// Sequential-print draw mode (see the Q_PROPERTY block).
   bool sequentialPrint() const;
@@ -435,7 +443,7 @@ public:
   Q_INVOKABLE int extruderCount() const;
   Q_INVOKABLE double extruderUsedLength(int extruderId) const;  // meters
   Q_INVOKABLE double extruderUsedWeight(int extruderId) const;  // grams
-  Q_INVOKABLE bool loadGCodeForPreview(const QString &filePath);
+  bool loadGCodeForPreview(const QString &filePath);
   /// P1 (preview direct hand-off): builds the whole preview state (segments,
   /// layer/move tables, role and width data, stats, GCV1 payload) directly
   /// from the structured GCodeProcessorResult the slice worker produced --
@@ -540,6 +548,7 @@ public:
   /// Phase 238 (PREV-05): filament price per kg in use (see the Q_PROPERTY).
   double filamentPricePerKg() const;
   /// Phase 238 (PREV-06): per-extruder legend rows (see the Q_PROPERTY).
+  QVariantList mixedRecipeRows() const;
   QVariantList extruderVisibilities() const;
   /// Phase 238 (PREV-06): per-extruder visibility state (upstream
   /// m_tool_visibles, applied in the Filament/ColorPrint view only --
@@ -672,6 +681,10 @@ signals:
   void viewOptionsChanged();
   void gcodeWindowChanged();
   void tickMarksChanged();
+  void layerRailBandsChanged();
+  void layerTimesChanged();
+  void extruderRowsChanged();
+  void configuredToolsChanged();
   void toolpathsExportChanged();
   /// Fired by locateConflict(): the two conflicted object names (name1 empty
   /// for the wipe-tower case). The page shell resolves them via
@@ -680,7 +693,9 @@ signals:
 
 private:
   void emitAllPreviewSignals();
-  void resetPreviewState();
+  void resetPreviewState(bool replacingPackage = false);
+  void refreshConfiguredTools();
+  const QStringList &previewExtruderColors() const;
   void applyPlaybackInterval();
   int playbackRangeStart() const;
   int playbackRangeEndExclusive() const;
@@ -696,10 +711,12 @@ private:
   bool applyPreviewPackage(
       const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg,
       const std::shared_ptr<const OWzx::PreviewSourceIndex> &cachedSourceIndex = {},
-      const QString &overrideEstimatedTime = {});
+      const QString &overrideEstimatedTime = {},
+      bool external = false);
   void startAsyncSourceIndex(const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg);
-  void cancelPendingSourceIndex();
-  OWzx::PreviewPackOptions currentPackOptions(bool fullColor = false) const;
+  void startFileLoad(const QString &path, QPointF origin, const std::shared_ptr<std::atomic_bool> &cancel,
+                     std::function<void(std::shared_ptr<OWzx::PreviewRenderPackage>)> done);
+  OWzx::PreviewPackOptions currentPackOptions(bool fullColor, const QStringList &palette) const;
   void syncPreferredPackOptionsToService();
   void syncPreviewWithActiveResult();
   void recolorAndPackSegments(bool fullColor = false);
@@ -722,6 +739,13 @@ private:
 
   ProjectService *projectService_ = nullptr;
   SliceService *sliceService_ = nullptr;
+  QPointer<UndoRedoManager> undoManager_;
+  QPointer<ConfigViewModel> configViewModel_;
+  QStringList configuredPalette_;
+  QList<int> configuredToolIds_;
+  QStringList externalPalette_;
+  class ToolChangeBands;
+  ToolChangeBands *toolChangeBands_ = nullptr;
   OWzx::SceneRenderStore *m_sceneRenderStore = nullptr;
 
   // Phase B: immutable geometry/statistics snapshot shared by reference with
@@ -835,11 +859,13 @@ private:
   double toolActualSpeedYMax_ = 0;
 
   // Direct handoff and async source-index lifecycle bookkeeping.
-  quint64 lastConsumedResultId_ = 0;
-  QString lastLoadedPath_;
-  quint64 sourceIndexGeneration_ = 0;
+  // One cold read in flight, one superseding request without allocated geometry.
+  bool coldReadRunning_ = false;
+  std::function<void()> nextColdRead_;
+  quint64 coldResultId_ = 0;
+  std::shared_ptr<std::atomic_bool> coldCancel_;
+  std::shared_ptr<std::atomic_bool> externalCancel_;
   std::shared_ptr<std::atomic_bool> sourceIndexCancelFlag_;
-  QFuture<void> sourceIndexFuture_;
   QFuture<bool> toolpathsExportFuture_;
   std::shared_ptr<std::atomic_bool> toolpathsExportCancel_;
   bool toolpathsExportRunning_ = false;

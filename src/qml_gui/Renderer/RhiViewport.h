@@ -1,4 +1,5 @@
 #pragma once
+#include "core/rendering/GizmoCenter.h"
 #include "core/rendering/CameraNavigation.h"
 
 #include <QByteArray>
@@ -143,18 +144,6 @@ class RhiViewport : public QQuickRhiItem
   Q_PROPERTY(QVariantList meshBatchInstanceTransforms READ meshBatchInstanceTransforms WRITE setMeshBatchInstanceTransforms)
   Q_PROPERTY(bool layerEditingInputActive READ layerEditingInputActive WRITE setLayerEditingInputActive)
   Q_PROPERTY(bool contextToolInputCaptured READ contextToolInputCaptured WRITE setContextToolInputCaptured)
-  // Phase 138 (ASM-01): per-source-object assemble offset (GL X,Y,Z), one entry
-  // per source object index (matches meshBatchSourceObjectIndices ordering).
-  // Bound from editorVm.assembleOffsets in AssemblePage.qml. The renderer applies
-  // it as a per-object translation on the CanvasAssembleView path in
-  // buildModelVertices (alongside the explosion offset). Prepare/Preview unaffected.
-  Q_PROPERTY(QVariantList assembleOffsets READ assembleOffsets WRITE setAssembleOffsets)
-  // Phase 141 (DEBT-04): per-source-object assemble rotation (Euler XYZ, radians)
-  // and scale (XYZ), parallel to assembleOffsets. The renderer composes the full
-  // transform (translate * rotate * scale) in buildModelVertices so Rotate/Scale
-  // gizmo drags reflect in the live CanvasAssembleView render (v4.8 tech debt).
-  Q_PROPERTY(QVariantList assembleRotations READ assembleRotations WRITE setAssembleRotations)
-  Q_PROPERTY(QVariantList assembleScales READ assembleScales WRITE setAssembleScales)
   // 5.2 batch 3: the assemble-canvas hidden volume set from
   // editorVm.assembleHiddenVolumeKeys (compact [sourceObjectIndex,
   // volumeIndex] pairs). Render-only: the assemble pass dims hidden batches
@@ -169,6 +158,7 @@ class RhiViewport : public QQuickRhiItem
   // the instanced-frame + highlight uploads so a stationary camera still
   // repaints the new scope.
   Q_PROPERTY(int selectedInstanceIndex READ selectedInstanceIndex WRITE setSelectedInstanceIndex)
+  Q_PROPERTY(QStringList selectedInstanceKeys READ selectedInstanceKeys WRITE setSelectedInstanceKeys)
   // P15.11 (MULTICENTER): ALL selected source object indices (upstream
   // Selection::get_bounding_box() unions every selected volume's bounds). The
   // renderer unions the AABBs of every listed index for the gizmo pivot, the
@@ -184,13 +174,6 @@ class RhiViewport : public QQuickRhiItem
   // as inert properties so both QML paths bind identically.
   Q_PROPERTY(QRectF selectionRubberBand READ selectionRubberBand NOTIFY selectionRubberBandChanged)
   Q_PROPERTY(bool selectionRubberBandActive READ selectionRubberBandActive NOTIFY selectionRubberBandChanged)
-  // Phase 92 (ASMMEASURE-02): the two selected source-object indices the
-  // Assembly measurement overlay annotates (volume A and volume B). Default -1
-  // = not set. The setter calls update() so the renderer re-renders the
-  // overlay on selection change. Bound from the viewmodel's first-two selected
-  // indices in AssemblePage.qml (task 92-01-07).
-  Q_PROPERTY(int assemblyMeasureSelectedA READ assemblyMeasureSelectedA WRITE setAssemblyMeasureSelectedA NOTIFY assemblyMeasureSelectionChanged)
-  Q_PROPERTY(int assemblyMeasureSelectedB READ assemblyMeasureSelectedB WRITE setAssemblyMeasureSelectedB NOTIFY assemblyMeasureSelectionChanged)
   Q_PROPERTY(bool showWipeTower READ showWipeTower WRITE setShowWipeTower)
   Q_PROPERTY(float wipeTowerWidth READ wipeTowerWidth WRITE setWipeTowerWidth)
   Q_PROPERTY(float wipeTowerDepth READ wipeTowerDepth WRITE setWipeTowerDepth)
@@ -219,6 +202,7 @@ class RhiViewport : public QQuickRhiItem
   /// setter); read by the opt-in preview first-frame diagnostic to
   /// associate a presented toolpath frame with the armed data generation.
   Q_PROPERTY(qint64 sceneGeneration READ sceneGeneration)
+  Q_PROPERTY(bool previewTargetFailed READ previewTargetFailed NOTIFY previewTargetFailedChanged)
   Q_PROPERTY(QString sidebarField READ sidebarField WRITE setSidebarField NOTIFY sidebarFieldChanged)
   Q_PROPERTY(bool uniformScale READ uniformScale WRITE setUniformScale NOTIFY uniformScaleChanged)
   // P15.11 (SIDEBAR-LOCAL-AXES): local-axis orientation for the sidebar
@@ -252,17 +236,8 @@ class RhiViewport : public QQuickRhiItem
   // GizmoFlatten.
   Q_PROPERTY(QByteArray flattenHoverData READ flattenHoverData WRITE setFlattenHoverData)
   Q_PROPERTY(QString lastThumbnailData READ lastThumbnailData NOTIFY thumbnailCaptured)
-  // Phase 121 (PAINT-02/OV-02): reverse-channel Q_PROPERTY. The ViewModel
-  // flattens the selected object's painted facets into a world-transformed byte
-  // stream (see EditorViewModel::paintOverlayData); the renderer uploads it to
-  // m_paintOverlayBuffer via uploadPaintOverlayBuffer and renders it after the
-  // model mesh (reuse mesh pipeline -- GizmoVertex + m_fillPipeline). The
-  // setter calls update() so a paintDataChanged -> QML binding -> setter ->
-  // synchronize() -> uploadPaintOverlayBuffer loop closes on every paint stroke.
-  Q_PROPERTY(QByteArray paintOverlayData READ paintOverlayData WRITE setPaintOverlayData)
   // Phase HOLLOW: drain-hole marker vertex byte stream (flattened by
-  // EditorViewModel::hollowMarkerData). Same Q_PROPERTY-as-byte-pipe pattern
-  // as paintOverlayData: QML binds viewport3d.hollowMarkerData to
+  // EditorViewModel::hollowMarkerData). QML binds viewport3d.hollowMarkerData to
   // editorVm.hollowMarkerData, the setter stashes it, and synchronize() hands
   // it to the renderer for upload.
   Q_PROPERTY(QByteArray hollowMarkerData READ hollowMarkerData WRITE setHollowMarkerData)
@@ -678,15 +653,6 @@ public:
   void setLayerEditingInputActive(bool value);
   bool contextToolInputCaptured() const { return m_contextToolInputCaptured; }
   void setContextToolInputCaptured(bool value);
-  // Phase 138 (ASM-01): per-source-object assemble offset list (one QVector3D
-  // per source object index, GL X,Y,Z).
-  QVariantList assembleOffsets() const { return m_assembleOffsets; }
-  void setAssembleOffsets(const QVariantList &value);
-  // Phase 141 (DEBT-04): per-source-object assemble rotation/scale lists.
-  QVariantList assembleRotations() const { return m_assembleRotations; }
-  void setAssembleRotations(const QVariantList &value);
-  QVariantList assembleScales() const { return m_assembleScales; }
-  void setAssembleScales(const QVariantList &value);
   // 5.2 batch 3: hidden assemble volume keys (see the Q_PROPERTY above).
   QVariantList assembleHiddenVolumeKeys() const { return m_assembleHiddenVolumeKeys; }
   void setAssembleHiddenVolumeKeys(const QVariantList &value);
@@ -704,6 +670,9 @@ public:
   // PER-INSTANCE-SEL: instance row of the selected object (-1 = object level).
   int selectedInstanceIndex() const { return m_selectedInstanceIndex; }
   void setSelectedInstanceIndex(int value);
+  QStringList selectedInstanceKeys() const;
+  void setSelectedInstanceKeys(const QStringList &keys);
+
   void setSelectedSourceObjectIndex(int value);
   // P15.11 (MULTICENTER): full multi-selection list (see the Q_PROPERTY above).
   QVariantList selectedSourceObjectIndices() const { return m_selectedSourceObjectIndices; }
@@ -726,11 +695,6 @@ public:
   // its rendered pixels falls inside the rectangle (GLCanvas3D.cpp:7019-7030);
   // the projected-bounds approximation keeps that partial-overlap semantics.
   static bool rectHitsProjectedBounds(const QRectF &rect, const QRectF &screenBounds);
-  // Phase 92 (ASMMEASURE-02): Assembly measurement overlay selection indices.
-  int assemblyMeasureSelectedA() const { return m_assemblyMeasureSelectedA; }
-  void setAssemblyMeasureSelectedA(int value);
-  int assemblyMeasureSelectedB() const { return m_assemblyMeasureSelectedB; }
-  void setAssemblyMeasureSelectedB(int value);
   bool showWipeTower() const { return m_showWipeTower; }
   void setShowWipeTower(bool value);
   float wipeTowerWidth() const { return m_wipeTowerWidth; }
@@ -765,6 +729,8 @@ public:
 
   int gizmoMode() const { return m_gizmoMode; }
   qint64 sceneGeneration() const { return m_sceneGeneration; }
+  bool previewTargetFailed() const { return m_previewTargetFailed; }
+  void reportPreviewTarget(qint64 scene, quint64 geometry, bool failed);
   void setGizmoMode(int value);
   QString sidebarField() const { return m_sidebarField; }
   void setSidebarField(const QString &value);
@@ -833,9 +799,6 @@ public:
 
   QString lastThumbnailData() const { return m_lastThumbnailData; }
 
-  // Phase 121 (PAINT-02/OV-02): paint overlay reverse-channel getter/setter.
-  QByteArray paintOverlayData() const { return m_paintOverlayData; }
-  void setPaintOverlayData(const QByteArray &data);
   QByteArray hollowMarkerData() const { return m_hollowMarkerData; }
   void setHollowMarkerData(const QByteArray &data);
   QByteArray brimEarsMarkerData() const { return m_brimEarsMarkerData; }
@@ -1148,6 +1111,7 @@ signals:
   void cameraInteractingChanged();
   void cameraProjectionChanged();
   void previewCameraFrameChanged();
+  void previewTargetFailedChanged();
   void showSelectedOutlineChanged();
   // v5.16 (NAVIGATOR): navigator cube enable + label overlay updates.
   void navigatorEnabledChanged();
@@ -1164,7 +1128,6 @@ signals:
   // S6: the darkTheme Q_PROPERTY NOTIFY — re-emitted per instance when the
   // shared ThemeState flips (this item re-rasters its atlas in the handler).
   void darkThemeChanged();
-  void assemblyMeasureSelectionChanged();
   void gizmoModeChanged();
   /// Opt-in diagnostic (OWZX_RHI_PREVIEW_PERF): emitted (queued to the GUI
   /// thread) from the first frame whose GCodeToolpathPass actually recorded
@@ -1188,13 +1151,8 @@ signals:
   void thumbnailCapturedForPlate(int plateIndex, const QString &data,
                                  int variant = 0);
   void objectPickedSource(int sourceIndex);
-  // PER-INSTANCE-SEL: plain-click pick carrying the instance row the hit
-  // landed on (upstream Selection stores (object, instance) pairs). Emitted
-  // right after objectPickedSource on every no-modifier object click, so
-  // legacy objectPickedSource consumers stay untouched; QML routes it to
-  // EditorViewModel::selectInstanceBySource (multi-instance clicks only —
-  // instance 0 keeps the legacy object-level selection). -1 = no hit.
-  void objectPickedInstance(int sourceIndex, int instanceIndex);
+  // One complete hit per gesture, including row zero.
+  void objectPickedInstance(int sourceIndex, int instanceIndex, bool toggle, bool drag);
   // SEL-MODIFIERS-RECT (KBShortcutsDialog.cpp:235-236): click pick carrying
   // the press modifiers. Ctrl+click = additive toggle (GLCanvas3D.cpp:4152-4168),
   // Alt+click = volume-scope pick of the part under the cursor
@@ -1263,7 +1221,7 @@ signals:
   void measurePickRequested(QVector3D worldOrigin,
                             QVector3D worldDirection,
                             int pickedSourceIndex,
-                            bool shiftHeld);
+                            bool shiftHeld, int instanceIndex = 0);
   // Phase HOLLOW: emitted on left-click while the hollow gizmo is active
   // (m_gizmoMode == GizmoHollow). QML forwards to
   // EditorViewModel::placeHollowPoint, which runs the stage-2 SceneRaycaster
@@ -1564,6 +1522,7 @@ private:
   float m_explosionRatio = 1.0f;
   QPointer<OWzx::SceneRenderStore> m_renderStore;
   QMetaObject::Connection m_sceneStoreConn;
+  QMetaObject::Connection m_paintStoreConn;
   QMetaObject::Connection m_previewStoreConn;
   QByteArray m_sequentialClearanceOutline;
   QByteArray m_sequentialClearanceFill;
@@ -1629,11 +1588,6 @@ private:
   qint64 m_instanceTransformGeneration = 0;
   bool m_layerEditingInputActive = false;
   bool m_contextToolInputCaptured = false;
-  // Phase 138 (ASM-01): per-source-object assemble offset (GL X,Y,Z).
-  QVariantList m_assembleOffsets;
-  // Phase 141 (DEBT-04): parallel rotation/scale lists.
-  QVariantList m_assembleRotations;
-  QVariantList m_assembleScales;
   // 5.2 batch 3: hidden assemble volume keys ([sourceObjectIndex,
   // volumeIndex] pair lists; consumed in synchronize()).
   QVariantList m_assembleHiddenVolumeKeys;
@@ -1643,10 +1597,8 @@ private:
   // PER-INSTANCE-SEL: instance row of the selected object (-1 = object level;
   // mirrored into PrepareSceneData by RhiViewportSync::synchronize).
   int m_selectedInstanceIndex = -1;
+  GizmoCenter::InstanceSet m_selectedInstances;
   int m_hoveredSourceObjectIndex = -1;
-  // Phase 92 (ASMMEASURE-02): the two volumes the overlay annotates. -1 = not set.
-  int m_assemblyMeasureSelectedA = -1;
-  int m_assemblyMeasureSelectedB = -1;
   bool m_showWipeTower = false;
   float m_wipeTowerWidth = 10.f;
   float m_wipeTowerDepth = 10.f;
@@ -1695,10 +1647,6 @@ private:
   // Phase 240 (GIZ-03): flatten hover facet stream.
   QByteArray m_flattenHoverData;
   QString m_lastThumbnailData;
-  // Phase 121 (PAINT-02/OV-02): painted-facet overlay reverse-channel payload.
-  // Flattened by EditorViewModel::paintOverlayData (world-transformed bytes).
-  QByteArray m_paintOverlayData;
-  quint64 m_paintOverlayGeneration = 0;
   // Flattened by EditorViewModel::hollowMarkerData (world-space disc fans).
   QByteArray m_hollowMarkerData;
   QByteArray m_brimEarsMarkerData;  // AU-3: packed brim-ear marker discs
@@ -1801,6 +1749,9 @@ private:
   int m_previewFitPrintIndex = -1;
   QVector4D m_previewFitHint;
   QRectF m_previewCameraFrame;
+  void advanceSceneGeneration();
+  void setPreviewTargetFailed(bool failed);
+  bool m_previewTargetFailed = false;
   qint64 m_sceneGeneration = 1;
   qint64 m_modelGeneration = 1;
   quint64 m_pickSnapshotRevision = 0;
@@ -1842,6 +1793,7 @@ private:
   int m_pressPickedVolumeIndex = -1;
   // PER-INSTANCE-SEL: instance row captured with the press pick (same
   // single snapshot raycast; -1 = miss / object level).
+  bool m_featurePress = false;
   int m_pressPickedInstanceIndex = -1;
   bool m_rectSelectActive = false;
   QPointF m_rectSelectStart;

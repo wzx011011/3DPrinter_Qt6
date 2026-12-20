@@ -1,12 +1,14 @@
 #pragma once
 
 #include <QUndoCommand>
+#include <QPointer>
 #include <QVariantMap>
 #include <array>
 #include <QByteArray>
 #include <QVector3D>
 #include <QSet>
 #include "core/services/project/ArrangeJob.h"
+#include "core/services/project/AssemblyTransform.h"
 #include "core/services/project/ObjectPlacement.h"
 #include <memory>
 #include <optional>
@@ -18,6 +20,8 @@ class EditorViewModel;
 namespace Slic3r { class TriangleMesh; class ModelVolume; }
 namespace OWzx {
 class CadParametricService;
+class PlateContents;
+class VolumeRemoval;
 struct CadParametricRecord;
 }
 
@@ -64,34 +68,24 @@ private:
   ProjectService *m_service;
 };
 
-// ── AssembleTransformCommand ───────────────────────────────────────────────
-// ASM-01 (Phase 138): like TransformCommand but targets ModelInstance::
-// m_assemble_transformation (upstream Model.hpp:1253-1298) via the service's
-// setAssembleOffset/Rotation/Scale accessors. Used by the Move/Rotate/Scale
-// gizmos when the active canvas is CanvasAssembleView so that assembly-canvas
-// edits round-trip through undo/redo without disturbing the Prepare transform.
-// Distinct id (7) so mergeWith never crosses the two transform kinds.
-class AssembleTransformCommand : public QUndoCommand
+// A single assembly gesture is already applied when pushed. Discrete
+// operations may merge, while a named drag is its own history boundary.
+class AssembleTransformCommand final : public QUndoCommand
 {
 public:
-  /// Stores the old assemble transform in constructor; call setNewTransform() before push().
-  AssembleTransformCommand(int objectIndex,
-                           const QVector3D &oldPos, const QVector3D &oldRot, const QVector3D &oldScale,
-                           ProjectService *service,
-                           QUndoCommand *parent = nullptr);
-
-  void setNewTransform(const QVector3D &newPos, const QVector3D &newRot, const QVector3D &newScale);
-
+  AssembleTransformCommand(ProjectService *service, const OWzx::AssemblyTransform &before,
+                           const OWzx::AssemblyTransform &after, const QString &dragLabel = {});
   void undo() override;
   void redo() override;
-  int id() const override { return 7; }
+  int id() const override { return m_mergeable ? 7 : -1; }
   bool mergeWith(const QUndoCommand *other) override;
 
 private:
-  int m_objectIndex;
-  QVector3D m_oldPos, m_oldRot, m_oldScale;
-  QVector3D m_newPos, m_newRot, m_newScale;
-  ProjectService *m_service;
+  QPointer<ProjectService> m_service;
+  OWzx::AssemblyTransform m_before;
+  OWzx::AssemblyTransform m_after;
+  bool m_mergeable;
+  bool m_firstRedo = true;
 };
 
 // ── VolumeTransformCommand ─────────────────────────────────────────────────
@@ -181,82 +175,51 @@ private:
   ProjectService *m_service;
 };
 
+// Commands that rebuild the scene and invalidate affected plates on replay.
+// EditorViewModel can skip the general all-plate fallback for these commands.
+class PlateScopedEditCommand : public QUndoCommand
+{
+protected:
+  using QUndoCommand::QUndoCommand;
+};
+
 // ── DeleteObjectsCommand ────────────────────────────────────────────────────
-/// Records object data before deletion. On undo, re-inserts objects.
-/// On redo, re-deletes.
-// v5.16 (UNDO-01): upstream takes whole-model snapshots (Plater::_take_snapshot)
-// so undo restores the deleted object with its full mesh/volumes. This command
-// now captures a single-object 3MF snapshot (captureFullObjectSnapshot) and
-/// restores via restoreFullObjectSnapshot; the old name-only addObject path
-/// stays as the mock-mode fallback (empty snapshot).
-class DeleteObjectsCommand : public QUndoCommand
+// Execute remove() before pushing. Failed selections leave no stack entry.
+class DeleteObjectsCommand final : public PlateScopedEditCommand
 {
 public:
-  /// Takes ownership of deletion logic. The objects at indicesToDelete are
-  /// captured before the actual deletion happens.
-  DeleteObjectsCommand(const QList<int> &indicesToDelete,
-                       ProjectService *service,
-                       EditorViewModel *viewModel,
-                       QUndoCommand *parent = nullptr);
-
+  DeleteObjectsCommand(const QList<int> &indices, ProjectService *service,
+                       EditorViewModel *editor, QUndoCommand *parent = nullptr);
+  ~DeleteObjectsCommand() override;
+  bool remove();
   void undo() override;
   void redo() override;
 
 private:
-  struct ObjectSnapshot {
-    QString name;
-    QVector3D pos, rot, scale;
-    bool printable;
-    bool visible;
-    int volumeCount;
-    int plateIndex;
-    int originalIndex = -1;   ///< index at capture time (insert target for undo)
-    QByteArray full3mf;       ///< v5.16 UNDO-01: single-object 3MF snapshot
-    int restoredIndex = -1;   ///< index returned by restore (redo delete target)
-  };
-  QList<ObjectSnapshot> m_snapshots;
-  /// QUndoStack::push() invokes redo() once while the objects are already
-  /// deleted — skip that first call (otherwise a duplicate name still present
-  /// in the scene would be mis-deleted by the name fallback).
-  bool m_firstRedoDone = false;
   ProjectService *m_service;
-  EditorViewModel *m_viewModel;
+  EditorViewModel *m_editor;
+  QList<int> m_indices;
+  QList<quint64> m_origins;
+  quint64 m_modelId;
+  std::unique_ptr<OWzx::PlateContents> m_removed;
 };
 
 // ── AddObjectCommand ────────────────────────────────────────────────────────
-/// Records the index/name of a newly added object. On undo, removes it.
-/// On redo, re-adds it.
-// v5.16 (UNDO-01/UNDO-05): the object already exists when the command is
-// constructed (paste pushes after addObject), so the constructor captures a
-// full 3MF snapshot + transform; redo restores the mesh-bearing object instead
-// of re-adding an empty one. undo deletes by index, falling back to a
-// name lookup when indices drifted (name collision risk is low: the object
-// was just added).
-class AddObjectCommand : public QUndoCommand
+// An added object is owned by the command only while the add is undone.
+class AddObjectCommand final : public QUndoCommand
 {
 public:
-  /// objectIndex is the index returned by ProjectService::addObject() /
-  /// restoreFullObjectSnapshot(). Must be constructed while the object still
-  /// exists so the snapshot can be captured.
-  AddObjectCommand(int objectIndex, const QString &objectName,
-                   ProjectService *service,
+  AddObjectCommand(int objectIndex, const QString &objectName, ProjectService *service,
                    QUndoCommand *parent = nullptr);
-
+  ~AddObjectCommand() override;
   void undo() override;
   void redo() override;
 
 private:
   int m_objectIndex;
-  QString m_objectName;
+  quint64 m_origin;
   ProjectService *m_service;
-  QByteArray m_full3mf;          ///< v5.16: single-object 3MF snapshot for redo
-  QVector3D m_pos, m_rot, m_scale;
-  bool m_printable = true;
-  bool m_visible = true;
-  int m_plateIndex = -1;
-  /// QUndoStack::push() invokes redo() once on push; the object already exists
-  /// at that point, so the first redo is a no-op (Qt skip-first pattern).
-  bool m_firstRedoDone = false;
+  std::unique_ptr<OWzx::PlateContents> m_removed;
 };
 
 // ── SelectionCommand ────────────────────────────────────────────────────────
@@ -348,35 +311,24 @@ private:
 };
 
 // ── VolumeDeleteCommand ─────────────────────────────────────────────────────
-/// Records volume data before deletion. On undo, restores. On redo, re-deletes.
-// v5.16 (UNDO-02): captures the volume mesh + type/transform/extruder via
-// captureVolumeMeshSnapshot so undo rebuilds the real volume (the old
-// addVolume fallback created a mesh-less placeholder). Must be constructed
-// BEFORE the volume is deleted.
-class VolumeDeleteCommand : public QUndoCommand
+// The complete selection is validated before the first part is removed.
+class VolumeDeleteCommand final : public PlateScopedEditCommand
 {
 public:
-  VolumeDeleteCommand(int objectIndex, int volumeIndex,
-                      ProjectService *service,
-                      EditorViewModel *viewModel = nullptr,
-                      QUndoCommand *parent = nullptr);
-
+  VolumeDeleteCommand(int objectIndex, const QList<int> &indices, ProjectService *service,
+                      EditorViewModel *editor, QUndoCommand *parent = nullptr);
+  ~VolumeDeleteCommand() override;
+  bool remove();
   void undo() override;
   void redo() override;
 
 private:
   int m_objectIndex;
-  int m_volumeIndex;
-  QString m_volumeName;
-  int m_volumeType;
-  int m_extruderId;
-  QByteArray m_volumeMesh;  ///< v5.16 UNDO-02: serialized its+type+transform+extruder
-  /// QUndoStack::push() invokes redo() once on push; the volume is already
-  /// deleted at that point, so the first redo is a no-op (Qt skip-first
-  /// pattern) — otherwise the push would delete the WRONG successor volume.
-  bool m_firstRedoDone = false;
+  QList<int> m_indices;
   ProjectService *m_service;
-  EditorViewModel *m_viewModel;
+  EditorViewModel *m_editor;
+  std::unique_ptr<OWzx::VolumeRemoval> m_parts;
+  bool m_removed = false;
 };
 
 // ── BooleanCommand ──────────────────────────────────────────────────────────
@@ -614,14 +566,10 @@ private:
 };
 
 // ── PlateCommand ────────────────────────────────────────────────────────────
-// v5.16 (UNDO-03): plate operations enter the undo stack. Upstream truth:
-// every plate op takes a whole-model snapshot (PartPlate.cpp:7060
-// "add partplate", :13993 "lock partplate", :14033 "move plate",
-// :14074 "delete partplate"). Qt6 equivalent under the per-command
-// architecture: capture the full plate-list state (plate fields + instance
-// membership + current index; DeletePlate additionally embeds per-object 3MF
-// snapshots via capturePlateListSnapshot(deep)) BEFORE the operation, capture
-// the state again AFTER it, and swap the two snapshots on undo/redo.
+namespace OWzx { class PlateContents; }
+
+// Layout changes only store membership, transforms and per-plate settings.
+// Geometry is held by the command only while absent from the live model.
 class PlateCommand : public QUndoCommand
 {
 public:
@@ -631,14 +579,16 @@ public:
     MovePlate,
     ClonePlate,
     LockPlate,
-    SetPrintable
+    SetPrintable,
+    ClearPlate
   };
 
-  /// Captures the BEFORE snapshot (deep object blobs for DeletePlate — its
-  /// members must be restorable with mesh fidelity). Construct BEFORE the
-  /// plate operation runs.
   PlateCommand(Action action, ProjectService *service,
                EditorViewModel *viewModel, QUndoCommand *parent = nullptr);
+
+  ~PlateCommand() override;
+  bool clearPlate(int plateIndex);
+  bool replaysPlateContentsOnly() const { return m_action == ClearPlate && m_viewModel; }
 
   /// Captures the AFTER snapshot. Call after the operation succeeded and
   /// before push() (two-phase construction, same as TransformCommand).
@@ -648,7 +598,11 @@ public:
   void redo() override;
 
 private:
+  void apply(bool undoing);
   Action m_action;
+  int m_printIndex = -1;
+  quint64 m_modelId = 0;
+  std::unique_ptr<OWzx::PlateContents> m_contents;
   QByteArray m_before;
   QByteArray m_after;
   /// QUndoStack::push() invokes redo() once while the operation's result is
@@ -883,34 +837,26 @@ private:
 class CadParametricUpdateCommand : public QUndoCommand
 {
 public:
-  CadParametricUpdateCommand(int objectIndex,
-                             quint64 stableId,
-                             const QString &cadId,
-                             const QByteArray &beforeMesh,
-                             const QByteArray &afterMesh,
-                             const OWzx::CadParametricRecord &beforeRecord,
-                             const OWzx::CadParametricRecord &afterRecord,
-                             ProjectService *service,
-                             EditorViewModel *viewModel,
-                             OWzx::CadParametricService *cadService,
-                             QUndoCommand *parent = nullptr);
+  struct State {
+    State(ProjectService &project, int index, const OWzx::CadParametricRecord &snapshot);
+    std::shared_ptr<const Slic3r::TriangleMesh> mesh;
+    SimplifyUndoState state;
+    std::shared_ptr<const OWzx::CadParametricRecord> record;
+  };
+
+  CadParametricUpdateCommand(State before, State after, EditorViewModel *viewModel,
+                             OWzx::CadParametricService *cadService);
 
   void undo() override;
   void redo() override;
 
 private:
-  void applyState(const QByteArray &meshSnapshot,
-                  const OWzx::CadParametricRecord &recordSnapshot);
+  void applyState(const State &snapshot);
 
-  int m_objectIndex;
-  quint64 m_stableId;
-  QString m_cadId;
-  QByteArray m_beforeMesh;
-  QByteArray m_afterMesh;
-  std::shared_ptr<const OWzx::CadParametricRecord> m_beforeRecord;
-  std::shared_ptr<const OWzx::CadParametricRecord> m_afterRecord;
+  State m_before;
+  State m_after;
   bool m_firstRedoDone = false;
-  ProjectService *m_service;
-  EditorViewModel *m_viewModel;
-  OWzx::CadParametricService *m_cadService;
+  QPointer<EditorViewModel> m_viewModel;
+  QPointer<OWzx::CadParametricService> m_cadService;
+  quint64 m_projectEpoch;
 };

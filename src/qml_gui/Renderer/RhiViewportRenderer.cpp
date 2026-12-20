@@ -251,7 +251,7 @@ void RhiViewportRenderer::initialize(QRhiCommandBuffer *cb)
   m_previewUniformDirty = true;
   // Phase 238 (PREV-02): tool marker re-upload on rebuild.
   // Batch 4A: the transform-only offset also re-arms after a device rebuild.
-  m_toolMarkerBufferUploaded = false;
+  m_toolMarkerVertexCount = 0;
   m_nozzleOffsetDirty = true;
   // P15.5 (SINK)/P15.7 (AXES)/P15.8 (BOLDGRID): derived bed buffers follow
   // the same swapchain-rebuild re-upload rule as the scene buffers.
@@ -311,16 +311,15 @@ void RhiViewportRenderer::render(QRhiCommandBuffer *cb)
   }
   m_deviceContext.attach(rhi(), renderTarget()->renderPassDescriptor());
   const QPointer<RhiViewport> visibleGate = m_viewportItem;
-  if (visibleGate.isNull() || !visibleGate->isVisible()) {
+  if (visibleGate.isNull() || !m_effectivelyVisible) {
     return;
   }
   if (m_frameTiming)
     m_frameTiming->beginRender();
   rhiTrace("render-enter");
   if (qEnvironmentVariableIsSet("OWZX_UPLOAD_TRACE")) {
-    const QPointer<RhiViewport> vp = m_viewportItem;
     qDebug() << "[VIS] this" << (void*)this << "canvas" << int(m_canvasType)
-             << "itemVisible" << (vp ? vp->isVisible() : -1);
+             << "effectivelyVisible" << m_effectivelyVisible;
   }
 
   if (m_thumbnailReadbackInFlight && !m_thumbnailReadbackResult.data.isEmpty()) {
@@ -454,7 +453,29 @@ void RhiViewportRenderer::render(QRhiCommandBuffer *cb)
     }
   }
 
-  cb->beginPass(renderTarget(), m_clearColor, {1.0f, 0}, updates);
+  const auto *previewEntry = m_canvasType == RhiViewport::CanvasPreview && m_previewInstancedMode
+      ? m_previewGpuCache.active() : nullptr;
+  auto *target = m_previewPasses.prepare(rhi(), renderTarget(),
+      renderTarget()->sampleCount() > 1 ? resolveTexture() : colorTexture(),
+      depthStencilBuffer(), previewEntry, std::min(m_layerMin, m_layerMax),
+      std::max(m_layerMin, m_layerMax));
+  if (previewEntry && m_previewSnapshot && m_previewTargetFailed != (target == nullptr)) {
+    m_previewTargetFailed = !target;
+    const auto geometry = m_previewSnapshot->geometryRevision;
+    QMetaObject::invokeMethod(visibleGate.data(),
+        [visibleGate, scene = m_sceneGeneration, geometry, failed = m_previewTargetFailed] {
+          if (visibleGate) visibleGate->reportPreviewTarget(scene, geometry, failed);
+        }, Qt::QueuedConnection);
+  }
+  // On allocation failure consume pending uploads and clear the actual output.
+  // Never submit a known-oversized pass or claim a previous result as current.
+  if (!target) {
+    cb->beginPass(renderTarget(), m_clearColor, {1.0f, 0}, updates);
+    cb->endPass();
+    if (m_frameTiming) m_frameTiming->endRender();
+    return;
+  }
+  cb->beginPass(target, m_clearColor, {1.0f, 0}, updates);
   resetPassBindings();
   rhiTrace("beginPass-done");
 
@@ -489,6 +510,7 @@ void RhiViewportRenderer::render(QRhiCommandBuffer *cb)
   renderNavigator(cb);
 
   cb->endPass();
+  m_previewPasses.resolveIfNeeded(cb);
   rhiTrace("endPass-done");
 
   // Phase 95 (THUMBCAP-01/02/03): offscreen thumbnail pass runs AFTER the
@@ -548,6 +570,7 @@ void RhiViewportRenderer::render(QRhiCommandBuffer *cb)
 
 void RhiViewportRenderer::releaseRenderPassDependentResources()
 {
+  m_previewPasses.release();
   m_linePipeline.reset();
   m_fillPipeline.reset();
   m_translucentFillPipeline.reset();
@@ -610,6 +633,7 @@ void RhiViewportRenderer::releaseRenderPassDependentResources()
 
 void RhiViewportRenderer::releaseResources()
 {
+  m_previewPasses.release();
   // Drop deferred readback commands before destroying the texture they refer
   // to. The batch is render-thread owned and is returned to QRhi's pool here.
   if (m_pendingReadbackUpdates != nullptr) {
@@ -734,6 +758,9 @@ void RhiViewportRenderer::releaseResources()
   m_sectionBuffer.reset();
   m_sectionBytes = m_sectionCount = 0;
   m_paintOverlayBuffer.reset();   // Phase 121 (PAINT-02)
+  m_paintIndexBuffer.reset();
+  m_paintInstanceBuffer.reset();
+  m_paintDraws.clear();
   m_hollowMarkerBuffer.reset();   // Phase HOLLOW
   m_advancedCutMarkerBuffer.reset();  // v5.13
   m_measureOverlayBuffer.reset();
@@ -827,7 +854,6 @@ void RhiViewportRenderer::releaseResources()
   m_toolMarkerBuffer.reset();
   m_toolMarkerBufferBytes = 0;
   m_toolMarkerVertexCount = 0;
-  m_toolMarkerBufferUploaded = false;
   // Batch 4A: nozzle pipeline/UBO ride the same scene-resource lifecycle.
   m_nozzleNormalBuffer.reset();
   m_nozzleNormalBufferBytes = 0;
@@ -921,7 +947,7 @@ void RhiViewportRenderer::releaseResources()
   m_cutPlaneFillVertexCount = 0;
   m_cutPlaneOutlineVertexCount = 0;
   m_wipeTowerVertexCount = 0;
-  m_paintOverlayVertexCount = 0;   // Phase 121 (PAINT-02)
+  m_paintInstanceBytes = m_paintIndexBytes = 0;
   m_measureOverlayVertexCount = 0;
   m_flattenHoverVertexCount = 0;
   m_brushCursorVertexCount = 0;    // Phase 121 (PAINT-03)
@@ -1166,7 +1192,10 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates)
   }
   // B5-B: mirror the same flip-compensated clip matrix the overlay capture
   // math consumes (the projector frame's view_project_matrix derivation).
-  {
+  // Post to the GUI thread; QQuickItem signals must never fire from render().
+  if (m_viewport && (!m_hasLastMirroredVpm || m_lastMirroredVpm != corrected)) {
+    m_lastMirroredVpm = corrected;
+    m_hasLastMirroredVpm = true;
     QVariantList matrix;
     matrix.reserve(16);
     const float *v = corrected.constData();
@@ -1174,8 +1203,14 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates)
     for (int r = 0; r < 4; ++r)
       for (int c = 0; c < 4; ++c)
         matrix.append(double(v[c * 4 + r]));
-    if (m_viewport)
-      m_viewport->setViewProjectionMatrix(matrix);
+    const QPointer<RhiViewport> target = m_viewport;
+    QMetaObject::invokeMethod(
+        target.data(),
+        [target, matrix = std::move(matrix)] {
+          if (target)
+            target->setViewProjectionMatrix(matrix);
+        },
+        Qt::QueuedConnection);
   }
 
   // Phase 209 (MIT-02 / Seam B): pack MVP + gizmoCenter + gizmoScale into a
@@ -1387,17 +1422,24 @@ bool RhiViewportRenderer::ensurePaintOverlayPipeline()
     return false;
 
   const QShader vertexShader = loadShader(
-      QStringLiteral(":/rhi_viewport/shaders/model_p3.vert.qsb"));
+      QStringLiteral(":/rhi_viewport/shaders/paint_instanced.vert.qsb"));
   const QShader fragmentShader = loadShader(
       QStringLiteral(":/rhi_viewport/shaders/model_p3.frag.qsb"));
   if (!vertexShader.isValid() || !fragmentShader.isValid())
     return false;
 
   QRhiVertexInputLayout inputLayout;
-  inputLayout.setBindings({QRhiVertexInputBinding(sizeof(Vertex))});
+  static_assert(sizeof(QVector3D) == 3 * sizeof(float));
+  inputLayout.setBindings({
+      QRhiVertexInputBinding(sizeof(QVector3D)),
+      QRhiVertexInputBinding(sizeof(PaintInstance), QRhiVertexInputBinding::PerInstance)});
   inputLayout.setAttributes({
-      QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, offsetof(Vertex, x)),
-      QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float4, offsetof(Vertex, r)),
+      QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, 0),
+      QRhiVertexInputAttribute(1, 1, QRhiVertexInputAttribute::Float4, 0),
+      QRhiVertexInputAttribute(1, 2, QRhiVertexInputAttribute::Float4, 16),
+      QRhiVertexInputAttribute(1, 3, QRhiVertexInputAttribute::Float4, 32),
+      QRhiVertexInputAttribute(1, 4, QRhiVertexInputAttribute::Float4, 48),
+      QRhiVertexInputAttribute(1, 5, QRhiVertexInputAttribute::Float4, offsetof(PaintInstance, color)),
   });
 
   m_renderPassDescriptor = renderTarget()->renderPassDescriptor();

@@ -92,7 +92,6 @@ Item {
                                 wipeTowerZ: root.editorVm ? root.editorVm.wipeTowerZ : 25
                                 wipeTowerHasRealMesh: root.editorVm ? root.editorVm.wipeTowerHasRealMesh : false
                                 wipeTowerMeshVertices: root.editorVm ? root.editorVm.wipeTowerMeshVertices : []
-                                paintOverlayData: root.editorVm ? root.editorVm.paintOverlayData : null
                                 hollowMarkerData: root.editorVm ? root.editorVm.hollowMarkerData : null
                                 brimEarsMarkerData: root.editorVm ? root.editorVm.brimEarsMarkerData : null
                                 variableLayerHeightOverlayData: root.editorVm ? root.editorVm.variableLayerHeightBands() : []
@@ -132,10 +131,11 @@ Item {
                                 meshBatchPrintableFlags: root.editorVm ? root.editorVm.meshBatchPrintableFlags : []
                                 meshBatchInstanceTransforms: root.editorVm ? root.editorVm.meshBatchInstanceTransforms : []
                                 selectedSourceObjectIndex: root.editorVm ? root.editorVm.selectedSourceObjectIndex : -1
+                                selectedInstanceIndex: root.editorVm ? root.editorVm.selectedInstanceIndex : -1
+                                selectedInstanceKeys: root.editorVm ? root.editorVm.selectedInstanceKeys : []
                                 selectedSourceObjectIndices: root.editorVm ? root.editorVm.selectedSourceObjectIndices : []
                                 // PER-INSTANCE-SEL: instance-scoped highlight + gizmo
                                 // pivot row of the selected object (-1 = object level).
-                                selectedInstanceIndex: root.editorVm ? root.editorVm.selectedInstanceIndex : -1
                                 cutAxis: root.editorVm ? root.editorVm.cutAxis : 2
                                 cutPosition: root.editorVm ? root.editorVm.cutPosition : 0.0
                                 cutPlaneFlipped: root.editorVm ? root.editorVm.cutPlaneFlipped : false
@@ -184,6 +184,12 @@ Item {
                     }
                 }
 
+                ViewportPaintInput {
+                    editorVm: root.editorVm
+                    viewport3d: root.viewport3d
+                    enabled: root.pageVisible && !!root.viewport3d
+                }
+
                 Connections {
                     target: root.viewport3d
                     enabled: root.pageVisible && root.viewport3d !== null
@@ -199,18 +205,6 @@ Item {
                         if (!root.viewport3d || !root.editorVm)
                             return
                         const mode = root.viewport3d.gizmoMode
-                        if (mode === GLViewport.GizmoSupportPaint)
-                            root.editorVm.activePaintKind = 0
-                        else if (mode === GLViewport.GizmoSeamPaint)
-                            root.editorVm.activePaintKind = 1
-                        else if (mode === GLViewport.GizmoMmuSegmentation)
-                            root.editorVm.activePaintKind = 2
-                        else if (mode === GLViewport.GizmoFuzzySkin)
-                            root.editorVm.activePaintKind = 3
-                        else if (mode === GLViewport.GizmoTextureDisplacement)
-                            root.editorVm.activePaintKind = 4 // B5-B: Paint Kind 4
-                        else
-                            root.editorVm.activePaintKind = -1
                         if (mode === GLViewport.GizmoHollow)
                             root.editorVm.refreshHollowMarkers()
                         else if (mode === GLViewport.GizmoBrimEars)
@@ -235,16 +229,9 @@ Item {
                         else
                             root.editorVm.selectSourceObject(sourceIndex)
                     }
-                    // PER-INSTANCE-SEL: plain click on a multi-instance object
-                    // routes the clicked instance row to the instance selection
-                    // (upstream Selection stores (object, instance) pairs).
-                    // Emitted AFTER objectPickedSource, only for rows > 0 —
-                    // instance 0 keeps the legacy object-level selection.
-                    function onObjectPickedInstance(sourceIndex, instanceIndex) {
-                        if (!root.editorVm || sourceIndex < 0 || instanceIndex <= 0)
-                            return
-                        if (root.editorVm.objectInstanceCountForSource(sourceIndex) > instanceIndex)
-                            root.editorVm.selectInstanceBySource(sourceIndex, instanceIndex)
+                    function onObjectPickedInstance(sourceIndex, row, toggle, drag) {
+                        if (root.editorVm)
+                            root.editorVm.selectViewportInstance(sourceIndex, row, toggle, drag)
                     }
                     function onObjectPickedSourceWithModifiers(sourceIndex, volumeIndex, modifiers) {
                         if (!root.editorVm)
@@ -323,53 +310,13 @@ Item {
                             root.editorVm.endGizmoMoveDrag()
                         }
                     }
-                    function onMeasurePickRequested(worldOrigin, worldDirection, pickedSourceIndex, shiftHeld) {
+                    function onMeasurePickRequested(worldOrigin, worldDirection, pickedSourceIndex, shiftHeld, row) {
                         if (root.editorVm)
-                            root.editorVm.pickMeasureFeatureAt(worldOrigin, worldDirection, pickedSourceIndex, shiftHeld)
+                            root.editorVm.pickMeasureFeatureAt(worldOrigin, worldDirection, pickedSourceIndex, shiftHeld, row)
                     }
                     function onMeasureHoverLeft() {
                         if (root.editorVm)
                             root.editorVm.clearMeasureReadout()
-                    }
-                    function onPaintHoverRequested(source, worldOrigin, worldDirection, cameraForward) {
-                        if (root.editorVm)
-                            root.viewport3d.setPaintHoverPoint(root.editorVm.paintHoverPoint(source, worldOrigin, worldDirection, cameraForward))
-                    }
-                    function onPaintPickRequested(worldOrigin, worldDirection, cameraPosition, cameraForward, pickedSourceIndex, brushRadius, cursorType, paintState, smartFill) {
-                        if (root.editorVm && !smartFill)
-                            root.editorVm.paintAtFacet(-1, -1, -1, 0.0, 0.0, 0.0, paintState, brushRadius, cursorType, pickedSourceIndex, worldOrigin, worldDirection, cameraPosition, cameraForward)
-                    }
-                    function onSmartFillPickRequested(worldOrigin, worldDirection, cameraForward, pickedSourceIndex, paintState, smartFillAngle, overhangsOnly, overhangAngle) {
-                        if (root.editorVm)
-                            root.editorVm.smartFillAtFacet(paintState, smartFillAngle, overhangsOnly, overhangAngle, pickedSourceIndex, worldOrigin, worldDirection, cameraForward)
-                    }
-                    function onBucketFillPickRequested(worldOrigin, worldDirection, cameraForward, pickedSourceIndex, paintState, seedFillAngle, propagate) {
-                        if (root.editorVm)
-                            root.editorVm.bucketFillAtFacet(paintState, seedFillAngle, propagate, pickedSourceIndex, worldOrigin, worldDirection, cameraForward)
-                    }
-                    function onHeightRangePickRequested(worldOrigin, worldDirection, cameraPosition, cameraForward, pickedSourceIndex, paintState, height) {
-                        if (root.editorVm)
-                            root.editorVm.paintHeightRangeAt(paintState, height, pickedSourceIndex, worldOrigin, worldDirection, cameraPosition, cameraForward)
-                    }
-                    function onHeightRangeTuned(height) {
-                        if (root.editorVm)
-                            root.editorVm.paintHeightRange = height
-                    }
-                    function onBrushRadiusTuned(radius) {
-                        if (!root.editorVm)
-                            return
-                        if (root.viewport3d.gizmoMode === GLViewport.GizmoSeamPaint)
-                            root.editorVm.seamPaintCursorRadius = radius
-                        else
-                            root.editorVm.supportPaintCursorRadius = radius
-                    }
-                    function onGapAreaTuned(gapArea) {
-                        if (root.editorVm)
-                            root.editorVm.supportPaintGapArea = gapArea
-                    }
-                    function onPaintClippingTuned(position) {
-                        if (root.editorVm)
-                            root.editorVm.paintClippingPosition = position
                     }
                     function onFlattenHoverRequested(worldOrigin, worldDirection, pickedSourceIndex) {
                         if (root.editorVm)

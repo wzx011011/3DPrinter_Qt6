@@ -1,0 +1,28 @@
+--- a/src/libslic3r/Format/bbs_3mf.cpp
++++ b/src/libslic3r/Format/bbs_3mf.cpp
+@@ -5340,3 +5340,3 @@
+                         volume_matrix_to_object = Slic3r::Geometry::transform3d_from_string(metadata.value);
+-                        has_transform 			= ! volume_matrix_to_object.isApprox(Transform3d::Identity(), 1e-10);
++                        has_transform = true;
+                         found_count++;
+@@ -5432,6 +5432,2 @@
+             volume->source.preserve_local_frame = volume_data->preserve_local_frame;
+-            // stores the volume matrix taken from the metadata, if present
+-            if (has_transform)
+-                volume->source.transform = Slic3r::Geometry::Transformation(volume_matrix_to_object);
+-
+             // owzx-fix (HULL-SHARE) / owzx-perf (HULL-DEFER): share already-materialized
+@@ -5450,2 +5446,13 @@
+                     volume->translate(comp_transformatino.get_matrix_no_offset() * shift);
++            }
++
++            // The writer emits part * source. Restore the residual after
++            // applying the component and any mesh-centering shift. Identity
++            // metadata may cancel a non-identity part, so keep its presence.
++            if (has_transform) {
++                const Transform3d part = volume->get_matrix();
++                if (part.linear().fullPivLu().isInvertible())
++                    volume->source.transform = Slic3r::Geometry::Transformation(part.inverse() * volume_matrix_to_object);
++                else
++                    volume->source.transform = Slic3r::Geometry::Transformation(volume_matrix_to_object);
+             }

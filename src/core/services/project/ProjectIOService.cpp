@@ -12,6 +12,7 @@
 #include "core/services/ProjectService.h"
 #include "core/services/project/PrimitiveGeometry.h"
 #include "core/services/project/ProjectServiceInternal.h"
+#include "core/services/project/PlateArchiveMembers.h"
 #include "core/services/project/BinaryStlFastReader.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/StepMeshPrompt.h"
@@ -31,7 +32,7 @@
 #include <QSet>
 #include <QRegularExpression>
 #include <QStringDecoder>
-#include <QTextStream>
+#include "core/services/project/ObjColorImport.h"
 #include <QTemporaryDir>
 #include "core/util/LocalPath.h"
 #include "core/util/RuntimeResources.h"
@@ -337,63 +338,6 @@ QString ProjectService::extractArchiveEntry(const QString &archivePath, const QS
   return result;
 }
 
-QStringList ProjectService::objMtlColors(const QString &objPath) const
-{
-  // Phase 236 (DLG-03): parse the .mtl library that sits next to an .obj
-  // (the OBJ loader's default mtl_ref search path) and collect the diffuse
-  // Kd colors — upstream feeds these into ObjImportColorDialog so the user
-  // can map each color to an extruder. Simple line scan: "newmtl" starts a
-  // material, "Kd r g b" (0..1 floats or spectral three-pair form) sets its
-  // diffuse color.
-  QStringList colors;
-  const QFileInfo objInfo(objPath);
-  if (objInfo.suffix().compare(QStringLiteral("obj"), Qt::CaseInsensitive) != 0)
-    return colors;
-  const QString mtlPath = objInfo.absolutePath() + QLatin1Char('/') + objInfo.completeBaseName() + QStringLiteral(".mtl");
-  QFileInfo mtlInfo(mtlPath);
-  if (!mtlInfo.exists())
-  {
-    // Also accept the generic "material.mtl" some exporters emit.
-    const QString generic = objInfo.absolutePath() + QStringLiteral("/material.mtl");
-    if (QFileInfo::exists(generic))
-      mtlInfo = QFileInfo(generic);
-    else
-      return colors;
-  }
-  QFile file(mtlInfo.absoluteFilePath());
-  if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-    return colors;
-  static const QRegularExpression kdLine(
-      QStringLiteral("^\\s*Kd\\s+([0-9.eE+-]+)(?:\\s+([0-9.eE+-]+))?(?:\\s+([0-9.eE+-]+))?"));
-  QTextStream stream(&file);
-  while (!stream.atEnd())
-  {
-    const QString line = stream.readLine();
-    if (!line.startsWith(QLatin1Char('K')) && !line.startsWith(QLatin1Char('k')))
-      continue;
-    const QRegularExpressionMatch match = kdLine.match(line);
-    if (!match.hasMatch())
-      continue;
-    bool okR = false, okG = false, okB = false;
-    const double r = match.captured(1).toDouble(&okR);
-    const double g = match.captured(2).isEmpty() ? r : match.captured(2).toDouble(&okG);
-    const double b = match.captured(3).isEmpty() ? r : match.captured(3).toDouble(&okB);
-    if (!okR || (!match.captured(2).isEmpty() && !okG) || (!match.captured(3).isEmpty() && !okB))
-      continue;
-    const int ri = qBound(0, int(std::lround(r * 255.0)), 255);
-    const int gi = qBound(0, int(std::lround(g * 255.0)), 255);
-    const int bi = qBound(0, int(std::lround(b * 255.0)), 255);
-    const QString hex = QStringLiteral("#%1%2%3")
-                            .arg(ri, 2, 16, QLatin1Char('0'))
-                            .arg(gi, 2, 16, QLatin1Char('0'))
-                            .arg(bi, 2, 16, QLatin1Char('0'))
-                            .toUpper();
-    if (!colors.contains(hex))
-      colors.append(hex);
-  }
-  return colors;
-}
-
 bool ProjectService::loadFile(const QString &filePath)
 {
   return loadFileImpl(filePath, false);
@@ -491,6 +435,8 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
   (void)QtConcurrent::run([receiver, localPath, cancelFlag, stepPrompt, multipartPrompt, prepareScene, calibration, editGuard]()
                     {
     auto loadedModel = std::make_unique<Slic3r::Model>();
+    OWzx::ObjColor::Sources objSources;
+    std::shared_ptr<const OWzx::ObjColor::Import> objColors;
     std::vector<std::shared_ptr<const OWzx::MeshChunk>> prepared;
     std::string err;
     int loadedPlateCount = 0;
@@ -622,6 +568,9 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
           }, Qt::QueuedConnection);
         };
         loaded = readStepModel(localPath, loadStrategy, stepPrompt, &stepCancelled, stepProgressFn);
+      } else if (prepareScene && !calibration
+                 && QFileInfo(localPath).suffix().compare(QStringLiteral("obj"), Qt::CaseInsensitive) == 0) {
+        loaded = OWzx::ObjColor::read(localPath, objSources, *cancelFlag);
       } else if (!tryReadBinaryStlFast(localPath, loadStrategy, loaded, cancelFlag)) {
         if (cancelFlag && cancelFlag->load()) {
           loaded = Slic3r::Model();
@@ -644,6 +593,12 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
       if (stepCancelled && cancelFlag)
         cancelFlag->store(true);
       *loadedModel = std::move(loaded);
+      // Plater::open_3mf_file (LoadGeometry): the editor import entry
+      // adds objects, even when the reader also returned the source plates.
+      // Only loadProject may install another document in the live editor.
+      const bool geometryOnly = prepareScene && !calibration;
+      if (geometryOnly && !plateDataList.empty())
+        Slic3r::release_PlateData_list(plateDataList);
       prof_mark("model moved");
       // Upstream add_model multi-part confirm: asked once here, on the
       // already-parsed model (no reparse), before plate post-processing
@@ -655,7 +610,11 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
       if (plateDataList.empty()
           && loadedModel->looks_like_multipart_object()
           && multipartPrompt->ask(QFileInfo(localPath).fileName(), int(loadedModel->objects.size())))
+      {
         loadedModel->convert_multipart_object(1);
+        if (!objSources.empty())
+          loadedModel->add_default_instances();
+      }
       // Clean the candidate before indexing plates or adopting any geometry.
       // A file with no printable objects must leave the live document intact.
       if (prepareScene && !calibration && plateDataList.empty())
@@ -714,18 +673,16 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
           pendingFilamentMaps.clear();   // v3.2 Phase 31 (FMAP-02)
           pendingFilamentMapMode.clear(); // v3.2 Phase 31 (FMAP-02)
 
-          persistedFilamentStates = readOwzxPlateFilamentStates(localPath);
-          // G-13: read the in-project embedded presets (writer side:
-          // storeProject3mf -> params.project_presets).
-          embeddedPayload = readProjectEmbeddedPresets(localPath);
-          selectionPayload = readProjectPresetSelection(localPath);
+          if (!geometryOnly) {
+            persistedFilamentStates = readOwzxPlateFilamentStates(localPath);
+            embeddedPayload = readProjectEmbeddedPresets(localPath);
+            selectionPayload = readProjectPresetSelection(localPath);
+          }
           if (!plateDataList.empty())
           {
             loadedPlateNames.reserve(loadedPlateCount);
             loadedPlateObjectIndices.reserve(loadedPlateCount);
-            loadedPlateInstancePairs.reserve(loadedPlateCount);
-
-            const int modelObjCount = int(loadedModel->objects.size());
+            loadedPlateInstancePairs = plateArchiveMembers(*loadedModel, plateDataList);
             for (int plateIdx = 0; plateIdx < loadedPlateCount; ++plateIdx)
             {
               const auto *plate = plateDataList[size_t(plateIdx)];
@@ -865,42 +822,11 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
                 loadedThumb = extractPlateThumbnailFrom3mf(localPath, plate->plate_index);
               pendingThumbnails.append(loadedThumb);
 
-              QSet<int> uniq;
               QList<int> objList;
-              QSet<qint64> uniqPairs;
-              QList<std::pair<int, int>> pairList;
-              if (plate)
-              {
-                for (const auto &pair : plate->objects_and_instances)
-                {
-                  const int objIndex = pair.first;
-                  const int instIndex = pair.second;
-                  if (objIndex < 0 || objIndex >= modelObjCount)
-                    continue;
-                  // MP8: keep the per-instance pair (validated against the
-                  // loaded object's real instance count) alongside the
-                  // legacy deduped object list.
-                  const int instCount = int(loadedModel->objects[size_t(objIndex)]
-                                                ->instances.size());
-                  if (instIndex >= 0 && instIndex < instCount) {
-                    const qint64 key = (qint64(objIndex) << 32)
-                        | quint32(instIndex);
-                    if (!uniqPairs.contains(key)) {
-                      uniqPairs.insert(key);
-                      pairList.append({objIndex, instIndex});
-                    }
-                  }
-                  if (!uniq.contains(objIndex))
-                  {
-                    uniq.insert(objIndex);
-                    objList.append(objIndex);
-                  }
-                }
-              }
-              std::sort(objList.begin(), objList.end());
-              std::sort(pairList.begin(), pairList.end());
+              for (const auto &pair : std::as_const(loadedPlateInstancePairs[plateIdx]))
+                if (objList.isEmpty() || objList.constLast() != pair.first)
+                  objList.append(pair.first);
               loadedPlateObjectIndices.append(objList);
-              loadedPlateInstancePairs.append(pairList);
             }
           }
           else
@@ -944,6 +870,8 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
         err = "no model objects parsed";
       }
       if (ok && prepareScene && !cancelFlag->load()) {
+        if (!objSources.empty())
+          objColors = OWzx::ObjColor::prepare(std::move(objSources), {loadedModel.get()}, *cancelFlag);
         prepared = prepareImportedChunks(*loadedModel, *cancelFlag);
         prof_mark("scene geometry ready");
       }
@@ -983,7 +911,7 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
       return;
 
     QMetaObject::invokeMethod(receiver, [receiver, loadedModel = std::move(loadedModel),
-        prepared = std::move(prepared), prepareScene, removedZeroVolume, ok, cancelFlag, errorText, calibration, editGuard,
+        objColors = std::move(objColors), prepared = std::move(prepared), prepareScene, removedZeroVolume, ok, cancelFlag, errorText, calibration, editGuard,
         loadedProjectName, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedPlateInstancePairs, loadedRealPlateData, loadedBedWidthMm, loadedBedDepthMm, embeddedPayload, selectionPayload, persistedFilamentStates, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, pendingImexModes, pendingImexHeadMaps]() mutable {
       if (!receiver || receiver->activeCancelFlag_ != cancelFlag) {
         QObject::disconnect(editGuard);
@@ -996,12 +924,23 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
       receiver->lastLoadCanceled_ = canceled;
       // The candidate is still cancellable from the final synchronous
       // notifications. Do not detach its token until they have all returned.
-      if (!calibration)
+      const bool editorArchive = prepareScene && !calibration && OWzx::isProjectArchivePath(localPath);
+      const bool guardedImport = editorArchive
+          || (prepareScene && QFileInfo(localPath).suffix().compare(QStringLiteral("obj"), Qt::CaseInsensitive) == 0);
+      if (!calibration && !guardedImport)
         receiver->activeCancelFlag_.reset();
       emit receiver->loadingChanged();
+      if (!receiver || (guardedImport && receiver->activeCancelFlag_ != cancelFlag)) {
+        QObject::disconnect(editGuard);
+        return;
+      }
 
       receiver->loadProgress_ = (ok && !canceled) ? 100 : 0;
       emit receiver->loadProgressChanged();
+      if (!receiver || (guardedImport && receiver->activeCancelFlag_ != cancelFlag)) {
+        QObject::disconnect(editGuard);
+        return;
+      }
       if (ok && !canceled)
       {
         emit receiver->loadProgressUpdated(100, QObject::tr("完成导入"));
@@ -1010,15 +949,17 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
       // The reader runs off-thread. A document edit or switch during the read
       // invalidates permission to replace the previous calibration geometry.
       QObject::disconnect(editGuard);
-      if (calibration) {
+      if (calibration || guardedImport) {
         if (!receiver || receiver->activeCancelFlag_ != cancelFlag)
           return;
-        receiver->activeCancelFlag_.reset();
+        if (!editorArchive)
+          receiver->activeCancelFlag_.reset();
       }
-      const bool changed = calibration && (cancelFlag->load() || receiver->loading_ || receiver->saving_
+      const bool changed = (guardedImport && (cancelFlag->load() || receiver->loading_ || receiver->saving_))
+          || (calibration && (cancelFlag->load() || receiver->loading_ || receiver->saving_
           || !receiver->currentProjectPath_.isEmpty() || receiver->plateCount() > 1
           || receiver->calibrationSource() != calibration->source
-          || receiver->projectStateFingerprint() != calibration->fingerprint);
+          || receiver->projectStateFingerprint() != calibration->fingerprint));
       if (changed) {
         receiver->lastLoadCanceled_ = true;
         errorText = QObject::tr("已取消加载");
@@ -1060,10 +1001,17 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
         if (prepareScene && !calibration && !loadedRealPlateData
             && embeddedPayload.isEmpty() && selectionPayload.isEmpty())
           emit receiver->editorImportCommitting(firstObject && !keepLayout);
-        const bool mergeIntoProject =
-            !calibration && !loadedRealPlateData && receiver->model_ && (!firstObject || keepLayout)
-            && receiver->m_plateList && receiver->m_plateList->plateCount() > 0
-            && receiver->mergeImportedModelIntoCurrentPlate(loadedModel.get());
+        const bool append = !calibration && !loadedRealPlateData && receiver->model_
+            && (!firstObject || keepLayout);
+        const bool mergeIntoProject = append && receiver->mergeImportedModelIntoCurrentPlate(loadedModel.get());
+        if (append && !mergeIntoProject) {
+          // An invalid target plate cannot turn an append into replacement.
+          receiver->lastError_ = QObject::tr("导入失败");
+          if (editorArchive && receiver->activeCancelFlag_ == cancelFlag)
+            receiver->activeCancelFlag_.reset();
+          emit receiver->loadFinished(false, receiver->lastError_);
+          return;
+        }
         if (mergeIntoProject)
         {
           loadedModel.reset();
@@ -1227,8 +1175,7 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
         const bool hadPlateData = loadedRealPlateData;
         if (hadPlateData)
         {
-          if (receiver->m_plateList && receiver->m_plateList->plateWidth() > 0)
-            receiver->rebuildPlateMembership(/*exceptLocked=*/true);
+          receiver->m_plateList->completeLoadedMembership(receiver->model_);
         }
         else if (calibration && receiver->model_->objects.size() == 1
                  && receiver->model_->objects.front()->instances.size() == 1)
@@ -1279,7 +1226,12 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
         }
         if (removedZeroVolume)
           emit receiver->importZeroVolumeObjectsRemoved(removedZeroVolume);
+        receiver->importedObjColors_ = std::move(objColors);
+        if (editorArchive && receiver->activeCancelFlag_ == cancelFlag)
+          receiver->activeCancelFlag_.reset();
         emit receiver->loadFinished(true, QObject::tr("加载完成"));
+        if (receiver)
+          receiver->importedObjColors_.reset();
       }
       else
       {
@@ -1293,6 +1245,8 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
         emit receiver->projectChanged();
         if (!canceled && removedZeroVolume)
           emit receiver->importZeroVolumeObjectsRemoved(removedZeroVolume);
+        if (editorArchive && receiver->activeCancelFlag_ == cancelFlag)
+          receiver->activeCancelFlag_.reset();
         emit receiver->loadFinished(false, errorText);
       }
     }, Qt::QueuedConnection); });

@@ -891,13 +891,14 @@ QList<int> ProjectService::platesForObjectInstances(int objectIndex) const
   QList<int> out;
   if (!m_plateList || objectIndex < 0)
     return out;
-  for (int ii = 0; ii < objectInstanceCount(objectIndex); ++ii)
-  {
-    const int p = m_plateList->findInstanceBelongs(objectIndex, ii);
-    if (p >= 0 && !out.contains(p))
-      out.append(p);
+  // Outside instances still belong to their plates. Editing or deleting
+  // them changes those plates' readiness and previous preview results.
+  for (int pi = 0; pi < m_plateList->plateCount(); ++pi) {
+    const auto &members = m_plateList->plate(pi)->objToInstanceSet();
+    const auto it = members.lower_bound({objectIndex, 0});
+    if (it != members.end() && it->first == objectIndex)
+      out.append(pi);
   }
-  std::sort(out.begin(), out.end());
   return out;
 }
 

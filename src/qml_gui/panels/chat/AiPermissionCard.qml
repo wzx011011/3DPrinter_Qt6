@@ -53,6 +53,7 @@ Rectangle {
             visible: permCard.detailText.length > 0
             Layout.fillWidth: true
             text: permCard.detailText
+            textFormat: Text.PlainText
             color: Theme.textSecondary
             font.pixelSize: Theme.fontSizeSM
             wrapMode: Text.Wrap

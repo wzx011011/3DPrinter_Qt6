@@ -53,6 +53,20 @@ void SliceDoctorReportModel::appendEntry(const QVariantMap &entry)
   }
 }
 
+bool SliceDoctorReportModel::removePlate(int printIndex)
+{
+  bool removed = false;
+  for (int row = count() - 1; row >= 0; --row) {
+    if (entries_.at(row).value(QStringLiteral("printIndex"), -1).toInt() != printIndex)
+      continue;
+    beginRemoveRows(QModelIndex(), row, row);
+    entries_.removeAt(row);
+    endRemoveRows();
+    removed = true;
+  }
+  return removed;
+}
+
 void SliceDoctorReportModel::resetEntries(const QList<QVariantMap> &entries)
 {
   beginResetModel();
@@ -74,7 +88,7 @@ QVariantList SliceDoctorViewModel::reports() const
   return out;
 }
 
-void SliceDoctorViewModel::appendReport(const QVariantMap &card)
+QString SliceDoctorViewModel::appendReport(const QVariantMap &card)
 {
   QVariantMap entry = card;
   if (entry.value(QStringLiteral("reportId")).toString().isEmpty())
@@ -83,10 +97,20 @@ void SliceDoctorViewModel::appendReport(const QVariantMap &card)
   entry.insert(QStringLiteral("kind"), QStringLiteral("slice_report"));
   model_->appendEntry(entry);
   emit reportsChanged();
+  return entry.value(QStringLiteral("reportId")).toString();
+}
+
+void SliceDoctorViewModel::removePlateReports(int printIndex)
+{
+  if (model_->removePlate(printIndex))
+    emit reportsChanged();
 }
 
 void SliceDoctorViewModel::clearReports()
 {
+  emit reportsCleared();
+  if (!model_->count())
+    return;
   model_->resetEntries({});
   emit reportsChanged();
 }

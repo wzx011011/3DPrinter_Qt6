@@ -207,7 +207,10 @@ public:
       float height,
       const float color[4]);
 
-  // Resolve TriangleSelector state to RGBA. In MMU mode, states 1..16 map to
+  // Checked against EnforcerBlockerType::ExtruderMax in EditorPaintAndMeasure.
+  // Standalone geometry consumers have no libslic3r dependency.
+  static constexpr int kMaxPaintState = 32;
+  // Resolve TriangleSelector state to RGBA. In MMU mode, states map to
   // extruderColors[state - 1]; in Support/Seam mode, 1=green and 2=red.
   static void resolvePaintStateColor(int state,
                                      const QVariantList &extruderColors,

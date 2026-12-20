@@ -32,7 +32,9 @@
 #include <QString>
 #include <QStringList>
 #include <QTemporaryFile>
+#include <QThreadPool>
 #include <QtTest>
+#include <cmath>
 #include <cstring>
 
 #include "core/rendering/SceneRenderStore.h"
@@ -84,6 +86,10 @@ private slots:
   // P17.9: G90/G91 relative positioning, G2/G3 arc segmentation, G4 dwell.
   void test_prev09_g91_relative_positioning_seam();
   void test_prev09_g2_arc_segments_into_chords();
+  void relativeAxesKeepMachinePosition();
+  void arcMotion_data();
+  void arcMotion();
+  void arcEndsAtCommandedExtruderPosition();
   void test_prev09_g4_dwell_adds_time();
   // P17.1: hidden FilamentId mode (upstream 12-mode truth).
   void test_prev01_filamentid_mode_hidden_and_pseudo_color();
@@ -108,6 +114,9 @@ private slots:
   // invalidation, and zero-reparse multi-plate switching.
   void test_plate_preview_cache_lru_eviction_and_file_invalidation();
   void test_multi_plate_switch_hits_preview_cache_without_text_reparse();
+  void oversizedPackagesStayWithConsumers();
+  void ninePlateColdRotationAndSupersession();
+  void externalRequestLifetime();
   void test_conflict_result_propagates_to_package_and_viewmodel();
   void test_conflict_layer_resolution_boundaries();
   // 5.2 batch A1 close-out: the engine really produces the conflict result
@@ -136,6 +145,7 @@ private slots:
   // handle badge text (layerRailBadgeText, mm/in).
   void test_batch4a_layer_rail_color_bands_split_on_color_change();
   void test_batch4a_layer_rail_badge_text_mm_and_inch();
+  void rc07GcodeAndPreviewEdgeCases();
 
 private:
   QString fixturePath() const;
@@ -1054,6 +1064,118 @@ void PreviewParserTests::test_prev09_g2_arc_segments_into_chords()
   QCOMPARE(preview.moveCountOfKind(PreviewViewModel::KindTravel), 1);
 }
 
+void PreviewParserTests::relativeAxesKeepMachinePosition()
+{
+  const auto tmp = writeTempGcode(QStringLiteral(
+      "G1 X10 Y10 Z0.2 F600\nG91\nG1 X1\nG1 Y-2\nG1 Z0.3\n"
+      "G1 F1200\nM82\nG1 E-1\nG1 E1\nG1 X1 E1\n"
+      "G90\nG92 X0 Z0 E4\nG1 X2 Z0.5 E4.5\nG92\nG1 Y1 E1\n"));
+  const auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(tmp.path);
+  QVERIFY(pkg);
+  const auto &moves = pkg->segments;
+  QCOMPARE(moves.size(), size_t(9));
+  const auto endpoint = [&](size_t i, float x, float y, float z) {
+    QCOMPARE(moves[i].x2, x);
+    QCOMPARE(moves[i].y2, y);
+    QCOMPARE(moves[i].z2, z);
+  };
+  endpoint(1, 11.f, 10.f, 0.2f);
+  endpoint(2, 11.f, 8.f, 0.2f);
+  endpoint(3, 11.f, 8.f, 0.5f);
+  endpoint(4, 11.f, 8.f, 0.5f);
+  QCOMPARE(moves[4].kind, int(OWzx::PreviewKindRetract));
+  QCOMPARE(moves[5].kind, int(OWzx::PreviewKindUnretract));
+  endpoint(6, 12.f, 8.f, 0.5f);
+  endpoint(7, 14.f, 8.f, 1.f);
+  endpoint(8, 14.f, 9.f, 1.f);
+  QCOMPARE(pkg->extruderUsedLength.value(0), 2.5);
+}
+
+void PreviewParserTests::arcMotion_data()
+{
+  QTest::addColumn<QString>("commands");
+  QTest::addColumn<float>("rise");
+  QTest::addColumn<int>("side");
+  QTest::newRow("absolute-E") << QStringLiteral("M82\nG2 X30 Y10 I10 J0 E2\n") << 0.f << 1;
+  QTest::newRow("absolute-E-offset") << QStringLiteral("G92 E7\nG2 X30 I10 E9\n") << 0.f << 1;
+  QTest::newRow("relative-E") << QStringLiteral("G92 E7\nM83\nG3 X30 R10 E2\n") << 0.f << -1;
+  QTest::newRow("relative-XYZ-M82") << QStringLiteral("G92 E7\nG91\nM82\nG2 X20 I10 Z1 E2\n")
+                                    << 1.f << 1;
+  QTest::newRow("relative-XYZ-M83") << QStringLiteral("G92 E7\nG91\nM83\nG3 X20 R10 Z1 E2\n")
+                                    << 1.f << -1;
+  QTest::newRow("absolute-XYZ-offset") << QStringLiteral("G92 X0 Y0 Z0 E7\nG3 X20 I10 Z1 E9\n")
+                                       << 1.f << -1;
+}
+
+void PreviewParserTests::arcMotion()
+{
+  QFETCH(QString, commands);
+  QFETCH(float, rise);
+  QFETCH(int, side);
+  const auto tmp = writeTempGcode(QStringLiteral("G1 X10 Y10 Z0.2 F600\n") + commands);
+  const auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(tmp.path);
+  QVERIFY(pkg);
+  const auto &moves = pkg->segments;
+  const auto &clock = pkg->moveAccumulatedTime;
+  QCOMPARE(clock.size(), moves.size());
+  QCOMPARE(pkg->extrudeMoveCount, 63);
+  QCOMPARE(moves.size(), size_t(64));
+  QCOMPARE(pkg->layerCount, 1);
+  QVERIFY(std::abs(pkg->extruderUsedLength.value(0) - 2.) < 1e-5);
+  const float area = OWzx::PreviewStyle::filamentCrossAreaMm2(pkg->filamentDiameter);
+  for (size_t i = 1; i < moves.size(); ++i)
+  {
+    const auto &m = moves[i];
+    QCOMPARE(m.kind, int(OWzx::PreviewKindExtrude));
+    QCOMPARE(m.x1, moves[i - 1].x2);
+    QCOMPARE(m.y1, moves[i - 1].y2);
+    QCOMPARE(m.z1, moves[i - 1].z2);
+    QVERIFY(std::abs(m.z2 - (0.2f + rise * float(i) / 63.f)) < 1e-5f);
+    QVERIFY(std::abs(std::hypot(m.x2 - 20.f, m.y2 - 10.f) - 10.f) < 1e-4f);
+    QVERIFY(clock[i] > clock[i - 1]);
+    const auto distance = std::hypot(m.x2 - m.x1, m.y2 - m.y1, m.z2 - m.z1);
+    QVERIFY(std::abs(m.volumetric_rate * distance / (area * m.feedrate) - 2.f / 63.f) < 1e-5f);
+  }
+  QVERIFY(side * (moves[32].y2 - 10.f) > 9.9f);
+  QCOMPARE(moves.back().x2, 30.f);
+  QCOMPARE(moves.back().y2, 10.f);
+  QCOMPARE(moves.back().z2, 0.2f + rise);
+  // Both moves run at 10 mm/s. The first move reaches cruise before the arc.
+  QVERIFY(std::abs(clock.back() - clock.front() - std::hypot(31.4159265f, rise) / 10.f) < 0.002f);
+  QCOMPARE(pkg->normalTimeSecs, clock.back());
+}
+
+void PreviewParserTests::arcEndsAtCommandedExtruderPosition()
+{
+  const auto tmp = writeTempGcode(QStringLiteral(
+      "G20\nG1 X1 Y1 Z0.1 F600\nG92 X0 Y0 E1\nG2 X1 I0.5 E1.5 F1200\n"
+      "G21\nG1 E37.1\nG1 E38.1\nG1 X26.4 E39.1\n"));
+  const auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(tmp.path);
+  QVERIFY(pkg);
+  const auto &m = pkg->segments;
+  QVERIFY(m.size() > 20);
+  const auto &arc = m[m.size() - 4];
+  QCOMPARE(arc.x2, 50.8f);
+  QCOMPARE(arc.y2, 25.4f);
+  QCOMPARE(arc.z2, 2.54f);
+  QCOMPARE(arc.feedrate, 20.f);
+  QCOMPARE(m[m.size() - 3].kind, int(OWzx::PreviewKindRetract));
+  QCOMPARE(m[m.size() - 2].kind, int(OWzx::PreviewKindUnretract));
+  QCOMPARE(m.back().kind, int(OWzx::PreviewKindExtrude));
+  QCOMPARE(m.back().x1, arc.x2);
+  QCOMPARE(m.back().x2, 51.8f);
+  QVERIFY(std::abs(pkg->extruderUsedLength.value(0) - 13.7) < 1e-4);
+
+  const auto full = writeTempGcode(QStringLiteral(
+      "G1 X10 Y10 F600\nM83\nG3 I5 E2\nM82\nG1 X11 E3\n"));
+  const auto circle = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(full.path);
+  QVERIFY(circle && circle->segments.size() > 20);
+  QCOMPARE(circle->segments.back().x1, 10.f);
+  QCOMPARE(circle->segments.back().y1, 10.f);
+  QCOMPARE(circle->segments.back().kind, int(OWzx::PreviewKindExtrude));
+  QVERIFY(std::abs(circle->extruderUsedLength.value(0) - 3.) < 1e-5);
+}
+
 // P17.9: G4 dwell adds pure time (S seconds / P milliseconds) to the totals.
 void PreviewParserTests::test_prev09_g4_dwell_adds_time()
 {
@@ -1690,6 +1812,23 @@ void PreviewParserTests::sharedGcodePathKeepsPlatePackagesAndSourceIndicesSepara
   cache.removeByPath(path);
   QCOMPARE(cache.entryCount(), 0);
   QVERIFY(!cache.find(path, 37).package);
+
+  // A scan may still have the very same package when its file changes.
+  // Observe the entry count before a lookup could invalidate it for us.
+  QFile output(path);
+  QVERIFY(output.open(QIODevice::WriteOnly | QIODevice::Truncate));
+  QVERIFY(output.write("G1 X1 F600\n") > 0);
+  output.close();
+  const auto scanned = insertPackage(37);
+  const auto lines = OWzx::PreviewGeometryBuilder::buildSourceIndex(path, {});
+  QVERIFY(lines && lines->lineCount() == 1);
+  QCOMPARE(cache.entryCount(), 1);
+  QVERIFY(output.open(QIODevice::WriteOnly | QIODevice::Append));
+  QVERIFY(output.write("G1 X2 E1\n") > 0);
+  output.close();
+  cache.attachSourceIndex(scanned, lines);
+  QCOMPARE(cache.entryCount(), 0);
+  QCOMPARE(cache.totalMemoryBytes(), size_t(0));
 }
 
 void PreviewParserTests::test_plate_preview_cache_lru_eviction_and_file_invalidation()
@@ -1745,6 +1884,222 @@ void PreviewParserTests::test_plate_preview_cache_lru_eviction_and_file_invalida
   // Plate-key removal drops the associated cached package immediately.
   cache.removeByPlateKey(2);
   QVERIFY(cache.find(pathC).package == nullptr);
+}
+
+void PreviewParserTests::oversizedPackagesStayWithConsumers()
+{
+  ScopedAppIdentity identity(QStringLiteral("oversizedPackagesStayWithConsumers"));
+  const auto file = writeTempGcode(QStringLiteral(
+      "G90\nM83\nG1 X1 Y1 Z0.2 F600\n;TYPE:Outer wall\n;WIDTH:0.4\n;HEIGHT:0.2\nG1 X20 E1\n"));
+  auto small = std::make_shared<OWzx::PreviewRenderPackage>();
+  small->sourceGcodePath = file.path;
+  small->plateResultKey = 1;
+  auto huge = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(file.path);
+  QVERIFY(huge);
+  huge->plateResultKey = 2;
+  const size_t budget = small->estimatedMemoryBytes() * 2;
+  QVERIFY(huge->estimatedMemoryBytes() > budget);
+  OWzx::PlatePreviewCache cache(budget, 8);
+  cache.insert(file.path, 1, small);
+  cache.insert(file.path, 2, huge);
+  QVERIFY(cache.totalMemoryBytes() <= budget);
+  QCOMPARE(cache.entryCount(), 1);
+  QCOMPARE(cache.find(file.path, 1).package.get(), small.get());
+  QVERIFY(!cache.find(file.path, 2).package);
+  const std::weak_ptr<const OWzx::PreviewRenderPackage> released = huge;
+  huge.reset();
+  QVERIFY(released.expired());
+
+  auto index = std::make_shared<OWzx::PreviewSourceIndex>();
+  index->textArena.fill('A', qsizetype(budget + 1));
+  cache.attachSourceIndex(small, index);
+  QVERIFY(!cache.find(file.path, 1).sourceIndex);
+  QCOMPARE(cache.totalMemoryBytes(), small->estimatedMemoryBytes());
+  cache.setMaxMemoryBytes(0);
+  QCOMPARE(cache.totalMemoryBytes(), size_t(0));
+  QCOMPARE(cache.entryCount(), 0);
+
+  // The worker's package must still reach the viewer without parsing it
+  // again, even if the receiver's cache cannot admit a single package.
+  ProjectService project;
+  SliceService slice(&project);
+  OWzx::SceneRenderStore store;
+  PreviewViewModel preview(&project, &slice);
+  preview.setSceneRenderStore(&store);
+  slice.setPreviewCacheMaxMemoryBytes(1);
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const auto path = dir.filePath(QStringLiteral("oversize.gcode"));
+  QVERIFY(QFile::copy(file.path, path));
+  QVERIFY(slice.loadGCodeFromPrevious(path));
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 30000);
+  QVERIFY2(preview.previewReady(), qPrintable(slice.statusLabel()));
+  QCOMPARE(preview.gcodeTextParseCount(), 0);
+  QCOMPARE(slice.previewCacheMemoryBytes(), size_t(0));
+  QVERIFY(store.previewSnapshot() && store.previewSnapshot()->package);
+  const std::weak_ptr<const OWzx::PreviewRenderPackage> displayed = store.previewSnapshot()->package;
+  QTRY_VERIFY_WITH_TIMEOUT(preview.gcodeLineCount() > 0, 30000);
+  QCOMPARE(slice.previewCacheMemoryBytes(), size_t(0));
+  slice.clearResults();
+  QVERIFY(!preview.previewReady());
+  QTRY_VERIFY_WITH_TIMEOUT(displayed.expired(), 30000);
+}
+
+void PreviewParserTests::ninePlateColdRotationAndSupersession()
+{
+  ScopedAppIdentity identity(QStringLiteral("ninePlateColdRotationAndSupersession"));
+  QTemporaryDir files;
+  QVERIFY(files.isValid());
+  ProjectService project;
+  SliceService slice(&project);
+  OWzx::SceneRenderStore store;
+  PreviewViewModel preview(&project, &slice);
+  preview.setSceneRenderStore(&store);
+  for (int i = 1; i < 9; ++i)
+    QVERIFY(project.addPlate());
+  QCOMPARE(project.plateCount(), 9);
+  const auto path = [&](int i) { return files.filePath(QStringLiteral("plate-%1.gcode").arg(i)); };
+  for (int i = 0; i < 9; ++i) {
+    QFile f(path(i));
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    const auto data = QByteArray("G90\nM83\nG1 X1 Y1 Z0.2 F600\n;TYPE:Outer wall\n;WIDTH:0.4\n"
+                                 ";HEIGHT:0.2\nG1 X") + QByteArray::number(20 + i) + " E1\n";
+    QCOMPARE(f.write(data), data.size());
+    f.close();
+    if (project.currentPlateIndex() != i)
+      QVERIFY(project.setCurrentPlateIndex(i));
+    QVERIFY(slice.loadGCodeFromPrevious(f.fileName()));
+    QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 30000);
+    QVERIFY2(slice.hasPlateResult(i), qPrintable(slice.statusLabel()));
+    QVERIFY(preview.previewReady());
+    QTRY_VERIFY_WITH_TIMEOUT(preview.gcodeLineCount() > 0, 30000);
+    QVERIFY(slice.previewCacheEntryCount() <= 8);
+  }
+  QCOMPARE(slice.previewCacheEntryCount(), 8);
+  QVERIFY(!slice.hasCachedPreviewPackage(path(0)));
+  QCOMPARE(preview.gcodeTextParseCount(), 0);
+  const auto before = preview.previewPackageApplyCount();
+  // Neither cold request can deliver a result before the event loop turns.
+  // Switch back to hot plate 8 while the first read is still outstanding.
+  QVERIFY(project.setCurrentPlateIndex(0));
+  QVERIFY(slice.activatePlateResult(0));
+  QVERIFY(!preview.previewReady());
+  QVERIFY(store.previewSnapshot()->isEmpty());
+  QVERIFY(slice.activatePlateResult(0));
+  QCOMPARE(preview.gcodeTextParseCount(), 1);
+  QVERIFY(project.setCurrentPlateIndex(8));
+  QVERIFY(slice.activatePlateResult(8));
+  QVERIFY(preview.previewReady());
+  QCOMPARE(preview.previewPackageApplyCount(), before + 1);
+
+  QElapsedTimer clock;
+  clock.start();
+  for (int i = 0; i < 9; ++i) {
+    QVERIFY(!slice.hasCachedPreviewPackage(path(i)));
+    QVERIFY(project.setCurrentPlateIndex(i));
+    const auto start = clock.nsecsElapsed();
+    QVERIFY(slice.activatePlateResult(i));
+    const auto returned = clock.nsecsElapsed();
+    QVERIFY(!preview.previewReady());
+    QTRY_VERIFY_WITH_TIMEOUT(preview.previewReady(), 30000);
+    const auto snap = store.previewSnapshot();
+    QVERIFY(snap && snap->package);
+    QCOMPARE(snap->package->resultId, slice.plateResultId(i));
+    QCOMPARE(snap->package->plateResultKey, project.platePrintIndex(i));
+    QCOMPARE(snap->package->sourceGcodePath, path(i));
+    QVERIFY(!snap->package->segments.empty());
+    QCOMPARE(snap->package->segments.back().x2, float(project.plateOrigin(i).x()) + 20.f + i);
+    QCOMPARE(snap->package->segments.back().y2, float(project.plateOrigin(i).y()) + 1.f);
+    QCOMPARE(preview.previewPackageApplyCount(), before + 2 + i);
+    QCOMPARE(slice.previewCacheEntryCount(), 8);
+    qInfo() << "cold preview plate" << i << "dispatch_us" << (returned - start) / 1000
+            << "cpu_cache_bytes" << slice.previewCacheMemoryBytes();
+  }
+  QCOMPARE(preview.gcodeTextParseCount(), 10);
+  // Three misses in one event turn allocate at most one arena. Plate 1
+  // must be superseded before its parse starts. Only plate 2 can publish.
+  slice.setPreviewCacheMaxMemoryBytes(0);
+  for (int i = 0; i < 3; ++i) {
+    QVERIFY(project.setCurrentPlateIndex(i));
+    QVERIFY(slice.activatePlateResult(i));
+    QVERIFY(!preview.previewReady());
+  }
+  QCOMPARE(preview.gcodeTextParseCount(), 11);
+  QTRY_VERIFY_WITH_TIMEOUT(preview.previewReady(), 30000);
+  QCOMPARE(preview.gcodeTextParseCount(), 12);
+  QCOMPARE(preview.previewPackageApplyCount(), before + 11);
+  QVERIFY(store.previewSnapshot() && store.previewSnapshot()->package);
+  QCOMPARE(store.previewSnapshot()->package->resultId, slice.plateResultId(2));
+  QCOMPARE(slice.previewCacheMemoryBytes(), size_t(0));
+
+  // A file replacement after dispatch invalidates the read and must not
+  // be accepted on a repeated activation of the same result either.
+  QVERIFY(project.setCurrentPlateIndex(3));
+  QVERIFY(slice.activatePlateResult(3));
+  QFile changed(path(3));
+  QVERIFY(changed.open(QIODevice::WriteOnly | QIODevice::Append));
+  QVERIFY(changed.write("G1 X55 E1\n") > 0);
+  changed.close();
+  QVERIFY(QThreadPool::globalInstance()->waitForDone(30000));
+  QCoreApplication::processEvents();
+  QVERIFY(!preview.previewReady());
+  QVERIFY(slice.activatePlateResult(3));
+  QCOMPARE(preview.gcodeTextParseCount(), 13);
+  QCOMPARE(preview.previewPackageApplyCount(), before + 11);
+
+  // Close with a read in flight. Drain the pool only in this isolated test.
+  QVERIFY(project.setCurrentPlateIndex(4));
+  QVERIFY(slice.activatePlateResult(4));
+  QVERIFY(!preview.previewReady());
+  slice.clearResults();
+  QVERIFY(QThreadPool::globalInstance()->waitForDone(30000));
+  QCoreApplication::processEvents();
+  QCOMPARE(preview.previewPackageApplyCount(), before + 11);
+  QVERIFY(!preview.previewReady());
+  QVERIFY(store.previewSnapshot()->isEmpty());
+  QCOMPARE(slice.previewCacheEntryCount(), 0);
+}
+
+void PreviewParserTests::externalRequestLifetime()
+{
+  ScopedAppIdentity identity(QStringLiteral("externalRequestLifetime"));
+  const auto a = writeTempGcode(QStringLiteral("G1 X1 Y1 F600\nG1 X2 E1\n"));
+  const auto b = writeTempGcode(QStringLiteral("G1 X5 Y5 F600\nG1 X6 E2\n"));
+  ProjectService project;
+  SliceService slice(&project);
+  auto vm = std::make_unique<PreviewViewModel>(&project, &slice);
+  int stale = 0;
+  int accepted = 0;
+  vm->prepareExternalGcodeAsync(a.path, [&](const auto &pkg) {
+    QVERIFY(!pkg);
+    ++stale;
+  });
+  vm->prepareExternalGcodeAsync(b.path, [&](const auto &pkg) {
+    QCOMPARE(QThread::currentThread(), vm->thread());
+    QVERIFY(pkg && !pkg->segments.empty());
+    QCOMPARE(pkg->segments.back().x2, 6.f);
+    ++accepted;
+  });
+  QCOMPARE(stale + accepted, 0);
+  QTRY_COMPARE_WITH_TIMEOUT(stale, 1, 30000);
+  QTRY_COMPARE_WITH_TIMEOUT(accepted, 1, 30000);
+  vm->prepareExternalGcodeAsync(a.path, [&](const auto &pkg) {
+    QVERIFY(!pkg);
+    ++stale;
+  });
+  QVERIFY(QFile::remove(a.path));
+  QTRY_COMPARE_WITH_TIMEOUT(stale, 2, 30000);
+  vm->prepareExternalGcodeAsync(b.path, [&](const auto &pkg) {
+    QVERIFY(!pkg);
+    ++stale;
+  });
+  slice.clearResults();
+  QTRY_COMPARE_WITH_TIMEOUT(stale, 3, 30000);
+  vm->prepareExternalGcodeAsync(b.path, [&](const auto &) { ++accepted; });
+  vm.reset();
+  QVERIFY(QThreadPool::globalInstance()->waitForDone(30000));
+  QCoreApplication::processEvents();
+  QCOMPARE(accepted, 1);
 }
 
 void PreviewParserTests::test_multi_plate_switch_hits_preview_cache_without_text_reparse()
@@ -1814,6 +2169,8 @@ void PreviewParserTests::test_multi_plate_switch_hits_preview_cache_without_text
   QVERIFY(project.setCurrentPlateIndex(1));
   QVERIFY(slice.activatePlateResult(1));
   QCOMPARE(preview.gcodeTextParseCount(), 1);
+  QVERIFY(!preview.previewReady());
+  QTRY_VERIFY_WITH_TIMEOUT(preview.previewReady(), 30000);
   const auto restored = store.previewSnapshot();
   QVERIFY(restored && restored->package);
   QCOMPARE(restored->package->plateResultKey, project.platePrintIndex(1));
@@ -2890,6 +3247,35 @@ void PreviewParserTests::test_batch3b_stealth_mode_switches_time_datasets()
   preview.setStealthMode(false);
   QVERIFY2(qAbs(preview.layerTimeAt(0) - 0.9f) < 1e-3,
            "switching back must restore the normal dataset");
+
+  // A same-tool load has no drawn tick. A seam has a marker but no
+  // motion. Both advance the clock without extending the next extrusion.
+  MoveVertex load = m0;
+  load.type = Slic3r::EMoveType::Tool_change;
+  load.time[0] = 119.f;
+  load.time[1] = 120.f;
+  MoveVertex seam = m1;
+  seam.type = Slic3r::EMoveType::Seam;
+  seam.time[0] = 3.f;
+  seam.time[1] = 4.f;
+  result.moves = {m0, load, m1, seam, m2};
+  result.print_statistics.modes[0].time = 123.4;
+  result.print_statistics.modes[1].time = 126.8;
+  QVERIFY(preview.loadFromProcessorResult(result, {}));
+  QCOMPARE(preview.moveCount(), 4);
+  QCOMPARE(preview.totalTime(), QStringLiteral("2m03s"));
+  QCOMPARE(preview.currentTime(), preview.totalTime());
+  QCOMPARE(preview.timeAtMove(1), QStringLiteral("1m59s"));
+  QCOMPARE(preview.timeAtMove(2), QStringLiteral("2m02s"));
+  preview.setCurrentMove(1);
+  QVERIFY(qAbs(preview.toolMoveTimeSecs() - 0.5) < 1e-4);
+  preview.setStealthMode(true);
+  QCOMPARE(preview.currentTime(), QStringLiteral("2m01s"));
+  QCOMPARE(preview.timeAtMove(2), QStringLiteral("2m05s"));
+  QVERIFY(qAbs(preview.toolMoveTimeSecs() - 1.) < 1e-4);
+  preview.setLayerRange(0, 0);
+  QVERIFY(preview.moveWindowEnd() < preview.moveCount());
+  QVERIFY(preview.timeAtMove(preview.moveWindowEnd()) != preview.totalTime());
 #endif
 }
 
@@ -3059,6 +3445,73 @@ void PreviewParserTests::test_batch4a_layer_rail_badge_text_mm_and_inch()
   // Out-of-range layers render no badge text (the rail hides the callout).
   QVERIFY(preview.layerRailBadgeText(-1, 0).isEmpty());
   QVERIFY(preview.layerRailBadgeText(3, 0).isEmpty());
+}
+
+void PreviewParserTests::rc07GcodeAndPreviewEdgeCases()
+{
+  const auto tmp = writeTempGcode(QStringLiteral(
+      "T0\n"
+      "G90\n"
+      "M82\n"
+      "; estimated printing time (normal mode) = 2m 0s\n"
+      "; model printing time: 1m 0s; total estimated time: 1m 30s\n"
+      ";LAYER_COUNT:2\n"
+      ";LAYER:0\n;TYPE:Outer wall\n"
+      "G1 X10 Y10 Z0.2 F1.2e3\n"
+      "G92\n"
+      "G92 E0\n"
+      "G1 X20 Y10 E1.5 F1.8e3\n"
+      ";LAYER:1\n"
+      "G1 X20 Y10 Z0.4 F1.2e3\n"
+      "G1 X30 Y10 E1.50001\n"
+      "G1 X30 Y10 E1.50002\n"));
+  const auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(tmp.path, {});
+  QVERIFY(pkg);
+  // normalTimeSecs must remain 120s (not overwritten by model comment).
+  QCOMPARE(pkg->normalTimeSecs, 120.f);
+  QCOMPARE(pkg->stealthTimeSecs, 90.f);
+  // Scientific-notation feedrate F1.8e3 = 1800 mm/min = 30 mm/s.
+  bool sawF30 = false;
+  for (const auto &seg : pkg->segments)
+    if (!seg.isTravel && std::abs(seg.feedrate - 30.f) < 0.01f)
+      sawF30 = true;
+  QVERIFY2(sawF30, "Expected F1.8e3 to parse as 30 mm/s");
+
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY2(preview.loadGCodeForPreview(tmp.path), "edge-case gcode should parse");
+  // Verify Summary legend updates when stealthMode toggles.
+  preview.setViewModeIndex(PreviewViewModel::VT_Summary);
+  preview.setStealthMode(false);
+  const QString normalLegend = preview.legendItems().last().toMap().value(QStringLiteral("label")).toString();
+  preview.setStealthMode(true);
+  const QString stealthLegend = preview.legendItems().last().toMap().value(QStringLiteral("label")).toString();
+  QVERIFY2(normalLegend != stealthLegend, qPrintable(normalLegend + " vs " + stealthLegend));
+  // Verify out-of-range moveTick is rejected.
+  preview.addCustomGcodeAtLayer(0, QStringLiteral("M600"));
+  QVERIFY(!preview.moveTick(0, -1));
+  QVERIFY(!preview.moveTick(0, preview.layerCount()));
+
+  // Verify G92 bare + G92 E0 shifts originE and E1e-5 parses cleanly.
+  const auto sci = writeTempGcode(QStringLiteral(
+      "T0\nG90\nM82\n;LAYER:0\n;TYPE:Outer wall\n"
+      "G1 X0 Y0 Z0.2 F1200\n"
+      "G1 X5 Y0 E10\n"
+      "G92\n"
+      "G92 E0\n"
+      "G1 X15 Y0 E1.5\n"
+      "G1 X25 Y0 E1.50001\n"
+      "M83\n"
+      "G1 X35 Y0 E1e-5\n"));
+  const auto sciPkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(sci.path, {});
+  QVERIFY(sciPkg);
+  double totalE = 0.0;
+  for (double len : sciPkg->extruderUsedLength)
+    totalE += len;
+  // Expected: 10 + 1.5 + 1e-5 + 1e-5 = ~11.50002 mm (not 21.5 or 12.5!).
+  QVERIFY2(std::abs(totalE - 11.50002) < 0.01,
+           qPrintable(QStringLiteral("Expected ~11.5 mm E, got %1").arg(totalE)));
 }
 
 // AUTOMOC requirement: single-file cpp-internal Q_OBJECT must include the

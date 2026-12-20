@@ -1,14 +1,19 @@
 // Include libslic3r headers BEFORE Qt to avoid Qt's `emit` macro colliding
 // with libslic3r headers.
 #include <libslic3r/FilamentMixer.hpp>
-#include <libslic3r/Config.hpp>
 
 #include "MixedFilamentService.h"
 
+#include <QPromise>
+#include <QtConcurrent/QtConcurrentRun>
+
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <exception>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -36,10 +41,11 @@ Slic3r::GradientCurve curveFromAnchors(const QVariantList &anchors)
   {
     const QVariantMap entry = entryVar.toMap();
     Slic3r::GradientAnchor a;
-    a.x = entry.value(QStringLiteral("x")).toDouble();
-    a.y = entry.value(QStringLiteral("y")).toDouble();
-    a.y = std::clamp(a.y, Slic3r::kGradientMinRatio, Slic3r::kGradientMaxRatio);
-    a.x = std::clamp(a.x, 0.0, 1.0);
+    const double rawY = entry.value(QStringLiteral("y")).toDouble();
+    const double rawX = entry.value(QStringLiteral("x")).toDouble();
+    a.y = std::clamp(std::isfinite(rawY) ? rawY : Slic3r::kGradientMinRatio,
+                     Slic3r::kGradientMinRatio, Slic3r::kGradientMaxRatio);
+    a.x = std::clamp(std::isfinite(rawX) ? rawX : 0.0, 0.0, 1.0);
     if (entry.contains(QStringLiteral("mIn")) && entry.value(QStringLiteral("mIn")).isValid())
       a.m_in = entry.value(QStringLiteral("mIn")).toDouble();
     else
@@ -61,8 +67,9 @@ namespace OWzx::MixedFilamentService
 QVariantMap gradientAnchor(double x, double y, const QVariant &mIn, const QVariant &mOut)
 {
   QVariantMap map;
-  map.insert(QStringLiteral("x"), std::clamp(x, 0.0, 1.0));
-  map.insert(QStringLiteral("y"), std::clamp(y, Slic3r::kGradientMinRatio, Slic3r::kGradientMaxRatio));
+  map.insert(QStringLiteral("x"), std::clamp(std::isfinite(x) ? x : 0.0, 0.0, 1.0));
+  map.insert(QStringLiteral("y"), std::clamp(std::isfinite(y) ? y : Slic3r::kGradientMinRatio,
+                                             Slic3r::kGradientMinRatio, Slic3r::kGradientMaxRatio));
   if (mIn.isValid())
     map.insert(QStringLiteral("mIn"), mIn.toDouble());
   if (mOut.isValid())
@@ -123,7 +130,7 @@ QList<int> ratiosPercentFromText(const QString &text)
   {
     bool ok = false;
     const double v = token.toDouble(&ok);
-    if (ok && v > 0.0)
+    if (ok && std::isfinite(v) && v > 0.0)
       ratios.append(v);
   }
   double sum = 0.0;
@@ -141,17 +148,45 @@ QList<int> ratiosPercentFromText(const QString &text)
   return percent;
 }
 
+QString recipeMaterial(const QString &type, const QString &presetName)
+{
+  const QString material = type.simplified();
+  if (material.compare(QLatin1String("PLA"), Qt::CaseInsensitive) == 0)
+  {
+    const QString family = presetName.section(QLatin1Char('@'), 0, 0).simplified().toUpper();
+    if (family == QLatin1String("HYPER PLA") || family == QLatin1String("CREALITY HYPER PLA"))
+      return QStringLiteral("Hyper PLA");
+  }
+  return material;
+}
+
+QFuture<ColorRecipe::Result> recommendColor(ColorRecipe::Request request,
+                                           std::optional<ColorRecipe::Catalog> catalog)
+{
+  return QtConcurrent::run([request = std::move(request), catalog = std::move(catalog)](
+                               QPromise<ColorRecipe::Result> &promise) {
+    if (promise.isCanceled())
+      return;
+    const auto snapshot = catalog ? *catalog : ColorRecipe::Catalog::load();
+    auto result = snapshot.recommend(request, [&] { return promise.isCanceled(); });
+    if (!promise.isCanceled())
+      promise.addResult(std::move(result));
+  });
+}
+
 QString blendMulti(const QStringList &hexColors, const QList<int> &weights)
 {
-  std::vector<std::string> colors;
-  std::vector<int> w;
-  colors.reserve(size_t(hexColors.size()));
-  w.reserve(size_t(weights.size()));
-  for (const QString &c : hexColors)
-    colors.push_back(toStd(c));
-  for (int v : weights)
-    w.push_back(v);
-  return fromStd(Slic3r::blend_color_multi(colors, w));
+  QList<QColor> colors;
+  colors.reserve(hexColors.size());
+  for (const QString &hex : hexColors)
+  {
+    const auto color = QColor::fromString(QStringView(hex).left(7));
+    colors.append(color.isValid() ? color : QColor(128, 128, 128));
+  }
+  if (colors.size() == 1)
+    return colors.front().name().toUpper();
+  const auto blended = ColorRecipe::blendPigments(colors, weights);
+  return blended.isValid() ? blended.name().toUpper() : QString();
 }
 
 QString blendPair(const QString &hexA, const QString &hexB, float ratioB)
@@ -218,9 +253,10 @@ QVariantList gradientRampColors(const QString &firstHex, const QString &secondHe
   for (int i = 0; i < steps; ++i)
   {
     const double t = (steps > 1) ? (double(i) + 0.5) / double(steps) : 0.5;
-    const double r1 = sampleGradientRatio(curve, t);
+    const double rawR1 = sampleGradientRatio(curve, t);
+    const double r1 = std::isfinite(rawR1) ? std::clamp(rawR1, 0.0, 1.0) : 0.5;
     // Upstream sample_gradient_ramp -> blend_n_colors: double weights scaled
-    // to int for blend_color_multi; only relative magnitude matters.
+    // to int for pigment blending; only relative magnitude matters.
     ramp.append(blendMulti({firstHex, secondHex},
                            {int(std::lround(r1 * 10000.0)),
                             int(std::lround((1.0 - r1) * 10000.0))}));

@@ -1,4 +1,5 @@
 #version 440
+#extension GL_GOOGLE_include_directive : require
 
 // GPU-instanced preview option-marker vertex shader (batch 3A).
 // Binding 0 (PerVertex): 8-vertex / 36-index double-cone "diamond" template
@@ -21,22 +22,7 @@ layout(location = 2) in vec4 iA;  // center.xyz in scene space, sizeW
 layout(location = 3) in vec4 iB;  // baseColor.rgb, layer
 layout(location = 4) in vec4 iC;  // move, kind, extruderId, sizeH
 
-layout(std140, binding = 0) uniform CameraBlock
-{
-  mat4 mvp;         // offset 0
-  vec4 gizmoCenter; // offset 64
-  mat4 view;        // offset 80
-};
-
-layout(std140, binding = 1) uniform PreviewBlock
-{
-  vec4 rangeParams;        // .x = layerLow, .y = layerHigh, .z = moveEnd, .w = viewMode
-  vec4 valueParams;        // .x = minValue, .y = maxValue, .z = topLayerOnly, .w = dimPreviousLayers
-  vec4 miscParams;         // .x = currentTopLayer, .y = fullColor, .z = isScrubbed, .w = kindVisibilityMask
-  vec4 roleColors[20];     // .rgb = role color, .a = visible (1.0 / 0.0)
-  vec4 rangeColors[10];    // .rgb = 10-stop gradient LUT
-  vec4 extruderColors[16]; // .rgb = configured extruder color, .a = visible (1.0 / 0.0)
-};
+#include "gcode_common.vert"
 
 layout(location = 0) out vec4 vColor;
 layout(location = 1) out vec3 vWorldNormal;
@@ -52,18 +38,15 @@ void main()
 {
   float layer = iB.w;
   float moveIdx = iC.x;
-  int kindRaw = int(floor(iC.y + 0.5));
-  int kindBit = (kindRaw >= 0 && kindRaw < 32) ? kindRaw : 0;
-  int extRaw = int(floor(iC.z + 0.5));
-  int extIdx = (extRaw >= 0 && extRaw < 16) ? extRaw : clamp(extRaw - 8 * (extRaw / 8), 0, 7);
-  int mode = int(floor(rangeParams.w + 0.5));
-  uint kindMask = uint(miscParams.w + 0.5);
+  int kind = int(iC.y);
+  int toolId = int(iC.z);
+  int mode = int(rangeParams.w);
 
   bool hidden = (layer < rangeParams.x - 0.5)
       || (layer > rangeParams.y + 0.5)
       || (moveIdx >= rangeParams.z - 0.5)
-      || (kindBit < 32 && (kindMask & (1u << uint(kindBit))) == 0u)
-      || (mode == 1 && extruderColors[extIdx].a < 0.5);
+      || !kindVisible(kind)
+      || (mode == 1 && kind != 6 && previewTool(toolId).a < 0.5);
   if (hidden) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     vColor = vec4(0.0);
@@ -87,16 +70,11 @@ void main()
   bool topLayerGray = (miscParams.z > 0.5) && (abs(layer - miscParams.x) > 0.5);
   bool dimmed = (miscParams.y < 0.5) && (valueParams.w > 0.5)
       && topLayerGray && (layer < miscParams.x - 0.5);
-  vec3 grayNeutral = vec3(64.0 / 255.0);
 
+  // Option diamonds keep their kind color in all views.
   vec3 rgb = iB.rgb;
-  if (mode == 1 || mode == 16) {
-    rgb = (topLayerGray && !dimmed) ? grayNeutral : extruderColors[extIdx].rgb;
-  }
-  if (topLayerGray && !dimmed
-      && (mode == 0 || mode == 1 || mode == 16)) {
+  if (topLayerGray && !dimmed && scrubNeutral(mode))
     rgb = grayNeutral;
-  }
   if (dimmed)
     rgb *= 0.4;
 

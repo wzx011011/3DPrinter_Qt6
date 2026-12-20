@@ -1,644 +1,296 @@
-import QtQuick
 pragma ComponentBehavior: Bound
+import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import OWzx
 
-// ─────────────────────────────────────────────────────────────────────────────
-// MixedFilamentDialog.qml — v2.5.3 B4 (混色) virtual mixed-filament editor.
-//
-// Upstream source truth: MixedFilamentDialog.{hpp,cpp} (fixed-ratio
-// multi-component mixing, Z-gradient mode with direction + per-part toggle
-// and the PCHIP anchor curve editor, real-time blended preview) with the
-// color/parse/validate math delegated to the engine through
-// ConfigViewModel -> MixedFilamentService -> Slic3r::FilamentMixer. This
-// dialog is presentation + interaction wiring only: no color math here.
-//
-// Usage (LeftSidebar):
-//   MixedFilamentDialog {
-//       id: mixedFilamentDialog
-//       configVm: root.configVm
-//       onSlotCommitted: (slot) => { ... }
-//   }
-//   mixedFilamentDialog.openFor(-1)          // create
-//   mixedFilamentDialog.openFor(mixedSlot)   // edit
-// ─────────────────────────────────────────────────────────────────────────────
-
 CxDialog {
     id: root
-
+    objectName: "mixedFilamentDialog"
     property var configVm: null
-    /// 0-based slot being edited; -1 creates a new slot (upstream
-    /// add_mixed_filament vs edit_mixed_filament).
-    property int editSlot: -1
+    property var editorVm: null
+    property var vm: null
+    readonly property var pool: vm ? vm.pool : ({})
+    readonly property var draft: vm ? vm.draft : ({})
+    readonly property var preview: vm ? vm.preview : ({})
+    readonly property var draftRatios: draft.ratiosPercent || []
+    readonly property bool draftGradient: !!draft.gradient
+    readonly property var draftCurveAnchors: draft.curveAnchors || []
+    readonly property bool compact: width < 770
     signal slotCommitted(int slot)
 
-    /// The editor route: the dialog lives on the sidebar where editorVm is
-    /// available; the plater-side colour/paint refresh follows a successful
-    /// commit. Falls back to the bare ConfigViewModel path.
-    property var editorVm: null
-    readonly property int maxMaterialRows: 4
-    // Draft state (percent weights normalized to 100 by the last row).
-    property var draftComponents: []   // 1-based physical ids
-    property var draftRatios: []       // int percents
-    property bool draftGradient: false
-    property int draftDirection: 0     // 0 = A->B, 1 = B->A (2 components only)
-    property bool draftPerPart: false
-    property var draftCurveAnchors: []
-    property string validationError: ""
+    width: Math.min(914, Overlay.overlay ? Overlay.overlay.width - 28 : 914)
+    height: Math.min(706, Overlay.overlay ? Overlay.overlay.height - 28 : 706)
+    padding: Theme.spacingXL
+    dialogTitle: pool.slot >= 0 ? qsTr("编辑混色耗材 %1").arg(pool.slot + 1)
+               : pool.source >= 0 ? qsTr("拆解耗材 %1 的颜色").arg(pool.source + 1)
+               : qsTr("调色与混色耗材")
 
-    objectName: "mixedFilamentDialog"
-    modal: true
-    width: 560
-    height: 620
-    padding: 0
-
-    title: qsTr("混色耗材丝")
-    dialogTitle: root.editSlot >= 0 ? qsTr("编辑混色耗材丝") : qsTr("添加混色耗材丝")
-
-    // ── helpers over the VM pool ───────────────────────────────────────────
-    readonly property var editorCtx: root.configVm
-        ? root.configVm.mixedFilamentEditorContext(root.editSlot) : null
-    readonly property var physicalColors: editorCtx ? editorCtx.physicalColors : []
-    readonly property var physicalNames: editorCtx ? editorCtx.physicalNames : []
-    readonly property int physicalCount: editorCtx ? editorCtx.physicalCount : 0
-
-    function componentColour(oneBased) {
-        const idx = oneBased - 1
-        return idx >= 0 && idx < root.physicalColors.length
-               ? String(root.physicalColors[idx]) : "#888888"
-    }
-
-    // Blended preview via the engine: fixed slots blend by the stored
-    // weights; gradient slots preview a vertical strip over the effective
-    // curve (upstream preview canvas + sidebar gradient swatch).
-    readonly property string previewBlendedColor: {
-        if (root.draftComponents.length < 2)
-            return "#888888"
-        if (root.draftGradient && root.draftComponents.length === 2)
-            return root.configVm
-                ? String(root.configVm.mixedGradientRamp(
-                             root.componentColour(root.draftComponents[0]),
-                             root.componentColour(root.draftComponents[1]),
-                             root.serializeDraftCurve(), root.draftRangeText, 8)[4] || "")
-                : "#888888"
-        return root.configVm
-            ? String(root.configVm.mixedBlendPreview(
-                  root.draftComponents.map(c => root.componentColour(c)),
-                  root.draftRatios))
-            : "#888888"
-    }
-    readonly property var previewRamp: root.draftGradient && root.draftComponents.length === 2
-        ? (root.configVm ? root.configVm.mixedGradientRamp(
-               root.componentColour(root.draftComponents[0]),
-               root.componentColour(root.draftComponents[1]),
-               root.serializeDraftCurve(), root.draftRangeText, 24) : [])
-        : []
-
-    // Upstream gradient-range write (Plater.cpp:5293-5301): direction 0 =
-    // "0.9000,0.1000" (A->B), direction 1 = "0.1000,0.9000" (B->A).
-    readonly property string draftRangeText:
-        root.draftGradient && root.draftComponents.length === 2
-            ? (root.draftDirection === 0 ? "0.9000,0.1000" : "0.1000,0.9000") : ""
-
-    function serializeDraftCurve() {
-        if (!root.draftGradient || root.draftComponents.length !== 2
-                || root.draftCurveAnchors.length === 0)
-            return ""
-        return root.configVm
-            ? String(root.configVm.mixedSerializeGradientCurve(root.draftCurveAnchors))
-            : ""
-    }
-
-    function openFor(slot) {
-        root.editSlot = slot
-        const ctx = root.configVm ? root.configVm.mixedFilamentEditorContext(slot) : null
-        if (slot >= 0 && ctx && ctx.existing) {
-            const ex = ctx.existing
-            root.draftComponents = Array.from(ex.components || [])
-            root.draftRatios = Array.from(ex.ratiosPercent || [])
-            root.draftGradient = !!ex.gradient
-            root.draftDirection = ex.gradientDirection || 0
-            root.draftPerPart = !!ex.perPart
-            root.draftCurveAnchors = Array.from(ex.curveAnchors || [])
-        } else {
-            // Upstream dialog defaults: the first two physical filaments at
-            // 50/50, linear gradient off.
-            root.draftComponents = [1, 2]
-            root.draftRatios = [50, 50]
-            root.draftGradient = false
-            root.draftDirection = 0
-            root.draftPerPart = false
-            root.draftCurveAnchors = []
-        }
-        root.validationError = ""
-        root.open()
-    }
-
-    function normalizeRatios() {
-        const n = root.draftComponents.length
-        if (n < 2)
+    function openFor(slot) { start(slot, -1, "", -1) }
+    function decompose(source) { start(-1, source, "", -1) }
+    function forObj(row, color) { start(-1, -1, color, row) }
+    function start(slot, source, color, row) {
+        if (!configVm || !editorVm)
             return
-        // The last row carries the remainder so the weights always sum to
-        // 100 (upstream apply_manual_ratio normalization).
-        let sum = 0
-        for (let i = 0; i < n - 1; ++i)
-            sum += root.draftRatios[i]
-        const last = 100 - sum
-        const copy = root.draftRatios.slice(0, n - 1)
-        copy.push(last)
-        root.draftRatios = copy
+        study.active = false
+        vm = configVm.mixedEditor
+        vm.begin(editorVm, slot, source, color, row)
+        body.contentY = 0
+        open()
     }
-
-    function draftMap() {
-        return {
-            components: root.draftComponents,
-            ratiosPercent: root.draftRatios,
-            gradient: root.draftGradient,
-            gradientDirection: root.draftDirection,
-            perPart: root.draftPerPart,
-            curveAnchors: root.draftCurveAnchors
-        }
+    // Retire pending work before a close animation can deliver a result.
+    onAboutToHide: {
+        if (vm)
+            vm.end()
     }
-
-    // Upstream GradientCurveEditor::reset_to_linear over the direction
-    // endpoints (kGradientMaxRatio -> kGradientMinRatio, MixedFilamentDialog
-    // .cpp:1099-1102). Lives on the dialog root: the gradient toggle and the
-    // direction combo both reset the curve.
-    function resetLinearCurve() {
-        const y0 = root.draftDirection === 0 ? 0.9 : 0.1
-        const y1 = root.draftDirection === 0 ? 0.1 : 0.9
-        root.draftCurveAnchors = [
-            { x: 0.0, y: y0 },
-            { x: 1.0, y: y1 }
-        ]
-    }
-
-    function refreshValidation() {
-        if (!root.configVm)
-            return
-        const result = root.configVm.validateMixedFilamentDraft(root.draftMap(), root.editSlot)
-        if (result.ok) {
-            root.validationError = ""
-            return
-        }
-        const errors = result.errors || {}
-        const keys = Object.keys(errors)
-        root.validationError = keys.length > 0 ? String(errors[keys[0]]) : qsTr("参数校验失败")
-    }
-
-    footer: RowLayout {
-        spacing: Theme.spacingMD
-
-        Item { Layout.fillWidth: true }
-
-        CxButton {
-            text: qsTr("取消")
-            onClicked: root.close()
-        }
-        CxButton {
-            id: okButton
-            objectName: "mixedFilamentOkButton"
-            text: qsTr("确定")
-            enabled: root.validationError === "" && root.draftComponents.length >= 2
-            onClicked: {
-                if (!root.configVm)
-                    return
-                root.normalizeRatios()
-                root.refreshValidation()
-                if (root.validationError !== "")
-                    return
-                const result = root.editorVm
-                    ? root.editorVm.commitMixedFilamentSlot(root.editSlot, root.draftMap())
-                    : root.configVm.commitMixedFilamentSlot(root.editSlot, root.draftMap())
-                if (!result.ok) {
-                    const errors = result.errors || {}
-                    const keys = Object.keys(errors)
-                    root.validationError = keys.length > 0
-                        ? String(errors[keys[0]]) : qsTr("参数校验失败")
-                    return
-                }
-                root.slotCommitted(result.slot)
-                root.close()
-            }
-        }
+    onClosed: {
+        study.active = false
+        vm = null
     }
 
     contentItem: ColumnLayout {
         spacing: Theme.spacingMD
-
-        // Validation banner (real validate_mixed_filament_params output).
-        Rectangle {
-            objectName: "mixedFilamentErrorBanner"
-            visible: root.validationError !== ""
+        RowLayout {
             Layout.fillWidth: true
-            Layout.margins: Theme.spacingMD
-            Layout.bottomMargin: 0
-            radius: Theme.radiusSM
-            color: Qt.rgba(1, 0.35, 0.35, 0.15)
-            border.color: Theme.statusError
-            border.width: 1
-            height: errorText.implicitHeight + Theme.spacingSM * 2
-            Text {
-                id: errorText
-                anchors.fill: parent
-                anchors.margins: Theme.spacingSM
-                text: root.validationError
-                color: Theme.statusError
-                font.pixelSize: Theme.fontSizeSM
-                wrapMode: Text.WordWrap
+            spacing: Theme.spacingMD
+            Rectangle {
+                objectName: "mixedFilamentPreviewSwatch"
+                Layout.preferredWidth: 84
+                Layout.preferredHeight: 48
+                radius: Theme.radiusSM
+                color: root.preview.color || Theme.bgInset
+                border.color: Theme.borderDefault
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spacingXS
+                Text {
+                    text: root.preview.loading ? qsTr("正在读取本地色表…")
+                        : root.preview.color ? qsTr("预测色 %1  %2").arg(root.preview.color).arg(root.preview.delta || "")
+                        : qsTr("预测色")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSizeLG
+                    font.bold: true
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: root.preview.source || qsTr("请选择组分或输入目标色")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSizeSM
+                    wrapMode: Text.Wrap
+                }
+            }
+            CxButton {
+                objectName: "mixedStudy"
+                text: study.active ? qsTr("返回配方") : qsTr("曲面与色卡")
+                visible: root.pool.slot >= 0 && !root.draftGradient
+                enabled: !!root.draft.original && !root.vm?.stale && !study.item?.pending
+                cxStyle: CxButton.Style.Secondary
+                onClicked: {
+                    study.active = !study.active
+                    body.contentY = 0
+                }
+            }
+            CxButton {
+                objectName: "mixedReloadCatalog"
+                cxStyle: CxButton.Style.Ghost
+                text: qsTr("重新加载色表")
+                visible: !!root.vm && !root.vm.stale && !root.preview.loading
+                         && (!!root.preview.error || !!root.vm.search.error)
+                onClicked: root.vm.reloadCatalog()
             }
         }
 
-        // ── Material rows: combo + live ratio control per component ──────
-        ColumnLayout {
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.separator }
+        Flickable {
+            id: body
+            objectName: "mixedScroll"
+            Layout.fillHeight: true
             Layout.fillWidth: true
-            Layout.leftMargin: Theme.spacingXL
-            Layout.rightMargin: Theme.spacingXL
-            spacing: Theme.spacingXS
-
-            Text {
-                text: qsTr("组分耗材 (%1)").arg(root.draftComponents ? root.draftComponents.length : 0)
-                color: Theme.textSecondary
-                font.pixelSize: Theme.fontSizeSM
+            clip: true
+            contentWidth: width
+            contentHeight: study.active ? study.implicitHeight : columns.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+            Loader {
+                id: study
+                active: false
+                width: body.width - Theme.spacingMD
+                enabled: !!root.vm && !root.vm.stale
+                sourceComponent: MixedStudyPane {
+                    vm: root.vm
+                    onApplied: root.close()
+                }
             }
-
-            Repeater {
-                model: root.draftComponents ? root.draftComponents.length : 0
-
-                delegate: RowLayout {
-                    id: materialRow
-                    required property int index
+            GridLayout {
+                id: columns
+                visible: !study.active
+                width: body.width - Theme.spacingMD
+                columns: root.compact || root.draftGradient ? 1 : 2
+                columnSpacing: Theme.spacingXL
+                rowSpacing: Theme.spacingLG
+                enabled: !!root.vm && !root.vm.stale
+                ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.spacingSM
-
-                    // BISECT: minimal probe
-                    Rectangle { Layout.preferredWidth: 10; Layout.preferredHeight: 10; color: "#FF0000"; objectName: "bisectProbe" + materialRow.index }
-
-                    Rectangle {
-                        Layout.preferredWidth: 20
-                        Layout.preferredHeight: 20
-                        radius: Theme.radiusSM
-                        color: root.componentColour(root.draftComponents[materialRow.index])
-                        border.width: 1
-                        border.color: Qt.lighter(root.componentColour(root.draftComponents[materialRow.index]), 1.25)
-                        Text {
-                            anchors.centerIn: parent
-                            text: String(root.draftComponents[materialRow.index])
-                            color: Theme.textOnAccent
-                            font.pixelSize: Theme.fontSizeXS
-                            font.bold: true
-                        }
-                    }
-
-                    CxComboBox {
-                        id: materialCombo
-                        objectName: "mixedFilamentComponentCombo" + materialRow.index
+                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: 390
+                    Layout.alignment: Qt.AlignTop
+                    spacing: Theme.spacingMD
+                    enabled: !root.vm?.search.missing?.length
+                    RowLayout {
                         Layout.fillWidth: true
-                        // The pool lists every physical slot; choices used by
-                        // other rows are disabled (upstream
-                        // rebuild_all_combos excludes them per combo).
-                        model: {
-                            if (!root.configVm)
-                                return []
-                            const names = root.physicalNames
-                            const rows = []
-                            for (let i = 0; i < root.physicalCount; ++i) {
-                                const used = root.draftComponents.some(
-                                    (c, row) => row !== materialRow.index && c === i + 1)
-                                rows.push((used ? "• " : "") + String(names[i] || qsTr("耗材 %1").arg(i + 1)))
-                            }
-                            return rows
+                        Text {
+                            text: qsTr("组分与比例")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSizeMD
+                            font.bold: true
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
                         }
-                        currentIndex: {
-                            const c = root.draftComponents[materialRow.index]
-                            return c >= 1 && c <= root.physicalCount ? c - 1 : 0
+                        CxButton {
+                            objectName: "mixedTwo"
+                            text: qsTr("双色")
+                            compact: true
+                            selected: root.draftRatios.length === 2
+                            cxStyle: CxButton.Style.Segment
+                            onClicked: root.vm.setCount(2)
                         }
-                        onActivated: (i) => {
-                            if (i < 0 || i >= root.physicalCount)
-                                return
-                            const comps = root.draftComponents.slice()
-                            comps[materialRow.index] = i + 1
-                            root.draftComponents = comps
-                            root.refreshValidation()
-                        }
-                    }
-
-                    // Ratio percent; the last row is read-only (remainder).
-                    CxSpinBox {
-                        objectName: "mixedFilamentRatioSpin" + materialRow.index
-                        visible: materialRow.index < root.draftComponents.length - 1
-                        Layout.preferredWidth: 84
-                        from: 1
-                        to: 99
-                        value: root.draftRatios[materialRow.index] || 50
-                        suffix: "%"
-                        onValueModified: {
-                            const ratios = root.draftRatios.slice()
-                            ratios[materialRow.index] = value
-                            root.draftRatios = ratios
-                            root.normalizeRatios()
-                            root.refreshValidation()
+                        CxButton {
+                            objectName: "mixedThree"
+                            text: qsTr("三色")
+                            compact: true
+                            selected: root.draftRatios.length === 3
+                            enabled: !root.draftGradient
+                            cxStyle: CxButton.Style.Segment
+                            onClicked: root.vm.setCount(3)
                         }
                     }
                     Text {
-                        visible: materialRow.index === root.draftComponents.length - 1
-                        text: (root.draftRatios[materialRow.index] || 0) + "%"
-                        Layout.preferredWidth: 84
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                        color: Theme.textSecondary
+                        objectName: "mixedCompatibility"
+                        visible: !!root.draft.compatible || !!root.draft.savedRatios
+                        Layout.fillWidth: true
+                        text: (root.draft.compatible
+                              ? qsTr("兼容编辑 · 保留原组分和低比例。选择双色或三色会重新分配比例。") : "")
+                            + (root.draft.savedRatios ? qsTr(" 原配比 %1").arg(root.draft.savedRatios) : "")
+                        color: root.draft.compatible ? Theme.statusWarning : Theme.textSecondary
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.fontSizeSM
                     }
-
-                    CxIconButton {
-                        objectName: "mixedFilamentRemoveRowButton" + materialRow.index
-                        visible: root.draftComponents.length > 2
-                        buttonSize: 24
-                        iconSize: 13
-                        cxStyle: CxIconButton.Style.Ghost
-                        iconSource: "qrc:/qml/assets/icons/orca_delete_filament.svg"
-                        toolTipText: qsTr("移除组分")
-                        onClicked: {
-                            if (root.draftComponents.length <= 2)
-                                return
-                            const comps = root.draftComponents.slice()
-                            const ratios = root.draftRatios.slice()
-                            comps.splice(materialRow.index, 1)
-                            ratios.splice(materialRow.index, 1)
-                            root.draftComponents = comps
-                            root.draftRatios = ratios
-                            root.normalizeRatios()
-                            root.refreshValidation()
+                    Repeater {
+                        model: root.draftRatios.length
+                        delegate: RowLayout {
+                            id: row
+                            required property int index
+                            Layout.fillWidth: true
+                            spacing: Theme.spacingSM
+                            Text {
+                                text: String.fromCharCode(65 + row.index)
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSizeMD
+                                font.bold: true
+                            }
+                            CxComboBox {
+                                objectName: "mixedFilamentComponentCombo" + row.index
+                                enabled: root.draftRatios.length > 1
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                model: root.pool.names || []
+                                swatchColors: root.pool.colors || []
+                                swatchLabels: root.pool.labels || []
+                                currentIndex: (root.draft.components?.[row.index] || 0) - 1
+                                Accessible.name: qsTr("组分 %1").arg(row.index + 1)
+                                onActivated: i => root.vm.setComponent(row.index, i + 1)
+                            }
+                            CxSpinBox {
+                                objectName: "mixedFilamentRatioSpin" + row.index
+                                visible: !root.draftGradient && row.index < root.draftRatios.length - 1
+                                Accessible.name: qsTr("组分 %1 的比例").arg(row.index + 1)
+                                editable: true
+                                from: root.draft.minimum || 1
+                                to: root.draft.maxima?.[row.index] || 100
+                                suffix: "%"
+                                value: root.draftRatios[row.index] || 0
+                                onValueModified: root.vm.setPercent(row.index, value)
+                            }
+                            Text {
+                                visible: !root.draftGradient && row.index === root.draftRatios.length - 1
+                                Layout.preferredWidth: 90
+                                text: (root.draftRatios[row.index] || 0) + "%"
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSizeMD
+                                horizontalAlignment: Text.AlignHCenter
+                            }
                         }
+                    }
+                    CxCheckBox {
+                        objectName: "mixedFilamentGradientToggle"
+                        visible: root.draftRatios.length === 2
+                        checked: root.draftGradient
+                        text: qsTr("按高度渐变")
+                        onToggled: root.vm.setGradient(checked)
+                    }
+                    MixedGradientCurve {
+                        Layout.fillWidth: true
+                        visible: root.draftGradient
+                        vm: root.vm
+                    }
+                    MixedRatioPicker {
+                        Layout.fillWidth: true
+                        visible: !root.draftGradient && root.draftRatios.length > 1
+                        vm: root.vm
                     }
                 }
-            }
-
-            CxButton {
-                objectName: "mixedFilamentAddRowButton"
-                visible: root.draftComponents.length < root.maxMaterialRows
-                         && root.draftComponents.length < root.physicalCount
-                text: qsTr("添加组分耗材")
-                onClicked: {
-                    // First unused physical slot.
-                    for (let i = 1; i <= root.physicalCount; ++i) {
-                        if (!root.draftComponents.includes(i)) {
-                            const comps = root.draftComponents.concat([i])
-                            const ratios = root.draftRatios.slice()
-                            ratios.push(0)
-                            root.draftComponents = comps
-                            root.draftRatios = ratios
-                            root.normalizeRatios()
-                            root.refreshValidation()
-                            return
-                        }
-                    }
+                MixedRecipePane {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: 420
+                    Layout.alignment: Qt.AlignTop
+                    visible: !root.draftGradient
+                    vm: root.vm
                 }
             }
         }
-
-        // ── Live preview ─────────────────────────────────────────────────
+        Text {
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: [root.preview.effective, root.pool.guidance].filter(Boolean).join("\n")
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontSizeSM
+            wrapMode: Text.Wrap
+        }
+        Text {
+            objectName: "mixedFilamentErrorBanner"
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: root.preview.error || ""
+            color: Theme.statusError
+            font.pixelSize: Theme.fontSizeSM
+            wrapMode: Text.Wrap
+        }
         RowLayout {
             Layout.fillWidth: true
-            Layout.leftMargin: Theme.spacingXL
-            Layout.rightMargin: Theme.spacingXL
             spacing: Theme.spacingMD
-
-            Text {
-                text: qsTr("实时预览")
-                color: Theme.textSecondary
-                font.pixelSize: Theme.fontSizeSM
+            Item { Layout.fillWidth: true }
+            CxButton {
+                objectName: "mixedCancel"
+                text: qsTr("取消")
+                cxStyle: CxButton.Style.Secondary
+                onClicked: root.reject()
             }
-
-            // Blended swatch, or a vertical gradient strip when the gradient
-            // mode is on (upstream Effect Preview / sidebar gradient swatch).
-            Rectangle {
-                objectName: "mixedFilamentPreviewSwatch"
-                Layout.preferredWidth: 56
-                Layout.preferredHeight: 44
-                radius: Theme.radiusSM
-                border.width: 1
-                border.color: Theme.borderInput
-                color: root.draftGradient && root.previewRamp.length > 0
-                       ? "#00000000" : root.previewBlendedColor
-
-                Column {
-                    anchors.fill: parent
-                    visible: root.draftGradient && root.previewRamp.length > 0
-                    Repeater {
-                        model: root.previewRamp
-                        delegate: Rectangle {
-                            required property var modelData
-                            required property int index
-                            width: parent.width
-                            height: parent.height / root.previewRamp.length
-                            color: String(modelData)
-                        }
+            CxButton {
+                objectName: "mixedFilamentOkButton"
+                visible: !study.active
+                text: root.preview.single ? qsTr("使用耗材 %1").arg(root.draft.components?.[0] || "")
+                    : root.pool.slot >= 0 ? qsTr("保存配方") : qsTr("添加混色耗材")
+                enabled: !!root.preview.valid
+                onClicked: {
+                    const slot = root.vm.accept()
+                    if (slot >= 0) {
+                        root.slotCommitted(slot)
+                        root.close()
                     }
-                }
-            }
-
-            Text {
-                Layout.fillWidth: true
-                text: (root.draftComponents && root.draftComponents.length >= 2 && root.draftRatios)
-                      ? root.draftRatios.map((r, i) => qsTr("%1: %2%").arg(root.draftComponents[i]).arg(r)).join(" · ")
-                      : qsTr("至少选择 2 个组分耗材")
-                color: Theme.textMuted
-                font.pixelSize: Theme.fontSizeSM
-                elide: Text.ElideRight
-            }
-        }
-
-        // ── Gradient section (2-component slots only, upstream gate) ─────
-        ColumnLayout {
-            visible: !!(root.draftComponents && root.draftComponents.length === 2)
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spacingXL
-            Layout.rightMargin: Theme.spacingXL
-            spacing: Theme.spacingXS
-
-            RowLayout {
-                Layout.fillWidth: true
-                CxCheckBox {
-                    objectName: "mixedFilamentGradientToggle"
-                    text: qsTr("渐变色模式（Z 轴渐变）")
-                    checked: root.draftGradient
-                    onToggled: {
-                        root.draftGradient = checked
-                        if (checked && root.draftCurveAnchors.length === 0)
-                            root.resetLinearCurve()
-                        root.refreshValidation()
-                    }
-                }
-                Item { Layout.fillWidth: true }
-                CxComboBox {
-                    objectName: "mixedFilamentDirectionCombo"
-                    visible: root.draftGradient
-                    model: [qsTr("A → B（顶部为 A）"), qsTr("B → A（顶部为 B）")]
-                    currentIndex: root.draftDirection
-                    onActivated: (i) => {
-                        root.draftDirection = i
-                        root.resetLinearCurve()
-                    }
-                }
-            }
-
-            CxCheckBox {
-                objectName: "mixedFilamentPerPartToggle"
-                visible: root.draftGradient
-                text: qsTr("启用逐零件渐变效果")
-                checked: root.draftPerPart
-                onToggled: root.draftPerPart = checked
-            }
-
-            // PCHIP anchor editor: click empty space to add an anchor, drag an
-            // anchor to move it, double-click an anchor to remove it. The
-            // preview curve is sampled by the engine
-            // (Slic3r::sample_gradient_curve through mixedCurveSamples).
-            Rectangle {
-                objectName: "mixedFilamentCurveEditor"
-                visible: root.draftGradient
-                Layout.fillWidth: true
-                Layout.preferredHeight: 140
-                color: Theme.bgInset
-                radius: Theme.radiusSM
-                border.color: Theme.borderSubtle
-                border.width: 1
-
-                readonly property real padX: 24
-                readonly property real padY: 14
-
-                function anchorPos(a) {
-                    return Qt.point(padX + a.x * (width - 2 * padX),
-                                    height - padY - (a.y - 0.1) / 0.8 * (height - 2 * padY))
-                }
-                function posToAnchor(p) {
-                    return {
-                        x: Math.max(0, Math.min(1, (p.x - padX) / (width - 2 * padX))),
-                        y: Math.max(0.1, Math.min(0.9,
-                           0.1 + (height - padY - p.y) / (height - 2 * padY) * 0.8))
-                    }
-                }
-                // (resetLinearCurve lives on the dialog root -- the gradient
-                // toggle calls it across scopes.)
-
-                MouseArea {
-                    id: curveMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    property int dragIndex: -1
-
-                    function hitAnchor(p) {
-                        for (let i = 0; i < root.draftCurveAnchors.length; ++i) {
-                            const pos = parent.anchorPos(root.draftCurveAnchors[i])
-                            if (Math.abs(p.x - pos.x) <= 9 && Math.abs(p.y - pos.y) <= 9)
-                                return i
-                        }
-                        return -1
-                    }
-                    onPressed: (mouse) => {
-                        const hit = hitAnchor(Qt.point(mouse.x, mouse.y))
-                        if (hit >= 0)
-                            dragIndex = hit
-                        else {
-                            const a = parent.posToAnchor(Qt.point(mouse.x, mouse.y))
-                            root.draftCurveAnchors = root.draftCurveAnchors.concat([a])
-                            root.draftCurveAnchors.sort((p, q) => p.x - q.x)
-                            dragIndex = root.draftCurveAnchors.findIndex(
-                                e => Math.abs(e.x - a.x) < 1e-6 && Math.abs(e.y - a.y) < 1e-6)
-                        }
-                    }
-                    onPositionChanged: (mouse) => {
-                        if (dragIndex < 0)
-                            return
-                        const a = parent.posToAnchor(Qt.point(mouse.x, mouse.y))
-                        const anchors = root.draftCurveAnchors.slice()
-                        // Endpoints stay pinned to x = 0 / 1 (upstream editor).
-                        const pinned = dragIndex === 0 || dragIndex === root.draftCurveAnchors.length - 1
-                        anchors[dragIndex] = pinned
-                            ? { x: anchors[dragIndex].x, y: a.y }
-                            : a
-                        anchors.sort((p, q) => p.x - q.x)
-                        dragIndex = anchors.indexOf(anchors.find(
-                            e => Math.abs(e.x - a.x) < 1e-6 && Math.abs(e.y - a.y) < 1e-6))
-                        root.draftCurveAnchors = anchors
-                    }
-                    onReleased: () => { dragIndex = -1; root.refreshValidation() }
-                    onDoubleClicked: (mouse) => {
-                        const hit = hitAnchor(Qt.point(mouse.x, mouse.y))
-                        if (hit > 0 && hit < root.draftCurveAnchors.length - 1) {
-                            const anchors = root.draftCurveAnchors.slice()
-                            anchors.splice(hit, 1)
-                            root.draftCurveAnchors = anchors
-                        }
-                    }
-                }
-
-                Canvas {
-                    id: curveCanvas
-                    anchors.fill: parent
-                    onPaint: {
-                        const ctx = getContext("2d")
-                        ctx.reset()
-                        const w = width, h = height
-                        const padX = parent.padX, padY = parent.padY
-                        // Grid.
-                        ctx.strokeStyle = Qt.rgba(0.5, 0.5, 0.5, 0.25)
-                        ctx.lineWidth = 1
-                        for (let g = 1; g < 4; ++g) {
-                            const gy = padY + g * (h - 2 * padY) / 4
-                            ctx.beginPath()
-                            ctx.moveTo(padX, gy)
-                            ctx.lineTo(w - padX, gy)
-                            ctx.stroke()
-                        }
-                        // Curve samples from the engine sampler.
-                        const samples = root.configVm
-                            ? root.configVm.mixedCurveSamples(root.serializeDraftCurve(),
-                                                              root.draftRangeText, 64) : []
-                        if (samples.length >= 2) {
-                            ctx.strokeStyle = Theme.sidebarAccent
-                            ctx.lineWidth = 2
-                            ctx.beginPath()
-                            for (let i = 0; i < samples.length; ++i) {
-                                const t = i / (samples.length - 1)
-                                const yRatio = Number(samples[i])
-                                const px = padX + t * (w - 2 * padX)
-                                const py = h - padY - (yRatio - 0.1) / 0.8 * (h - 2 * padY)
-                                if (i === 0)
-                                    ctx.moveTo(px, py)
-                                else
-                                    ctx.lineTo(px, py)
-                            }
-                            ctx.stroke()
-                        }
-                        // Anchors.
-                        ctx.fillStyle = Theme.sidebarAccent
-                        for (let a = 0; a < root.draftCurveAnchors.length; ++a) {
-                            const pos = parent.anchorPos(root.draftCurveAnchors[a])
-                            ctx.beginPath()
-                            ctx.arc(pos.x, pos.y, 5, 0, 2 * Math.PI)
-                            ctx.fill()
-                        }
-                    }
-                    Connections {
-                        target: root
-                        function onDraftCurveAnchorsChanged() { curveCanvas.requestPaint() }
-                        function onDraftDirectionChanged() { curveCanvas.requestPaint() }
-                    }
-                }
-
-                Text {
-                    anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    anchors.margins: 4
-                    text: qsTr("点击添加锚点 · 拖动编辑 · 双击删除")
-                    color: Theme.textMuted
-                    font.pixelSize: Theme.fontSizeXS
                 }
             }
         }
-
-        Item { Layout.fillHeight: true; Layout.minimumHeight: 8 }
     }
 }

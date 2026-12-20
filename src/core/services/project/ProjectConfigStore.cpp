@@ -543,6 +543,10 @@ ProjectService::prepareFilamentSlotRemap(const OWzx::FilamentSlotEdit &edit) con
   if (loading_ || edit.slot < 0 || edit.slot == edit.mergeTarget)
     return {};
 
+  if (edit.kind == Edit::Insert
+      && (edit.insertCount < 1 || edit.slot > edit.previousCount
+          || edit.previousCount > int(MAXIMUM_EXTRUDER_NUMBER) - edit.insertCount))
+    return {};
   auto changes = std::make_shared<FilamentSlotRemap>();
   changes->edit = edit;
   if (edit.kind == Edit::Update)
@@ -624,7 +628,7 @@ ProjectService::prepareFilamentSlotRemap(const OWzx::FilamentSlotEdit &edit) con
       if (edit.kind == Edit::Insert)
       {
         selector.deserialize(before, false);
-        selector.shift_states_above(threshold, 1);
+        selector.shift_states_above(threshold, edit.insertCount);
       }
       else
         selector.deserialize(before, false, State::ExtruderMax, threshold,
@@ -674,7 +678,7 @@ bool ProjectService::applyFilamentSlotRemap(const FilamentSlotRemap &remap, bool
     {
       if (int(map.size()) < edit.slot)
         map.resize(size_t(edit.slot), initial);
-      map.insert(map.begin() + edit.slot, initial);
+      map.insert(map.begin() + edit.slot, size_t(edit.insertCount), initial);
     }
     else if (edit.slot < int(map.size()))
       map.erase(map.begin() + edit.slot);

@@ -15,6 +15,8 @@
 #include "core/services/VibeSurface.h"
 
 namespace OWzx {
+QString renderOrbitView(const indexed_triangle_set &scene, size_t firstPart, double yaw, double pitch,
+                        SurfaceView &map);
 QStringList renderPartViews(const indexed_triangle_set &scene, const Slic3r::BoundingBoxf3 &box, size_t firstPart, QVector<SurfaceView> *maps = nullptr);
 
 /// Renders 4 shaded orthographic/isometric PNG views from an STL file on disk.

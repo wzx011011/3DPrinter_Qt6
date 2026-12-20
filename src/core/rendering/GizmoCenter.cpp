@@ -7,7 +7,7 @@ namespace GizmoCenter
 {
 QVector3D fromSelectedIndices(const QList<int> &selectedSourceObjectIndices,
                               const QList<PrepareSceneData::ModelBatch> &batches,
-                              int instanceIndex)
+                              int instanceIndex, const InstanceSet &rows)
 {
   if (selectedSourceObjectIndices.isEmpty())
     return {}; // no selection - gizmo sits at origin
@@ -20,7 +20,7 @@ QVector3D fromSelectedIndices(const QList<int> &selectedSourceObjectIndices,
       continue;
     // PER-INSTANCE-SEL: an instance-scoped pivot unions only the selected
     // instance row's batches (upstream pivots on the clicked instance).
-    if (instanceIndex >= 0 && b.instanceIndex != instanceIndex)
+    if (!matchesInstance(rows, instanceIndex, b.sourceObjectIndex, b.instanceIndex))
       continue;
 
     if (!found)

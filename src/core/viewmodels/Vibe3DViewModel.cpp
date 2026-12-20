@@ -2,12 +2,14 @@
 #include "core/ai/AiCliAdapter.h"
 #include "core/services/CadParametricService.h"
 #include "core/services/ProjectService.h"
+#include "core/services/VibeMeshRepair.h"
 #include "core/services/SliceService.h"
 #include "core/viewmodels/EditorViewModel.h"
 
 #include <QtConcurrent/QtConcurrentRun>
 #include <QFutureWatcher>
-#include <QJsonDocument>
+#include <libslic3r/TriangleMesh.hpp>
+#include <cmath>
 #include <QFileInfo>
 
 namespace OWzx {
@@ -16,6 +18,8 @@ Vibe3DViewModel::Vibe3DViewModel(ProjectService *p, EditorViewModel *e, SliceSer
     : QObject(parent), project_(p), editor_(e), slice_(s), cad_(cad),
       runtime_(new NativeAiAgentRuntime(nullptr, this))
 {
+  // Whole draft changes also replace depths. Slider edits notify only depth bindings.
+  connect(this, &Vibe3DViewModel::changed, this, &Vibe3DViewModel::poseDepthsChanged);
   // This isolated conversation has no app tools. Only a candidate STL can
   // cross the boundary, via the existing OS-restricted Three.js runner.
   connect(runtime_, &NativeAiAgentRuntime::assistantTextChanged, this,
@@ -24,6 +28,8 @@ Vibe3DViewModel::Vibe3DViewModel(ProjectService *p, EditorViewModel *e, SliceSer
     if (!busy_) return;
     if (error || response_.isEmpty())
       fail(tr("生成失败，请检查模型配置后重试。"));
+    else if (reviewing_)
+      finishReview();
     else
       build();
   });
@@ -42,7 +48,10 @@ Vibe3DViewModel::Vibe3DViewModel(ProjectService *p, EditorViewModel *e, SliceSer
 
 void Vibe3DViewModel::configure(NativeAiAgentRuntime::Config cfg)
 {
-  if (busy_ && runtime_->busy()) cancel();
+  if (cfg.apiKey == config_.apiKey && cfg.baseUrl == config_.baseUrl && cfg.model == config_.model &&
+      cfg.protocol == config_.protocol && !config_.systemPrompt.isEmpty()) return;
+  if (busy_) cancel();
+  emit configurationChanged();
   cfg.systemPrompt = QStringLiteral(
       "You design a single replacement part. Output only JSON with keys name and script. "
       "name is a concise part name. script is JavaScript for an isolated Three.js + Manifold3D "
@@ -50,14 +59,50 @@ void Vibe3DViewModel::configure(NativeAiAgentRuntime::Config cfg)
       "Start with const Y_UP = false; const PARAMS = {}; const RESULT = new THREE.Group(); "
       "Add closed THREE.Mesh solids to RESULT with at least 1mm overlap at each joint. "
       "They are unioned automatically. Make a detailed printable sculpt, at least 1.2mm thick. "
-      "Z up, -Y front. Use the target local XYZ size in mm for scale. The new bounding box "
-      "will be positioned by the app. Include a joining stem if appropriate. "
+      "Use compact helper functions and loops for repeating details. Prefer watertight primitives, "
+      "overlap adjacent solids and never leave floating decoration. "
+      "Z up, -Y front. Use the target local XYZ size in mm for scale. "
+      "Include a joining stem if appropriate. "
       "Do not make the rest of the model, stand, or other objects.");
+  maxReasoning_ = false;
   config_ = cfg;
   runtime_->configure(cfg);
-  model_ = !isCliProtocol(cfg.protocol) && runtime_->configured()
+  const bool codex = cfg.protocol == AiApiProtocol::CliCodex;
+  model_ = (codex || !isCliProtocol(cfg.protocol)) && runtime_->configured() && !cfg.model.trimmed().isEmpty()
       ? cfg.model : QString();
   emit changed();
+}
+
+bool Vibe3DViewModel::supportsMax() const
+{
+  return config_.protocol == AiApiProtocol::CliCodex && model_ == QLatin1String("gpt-6.3-astra");
+}
+
+QString Vibe3DViewModel::model() const
+{
+  if (model_.isEmpty() || config_.protocol != AiApiProtocol::CliCodex) return model_;
+  return model_ + (maxReasoning_ ? QStringLiteral(" · Max") : QStringLiteral(" · High"));
+}
+
+void Vibe3DViewModel::setMaxReasoning(bool enabled)
+{
+  if (busy_ || !supportsMax() || enabled == maxReasoning_) return;
+  maxReasoning_ = enabled;
+  emit changed();
+}
+
+PartTarget Vibe3DViewModel::editTarget() const
+{
+  auto copy = target_;
+  if (editMesh_) copy.selected.mesh = editMesh_;
+  return copy;
+}
+
+bool Vibe3DViewModel::requireSurface()
+{
+  if (editMesh_) return true;
+  if (!focusViews_.isEmpty()) fail(tr("此网格无法安全地局部编辑，请先修复模型。"));
+  return false;
 }
 
 void Vibe3DViewModel::open()
@@ -83,40 +128,58 @@ void Vibe3DViewModel::open()
 
 void Vibe3DViewModel::select(int i)
 {
+  review_.reset();
   cancel();
+  drafts_.clear();
+  serial_ = 0;
+  orbitGoal_ = {};
+  orbiting_ = false;
+  editMesh_.reset();
   focusViews_.clear();
   contact_ = {};
-  mask_ = {};
+  resetGuidance();
   maps_.clear();
-  ++selectionTicket_;
+  selection_.reset();
   index_ = editableSelection() && i >= 0 && i < volumes_.size() ? i : -1;
   target_ = index_ < 0 ? PartTarget{} :
       capturePart(project_, editor_->selectedSourceObjectIndex(), volumes_[i]);
   if (target_.selected.mesh) {
-    struct Focus { QStringList images; Contact contact; QVector<SurfaceView> maps; };
+    selection_ = std::make_shared<Selection>();
+    const std::weak_ptr<Selection> ticket = selection_;
+    struct Focus { PartMesh mesh; QStringList images; Contact contact; QVector<SurfaceView> maps; };
     auto *watch = new QFutureWatcher<Focus>(this);
-    connect(watch, &QFutureWatcher<Focus>::finished, this, [this, watch, ticket = selectionTicket_] {
+    connect(watch, &QFutureWatcher<Focus>::finished, this, [this, watch, ticket] {
       watch->deleteLater();
-      if (ticket != selectionTicket_ || !current()) return;
+      if (ticket.expired() || !current()) return;
       auto result = watch->result();
+      editMesh_ = result.mesh;
       focusViews_ = result.images;
       contact_ = result.contact;
       maps_ = result.maps;
       emit changed();
     });
-    watch->setFuture(QtConcurrent::run([target = target_] { Focus focus;
-      focus.images = previewTarget(target, &focus.maps);
+    watch->setFuture(QtConcurrent::run([target = target_,ticket]() mutable {
+      Focus focus;
+      if (ticket.expired()) return focus;
       focus.contact = partContact(target);
-      return focus; }));
+      if (ticket.expired()) return focus;
+      focus.mesh = prepareEditMesh(target.selected.mesh);
+      if (ticket.expired()) return focus;
+      if (focus.mesh) target.selected.mesh = focus.mesh;
+      focus.images = previewTarget(target, &focus.maps);
+      return focus;
+    }));
   }
   emit changed();
 }
 
 void Vibe3DViewModel::lasso(int view, const QVariantList &points)
 {
-  if (busy_ || ready() || !current() || view < 0 || view >= maps_.size()) return;
+  if (busy_ || orbiting_ || ready() || !current() || view < 0 || view >= maps_.size()) return;
+  if (!requireSurface()) return;
   QPolygonF poly;
   for (const auto &p : points) poly << p.toPointF();
+  resetGuidance();
   mask_ = pickSurface(maps_[view], view, poly);
   error_ = mask_.faceCount ? QString() : tr("没有选中可见表面。");
   emit changed();
@@ -124,31 +187,44 @@ void Vibe3DViewModel::lasso(int view, const QVariantList &points)
 
 void Vibe3DViewModel::clearMask()
 {
-  if (busy_) return;
-  mask_ = {};
+  if (busy_ || ready()) return;
+  resetGuidance();
   error_.clear();
   emit changed();
 }
 
+Vibe3DViewModel::~Vibe3DViewModel()
+{
+  if (cancelToken_) cancelToken_->store(true);
+}
+
 void Vibe3DViewModel::cancel()
 {
+  if (cancelToken_) cancelToken_->store(true);
   ++generation_;
   busy_ = false;
   runtime_->stop();
   runtime_->resetConversation();
   response_.clear();
-  preview_ = {};
+  if (review_) endReview();
+  else active_ = -1;
+  pending_ = {};
+  reviewing_ = false;
   error_.clear();
   emit changed();
 }
 
 void Vibe3DViewModel::close()
 {
+  review_.reset();
+  drafts_.clear();
+  orbiting_ = false;
   sourceObject_ = -1;
-  ++selectionTicket_;
+  selection_.reset();
+  editMesh_.reset();
   focusViews_.clear();
   contact_ = {};
-  mask_ = {};
+  resetGuidance();
   maps_.clear();
   index_ = -1;
   target_ = {};
@@ -173,105 +249,11 @@ bool Vibe3DViewModel::current() const
 
 void Vibe3DViewModel::fail(const QString &error)
 {
+  if (review_) endReview();
   busy_ = false;
-  preview_ = {};
+  reviewing_ = false;
+  pending_ = {};
   error_ = error;
-  emit changed();
-}
-
-void Vibe3DViewModel::generate(const QString &description, int fit)
-{
-  if ((!canReplace() && !selectedFaces()) || busy_ || model_.isEmpty() || !current() || description.trimmed().isEmpty()) return;
-  cancel();
-  busy_ = true;
-  emit changed();
-  sculptRequest_ = selectedFaces() > 0;
-  auto cfg = config_;
-  if (sculptRequest_) {
-    cfg.systemPrompt = QStringLiteral(
-        "Interpret a local brush stroke. Only these operations are supported: raise (toward camera), "
-        "dent (away), up and down (screen vertical). Reply ONLY with JSON {\"operation\":\"raise\","
-        "\"mm\":1.0}. Use a positive distance from 0.1 to 10 mm. For unsupported edits return {}.");
-  }
-  runtime_->configure(cfg);
-  generationFit_ = fit == int(Fit::Grip) ? Fit::Grip : Fit::Center;
-  auto text = QStringLiteral("XYZ: %1\n%2").arg(size(), description.trimmed());
-  if (!sculptRequest_ && generationFit_ == Fit::Grip && hasContact()) {
-    text += QStringLiteral("\nGrip at local XYZ mm (%1,%2,%3). Keep a distinct narrow stem on this end, oriented toward the grip. The app translates the grip onto the joint.")
-                .arg(contact_.point[0]).arg(contact_.point[1]).arg(contact_.point[2]);
-  }
-  if (!runtime_->sendMessage(text))
-    fail(tr("生成失败，请检查模型配置后重试。"));
-}
-
-void Vibe3DViewModel::build()
-{
-  QString payload = response_.trimmed();
-  if (payload.startsWith(QStringLiteral("```")) && payload.endsWith(QStringLiteral("```")))
-    payload = payload.section(QLatin1Char('\n'), 1, -2);
-  const auto data = QJsonDocument::fromJson(payload.toUtf8()).object();
-  if (sculptRequest_) {
-    const QStringList tools{QStringLiteral("raise"),QStringLiteral("dent"),
-                            QStringLiteral("up"),QStringLiteral("down")};
-    const int mode = int(tools.indexOf(data.value(QStringLiteral("operation")).toString()));
-    const double mm = data.value(QStringLiteral("mm")).toDouble();
-    if (!current() || !selectedFaces() || mode < 0 || !(mm >= .1 && mm <= 10.)) {
-      fail(tr("模型未返回有效的部件设计，请调整描述后重试。"));
-      return;
-    }
-    busy_ = false;
-    sculpt(mode, mm);
-    return;
-  }
-  const QString name = data.value(QStringLiteral("name")).toString().simplified().left(80);
-  const QString script = data.value(QStringLiteral("script")).toString();
-  if (!current() || name.isEmpty() || script.trimmed().isEmpty() || script.size() > 131072) {
-    fail(tr("模型未返回有效的部件设计，请调整描述后重试。"));
-    return;
-  }
-  cad_->executeScriptAsync(script, name, {}, 0.005, 0.1, false, QStringLiteral("threejs"),
-    [guard = QPointer<Vibe3DViewModel>(this), ticket = generation_, name](const CadBuildResult &r) {
-      if (!guard || ticket != guard->generation_) return;
-      if (!r.ok || !guard->current()) {
-        guard->fail(r.error.isEmpty() ? tr("生成失败，请检查模型配置后重试。") : r.error);
-        return;
-      }
-      guard->render(r.stlPath, name, guard->generationFit_);
-    });
-}
-
-void Vibe3DViewModel::load(const QUrl &file, int fit)
-{
-  if (!canReplace() || busy_ || !current()) return;
-  cancel();
-  const QFileInfo info(file.toLocalFile());
-  if (!file.isLocalFile() || !info.isFile() || info.suffix().compare(QStringLiteral("stl"), Qt::CaseInsensitive)) {
-    fail(tr("请选择单个封闭实体的 STL 文件。"));
-    return;
-  }
-  busy_ = true;
-  emit changed();
-  render(info.absoluteFilePath(), info.completeBaseName(), Fit(fit));
-}
-
-void Vibe3DViewModel::render(const QString &file, const QString &name, Fit fit)
-{
-  runPreview([target = target_, file, name, fit, joint = contact_] {
-    return previewPart(target, file, name, fit, joint);
-  });
-}
-
-void Vibe3DViewModel::sculpt(int mode, double mm)
-{
-  if (busy_ || !current() || !selectedFaces()) return;
-  ++generation_;
-  preview_ = {};
-  error_.clear();
-  busy_ = true;
-  const auto name = project_->objectVolumeName(target_.object, target_.volume);
-  runPreview([target = target_, map = maps_.at(mask_.view), region = mask_, mode, mm, name] {
-    return sculptPart(target, map, region, mode, mm, name);
-  });
   emit changed();
 }
 
@@ -290,27 +272,130 @@ void Vibe3DViewModel::runPreview(std::function<PartPreview()> worker)
       fail(r.error.isEmpty() ? tr("无法预览此部件。") : r.error);
       return;
     }
-    preview_ = std::move(r);
+    pending_.preview = std::move(r);
+    pending_.serial = ++serial_;
+    pose_ = pending_.pose;
+    drafts_.append(std::move(pending_));
+    pending_ = {};
+    trimHistory();
+    active_ = drafts_.size()-1;
+    if (review_) {
+      continueReview();
+      return;
+    }
     busy_ = false;
     emit changed();
   });
   watch->setFuture(QtConcurrent::run(std::move(worker)));
 }
 
+void Vibe3DViewModel::trimHistory()
+{
+  // Bound both the count and retained triangle data, even on dense meshes.
+  constexpr quint64 budget = 192 * 1024 * 1024;
+  quint64 bytes = 0;
+  for (int i = drafts_.size()-1; i>=0; --i) {
+    const auto &mesh = drafts_.at(i).preview.replacement->its;
+    bytes += (mesh.vertices.size() + mesh.indices.size()) * 12;
+    if (i < drafts_.size()-1 && (bytes > budget || drafts_.size()-i > 6)) {
+      drafts_.remove(0, i+1);
+      break;
+    }
+  }
+}
+
 QString Vibe3DViewModel::image(int view, bool after) const
 {
-  return preview_.images.value(view + (after ? 4 : 0));
+  return currentDraft().preview.images.value(view + (after ? 4 : 0));
 }
 
 bool Vibe3DViewModel::apply()
 {
-  if (!current() || !ready()) return false;
+  if (busy_ || !current() || !ready()) return false;
   // The command synchronously emits projectChanged, so detach the draft first.
   auto target = target_;
-  auto preview = preview_;
+  auto preview = currentDraft().preview;
   close();
   if (commitPart(project_, editor_, target, preview)) return true;
   fail(tr("目标已变化，请重新打开 Vibe 3D。"));
   return false;
+}
+}
+
+namespace OWzx {
+QStringList Vibe3DViewModel::history() const
+{
+  QStringList names;
+  for (const auto &draft : drafts_)
+    names << QStringLiteral("%1 · %2").arg(draft.serial).arg(draft.preview.name);
+  return names;
+}
+
+void Vibe3DViewModel::recall(int index)
+{
+  if (busy_ || orbiting_ || !current() || index < 0 || index >= drafts_.size()) return;
+  active_ = index;
+  const auto &draft = drafts_.at(index);
+  mask_ = draft.mask;
+  semantic_ = draft.semantic;
+  pose_ = draft.pose;
+  if (mask_.view == 4 || pose_.view == 4) {
+    maps_.resize(5);
+    focusViews_.resize(5);
+    orbitGoal_ = draft.orbitAngles;
+    maps_[4] = draft.orbitMap;
+    focusViews_[4] = draft.orbitImage;
+  }
+  error_.clear();
+  emit changed();
+}
+
+void Vibe3DViewModel::orbit(double yaw, double pitch)
+{
+  if (!std::isfinite(yaw) || !std::isfinite(pitch) || !current() ||
+      maps_.size() < 4 || busy_ || ready()) return;
+  orbitGoal_ = QPointF(std::remainder(yaw, 360.), std::clamp(pitch, -85., 85.));
+  if (orbiting_) return;
+  resetGuidance();
+  error_.clear();
+  orbiting_ = true;
+  nextOrbit();
+  emit changed();
+}
+
+void Vibe3DViewModel::nextOrbit()
+{
+  // Only one rasterisation per target can be in flight. Coalesce mouse moves
+  // into the latest requested camera, keeping pixels and pick data together.
+  using Frame = std::pair<QString, SurfaceView>;
+  const std::weak_ptr<Selection> ticket = selection_;
+  auto *watch = new QFutureWatcher<Frame>(this);
+  connect(watch, &QFutureWatcher<Frame>::finished, this,
+          [this, watch, ticket, goal = orbitGoal_] {
+    watch->deleteLater();
+    if (ticket.expired()) return;
+    orbiting_ = false;
+    if (!current()) return;
+    const auto frame = watch->result();
+    if (frame.first.isEmpty()) {
+      fail(tr("无法预览此部件。"));
+      return;
+    }
+    maps_.resize(5);
+    focusViews_.resize(5);
+    maps_[4] = frame.second;
+    focusViews_[4] = frame.first;
+    if (goal != orbitGoal_) {
+      orbiting_ = true;
+      nextOrbit();
+    }
+    emit changed();
+  });
+  watch->setFuture(QtConcurrent::run([target = editTarget(), ticket, goal = orbitGoal_] {
+    Frame frame;
+    if (ticket.expired()) return frame;
+    frame.first = orbitTarget(target, goal.x(), goal.y(), frame.second);
+    return frame;
+  }));
 }
 }

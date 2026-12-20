@@ -19,8 +19,7 @@ import OWzx
 //   top-left  : <> sidebar-collapse toggle + "< Return" white pill
 //   top-center: green "1 PLA" plate badge (_render_imgui_select_plate_toolbar)
 //   top-right : gizmo icon strip (assemble selectable set is Move/Rotate/
-//               Measure/Assembly/MmSegmentation, GLGizmosManager.cpp:64-71;
-//               Assembly/MmSegmentation buttons land when those gizmos ship)
+//               Measure/Assembly/MmSegmentation, GLGizmosManager.cpp:93)
 //   bottom    : floating "Assembly Control" bar centered at canvas_w/2,
 //               canvas_h - 10 (GLCanvas3D.cpp:9897) + "Assembly Info" box in
 //               the canvas bottom-right corner (GLCanvas3D.cpp:10024).
@@ -33,21 +32,22 @@ Item {
     property var configVm
     property var sharedViewport: null
     property string processCategory: ""
-    readonly property alias viewportHost: assembleViewportHost
+    readonly property alias viewportHost: assemblyRenderHost
     readonly property var assembleViewport: root.sharedViewport ? root.sharedViewport : standaloneAssembleViewportLoader.item
+    readonly property int gizmoMask: root.editorVm ? root.editorVm.availableGizmoMask : 0
     readonly property int effectiveGizmoMode: root.editorVm && root.editorVm.assemblyMeasureGizmoActive
-                                              ? GLViewport.GizmoAssemblyMeasure : root.assembleTransformMode
-    readonly property int assemblyMeasureSelectedAValue: {
-        if (!root.editorVm || !root.editorVm.assemblyMeasureGizmoActive)
-            return -1
-        const idx = root.editorVm.assemblyMeasureSelectedSourceIndices()
-        return (idx && idx.length > 0) ? idx[0] : -1
+                                              ? GLViewport.GizmoAssemblyMeasure
+                                              : (root.gizmoMask & (1 << root.assembleTransformMode))
+                                                ? root.assembleTransformMode : -1
+    onGizmoMaskChanged: {
+        if (!(root.gizmoMask & (1 << root.assembleTransformMode)))
+            root.assembleTransformMode = GLViewport.GizmoMove
     }
-    readonly property int assemblyMeasureSelectedBValue: {
-        if (!root.editorVm || !root.editorVm.assemblyMeasureGizmoActive)
-            return -1
-        const idx = root.editorVm.assemblyMeasureSelectedSourceIndices()
-        return (idx && idx.length > 1) ? idx[1] : -1
+    onVisibleChanged: {
+        if (!visible && root.editorVm) {
+            root.assembleTransformMode = GLViewport.GizmoMove
+            root.editorVm.deactivateAssemblyMeasureGizmo()
+        }
     }
 
     // Phase 164 (SW-01): assemble sidebar now sources its width from the
@@ -60,10 +60,13 @@ Item {
     // Backend.sidebarCollapsed, so Prepare/Preview/Assemble share one collapse
     // state instead of this page holding a private copy.
     property bool sidebarCollapsed: false
-    // UI-review-helium P1: AI chat overlay width — the right-side chrome
-    // (measure panel, info box, bottom bar) dodges it like Preview does.
-    property real rightOverlayWidth: 0
-    readonly property real canvasWidth: Math.max(0, assembleViewportHost.width - rightOverlayWidth)
+    property var sidebarToggleRequested: null
+    readonly property real canvasWidth: assembleViewportHost.width
+    readonly property real toastLeftInset: assembleViewportHost.x
+    readonly property real toastRightInset: measurePanel.visible ? width - measurePanel.x : 0
+    readonly property real toastTopInset: gizmoStrip.y + gizmoStrip.height + Theme.spacingMD
+    readonly property real toastBottomInset: height - Math.min(bottomBar.y,
+        assemblyInfoBox.visible ? assemblyInfoBox.y : height, ratioHint.visible ? ratioHint.y : height)
 
     // Light canvas-overlay surface tokens. Theme carries only dark tokens;
     // values below are sampled from shotScreen/装配页.png:
@@ -112,7 +115,10 @@ Item {
             return false
         if ((root.editorVm.availableGizmoMask & (1 << mode)) === 0)
             return false
-        root.assembleTransformMode = mode
+        root.editorVm.deactivateAssemblyMeasureGizmo()
+        root.editorVm.clearMeasureReadout()
+        root.assembleTransformMode = root.assembleTransformMode === mode
+                                      ? GLViewport.GizmoMove : mode
         return true
     }
 
@@ -184,14 +190,17 @@ Item {
         // with the Prepare-page redo and silenced both.
         enabled: root.visible && root.editorVm !== null && root.editorVm !== undefined
                  && !root.shortcutsBlocked
-        onActivated: {
-            if (!root.editorVm)
-                return
-            if (root.editorVm.assemblyMeasureGizmoActive)
-                root.editorVm.deactivateAssemblyMeasureGizmo()
-            else
-                root.editorVm.activateAssemblyMeasureGizmo()
-        }
+        onActivated: root.toggleAssemblyMeasure()
+    }
+
+    function toggleAssemblyMeasure() {
+        if (!root.editorVm || !(root.gizmoMask & (1 << GLViewport.GizmoAssemblyMeasure)))
+            return
+        root.assembleTransformMode = GLViewport.GizmoMove
+        if (root.editorVm.assemblyMeasureGizmoActive)
+            root.editorVm.deactivateAssemblyMeasureGizmo()
+        else
+            root.editorVm.activateAssemblyMeasureGizmo()
     }
 
     // ── Region 1: left settings sidebar (reused from Prepare) ──
@@ -248,9 +257,15 @@ Item {
         anchors.left: leftSidebar.right
         anchors.right: parent.right
 
+        Item {
+            id: assemblyRenderHost
+            anchors.fill: parent
+            anchors.rightMargin: measurePanel.visible && root.canvasWidth < 2 * measurePanel.width + Theme.rightPanelWidthMin
+                                 ? measurePanel.width + 2 * Theme.spacingMD : 0
+        }
         Loader {
             id: standaloneAssembleViewportLoader
-            anchors.fill: parent
+            anchors.fill: assemblyRenderHost
             active: !root.sharedViewport
             sourceComponent: Component {
                 GLViewport {
@@ -266,8 +281,6 @@ Item {
                     showBed: false
                     explosionRatio: root.editorVm ? root.editorVm.explosionRatio : 1.0
                     gizmoMode: root.effectiveGizmoMode
-                    assemblyMeasureSelectedA: root.assemblyMeasureSelectedAValue
-                    assemblyMeasureSelectedB: root.assemblyMeasureSelectedBValue
                     renderStore: typeof Backend !== "undefined" ? Backend.sceneRenderStore : null
                     bedWidth: root.editorVm ? root.editorVm.bedWidth : 220
                     bedDepth: root.editorVm ? root.editorVm.bedDepth : 220
@@ -280,13 +293,55 @@ Item {
                     activePlateObjectIndices: root.editorVm ? root.editorVm.activePlateObjectIndices : []
                     meshBatchSourceObjectIndices: root.editorVm ? root.editorVm.meshBatchSourceObjectIndices : []
                     meshBatchInstanceTransforms: root.editorVm ? root.editorVm.meshBatchInstanceTransforms : []
-                    assembleOffsets: root.editorVm ? root.editorVm.assembleOffsets : []
-                    assembleRotations: root.editorVm ? root.editorVm.assembleRotations : []
-                    assembleScales: root.editorVm ? root.editorVm.assembleScales : []
                     assembleHiddenVolumeKeys: root.editorVm ? root.editorVm.assembleHiddenVolumeKeys : []
                     selectedSourceObjectIndex: root.editorVm ? root.editorVm.selectedSourceObjectIndex : -1
+                    selectedInstanceIndex: root.editorVm ? root.editorVm.selectedInstanceIndex : -1
+                    selectedInstanceKeys: root.editorVm ? root.editorVm.selectedInstanceKeys : []
+                    selectedSourceObjectIndices: root.editorVm ? root.editorVm.selectedSourceObjectIndices : []
+                    measureOverlayData: root.editorVm ? root.editorVm.measureOverlayData : null
+                    extrudersColors: root.editorVm ? root.editorVm.extrudersColors : []
+                    brushRadius: root.editorVm ? root.editorVm.supportPaintCursorRadius : 2
+                    brushCursorType: root.editorVm ? root.editorVm.supportPaintCursorType : 1
+                    paintState: root.editorVm ? root.editorVm.mmuSelectedExtruder + 1 : 1
+                    mmuPaintTool: root.editorVm ? root.editorVm.mmuPaintTool : 0
+                    mmuBucketEdgeDetection: root.editorVm ? root.editorVm.mmuBucketEdgeDetection : false
+                    smartFillAngle: root.editorVm ? root.editorVm.supportPaintSmartFillAngle : 30
+                    brushHeightRange: root.editorVm ? root.editorVm.paintHeightRange : 0.2
+                    gapArea: root.editorVm ? root.editorVm.supportPaintGapArea : 1
+                    paintClippingPosition: root.editorVm ? root.editorVm.paintClippingPosition : 0
+                    activePaintInstanceIndex: root.editorVm ? root.editorVm.activePaintInstanceIndex : -1
+                    paintClipAnchor: root.editorVm ? root.editorVm.paintClipAnchor : Qt.vector4d(0, 0, 0, 0)
                 }
             }
+        }
+    }
+
+    ViewportPaintInput {
+        editorVm: root.editorVm
+        viewport3d: root.assembleViewport
+        enabled: root.visible && !!root.assembleViewport
+    }
+
+    Loader {
+        anchors.fill: assembleViewportHost
+        z: 10
+        active: root.visible && !!root.assembleViewport && root.effectiveGizmoMode === GLViewport.GizmoMmuSegmentation
+        sourceComponent: PreparePaintPanels {
+            editorVm: root.editorVm
+            viewport3d: root.assembleViewport
+            gizmoPanelTopOffset: gizmoStrip.secondRow ? 120 : 64
+        }
+    }
+
+    Loader {
+        anchors.fill: assembleViewportHost
+        z: 10
+        active: root.visible && !!root.assembleViewport && root.effectiveGizmoMode === GLViewport.GizmoMeasure
+        sourceComponent: PrepareMeasureAndMeshPanels {
+            editorVm: root.editorVm
+            viewport3d: root.assembleViewport
+            settingsVm: Backend.settingsViewModel
+            gizmoPanelTopOffset: gizmoStrip.secondRow ? 120 : 64
         }
     }
 
@@ -294,17 +349,41 @@ Item {
         target: root.assembleViewport
         enabled: root.visible && root.assembleViewport !== null
 
-        function onMeasurePickRequested(worldOrigin, worldDirection, pickedSourceIndex, shiftHeld) {
+        function onMeasurePickRequested(worldOrigin, worldDirection, pickedSourceIndex, shiftHeld, row) {
             if (root.editorVm)
-                root.editorVm.pickMeasureFeatureAt(worldOrigin, worldDirection, pickedSourceIndex, shiftHeld)
+                root.editorVm.pickMeasureFeatureAt(worldOrigin, worldDirection, pickedSourceIndex, shiftHeld, row)
         }
         function onMeasureHoverLeft() {
             if (root.editorVm)
                 root.editorVm.clearMeasureReadout()
         }
         function onObjectPickedSource(sourceIndex) {
-            if (root.editorVm)
+            if (!root.editorVm)
+                return
+            if (sourceIndex < 0)
+                root.editorVm.clearObjectSelection()
+            else
                 root.editorVm.selectSourceObject(sourceIndex)
+        }
+        function onObjectPickedInstance(source, row, toggle, drag) {
+            if (root.editorVm)
+                root.editorVm.selectViewportInstance(source, row, toggle, drag)
+        }
+        function onObjectPickedSourceWithModifiers(source, volume, modifiers) {
+            if (root.editorVm && (modifiers & Qt.AltModifier))
+                root.editorVm.selectVolumeBySource(source, volume)
+        }
+        function onBedDragMoveBegin() {
+            if (root.editorVm)
+                root.editorVm.beginGizmoMoveDrag()
+        }
+        function onBedDragMoveRequested(delta) {
+            if (root.editorVm)
+                root.editorVm.applyGizmoMoveDelta(delta.x, delta.y, delta.z)
+        }
+        function onBedDragMoveEnd() {
+            if (root.editorVm)
+                root.editorVm.endGizmoMoveDrag()
         }
         function onContextMenuRequested(targetKind, sourceObjectIndex, volumeIndex, instanceIndex, plateIndex, popupX, popupY) {
             // 5.2 batch 3 (upstream Plater.cpp:14214-14265): the assemble
@@ -360,6 +439,8 @@ Item {
     // settings sidebar.
     AbstractButton {
         id: collapseToggle
+        objectName: "assemblyToggleSidebar"
+        Accessible.name: ToolTip.text
         anchors.top: assembleViewportHost.top
         anchors.topMargin: 6
         anchors.left: assembleViewportHost.left
@@ -382,8 +463,7 @@ Item {
             radius: Theme.radiusSM
             color: collapseToggle.hovered ? root.lightBorder : "transparent"
         }
-        onClicked: if (typeof Backend !== "undefined" && Backend)
-                       Backend.requestToggleSidebar()
+        onClicked: root.sidebarToggleRequested ? root.sidebarToggleRequested() : Backend.requestToggleSidebar()
     }
 
     // ── Canvas overlay: "< 返回" white pill (upstream return toolbar) ──
@@ -465,8 +545,6 @@ Item {
     // Upstream draws the selectable gizmos top-centered on the assemble canvas
     // (GLGizmosManager.cpp:1227-1244); the assemble selectable set is exactly
     // Move/Rotate/Measure/Assembly/MmSegmentation (GLGizmosManager.cpp:64-71).
-    // Move/Rotate/Measure are wired below; the Assembly + MmSegmentation
-    // buttons land when those gizmos ship.
     Rectangle {
         id: gizmoStrip
         anchors.top: assembleViewportHost.top
@@ -515,18 +593,34 @@ Item {
                 cxStyle: CxIconButton.Style.Ghost
                 buttonSize: 36
                 iconSize: 24
+                objectName: "assemblyMeasureButton"
                 iconSource: "qrc:/qml/assets/icons/toolbar_measure.svg"
                 toolTipText: qsTr("测量")
-                selected: root.editorVm && root.editorVm.assemblyMeasureGizmoActive
-                enabled: root.editorVm !== null && root.editorVm !== undefined
-                onClicked: {
-                    if (!root.editorVm)
-                        return
-                    if (root.editorVm.assemblyMeasureGizmoActive)
-                        root.editorVm.deactivateAssemblyMeasureGizmo()
-                    else
-                        root.editorVm.activateAssemblyMeasureGizmo()
-                }
+                selected: root.effectiveGizmoMode === GLViewport.GizmoMeasure
+                enabled: (root.gizmoMask & (1 << GLViewport.GizmoMeasure)) !== 0
+                onClicked: root.setAssembleGizmoIfAvailable(GLViewport.GizmoMeasure)
+            }
+            CxIconButton {
+                objectName: "assemblyToolButton"
+                cxStyle: CxIconButton.Style.Ghost
+                buttonSize: 36
+                iconSize: 24
+                iconSource: "qrc:/qml/assets/icons/toolbar_double_directional_arrow.svg"
+                toolTipText: qsTr("装配测量")
+                selected: root.effectiveGizmoMode === GLViewport.GizmoAssemblyMeasure
+                enabled: (root.gizmoMask & (1 << GLViewport.GizmoAssemblyMeasure)) !== 0
+                onClicked: root.toggleAssemblyMeasure()
+            }
+            CxIconButton {
+                objectName: "assemblyMmuButton"
+                cxStyle: CxIconButton.Style.Ghost
+                buttonSize: 36
+                iconSize: 24
+                iconSource: "qrc:/qml/assets/icons/toolbar_mmu_segmentation.svg"
+                toolTipText: qsTr("多色涂装")
+                selected: root.effectiveGizmoMode === GLViewport.GizmoMmuSegmentation
+                enabled: (root.gizmoMask & (1 << GLViewport.GizmoMmuSegmentation)) !== 0
+                onClicked: root.setAssembleGizmoIfAvailable(GLViewport.GizmoMmuSegmentation)
             }
         }
     }
@@ -544,13 +638,13 @@ Item {
     // (AssemblyMeasureGeometry + EditorViewModel).
     Rectangle {
         id: measurePanel
+        objectName: "assemblyMeasurePanel"
         anchors.top: assembleViewportHost.top
-        anchors.bottom: assembleViewportHost.bottom
+        anchors.bottom: assemblyInfoBox.visible ? assemblyInfoBox.top : assembleViewportHost.bottom
         anchors.right: assembleViewportHost.right
-        // UI-review-helium P1: dodge the AI chat overlay.
-        anchors.rightMargin: Theme.spacingMD + root.rightOverlayWidth
+        anchors.rightMargin: Theme.spacingMD
         anchors.topMargin: gizmoStrip.secondRow ? 120 : 64
-        anchors.bottomMargin: 64
+        anchors.bottomMargin: assemblyInfoBox.visible ? Theme.spacingMD : 64
         width: 220
         visible: root.editorVm && root.editorVm.assemblyMeasureGizmoActive
         color: root.overlaySurface
@@ -559,14 +653,7 @@ Item {
         radius: Theme.radiusMD
         z: 10
 
-        // Selection count from the shared source-object selection (NOTIFY
-        // stateChanged). The per-triangle plane model is future; each selected
-        // volume stands in for one selected plane (EditorViewModel.cpp:3987).
-        readonly property int planeSelectionCount: {
-            if (!root.editorVm || !root.editorVm.assemblyMeasureGizmoActive)
-                return 0
-            return root.editorVm.selectedSourceObjectIndices.length
-        }
+        readonly property int planeSelectionCount: root.editorVm ? root.editorVm.measureFeatureCount : 0
 
         ColumnLayout {
             anchors.fill: parent
@@ -632,11 +719,8 @@ Item {
                         border.color: revertFirst.hovered ? root.revertOrange : root.lightBorder
                     }
                     onClicked: {
-                        // Upstream reset_feature1 (GLGizmoMeasure.cpp:1882).
-                        // Qt6 keeps one shared source selection, so the reset
-                        // clears it (selectSourceObject(-1) clears + emits).
                         if (root.editorVm)
-                            root.editorVm.selectSourceObject(-1)
+                            root.editorVm.clearMeasureReadout()
                     }
                 }
             }
@@ -675,10 +759,8 @@ Item {
                         border.color: revertSecond.hovered ? root.revertOrange : root.lightBorder
                     }
                     onClicked: {
-                        // Upstream reset_feature2 (GLGizmoMeasure.cpp:1908);
-                        // see the row-1 note on the shared-selection reset.
                         if (root.editorVm)
-                            root.editorVm.selectSourceObject(-1)
+                            root.editorVm.clearMeasureSecondFeature()
                     }
                 }
             }
@@ -782,6 +864,7 @@ Item {
                 spacing: Theme.spacingSM
                 AbstractButton {
                     id: panelHelpButton
+                    objectName: "assemblyMeasureHelp"
                     implicitWidth: 24
                     implicitHeight: 24
                     hoverEnabled: true
@@ -808,6 +891,7 @@ Item {
                 CxButton {
                     cxStyle: CxButton.Style.Primary
                     compact: true
+                    objectName: "assemblyMeasureDone"
                     text: qsTr("完成")
                     onClicked: if (root.editorVm) root.editorVm.deactivateAssemblyMeasureGizmo()
                 }
@@ -821,11 +905,13 @@ Item {
     // least two volumes."). Shown floating over the canvas above the
     // Assembly Control bar.
     Label {
-        anchors.bottom: bottomBar.top
+        id: ratioHint
+        objectName: "assemblyRatioHint"
+        anchors.bottom: assemblyInfoBox.visible && assemblyInfoBox.raised ? assemblyInfoBox.top : bottomBar.top
         anchors.horizontalCenter: assembleViewportHost.horizontalCenter
-        // Same capped dodge as the bar below (left edge stays in the viewport).
-        anchors.horizontalCenterOffset: -Math.min(root.rightOverlayWidth / 2,
-                                                  Math.max(0, (assembleViewportHost.width - width) / 2))
+        width: Math.min(implicitWidth, root.canvasWidth - Theme.spacingXL)
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
         anchors.bottomMargin: Theme.spacingMD
         padding: Theme.spacingSM
         visible: root.editorVm && !root.editorVm.assemblyMeasureGizmoActive
@@ -855,7 +941,6 @@ Item {
         anchors.bottomMargin: Theme.insetMD
         anchors.horizontalCenter: assembleViewportHost.horizontalCenter
         objectName: "assemblyBottomBar"
-        anchors.horizontalCenterOffset: -root.rightOverlayWidth / 2
         width: Math.min(controlRow.implicitWidth + 24, Math.max(0, root.canvasWidth - 16))
         height: 38
         radius: Theme.radiusLG
@@ -941,6 +1026,7 @@ Item {
             // pinned-dark text with hover/focus states, like its neighbors.
             AbstractButton {
                 id: resetRatioButton
+                objectName: "assemblyResetRatio"
                 focusPolicy: Qt.StrongFocus
                 hoverEnabled: true
                 activeFocusOnTab: true
@@ -973,11 +1059,12 @@ Item {
     // (dx, dy, dz, volume — EditorViewModel.h:159-160).
     Rectangle {
         id: assemblyInfoBox
+        objectName: "assemblyInfoBox"
         anchors.right: assembleViewportHost.right
         anchors.bottom: assembleViewportHost.bottom
-        // UI-review-helium P1: dodge the AI chat overlay.
-        anchors.rightMargin: Theme.insetMD + root.rightOverlayWidth
-        anchors.bottomMargin: Theme.insetMD
+        anchors.rightMargin: Theme.insetMD
+        readonly property bool raised: x < bottomBar.x + bottomBar.width + Theme.spacingMD
+        anchors.bottomMargin: raised ? bottomBar.anchors.bottomMargin + bottomBar.height + Theme.spacingMD : Theme.insetMD
         width: infoColumn.implicitWidth + 24
         height: infoColumn.implicitHeight + 16
         radius: Theme.radiusLG

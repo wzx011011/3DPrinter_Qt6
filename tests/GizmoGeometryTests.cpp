@@ -13,6 +13,7 @@
 // or re-run cmake configure (the canonical verify script does this).
 
 #include <QtTest>
+#include <QColor>
 #include <QDir>
 #include <QFile>
 #include <QMatrix4x4>
@@ -909,6 +910,19 @@ void GizmoGeometryTests::testPaintStateColorMmuUsesExtruderColorsFor1And2()
   QVERIFY(approx(c[0], 0x44 / 255.f, 0.01f));
   QVERIFY(approx(c[1], 0x88 / 255.f, 0.01f));
   QVERIFY(approx(c[2], 0xcc / 255.f, 0.01f));
+
+  QVariantList extended(33, QStringLiteral("#123456"));
+  for (int id : {5, 17, 32}) {
+    extended[id - 1] = QColor(id * 5, 17, 200).name();
+    GizmoGeometry::resolvePaintStateColor(id, extended, true, c);
+    QVERIFY(approx(c[0], id * 5 / 255.f, 0.001f));
+    QVERIFY(approx(c[1], 17 / 255.f, 0.001f));
+    QVERIFY(approx(c[2], 200 / 255.f, 0.001f));
+  }
+  GizmoGeometry::resolvePaintStateColor(5, palette, true, c);
+  QVERIFY(approx(c[0], 0.7f) && approx(c[1], 0.7f) && approx(c[2], 0.7f));
+  GizmoGeometry::resolvePaintStateColor(33, extended, true, c);
+  QVERIFY(approx(c[0], 0.7f) && approx(c[1], 0.7f) && approx(c[2], 0.7f));
 
   // Support/Seam mode: state 1 = light green, state 2 = light red.
   GizmoGeometry::resolvePaintStateColor(1, palette, /*mmuMode=*/false, c);

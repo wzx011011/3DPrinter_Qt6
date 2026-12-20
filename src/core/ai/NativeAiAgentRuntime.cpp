@@ -41,20 +41,35 @@ bool isGlm54DeepModel(const QString &model)
 
 NativeAiAgentRuntime::NativeAiAgentRuntime(AppToolRegistry *registry, QObject *parent)
     : QObject(parent)
-    , m_registry(registry)
     , m_nam(new QNetworkAccessManager(this))
     , m_cliParser(std::make_unique<AiCliNdjsonParser>())
     , m_sessionId(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
+  setRegistry(registry);
   m_nam->setRedirectPolicy(QNetworkRequest::SameOriginRedirectPolicy);
 }
 
 NativeAiAgentRuntime::~NativeAiAgentRuntime()
 {
-  // In-flight async tool completions (CAD sandbox) must never touch freed
-  // members: flip every liveness flag BEFORE the member teardown begins.
-  invalidatePendingToolCompletions();
   stop();
+}
+
+void NativeAiAgentRuntime::setRegistry(AppToolRegistry *registry)
+{
+  if (m_registry == registry)
+    return;
+  if (m_registry)
+    disconnect(m_registry, &QObject::destroyed, this, &NativeAiAgentRuntime::cancelTurn);
+  if (m_busy)
+    cancelTurn();
+  m_registry = registry;
+  if (registry)
+    connect(registry, &QObject::destroyed, this, &NativeAiAgentRuntime::cancelTurn);
+}
+
+AppToolRegistry *NativeAiAgentRuntime::registry() const
+{
+  return m_registry.data();
 }
 
 void NativeAiAgentRuntime::configure(const Config &config)
@@ -193,6 +208,21 @@ void NativeAiAgentRuntime::stop()
 
 bool NativeAiAgentRuntime::sendMessage(const QString &text)
 {
+  return beginMessage(text, {});
+}
+
+bool NativeAiAgentRuntime::sendVisualMessage(const QString &text, const QList<VisualAttachment> &images)
+{
+  if (images.isEmpty() || isCliProtocol(resolvedProtocol()))
+    return false;
+  for (const auto &image : images)
+    if (image.base64Png.isEmpty())
+      return false;
+  return beginMessage(text, images);
+}
+
+bool NativeAiAgentRuntime::beginMessage(const QString &text, const QList<VisualAttachment> &images)
+{
   const QString trimmed = text.trimmed();
   if (trimmed.isEmpty())
     return false;
@@ -215,9 +245,11 @@ bool NativeAiAgentRuntime::sendMessage(const QString &text)
   // round of the turn shares one request policy (see ThinkingChoice).
   m_activeThinkingChoice = m_thinkingChoice;
   m_turnTimer.restart();
+  const auto token = m_requestToken;
   emit stateChanged();
 
-  dispatchNextModelCall();
+  if (token == m_requestToken)
+    dispatchNextModelCall(images);
   return true;
 }
 
@@ -253,9 +285,7 @@ void NativeAiAgentRuntime::settleCancelledToolCalls()
   m_pendingTools.clear();
   m_pendingToolCursor = 0;
   m_currentToolOutcomes.clear();
-  // Any sandbox still running after a cancelled turn is a stale completion:
-  // drop it at the source (the token guard would reject it anyway).
-  invalidatePendingToolCompletions();
+  m_permissionCurrent = {};
   m_waitingPermission = false;
   m_waitingPermissionCallId = -1;
 }
@@ -282,6 +312,12 @@ void NativeAiAgentRuntime::answerPermission(int callId, bool allow)
     return;
   }
   const ParsedToolCall call = m_pendingTools.at(m_pendingToolCursor);
+  const auto current = std::exchange(m_permissionCurrent, {});
+  const bool stale = !current || !current();
+  if (allow && stale) {
+    completeToolExecution(call, AppToolResult::failure(QStringLiteral("Confirmation target changed")));
+    return;
+  }
   executeToolAndAdvance(call, !allow);
 }
 
@@ -657,7 +693,8 @@ QJsonArray NativeAiAgentRuntime::buildOpenAiMessages() const
   return msgs;
 }
 
-QByteArray NativeAiAgentRuntime::buildRequestPayload(AiApiProtocol proto) const
+QByteArray NativeAiAgentRuntime::buildRequestPayload(
+    AiApiProtocol proto, const QList<VisualAttachment> &images) const
 {
   QJsonObject root;
   root.insert(QStringLiteral("model"), m_config.model);
@@ -720,6 +757,39 @@ QByteArray NativeAiAgentRuntime::buildRequestPayload(AiApiProtocol proto) const
     if (!tools.isEmpty())
       root.insert(QStringLiteral("tools"), tools);
   }
+  if (!images.isEmpty()) {
+    // Decorate the final user message only on the wire. A rejected explicit
+    // image request must never trigger the optional tool-image text retry.
+    m_lastRequestHadImages = false;
+    auto messages = root.take(QStringLiteral("messages")).toArray();
+    auto user = messages.takeAt(messages.size() - 1).toObject();
+    const auto content = user.take(QStringLiteral("content"));
+    auto blocks = content.toArray();
+    const auto appendText = [&blocks](const QString &text) {
+      blocks.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                                {QStringLiteral("text"), text}});
+    };
+    if (content.isString())
+      appendText(content.toString());
+    for (const auto &image : images) {
+      if (!image.label.isEmpty())
+        appendText(image.label);
+      if (proto == AiApiProtocol::Anthropic) {
+        QJsonObject source{{QStringLiteral("type"), QStringLiteral("base64")},
+                           {QStringLiteral("media_type"), QStringLiteral("image/png")},
+                           {QStringLiteral("data"), image.base64Png}};
+        blocks.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("image")},
+                                  {QStringLiteral("source"), source}});
+      } else {
+        QJsonObject url{{QStringLiteral("url"), QStringLiteral("data:image/png;base64,") + image.base64Png}};
+        blocks.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("image_url")},
+                                  {QStringLiteral("image_url"), url}});
+      }
+    }
+    user.insert(QStringLiteral("content"), blocks);
+    messages.append(user);
+    root.insert(QStringLiteral("messages"), messages);
+  }
   return QJsonDocument(root).toJson(QJsonDocument::Compact);
 }
 
@@ -755,12 +825,16 @@ SseStreamCallbacks NativeAiAgentRuntime::streamCallbacksForToken(quint64 token)
                                              int bytes, const QString &preview) {
     if (token != m_requestToken || !m_busy)
       return;
-    emit toolDraftProgress(id, name, bytes, preview);
+    // Names and argument JSON can arrive in separate fragments. Limit raw
+    // previews to known, non-credential-bearing tool streams.
+    const bool show = name == QLatin1String("get_app_state")
+        || name == QLatin1String("cad_build_parametric") || name == QLatin1String("cad_update_params");
+    emit toolDraftProgress(id, name, bytes, show ? preview : QString());
   };
   return callbacks;
 }
 
-void NativeAiAgentRuntime::dispatchNextModelCall()
+void NativeAiAgentRuntime::dispatchNextModelCall(const QList<VisualAttachment> &images)
 {
   if (!m_busy || !m_running)
     return;
@@ -784,6 +858,7 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
     return;
   }
 
+  const auto beforeFeedback = m_requestToken;
   // Immediate live feedback: the activity bar switches to "connecting" the
   // moment a request goes out instead of a silent wait.
   if (m_turnDepth > 1)
@@ -792,8 +867,10 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
   else
     setActivityPhase(QStringLiteral("connecting"), tr("正在连接 AI 服务..."));
 
+  if (!m_busy || beforeFeedback != m_requestToken)
+    return;
   const QUrl url = resolvedEndpointUrl();
-  const QByteArray body = buildRequestPayload(m_activeProtocol);
+  const QByteArray body = buildRequestPayload(m_activeProtocol, images);
 
   QList<QPair<QByteArray, QByteArray>> headers;
   headers.emplace_back(QByteArrayLiteral("Content-Type"), QByteArrayLiteral("application/json"));
@@ -808,8 +885,9 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
   }
 
   const quint64 token = ++m_requestToken;
-  auto onChunk = [this, token](const QByteArray &chunk) {
-    if (token != m_requestToken || !m_busy)
+  const QPointer<NativeAiAgentRuntime> self(this);
+  auto onChunk = [this, self, token](const QByteArray &chunk) {
+    if (!self || token != m_requestToken || !m_busy)
       return;
     if (m_responseFormat == ResponseFormat::Unknown) {
       // Decide once, even when the first chunk contains only whitespace.
@@ -832,14 +910,16 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
     else
       m_openAiParser.feed(chunk, callbacks);
   };
-  auto onFinished = [this, token](int httpStatus, const QString &networkError) {
-    if (token != m_requestToken || !m_busy)
+  auto onFinished = [this, self, token](int httpStatus, const QString &networkError) {
+    if (!self || token != m_requestToken || !m_busy)
       return;
     onStreamCompleted(httpStatus, networkError);
   };
 
   if (m_testSender) {
-    m_activeAbort = m_testSender(url, headers, body, std::move(onChunk), std::move(onFinished));
+    auto abort = m_testSender(url, headers, body, std::move(onChunk), std::move(onFinished));
+    if (self && token == m_requestToken && m_busy)
+      m_activeAbort = std::move(abort);
     return;
   }
 
@@ -876,12 +956,15 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
 void NativeAiAgentRuntime::dispatchCliModelCall()
 {
   m_cliParser->reset();
+  const auto beforeFeedback = m_requestToken;
   if (m_turnDepth > 1)
     setActivityPhase(QStringLiteral("connecting"),
                      tr("第 %1 轮 · 正在分析结果...").arg(m_turnDepth));
   else
     setActivityPhase(QStringLiteral("connecting"), tr("正在调用本机 CLI..."));
 
+  if (!m_busy || beforeFeedback != m_requestToken)
+    return;
   const auto resolved = aiResolveCliExecutable(m_activeProtocol, m_config.baseUrl);
   if (!resolved.ok) {
     emit chatError(QStringLiteral("未找到已登录的本机 %1 CLI：%2")
@@ -893,22 +976,23 @@ void NativeAiAgentRuntime::dispatchCliModelCall()
       m_activeProtocol, resolved.program, m_config.model, buildCliPrompt());
 
   const quint64 token = ++m_requestToken;
-  auto onChunk = [this, token](const QByteArray &chunk) {
-    if (token != m_requestToken || !m_busy)
+  const QPointer<NativeAiAgentRuntime> self(this);
+  auto onChunk = [this, self, token](const QByteArray &chunk) {
+    if (!self || token != m_requestToken || !m_busy)
       return;
     m_cliParser->feed(chunk, streamCallbacksForToken(token));
   };
-  auto onFinished = [this, token](int exitCode, const QString &errorText) {
-    if (token != m_requestToken || !m_busy)
+  auto onFinished = [this, self, token](int exitCode, const QString &errorText) {
+    if (!self || token != m_requestToken || !m_busy)
       return;
     onCliTurnCompleted(exitCode, errorText);
   };
 
-  if (m_testCliRunner) {
-    m_activeAbort = m_testCliRunner(invocation, std::move(onChunk), std::move(onFinished));
-    return;
-  }
-  m_activeAbort = runCliProcess(invocation, std::move(onChunk), std::move(onFinished));
+  auto abort = m_testCliRunner
+      ? m_testCliRunner(invocation, std::move(onChunk), std::move(onFinished))
+      : runCliProcess(invocation, std::move(onChunk), std::move(onFinished));
+  if (self && token == m_requestToken && m_busy)
+    m_activeAbort = std::move(abort);
 }
 
 NativeAiAgentRuntime::AbortCallback NativeAiAgentRuntime::runCliProcess(
@@ -1136,6 +1220,10 @@ void NativeAiAgentRuntime::handleParsedTurn(const SseTurnParseResult &parsed)
   assistantTurn.role = QStringLiteral("assistant");
   assistantTurn.text = parsed.assistantText;
   assistantTurn.toolCalls = parsed.toolCalls;
+  for (auto &call : assistantTurn.toolCalls) {
+    call.input = AppToolRegistry::publicInput(call.name, call.input);
+    call.rawArguments.clear();
+  }
   assistantTurn.thinkingBlocks = parsed.thinkingBlocks;
   if (!assistantTurn.text.isEmpty() || !assistantTurn.toolCalls.isEmpty())
     m_history.append(std::move(assistantTurn));
@@ -1149,17 +1237,6 @@ void NativeAiAgentRuntime::handleParsedTurn(const SseTurnParseResult &parsed)
   m_pendingToolCursor = 0;
   m_currentToolOutcomes.clear();
   processNextPendingTool();
-}
-
-bool NativeAiAgentRuntime::isToolDestructive(const QString &toolName) const
-{
-  if (!m_registry)
-    return false;
-  for (const AppTool &tool : m_registry->tools()) {
-    if (tool.name == toolName)
-      return tool.destructive;
-  }
-  return false;
 }
 
 void NativeAiAgentRuntime::processNextPendingTool()
@@ -1183,15 +1260,20 @@ void NativeAiAgentRuntime::processNextPendingTool()
   const quint64 token = m_requestToken;
   setActivityPhase(QStringLiteral("executing_tool"),
                    tr("正在执行：%1...").arg(friendlyToolLabel(call.name)));
-  emit toolUseStarted(call.id, call.name, call.input);
+  if (token != m_requestToken || !m_busy)
+    return;
+  emit toolUseStarted(call.id, call.name, AppToolRegistry::publicInput(call.name, call.input));
   if (token != m_requestToken || !m_busy)
     return;
 
-  if (isToolDestructive(call.name)) {
+  if (m_registry && m_registry->requiresConfirmation(call.name, call.input)) {
+    QJsonObject details;
+    m_permissionCurrent = m_registry->approvalGuard(call.name, call.input, details);
     m_waitingPermission = true;
     m_waitingPermissionCallId = m_nextPermissionCallId++;
     setActivityPhase(QStringLiteral("waiting_permission"), tr("等待确认操作..."));
-    emit permissionRequested(m_waitingPermissionCallId, call.name, call.input);
+    if (token == m_requestToken && m_busy && m_waitingPermission)
+      emit permissionRequested(m_waitingPermissionCallId, call.name, details);
     return;
   }
 
@@ -1212,10 +1294,12 @@ void NativeAiAgentRuntime::executeToolAndAdvance(const ParsedToolCall &call, boo
     emit toolProgressText(call.id, tr("正在运行参数化沙盒构建几何并渲染四视图..."));
   }
 
+  if (token != m_requestToken || !m_busy)
+    return;
   if (deniedByUser) {
     AppToolResult denied;
     denied.ok = false;
-    denied.error = QStringLiteral("User denied destructive action");
+    denied.error = QStringLiteral("User denied action");
     completeToolExecution(call, denied, QStringLiteral("用户已拒绝此操作"));
     return;
   }
@@ -1228,23 +1312,16 @@ void NativeAiAgentRuntime::executeToolAndAdvance(const ParsedToolCall &call, boo
     return;
   }
 
-  // Async-aware dispatch: tools with an asyncHandler (CAD sandbox) run their
-  // subprocess on a worker thread and call back on the GUI thread later;
-  // every other tool falls back to the synchronous execute() and completes
-  // inline, preserving the exact pre-async call stack. The completion is
-  // double-guarded: the turn token (cancelTurn()/stop() bump it, dropping
-  // stale completions) and a liveness flag (a sandbox finishing after this
-  // runtime was destroyed must not touch freed members).
-  auto alive = std::make_shared<std::atomic_bool>(true);
-  m_activeToolGuards.push_back(alive);
+  // The same guard protects the commit in the tool AND the continuation.
+  // Invalidate synchronously on abort, even before an abort hook can re-enter.
+  const auto active = [self = QPointer(this), token, cursor = m_pendingToolCursor] {
+    return self && self->m_busy && self->m_requestToken == token
+        && self->m_pendingToolCursor == cursor;
+  };
   m_registry->executeAsync(call.name, call.input,
-                           [this, call, token, alive](const AppToolResult &res) {
-                             if (!alive->load(std::memory_order_acquire))
-                               return;
-                             if (token != m_requestToken || !m_busy)
-                               return; // stale completion after cancelTurn()/stop()
+                           [this, call](const AppToolResult &res) {
                              completeToolExecution(call, res);
-                           });
+                           }, active);
 }
 
 void NativeAiAgentRuntime::completeToolExecution(const ParsedToolCall &call,
@@ -1259,7 +1336,7 @@ void NativeAiAgentRuntime::completeToolExecution(const ParsedToolCall &call,
       QJsonDocument(res.toJson()).toJson(QJsonDocument::Compact));
   outcome.isError = !res.ok;
   for (const auto &att : res.imageAttachments)
-    outcome.imageAttachments.append(ConversationTurn::VisualAttachment{att.label, att.base64Png});
+    outcome.imageAttachments.append(VisualAttachment{att.label, att.base64Png});
   const QString displayResult =
       displayResultOverride.isEmpty() ? outcome.contentJson : displayResultOverride;
 
@@ -1274,13 +1351,6 @@ void NativeAiAgentRuntime::completeToolExecution(const ParsedToolCall &call,
     processNextPendingTool();
 }
 
-void NativeAiAgentRuntime::invalidatePendingToolCompletions()
-{
-  for (const auto &guard : m_activeToolGuards)
-    guard->store(false, std::memory_order_release);
-  m_activeToolGuards.clear();
-}
-
 void NativeAiAgentRuntime::finishTurn(bool isError)
 {
   const int elapsed = m_turnTimer.isValid() ? int(m_turnTimer.elapsed()) : 0;
@@ -1288,9 +1358,6 @@ void NativeAiAgentRuntime::finishTurn(bool isError)
   m_turnDepth = 0;
   m_sawThinkingDelta = false;
   m_sawAssistantDelta = false;
-  // The turn is fully settled (tools completed inline or were cancelled):
-  // release the per-tool liveness flags so the vector stays bounded.
-  invalidatePendingToolCompletions();
   // The transport finished (or was aborted); drop any stale abort hook so a
   // later stop()/resetConversation() cannot invoke a dead transport.
   m_activeAbort = nullptr;

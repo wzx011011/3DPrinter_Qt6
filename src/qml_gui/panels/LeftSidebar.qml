@@ -260,6 +260,27 @@ Rectangle {
         Item { id: cellInner; anchors.fill: parent }
     }
 
+    // v2.5.3 B4: the virtual mixed-filament editor (upstream
+    // MixedFilamentDialog.{hpp,cpp}, Plater.cpp:5169-5184
+    // add_mixed_filament / edit_mixed_filament).
+    MixedFilamentHost {
+        id: mixedFilamentDialog
+        configVm: root.configVm
+        editorVm: root.editorVm
+        onSlotCommitted: (slot) => {
+            root.reseedFilamentRows()
+            Qt.callLater(function() {
+                const row = physicalRows.itemAt(slot)
+                if (row) {
+                    filamentList.contentY = Math.max(0, Math.min(row.y, filamentList.contentHeight - filamentList.height))
+                    row.focusPreset()
+                } else {
+                    filamentList.contentY = Math.max(0, filamentList.contentHeight - filamentList.height)
+                }
+            })
+        }
+    }
+
     ColumnLayout {
         id: sidebarContent
         anchors.fill: parent
@@ -633,199 +654,208 @@ Rectangle {
             confirmText: qsTr("继续")
         }
 
-        // v2.5.3 B4: the virtual mixed-filament editor (upstream
-        // MixedFilamentDialog.{hpp,cpp}, Plater.cpp:5169-5184
-        // add_mixed_filament / edit_mixed_filament).
-        MixedFilamentDialog {
-            id: mixedFilamentDialog
-            configVm: root.configVm
-            editorVm: root.editorVm
-            onSlotCommitted: (slot) => {
-                // The slot vector grew (create) or a colour changed (edit);
-                // the row count re-seed and candidates follow stateChanged.
-                root.reseedFilamentRows()
-            }
-        }
+        Flickable {
+            id: filamentList
+            objectName: "filamentList"
+            visible: filamentHeader.expanded
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(filamentRows.implicitHeight, Math.max(108, root.height * 0.30))
+            contentHeight: filamentRows.implicitHeight
+            contentWidth: width
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+            ColumnLayout {
+                id: filamentRows
+                width: filamentList.width - (implicitHeight > filamentList.height ? Theme.spacingMD : 0)
+                spacing: 6
 
-        Repeater {
-            model: Math.max(1, root.filamentRowCount)
+                Repeater {
+                    id: physicalRows
+                    model: Math.max(1, root.filamentRowCount)
 
-            // Reference shotScreen/准备页.png: single-bordered filament combo
-            // bar with inline color chip, plus a clean borderless edit icon
-            // right beside it (zero nested double borders).
-            delegate: RowLayout {
-                id: filamentPixelRow
-                required property int index
-                Layout.fillWidth: true
-                Layout.preferredHeight: 30
-                visible: filamentHeader.expanded
-                spacing: 4
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    radius: Theme.radiusSM
-                    color: Theme.bgElevated
-                    border.width: 1
-                    border.color: filamentRowHover.hovered ? Theme.sidebarAccent : Theme.presetBorder
-                    Behavior on border.color { ColorAnimation { duration: Theme.motionFast; easing.type: Theme.easingStandard } }
-                    HoverHandler { id: filamentRowHover }
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 5
-                        anchors.rightMargin: 2
+                    // Reference shotScreen/准备页.png: single-bordered filament combo
+                    // bar with inline color chip, plus a clean borderless edit icon
+                    // right beside it (zero nested double borders).
+                    delegate: RowLayout {
+                        id: filamentPixelRow
+                        function focusPreset() { filamentCombo.forceActiveFocus() }
+                        required property int index
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 30
+                        visible: filamentHeader.expanded
                         spacing: 4
 
                         Rectangle {
-                            Layout.preferredWidth: 20
-                            Layout.preferredHeight: 20
-                            Layout.alignment: Qt.AlignVCenter
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
                             radius: Theme.radiusSM
-                            color: root.filamentColor(filamentPixelRow.index)
+                            color: Theme.bgElevated
                             border.width: 1
-                            border.color: Qt.lighter(root.filamentColor(filamentPixelRow.index), 1.25)  // style-exempt: dynamic data-color op
+                            border.color: filamentRowHover.hovered ? Theme.sidebarAccent : Theme.presetBorder
+                            Behavior on border.color { ColorAnimation { duration: Theme.motionFast; easing.type: Theme.easingStandard } }
+                            HoverHandler { id: filamentRowHover }
 
-                            Text {
-                                anchors.centerIn: parent
-                                text: String(filamentPixelRow.index + 1)
-                                color: Theme.textOnAccent
-                                font.pixelSize: Theme.fontSizeXS
-                                font.bold: true
-                            }
-
-                            MouseArea {
+                            RowLayout {
                                 anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    filamentColourDialog.targetSlot = filamentPixelRow.index
-                                    filamentColourDialog.selectedColor = root.filamentColor(filamentPixelRow.index)
-                                    filamentColourDialog.open()
+                                anchors.leftMargin: 5
+                                anchors.rightMargin: 2
+                                spacing: 4
+
+                                Rectangle {
+                                    Layout.preferredWidth: 20
+                                    Layout.preferredHeight: 20
+                                    Layout.alignment: Qt.AlignVCenter
+                                    radius: Theme.radiusSM
+                                    color: root.filamentColor(filamentPixelRow.index)
+                                    border.width: 1
+                                    border.color: Qt.lighter(root.filamentColor(filamentPixelRow.index), 1.25)  // style-exempt: dynamic data-color op
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: String(filamentPixelRow.index + 1)
+                                        color: Theme.textOnAccent
+                                        font.pixelSize: Theme.fontSizeXS
+                                        font.bold: true
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            filamentColourDialog.targetSlot = filamentPixelRow.index
+                                            filamentColourDialog.selectedColor = root.filamentColor(filamentPixelRow.index)
+                                            filamentColourDialog.open()
+                                        }
+                                    }
+                                }
+
+                                PresetCombo {
+                                    id: filamentCombo
+                                    objectName: "sidebarFilamentPresets" + filamentPixelRow.index
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    names: root.configVm ? root.configVm.decoratedFilamentPresetNames : []
+                                    selectedPreset: root.configVm && filamentPixelRow.index < root.configVm.filamentSlotTotal
+                                        ? root.configVm.filamentPresetForSlot(filamentPixelRow.index) : ""
+                                    model: names.slice().concat([qsTr("添加或移除耗材"), qsTr("拆解颜色…")])
+                                    onActivated: (i) => {
+                                        if (!root.configVm) return
+                                        if (i >= 0 && i < names.length)
+                                            root.configVm.requestFilamentPresetForSlot(
+                                                filamentPixelRow.index,
+                                                root.configVm.plainPresetName(names[i]))
+                                        else if (i === names.length)
+                                            sidebarWizard.invoke("openForTier", "filament", filamentPixelRow.index)
+                                        else if (i === names.length + 1)
+                                            mixedFilamentDialog.decompose(filamentPixelRow.index)
+                                        restoreSelection()
+                                    }
+                                }
+
+                                Rectangle {
+                                    visible: !!root.configVm
+                                             && root.slotIncompatible(filamentPixelRow.index)
+                                    Layout.preferredWidth: 8
+                                    Layout.preferredHeight: 8
+                                    Layout.rightMargin: 4
+                                    radius: Theme.radiusSM
+                                    color: Theme.statusError
+                                    ToolTip.text: root.configVm?.filamentSlotCompatibilityMessages?.[filamentPixelRow.index] ?? ""
+                                    ToolTip.visible: filamentCompatMA.containsMouse
+                                    MouseArea { id: filamentCompatMA; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+                                }
+
+                                // 多喷头批次 B: per-slot nozzle badge (e.g. "E1 · 0.4").
+                                // The text comes from EditorViewModel's resolved
+                                // plate mapping (filamentNozzleBadges, refreshed on
+                                // plate-map writes and plate switches); empty on
+                                // single-nozzle printers so the row stays clean.
+                                Rectangle {
+                                    readonly property string badgeText: {
+                                        const vm = root.editorVm
+                                        if (!vm) return ""
+                                        const badges = vm.filamentNozzleBadges
+                                        return filamentPixelRow.index < badges.length
+                                               ? String(badges[filamentPixelRow.index]) : ""
+                                    }
+                                    objectName: "filamentNozzleBadge" + filamentPixelRow.index
+                                    visible: badgeText !== ""
+                                    Layout.preferredHeight: 16
+                                    Layout.rightMargin: 4
+                                    radius: Theme.radiusSM
+                                    color: Theme.bgSurface
+                                    border.color: Theme.borderSubtle
+                                    border.width: 1
+                                    implicitWidth: badgeLabel.implicitWidth + 8
+                                    Text {
+                                        id: badgeLabel
+                                        anchors.centerIn: parent
+                                        text: parent.badgeText
+                                        color: Theme.textMuted
+                                        font.pixelSize: Theme.fontSizeXS
+                                    }
+                                    ToolTip.visible: nozzleBadgeHover.containsMouse
+                                    ToolTip.text: qsTr("当前盘解析的喷头分配")
+                                    MouseArea { id: nozzleBadgeHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
                                 }
                             }
                         }
 
-                        PresetCombo {
-                            id: filamentCombo
-                            objectName: "sidebarFilamentPresets" + filamentPixelRow.index
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            names: root.configVm ? root.configVm.decoratedFilamentPresetNames : []
-                            selectedPreset: root.configVm && filamentPixelRow.index < root.configVm.filamentSlotTotal
-                                ? root.configVm.filamentPresetForSlot(filamentPixelRow.index) : ""
-                            model: names.slice().concat([qsTr("添加或移除耗材")])
-                            onActivated: (i) => {
-                                if (!root.configVm) return
-                                if (i >= 0 && i < names.length)
-                                    root.configVm.requestFilamentPresetForSlot(
-                                        filamentPixelRow.index,
-                                        root.configVm.plainPresetName(names[i]))
-                                else if (i === names.length)
-                                    sidebarWizard.invoke("openForTier", "filament", filamentPixelRow.index)
-                                restoreSelection()
+                        // Row tail edit button (upstream menu_filament, borderless outside
+                        // the preset box matching shotScreen/准备页.png). Under the SEMM
+                        // gate it opens the upstream filament action menu
+                        // (Plater.cpp:3740-3760: Edit / Merge with / Delete); without
+                        // the gate it goes straight to the filament settings, like
+                        // upstream's :3752-3760 fallback.
+                        CxIconButton {
+                            objectName: "filamentRowEditButton" + filamentPixelRow.index
+                            buttonSize: 26
+                            iconSize: 15
+                            cxStyle: CxIconButton.Style.Ghost
+                            bareBorder: true
+                            iconSource: "qrc:/qml/assets/icons/orca_edit.svg"
+                            toolTipText: qsTr("点击编辑预设")
+                            onClicked: {
+                                if (!root.configVm)
+                                    return
+                                const row = filamentPixelRow.index
+                                if (root.configVm.filamentActionMenuAvailable && root.filamentRowCount > 1) {
+                                    filamentActionMenu.menuRow = row
+                                    filamentActionMenu.popup()
+                                } else {
+                                    root.editPreset(1, root.configVm.filamentPresetForSlot(row))
+                                }
                             }
                         }
-
-                        Rectangle {
-                            visible: !!root.configVm
-                                     && root.slotIncompatible(filamentPixelRow.index)
-                            Layout.preferredWidth: 8
-                            Layout.preferredHeight: 8
-                            Layout.rightMargin: 4
-                            radius: Theme.radiusSM
-                            color: Theme.statusError
-                            ToolTip.text: root.configVm?.filamentSlotCompatibilityMessages?.[filamentPixelRow.index] ?? ""
-                            ToolTip.visible: filamentCompatMA.containsMouse
-                            MouseArea { id: filamentCompatMA; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
-                        }
-
-                        // 多喷头批次 B: per-slot nozzle badge (e.g. "E1 · 0.4").
-                        // The text comes from EditorViewModel's resolved
-                        // plate mapping (filamentNozzleBadges, refreshed on
-                        // plate-map writes and plate switches); empty on
-                        // single-nozzle printers so the row stays clean.
-                        Rectangle {
-                            readonly property string badgeText: {
-                                const vm = root.editorVm
-                                if (!vm) return ""
-                                const badges = vm.filamentNozzleBadges
-                                return filamentPixelRow.index < badges.length
-                                       ? String(badges[filamentPixelRow.index]) : ""
-                            }
-                            objectName: "filamentNozzleBadge" + filamentPixelRow.index
-                            visible: badgeText !== ""
-                            Layout.preferredHeight: 16
-                            Layout.rightMargin: 4
-                            radius: Theme.radiusSM
-                            color: Theme.bgSurface
-                            border.color: Theme.borderSubtle
-                            border.width: 1
-                            implicitWidth: badgeLabel.implicitWidth + 8
-                            Text {
-                                id: badgeLabel
-                                anchors.centerIn: parent
-                                text: parent.badgeText
-                                color: Theme.textMuted
-                                font.pixelSize: Theme.fontSizeXS
-                            }
-                            ToolTip.visible: nozzleBadgeHover.containsMouse
-                            ToolTip.text: qsTr("当前盘解析的喷头分配")
-                            MouseArea { id: nozzleBadgeHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+                        CxIconButton {
+                            buttonSize: 24
+                            iconSize: 14
+                            cxStyle: CxIconButton.Style.Ghost
+                            bareBorder: true
+                            visible: root.filamentRowCount > 1
+                            iconSource: "qrc:/qml/assets/icons/orca_delete_filament.svg"
+                            toolTipText: qsTr("删除该耗材槽位")
+                            onClicked: root.confirmFilamentSlotRemoval(filamentPixelRow.index, -1)
                         }
                     }
                 }
 
-                // Row tail edit button (upstream menu_filament, borderless outside
-                // the preset box matching shotScreen/准备页.png). Under the SEMM
-                // gate it opens the upstream filament action menu
-                // (Plater.cpp:3740-3760: Edit / Merge with / Delete); without
-                // the gate it goes straight to the filament settings, like
-                // upstream's :3752-3760 fallback.
-                CxIconButton {
-                    objectName: "filamentRowEditButton" + filamentPixelRow.index
-                    buttonSize: 26
-                    iconSize: 15
-                    cxStyle: CxIconButton.Style.Ghost
-                    bareBorder: true
-                    iconSource: "qrc:/qml/assets/icons/orca_edit.svg"
-                    toolTipText: qsTr("点击编辑预设")
-                    onClicked: {
-                        if (!root.configVm)
-                            return
-                        const row = filamentPixelRow.index
-                        if (root.configVm.filamentActionMenuAvailable && root.filamentRowCount > 1) {
-                            filamentActionMenu.menuRow = row
-                            filamentActionMenu.popup()
-                        } else {
-                            root.editPreset(1, root.configVm.filamentPresetForSlot(row))
-                        }
-                    }
-                }
-                CxIconButton {
-                    buttonSize: 24
-                    iconSize: 14
-                    cxStyle: CxIconButton.Style.Ghost
-                    bareBorder: true
-                    visible: root.filamentRowCount > 1
-                    iconSource: "qrc:/qml/assets/icons/orca_delete_filament.svg"
-                    toolTipText: qsTr("删除该耗材槽位")
-                    onClicked: root.confirmFilamentSlotRemoval(filamentPixelRow.index, -1)
+                // ── v2.5.3 B4 (混色): mixed-filament section (upstream
+                //    update_mixed_filament_list, Plater.cpp:4335-4560). The rows,
+                //    swatches and broken indicators live in the dedicated
+                //    MixedFilamentSection component; this file only wires the
+                //    entries into the shared dialog + removal guard.
+                MixedFilamentSection {
+                    Layout.fillWidth: true
+                    configVm: root.configVm
+                    editorVm: root.editorVm
+                    onEditRequested: (slot) => mixedFilamentDialog.openFor(slot)
+                    onCreateRequested: () => mixedFilamentDialog.openFor(-1)
+                    onRemovalRequested: (slot) => root.confirmFilamentSlotRemoval(slot, -1)
                 }
             }
-        }
-
-        // ── v2.5.3 B4 (混色): mixed-filament section (upstream
-        //    update_mixed_filament_list, Plater.cpp:4335-4560). The rows,
-        //    swatches and broken indicators live in the dedicated
-        //    MixedFilamentSection component; this file only wires the
-        //    entries into the shared dialog + removal guard.
-        MixedFilamentSection {
-            configVm: root.configVm
-            editorVm: root.editorVm
-            onEditRequested: (slot) => mixedFilamentDialog.openFor(slot)
-            onCreateRequested: () => mixedFilamentDialog.openFor(-1)
-            onRemovalRequested: (slot) => root.confirmFilamentSlotRemoval(slot, -1)
         }
 
         // ── 工艺 title band: process icon + Global/Objects pills +
@@ -1818,8 +1848,7 @@ Rectangle {
     // Upstream filament action menu (Plater.cpp:3740-3760 +
     // MenuFactory::create_filament_action_menu, GUI_Factories.cpp:1906-1956):
     // Edit / Merge with (every other slot, labelled by its preset) / Delete
-    // at the end against accidental clicks. Decompose Color has no OWzx
-    // counterpart and stays out.
+    // at the end against accidental clicks.
     CxMenu {
         id: filamentActionMenu
         objectName: "filamentActionMenu"
@@ -1832,6 +1861,11 @@ Rectangle {
                     return
                 root.editPreset(1, root.configVm.filamentPresetForSlot(filamentActionMenu.menuRow))
             }
+        }
+        CxMenuItem {
+            objectName: "decomposeFilamentColor"
+            text: qsTr("拆解颜色…")
+            onTriggered: mixedFilamentDialog.decompose(filamentActionMenu.menuRow)
         }
         CxMenu {
             id: mergeWithMenu

@@ -97,7 +97,7 @@ Rectangle {
                            : (root.isAvailable ? Theme.statusSuccess : Theme.textDisabled)
                     // 呼吸提示：忙碌时状态点轻微脉动，静置时保持不透明。
                     SequentialAnimation on opacity {
-                        running: root.isBusy
+                        running: root.isBusy && headerStatusDot.visible && !Theme.reducedMotion
                         loops: Animation.Infinite
                         NumberAnimation { from: 1.0; to: 0.35; duration: 900; easing.type: Easing.InOutSine }
                         NumberAnimation { from: 0.35; to: 1.0; duration: 900; easing.type: Easing.InOutSine }
@@ -626,7 +626,7 @@ Rectangle {
             radius: Theme.radiusSM
             color: Theme.accent
             opacity: resizeMa.pressed ? 0.9 : (resizeMa.containsMouse ? 0.5 : 0)
-            Behavior on opacity { NumberAnimation { duration: 120 } }
+            Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
         }
 
         // Small centered drag grip pill.
@@ -637,7 +637,7 @@ Rectangle {
             radius: Theme.radiusSM
             color: Theme.accent
             opacity: resizeMa.pressed ? 1 : (resizeMa.containsMouse ? 0.75 : 0)
-            Behavior on opacity { NumberAnimation { duration: 120 } }
+            Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
         }
 
         MouseArea {

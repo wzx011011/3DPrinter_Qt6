@@ -1,7 +1,10 @@
 #include <libslic3r/Model.hpp>
 #include "core/services/VibePartEdit.h"
+#include "core/services/VibeMeshRepair.h"
 #include "core/services/CadQuadViewRenderer.h"
 #include "core/services/ProjectService.h"
+#include "core/services/project/HistoryIdentity.h"
+#include "core/services/UndoCommands.h"
 #include "core/services/UndoRedoManager.h"
 #include "core/viewmodels/EditorViewModel.h"
 #include <QCoreApplication>
@@ -23,14 +26,8 @@ Volume *at(ProjectService *p, int obj, int vol)
 // includes that ID. Allocate one identity for the new mesh on the GUI thread
 // and replay the corresponding ID in both directions. Config and annotation
 // objects are unchanged and keep their own identities.
-struct GeometryIdentity final : Slic3r::ObjectBase {
-  GeometryIdentity() = default;
-  explicit GeometryIdentity(const Volume &v) : ObjectBase(v.id()) {}
-  void restore(Volume &v) const { v.ObjectBase::operator=(*this); }
-};
-
 struct PartState {
-  GeometryIdentity identity;
+  HistoryIdentity identity;
   PartMesh mesh, hull;
   std::string name;
   Volume::Source source;
@@ -38,16 +35,20 @@ struct PartState {
 
 // Swap only the geometry and its provenance. Keep the local transformation,
 // per-volume print settings, instance poses and every sibling mesh intact.
-class PartCommand final : public QUndoCommand
+class PartCommand final : public PlateScopedEditCommand
 {
 public:
   PartCommand(ProjectService *p, EditorViewModel *e, const PartTarget &target,
               const PartPreview &preview, Volume *v)
-    : QUndoCommand(QStringLiteral("Vibe 3D")), project(p), editor(e),
+    : PlateScopedEditCommand(QStringLiteral("Vibe 3D")), project(p), editor(e),
       object(target.object), volume(target.volume), host(p->undoObjectId(object)),
-      before{GeometryIdentity(*v), target.selected.mesh, v->get_convex_hull_shared_ptr_if_ready(), v->name, v->source},
+      before{HistoryIdentity(*v), target.selected.mesh, v->get_convex_hull_shared_ptr_if_ready(), v->name, v->source},
       after{{}, preview.replacement, {}, preview.name.toStdString(), {}}
-  {}
+  {
+    // Registration survives later edits in the same frame, but carries no
+    // external source file or temporary sandbox path into the project.
+    after.source.preserve_local_frame = before.source.preserve_local_frame || preview.preserveLocalFrame;
+  }
 
   void undo() override { change(after, before); }
   void redo() override { change(before, after); }
@@ -56,7 +57,13 @@ private:
   void change(const PartState &from, const PartState &to)
   {
     auto *v = at(project, object, volume);
-    if (!v || host != project->undoObjectId(object) || v->mesh_ptr() != from.mesh) {
+    // An undo snapshot can reconstruct the same geometry at a different
+    // address. Match both identities first. Compare the actual topology
+    // only when the immutable handle changed (e.g. a full snapshot load).
+    if (!v || host != project->undoObjectId(object) || v->id() != from.identity.id()
+        || (v->mesh_ptr() != from.mesh
+            && (v->mesh().its.vertices != from.mesh->its.vertices
+                || v->mesh().its.indices != from.mesh->its.indices))) {
       setObsolete(true);
       return;
     }
@@ -146,6 +153,16 @@ QString PartTarget::dimensions() const
   return QStringLiteral("%1 × %2 × %3 mm").arg(s.x(),0,'f',2).arg(s.y(),0,'f',2).arg(s.z(),0,'f',2);
 }
 
+QString orbitTarget(const PartTarget &target, double yaw, double pitch, SurfaceView &map)
+{
+  indexed_triangle_set scene;
+  for (const auto &frame : target.others)
+    appendMesh(scene, frame);
+  const size_t first = scene.indices.size();
+  appendMesh(scene, target.selected);
+  return renderOrbitView(scene, first, yaw, pitch, map);
+}
+
 QStringList previewTarget(const PartTarget &t, QVector<SurfaceView> *maps)
 {
   indexed_triangle_set scene;
@@ -176,10 +193,10 @@ PartPreview previewPart(const PartTarget &t, const QString &path, const QString 
   }
   if (fit == Fit::Center)
     candidate->translate((t.selected.mesh->center() - candidate->center()).cast<float>());
-  for (const auto &v : candidate->its.vertices)
-    if (!v.allFinite())
-      return invalid();
-  return comparePart(t, candidate, name);
+  if (!validEditSolid(*candidate)) return invalid();
+  result = comparePart(t, candidate, name);
+  result.preserveLocalFrame = fit == Fit::Original;
+  return result;
 }
 
 PartPreview comparePart(const PartTarget &t, PartMesh candidate, const QString &name)

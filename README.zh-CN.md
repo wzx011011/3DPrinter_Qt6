@@ -4,7 +4,7 @@
 
 # EmberSlice（烬切）
 
-**原生 Qt 6.12 + QRhi（Metal / D3D11）桌面 3D 打印切片软件，内置双引擎 AI 参数化建模沙箱，并对 OrcaSlicer `libslic3r` 拥有经刀路等效校验的切片提速。**
+**基于 OrcaSlicer `libslic3r` 的原生 Qt 6.12 桌面切片软件，在 macOS 上提供 Metal 渲染和双引擎 AI 辅助建模。**
 
 [![Qt](https://img.shields.io/badge/Qt-6.12-D97757?logo=qt&logoColor=white)](#架构)
 [![Graphics](https://img.shields.io/badge/QRhi-Metal%20%7C%20D3D11-475569)](#架构)
@@ -26,7 +26,7 @@
 
 ---
 
-EmberSlice（烬切）以久经验证的 **OrcaSlicer `v2.5.3`（`libslic3r`）** 切片内核为基础——上游钉死在 `40c05129`，并叠加我们自研的补丁系列提速——配以 **100% 原生 Qt 6.12 / QML / QRhi** 前端（macOS 走原生 **Metal**，Windows 走 **D3D11**）、**双引擎 AI 参数化建模沙箱**（build123d + Three.js/Manifold3D），以及带 **125 个所见即所得工具**的**进程内 C++ AI 代理**。不依赖 Python 附属进程、不内嵌浏览器、不经过 OpenGL 兼容层。
+EmberSlice（烬切）以久经验证的 **OrcaSlicer `v2.5.3`（`libslic3r`）** 切片内核为基础——上游钉死在 `40c05129`，并叠加我们自研的补丁系列提速——配以 **100% 原生 Qt 6.12 / QML / QRhi** 前端（macOS 走原生 **Metal**，Windows 走 **D3D11**）、**双引擎 AI 参数化建模沙箱**（build123d + Three.js/Manifold3D），以及带 **125 个所见即所得工具**的**进程内 C++ AI 代理**。macOS 的两个建模引擎分别在隔离的 Python 和 Node.js 进程中运行。
 
 本 README 中的每一个数字都可回溯到仓库内留档的实测记录——数据来源、硬件和方法见[实测性能](#实测性能)。
 
@@ -42,7 +42,7 @@ EmberSlice（烬切）以久经验证的 **OrcaSlicer `v2.5.3`（`libslic3r`）*
 - **并行 Binned-SAH BVH 拾取**，`mmap` + TBB 64 桶二进制 STL/3MF 导入。
 - **大模型表现**（500 万面 STL，安装版 DMG，仅限该机该模型）：导入到几何就绪 **0.586 秒**（三轮中位数），GUI 最长帧间隔 **25 毫秒**（中位数），退出时 RSS 约 **1.6 GiB**——见 [MAC-05](tests/README.md#mac-05-法线模型尺寸和安装版对照)。
 - **烬切主题**：陶土橙 `#D97757` 主色贯穿暖炭黑（深色）与暖羊皮白（浅色）双主题，246 枚工具栏/侧栏/激活态图标全部重绘。
-- **6 种界面语言**：`zh_CN`、`en`、`ja`、`ko`、`de`、`fr`——全部用户可见文案经六语严格审计（发布门禁 3,925/3,925）。
+- **6 种界面语言**：`zh_CN`、`en`、`ja`、`ko`、`de`、`fr`。
 - **6-DOF 穿越机相机**：支持压弯 Roll 与广角 FOV，经 60 fps Metal 录屏验证。
 
 ### 双引擎 AI 参数化建模与进程内切片代理
@@ -66,7 +66,7 @@ EmberSlice（烬切）以久经验证的 **OrcaSlicer `v2.5.3`（`libslic3r`）*
 - **本机官方 CLI 后端——零 API Key**：不走 HTTP 密钥时，代理可以直接驱动本机已登录的官方 CLI——**Codex CLI**（`codex exec --json`）、**Claude Code CLI**（`claude -p --output-format stream-json --verbose`）与 **Antigravity CLI**（`agy -p --output-format stream-json`）——只使用其文档化的公开流式接口。CLI 回合经确定性工具调用封装，与 HTTP 回合抵达完全相同的工具注册表和权限门禁（`AiCliAdapter`）。
 - **四层实时过程 UI，极限负载加固**：可折叠的流式思考卡片、带 KB 进度与尾部预览的工具脚本起草卡片、带计时器的底部活动栏，实时呈现每个回合。流式增量经 50 ms 定时器合并（约 20 Hz 上限，每个回合边界无损落盘），终结 O(N²) 字形整形；`DelegateChooser` 单卡片行把每行转录实例化的 QML 对象从 50 个降到 3–16 个（约减 83%）。
 - **模块化 AI 技术栈**：SSE 解码（`AiSseParsers`）、CLI 传输（`AiCliAdapter`）、系统提示词（`AiSystemPrompt`）与领域工具单元（`AiSceneTools` / `AiPresetSliceTools` / `AiCadTools`）各自独立；`CadSandboxRunner` + `CadProjectPersistence` 支撑 CAD 闭环，五个单卡片组件（`panels/chat/Ai*.qml`）支撑聊天界面。
-- **125 个所见即所得的进程内工具**（`AppToolRegistry`）：选择、变换、排版、预设、切片、导出——破坏性操作必须在聊天里确认。全部在应用进程内运行：无 Python 附属进程，无 WebEngine。
+- **125 个所见即所得的进程内工具**（`AppToolRegistry`）：选择、变换、排版、预设、切片、导出——破坏性操作必须在聊天里确认。
 
 ### 多品牌局域网打印与诚实的 Orca 互通
 
@@ -90,13 +90,13 @@ Release 构建在 QRhi **Metal**（Apple Silicon）上的真实画面，烬切�
 <a id="实测性能"></a>
 ## 实测性能
 
-与**官方 OrcaSlicer 2.5.3** 的同机双端 CLI 对标——三轮交替串行、无预热，两端切片同一份固定摆放的单盘 3MF（Apple M6、macOS 27.0、16 GiB、Release 构建，2026-12-17，引擎补丁 `0028`/`0029` 合入后）。**只有刀路校验等效的场景才计算倍率**；分轮原始 JSON 留档在文档旁路。
+与**官方 OrcaSlicer 2.5.3** 的同机双端 CLI 对标——三轮交替串行、无预热，两端切片同一份固定摆放的单盘 3MF（Apple M6、macOS 27.0、16 GiB、Release 构建，2026-12-17，引擎补丁 `0028`/`0029` 合入后）。 计时从进程启动到导出退出。原始 JSON 保存在本机。
 
 | 场景 | EmberSlice CLI | OrcaSlicer 2.5.3 CLI | 提速 | 刀路等效性 | 峰值内存（Ember / Orca） |
 |---|---:|---:|---:|---|---|
-| 40 万面球体 · 500 层 | **949.2 ms**（三轮最小） | 1,924.7 ms | **2.03×** | ✅ 334,155 条机器指令 0 差异 | **421** / 576 MiB |
+| 40 万面球体 · 500 层 | **949.2 ms**（三轮最小） | 1,924.7 ms | **2.03×** | 机器指令序列和 M73 数值序列分别一致，M73 插入位置不同 | **421** / 576 MiB |
 | 悬挑塔 · 500 层含支撑 | **959.5 ms**（三轮最小） | 1,749.3 ms | **1.82×** | ✅ `executable_sequence_equal=True` | **498** / 572 MiB |
-| 200 万面网格 · 20 岛屿 · 90 层 | **2,959.6 ms**（中位数） | 3,608.6 ms（中位数） | **1.22×** | ✅ 694,372 = 694,372 条可执行指令（24 处 M73/元信息行不同） | — |
+| 200 万面网格 · 20 岛屿 · 90 层 | **2,959.6 ms**（中位数） | 3,608.6 ms（中位数） | — | 两端各 694,372 条指令，24 处差异未归类 | — |
 
 补充单端场景（同机，EmberSlice CLI）：
 
@@ -107,10 +107,10 @@ Release 构建在 QRhi **Metal**（Apple Silicon）上的真实画面，烬切�
 
 ### 方法与诚实说明
 
-- **数据来源**：完整测量边界、分轮数据与验证流程见 [`docs/performance-comparison.md`](docs/performance-comparison.md)（双端 CLI）与 [`docs/perf-baseline.md`](docs/perf-baseline.md)（同机基线）。大模型 GUI 数据来自安装版 DMG 对照，见 [`tests/README.md` · MAC-05](tests/README.md#mac-05-法线模型尺寸和安装版对照)——仅覆盖该机该球体。
-- **计数规则**：只有两端都产出可解析 G-code、生效参数等价且指令序列校验通过时才发布倍率。存在差异的场景（如接缝/空移路径）保留耗时但**不给倍率**。
-- **历史诚实**：补丁 `0028`/`0029` 落地前（2026-12-15 基线），40 万面球体上 EmberSlice 曾*略慢*于官方 OrcaSlicer（约 0.95×）。上表提速是当前构建的属性，在补丁合入后重新实测。
-- **适用范围**：所有数字均为单机（Apple M6）结果。可通过文档化的基准入口复现，不是编造的实验室数字——在你的硬件上会有差异。
+- [对标方法](docs/performance-comparison.md)与[同机基线](docs/perf-baseline.md)说明历史测试的条件。
+- 计算倍率要求生效参数等价、机器指令序列一致、M73 进度值依次相同。M73 插入位置可以不同。
+- 这些数字仅描述 12 月 17 日在一台 Mac 上测得的版本。其他模型和版本的结果需要分别验证。
+- [PR #18103 的四组支撑用例与实测数据](https://github.com/OrcaSlicer/OrcaSlicer/pull/18103#issuecomment-7890791797)单独衡量了本地构建中支撑网格改动的影响。
 
 <a id="架构"></a>
 ## 架构
@@ -176,11 +176,11 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure -E '^Visual
 ./build/owzx-cli --load model.stl --arrange --slice --output-dir out/
 ```
 
-打包自包含 DMG（本地临时签名——**未经**公证，见[当前状态与路线图](#诚实状态与路线图)）：
+本机试用请参阅 [macOS 打包与复验](docs/macos-release.md)。临签镜像未经公证，Gatekeeper 可能拦截。
 
 ```sh
 python3 -B tests/perf/test_mac_bundle.py
-bash scripts/package_mac_bundle.sh build   # → build/EmberSlice-macos-arm64.dmg
+bash scripts/package_mac_bundle.sh --adhoc build
 ```
 
 ### Windows
@@ -215,17 +215,17 @@ python3 scripts/perf/gen_benchmark_models.py build/perf_models
 <a id="诚实状态与路线图"></a>
 ## 诚实状态与路线图
 
-**当前已验证可用**（证据链接见 [`docs/源码对照迁移任务追踪.md`](docs/源码对照迁移任务追踪.md)，MAC-77 → MAC-81）：
+**macOS 验证记录** · [各阶段证据](docs/源码对照迁移任务追踪.md)
 
 - 完整离线切片栈：多盘工程、支撑、逐对象设置、高度范围、校准全家桶（回抽 / 压力提前 / 流量 / 输入整形 / 温度塔）、撤销重做、崩溃恢复、工程保存重开、无头 CLI。
 - 双引擎 AI 参数化建模，含 VLM 自检、参数滑块、时间轴 HUD 与 `.3mf` 持久化；本机官方 CLI 后端（Codex / Claude Code / Antigravity）与合并流式增量的实时聊天 UI。
 - 12/17 PrintHost 协议（回环验证）、通用 Klipper/Moonraker 发现 + 摄像头探测、与 OrcaSlicer 的预设互通、SMB/exFAT 原子导出。
-- MAC-81 发布门禁：30/30 CTest 套件（1,417 项 QtTest，0 失败 / 0 跳过）、CAD 沙箱 11/11、六语严格审计 3,925/3,925、PerfBench 零回归、DMG 隔离安装验证（SHA-256 校验的 `EmberSlice-macos-arm64.dmg`，283 个 arm64 Mach-O，离线 CLI 全链路）。
+- RC-07 在 macOS 上通过 54/54 套离屏 CTest，未运行 Windows 视觉基线。该临签镜像通过隔离安装、工程重开与 20 mm 方块 GUI/CLI 导出指令一致性验证。
 
 **暂缓 / 已知限制**：
 
-- **Windows 宿主与 D3D11 对等**——QRhi 的 D3D11 后端路径存在，但 Windows 适配、门禁与验收已暂停；像素基线在 Windows 采集，当前构建未重新校验。
-- **正式 Apple 签名与公证**——当前 DMG 为临时签名；Gatekeeper 会告警，属预期。公证待付费 Apple Developer 账号。
+- **Windows** · 安装流程和 D3D11 仍需 Windows 验收。当前缺少系统级隔离，Windows 会拒绝执行 CAD 脚本。
+- **macOS 分发** · 试用镜像采用临时签名。Developer ID 签名和 Apple 公证尚未完成。
 - **真机打印验证**——PrintHost 客户端已通过回环测试；等待硬件到位后在实体社区打印机上做固件级联调。
 - **专有云通道**——Bambu 云/设备绑定、OTA 与 SLA 树脂管线不在范围内；隐藏的入口没有后端支撑，不作为功能宣传。
 - 12 个协议之外的局域网协议覆盖；多机任务聚合与批量发送。

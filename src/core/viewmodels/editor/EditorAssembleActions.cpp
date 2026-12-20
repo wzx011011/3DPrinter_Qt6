@@ -12,8 +12,11 @@
 // by Plater::set_selected_visible does not restore hiddenness).
 
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
-#include "core/services/CadParametricService.h"
 #include "core/model/PartPlateGridLayout.h"
+#include "core/services/CadParametricService.h"
+#include "core/viewmodels/editor/CadTimelinePreview.h"
+
+#include <QSignalBlocker>
 
 #include <limits>
 #include <optional>
@@ -108,6 +111,11 @@ void EditorViewModel::setSelectedAssembleVisible(bool visible)
 
 void EditorViewModel::bindCadParametricService(OWzx::CadParametricService *cad)
 {
+  if (m_cadTimeline) {
+    m_cadTimeline->clear();
+    delete m_cadTimeline;
+    m_cadTimeline = nullptr;
+  }
   for (const QMetaObject::Connection &conn : std::as_const(m_cadConnections))
     disconnect(conn);
   m_cadConnections.clear();
@@ -136,36 +144,18 @@ void EditorViewModel::bindCadParametricService(OWzx::CadParametricService *cad)
   m_cadConnections.append(connect(
       cad, &OWzx::CadParametricService::asyncBuildCompleted, this,
       [this, cad](const QString &cadId, const OWzx::CadBuildResult &res) {
-        // 拒绝失效请求：resolveObjectIndex 只认登记时的 stableId（删除后
-        // 同名替换不重绑）；产物临时文件被清时也不落笔。
-        if (res.stlPath.isEmpty() || !QFileInfo::exists(res.stlPath))
+        if (res.canCommit && !res.canCommit())
           return;
         if (const auto rec = cad->recordByCadId(cadId))
           if (const int idx = cad->resolveObjectIndex(*rec); idx >= 0)
             applyCadParametricMeshUpdate(idx, res.stlPath, cadId, cad, res);
       }));
 
-  m_cadConnections.append(connect(
-      cad, &OWzx::CadParametricService::timelineStepMeshRequested, this,
-      [this](int objectIndex, const QString &stlPath) {
-        applyCadTimelinePreviewMesh(objectIndex, stlPath);
-      }));
-}
-
-bool EditorViewModel::applyCadTimelinePreviewMesh(int objectIndex,
-                                                  const QString &stlPath)
-{
-  if (!projectService_ || objectIndex < 0
-      || objectIndex >= projectService_->modelCount() || stlPath.isEmpty())
-    return false;
-
-  if (!projectService_->replaceVolume(objectIndex, 0, stlPath))
-    return false;
-  projectService_->dropObjectToBed(objectIndex);
-
-  rebuildObjectEntriesFromService();
-  refreshMeshCacheAndFitHint();
-  return true;
+  m_cadConnections.append(connect(cad, &QObject::destroyed, this, [this] {
+    m_cadParametricService = nullptr;
+    m_cadStagingService = nullptr;
+  }));
+  m_cadTimeline = new OWzx::CadTimelinePreview(*this, *cad);
 }
 
 int EditorViewModel::importCadParametricModel(const QString &stlPath,
@@ -369,53 +359,65 @@ bool EditorViewModel::applyCadParametricMeshUpdate(
     OWzx::CadParametricService *cadService,
     const OWzx::CadBuildResult &buildResult)
 {
-  if (!projectService_ || !cadService || objectIndex < 0
-      || objectIndex >= projectService_->modelCount())
+  if (!projectService_ || !cadService || cadService->projectService() != projectService_
+      || objectIndex < 0 || objectIndex >= projectService_->modelCount()
+      || stlPath != buildResult.stlPath || (!buildResult.cadId.isEmpty() && buildResult.cadId != cadId))
     return false;
 
+  const QPointer<EditorViewModel> self(this);
+  const QPointer<OWzx::CadParametricService> service(cadService);
+  const auto epoch = service->projectEpoch();
   cadService->ensureFinalGeometryActive();
-
-  const auto beforeRecordOpt = cadService->recordByCadId(cadId);
-  if (!beforeRecordOpt.has_value())
+  if (!self || !service || service->projectEpoch() != epoch
+      || (buildResult.canCommit && !buildResult.canCommit()))
     return false;
-  const OWzx::CadParametricRecord beforeRecord = *beforeRecordOpt;
-  // 拒绝失效写入：只允许把重建写回登记时的那个逻辑对象（undoObjectId 是
-  // 撤销深恢复后仍稳定的身份）。删除原件后新来的同名对象绝不能顶替绑定，
-  // 否则参数化重建会覆盖无关网格。
-  const quint64 stableId = projectService_->undoObjectId(objectIndex);
-  if (beforeRecord.stableId != 0 && stableId != beforeRecord.stableId)
+
+  const auto before = service->recordByCadId(cadId);
+  if (!before || !before->stableId || projectService_->undoObjectId(objectIndex) != before->stableId
+      || projectService_->objectVolumeType(objectIndex, 0) != int(ProjectVolumeType::ModelPart))
   {
     statusText_ = tr("参数化模型已失效：原对象已删除或被同名对象替换");
     emit stateChanged();
     return false;
   }
-  const QByteArray beforeMesh = projectService_->captureObjectMeshSnapshot(objectIndex);
 
-  if (!projectService_->replaceVolume(objectIndex, 0, stlPath))
+  auto prepared = buildResult;
+  if (!prepared.prepareEdit())
+    return false;
+  CadParametricUpdateCommand::State original(*projectService_, objectIndex, *before);
+  if (!original.mesh)
+    return false;
   {
-    statusText_ = projectService_->lastError();
-    emit stateChanged();
+    // Publish a single consistent document. A synchronous projectChanged
+    // observer must never save the new mesh with the old parameters.
+    const QSignalBlocker block(projectService_);
+    if (!projectService_->restoreVolumeMeshHandleExact(objectIndex, 0, prepared.editMesh, original.state))
+      return false;
+    if (!projectService_->dropObjectToBed(objectIndex)) {
+      projectService_->restoreVolumeMeshHandleExact(objectIndex, 0, original.mesh, original.state);
+      return false;
+    }
+  }
+  if (!service->updateRecordFromBuild(cadId, prepared, before->stableId, objectIndex)) {
+    const QSignalBlocker block(projectService_);
+    projectService_->restoreVolumeMeshHandleExact(objectIndex, 0, original.mesh, original.state);
     return false;
   }
-  projectService_->dropObjectToBed(objectIndex);
-
-  if (!cadService->updateRecordFromBuild(cadId, buildResult, stableId, objectIndex))
+  if (!self || !service || service->projectEpoch() != epoch
+      || projectService_->volumeMeshTriangleMesh(objectIndex, 0) != prepared.editMesh)
     return false;
-
-  const auto afterRecordOpt = cadService->recordByCadId(cadId);
-  const QByteArray afterMesh = projectService_->captureObjectMeshSnapshot(objectIndex);
-  if (m_undoManager && !beforeMesh.isEmpty() && !afterMesh.isEmpty()
-      && afterRecordOpt.has_value())
-  {
+  const auto after = service->recordByCadId(cadId);
+  if (!after || after->stableId != before->stableId)
+    return false;
+  if (m_undoManager)
     m_undoManager->push(new CadParametricUpdateCommand(
-        objectIndex, stableId, cadId, beforeMesh, afterMesh,
-        beforeRecord, *afterRecordOpt, projectService_, this, cadService));
-  }
-
+        std::move(original), CadParametricUpdateCommand::State(*projectService_, objectIndex, *after),
+        this, service));
+  emit projectService_->projectChanged();
   rebuildObjectEntriesFromService();
   refreshMeshCacheAndFitHint();
-  invalidateSliceResultsForCurrentPlate();
-  statusText_ = tr("已更新参数化模型：%1").arg(beforeRecord.name);
+  invalidateSliceResultsForPlates(projectService_->platesForObjectInstances(objectIndex));
+  statusText_ = tr("已更新参数化模型：%1").arg(before->name);
   emit stateChanged();
   return true;
 }

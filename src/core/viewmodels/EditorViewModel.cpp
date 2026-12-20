@@ -11,6 +11,8 @@ void EditorViewModel::rebuildAfterArrangeUndo()
   rebuildObjectEntriesFromService();
   ensureValidObjectSelection(true);
   refreshMeshCacheAndFitHint();
+  rebuildAdvancedCutConnectorMarkers();
+  emit cutToolChanged();
   emit stateChanged();
 }
 
@@ -162,6 +164,7 @@ void EditorViewModel::setSceneRenderStore(OWzx::SceneRenderStore *store)
     return;
   const auto existingSnap = m_sceneRenderStore ? m_sceneRenderStore->sceneSnapshot() : nullptr;
   m_sceneRenderStore = store;
+  schedulePaintOverlay();
   if (existingSnap && !existingSnap->isEmpty()) {
     auto copy = std::make_shared<OWzx::SceneSnapshot>(*existingSnap);
     m_sceneRenderStore->publishSceneSnapshot(std::move(copy));
@@ -169,11 +172,24 @@ void EditorViewModel::setSceneRenderStore(OWzx::SceneRenderStore *store)
   refreshPaintClipAnchor();
 }
 
+void EditorViewModel::schedulePaintOverlay()
+{
+  if (m_paintRefreshPending)
+    return;
+  m_paintRefreshPending = true;
+  QMetaObject::invokeMethod(this, [this]() {
+    m_paintRefreshPending = false;
+    if (m_sceneRenderStore)
+      m_sceneRenderStore->publishPaintOverlay(paintOverlayData());
+  }, Qt::QueuedConnection);
+}
+
 void EditorViewModel::syncSceneRenderStoreTransforms()
 {
   if (!m_sceneRenderStore || !projectService_)
     return;
-  m_sceneRenderStore->updateSceneTransforms(projectService_->meshBatchInstanceTransforms());
+  m_sceneRenderStore->updateSceneTransforms(
+      projectService_->meshBatchInstanceTransforms(m_activeCanvasType == 2, m_explosionRatio));
   refreshPaintClipAnchor();
 }
 
@@ -194,7 +210,26 @@ void EditorViewModel::refreshPaintClipAnchor()
 {
   QVector4D anchor;
   const int source = m_primarySelectedSourceIndex;
-  if (projectService_ && m_paintClippingPosition > 0.0 && source >= 0) {
+  if (projectService_ && m_paintClippingPosition > 0.0 && source >= 0 && m_activeCanvasType == 2) {
+    const auto scene = m_sceneRenderStore ? m_sceneRenderStore->sceneSnapshot() : nullptr;
+    const int row = paintInstanceIndex(source);
+    QVector3D lo, hi;
+    bool found = false;
+    if (scene) {
+      for (const auto &batch : scene->batches) {
+        if (batch.sourceObjectIndex != source || batch.instanceIndex != row || batch.volumeType != 0)
+          continue;
+        const auto &b = batch.worldBounds;
+        lo = found ? QVector3D(qMin(lo.x(), b.minX), qMin(lo.y(), b.minY), qMin(lo.z(), b.minZ))
+                   : QVector3D(b.minX, b.minY, b.minZ);
+        hi = found ? QVector3D(qMax(hi.x(), b.maxX), qMax(hi.y(), b.maxY), qMax(hi.z(), b.maxZ))
+                   : QVector3D(b.maxX, b.maxY, b.maxZ);
+        found = true;
+      }
+    }
+    if (found)
+      anchor = QVector4D((lo + hi) * 0.5f, 0.5f * (hi - lo).length());
+  } else if (projectService_ && m_paintClippingPosition > 0.0 && source >= 0) {
     const int instance = paintInstanceIndex(source);
     const QVariantMap bounds = projectService_->instanceWorldBoundingBox(source, instance);
     if (!bounds.isEmpty()) {
@@ -265,11 +300,13 @@ void EditorViewModel::refreshMeshCacheAndFitHint()
 
   if (m_sceneRenderStore)
     m_sceneRenderStore->publishSceneSnapshot(std::move(snapshot));
+  schedulePaintOverlay();
 
   checkViewportWarnings();
 
   if (m_activeCanvasType == 2)
   {
+    syncSceneRenderStoreTransforms();
     refreshAssembleViewDataPool();
     m_assembleViewDataPool.update(AssembleViewDataID::ModelObjectsInfo);
   }
@@ -282,7 +319,7 @@ QVector4D EditorViewModel::fitHint() const
   const auto snapshot = m_sceneRenderStore ? m_sceneRenderStore->sceneSnapshot() : nullptr;
   if (snapshot && !snapshot->batches.isEmpty() && projectService_)
   {
-    const QList<QMatrix4x4> transforms = projectService_->meshBatchInstanceTransforms();
+    const QList<QMatrix4x4> transforms = projectService_->meshBatchInstanceTransforms(m_activeCanvasType == 2, m_explosionRatio);
     if (transforms.size() == snapshot->batches.size())
     {
       bool valid = false;
@@ -335,7 +372,7 @@ QVector4D EditorViewModel::computeSelectedMeasureDimensions() const
   const QMap<int, PrepareSceneData::ModelBounds> bounds =
       collectSourceObjectBoundsFromSnapshot(
           *snapshot,
-          projectService_ ? projectService_->meshBatchInstanceTransforms()
+          projectService_ ? projectService_->meshBatchInstanceTransforms(m_activeCanvasType == 2, m_explosionRatio)
                           : QList<QMatrix4x4>());
   bool valid = false;
   float minX = 0.f, minY = 0.f, minZ = 0.f;
@@ -407,7 +444,8 @@ void EditorViewModel::ensureValidObjectSelection(bool preferFirstVisible)
   for (const QString &key : std::as_const(m_selectedInstanceKeysSet))
   {
     const int obj = key.section(QLatin1Char(':'), 0, 0).toInt();
-    if (visibleSet.contains(obj))
+    const int row = key.section(':', 1, 1).toInt();
+    if (filteredSelection.contains(obj) && row >= 0 && row < objectInstanceCountForSource(obj))
       prunedInstanceKeys.insert(key);
   }
   m_selectedInstanceKeysSet = prunedInstanceKeys;
@@ -944,7 +982,9 @@ void EditorViewModel::setActiveCanvasType(int type)
 {
   if (m_activeCanvasType == type)
     return;
+  finishActiveAssemblyDrag();
   m_activeCanvasType = type;
+  clearMeasureReadout();
   if (m_activeCanvasType == 2)
   {
     refreshAssembleViewDataPool();
@@ -960,39 +1000,49 @@ void EditorViewModel::setActiveCanvasType(int type)
 
 void EditorViewModel::setExplosionRatio(float ratio)
 {
-  // Phase 91 (ASMEXPLODE-01): mirror upstream m_explosion_ratio
-  // (GLCanvas3D.hpp:596, default 1.0). NOTIFY transformChanged (S1) drives
-  // the QML slider readout AND the RhiViewport explosionRatio re-render (the
-  // renderer copies m_explosionRatio in synchronize() and re-uploads with the
-  // new per-volume offset on every change).
   if (qFuzzyCompare(m_explosionRatio, ratio) || !std::isfinite(ratio))
     return;
+  const bool wasAligned = std::abs(m_explosionRatio - 1.0f) < 1e-2f;
   m_explosionRatio = ratio;
+  if (m_activeCanvasType == 2) {
+    if (wasAligned != (std::abs(ratio - 1.0f) < 1e-2f))
+      emit selectionChanged();
+    // An automatic assembly-tool exit already cleared both feature picks.
+    if (m_measureFromFeatureValid)
+      clearMeasureReadout();
+  }
   emitTransformEdited();
 }
 
 void EditorViewModel::resetExplosionRatio()
 {
-  // Phase 91 (ASMEXPLODE-01): mirror upstream reset_explosion_ratio()
-  // (GLCanvas3D.hpp:770-771). No-op when already at default 1.0.
-  if (qFuzzyCompare(m_explosionRatio, 1.0f))
-    return;
-  m_explosionRatio = 1.0f;
-  emitTransformEdited();
+  setExplosionRatio(1.0f);
+}
+
+int EditorViewModel::assemblySelectedVolumeCount() const
+{
+  const auto scene = m_sceneRenderStore ? m_sceneRenderStore->sceneSnapshot() : nullptr;
+  if (!scene)
+    return 0;
+  int count = 0;
+  for (const auto &batch : scene->batches) {
+    if (!m_selectedSourceIndices.contains(batch.sourceObjectIndex))
+      continue;
+    if (hasSelectedVolume() && (batch.sourceObjectIndex != m_selectedVolumeObjectSourceIndex
+        || !m_selectedVolumeIndices.contains(batch.volumeIndex)))
+      continue;
+    if (!m_selectedInstanceKeysSet.isEmpty()
+        && !m_selectedInstanceKeysSet.contains(QStringLiteral("%1:%2")
+               .arg(batch.sourceObjectIndex).arg(batch.instanceIndex)))
+      continue;
+    ++count;
+  }
+  return count;
 }
 
 bool EditorViewModel::isAssemblyMeasureActivable() const
 {
-  // Phase 92 (ASMMEASURE-01): Assembly measurement gizmo activability. Mirrors
-  // upstream GLGizmoAssembly::on_is_activable()
-  // (third_party/OrcaSlicer/src/slic3r/GUI/Gizmos/GLGizmoAssembly.cpp:53-68):
-  //   abs(get_explosion_ratio() - 1.0f) < 1e-2 && selection.volumes_count() >= 2
-  // The gizmo is only meaningful on AssembleView (m_activeCanvasType == 2).
-  // m_selectedSourceIndices is the per-object selection set; the renderer
-  // treats each source object's first volume batch as the measured AABB.
-  return m_activeCanvasType == 2
-      && std::abs(m_explosionRatio - 1.0f) < 1e-2f
-      && m_selectedSourceIndices.size() >= 2;
+  return m_activeCanvasType == 2 && (availableGizmoMask() & (1 << 19));
 }
 
 void EditorViewModel::refreshAssembleViewDataPool()
@@ -1002,7 +1052,7 @@ void EditorViewModel::refreshAssembleViewDataPool()
       (snapshot && !snapshot->isEmpty())
           ? collectSourceObjectBoundsFromSnapshot(
                 *snapshot,
-                projectService_ ? projectService_->meshBatchInstanceTransforms()
+                projectService_ ? projectService_->meshBatchInstanceTransforms(m_activeCanvasType == 2, m_explosionRatio)
                                 : QList<QMatrix4x4>())
           : QMap<int, PrepareSceneData::ModelBounds>();
   QList<AssembleViewObjectInfo> objects;
@@ -1029,6 +1079,18 @@ int EditorViewModel::assembleViewDataPoolObjectCountForTest() const
   return 0;
 }
 
+bool EditorViewModel::setAssemblyMeasureGizmoActive(bool active)
+{
+  if (m_assemblyMeasureGizmoActive == active)
+    return false;
+  m_assemblyMeasureGizmoActive = active;
+  clearMeasureReadout();
+  // Automatic exit runs inside selectionChanged. QML may have evaluated
+  // that signal already, so notify the new mode after committing it.
+  emit assemblyMeasureGizmoActiveChanged();
+  return true;
+}
+
 bool EditorViewModel::activateAssemblyMeasureGizmo()
 {
   // Phase 92 (ASMMEASURE-01): mirror upstream GLGizmoAssembly activation
@@ -1037,40 +1099,15 @@ bool EditorViewModel::activateAssemblyMeasureGizmo()
   // is a no-op. Returns success so QML can branch on the result.
   if (!isAssemblyMeasureActivable())
     return false;
-  if (m_assemblyMeasureGizmoActive)
-    return true;
-  m_assemblyMeasureGizmoActive = true;
-  // S1: gizmo activation state is selection-plane state (the readouts derive
-  // from the picked features + selection).
-  emitSelectionClusterChanged();
+  if (setAssemblyMeasureGizmoActive(true))
+    emit stateChanged();
   return true;
 }
 
 void EditorViewModel::deactivateAssemblyMeasureGizmo()
 {
-  // Phase 92 (ASMMEASURE-01): mirror upstream GLGizmoBase deactivation.
-  if (!m_assemblyMeasureGizmoActive)
-    return;
-  m_assemblyMeasureGizmoActive = false;
-  // S1: see activateAssemblyMeasureGizmo.
-  emitSelectionClusterChanged();
-}
-
-QList<int> EditorViewModel::assemblyMeasureSelectedSourceIndices() const
-{
-  // Phase 92 (ASMMEASURE-02): the first two selected source indices, fed to the
-  // RhiViewport overlay (assemblyMeasureSelectedA/B) so the renderer knows which
-  // two volumes to annotate. Order follows the QSet iteration order; the
-  // measurement is symmetric so order does not affect the distance/angle.
-  QList<int> result;
-  result.reserve(2);
-  for (int idx : m_selectedSourceIndices)
-  {
-    if (result.size() >= 2)
-      break;
-    result.append(idx);
-  }
-  return result;
+  if (setAssemblyMeasureGizmoActive(false))
+    emit stateChanged();
 }
 
 QString EditorViewModel::assemblyMeasureDistanceText() const
@@ -1195,6 +1232,18 @@ EditorViewModel::~EditorViewModel()
 
 namespace
 {
+  // A caller can wrap assembly edits in a macro. A mixed macro still needs
+  // the normal print invalidation path.
+  bool isAssemblyOnly(const QUndoCommand *command)
+  {
+    if (!command || !command->childCount())
+      return dynamic_cast<const AssembleTransformCommand *>(command) != nullptr;
+    for (int i = 0; i < command->childCount(); ++i)
+      if (!isAssemblyOnly(command->child(i)))
+        return false;
+    return true;
+  }
+
   // Identity of the render batches the mesh blob is built from: model object
   // count plus the object/volume/instance tuple of every batch, in blob order.
   // Two equal signatures mean the resident blob still pairs with the live
@@ -1220,6 +1269,16 @@ void EditorViewModel::undo()
 {
   if (m_undoManager)
   {
+    const auto *stack = m_undoManager->stack();
+    const auto *command = stack->canUndo() ? stack->command(stack->index() - 1) : nullptr;
+    const auto *plate = dynamic_cast<const PlateCommand *>(command);
+    if ((plate && plate->replaysPlateContentsOnly()) || isAssemblyOnly(command)
+        || isPaintOnly(command) || isMeshRepair(command)
+        || dynamic_cast<const PlateScopedEditCommand *>(command)) {
+      // These commands refresh the scene and invalidate their own affected plates.
+      m_undoManager->undo();
+      return;
+    }
     const QList<int> signatureBefore = renderBatchSignature(projectService_);
     m_undoManager->undo();
     // Commands that add / remove / reorder objects or instances (clone, add,
@@ -1232,9 +1291,6 @@ void EditorViewModel::undo()
       rebuildAndNotify();
     else
       syncSceneRenderStoreTransforms();
-    // v5.16 (CIRC-01): upstream invalidates slicing on any undo (TakeSnapshot
-    // restore marks plates dirty) while keeping persistent Print slots so
-    // Print::apply can incrementally diff unchanged objects.
     invalidateSliceResultsForConfigChange(-1);
   }
 }
@@ -1243,6 +1299,16 @@ void EditorViewModel::redo()
 {
   if (m_undoManager)
   {
+    const auto *stack = m_undoManager->stack();
+    const auto *command = stack->canRedo() ? stack->command(stack->index()) : nullptr;
+    const auto *plate = dynamic_cast<const PlateCommand *>(command);
+    if ((plate && plate->replaysPlateContentsOnly()) || isAssemblyOnly(command)
+        || isPaintOnly(command) || isMeshRepair(command)
+        || dynamic_cast<const PlateScopedEditCommand *>(command)) {
+      // These commands refresh the scene and invalidate their own affected plates.
+      m_undoManager->redo();
+      return;
+    }
     const QList<int> signatureBefore = renderBatchSignature(projectService_);
     m_undoManager->redo();
     if (renderBatchSignature(projectService_) != signatureBefore)
@@ -1318,6 +1384,19 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
   m_plateVm = new OWzx::PlateViewModel(this, this);
   m_meshToolVm = new OWzx::MeshToolViewModel(this, this);
 
+  connect(this, &EditorViewModel::sliceReadinessChanged, this, [this, multi = false]() mutable {
+    const bool available = mmuExtruderCount() > 1;
+    if (available != multi) {
+      multi = available;
+      if (m_activeCanvasType == 2)
+        emit selectionChanged();
+    }
+  });
+  connect(this, &EditorViewModel::paintDataChanged, this, &EditorViewModel::schedulePaintOverlay);
+  connect(this, &EditorViewModel::selectionChanged, this, [this]() {
+    if (m_assemblyMeasureGizmoActive && !isAssemblyMeasureActivable())
+      setAssemblyMeasureGizmoActive(false);
+  });
   connect(this, &EditorViewModel::stateChanged, this, [this]()
           {
             m_measureDimensionsDirty = true;
@@ -1348,8 +1427,15 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
   // spray (QSignalBlocker around the transform writes; see
   // applyGizmoMoveDelta) and the single move-end emission arrives through
   // the TransformCommand push instead.
+  connect(projectService_, &ProjectService::meshRepairCommitted, this,
+          [this](const QList<int> &plates) {
+            invalidateSliceResultsForPlates(plates);
+            refreshMeshCacheAndFitHint();
+            emit paintDataChanged();
+          });
   connect(projectService_, &ProjectService::projectChanged, this, [this]()
           {
+        discardStaleObjColors();
         simplifyPreviewCancel();
         statusText_ = QStringLiteral("已更新项目对象");
         // Phase 220 (HOLLOW-REFRESH): a project change can alter the selected
@@ -1368,6 +1454,10 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
   // activePlateObjectIndices) and the selection (ensureValidObjectSelection
   // mutates the selected set silently), so the relay emits the plate and the
   // selection clusters together.
+  connect(projectService_, &ProjectService::savingChanged, this, &EditorViewModel::sliceReadinessChanged);
+  connect(projectService_, &ProjectService::loadingChanged, this, &EditorViewModel::sliceReadinessChanged);
+  connect(projectService_, &ProjectService::project3mfExportingChanged, this, &EditorViewModel::sliceReadinessChanged);
+  connect(projectService_, &ProjectService::gcode3mfExportingChanged, this, &EditorViewModel::sliceReadinessChanged);
   connect(projectService_, &ProjectService::gcode3mfExportFinished, this,
           &EditorViewModel::onGcode3mfExportFinished);
   connect(projectService_, &ProjectService::project3mfExportFinished, this,
@@ -1541,7 +1631,14 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
     // S1: the busy flags (loading/loadProgress) re-evaluate off the busy
     // cluster now; the umbrella stays for the transition consumers.
     emit busyStateChanged();
-    if (!projectService_->loading())
+    if (projectService_->loading()) {
+      // clearProject can retire an in-flight candidate without loadFinished.
+      // The new request marks its mode only after dispatch returns.
+      m_pendingLoadIsModelImport = false;
+      m_objBatchLoading = false;
+      m_pendingImportUndo.reset();
+      finishObjColorMapping(false);
+    } else
       emit stateChanged(); });
   connect(projectService_, &ProjectService::importZeroVolumeObjectsRemoved,
           this, &EditorViewModel::zeroVolumeObjectsRemoved);
@@ -1558,7 +1655,7 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
     {
       m_pendingImportUndo.reset();
       m_pendingLoadIsModelImport = false;
-      m_pendingObjCheckPath.clear();
+      m_objBatchLoading = false;
       statusText_ = message;
       emit stateChanged();
       return;
@@ -1593,59 +1690,15 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
       ensureValidObjectSelection(true);
       statusText_ = QStringLiteral("已加载 %1 个模型，%2 个平板").arg(m_objects.size()).arg(projectService_->plateCount());
       refreshMeshCacheAndFitHint();
-      // Phase 236 (DLG-03): after a successful .obj import, collect the mtl
-      // diffuse colors and offer the extruder mapping (upstream
-      // ObjImportColorDialog). Only multi-color files raise the prompt — a
-      // missing .mtl or a single color imports silently.
-      if (!m_pendingObjCheckPath.isEmpty() && projectService_)
-      {
-        const QStringList colors = projectService_->objMtlColors(m_pendingObjCheckPath);
-        const int newObjectIndex = projectService_->modelCount() - 1;
-        if (colors.size() > 1 && newObjectIndex >= m_preLoadModelCount)
-        {
-          QVariantList colorVariants;
-          colorVariants.reserve(colors.size());
-          for (const QString &color : colors)
-            colorVariants.append(color);
-          m_pendingObjColors = colorVariants;
-          m_pendingObjObjectIndex = newObjectIndex;
-          QString objectName;
-          const QStringList names = projectService_->objectNames();
-          if (newObjectIndex >= 0 && newObjectIndex < names.size())
-            objectName = names.at(newObjectIndex);
-          emit objColorMappingRequested(objectName);
-        }
-        m_pendingObjCheckPath.clear();
-      }
-      else
-      {
-        m_pendingObjCheckPath.clear();
-      }
-      // Phase 237 (VIEW-04): saved-unit inference for the freshly imported
-      // objects (upstream checks the whole loaded-file model and prompts
-      // once per file, Plater.cpp:4237-4253; meters is checked before
-      // imperial, which loadedObjectUnitHint mirrors). FB-R7-01: a plain
-      // import into a non-empty project now MERGES into the scene instead
-      // of replacing it, so the objects belonging to the file just loaded
-      // start at the pre-load count; on the replace path every current
-      // object belongs to the file. Only the first tripping object is
-      // surfaced — the confirm dialog applies per object.
       if (wasModelImport && projectService_)
       {
-        const QStringList names = projectService_->objectNames();
-        const int modelCount = projectService_->modelCount();
-        const int firstImportedObject = projectService_->lastImportMergedIntoScene()
-            ? qMax(0, m_preLoadModelCount) : 0;
-        for (int i = firstImportedObject; i < modelCount; ++i)
-        {
-          const int unitHint = projectService_->loadedObjectUnitHint(i);
-          if (unitHint != 0)
-          {
-            emit unitConversionPromptRequested(
-                i, unitHint, i < names.size() ? names.at(i) : QString());
-            break;
-          }
-        }
+        const int first = projectService_->lastImportMergedIntoScene() ? qMax(0, m_preLoadModelCount) : 0;
+        if (m_objBatchLoading)
+          statusText_ = message;
+        m_objBatchLoading = false;
+        beginObjColorMapping(first);
+        if (!m_objDraft)
+          promptImportedUnits(first);
       }
     }
     // S1: a load replaces the whole scene (mesh blob, batch tables,
@@ -1653,7 +1706,8 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
     // load also (re)sets the current plate to the service's default, so the
     // narrow switch signal rides along.
     emit currentPlateIndexChanged();
-    emitSceneTopologyClusterChanged(); });
+    emitSceneTopologyClusterChanged();
+    emit paintDataChanged(); });
 
   // U13: archive-import continuation. importArchiveEntries used to spin
   // QCoreApplication::processEvents() between entries (up to 10s busy-wait
@@ -1679,7 +1733,8 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
               finishArchiveImportSequence();
               return;
             }
-            startNextArchiveImport();
+            if (!m_objDraft)
+              startNextArchiveImport();
           });
 
   // Restore bed shape from QSettings (对齐上游 bed_shape persistence)
@@ -1843,42 +1898,6 @@ QVariantList EditorViewModel::meshBatchPrintableFlags() const
 }
 
 // Phase 138 (ASM-01): per-source-object assemble offset list (GL X,Y,Z). One
-// entry per source object index, matching meshBatchSourceObjectIndices ordering.
-// Read via ProjectService::assembleOffset (ModelInstance::m_assemble_transformation
-// offset, Model.hpp:1289). Consumed by RhiViewport on CanvasAssembleView.
-QVariantList EditorViewModel::assembleOffsets() const
-{
-  QVariantList offsets;
-  if (!projectService_)
-    return offsets;
-  offsets.reserve(m_cachedMeshBatchSourceObjectIndices.size());
-  for (int objectIndex : m_cachedMeshBatchSourceObjectIndices)
-    offsets.append(QVariant::fromValue(projectService_->assembleOffset(objectIndex)));
-  return offsets;
-}
-// Phase 141 (DEBT-04): per-source-object assemble rotation/scale lists, parallel
-// to assembleOffsets. The renderer composes the full transform in buildModelVertices
-// so Rotate/Scale gizmo drags reflect in the live render (v4.8 tech debt closure).
-QVariantList EditorViewModel::assembleRotations() const
-{
-  QVariantList rotations;
-  if (!projectService_)
-    return rotations;
-  rotations.reserve(m_cachedMeshBatchSourceObjectIndices.size());
-  for (int objectIndex : m_cachedMeshBatchSourceObjectIndices)
-    rotations.append(QVariant::fromValue(projectService_->assembleRotation(objectIndex)));
-  return rotations;
-}
-QVariantList EditorViewModel::assembleScales() const
-{
-  QVariantList scales;
-  if (!projectService_)
-    return scales;
-  scales.reserve(m_cachedMeshBatchSourceObjectIndices.size());
-  for (int objectIndex : m_cachedMeshBatchSourceObjectIndices)
-    scales.append(QVariant::fromValue(projectService_->assembleScale(objectIndex)));
-  return scales;
-}
 // S3 (2026-10-14): per-batch instance->world transform channel (one QMatrix4x4
 // per blob batch, ProjectService::meshBatchInstanceTransforms). Deliberately
 // LAZY -- every read composes from the live model state, so the S1
@@ -1891,7 +1910,7 @@ QVariantList EditorViewModel::meshBatchInstanceTransforms() const
   QVariantList out;
   if (!projectService_)
     return out;
-  const QList<QMatrix4x4> transforms = projectService_->meshBatchInstanceTransforms();
+  const QList<QMatrix4x4> transforms = projectService_->meshBatchInstanceTransforms(m_activeCanvasType == 2, m_explosionRatio);
   out.reserve(transforms.size());
   for (const QMatrix4x4 &transform : transforms)
     out.append(QVariant::fromValue(transform));

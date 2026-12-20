@@ -1799,7 +1799,8 @@ public:
     }
     if (!isPreview && !hidePlate && lookingDown && m_renderer.m_groundShadowValid)
       m_renderer.renderGroundShadow(cb);
-    if (lookingDown)
+    // A shared viewport can still hold the Prepare icon batch in Preview.
+    if (frame.canvasType == RhiViewport::CanvasView3D && lookingDown && !hidePlate)
       m_renderer.renderPlateIcons(cb);
     m_renderer.renderAxes(cb);
   }

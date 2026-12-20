@@ -1,8 +1,9 @@
-#include "core/services/VibePartEdit.h"
+#include "core/services/VibeMeshRepair.h"
 #include <libslic3r/TriangleMesh.hpp>
-#include <libslic3r/MeshBoolean.hpp>
 #include <libslic3r/AABBTreeIndirect.hpp>
 #include <Eigen/LU>
+#include <QQuaternion>
+#include <numeric>
 #include <QCoreApplication>
 #include <QHash>
 #include <cmath>
@@ -132,8 +133,8 @@ PartPreview sculptPart(const PartTarget &target, const SurfaceView &view, const 
   };
   const int n=view.side;
   if (!target.selected.mesh || !target.selected.mesh->stats().manifold() ||
-      n<=0 || view.faces.size()!=n*n || view.depth.size()!=n*n || mask.region.size()!=QSize(n,n) ||
-      mode<0 || mode>3 || !(mm>=.1 && mm<=10.)) return reject();
+      n<=0 || n>46340 || mask.region.format()!=QImage::Format_Grayscale8 || view.faces.size()!=n*n || view.depth.size()!=n*n || mask.region.size()!=QSize(n,n) ||
+      mode<0 || mode>6 || !(mode<5 ? mm>=.1 && mm<=10. : std::abs(mm)>=.1 && std::abs(mm)<=45.)) return reject();
 
   const auto &original = target.selected.mesh->its;
   const Eigen::Map<const Eigen::Matrix4d> transform(target.selected.matrix.data());
@@ -155,7 +156,7 @@ PartPreview sculptPart(const PartTarget &target, const SurfaceView &view, const 
   if (radius < 4) return reject();
 
   try {
-    if (Slic3r::MeshBoolean::cgal::does_self_intersect(*target.selected.mesh)) {
+    if (!validEditSolid(*target.selected.mesh)) {
       PartPreview result;
       result.error = QCoreApplication::translate("VibeSculpt", "原部件存在自交，请先修复网格再重塑。");
       return result;
@@ -221,14 +222,80 @@ PartPreview sculptPart(const PartTarget &target, const SurfaceView &view, const 
                          inverse.mapVector(mode==2 ? QVector3D(0,-1,0) : QVector3D(0,1,0));
   direction /= local.mapVector(direction).length();
   const Vec3f delta(direction.x(),direction.y(),direction.z());
-  int moved=0;
-  for (size_t i=0; i<screen.size(); ++i) {
-    if (!move[i]) continue;
-    mesh.vertices[i] += delta * float((mode==1 ? -mm : mm)*weights[i]);
-    if (!mesh.vertices[i].allFinite()) return reject();
-    ++moved;
+  if (mode == 4) {
+    // Jacobi smoothing along area-weighted normals. Tangential relaxation
+    // would drift on flat, irregularly triangulated patches.
+    struct Ring {
+      Vec3f sum = Vec3f::Zero(), normal = Vec3f::Zero();
+      int count = 0;
+    };
+    std::vector<Ring> rings(screen.size());
+    bool changed = false;
+    for (int pass=0; pass<mm; ++pass) {
+      std::fill(rings.begin(), rings.end(), Ring{});
+      const auto &v = mesh.vertices;
+      for (const auto &f : mesh.indices) {
+        if (!(move[f[0]] || move[f[1]] || move[f[2]])) continue;
+        const Vec3f normal = (v[f[1]]-v[f[0]]).cross(v[f[2]]-v[f[0]]);
+        for (int j=0; j<3; ++j) {
+          auto &r = rings[f[j]];
+          r.sum += v[f[(j+1)%3]] - v[f[j]];
+          r.normal += normal;
+          ++r.count;
+        }
+      }
+      for (size_t i=0; i<rings.size(); ++i) {
+        const auto &r = rings[i];
+        if (!move[i] || !r.count) continue;
+        const Vec3f normal = r.normal.normalized();
+        const Vec3f step = normal * (.45f * weights[i] * float(std::min(1.,mm-pass))
+                                    * normal.dot(r.sum) / r.count);
+        const Vec3f next = v[i] + step;
+        if (!next.allFinite()) return reject();
+        changed |= next != v[i];
+        mesh.vertices[i] = next;
+      }
+    }
+    if (!changed) return reject();
+  } else {
+    // Rotate in object space so scaled and mirrored volume frames retain
+    // the same apparent angle. The screen-space falloff pins the rim.
+    QVector3D pivot, axis;
+    QMatrix4x4 fromObject;
+    if (mode>=5) {
+      fromObject = local.inverted(&ok);
+      if (!ok) return reject();
+      axis = view.projection.row(mode==5 ? 2 : 0).toVector3D().normalized();
+      if (axis.isNull()) return reject();
+      double mass = 0;
+      Eigen::Vector3d sum = Eigen::Vector3d::Zero();
+      for (size_t i=0; i<move.size(); ++i) {
+        if (!move[i]) continue;
+        sum += mesh.vertices[i].cast<double>() * weights[i];
+        mass += weights[i];
+      }
+      if (!(mass>0)) return reject();
+      sum /= mass;
+      pivot = local.map(QVector3D(sum.x(),sum.y(),sum.z()));
+    }
+    bool changed = false;
+    for (size_t i=0; i<screen.size(); ++i) {
+      if (!move[i]) continue;
+      auto &v = mesh.vertices[i];
+      const Vec3f before = v;
+      if (mode<4) {
+        v += delta * float((mode==1 ? -mm : mm)*weights[i]);
+      } else {
+        const auto rotation = QQuaternion::fromAxisAndAngle(axis, float(mm*weights[i]));
+        const auto offset = local.map(QVector3D(v.x(),v.y(),v.z())) - pivot;
+        const auto step = fromObject.mapVector(rotation.rotatedVector(offset) - offset);
+        v += Vec3f(step.x(),step.y(),step.z());
+      }
+      if (!v.allFinite()) return reject();
+      changed |= before != v;
+    }
+    if (!changed) return reject();
   }
-  if (!moved) return reject();
   for (size_t i=0; i<mesh.indices.size(); ++i) {
     const auto &f = mesh.indices[i];
     if (!(move[f[0]] || move[f[1]] || move[f[2]])) continue;
@@ -240,8 +307,7 @@ PartPreview sculptPart(const PartTarget &target, const SurfaceView &view, const 
   }
   try {
     auto candidate = std::make_shared<Slic3r::TriangleMesh>(std::move(mesh));
-    if (!candidate->stats().manifold() || !(candidate->stats().volume>0)
-        || Slic3r::MeshBoolean::cgal::does_self_intersect(*candidate)) return reject();
+    if (!validEditSolid(*candidate)) return reject();
     return comparePart(target, candidate, name);
   } catch (const std::exception &) {
     return reject();

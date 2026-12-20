@@ -1,8 +1,10 @@
 #pragma once
 
+#include "core/model/SliceOutputChecks.h"
 #include "core/services/SliceService.h"
 
 #include <QElapsedTimer>
+#include <QMap>
 #include <QString>
 #include <QVector>
 
@@ -95,7 +97,7 @@ struct SliceExportWarning
 /// upstream PartPlateList::store_to_3mf_structure + Plater::export_3mf do
 /// (PartPlate.cpp:8466-8510, Plater.cpp:20640-20655). Plain value types only
 /// cross the worker boundary (Frozen Decision 1); no Slic3r reference type.
-struct PlateSliceExportInfo
+struct PlateSliceExportInfo : SliceOutputChecks
 {
   bool valid = false;
   /// print_statistics.modes[Normal].time (seconds) -> `prediction`.
@@ -108,8 +110,6 @@ struct PlateSliceExportInfo
   bool supportUsed = false;
   /// GCodeProcessorResult::label_object_enabled -> `label_object_enabled`.
   bool labelObjectEnabled = false;
-  /// GCodeProcessorResult::toolpath_outside -> `outside`.
-  bool toolpathOutside = false;
   /// printer_model config value (CP-DIALECT: CP presets carry the model id
   /// directly; upstream reads the vendor catalog model_id, which is empty
   /// for non-vendor printers, so the raw value is the honest superset).
@@ -162,13 +162,15 @@ struct PlateSliceExportInfo
   /// (PartPlate.cpp:8527 plate_data_item->filament_maps).
   int filamentMapMode = int(OWzx::FilamentMapMode::fmmDefault);
   QVector<int> filamentMaps;
-  /// v2.5.3 B4 (混色): 0-based config indices of the virtual mixed slots
-  /// actually used on this plate (upstream
-  /// GCodeProcessorResult::used_mixed_filaments, filled from
-  /// ToolOrdering::m_used_mixed_filaments at GCode.cpp:5117 and consumed by
-  /// PartPlate.cpp:8592-8607 plate metadata). Empty when no mixed slot is
-  /// assigned or none appears on a layer.
-  QVector<int> usedMixedFilaments;
+  struct MixedFilament
+  {
+    std::string type;
+    std::string color;
+    std::string components;  // Original comma-separated, 1-based physical IDs.
+  };
+  /// Keyed by the 0-based virtual slot seen in layer tools before expansion.
+  /// Membership and slice-time metadata share one immutable plate snapshot.
+  QMap<int, MixedFilament> usedMixedFilaments;
 };
 
 class SliceArtifactExtractor
@@ -176,6 +178,7 @@ class SliceArtifactExtractor
 public:
   static QString stepKeyForEngineText(const std::string &rawText);
   static QString formatDurationLabel(double seconds);
+  static QString exportBlockReason(const SliceOutputChecks &checks);
 
   static SequentialPrintClearance packSequentialClearance(
       const Slic3r::Polygons &collision,

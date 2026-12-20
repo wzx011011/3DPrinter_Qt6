@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/services/FilamentFlushConfig.h"
 #include "core/util/ProjectConfigOverlay.h"
 #include <libslic3r/Preset.hpp>
 #include <libslic3r/PrintConfig.hpp>
@@ -80,21 +81,129 @@ inline ProjectFilamentEdits splitProjectFilamentColumns(
   return result;
 }
 
-inline void removeProjectFlushSlot(QVariant &flushMatrix, QVariant &flushVolumes, int n, int slot)
+// Project archives supply string lists through the metadata reader and
+// serialized coFloats through LoadConfig. A 1x1 matrix can also be a scalar.
+inline QStringList projectFlushColumn(const QVariant &value)
 {
-  // Keep the original slot identity in every nozzle's directed matrix.
-  QStringList matrix, volumes;
-  if (owzx::formatProjectConfigArray(flushMatrix, matrix) && !matrix.isEmpty()
-      && matrix.size() % (n * n) == 0) {
-    QStringList retained;
-    for (int i = 0; i < matrix.size(); ++i)
-      if (i % n != slot && (i / n) % n != slot)
-        retained.append(matrix.at(i));
-    flushMatrix = retained;
+  QStringList values;
+  if (!owzx::formatProjectConfigArray(value, values)) {
+    QString text;
+    if (owzx::formatProjectConfigScalar(value, text) && !text.trimmed().isEmpty())
+      values = text.split(',');
   }
-  if (owzx::formatProjectConfigArray(flushVolumes, volumes) && volumes.size() == 2 * n) {
-    volumes.remove(2 * slot, 2);
-    flushVolumes = volumes;
+  return values;
+}
+
+// delta > 0 inserts consecutive slots, delta == -1 deletes one. Matrix
+// layout is [head][from][to]; the unload/load pairs are shared by all heads.
+// Keep authored cells by identity, including asymmetric and zero entries.
+inline bool remapProjectFlushSlots(QVariant &flushMatrix, QVariant &flushVolumes,
+                                   int count, int slot, int delta,
+                                   const QHash<QString, QVariant> &effective)
+{
+  if (count <= 0 || count > int(MAXIMUM_EXTRUDER_NUMBER) || slot < 0 || slot > count
+      || (delta <= 0 && (delta != -1 || slot >= count || count == 1))
+      || delta > int(MAXIMUM_EXTRUDER_NUMBER) - count)
+    return false;
+  if (!flushMatrix.isValid() && !flushVolumes.isValid())
+    return true; // Leave projects without authored flush settings implicit.
+  const auto matrix = projectFlushColumn(flushMatrix);
+  const auto pairs = projectFlushColumn(flushVolumes);
+  if (matrix.empty() && pairs.empty())
+    return true;
+  const auto valid = [](const QString &cell) {
+    bool ok = false;
+    const double number = cell.toDouble(&ok);
+    return ok && std::isfinite(number);
+  };
+  if (pairs.size() % 2 || !std::all_of(pairs.begin(), pairs.end(), valid)
+      || !std::all_of(matrix.begin(), matrix.end(), valid))
+    return false;
+
+  // A file from an older editor may have grown its slot list without
+  // expanding the matrix. Decode the previous stride before changing it.
+  const int previousHeads = std::max(1, int(projectFlushColumn(effective.value("flush_multiplier")).size()));
+  const int printerHeads = int(projectFlushColumn(effective.value("nozzle_diameter")).size());
+  int oldCount = count;
+  int oldHeads = 0;
+  if (!matrix.empty()) {
+    if (previousHeads > int(MAXIMUM_EXTRUDER_NUMBER))
+      return false;
+    const auto width = int(std::sqrt(double(matrix.size() / previousHeads)));
+    const auto bySlots = matrix.size() % (count * count) == 0 ? matrix.size() / (count * count) : 0;
+    if (bySlots && (bySlots == previousHeads || bySlots == printerHeads || bySlots == 1
+                    || qsizetype(width) * width * previousHeads != matrix.size())) {
+      oldHeads = int(bySlots);
+    } else if (width > 0 && width <= int(MAXIMUM_EXTRUDER_NUMBER)
+               && qsizetype(width) * width * previousHeads == matrix.size()) {
+      oldCount = width;
+      oldHeads = previousHeads;
+    } else {
+      return false;
+    }
   }
+  const int heads = std::max({1, oldHeads, printerHeads, previousHeads});
+  if (heads > int(MAXIMUM_EXTRUDER_NUMBER))
+    return false;
+  const int size = count + delta;
+  const auto previous = [slot, delta](int i) {
+    if (i < slot)
+      return i;
+    return i < slot + delta ? -1 : i - delta;
+  };
+  using Floats = Slic3r::ConfigOptionFloats;
+  Slic3r::DynamicPrintConfig layout;
+  layout.option<Floats>("nozzle_diameter", true)->values.resize(size_t(heads));
+  auto &values = layout.option<Floats>("flush_volumes_vector", true)->values;
+  // FilamentFlushConfig uses the first pair when growing and the engine's
+  // default pair if none was supplied. Apply that policy at the insertion.
+  const auto &defaults = Slic3r::print_config_def.get("flush_volumes_vector")
+                             ->get_default_value<Floats>()->values;
+  values.resize(size_t(2 * size));
+  QStringList volumes;
+  volumes.reserve(2 * size);
+  for (int i = 0; i < size; ++i) {
+    const int source = std::max(0, previous(i));
+    for (int k = 0; k < 2; ++k) {
+      const int index = 2 * source + k;
+      const auto text = pairs.isEmpty() ? QString::number(defaults[k])
+                                       : pairs.at(index < pairs.size() ? index : k);
+      values[2 * i + k] = text.toDouble();
+      volumes.append(text);
+    }
+  }
+  // Let the slicing code generate only the missing directions/heads.
+  // In particular, never initialize from PrintConfig's synthetic 4x4 table.
+  ensureFilamentFlushConfig(layout, size);
+  const auto &generated = layout.option<Floats>("flush_volumes_matrix")->values;
+  QStringList result;
+  result.reserve(qsizetype(generated.size()));
+  for (int h = 0; h < heads; ++h)
+    for (int i = 0; i < size; ++i)
+      for (int j = 0; j < size; ++j) {
+        const int from = previous(i), to = previous(j);
+        if (h < oldHeads && from >= 0 && to >= 0 && from < oldCount && to < oldCount)
+          result.append(matrix.at((h * oldCount + from) * oldCount + to));
+        else
+          result.append(QString::number(generated[(h * size + i) * size + j], 'g', QLocale::FloatingPointShortest));
+      }
+  flushMatrix = result;
+  flushVolumes = volumes;
+  return true;
+}
+
+inline bool insertProjectFlushSlots(QHash<QString, QVariant> &project,
+                                    const QHash<QString, QVariant> &effective,
+                                    int count, int slot, int added)
+{
+  auto matrix = project.value("flush_volumes_matrix");
+  auto pairs = project.value("flush_volumes_vector");
+  if (!remapProjectFlushSlots(matrix, pairs, count, slot, added, effective))
+    return false;
+  if (matrix.isValid())
+    project.insert("flush_volumes_matrix", matrix);
+  if (pairs.isValid())
+    project.insert("flush_volumes_vector", pairs);
+  return true;
 }
 } // namespace OWzx

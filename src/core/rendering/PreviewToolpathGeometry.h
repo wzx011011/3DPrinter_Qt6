@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QVector>
+#include <QByteArray>
+#include <atomic>
 
 #include <array>
 #include <cstdint>
@@ -91,7 +93,10 @@ struct GpuToolpathInstance
   float layer = 0.f, move = 0.f, role = 0.f, extruderId = 0.f;
   float feedrate = 0.f, fanSpeed = 0.f, temperature = 0.f, layerTime = 0.f;
   float acceleration = 0.f, volumetricRate = 0.f, jerk = 0.f, pressureAdvance = 0.f;
-  float actualSpeed = 0.f, actualFlow = 0.f, reserved0 = 0.f, reserved1 = 0.f;
+  // ColorPrint: a nonnegative tool id or -(RGB24+1) for an immutable
+  // color change or option layer. Both forms are represented exactly in
+  // binary32, including black and white. Event counts never enter the ABI.
+  float actualSpeed = 0.f, actualFlow = 0.f, colorPrint = 0.f, layerTimeStealth = 0.f;
 };
 static_assert(sizeof(GpuToolpathInstance) == 96,
               "GpuToolpathInstance must be 96 bytes (6 x vec4)");
@@ -103,8 +108,8 @@ struct GpuPreviewLineInstance
 {
   float x1 = 0.f, y1 = 0.f, z1 = 0.f, kind = 0.f;
   float x2 = 0.f, y2 = 0.f, z2 = 0.f, extruderId = 0.f;
-  float baseR = 0.f, baseG = 0.f, baseB = 0.f, role = 0.f;
-  float layer = 0.f, move = 0.f, reserved0 = 0.f, reserved1 = 0.f;
+  float feedrate = 0.f, actualSpeed = 0.f, acceleration = 0.f, jerk = 0.f;
+  float layer = 0.f, move = 0.f, colorPrint = 0.f, role = 0.f;
 };
 static_assert(sizeof(GpuPreviewLineInstance) == 64,
               "GpuPreviewLineInstance must be 64 bytes (4 x vec4)");
@@ -142,14 +147,18 @@ bool previewSegmentIsExtrusion(const PreviewSegment &seg);
 bool previewSegmentIsLine(const PreviewSegment &seg);
 bool previewSegmentIsMarker(const PreviewSegment &seg);
 
+// The separate cursor cap must disappear with its bead, even when the
+// user toggles visibility without moving the cursor or rebuilding geometry.
+const PreviewSegment *previewCapSegment(const PreviewRenderPackage &pkg, int moveEnd);
+bool previewCapVisible(const PreviewPayloadSnapshot &snapshot, int moveEnd,
+                       int layerLow, int layerHigh, const QVector<bool> &roleVisibility);
+
 // Build the three GPU instance streams from a parsed preview package's
 // segments. Scene-space axis swap (g-code x, y, z) -> (x, z, -y) applied
 // exactly like the renderer. Markers center at the layer mid-height with
 // upstream marker scaling; floors keep them visible.
-// The package overload additionally resolves the per-segment ColorPrint
-// band id (upstream get_vertex_color, gray for pause/custom option layers)
-// into the instance's reserved0 slot and the silent-mode layer time into
-// reserved1; the plain overload leaves both at zero.
+// The package overload resolves ColorPrint for extrusion and travel, and
+// silent-mode layer times for extrusion. The plain overload uses tool colors.
 BuiltPreviewInstances buildGpuPreviewInstances(
     const std::vector<PreviewSegment> &segments);
 BuiltPreviewInstances buildGpuPreviewInstances(
@@ -162,6 +171,18 @@ struct PreviewLayerRange
   std::uint32_t firstInstance = 0;
   std::uint32_t instanceCount = 0;
 };
+
+// Byte arrays own the exact QRhi upload payload. The worker also builds
+// the layer runs in one pass, without a second per-instance layer vector.
+struct PreviewUploadStream {
+  QByteArray bytes;
+  std::vector<PreviewLayerRange> layers;
+  quint32 count = 0;
+};
+struct PreviewUpload {
+  PreviewUploadStream extrusions, lines, markers;
+};
+PreviewUpload buildPreviewUpload(const PreviewRenderPackage &pkg, const std::atomic_bool &cancelled);
 
 // Contiguous instanced draw range for one [layerLow, layerHigh] query.
 struct PreviewInstanceDrawRange
@@ -195,17 +216,17 @@ std::vector<PreviewInstanceDrawRange> queryPreviewInstanceDrawRanges(
     const std::vector<PreviewLayerRange> &table, int layerLow, int layerHigh);
 
 // ── PreviewBlock UBO packing ──
-inline constexpr std::uint32_t kPreviewUboBytes = 1280;
+inline constexpr std::uint32_t kPreviewUboBytes =
+    (4 + PreviewStyle::kRoleCount + PreviewStyle::kRangeColorCount + 2) * 16
+    + sizeof(PreviewViewState::ToolColors);
 
-// Kind-visibility bit mask packed into miscParams.w (bit == PreviewMoveKind):
+// Kind-visibility bit mask packed into miscParams.w (bit == PreviewMoveKind - 1):
 // bit0 Travel, bit1 Retract, bit2 Unretract, bit3 Wipe, bit4 Seam,
 // bit5 ToolChange. Consumed by the line and marker shaders.
 std::uint32_t previewKindVisibilityMask(const PreviewViewState &vs);
 
-// Pack the full PreviewBlock UBO (std140, 1184-byte payload in a 1280-byte
-// buffer) consumed by the extrusion, line and marker preview shaders. Pure
-// function of the view
-// state + slider range + role mask: dragging a layer/move slider re-runs
+// Pack the std140 PreviewBlock shared by all three preview shaders. Pure
+// function of view state + slider range + role mask: dragging a slider re-runs
 // exactly this packer into the dynamic UBO -- no geometry, no CPU vertex
 // rebuild anywhere in the path.
 void fillPreviewUbo(char *dstBytes, const PreviewViewState &vs,

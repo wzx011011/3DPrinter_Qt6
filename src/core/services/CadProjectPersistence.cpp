@@ -13,6 +13,67 @@ namespace OWzx {
 
 namespace CadProjectPersistence {
 
+static QVector3D arrayToVec3(const QJsonArray &arr) {
+  if (arr.size() < 3)
+    return {};
+  return QVector3D(float(arr.at(0).toDouble()), float(arr.at(1).toDouble()),
+                   float(arr.at(2).toDouble()));
+}
+
+static QVector3D objectToVec3(const QJsonObject &obj) {
+  return QVector3D(float(obj.value(QStringLiteral("x")).toDouble()),
+                   float(obj.value(QStringLiteral("y")).toDouble()),
+                   float(obj.value(QStringLiteral("z")).toDouble()));
+}
+
+CadParamDescriptor parseParamDescriptor(const QJsonObject &obj) {
+  CadParamDescriptor d;
+  d.name = obj.value(QStringLiteral("name")).toString();
+  d.type = obj.value(QStringLiteral("type")).toString(QStringLiteral("number"));
+  d.value = obj.value(QStringLiteral("value")).toVariant();
+  if (obj.contains(QStringLiteral("min")))
+    d.minValue = obj.value(QStringLiteral("min")).toVariant();
+  if (obj.contains(QStringLiteral("max")))
+    d.maxValue = obj.value(QStringLiteral("max")).toVariant();
+  if (obj.contains(QStringLiteral("step")))
+    d.step = obj.value(QStringLiteral("step")).toVariant();
+  d.unit = obj.value(QStringLiteral("unit")).toString();
+  d.label = obj.value(QStringLiteral("label")).toString(d.name);
+  d.inferredBounds = obj.value(QStringLiteral("inferredBounds")).toBool(false);
+  return d;
+}
+
+CadGeometryCheck parseGeometryCheck(const QJsonObject &obj) {
+  CadGeometryCheck g;
+  if (obj.isEmpty())
+    return g;
+  g.valid = obj.value(QStringLiteral("valid")).toBool(true);
+  g.bboxMinMm = arrayToVec3(obj.value(QStringLiteral("bboxMinMm")).toArray());
+  g.bboxMaxMm = arrayToVec3(obj.value(QStringLiteral("bboxMaxMm")).toArray());
+  const auto size = obj.value(QStringLiteral("sizeMm"));
+  g.sizeMm = size.isArray() ? arrayToVec3(size.toArray()) : objectToVec3(size.toObject());
+  g.volumeMm3 = obj.value(QStringLiteral("volumeMm3")).toDouble();
+  g.volumeCm3 = obj.value(QStringLiteral("volumeCm3")).toDouble(g.volumeMm3 / 1000.0);
+  g.surfaceAreaMm2 = obj.value(QStringLiteral("surfaceAreaMm2")).toDouble();
+  g.solidCount = obj.value(QStringLiteral("solidCount")).toInt();
+  g.shellCount = obj.value(QStringLiteral("shellCount")).toInt();
+  g.triangleCount = obj.value(QStringLiteral("triangleCount")).toInt();
+  g.openEdges = obj.value(QStringLiteral("openEdges")).toInt();
+  g.nonManifoldEdges = obj.value(QStringLiteral("nonManifoldEdges")).toInt();
+  g.brepValid = obj.value(QStringLiteral("brepValid")).toBool();
+  g.brepManifold = obj.value(QStringLiteral("brepManifold")).toBool();
+  g.meshWatertight = obj.value(QStringLiteral("meshWatertight")).toBool();
+  g.watertight = obj.value(QStringLiteral("watertight")).toBool();
+  g.fitsBed = obj.value(QStringLiteral("fitsBed")).toBool();
+  for (const auto &axis : obj.value(QStringLiteral("exceedsBedAxes")).toArray())
+    g.exceedsBedAxes.append(axis.toString());
+  const auto bed = obj.value(QStringLiteral("bedMm")).toObject();
+  g.bedWidthMm = bed.value(QStringLiteral("width")).toDouble();
+  g.bedDepthMm = bed.value(QStringLiteral("depth")).toDouble();
+  g.bedHeightMm = bed.value(QStringLiteral("height")).toDouble();
+  return g;
+}
+
 QJsonObject vec3ToJson(const QVector3D &v) {
   QJsonObject o;
   o.insert(QStringLiteral("x"), double(v.x()));
@@ -297,7 +358,8 @@ bool parseRecordsJson(const QByteArray &jsonBytes,
     rec.script = obj.value(QStringLiteral("script")).toString();
     if (rec.cadId.isEmpty() || rec.script.isEmpty())
       continue;  // Invalid entry; unknown/extra fields are simply ignored.
-    rec.lastObjectIndex = obj.value(QStringLiteral("objectIndex")).toInt(-1);
+    const auto slot = obj.value(QStringLiteral("objectIndex"));
+    rec.lastObjectIndex = slot.isUndefined() ? -1 : slot.toInt(-2);
     rec.params = obj.value(QStringLiteral("params")).toObject().toVariantMap();
     rec.initialParams = obj.value(QStringLiteral("initialParams")).toObject().toVariantMap();
     if (rec.initialParams.isEmpty())
@@ -306,50 +368,13 @@ bool parseRecordsJson(const QByteArray &jsonBytes,
 
     const QJsonArray schemaArr = obj.value(QStringLiteral("paramSchema")).toArray();
     for (const QJsonValue &sv : schemaArr) {
-      const QJsonObject so = sv.toObject();
-      CadParamDescriptor d;
-      d.name = so.value(QStringLiteral("name")).toString();
-      d.type = so.value(QStringLiteral("type")).toString(QStringLiteral("number"));
-      d.value = so.value(QStringLiteral("value")).toVariant();
-      if (so.contains(QStringLiteral("min"))) d.minValue = so.value(QStringLiteral("min")).toVariant();
-      if (so.contains(QStringLiteral("max"))) d.maxValue = so.value(QStringLiteral("max")).toVariant();
-      if (so.contains(QStringLiteral("step"))) d.step = so.value(QStringLiteral("step")).toVariant();
-      d.unit = so.value(QStringLiteral("unit")).toString();
-      d.label = so.value(QStringLiteral("label")).toString(d.name);
-      d.inferredBounds = so.value(QStringLiteral("inferredBounds")).toBool();
+      const auto d = parseParamDescriptor(sv.toObject());
       if (!d.name.isEmpty())
         rec.paramSchema.append(d);
     }
 
-    const QJsonObject go = obj.value(QStringLiteral("geometry")).toObject();
-    rec.geometry.valid = go.value(QStringLiteral("valid")).toBool();
-    const QJsonArray sz = go.value(QStringLiteral("sizeMm")).toArray();
-    if (sz.size() == 3)
-      rec.geometry.sizeMm = QVector3D(float(sz[0].toDouble()), float(sz[1].toDouble()), float(sz[2].toDouble()));
-    rec.geometry.volumeMm3 = go.value(QStringLiteral("volumeMm3")).toDouble();
-    rec.geometry.volumeCm3 = go.value(QStringLiteral("volumeCm3")).toDouble();
-    rec.geometry.triangleCount = go.value(QStringLiteral("triangleCount")).toInt();
-    rec.geometry.watertight = go.value(QStringLiteral("watertight")).toBool();
-    rec.geometry.fitsBed = go.value(QStringLiteral("fitsBed")).toBool();
-
-    // Legacy files carry no "buildSteps" at all -> empty step list. Entries
-    // without a usable stlPath are dropped (same rule as sandbox payloads).
-    const QJsonArray stepsArr = obj.value(QStringLiteral("buildSteps")).toArray();
-    for (const QJsonValue &sv : stepsArr) {
-      if (!sv.isObject())
-        continue;
-      const QJsonObject so = sv.toObject();
-      CadBuildStep step;
-      step.index = so.value(QStringLiteral("index")).toInt(rec.buildSteps.size());
-      step.title = so.value(QStringLiteral("title")).toString();
-      step.stlPath = so.value(QStringLiteral("stlPath")).toString();
-      step.triangleCount = so.value(QStringLiteral("triangleCount")).toInt(0);
-      step.volumeCm3 = so.value(QStringLiteral("volumeCm3")).toDouble(0.0);
-      step.elapsedMs = so.value(QStringLiteral("elapsedMs")).toInt(0);
-      if (!step.stlPath.isEmpty())
-        rec.buildSteps.append(step);
-    }
-
+    rec.geometry = parseGeometryCheck(obj.value(QStringLiteral("geometry")).toObject());
+    // Never treat a file path supplied by an archive as a local sandbox artifact.
     recordsOut->append(rec);
   }
   return true;

@@ -127,14 +127,29 @@ class PartPlateList {
 
   /// Sets the libslic3r Model backref used by rebuildPlatesAfterArrangement to
   /// enumerate model_->objects[*].instances[*] world translations.
-  void setModel(Slic3r::Model* model) { m_model = model; }
+  void setModel(Slic3r::Model* model) {
+    m_model = model;
+    if (m_model) m_model->curr_plate_index = m_current_plate;
+  }
 
   // ── Lifecycle (re-backing targets for ProjectService, PLATE-06) ────
   /// Creates a new plate with an auto-incremented index and stable print identity.
   /// Returns nullptr if kMaxPlateCount would be exceeded (mirrors upstream
   /// create_plate guard). The print identity is never reused or changed by
   /// reorder/delete operations, matching upstream m_print_index semantics.
-  PartPlate* createPlate();
+  PartPlate* createPlate(bool moveInstances = true);
+
+  // Reconcile history by print identity, preserving surviving plates' caches.
+  QList<int> printOrder() const;
+  void restorePrintOrder(const QList<int> &order);
+
+  // Restore validated archive memberships first, then fill gaps from geometry
+  // without creating extra plates or moving parked instances onto a bed.
+  void completeLoadedMembership(Slic3r::Model *model);
+
+  // Compact indices after object/instance removal without pruning any bed.
+  using InstanceKey = std::pair<int, int>;
+  void remapMembers(const std::function<InstanceKey(InstanceKey)> &remap);
 
   /// Removes the plate at index; reindexes the survivors' m_plate_index;
   /// refuses if it would leave zero plates (mirrors upstream "keep >= 1").
@@ -146,9 +161,9 @@ class PartPlateList {
   void setPlateLocked(int index, bool locked);
 
   // ── v3.0 Phase 17: lifecycle completion ────────────────────────────────
-  /// Reorders plate oldIndex to newIndex (pure metadata shift + reindex).
+  /// Reorders plate oldIndex to newIndex with its instances.
   /// Adjusts m_current_plate if it was in the shifted range. Returns false on
-  /// invalid indices or old==new. (D-07; upstream move_plate_to_index sans geometry.)
+  /// invalid indices or old==new. (upstream move_plate_to_index).
   bool movePlate(int oldIndex, int newIndex);
 
   /// Sets the per-plate printable flag (D-08). No-op if index invalid.
@@ -270,7 +285,11 @@ class PartPlateList {
   void updatePlateCols();
 
   /// Write the computed origin to every plate (PartPlate.cpp:4872-4892 core loop).
-  void updatePlateOrigins();
+  void updatePlateOrigins(bool moveInstances = false);
+  void translateMembers(const PartPlate &plate, const Slic3r::Vec3d &target);
+  Slic3r::Vec3d dockOrigin() const;
+  PartPlate parkedInstances() const;
+  void remapCustomGcodes(const QList<int> &previous);
 
   /// Reindexes m_plate_index on every plate to match its vector position.
   /// Called after any structural change (create/delete/reorder).

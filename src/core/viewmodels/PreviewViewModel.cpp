@@ -6,8 +6,13 @@
 
 #include "PreviewViewModel.h"
 
+#include "ConfigViewModel.h"
 #include "core/rendering/SceneRenderStore.h"
+#include "core/services/ExportDestination.h"
+#include "core/services/SliceArtifactExtractor.h"
 #include "core/services/ProjectService.h"
+#include "core/services/UndoRedoManager.h"
+#include "core/services/project/LayerInstructionsCommand.h"
 #include "core/services/SliceService.h"
 
 #include <QColor>
@@ -15,6 +20,7 @@
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QDir>
 #include <QSaveFile>
 #include <QRandomGenerator>
@@ -23,7 +29,6 @@
 #include <QPointer>
 #include <QRegularExpression>
 #include <limits>
-#include <QSet>
 #include <QSettings>
 #include <QTimer>
 #include "core/util/LocalPath.h"
@@ -186,6 +191,20 @@ QString formatFilamentWeight(double grams)
   return QStringLiteral("%1 g").arg(grams, 0, 'f', 1);
 }
 
+QStringList fileToolColors(const QVariantMap &config)
+{
+  // Preserve empty slots. A missing middle color must not shift all later IDs.
+  QString colors = config.value(QStringLiteral("filament_colour")).toString();
+  if (colors.isEmpty())
+    colors = config.value(QStringLiteral("extruder_colour")).toString();
+  if (colors.isEmpty())
+    return {};
+  QStringList palette = colors.replace(',', ';').split(';');
+  for (QString &color : palette)
+    color = color.trimmed().remove('"');
+  return palette;
+}
+
 bool viewModeUsesUnavailableData(int mode)
 {
   Q_UNUSED(mode);
@@ -295,10 +314,74 @@ QVector<OWzx::TickCode> ticksFromCustomGcodeInfo(const Slic3r::CustomGCode::Info
 
 } // namespace
 
+// Keep the package's implicitly shared vector, even for long tool sequences.
+// Scrubbing changes only the clipping window in MoveSlider.
+class PreviewViewModel::ToolChangeBands final : public QAbstractListModel
+{
+public:
+  explicit ToolChangeBands(PreviewViewModel *preview) : QAbstractListModel(preview), preview_(preview) {}
+
+  enum Role { StartMove = Qt::UserRole, EndMove, ExtruderId, ToolColor };
+  QHash<int, QByteArray> roleNames() const override
+  {
+    return {{StartMove, "startMove"}, {EndMove, "endMove"}, {ExtruderId, "extruderId"}, {ToolColor, "toolColor"}};
+  }
+  int rowCount(const QModelIndex &parent = {}) const override
+  {
+    return parent.isValid() ? 0 : int(positions_.size());
+  }
+  QVariant data(const QModelIndex &index, int role) const override
+  {
+    const int i = index.row();
+    if (i < 0 || i >= positions_.size())
+      return {};
+    const auto &change = positions_.at(i);
+    switch (role)
+    {
+      case StartMove: return change.moveIndex;
+      case EndMove: return i + 1 < positions_.size() ? positions_.at(i + 1).moveIndex : moveCount_;
+      case ExtruderId: return change.extruderId;
+      case ToolColor: return preview_->extruderColor(change.extruderId);
+      default: return {};
+    }
+  }
+  void setPackage(const OWzx::PreviewRenderPackage *pkg)
+  {
+    beginResetModel();
+    positions_ = pkg ? pkg->toolChangePositions : QVector<OWzx::PreviewToolChangePos>{};
+    moveCount_ = pkg ? pkg->moveCount : 0;
+    endResetModel();
+  }
+  void refreshColors()
+  {
+    if (!positions_.isEmpty())
+      emit dataChanged(index(0), index(rowCount() - 1), {ToolColor});
+  }
+
+private:
+  PreviewViewModel *preview_;
+  QVector<OWzx::PreviewToolChangePos> positions_;
+  int moveCount_ = 0;
+};
+
+QAbstractItemModel *PreviewViewModel::toolChangeBands() const
+{
+  return toolChangeBands_;
+}
+
 PreviewViewModel::PreviewViewModel(ProjectService *projectService, SliceService *sliceService, QObject *parent)
     : QObject(parent), projectService_(projectService), sliceService_(sliceService)
 {
   m_roleVisibility.fill(true);
+  toolChangeBands_ = new ToolChangeBands(this);
+  connect(this, &PreviewViewModel::tickMarksChanged, this, &PreviewViewModel::layerRailBandsChanged);
+  if (projectService_) {
+    connect(projectService_, &ProjectService::activeFilamentColoursChanged, this, [this] {
+      if (!configViewModel_)
+        refreshConfiguredTools();
+    });
+  }
+  refreshConfiguredTools();
 
   QSettings settings;
   showGcodeWindow_ = settings.value(QStringLiteral("preview/showGcodeWindow"), true).toBool();
@@ -316,7 +399,7 @@ PreviewViewModel::PreviewViewModel(ProjectService *projectService, SliceService 
   connect(playTimer_, &QTimer::timeout, this, [this]() {
     if (moveCount_ <= 0)
       return;
-    const int end = playbackRangeEndExclusive();
+    const int end = playbackRangeLastPlayable();
     if (currentMove_ >= end)
     {
       playTimer_->stop();
@@ -341,6 +424,8 @@ PreviewViewModel::PreviewViewModel(ProjectService *projectService, SliceService 
       emitAllPreviewSignals();
     });
     connect(sliceService_, &SliceService::sliceFinished, this, [this](const QString &time) {
+      if (sliceService_->slicing())
+        return; // Per-plate completion inside a batch, not the selected result.
       if (!time.isEmpty())
       {
         estimatedTime_ = time;
@@ -350,22 +435,114 @@ PreviewViewModel::PreviewViewModel(ProjectService *projectService, SliceService 
       emitAllPreviewSignals();
     });
     connect(sliceService_, &SliceService::sliceResultCleared, this, [this]() {
-      lastLoadedPath_.clear();
       resetPreviewState();
       emitAllPreviewSignals();
     });
     connect(sliceService_, &SliceService::sliceFailed, this, [this](const QString &) {
-      lastLoadedPath_.clear();
       resetPreviewState();
       emitAllPreviewSignals();
     });
   }
 }
 
+namespace
+{
+using PreviewCancel = std::shared_ptr<std::atomic_bool>;
+using FilePackage = std::shared_ptr<OWzx::PreviewRenderPackage>;
+
+void cancelPreviewTask(PreviewCancel &token)
+{
+  if (token)
+    token->store(true, std::memory_order_release);
+  token.reset();
+}
+
+// The watcher owns the GUI-thread continuation. Neither a worker nor a
+// queued pool task touches a QObject, even while its receiver is closing.
+template<class Result, class Work, class Done>
+void runPreviewTask(QObject *receiver, Work work, Done done)
+{
+  auto *watcher = new QFutureWatcher<Result>(receiver);
+  QObject::connect(watcher, &QFutureWatcherBase::finished, receiver,
+                   [watcher, done = std::move(done)]() mutable {
+    watcher->deleteLater();
+    Result result;
+    try {
+      result = watcher->future().takeResult();
+    } catch (...) {
+      qWarning("[Preview] Background preparation failed");
+    }
+    done(std::move(result));
+  });
+  watcher->setFuture(QtConcurrent::run(std::move(work)));
+}
+} // namespace
+
+void PreviewViewModel::startFileLoad(
+    const QString &path, QPointF origin, const PreviewCancel &cancel,
+    std::function<void(FilePackage)> done)
+{
+  const auto version = OWzx::ExportDestination::fileVersion(path);
+  auto owner = sliceService_ ? sliceService_->retainOutput(path) : nullptr;
+  auto options = currentPackOptions(true, configuredPalette_);
+  const bool cold = cancel == coldCancel_;
+  auto work = [path, origin, options = std::move(options), cancel, owner = std::move(owner)] {
+    QElapsedTimer timer;
+    const bool measure = qEnvironmentVariableIsSet("OWZX_RHI_PREVIEW_PERF");
+    if (measure)
+      timer.start();
+    auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(path, options, origin, cancel);
+    if (measure)
+      qInfo("[PREVIEW_FF] parse_ms=%lld cancelled=%d", static_cast<long long>(timer.elapsed()),
+            int(cancel->load()));
+    if (pkg)
+      pkg->outputOwner = owner;
+    return pkg;
+  };
+  auto finish = [this, cold, path, version, cancel, done = std::move(done)](FilePackage pkg) {
+    if (cancel->load() || version.size < 0 || !(OWzx::ExportDestination::fileVersion(path) == version))
+      pkg.reset();
+    if (cold) {
+      coldReadRunning_ = false;
+      auto next = std::move(nextColdRead_);
+      nextColdRead_ = {};
+      if (next)
+        next();
+    }
+    done(std::move(pkg));
+  };
+  auto launch = [this, cold, work = std::move(work), finish = std::move(finish)]() mutable {
+    if (cold)
+      coldReadRunning_ = true;
+    ++gcodeTextParseCount_;
+    runPreviewTask<FilePackage>(this, std::move(work), std::move(finish));
+  };
+  // During a burst of switches let the cancelled read drain before allocating
+  // another arena. External requests have their own completion and busy scope.
+  if (cold && coldReadRunning_)
+    nextColdRead_ = std::move(launch);
+  else
+    launch();
+}
+
+void PreviewViewModel::prepareExternalGcodeAsync(const QString &filePath, ExternalGcodeDone done)
+{
+  cancelPreviewTask(externalCancel_);
+  externalCancel_ = std::make_shared<std::atomic_bool>(false);
+  startFileLoad(QFileInfo(filePath).absoluteFilePath(), {}, externalCancel_,
+                [this, token = externalCancel_, done = std::move(done)](FilePackage pkg) {
+    if (externalCancel_ == token)
+      externalCancel_.reset();
+    if (done)
+      done(std::move(pkg));
+  });
+}
+
 PreviewViewModel::~PreviewViewModel()
 {
-  cancelPendingSourceIndex();
-  sourceIndexFuture_.waitForFinished();
+  cancelPreviewTask(coldCancel_);
+  cancelPreviewTask(externalCancel_);
+  cancelPreviewTask(sourceIndexCancelFlag_);
 }
 
 void PreviewViewModel::emitAllPreviewSignals()
@@ -452,6 +629,8 @@ QString PreviewViewModel::previewStatusText() const
 {
   if (slicing())
     return tr("正在切片，预览将在切片完成后更新");
+  if (coldCancel_)
+    return tr("正在加载预览");
   if (previewReady())
     return tr("预览已就绪");
   return tr("请先切片或载入 G-code");
@@ -540,11 +719,25 @@ QString PreviewViewModel::currentTime() const
 QString PreviewViewModel::timeAtMove(int moveIndex) const
 {
   const auto &acc = activeMoveAccumulatedTime();
-  if (acc.empty() || moveIndex <= 0)
+  if (acc.empty() || moveIndex < 0)
     return QStringLiteral("0s");
+  if (moveIndex == 0)
+  {
+    const double pause0 = activePackage_ ? activePackage_->eventSecondsAt(0, stealthMode_) : 0.0;
+    if (pause0 <= 0.0)
+      return QStringLiteral("0s");
+    const bool estimateSilent = externalGcodeReadOnly_ && stealthMode_ && activePackage_->stealthTimeSecs <= 0.f;
+    return formatTime(float(estimateSilent ? pause0 * 1.4 : pause0));
+  }
+  // The whole-job end cursor is one past the visible moves. Processor
+  // statistics also include time without a corresponding drawable move.
+  if (moveCount_ > 0 && moveIndex >= moveCount_ && !totalTime_.isEmpty()
+      && !totalTime_.contains(QStringLiteral("--")))
+    return totalTime_;
   const int idx = qMin(moveIndex, int(acc.size()) - 1);
   const bool estimateSilent = externalGcodeReadOnly_ && stealthMode_ && activePackage_->stealthTimeSecs <= 0.f;
-  return formatTime(estimateSilent ? acc[idx] * 1.4f : acc[idx]);
+  const double elapsed = acc[idx] + activePackage_->eventSecondsAt(idx, stealthMode_);
+  return formatTime(float(estimateSilent ? elapsed * 1.4 : elapsed));
 }
 
 QStringList PreviewViewModel::viewModes() const
@@ -615,7 +808,7 @@ QString PreviewViewModel::viewModeStatusText(int index) const
   return tr("%1 data is not available in the current Preview payload").arg(modes.at(index));
 }
 
-OWzx::PreviewPackOptions PreviewViewModel::currentPackOptions(bool fullColor) const
+OWzx::PreviewPackOptions PreviewViewModel::currentPackOptions(bool fullColor, const QStringList &palette) const
 {
   OWzx::PreviewPackOptions opt;
   opt.viewMode = viewModeIndex_;
@@ -631,7 +824,7 @@ OWzx::PreviewPackOptions PreviewViewModel::currentPackOptions(bool fullColor) co
   opt.fullColor = fullColor;
   opt.currentMove = currentMove_;
   opt.currentTopLayer = hasToolPosition_ ? toolLayer_ : currentLayerMax_;
-  opt.configuredExtruderColors = configuredExtruderColors();
+  opt.configuredExtruderColors = palette;
   opt.extruderVisibility = m_extruderVisibility;
   return opt;
 }
@@ -639,25 +832,27 @@ OWzx::PreviewPackOptions PreviewViewModel::currentPackOptions(bool fullColor) co
 void PreviewViewModel::syncPreferredPackOptionsToService()
 {
   if (sliceService_)
-    sliceService_->setPreferredPreviewPackOptions(currentPackOptions(true));
+    sliceService_->setPreferredPreviewPackOptions(currentPackOptions(true, configuredPalette_));
 }
 
 bool PreviewViewModel::packageIsPreviewable(const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg) const
 {
   if (!pkg || pkg->segments.empty() || pkg->moveCount <= 0)
     return false;
-  if (OWzx::PreviewGeometryBuilder::hasAnyVisibleSegment(pkg->segments, currentPackOptions(true)))
-    return true;
-  // Travel-only files are still browsable (pin shows toolpaths even with
-  // travel emphasis off when segments exist).
-  return pkg->extrudeMoveCount > 0 || pkg->travelMoveCount > 0;
+  // Match applyPreviewPackage after resetPreviewState has cleared the
+  // old file's tool filters. Travel-only documents need travel visible.
+  auto options = currentPackOptions(true, configuredPalette_);
+  options.extruderVisibility.clear();
+  if (!pkg->extrudeMoveCount && pkg->travelMoveCount > 0)
+    options.showTravelMoves = true;
+  return OWzx::PreviewGeometryBuilder::hasAnyVisibleSegment(pkg->segments, options);
 }
 
 std::shared_ptr<OWzx::PreviewRenderPackage> PreviewViewModel::buildFilePackage(
     const QString &path, QPointF plateOrigin) const
 {
   auto owner = sliceService_ ? sliceService_->retainOutput(path) : nullptr;
-  auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(path, currentPackOptions(true), plateOrigin);
+  auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(path, currentPackOptions(true, configuredPalette_), plateOrigin);
   if (pkg)
     pkg->outputOwner = std::move(owner);
   return pkg;
@@ -681,13 +876,11 @@ std::shared_ptr<const OWzx::PreviewRenderPackage> PreviewViewModel::prepareExter
 bool PreviewViewModel::applyPreparedExternalGcode(
     const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg, const QString &filePath)
 {
-  if (!pkg)
+  if (!pkg || (!pkg->sourceGcodePath.isEmpty() && pkg->sourceGcodePath != QFileInfo(filePath).absoluteFilePath()))
     return false;
-  const bool ready = applyPreviewPackage(pkg, pkg->sourceIndex, {});
+  const bool ready = applyPreviewPackage(pkg, pkg->sourceIndex, {}, true);
   if (!ready)
     return false;
-  externalGcodeReadOnly_ = true;
-  lastLoadedPath_ = QFileInfo(filePath).absoluteFilePath();
   emitAllPreviewSignals();
   return true;
 }
@@ -697,7 +890,6 @@ bool PreviewViewModel::loadGCodeForPreview(const QString &filePath)
   const QFileInfo info(filePath);
   if (!info.exists() || !info.isFile())
   {
-    lastLoadedPath_.clear();
     resetPreviewState();
     emitAllPreviewSignals();
     return false;
@@ -716,15 +908,12 @@ bool PreviewViewModel::loadGCodeForPreview(const QString &filePath)
     qInfo("[PREVIEW_FF] parse_ms=%lld", static_cast<long long>(parseTimer.elapsed()));
   if (!pkg)
   {
-    lastLoadedPath_.clear();
     resetPreviewState();
     emitAllPreviewSignals();
     return false;
   }
 
-  applyPreviewPackage(pkg, pkg->sourceIndex, {});
-  externalGcodeReadOnly_ = true;
-  lastLoadedPath_ = absPath;
+  applyPreviewPackage(pkg, pkg->sourceIndex, {}, true);
   qInfo("[PreviewViewModel] payload file=%s bytes=%lld layers=%d moves=%d segments=%d travelVisible=%d",
         absPath.toUtf8().constData(),
         static_cast<long long>(info.size()),
@@ -739,9 +928,10 @@ bool PreviewViewModel::loadGCodeForPreview(const QString &filePath)
 bool PreviewViewModel::loadFromProcessorResult(const Slic3r::GCodeProcessorResult &result,
                                                const QString &gcodePath)
 {
-  const QString preservedTime = estimatedTime_;
+  const QString preservedTime = sliceService_ && !gcodePath.isEmpty() && gcodePath == sliceService_->outputPath()
+      ? sliceService_->estimatedTimeLabel() : QStringLiteral("--:--:--");
   auto pkg = OWzx::PreviewGeometryBuilder::buildFromProcessorResult(
-      result, gcodePath, currentPackOptions(true));
+      result, gcodePath, currentPackOptions(true, configuredPalette_));
   if (!pkg)
   {
     resetPreviewState();
@@ -753,7 +943,7 @@ bool PreviewViewModel::loadFromProcessorResult(const Slic3r::GCodeProcessorResul
   if (sliceService_ && !gcodePath.isEmpty() && gcodePath == sliceService_->outputPath()) {
     const int plate = sliceService_->resultPlateIndex();
     pkg->plateResultKey = projectService_ ? projectService_->platePrintIndex(plate) : plate;
-    pkg->resultId = sliceService_->currentResultId();
+    pkg->resultId = sliceService_->plateResultId(plate);
   }
   externalGcodeReadOnly_ = false;
   const bool ready = applyPreviewPackage(pkg, {}, preservedTime);
@@ -770,114 +960,124 @@ void PreviewViewModel::syncPreviewWithActiveResult()
   const QString activePath = sliceService_ ? sliceService_->outputPath() : QString{};
   if (activePath.isEmpty())
   {
-    lastLoadedPath_.clear();
     resetPreviewState();
     return;
   }
 
+  if (sliceService_->slicing())
+    return; // A batch publishes each job, then activates the selected plate.
   const int plateIdx = sliceService_->resultPlateIndex();
   const int plateKey = projectService_ && plateIdx >= 0
       ? projectService_->platePrintIndex(plateIdx) : plateIdx;
-  const bool samePlateFile = activePath == lastLoadedPath_ && activePackage_
-                             && activePackage_->plateResultKey == plateKey;
-  {
-    const quint64 currentId = sliceService_->currentResultId();
-    // Idempotence guard BEFORE cache lookup so duplicate resultChanged +
-    // sliceFinished notifications do not double-count cache hits or redo work.
-    if (samePlateFile && currentId == lastConsumedResultId_)
-      return;
-
-    // Fallback when PreviewRenderPackage off-thread build is explicitly disabled.
-    quint64 rawResultId = 0;
-    std::shared_ptr<const Slic3r::GCodeProcessorResult> processorResult =
-        sliceService_->activeProcessorResult(&rawResultId);
-    if (processorResult && rawResultId != lastConsumedResultId_)
-    {
-      lastConsumedResultId_ = rawResultId;
-      lastLoadedPath_ = activePath;
-      estimatedTime_ = sliceService_->estimatedTimeLabel().isEmpty()
-          ? QStringLiteral("--:--:--")
-          : sliceService_->estimatedTimeLabel();
-      totalTime_ = estimatedTime_;
-      loadFromProcessorResult(*processorResult, activePath);
-      sliceService_->releaseProcessorResult();
-      return;
-    }
-
-    // Primary Phase B fast path: adopt pre-built immutable PreviewRenderPackage
-    // directly from PlatePreviewCache (O(1), zero text parse, zero segment copy).
-    quint64 cachedResultId = 0;
-    const OWzx::PlatePreviewCache::LookupResult cached =
-        sliceService_->cachedPreviewPackage(activePath, &cachedResultId);
-    if (cached.package)
-    {
-      lastConsumedResultId_ = cachedResultId;
-      lastLoadedPath_ = activePath;
-      const QString activeTime = sliceService_->estimatedTimeLabel();
-      applyPreviewPackage(cached.package,
-                          cached.sourceIndex,
-                          activeTime.isEmpty() ? QStringLiteral("--:--:--") : activeTime);
-      return;
-    }
-
-    if (samePlateFile)
-      return;
-  }
-
-  const QFileInfo info(activePath);
-  if (!info.exists() || !info.isFile())
-  {
-    lastLoadedPath_.clear();
+  const quint64 resultId = sliceService_->plateResultId(plateIdx);
+  const auto info = sliceService_->plateSliceInfo(plateIdx);
+  const auto version = OWzx::ExportDestination::fileVersion(activePath);
+  const bool changed = info && !(version == info->outputVersion);
+  // A user-supplied file may have been edited while another plate was
+  // active. Show its current contents read-only, without inheriting the
+  // validated job's estimates, editable events, cache key or result ID.
+  if (changed && (version.size <= 0 ||
+                  sliceService_->plateResultSource(plateIdx) != int(SliceService::ResultSource::PreviousGCode))) {
     resetPreviewState();
     return;
   }
+  // A replacement during a pending read invalidates that activation. A
+  // duplicate signal cannot turn a rejected read into an external preview.
+  if (resultId && coldResultId_ == resultId && (coldCancel_ || changed))
+    return;
+  if (!changed && activePackage_ && activePackage_->plateResultKey == plateKey
+      && activePackage_->resultId == resultId && activePath == activePackage_->sourceGcodePath)
+    return;
 
-  const QString absPath = info.absoluteFilePath();
-  const QString activeTime = sliceService_->estimatedTimeLabel();
-  QPointF plateOrigin;
+  // Only the explicit diagnostic override disables worker-built packages.
+  if (const auto processor = sliceService_->activeProcessorResult(); !changed && processor)
+  {
+    sliceService_->releaseProcessorResult();
+    estimatedTime_ = sliceService_->estimatedTimeLabel();
+    loadFromProcessorResult(*processor, activePath);
+    return;
+  }
+
+  const auto time = sliceService_->estimatedTimeLabel();
+  const auto estimate = time.isEmpty() ? QStringLiteral("--:--:--") : time;
+  const auto cached = sliceService_->cachedPreviewPackage(activePath);
+  if (!changed && cached.package && cached.package->resultId == resultId
+      && cached.package->plateResultKey == plateKey)
+  {
+    applyPreviewPackage(cached.package, cached.sourceIndex, estimate);
+    return;
+  }
+
+  // Remove the outgoing plate immediately. A cold parse must not keep
+  // displaying or allowing edits to it while the active result has changed.
+  resetPreviewState();
+  if (!resultId || !sliceService_ || sliceService_->slicing()
+      || sliceService_->plateResultId(sliceService_->resultPlateIndex()) != resultId)
+    return;
+  QPointF origin;
   if (projectService_ && plateIdx >= 0) {
-    const auto origin = projectService_->plateOrigin(plateIdx);
-    plateOrigin = QPointF(origin.x(), origin.y());
+    const auto point = projectService_->plateOrigin(plateIdx);
+    origin = QPointF(point.x(), point.y());
   }
-  ++gcodeTextParseCount_;
-  auto pkg = buildFilePackage(absPath, plateOrigin);
-  if (!pkg)
-  {
-    lastLoadedPath_.clear();
-    resetPreviewState();
-    return;
-  }
-  pkg->plateResultKey = plateKey;
-  pkg->resultId = sliceService_->currentResultId();
-  sliceService_->cachePreviewPackage(absPath, plateKey, pkg);
-  lastConsumedResultId_ = pkg->resultId;
-  applyPreviewPackage(pkg,
-                      pkg->sourceIndex,
-                      activeTime.isEmpty() ? QStringLiteral("--:--:--") : activeTime);
-  lastLoadedPath_ = absPath;
+  coldResultId_ = resultId;
+  coldCancel_ = std::make_shared<std::atomic_bool>(false);
+  const QPointer<SliceService> service(sliceService_);
+  const QPointer<ProjectService> project(projectService_);
+  startFileLoad(activePath, origin, coldCancel_,
+                [this, token = coldCancel_, service, project, activePath, plateKey, resultId,
+                 origin, estimate, version, changed](FilePackage pkg) {
+    if (token != coldCancel_)
+      return;
+    coldCancel_.reset();
+    const int plate = service ? service->resultPlateIndex() : -1;
+    if (!pkg || !service || service->slicing() || service->outputPath() != activePath
+        || service->plateResultId(plate) != resultId
+        || (project && plate >= 0 ? project->platePrintIndex(plate) : plate) != plateKey
+        || !(OWzx::ExportDestination::fileVersion(activePath) == version)) {
+      emit sliceLifecycleChanged();
+      return;
+    }
+    if (project && plate >= 0) {
+      const auto point = project->plateOrigin(plate);
+      if (origin != QPointF(point.x(), point.y())) {
+        emit sliceLifecycleChanged();
+        return;
+      }
+    }
+    if (changed) {
+      applyPreviewPackage(pkg, pkg->sourceIndex, {}, true);
+    } else {
+      pkg->plateResultKey = plateKey;
+      pkg->resultId = resultId;
+      service->cachePreviewPackage(activePath, plateKey, pkg);
+      applyPreviewPackage(pkg, pkg->sourceIndex, estimate);
+    }
+    emitAllPreviewSignals();
+  });
 }
 
 bool PreviewViewModel::applyPreviewPackage(
     const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg,
     const std::shared_ptr<const OWzx::PreviewSourceIndex> &cachedSourceIndex,
-    const QString &overrideEstimatedTime)
+    const QString &overrideEstimatedTime, bool external)
 {
   ++previewPackageApplyCount_;
-  // Batch 4A (rail polish): the tick set before resetPreviewState clears it —
-  // the end-of-apply notify fires whenever the applied tick set differs (a
-  // plate switch from a ticked plate to a plain plate must clear the rail's
-  // tickMarks/layerRailBands bindings, which the old non-empty-only guard
-  // silently skipped).
-  const QList<OWzx::TickCode> ticksBefore = tickMarks_;
-  resetPreviewState();
+  const bool hadTicks = !tickMarks_.isEmpty();
+  resetPreviewState(bool(pkg));
   if (!pkg)
     return false;
 
+  if (!configViewModel_)
+    refreshConfiguredTools();
+  externalGcodeReadOnly_ = external;
+  if (external && !pkg->extrudeMoveCount && pkg->travelMoveCount > 0)
+    showTravelMoves_ = true;
   activePackage_ = pkg;
   activeSourceIndex_ = cachedSourceIndex ? cachedSourceIndex : pkg->sourceIndex;
+  if (external && activeSourceIndex_)
+    externalPalette_ = fileToolColors(activeSourceIndex_->fullConfig);
 
-  if (!overrideEstimatedTime.isEmpty())
-    estimatedTime_ = overrideEstimatedTime;
+  estimatedTime_ = overrideEstimatedTime.isEmpty() ? QStringLiteral("--:--:--") : overrideEstimatedTime;
   if (pkg->normalTimeSecs > 0.f && estimatedTime_.contains(QStringLiteral("--")))
     estimatedTime_ = formatTime(pkg->normalTimeSecs);
   totalTime_ = displayTotalTime(estimatedTime_, pkg.get(), stealthMode_);
@@ -903,7 +1103,8 @@ bool PreviewViewModel::applyPreviewPackage(
   {
     if (const Slic3r::Model *model = projectService_->rawModel())
     {
-      const int plate = projectService_->currentPlateIndex();
+      const int plate = pkg->plateResultKey < 0 ? projectService_->currentPlateIndex()
+          : projectService_->plateIndexForPrintIndex(pkg->plateResultKey);
       if (const auto it = model->plates_custom_gcodes.find(plate);
           it != model->plates_custom_gcodes.end())
       {
@@ -927,7 +1128,7 @@ bool PreviewViewModel::applyPreviewPackage(
   updateToolPositionData();
   rebuildGcodeLineWindow();
 
-  const OWzx::PreviewPackOptions opt = currentPackOptions(true);
+  const auto opt = currentPackOptions(true, previewExtruderColors());
   hasRenderablePreview_ = !pkg->segments.empty()
       && OWzx::PreviewGeometryBuilder::hasAnyVisibleSegment(pkg->segments, opt);
   m_lastPackFullColor = true;
@@ -971,74 +1172,50 @@ bool PreviewViewModel::applyPreviewPackage(
   if (!activeSourceIndex_ && !pkg->sourceGcodePath.isEmpty())
     startAsyncSourceIndex(pkg);
 
-  // Batch 4A (rail polish): emit whenever the tick set CHANGED, not only
-  // when it is non-empty. The old non-empty-only guard left a plate switch
-  // from a ticked plate to a plain plate without a notify -- the rail's
-  // tickMarks AND the layerRailBands band strip then showed stale segments.
-  if (tickMarks_ != ticksBefore || !tickMarks_.isEmpty())
+  // Even two unticked plates may have different base tools and layer spans.
+  toolChangeBands_->setPackage(pkg.get());
+  emit layerTimesChanged();
+  emit extruderRowsChanged();
+  if (hadTicks || !tickMarks_.isEmpty())
     emit tickMarksChanged();
+  else
+    emit layerRailBandsChanged();
 
   return hasRenderablePreview_;
 }
 
-void PreviewViewModel::cancelPendingSourceIndex()
-{
-  ++sourceIndexGeneration_;
-  if (sourceIndexCancelFlag_)
-  {
-    sourceIndexCancelFlag_->store(true, std::memory_order_release);
-    sourceIndexCancelFlag_.reset();
-  }
-}
-
 void PreviewViewModel::startAsyncSourceIndex(const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg)
 {
-  cancelPendingSourceIndex();
-  const quint64 generation = sourceIndexGeneration_;
-  auto cancelFlag = std::make_shared<std::atomic_bool>(false);
-  sourceIndexCancelFlag_ = cancelFlag;
-
-  const QPointer<PreviewViewModel> self(this);
-  const QPointer<SliceService> sliceSvc(sliceService_);
+  cancelPreviewTask(sourceIndexCancelFlag_);
+  sourceIndexCancelFlag_ = std::make_shared<std::atomic_bool>(false);
+  const auto &path = pkg->sourceGcodePath;
+  const auto version = OWzx::ExportDestination::fileVersion(path);
+  const QPointer<SliceService> service(sliceService_);
   const std::weak_ptr<const OWzx::PreviewRenderPackage> package = pkg;
-
-  sourceIndexFuture_ = QtConcurrent::run(
-      [self, sliceSvc, package, filePath = pkg->sourceGcodePath,
-       directMoveLineIndex = pkg->directMoveLineIndex, cancelFlag, generation]() {
-        auto source = package.lock();
-        if (!source || cancelFlag->load(std::memory_order_acquire))
+  using Index = std::shared_ptr<const OWzx::PreviewSourceIndex>;
+  // The implicitly shared line map and file lease outlive eviction. No copy
+  // of the per-move map or reference to all the segments is needed here.
+  runPreviewTask<Index>(this,
+      [path, owner = pkg->outputOwner, lines = pkg->directMoveLineIndex,
+       token = sourceIndexCancelFlag_] {
+        return OWzx::PreviewGeometryBuilder::buildSourceIndex(path, lines, token);
+      },
+      [this, service, package, version, token = sourceIndexCancelFlag_](Index index) {
+        if (token != sourceIndexCancelFlag_)
           return;
-        // Keep only the file alive during I/O, never the evicted geometry or queued callback.
-        const auto outputOwner = source->outputOwner;
-        source.reset();
-        auto sourceIndex = OWzx::PreviewGeometryBuilder::buildSourceIndex(
-            filePath, directMoveLineIndex, cancelFlag);
-        if (!sourceIndex || (cancelFlag && cancelFlag->load(std::memory_order_acquire)))
+        sourceIndexCancelFlag_.reset();
+        const auto scanned = package.lock();
+        if (!index || !scanned || activePackage_ != scanned
+            || !(OWzx::ExportDestination::fileVersion(scanned->sourceGcodePath) == version))
           return;
-
-        if (!self)
-          return;
-        QMetaObject::invokeMethod(
-            self,
-            [self, sliceSvc, package, sourceIndex, generation]() {
-              if (!self)
-                return;
-              // Touch service state on the owner thread. An evicted package
-              // must not stay alive solely because its scan is in flight.
-              const auto scannedPackage = package.lock();
-              if (scannedPackage && sliceSvc)
-                sliceSvc->cachePreviewSourceIndex(scannedPackage, sourceIndex);
-              if (self->sourceIndexGeneration_ != generation || !scannedPackage
-                  || scannedPackage != self->activePackage_)
-                return;
-              self->activeSourceIndex_ = sourceIndex;
-              self->rebuildGcodeLineWindow();
-              if (self->viewModeIndex_ == VT_Filament || self->viewModeIndex_ == VT_Tool)
-                self->buildLegendItems(self->viewModeIndex_, 0.f, 0.f);
-              emit self->gcodeWindowChanged();
-              emit self->statisticsAndLegendChanged();
-            },
-            Qt::QueuedConnection);
+        if (service)
+          service->cachePreviewSourceIndex(scanned, index);
+        activeSourceIndex_ = std::move(index);
+        rebuildGcodeLineWindow();
+        if (viewModeIndex_ == VT_Filament || viewModeIndex_ == VT_Tool)
+          buildLegendItems(viewModeIndex_, 0.f, 0.f);
+        emit gcodeWindowChanged();
+        emit statisticsAndLegendChanged();
       });
 }
 
@@ -1291,6 +1468,13 @@ void PreviewViewModel::updateToolPositionData()
     if (moveDuration < 0.0)
       moveDuration = 0.0;
   }
+  if (activePackage_)
+  {
+    const bool estimateSilent = externalGcodeReadOnly_ && stealthMode_ && activePackage_->stealthTimeSecs <= 0.f;
+    cumulative += activePackage_->eventSecondsAt(idx, stealthMode_);
+    if (estimateSilent)
+      cumulative *= 1.4;
+  }
   toolEstimatedTime_ = formatTimeDhms(float(cumulative));
   toolMoveTimeSecs_ = moveDuration;
 
@@ -1351,7 +1535,7 @@ void PreviewViewModel::updateToolPositionData()
   if (toolActualSpeedExist_)
   {
     int endId = runLast;
-    if (endId > runFirst && segments[endId - 1].kind == KindSeam)
+    if (endId > runFirst && segments[endId].kind == KindSeam)
       --endId;
 
     struct ProfilePoint
@@ -1620,11 +1804,7 @@ int PreviewViewModel::moveWindowEnd() const
 {
   if (!activePackage_ || moveCount_ <= 0)
     return 0;
-  const auto &lastMove = activePackage_->layerLastMove;
-  const int topLayer = lastMove.isEmpty()
-      ? -1 : qBound(0, currentLayerMax_, lastMove.size() - 1);
-  if (topLayer >= 0 && lastMove[topLayer] >= 0)
-    return lastMove[topLayer];
+  // Dragging to the right edge must reach the same cursor as playback.
   return playbackRangeLastPlayable();
 }
 
@@ -1646,7 +1826,9 @@ void PreviewViewModel::setStealthMode(bool enabled)
   if (stealthMode_ == enabled)
     return;
   stealthMode_ = enabled;
+  emit extruderRowsChanged();
   totalTime_ = displayTotalTime(estimatedTime_, activePackage_.get(), stealthMode_);
+  emit layerTimesChanged();
   // The active time mode drives the whole dataset upstream (set_time_mode
   // recolors every vertex): re-derive tool data, per-role/layer tables, the
   // legend range for the LayerTime views, and the packed payload.
@@ -1847,22 +2029,61 @@ double PreviewViewModel::filamentPricePerKg() const
   return !activePackage_->segments.empty() ? 29.99 : 0.0;
 }
 
+// Keep the physical toolpath palette intact. Two recipes may consume
+// the same tool and one of those tools can also print a solid part.
+QVariantList PreviewViewModel::mixedRecipeRows() const
+{
+  QVariantList rows;
+  if (!activePackage_ || !projectService_ || !sliceService_ || externalGcodeReadOnly_
+      || !activePackage_->resultId || activePackage_->plateResultKey < 0)
+    return rows;
+  const int plate = projectService_->plateIndexForPrintIndex(activePackage_->plateResultKey);
+  if (plate < 0 || sliceService_->plateResultId(plate) != activePackage_->resultId)
+    return rows;
+  const auto info = sliceService_->plateSliceInfo(plate);
+  if (!info || !info->valid) return rows;
+  for (auto it=info->usedMixedFilaments.cbegin(); it!=info->usedMixedFilaments.cend(); ++it) {
+    const QColor color(QString::fromStdString(it->color));
+    if (!color.isValid()) continue;
+    QStringList tools;
+    const auto ids = QString::fromStdString(it->components).split(',');
+    for (const auto &id : ids)
+      if (id.toInt() > 0) tools.append("T"+QString::number(id.toInt()-1));
+    rows.append(QVariantMap{{"slot",it.key()+1},{"color",color.name().toUpper()},
+                            {"tools",tools.join(" + ")}});
+  }
+  return rows;
+}
+
 QVariantList PreviewViewModel::extruderVisibilities() const
 {
   QVariantList rows;
   if (!activePackage_)
     return rows;
-  QList<int> ids = activePackage_->extruderUsedLength.keys();
-  std::sort(ids.begin(), ids.end());
-  const QStringList configured = configuredExtruderColors();
-  for (int id : ids)
+  const auto &lengths = activePackage_->extruderUsedLength;
+  const auto &times = stealthMode_ && !activePackage_->toolMotionSecondsStealth.isEmpty()
+      ? activePackage_->toolMotionSecondsStealth : activePackage_->toolMotionSeconds;
+  rows.reserve(lengths.size());
+  for (auto it = lengths.cbegin(); it != lengths.cend(); ++it)
   {
+    const int id = it.key();
     QVariantMap row;
     row.insert(QStringLiteral("extruderId"), id);
     row.insert(QStringLiteral("label"), motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Extruder %1")).arg(id + 1));
-    row.insert(QStringLiteral("color"),
-               PreviewStyle::colorHex(PreviewStyle::effectiveExtruderColor(id, configured)));
+    row.insert(QStringLiteral("color"), extruderColor(id));
     row.insert(QStringLiteral("visible"), isExtruderVisible(id));
+    row.insert(QStringLiteral("lengthText"), formatFilamentLength(it.value()));
+    row.insert(QStringLiteral("weightText"), formatFilamentWeight(extruderUsedWeight(id)));
+    const auto split = activePackage_->filamentSplitLengthByExtruder.value(id);
+    const double gramsPerMm = PreviewStyle::filamentCrossAreaMm2(activePackage_->slotDiameterMm(id))
+        * activePackage_->slotDensityGcm3(id) * 0.001;
+    row.insert(QStringLiteral("modelG"), split[0] * gramsPerMm);
+    row.insert(QStringLiteral("supportG"), split[1] * gramsPerMm);
+    row.insert(QStringLiteral("flushG"), split[2] * gramsPerMm);
+    row.insert(QStringLiteral("towerG"), split[3] * gramsPerMm);
+    row.insert(QStringLiteral("materialCost"), extruderUsedWeight(id) * activePackage_->slotPricePerKg(id) * 0.001);
+    row.insert(QStringLiteral("changes"), activePackage_->toolSelections.value(id));
+    row.insert(QStringLiteral("motionSeconds"), times.value(id));
     rows.append(row);
   }
   return rows;
@@ -1882,6 +2103,7 @@ void PreviewViewModel::toggleExtruderVisibility(int extruderId)
   m_lastLegendKey = 0;
   syncPreferredPackOptionsToService();
   recolorAndPackSegments();
+  emit extruderRowsChanged();
   emit viewOptionsChanged();
   emit statisticsAndLegendChanged();
   emit previewGeometryChanged();
@@ -2035,10 +2257,17 @@ QVariantMap PreviewViewModel::legendItem(const QString &label, const QString &co
   return item;
 }
 
-void PreviewViewModel::resetPreviewState()
+void PreviewViewModel::resetPreviewState(bool replacingPackage)
 {
+  const bool hadPackage = bool(activePackage_);
   externalGcodeReadOnly_ = false;
-  cancelPendingSourceIndex();
+  externalPalette_.clear();
+  if (!replacingPackage)
+    cancelPreviewTask(externalCancel_);
+  nextColdRead_ = {};
+  cancelPreviewTask(coldCancel_);
+  coldResultId_ = 0;
+  cancelPreviewTask(sourceIndexCancelFlag_);
   if (playTimer_)
     playTimer_->stop();
 
@@ -2123,8 +2352,16 @@ void PreviewViewModel::resetPreviewState()
   toolActualSpeedYMin_ = 0;
   toolActualSpeedYMax_ = 0;
 
-  if (hadTicks)
-    emit tickMarksChanged();
+  if (!replacingPackage && hadPackage)
+  {
+    toolChangeBands_->setPackage(nullptr);
+    emit layerTimesChanged();
+    emit extruderRowsChanged();
+    if (hadTicks)
+      emit tickMarksChanged();
+    else
+      emit layerRailBandsChanged();
+  }
 }
 
 void PreviewViewModel::buildRoleTimeBreakdown(const QHash<QString, double> &roleTimeAccum)
@@ -2313,17 +2550,82 @@ int PreviewViewModel::toolChangeExtruderIdAt(int i) const
 QString PreviewViewModel::extruderColor(int extruderId) const
 {
   return PreviewStyle::colorHex(
-      PreviewStyle::effectiveExtruderColor(extruderId, configuredExtruderColors()));
+      PreviewStyle::effectiveExtruderColor(extruderId, previewExtruderColors()));
+}
+
+void PreviewViewModel::setConfigViewModel(ConfigViewModel *config)
+{
+  if (configViewModel_ == config)
+    return;
+  if (configViewModel_)
+  {
+    disconnect(configViewModel_, &ConfigViewModel::stateChanged, this, &PreviewViewModel::refreshConfiguredTools);
+    disconnect(configViewModel_, &QObject::destroyed, this, &PreviewViewModel::refreshConfiguredTools);
+  }
+  configViewModel_ = config;
+  if (config)
+  {
+    connect(config, &ConfigViewModel::stateChanged, this, &PreviewViewModel::refreshConfiguredTools);
+    connect(config, &QObject::destroyed, this, &PreviewViewModel::refreshConfiguredTools);
+  }
+  refreshConfiguredTools();
+}
+
+void PreviewViewModel::refreshConfiguredTools()
+{
+  QStringList palette = configViewModel_ ? configViewModel_->slotFilamentColours()
+                                        : projectService_ ? projectService_->plateFilamentColours() : QStringList{};
+  QList<int> ids;
+  ids.reserve(palette.size());
+  for (int id = 0; id < palette.size(); ++id)
+  {
+    if (configViewModel_ && configViewModel_->isMixedFilamentSlot(id))
+      palette[id].clear();
+    else
+      ids.append(id);
+  }
+  if (ids == configuredToolIds_ && palette == configuredPalette_)
+    return;
+  configuredToolIds_ = std::move(ids);
+  configuredPalette_ = std::move(palette);
+  emit configuredToolsChanged();
+  syncPreferredPackOptionsToService();
+  if (!activePackage_ || !externalPalette_.isEmpty())
+    return;
+  m_lastLegendKey = 0;
+  recolorAndPackSegments(m_lastPackFullColor);
+  toolChangeBands_->refreshColors();
+  emit layerRailBandsChanged();
+  emit extruderRowsChanged();
+  emit statisticsAndLegendChanged();
+  emit previewGeometryChanged();
+}
+
+QVariantList PreviewViewModel::configuredTools() const
+{
+  QVariantList rows;
+  rows.reserve(configuredToolIds_.size());
+  for (int id : configuredToolIds_)
+  {
+    const QString color = PreviewStyle::colorHex(PreviewStyle::effectiveExtruderColor(id, configuredPalette_));
+    rows.append(QVariantMap{{QStringLiteral("extruderId"), id}, {QStringLiteral("color"), color}});
+  }
+  return rows;
+}
+
+const QStringList &PreviewViewModel::previewExtruderColors() const
+{
+  return externalPalette_.isEmpty() ? configuredPalette_ : externalPalette_;
 }
 
 QStringList PreviewViewModel::configuredExtruderColors() const
 {
-  return projectService_ ? projectService_->plateFilamentColours() : QStringList{};
+  return configuredPalette_;
 }
 
 int PreviewViewModel::configuredExtruderCount() const
 {
-  return projectService_ ? projectService_->filamentCount() : 1;
+  return configuredToolIds_.size();
 }
 
 bool PreviewViewModel::sequentialPrint() const
@@ -2343,16 +2645,17 @@ bool PreviewViewModel::canChangeColor() const
   const OWzx::PartPlate *plate = projectService_->plateListConst()->currentPlate();
   if (plate && plate->spiralMode() == static_cast<int>(OWzx::PlateSpiralMode::On))
     return false;
-  if (projectService_->filamentCount() <= 1)
+  if (configuredExtruderCount() <= 1 || !activePackage_)
     return true;
-  QSet<int> plateExtruders;
-  for (const auto &s : activeSegments())
+  // Travel and change markers can still carry T0 before a T1-only print.
+  // Use the model bucket, excluding support, tower and flushed material.
+  int modelTools = 0;
+  for (const auto &split : activePackage_->filamentSplitLengthByExtruder)
   {
-    if (s.role == 11 || s.role == 12 || s.role == 18)
-      continue;
-    plateExtruders.insert(s.extruder_id);
+    if (split[0] > 0.0 && ++modelTools > 1)
+      return false;
   }
-  return plateExtruders.size() <= 1;
+  return true;
 }
 
 QStringList PreviewViewModel::defaultColorChangePalette() const
@@ -2403,7 +2706,7 @@ const QByteArray &PreviewViewModel::gcodePreviewData() const
 {
   if (gcv1Dirty_ && activePackage_ && !activePackage_->segments.empty())
   {
-    const OWzx::PreviewPackOptions opt = currentPackOptions(m_lastPackFullColor);
+    const auto opt = currentPackOptions(m_lastPackFullColor, previewExtruderColors());
     gcodePreviewData_ = OWzx::PreviewGeometryBuilder::packSegments(*activePackage_, opt).gcv1Data;
     gcv1Dirty_ = false;
   }
@@ -2413,7 +2716,7 @@ const QByteArray &PreviewViewModel::gcodePreviewData() const
 OWzx::PreviewViewState PreviewViewModel::buildPreviewViewState(
     bool fullColor, float minV, float maxV) const
 {
-  OWzx::PreviewViewState vs;
+  OWzx::PreviewViewState vs = m_lastViewState;
   vs.viewMode = viewModeIndex_;
   vs.minValue = minV;
   vs.maxValue = maxV;
@@ -2430,44 +2733,7 @@ OWzx::PreviewViewState PreviewViewModel::buildPreviewViewState(
   vs.currentMove = currentMove_;
   vs.currentTopLayer = hasToolPosition_ ? toolLayer_ : currentLayerMax_;
   vs.moveCount = activePackage_ ? activePackage_->moveCount : 0;
-  vs.extruderVisibilityMask = 0xFFFFFFFFu;
-  for (auto it = m_extruderVisibility.cbegin(); it != m_extruderVisibility.cend(); ++it)
-  {
-    if (!it.value() && it.key() >= 0 && it.key() < 32)
-      vs.extruderVisibilityMask &= ~(quint32(1) << it.key());
-  }
-  const QStringList configured = configuredExtruderColors();
-  for (int e = 0; e < 16; ++e)
-  {
-    const PreviewColorRgb c = PreviewStyle::effectiveExtruderColor(e, configured);
-    vs.extruderColors[size_t(e)] = {
-        c.r, c.g, c.b, isExtruderVisible(e) ? 1.0f : 0.0f};
-  }
-  // ColorPrint band palette for the GPU path: bands after the extruder
-  // colors resolve their tick colors here so the shader only indexes.
-  vs.colorPrintBandBase = 0;
-  vs.colorPrintBandCount = 0;
-  if (activePackage_ && activePackage_->hasColorPrintBands())
-  {
-    vs.colorPrintBandBase = activePackage_->colorPrintExtruderCount;
-    vs.colorPrintBandCount = activePackage_->colorPrintBandCount();
-    // The gray DUMMY band (pause / custom / option layers) is ALWAYS the
-    // last shader slot so the bandId == bandCount-1 lookup stays reachable
-    // even when the tick bands overflow the table (the CPU pack path stays
-    // exact; the GPU path clamps overflow bands into the last tick slot).
-    constexpr int kShaderBandSlots = 24;
-    constexpr int kGraySlot = kShaderBandSlots - 1;
-    const int bands = qMin<int>(activePackage_->colorPrintBands.size(), kGraySlot);
-    for (int b = 0; b < bands; ++b)
-    {
-      const QColor c(activePackage_->colorPrintBands.at(b));
-      if (c.isValid())
-        vs.colorPrintBands[size_t(b)] = {float(c.redF()), float(c.greenF()), float(c.blueF()), 1.0f};
-      else
-        vs.colorPrintBands[size_t(b)] = {64.f / 255.f, 64.f / 255.f, 64.f / 255.f, 1.0f};
-    }
-    vs.colorPrintBands[size_t(kGraySlot)] = {64.f / 255.f, 64.f / 255.f, 64.f / 255.f, 1.0f};
-  }
+  vs.configureTools(previewExtruderColors(), m_extruderVisibility);
   return vs;
 }
 
@@ -2507,6 +2773,12 @@ quint64 PreviewViewModel::legendCacheKey(int mode, float minV, float maxV) const
   key ^= quint64(mode) + 0x9E3779B9ULL + (key << 6) + (key >> 2);
   if (mode == VT_LineType || mode == VT_Filament || mode == VT_Tool)
     key ^= quint64(activePackage_ ? quintptr(activePackage_.get()) : 0);
+  else if (mode == VT_Summary)
+  {
+    key ^= quint64(stealthMode_ ? 1 : 0) * 0xBF58476D1CE4E5B9ULL;
+    key ^= qHash(totalTime_);
+    key ^= quint64(activePackage_ ? quintptr(activePackage_.get()) : 0);
+  }
   return key;
 }
 
@@ -2523,6 +2795,7 @@ void PreviewViewModel::retranslatePreview()
     emit gcodeWindowChanged();
   }
   emit statisticsAndLegendChanged();
+  emit extruderRowsChanged();
   emit viewOptionsChanged();
 }
 
@@ -2552,8 +2825,10 @@ void PreviewViewModel::recolorAndPackSegments(bool fullColor)
     return;
   }
 
-  const OWzx::PreviewPackOptions opt = currentPackOptions(fullColor);
-  hasRenderablePreview_ = OWzx::PreviewGeometryBuilder::hasAnyVisibleSegment(segments, opt);
+  const auto opt = currentPackOptions(fullColor, previewExtruderColors());
+  // A fully filtered print must keep its legend available to show tools again.
+  hasRenderablePreview_ = (viewModeIndex_ == VT_Filament && activePackage_->extrudeMoveCount > 0)
+      || OWzx::PreviewGeometryBuilder::hasAnyVisibleSegment(segments, opt);
   if (!hasRenderablePreview_)
   {
     m_lastViewState = {};
@@ -2563,7 +2838,16 @@ void PreviewViewModel::recolorAndPackSegments(bool fullColor)
     return;
   }
 
-  const auto range = OWzx::PreviewGeometryBuilder::computeValueRange(*activePackage_, opt);
+  // The color scale is computed for the whole job. Cursor and layer-window
+  // changes reuse it. A new package clears m_lastViewState before activation.
+  const bool sameRangeInputs = m_lastViewState.moveCount > 0
+      && m_lastViewState.viewMode == opt.viewMode
+      && m_lastViewState.showTravelMoves == opt.showTravelMoves
+      && m_lastViewState.showWipeMoves == opt.showWipeMoves
+      && m_lastViewState.stealthTime == opt.stealthTime;
+  const auto range = sameRangeInputs
+      ? std::pair{m_lastViewState.minValue, m_lastViewState.maxValue}
+      : OWzx::PreviewGeometryBuilder::computeValueRange(*activePackage_, opt);
   refreshLegend(viewModeIndex_, range.first, range.second);
   m_lastViewState = buildPreviewViewState(fullColor, range.first, range.second);
   if (m_sceneRenderStore)
@@ -2671,50 +2955,20 @@ void PreviewViewModel::buildLegendItems(int mode, float minV, float maxV)
   else if (mode == VT_Filament || mode == VT_Tool)
   {
     m_legendType = 2;
-    const QStringList configuredColors = configuredExtruderColors();
-    QList<int> sortedIds;
-    if (activePackage_ && !activePackage_->extruderSegmentCounts.isEmpty())
-    {
-      sortedIds = activePackage_->extruderSegmentCounts.keys();
-    }
-    else
-    {
-      const auto &segments = activeSegments();
-      QSet<int> usedIds;
-      for (const auto &s : segments)
-        usedIds.insert(s.extruder_id);
-      sortedIds = usedIds.values();
-      std::sort(sortedIds.begin(), sortedIds.end());
-    }
-
+    if (!activePackage_)
+      return;
     const QStringList presetNames = fullConfigValue(QStringLiteral("filament_settings_id"))
-                                        .split(QStringLiteral(", "), Qt::SkipEmptyParts);
-
-    for (int id : sortedIds)
+                                        .split(QRegularExpression(QStringLiteral("[;,]")));
+    // ViewerImpl::get_used_extruders_ids excludes travel and marker-only tools.
+    const auto &usage = activePackage_->extruderUsedLength;
+    for (auto it = usage.cbegin(); it != usage.cend(); ++it)
     {
-      const QString col = PreviewStyle::colorHex(
-          PreviewStyle::effectiveExtruderColor(id, configuredColors));
-      // 1-based display (upstream legend rows use extruder_id + 1,
-      // GCodeViewer.cpp:4923); filament_settings_id is a 0-based list, so
-      // extruder id pairs with presetNames[id] (the previous id-1 pairing
-      // shifted every preset name onto the wrong slot).
+      const int id = it.key();
       QString label = motionText(QT_TRANSLATE_NOOP("PreviewMotion", "Extruder %1")).arg(id + 1);
-      if (id >= 0 && id < presetNames.size())
-        label += QStringLiteral(" (%1)").arg(presetNames.at(id));
-      int cnt = 0;
-      if (activePackage_ && !activePackage_->extruderSegmentCounts.isEmpty())
-      {
-        cnt = activePackage_->extruderSegmentCounts.value(id, 0);
-      }
-      else
-      {
-        for (const auto &s : activeSegments())
-        {
-          if (s.extruder_id == id)
-            ++cnt;
-        }
-      }
-      QVariantMap row = legendItem(label, col, cnt);
+      const QString preset = presetNames.value(id).trimmed();
+      if (!preset.isEmpty())
+        label += QStringLiteral(" (%1)").arg(preset);
+      QVariantMap row = legendItem(label, extruderColor(id), activePackage_->extruderSegmentCounts.value(id));
       row.insert(QStringLiteral("extruderId"), id);
       row.insert(QStringLiteral("visible"), isExtruderVisible(id));
       legendItems_.append(row);
@@ -2814,85 +3068,65 @@ QVariantList PreviewViewModel::tickMarks() const
 
 int PreviewViewModel::tickMarkCount() const { return tickMarks_.size(); }
 
+int PreviewViewModel::initialExtruderId() const
+{
+  // IMSlider::draw_colored_band starts with the model's actual tool, which
+  // need not be T0 even when only one spool was used.
+  if (!activePackage_ || activePackage_->extruderUsedLength.isEmpty())
+    return configuredToolIds_.value(0);
+  const auto &usage = activePackage_->extruderUsedLength;
+  if (usage.size() > 1)
+  {
+    for (const auto &segment : activeSegments())
+    {
+      if (segment.kind == PreviewKindExtrude && PreviewStyle::filamentSplitBucketForRole(segment.role) == 0)
+        return segment.extruder_id;
+    }
+  }
+  return usage.firstKey();
+}
+
 QVariantList PreviewViewModel::layerRailBands() const
 {
-  // Batch 4A (rail polish): upstream IMSlider::draw_colored_band
-  // (IMSlider.cpp:619-697) paints one color band per span on the vertical
-  // slider: the main band carries the active filament color, and each color
-  // tick recolors the span FROM its layer upward. The port collapses to the
-  // same data model the ColorPrint legend already uses: segments are
-  // [startLayer, endLayer] spans with the resolved color; the base span uses
-  // the first filament color (mode default extruder 0,
-  // IMSlider.cpp:659-661), every ToolChange/ColorChange tick starts a new
-  // segment with its target color.
   QVariantList out;
-  const int lastLayer = layerCount_ - 1;
-  if (lastLayer < 0)
+  if (!activePackage_ || layerCount_ <= 0)
     return out;
 
-  const QStringList extruderColors = configuredExtruderColors();
-  // IMSlider.cpp:659-661: default_color_idx = mode == MultiAsSingle ?
-  // max(m_only_extruder - 1, 0) : 0 — single-extruder/multi-as-single both
-  // resolve to the first (or only) filament color here.
-  QString baseColor = extruderColors.value(0, QStringLiteral("#C16D3D"));
-  if (baseColor.isEmpty())
-    baseColor = QStringLiteral("#C16D3D");
-
-  // Collect the color-driving ticks (ToolChange=3 / ColorChange=4, the two
-  // codes draw_colored_band / the ColorPrint legend act on), sorted by
-  // layer (tickMarks_ is maintained sorted).
-  struct BandTick
-  {
-    int layer;
-    QString color;
+  int start = 0;
+  QString color = extruderColor(initialExtruderId());
+  const auto appendBand = [&](int end) {
+    out.append(QVariantMap{{QStringLiteral("startLayer"), start},
+                           {QStringLiteral("endLayer"), end},
+                           {QStringLiteral("color"), color}});
   };
-  QVector<BandTick> bandTicks;
-  for (const auto &tc : tickMarks_)
+  QHash<int, QString> changedColors;
+  for (const auto &tick : tickMarks_)
   {
-    if (tc.type != OWzx::TickType::ToolChange && tc.type != OWzx::TickType::ColorChange)
+    if (tick.tick < start || tick.tick >= layerCount_)
       continue;
-    QString color = tc.color;
-    if (tc.type == OWzx::TickType::ToolChange)
+    QString next;
+    if (tick.type == OWzx::TickType::ColorChange && !tick.color.isEmpty())
     {
-      // IMSlider.cpp:676-684: SingleExtruder uses the tick color;
-      // MultiAsSingle resolves the target extruder's filament color
-      // (get_color_for_tool_change_tick).
-      if (color.isEmpty())
-        color = extruderColors.value(std::max(tc.extruder - 1, 0), baseColor);
-      if (color.isEmpty())
-        color = baseColor;
+      next = tick.color;
+      changedColors.insert(tick.extruder, next);
     }
-    if (color.isEmpty())
-      continue;
-    bandTicks.append({tc.tick, color});
-  }
-
-  int startLayer = 0;
-  for (const BandTick &tick : bandTicks)
-  {
-    const int clamped = std::clamp(tick.layer, 0, lastLayer);
-    if (clamped < startLayer)
-      continue;  // ticks beyond the current layer range are ignored
-    QVariantMap segment;
-    segment[QStringLiteral("startLayer")] = startLayer;
-    segment[QStringLiteral("endLayer")] = clamped - 1 < startLayer ? startLayer : clamped - 1;
-    // A tick at startLayer (or duplicate at the same layer) replaces the
-    // running span's color rather than adding a zero-height segment.
-    if (clamped == startLayer)
+    else if (tick.type == OWzx::TickType::ToolChange)
     {
-      baseColor = tick.color;
-      continue;
+      // TickCode is already zero-based. IMSlider::get_color_for_tool_change_tick
+      // restores a previous color change on returning to that spool.
+      next = changedColors.value(tick.extruder);
+      if (next.isEmpty())
+        next = !tick.color.isEmpty() && previewExtruderColors().size() <= 1
+                   ? tick.color : extruderColor(tick.extruder);
     }
-    segment[QStringLiteral("color")] = baseColor;
-    out.append(segment);
-    baseColor = tick.color;
-    startLayer = clamped;
+    else
+      continue;
+    if (tick.tick > start)
+      appendBand(tick.tick - 1);
+    start = tick.tick;
+    color = next;
   }
-  QVariantMap tail;
-  tail[QStringLiteral("startLayer")] = startLayer;
-  tail[QStringLiteral("endLayer")] = lastLayer;
-  tail[QStringLiteral("color")] = baseColor;
-  out.append(tail);
+  appendBand(layerCount_ - 1);
   return out;
 }
 
@@ -2914,9 +3148,23 @@ QString PreviewViewModel::layerRailBadgeText(int layer, int units) const
   return QStringLiteral("L%1 · %2 mm").arg(layer + 1).arg(zMm, 0, 'f', 2);
 }
 
+bool PreviewViewModel::canEditLayerInstructions() const
+{
+  if (externalGcodeReadOnly_ || !activePackage_ || !projectService_ || !sliceService_
+      || projectService_->loadInFlight() || sliceService_->slicing() || sliceService_->exportBusy())
+    return false;
+  // An unbound processor payload has no plate result to race. A cached
+  // package must still belong to this bed and this exact output.
+  const int plate = projectService_->currentPlateIndex();
+  return activePackage_->plateResultKey < 0
+      || (projectService_->platePrintIndex(plate) == activePackage_->plateResultKey
+          && sliceService_->resultPlateIndex() == plate
+          && sliceService_->outputPath() == activePackage_->sourceGcodePath);
+}
+
 void PreviewViewModel::addPauseAtLayer(int layer)
 {
-  if (externalGcodeReadOnly_) return;
+  if (!canEditLayerInstructions()) return;
   for (const auto &tc : tickMarks_)
   {
     if (tc.tick == layer)
@@ -2930,13 +3178,13 @@ void PreviewViewModel::addPauseAtLayer(int layer)
   tc.type = OWzx::TickType::PausePrint;
   tickMarks_.append(tc);
   std::sort(tickMarks_.begin(), tickMarks_.end());
-  emit tickMarksChanged();
   writeTicksToModel();
+  emit tickMarksChanged();
 }
 
 void PreviewViewModel::addCustomGcodeAtLayer(int layer, const QString &gcode)
 {
-  if (externalGcodeReadOnly_) return;
+  if (!canEditLayerInstructions()) return;
   for (const auto &tc : tickMarks_)
   {
     if (tc.tick == layer)
@@ -2951,20 +3199,20 @@ void PreviewViewModel::addCustomGcodeAtLayer(int layer, const QString &gcode)
   tc.extra = gcode;
   tickMarks_.append(tc);
   std::sort(tickMarks_.begin(), tickMarks_.end());
-  emit tickMarksChanged();
   writeTicksToModel();
+  emit tickMarksChanged();
 }
 
 void PreviewViewModel::removeTickAtLayer(int layer)
 {
-  if (externalGcodeReadOnly_) return;
+  if (!canEditLayerInstructions()) return;
   for (int i = 0; i < tickMarks_.size(); ++i)
   {
     if (tickMarks_[i].tick == layer)
     {
       tickMarks_.removeAt(i);
-      emit tickMarksChanged();
       writeTicksToModel();
+      emit tickMarksChanged();
       return;
     }
   }
@@ -2972,14 +3220,14 @@ void PreviewViewModel::removeTickAtLayer(int layer)
 
 void PreviewViewModel::editCustomGcodeAtLayer(int layer, const QString &newGcode)
 {
-  if (externalGcodeReadOnly_) return;
+  if (!canEditLayerInstructions()) return;
   for (int i = 0; i < tickMarks_.size(); ++i)
   {
     if (tickMarks_[i].tick == layer)
     {
       tickMarks_[i].extra = newGcode;
-      emit tickMarksChanged();
       writeTicksToModel();
+      emit tickMarksChanged();
       return;
     }
   }
@@ -2988,7 +3236,7 @@ void PreviewViewModel::editCustomGcodeAtLayer(int layer, const QString &newGcode
 
 void PreviewViewModel::addFilamentChangeAtLayer(int layer, int extruderId)
 {
-  if (externalGcodeReadOnly_) return;
+  if (!canEditLayerInstructions()) return;
   for (const auto &tc : tickMarks_)
   {
     if (tc.tick == layer)
@@ -3003,13 +3251,13 @@ void PreviewViewModel::addFilamentChangeAtLayer(int layer, int extruderId)
   tc.extruder = extruderId;
   tickMarks_.append(tc);
   std::sort(tickMarks_.begin(), tickMarks_.end());
-  emit tickMarksChanged();
   writeTicksToModel();
+  emit tickMarksChanged();
 }
 
 void PreviewViewModel::editFilamentChangeAtLayer(int layer, int extruderId)
 {
-  if (externalGcodeReadOnly_) return;
+  if (!canEditLayerInstructions()) return;
   for (auto &tc : tickMarks_)
   {
     if (tc.tick == layer && tc.type == OWzx::TickType::ToolChange)
@@ -3017,8 +3265,8 @@ void PreviewViewModel::editFilamentChangeAtLayer(int layer, int extruderId)
       if (tc.extruder == extruderId)
         return;
       tc.extruder = extruderId;
-      emit tickMarksChanged();
       writeTicksToModel();
+      emit tickMarksChanged();
       return;
     }
   }
@@ -3027,7 +3275,7 @@ void PreviewViewModel::editFilamentChangeAtLayer(int layer, int extruderId)
 
 void PreviewViewModel::addColorChangeAtLayer(int layer, int extruder, const QString &color)
 {
-  if (externalGcodeReadOnly_) return;
+  if (!canEditLayerInstructions()) return;
   for (const auto &tc : tickMarks_)
   {
     if (tc.tick == layer)
@@ -3043,13 +3291,13 @@ void PreviewViewModel::addColorChangeAtLayer(int layer, int extruder, const QStr
   tc.color = color;
   tickMarks_.append(tc);
   std::sort(tickMarks_.begin(), tickMarks_.end());
-  emit tickMarksChanged();
   writeTicksToModel();
+  emit tickMarksChanged();
 }
 
 void PreviewViewModel::editColorChangeAtLayer(int layer, int extruder, const QString &color)
 {
-  if (externalGcodeReadOnly_) return;
+  if (!canEditLayerInstructions()) return;
   for (auto &tc : tickMarks_)
   {
     if (tc.tick == layer && tc.type == OWzx::TickType::ColorChange)
@@ -3058,8 +3306,8 @@ void PreviewViewModel::editColorChangeAtLayer(int layer, int extruder, const QSt
         return;
       tc.extruder = extruder;
       tc.color = color;
-      emit tickMarksChanged();
       writeTicksToModel();
+      emit tickMarksChanged();
       return;
     }
   }
@@ -3068,7 +3316,7 @@ void PreviewViewModel::editColorChangeAtLayer(int layer, int extruder, const QSt
 
 void PreviewViewModel::addTemplateAtLayer(int layer)
 {
-  if (externalGcodeReadOnly_) return;
+  if (!canEditLayerInstructions()) return;
   for (const auto &tc : tickMarks_)
   {
     if (tc.tick == layer)
@@ -3082,13 +3330,18 @@ void PreviewViewModel::addTemplateAtLayer(int layer)
   tc.type = OWzx::TickType::Template;
   tickMarks_.append(tc);
   std::sort(tickMarks_.begin(), tickMarks_.end());
-  emit tickMarksChanged();
   writeTicksToModel();
+  emit tickMarksChanged();
 }
 
 bool PreviewViewModel::moveTick(int fromLayer, int toLayer)
 {
-  if (externalGcodeReadOnly_) return false;
+  if (!canEditLayerInstructions()) return false;
+  if (toLayer < 0 || toLayer >= layerCount_)
+  {
+    qWarning("moveTick: target layer %d out of range [0, %d)", toLayer, layerCount_);
+    return false;
+  }
   if (fromLayer == toLayer)
     return true;
   int fromIndex = -1;
@@ -3115,8 +3368,8 @@ bool PreviewViewModel::moveTick(int fromLayer, int toLayer)
   }
   tickMarks_[fromIndex].tick = toLayer;
   std::sort(tickMarks_.begin(), tickMarks_.end());
-  emit tickMarksChanged();
   writeTicksToModel();
+  emit tickMarksChanged();
   return true;
 }
 
@@ -3140,12 +3393,17 @@ QVariantMap PreviewViewModel::tickAtLayer(int layer) const
 
 void PreviewViewModel::clearAllTicks()
 {
-  if (externalGcodeReadOnly_) return;
+  if (!canEditLayerInstructions()) return;
   if (tickMarks_.isEmpty())
     return;
   tickMarks_.clear();
-  emit tickMarksChanged();
   writeTicksToModel();
+  emit tickMarksChanged();
+}
+
+void PreviewViewModel::setUndoRedoManager(UndoRedoManager *manager)
+{
+  undoManager_ = manager;
 }
 
 void PreviewViewModel::writeTicksToModel()
@@ -3160,17 +3418,48 @@ void PreviewViewModel::writeTicksToModel()
 
   const int plate = projectService_->currentPlateIndex();
   const QVector<float> layerZs = activePackage_ ? activePackage_->layerZs : QVector<float>{};
-  const Slic3r::CustomGCode::Info info = convertTicksToCustomGcodeInfo(tickMarks_, layerZs);
+  auto info = convertTicksToCustomGcodeInfo(tickMarks_, layerZs);
+  const auto reconciled = ticksFromCustomGcodeInfo(info, layerZs);
+  const auto previous = model->plates_custom_gcodes.find(plate);
+  if (previous == model->plates_custom_gcodes.end() ? info.gcodes.empty() : previous->second == info)
+  {
+    tickMarks_ = reconciled;
+    return;
+  }
 
+  tickMarks_ = reconciled;
   model->curr_plate_index = plate;
-  model->plates_custom_gcodes[plate] = info;
+  const int printIndex = projectService_->platePrintIndex(plate);
+  if (undoManager_ && printIndex >= 0) {
+    auto refresh = [self = QPointer<PreviewViewModel>(this)](int changedPlate) {
+      if (!self || !self->projectService_ || self->externalGcodeReadOnly_ || !self->activePackage_
+          || self->projectService_->currentPlateIndex() != changedPlate)
+        return;
+      auto *rawModel = self->projectService_->rawModel();
+      if (!rawModel)
+        return;
+      const auto &codes = rawModel->plates_custom_gcodes;
+      const auto it = codes.find(changedPlate);
+      self->tickMarks_ = it == codes.end() ? QList<OWzx::TickCode>{}
+          : ticksFromCustomGcodeInfo(it->second, self->activePackage_->layerZs);
+      emit self->tickMarksChanged();
+    };
+    undoManager_->push(new OWzx::LayerInstructionsCommand(
+        projectService_, sliceService_, printIndex, std::move(info), std::move(refresh),
+        tr("Edit layer instructions")));
+  } else {
+    model->plates_custom_gcodes[plate] = std::move(info);
+  }
 
-  // Re-slice only when the plate can actually take it: a doomed startSlice
-  // (no source file / un-sliceable plate) fails SYNCHRONOUSLY and the
-  // sliceFailed path wipes the live preview and the tick the user just
-  // placed (upstream keeps the tick in the IMSlider and the old toolpaths,
-  // applying it on the next successful slice).
-  if (!projectService_->currentPlateCanSlice() || projectService_->sourceFilePath().isEmpty())
+  // Retire the previous output even when a new dispatch is impossible.
+  // Source-less primitives slice from the in-memory plate snapshot too.
+  const int target = projectService_->plateIndexForPrintIndex(printIndex);
+  if (target < 0)
+    return;
+  sliceService_->removePlateResult(target);
+  if (projectService_->currentPlateIndex() != target || !projectService_->currentPlateCanSlice()
+      || projectService_->plateObjectCount(target) == 0
+      || projectService_->platePrintIndex(target) != printIndex)
     return;
   sliceService_->startSlice(projectService_->projectName());
 }

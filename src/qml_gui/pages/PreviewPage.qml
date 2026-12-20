@@ -12,10 +12,13 @@ Item {
     required property var configVm
     property var sharedViewport: null
     property string processCategory: ""
-    // UI-review-helium P1: same shell contracts Prepare already honors --
-    // the AI chat overlay width (right-side chrome dodges it) and the
-    // persisted sidebar collapse state (Shift+Tab works on this page too).
-    property real rightOverlayWidth: 0
+    property var sidebarToggleRequested: null
+    function expandSidebar() {
+        if (sidebarToggleRequested)
+            sidebarToggleRequested()
+        else
+            Backend.requestToggleSidebar()
+    }
     property bool sidebarCollapsed: false
     readonly property alias viewportHost: previewViewportHost
     readonly property var previewViewport: root.sharedViewport ? root.sharedViewport : standalonePreviewViewportLoader.item
@@ -48,10 +51,42 @@ Item {
     readonly property int leftPanelWidth: root.targetPreviewLeftWidth
     readonly property int rightPanelWidth: root.targetPreviewRightWidth
     readonly property bool hasPreviewData: root.previewVm && root.previewVm.previewReady
-    // Distances from the shell edges, including the AI overlay and layer rail.
-    readonly property real toastRightInset: hasPreviewData ? centerArea.width - rightPanel.x : rightOverlayWidth
-    readonly property real toastBottomInset: hasPreviewData
-        ? centerArea.height - (toolPosition.visible ? toolPosition.y : moveSliderBar.y) : 0
+    // Use intrinsic chrome sizes, independent of the current sidebar state.
+    // A thumbnail-sized gap is the minimum for a model between both rails.
+    readonly property real cardsRight: plateCardCluster.x + plateCardCluster.width
+    readonly property real legendInset: verticalLayerRail.anchors.rightMargin + verticalLayerRail.width
+        + rightPanel.anchors.rightMargin + rightPanel.width
+    readonly property real sideBySideWidth: Math.max(cardsRight + plateCardCluster.width + legendInset,
+        playback.singleRowWidth + playback.anchors.leftMargin + playback.anchors.rightMargin
+        + 2 * moveSliderBar.anchors.bottomMargin)
+    readonly property real canvasLeft: plateCardCluster.width > 0 ? cardsRight : 0
+    readonly property bool stackedLegend: hasPreviewData && rightPanel.x - canvasLeft < Theme.rightPanelWidth
+    readonly property real bannerBottom: toolpathsExportPill.visible ? toolpathsExportPill.y + toolpathsExportPill.height
+        : conflictBanner.visible ? conflictBanner.y + conflictBanner.height : 0
+    readonly property real sceneRight: !hasPreviewData ? centerArea.width
+        : stackedLegend || !analysisExpanded ? verticalLayerRail.x : rightPanel.x
+    readonly property real sceneTop: Math.max(
+        hasPreviewData && (stackedLegend || !analysisExpanded) ? rightPanel.y + rightPanel.height : 0,
+        bannerBottom)
+    // Keep a scrollable row for the HUD and a second row for actions even
+    // when both conflict and export banners are present.
+    readonly property real actionClearance: Theme.controlHeightSM + 2 * Theme.insetMD
+    readonly property real compactFooter: plateCardCluster.width + Theme.spacingMD
+        + Theme.controlHeightSM + Theme.insetMD + actionClearance
+    readonly property real sceneBottom: !hasPreviewData ? centerArea.height
+        : Math.min(toolDock.visible ? toolDock.y : moveSliderBar.y,
+                   plateNumberBadge.visible ? plateNumberBadge.y : moveSliderBar.y)
+    // The toast's scroll viewport is bounded by the free height, never by
+    // cameraFrame. Leave a thumbnail-sized strip for the projected model.
+    property bool drawerOpen: false
+    property real notificationHeight: 0
+    readonly property real reservedNotificationHeight: drawerOpen && hasPreviewData && notificationHeight > 0
+        ? Math.min(notificationHeight + Theme.insetMD, Math.max(0, sceneBottom - sceneTop - plateCardCluster.width))
+        : 0
+    readonly property real toastLeftInset: centerArea.x + canvasLeft
+    readonly property real toastRightInset: centerArea.width - sceneRight
+    readonly property real toastTopInset: sceneTop + (drawerOpen && hasPreviewData ? plateCardCluster.width : Theme.insetMD)
+    readonly property real toastBottomInset: centerArea.height - sceneBottom
 
     // Express the clear area in canvas coordinates so the shared and
     // standalone viewports use the same projection at any device scale.
@@ -60,15 +95,8 @@ Item {
         const h = previewViewportHost.height
         if (w <= 0 || h <= 0)
             return Qt.rect(0, 0, 0, 0)
-        const left = plateCardCluster.width > 0 ? plateCardCluster.x + plateCardCluster.width : 0
-        const right = !root.hasPreviewData ? w
-                    : root.analysisExpanded ? rightPanel.x : verticalLayerRail.x
-        const header = root.hasPreviewData && !root.analysisExpanded
-                     ? rightPanel.y + rightPanel.height : 0
-        const top = Math.max(header, conflictBanner.visible ? conflictBanner.y + conflictBanner.height : 0)
-        const bottom = root.hasPreviewData ? moveSliderBar.y : h
-        return Qt.rect(left / w, top / h, Math.max(0, right - left) / w,
-                       Math.max(0, bottom - top) / h)
+        return Qt.rect(canvasLeft / w, sceneTop / h, Math.max(0, sceneRight - canvasLeft) / w,
+                       Math.max(0, sceneBottom - sceneTop - reservedNotificationHeight) / h)
     }
 
     function cameraButtonLabel(index) {
@@ -232,7 +260,12 @@ Item {
     // sidebar is collapsed (Shift+Tab / Backend.sidebarCollapsed), this
     // 16px strip at the canvas left edge is the visible mouse re-entry.
     Rectangle {
+        id: expandHandle
         objectName: "previewSidebarExpandHandle"
+        activeFocusOnTab: true
+        border.color: activeFocus ? Theme.borderFocus : "transparent"
+        Keys.onReturnPressed: root.expandSidebar()
+        Keys.onSpacePressed: root.expandSidebar()
         visible: root.sidebarCollapsed
         anchors.left: parent.left
         anchors.top: parent.top
@@ -253,12 +286,12 @@ Item {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: Backend.requestToggleSidebar()
+            onClicked: root.expandSidebar()
         }
 
         Accessible.role: Accessible.PushButton
         Accessible.name: qsTr("展开侧栏")
-        Accessible.onPressAction: Backend.requestToggleSidebar()
+        Accessible.onPressAction: root.expandSidebar()
     }
 
     // Reference-aligned full-bleed Preview layout (shotScreen/预览页.png):
@@ -275,7 +308,7 @@ Item {
             objectName: "previewSidebar"
             // UI-review-helium P1: honor the global sidebar collapse (the
             // bare LeftSidebar used to ignore Shift+Tab entirely).
-            Layout.preferredWidth: root.sidebarCollapsed ? 0 : root.leftPanelWidth
+            Layout.preferredWidth: root.sidebarCollapsed ? expandHandle.width : root.leftPanelWidth
             Layout.fillHeight: true
             color: Theme.bgCard
             border.width: 1
@@ -384,6 +417,8 @@ Item {
             // PREVIEW-ALIGN: current plate number badge (upstream
             // PartPlate::render_only_numbers, orange 01/02 badge).
             Rectangle {
+                id: plateNumberBadge
+                objectName: "previewPlateNumberBadge"
                 visible: root.hasPreviewData
                          && root.editorVm
                          && root.editorVm.plateObjectCount(
@@ -417,7 +452,8 @@ Item {
                 objectName: "previewPlateCards"
                 anchors.left: parent.left
                 anchors.top: parent.top
-                anchors.margins: 10
+                anchors.leftMargin: 10
+                anchors.topMargin: root.bannerBottom + 10
                 spacing: 8
                 width: count > 0 ? 112 : 0
                 height: Math.min(count * 112 + Math.max(0, count - 1) * spacing,
@@ -578,8 +614,7 @@ Item {
                 anchors.top: parent.top
                 anchors.topMargin: 10
                 anchors.horizontalCenter: parent.horizontalCenter
-                anchors.horizontalCenterOffset: -root.rightOverlayWidth / 2
-                width: Math.min(Math.max(280, parent.width - 560), conflictBannerRow.implicitWidth + 24)
+                width: Math.max(0, Math.min(parent.width - 20, conflictBannerRow.implicitWidth + 24))
                 height: 38
                 radius: Theme.radiusMD
                 color: Theme.bgFloating
@@ -658,7 +693,6 @@ Item {
                 anchors.top: parent.top
                 anchors.topMargin: conflictBanner.visible ? conflictBanner.anchors.topMargin + conflictBanner.height + 10 : 10
                 anchors.horizontalCenter: parent.horizontalCenter
-                anchors.horizontalCenterOffset: -root.rightOverlayWidth / 2
                 width: toolpathsExportRow.implicitWidth + 24
                 height: 38
                 radius: Theme.radiusMD
@@ -696,14 +730,7 @@ Item {
             Rectangle {
                 visible: !root.hasPreviewData
                 anchors.centerIn: parent
-                // Capture-review P0#3 (2026-12-19): the pill centered on the
-                // FULL viewport width, so with the AI chat overlay open at
-                // 1100px its right half ran under the sidebar and the text
-                // read "请先切片或" (viewport_preview_1100x720_ai). Center on
-                // the unobscured area and bound the pill to it, like the
-                // other right-side chrome here.
-                anchors.horizontalCenterOffset: -root.rightOverlayWidth / 2
-                width: Math.min(parent.width - 32 - root.rightOverlayWidth,
+                width: Math.min(Math.max(0, parent.width - 32),
                                 emptyStateText.implicitWidth + 28)
                 height: 40
                 radius: Theme.radiusMD
@@ -727,14 +754,13 @@ Item {
             // Completely hidden when unsliced (upstream show_sliders(false)).
             Rectangle {
                 id: verticalLayerRail
+                objectName: "previewVerticalRail"
                 visible: root.hasPreviewData
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.bottom: moveSliderBar.top
-                anchors.topMargin: 10
-                // UI-review-helium P1: dodge the AI chat overlay (the rail,
-                // legend, G-code window and badges used to run under it).
-                anchors.rightMargin: 8 + root.rightOverlayWidth
+                anchors.topMargin: root.bannerBottom + 10
+                anchors.rightMargin: 8
                 anchors.bottomMargin: 10
                 width: root.targetPreviewLayerRailWidth
                 radius: Theme.radiusMD
@@ -765,10 +791,15 @@ Item {
                 anchors.right: verticalLayerRail.left
                 anchors.rightMargin: 8
                 anchors.top: parent.top
-                anchors.topMargin: 10
+                anchors.topMargin: root.bannerBottom + 10
                 width: root.rightPanelWidth
+                // In a narrow workspace the scrollable legend sits above the
+                // model, leaving both rails and the playback row accessible.
                 height: root.analysisExpanded
-                        ? Math.min(parent.height - moveSliderBar.height - 32,
+                        ? Math.min((plateNumberBadge.visible ? plateNumberBadge.y : moveSliderBar.y) - y - 10,
+                                   root.stackedLegend ? Math.max(0, moveSliderBar.y - y - root.compactFooter) : Infinity,
+                                   root.stackedLegend ? Math.floor((parent.height - root.bannerBottom)
+                                       * (gcodeSourcePanel.visible ? 0.5 : 0.4)) : Infinity,
                                    rightPanelColumn.implicitHeight + 16)
                         : rightPanelHeader.implicitHeight + 16
                 radius: Theme.radiusLG
@@ -777,7 +808,7 @@ Item {
                 border.color: Theme.borderSubtle
                 clip: true
 
-                Behavior on height { NumberAnimation { duration: Theme.motionFast; easing.type: Theme.easingStandard } }
+                Behavior on height { enabled: !root.stackedLegend; NumberAnimation { duration: Theme.motionFast; easing.type: Theme.easingStandard } }
 
                 ColumnLayout {
                     id: rightPanelColumn
@@ -940,7 +971,7 @@ Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: !gcodeSourcePanel.visible
                             Layout.preferredHeight: gcodeSourcePanel.visible ? 360 : 460
-                            Layout.minimumHeight: 200
+                            Layout.minimumHeight: root.stackedLegend || root.bannerBottom > 0 ? 48 : 200
                             Layout.maximumHeight: gcodeSourcePanel.visible ? 400 : 620
                             clip: true
                             contentWidth: availableWidth
@@ -983,7 +1014,7 @@ Item {
                             visible: root.previewVm && root.previewVm.showGcodeWindow && root.hasPreviewData
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            Layout.minimumHeight: 150
+                            Layout.minimumHeight: root.stackedLegend || root.bannerBottom > 0 ? 88 : 150
                             radius: Theme.radiusMD
                             color: Theme.glassFloor
                             border.width: 1
@@ -1150,25 +1181,18 @@ Item {
                 objectName: "previewMoveBar"
                 visible: root.hasPreviewData
                 anchors.horizontalCenter: parent.horizontalCenter
-                // UI-review-helium P1: keep the playback bar centered on the
-                // unobscured area when the AI chat overlay is open.
-                anchors.horizontalCenterOffset: -root.rightOverlayWidth / 2
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 10
-                // Capture-review P0#3 follow-up (2026-12-19): the width
-                // formula reserved chrome for the window edges only — with
-                // the overlay open at 1100px the 570px bar kept its full
-                // width, and after the -overlay/2 recentering its left end
-                // ran under the settings sidebar. Reserve the overlay in the
-                // width too.
-                width: Math.max(320, Math.min(parent.width - 140 - root.rightOverlayWidth, 760))
-                height: root.targetPreviewMoveBarHeight
+                width: Math.max(0, Math.min(760, parent.width - 2 * anchors.bottomMargin,
+                            Math.max(parent.width - 140, playback.singleRowWidth + 24)))
+                height: Math.max(root.targetPreviewMoveBarHeight, playback.implicitHeight + 12)
                 radius: Theme.radiusLG
                 color: Theme.bgFloating
                 border.width: 1
                 border.color: Theme.borderSubtle
 
                 MoveSlider {
+                    id: playback
                     anchors.fill: parent
                     anchors.leftMargin: 12
                     anchors.rightMargin: 12
@@ -1179,14 +1203,37 @@ Item {
             }
 
             // preview-10: ToolPosition HUD anchored above the floating move bar.
-            ToolPositionTooltip {
-                id: toolPosition
-                objectName: "previewToolPosition"
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.bottom: moveSliderBar.top
-                anchors.bottomMargin: 8
-                previewVm: root.previewVm
+            Flickable {
+                id: toolDock
+                objectName: "previewToolDock"
                 visible: root.previewVm ? (root.previewVm.showMarker && root.previewVm.hasToolPosition && root.hasPreviewData) : false
+                anchors.bottom: moveSliderBar.top
+                anchors.bottomMargin: Theme.spacingMD
+                readonly property real rightLimit: Math.min(root.sceneRight,
+                    plateNumberBadge.visible ? plateNumberBadge.x - Theme.spacingXS : verticalLayerRail.x)
+                width: Math.min(contentWidth, Math.max(0, rightLimit - root.canvasLeft))
+                height: Math.min(contentHeight, Math.max(0, moveSliderBar.y - root.sceneTop
+                                                         - plateCardCluster.width - anchors.bottomMargin
+                                                         - (root.stackedLegend ? root.actionClearance : 0)))
+                x: root.canvasLeft + (rightLimit - root.canvasLeft - width) / 2
+                contentWidth: toolPosition.width + toolPosition.companionWidth
+                contentHeight: toolPosition.combinedHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                interactive: contentWidth > width || contentHeight > height
+                ScrollBar.horizontal: ScrollBar {}
+                ScrollBar.vertical: ScrollBar {}
+                // Keep the fold control in reach as details or a companion plot open.
+                onContentHeightChanged: contentY = Math.max(0, contentHeight - height)
+                onContentWidthChanged: contentX = Math.max(0, contentWidth - width)
+
+                ToolPositionTooltip {
+                    id: toolPosition
+                    objectName: "previewToolPosition"
+                    x: companionWidth
+                    y: combinedHeight - height
+                    previewVm: root.previewVm
+                }
             }
         }
     }

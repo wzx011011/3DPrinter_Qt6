@@ -25,6 +25,126 @@
 namespace OWzx {
 using namespace AiTools;  // schema/JSON helpers (AiToolHelpers.h)
 
+namespace {
+enum class ProjectAction { New, Open, Save };
+
+// A synchronous caller cannot wait for a modal decision or an archive
+// worker on the GUI thread. Fail before dispatch instead of nesting a loop.
+AppTool projectTool(AppToolUiProvider *ui, ProjectAction action, const QString &name,
+                    const QString &description, QJsonObject schema)
+{
+  schema.insert(QStringLiteral("additionalProperties"), false);
+  return AppTool{
+      name, description, schema, true,
+      [](const QJsonObject &) {
+        return AppToolResult::failure(QStringLiteral("Project operations require asynchronous UI confirmation"));
+      },
+      [ui, action](const QJsonObject &args, std::function<void(AppToolResult)> done, ToolCallGuard guard) {
+        if (!ui || !guard || !guard()) {
+          done(AppToolResult::failure(QStringLiteral("Project control unavailable or cancelled")));
+          return;
+        }
+        const bool supplied = args.contains(QStringLiteral("path"));
+        const QString path = urlToLocalPath(args.value(QStringLiteral("path")).toString());
+        // An invalid explicit path must never turn into an implicit Save.
+        if (args.size() != (supplied ? 1 : 0)
+            || (action == ProjectAction::Open && !supplied)
+            || (supplied && (action == ProjectAction::New || !QFileInfo(path).isAbsolute()
+                             || path.contains(QChar::Null) || !isProjectArchivePath(path)))) {
+          done(AppToolResult::failure(QStringLiteral("Invalid project arguments or archive path")));
+          return;
+        }
+        auto finish = [done = std::move(done), action](bool ok, const QString &committedPath) {
+          if (!ok) {
+            done(AppToolResult::failure(QStringLiteral("Project operation rejected, cancelled or failed")));
+          } else if (action == ProjectAction::New) {
+            done(AppToolResult::success({{QStringLiteral("created"), true}}));
+          } else if (action == ProjectAction::Open) {
+            done(AppToolResult::success({{QStringLiteral("opened"), true},
+                                         {QStringLiteral("projectPath"), committedPath}}));
+          } else {
+            done(AppToolResult::success({{QStringLiteral("saved"), true},
+                                         {QStringLiteral("path"), committedPath}}));
+          }
+        };
+        switch (action) {
+          case ProjectAction::New: ui->newProject(std::move(finish), std::move(guard)); break;
+          case ProjectAction::Open: ui->openProject(path, std::move(finish), std::move(guard)); break;
+          case ProjectAction::Save: ui->saveProject(path, std::move(finish), std::move(guard)); break;
+        }
+      }};
+}
+
+AppTool modelExportTool(ProjectService *project, EditorViewModel *editor, SliceService *slice,
+                        bool objects, const QString &name, const QString &description, QJsonObject schema)
+{
+  schema.insert(QStringLiteral("additionalProperties"), false);
+  const auto properties = schema.value(QStringLiteral("properties")).toObject();
+  return AppTool{
+      name, description, schema, true,
+      [](const QJsonObject &) {
+        return AppToolResult::failure(QStringLiteral("Model export requires asynchronous confirmation"));
+      },
+      [project, editor, slice, objects, properties](const QJsonObject &args,
+          std::function<void(AppToolResult)> done, ToolCallGuard guard) {
+        for (auto it = args.constBegin(); it != args.constEnd(); ++it) {
+          const auto type = properties.value(it.key()).toObject().value(QStringLiteral("type")).toString();
+          if (!(type == QStringLiteral("boolean") ? it.value().isBool()
+                                                  : type == QStringLiteral("string") && it.value().isString())) {
+            done(AppToolResult::failure(QStringLiteral("Unsupported export argument")));
+            return;
+          }
+        }
+        const bool selected = args.value(QStringLiteral("selectedOnly")).toBool();
+        const bool separate = args.value(QStringLiteral("separateFiles")).toBool();
+        const QString format = objects
+            ? (args.value(QStringLiteral("drcFormat")).toBool() ? QStringLiteral("drc") : QStringLiteral("stl"))
+            : args.value(QStringLiteral("format")).toString().toLower();
+        const QString path = urlToLocalPath(args.value(QStringLiteral("path")).toString());
+        const QFileInfo file(path);
+        const bool archive = format == QStringLiteral("3mf");
+        if (!file.isAbsolute() || path.contains(QChar::Null) || file.isSymLink()
+            || (separate ? !file.isDir() : (file.exists() || file.suffix().toLower() != format))
+            || (!objects && !archive && format != QStringLiteral("stl") && format != QStringLiteral("obj"))
+            || (archive && !isProjectArchivePath(path))) {
+          done(AppToolResult::failure(QStringLiteral("Choose a new output file matching the format, or an existing directory for separate files")));
+          return;
+        }
+        if (selected && archive) {
+          done(AppToolResult::failure(QStringLiteral("3MF is a complete project. Use STL or OBJ for selected objects.")));
+          return;
+        }
+        if (!project || !editor || !guard || !guard() || project->modelCount() == 0
+            || project->loadInFlight() || project->isSaving() || editor->exporting() || editor->arranging()
+            || project->isExportingProject3mf() || project->isExportingGcode3mf()
+            || (slice && (slice->slicing() || slice->exportBusy()))
+            || (selected && editor->selectedSourceObjectIndices().isEmpty())) {
+          done(AppToolResult::failure(QStringLiteral("Export unavailable, busy or empty selection")));
+          return;
+        }
+        const auto finish = [done](bool ok, const QStringList &written) {
+          if (!ok || written.isEmpty()) {
+            auto error = AppToolResult::failure(QStringLiteral("Model export failed or cancelled"));
+            // A multi-file batch can fail after publishing earlier objects.
+            error.data.insert(QStringLiteral("paths"), QJsonArray::fromStringList(written));
+            done(std::move(error));
+            return;
+          }
+          done(AppToolResult::success({{QStringLiteral("exported"), true},
+                                       {QStringLiteral("path"), written.first()},
+                                       {QStringLiteral("paths"), QJsonArray::fromStringList(written)}}));
+        };
+        const bool started = archive
+            ? project->exportNew3mfAsync(path, guard, [finish, path](bool ok) {
+                finish(ok, ok ? QStringList{path} : QStringList{});
+              })
+            : editor->exportNewMeshes(path, format, selected, separate, guard, finish);
+        if (!started)
+          done(AppToolResult::failure(QStringLiteral("Model export rejected")));
+      }};
+}
+} // namespace
+
 void AppToolRegistry::registerSceneQueryTools() {
   // ── Query tools ───────────────────────────────────────────────────────────
   tools_.push_back(AppTool{
@@ -546,30 +666,10 @@ void AppToolRegistry::registerAppShellTools() {
         return AppToolResult::success();
       }});
 
-  tools_.push_back(AppTool{
-      QStringLiteral("save_project"),
-      QStringLiteral("Save the project as .3mf. Without a path, reuses the "
-                     "current project path (fails if never saved)."),
-      objSchema({
-          {QStringLiteral("path"), stringProp(QStringLiteral("Destination .3mf path (optional)"))},
-      }),
-      false,
-      [this](const QJsonObject &args) -> AppToolResult {
-        QString path = OWzx::urlToLocalPath(args.value(QStringLiteral("path")).toString());
-        if (path.isEmpty())
-          path = projectVm_ ? projectVm_->currentProjectPath() : project_->currentProjectPath();
-        if (path.isEmpty())
-          return AppToolResult::failure(
-              QStringLiteral("No path given and the project has never been saved"));
-        if (!project_->saveProjectAs(path))
-          return AppToolResult::failure(QStringLiteral("save failed"));
-        if (projectVm_)
-          projectVm_->saveProjectAs(path);
-        QJsonObject d;
-        d.insert(QStringLiteral("saved"), true);
-        d.insert(QStringLiteral("path"), path);
-        return AppToolResult::success(d);
-      }});
+  tools_.push_back(projectTool(ui_, ProjectAction::Save, QStringLiteral("save_project"),
+      QStringLiteral("Save a project. Omit path to use the current project. "
+                     "Replacing a file requires confirmation of its destination."),
+      objSchema({{QStringLiteral("path"), stringProp(QStringLiteral("Absolute .3mf or .cxprj path"))}})));
 }
 
 void AppToolRegistry::registerMeshEditTools() {
@@ -1112,44 +1212,13 @@ void AppToolRegistry::registerMeshEditTools() {
 }
 
 void AppToolRegistry::registerProjectFileTools() {
-  tools_.push_back(AppTool{
-      QStringLiteral("new_project"),
-      QStringLiteral("Start a new empty project (discards current workspace "
-                     "after the app's own dirty-project guard)."),
-      objSchema({}), false,
-      [this](const QJsonObject &) -> AppToolResult {
-        if (projectVm_) {
-          projectVm_->newProject();
-          return AppToolResult::success({{QStringLiteral("created"), true}});
-        }
-        if (ui_ && ui_->newProject())
-          return AppToolResult::success({{QStringLiteral("created"), true}});
-        return AppToolResult::failure(
-            QStringLiteral("project control unavailable"));
-      }});
+  tools_.push_back(projectTool(ui_, ProjectAction::New, QStringLiteral("new_project"),
+      QStringLiteral("Start an empty project after resolving unsaved changes."), objSchema({})));
 
-  tools_.push_back(AppTool{
-      QStringLiteral("open_project"),
-      QStringLiteral("Open a .3mf project file, replacing the current "
-                     "workspace."),
-      objSchema({{QStringLiteral("path"), stringProp(QStringLiteral(".3mf project path"))}},
-                {QStringLiteral("path")}),
-      false,
-      [this](const QJsonObject &args) -> AppToolResult {
-        const QString path = args.value(QStringLiteral("path")).toString();
-        if (projectVm_) {
-          projectVm_->openProject(path);
-          QJsonObject d;
-          d.insert(QStringLiteral("opened"), true);
-          d.insert(QStringLiteral("projectPath"),
-                   projectVm_->currentProjectPath());
-          return AppToolResult::success(d);
-        }
-        if (ui_ && ui_->openProject(path))
-          return AppToolResult::success({{QStringLiteral("opened"), true}});
-        return AppToolResult::failure(
-            QStringLiteral("project control unavailable"));
-      }});
+  tools_.push_back(projectTool(ui_, ProjectAction::Open, QStringLiteral("open_project"),
+      QStringLiteral("Open a project after resolving unsaved changes."),
+      objSchema({{QStringLiteral("path"), stringProp(QStringLiteral("Absolute .3mf or .cxprj path"))}},
+                {QStringLiteral("path")})));
 
   tools_.push_back(AppTool{
       QStringLiteral("get_project_files"),
@@ -1180,68 +1249,21 @@ void AppToolRegistry::registerProjectFileTools() {
         return AppToolResult::success(d);
       }});
 
-  tools_.push_back(AppTool{
-      QStringLiteral("export_model"),
-      QStringLiteral("Export the whole scene (or selected objects) to an "
-                     "STL / OBJ / 3MF file at the given path."),
-      objSchema({{QStringLiteral("path"), stringProp(QStringLiteral("Output file path"))},
-                 {QStringLiteral("format"),
-                  stringProp(QStringLiteral("stl | obj | 3mf"))},
-                 {QStringLiteral("selectedOnly"),
-                  boolProp(QStringLiteral("Export only the selection"))}},
-                {QStringLiteral("path"), QStringLiteral("format")}),
-      false,
-      [this](const QJsonObject &args) -> AppToolResult {
-        const QString path = OWzx::urlToLocalPath(args.value(QStringLiteral("path")).toString());
-        const QString format =
-            args.value(QStringLiteral("format")).toString();
-        if (path.isEmpty() || !editor_->exportModel(path, format))
-          return AppToolResult::failure(
-              QStringLiteral("exportModel failed"));
-        // modelExportFinished is the terminal outcome. Dispatch alone
-        // cannot certify that a file exists or that a replacement succeeded.
-        return AppToolResult::success({{QStringLiteral("exported"), false},
-                                       {QStringLiteral("accepted"), true},
-                                       {QStringLiteral("pending"), true},
-                                       {QStringLiteral("path"), path}});
-      }});
+  tools_.push_back(modelExportTool(project_, editor_, slice_, false, QStringLiteral("export_model"),
+      QStringLiteral("Create a new STL or OBJ of the scene or selected objects, or a complete project 3MF."),
+      objSchema({{QStringLiteral("path"), stringProp(QStringLiteral("New absolute file path"))},
+                 {QStringLiteral("format"), enumProp(QStringLiteral("Output format"),
+                     {QStringLiteral("stl"), QStringLiteral("obj"), QStringLiteral("3mf")})},
+                 {QStringLiteral("selectedOnly"), boolProp(QStringLiteral("STL/OBJ selection only"))}},
+                {QStringLiteral("path"), QStringLiteral("format")})));
 
-  tools_.push_back(AppTool{
-      QStringLiteral("export_objects_stl"),
-      QStringLiteral("Export objects as STL files: all objects or only the "
-                     "selection, optionally one file per object or as "
-                     "OpenSCAD DRC format."),
-      objSchema({{QStringLiteral("path"), stringProp(QStringLiteral("Output path (file or directory)"))},
-                 {QStringLiteral("selectedOnly"),
-                  boolProp(QStringLiteral("Only the current selection"))},
-                 {QStringLiteral("separateFiles"),
-                  boolProp(QStringLiteral("One STL per object"))},
-                 {QStringLiteral("drcFormat"),
-                  boolProp(QStringLiteral("OpenSCAD DRC instead of STL"))}},
-                {QStringLiteral("path")}),
-      false,
-      [this](const QJsonObject &args) -> AppToolResult {
-        const QString path = args.value(QStringLiteral("path")).toString();
-        const bool selected =
-            args.value(QStringLiteral("selectedOnly")).toBool(false);
-        const bool ok = selected
-                            ? editor_->exportSelectedObjects(
-                                  path,
-                                  args.value(QStringLiteral("separateFiles"))
-                                      .toBool(false),
-                                  args.value(QStringLiteral("drcFormat"))
-                                      .toBool(false))
-                            : editor_->exportAllObjects(
-                                  path,
-                                  args.value(QStringLiteral("separateFiles"))
-                                      .toBool(false),
-                                  args.value(QStringLiteral("drcFormat"))
-                                      .toBool(false));
-        if (!ok)
-          return AppToolResult::failure(QStringLiteral("STL export failed"));
-        return AppToolResult::success({{QStringLiteral("exported"), true},
-                                       {QStringLiteral("path"), path}});
-      }});
+  tools_.push_back(modelExportTool(project_, editor_, slice_, true, QStringLiteral("export_objects_stl"),
+      QStringLiteral("Create new STL or DRC files from all or selected objects. Returns the actual paths."),
+      objSchema({{QStringLiteral("path"), stringProp(QStringLiteral("New absolute file path or existing directory"))},
+                 {QStringLiteral("selectedOnly"), boolProp(QStringLiteral("Only the current selection"))},
+                 {QStringLiteral("separateFiles"), boolProp(QStringLiteral("One file per object"))},
+                 {QStringLiteral("drcFormat"), boolProp(QStringLiteral("DRC instead of STL"))}},
+                {QStringLiteral("path")})));
 }
 
 void AppToolRegistry::registerNotificationTools() {

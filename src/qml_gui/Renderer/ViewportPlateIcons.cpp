@@ -811,7 +811,7 @@ void RhiViewport::updatePickingMetadata()
   m_pickScene.clearDirtyFlags();
 
   m_pickBatches = snap
-      ? snap->toMetadataBatches(activeObjectIndices, /*filterByActiveSources=*/true)
+      ? snap->toMetadataBatches(activeObjectIndices, m_canvasType != CanvasAssembleView)
       : QList<PrepareSceneData::ModelBatch>{};
   m_pickSnapshotRevision = snapRev;
   m_pickSceneGeneration = m_sceneGeneration;
@@ -829,7 +829,7 @@ ObjectPicking::Hit RhiViewport::pickSnapshotRay(const QVector3D &rayOrigin,
   for (const QVariant &value : m_activePlateObjectIndices)
     activeObjectIndices.append(value.toInt());
   return snap->pick(rayOrigin, rayDirection, activeObjectIndices,
-                    /*filterByActiveSources=*/true, allowAabbFallback);
+                    m_canvasType != CanvasAssembleView, allowAabbFallback);
 }
 
 ObjectPicking::Hit RhiViewport::pickHitAt(const QPointF &position, bool allowAabbFallback)

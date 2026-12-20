@@ -205,6 +205,11 @@ void EditorViewModel::nudgeSelectedObjects(double dxMm, double dyMm)
   if (!projectService_ || (dxMm == 0.0 && dyMm == 0.0))
     return;
 
+  if (m_activeCanvasType == 2 || !m_selectedInstanceKeysSet.isEmpty()) {
+    applyGizmoMoveDelta(float(dxMm), 0.f, -float(dyMm));
+    return;
+  }
+
   QSet<int> targets = m_selectedSourceIndices;
   if (targets.isEmpty() && m_selectedVolumeObjectSourceIndex >= 0)
     targets.insert(m_selectedVolumeObjectSourceIndex);
@@ -267,21 +272,137 @@ bool sameMoveTargetKey(const QPair<int, int> &a, const QPair<int, int> &b)
 
 }  // namespace
 
+std::optional<OWzx::AssemblyTransform> EditorViewModel::selectedAssemblyTransform() const
+{
+  if (!projectService_ || m_activeCanvasType != 2 || hasSelectedVolume() || m_selectedSourceIndices.size() != 1)
+    return std::nullopt;
+  const int index = primarySelectedSourceIndex(this);
+  if (m_selectedInstanceKeysSet.isEmpty() && projectService_->objectInstanceCount(index) == 1)
+    return projectService_->assemblyTransform(index, 0);
+  if (m_selectedInstanceKeysSet.size() != 1)
+    return std::nullopt;
+  return projectService_->assemblyTransform(index, selectedInstanceIndex());
+}
+
+void EditorViewModel::beginAssemblyDrag(AssemblyTool tool)
+{
+  if (m_assemblyDrag)
+    return;
+  const auto start = selectedAssemblyTransform();
+  if (start)
+    m_assemblyDrag = AssemblyDrag{tool, *start, *start,
+        Slic3r::Vec3d::Constant(tool == AssemblyTool::Scale ? 1.0 : 0.0)};
+}
+
+void EditorViewModel::applyAssemblyDelta(AssemblyTool tool, const Slic3r::Vec3d &delta)
+{
+  if (!delta.allFinite() || m_gizmoMoveDragActive || m_gizmoRotateDragActive || m_gizmoScaleDragActive)
+    return;
+  const auto current = selectedAssemblyTransform();
+  if (!current || (m_assemblyDrag && (m_assemblyDrag->tool != tool || !(m_assemblyDrag->preview == *current))))
+    return;
+
+  // As in Selection::setup_cache, compose each preview from the original
+  // matrix. The relative input alone determines whether we returned home.
+  const auto &start = m_assemblyDrag ? m_assemblyDrag->start : *current;
+  Slic3r::Vec3d total = delta;
+  if (m_assemblyDrag) {
+    if (tool == AssemblyTool::Scale)
+      total = total.cwiseProduct(m_assemblyDrag->cumulative);
+    else
+      total += m_assemblyDrag->cumulative;
+  }
+  if (!total.allFinite())
+    return;
+
+  auto next = start;
+  switch (tool) {
+  case AssemblyTool::Move:
+    if (total.squaredNorm() > 1.e-12)
+      next.matrix.translation() += total;
+    break;
+  case AssemblyTool::Rotate:
+    for (int i = 0; i < 3; ++i)
+      total[i] = std::remainder(total[i], 2.0 * M_PI);
+    if (total.squaredNorm() > 1.e-12)
+      next.matrix.linear() = Slic3r::Geometry::rotation_transform(total).linear() * start.matrix.linear();
+    break;
+  case AssemblyTool::Scale:
+    if (total.minCoeff() <= 0.0)
+      return;
+    if ((total.array() - 1.0).abs().maxCoeff() > 1.e-6)
+      next.matrix.scale(total);
+    break;
+  }
+  if (next.matrix.matrix() != start.matrix.matrix())
+    next.initialized = true;
+  if (next == *current)
+    return;
+
+  {
+    const QSignalBlocker block(projectService_);
+    if (!projectService_->setAssemblyTransform(next))
+      return;
+  }
+  if (m_assemblyDrag) {
+    m_assemblyDrag->cumulative = total;
+    m_assemblyDrag->preview = next;
+    emit transformChanged();
+  } else {
+    commitAssemblyEdit(*current, next);
+  }
+}
+
+void EditorViewModel::endAssemblyDrag(AssemblyTool tool)
+{
+  if (!m_assemblyDrag || m_assemblyDrag->tool != tool)
+    return;
+  const auto drag = std::exchange(m_assemblyDrag, std::nullopt);
+  const auto &start = drag->start;
+  if (!projectService_ || !(projectService_->assemblyTransform(start.objectIndex, start.instanceIndex) == drag->preview))
+    return;
+  if (start == drag->preview) {
+    emitTransformEdited();
+    return;
+  }
+  const QString label = tool == AssemblyTool::Move ? tr("Move object (assembly)")
+                      : tool == AssemblyTool::Rotate ? tr("Rotate object (assembly)") : tr("Scale object (assembly)");
+  commitAssemblyEdit(start, drag->preview, label);
+}
+
+void EditorViewModel::finishActiveAssemblyDrag()
+{
+  if (m_assemblyDrag)
+    endAssemblyDrag(m_assemblyDrag->tool);
+}
+
+void EditorViewModel::cancelAssemblyDrag(bool restore)
+{
+  if (!m_assemblyDrag)
+    return;
+  const auto drag = std::exchange(m_assemblyDrag, std::nullopt);
+  if (restore && projectService_ && !(drag->start == drag->preview)) {
+    const QSignalBlocker block(projectService_);
+    projectService_->setAssemblyTransform(drag->start);
+  }
+}
+
+void EditorViewModel::commitAssemblyEdit(const OWzx::AssemblyTransform &before,
+                                         const OWzx::AssemblyTransform &after, const QString &dragLabel)
+{
+  // Any synchronous projectChanged observer can now save, change selection
+  // or undo the edit. The history entry and the live instance must agree.
+  QPointer<ProjectService> project(projectService_);
+  if (m_undoManager)
+    m_undoManager->push(new AssembleTransformCommand(project, before, after, dragLabel));
+  if (project)
+    emit project->projectChanged();
+}
+
 QList<EditorViewModel::GizmoMoveDragTarget> EditorViewModel::resolveGizmoMoveTargets() const
 {
   if (!projectService_)
     return {};
-
-  // Phase 138 (ASM-01): assembly canvas stays single-object, matching
-  // availableGizmoMask() in EditorSceneSelection.cpp.
-  if (m_activeCanvasType == 2)
-  {
-    const int idx = primarySelectedSourceIndex(this);
-    if (idx < 0 || idx >= m_objects.size())
-      return {};
-    return {GizmoMoveDragTarget{idx, -1, -1, projectService_->undoObjectId(idx),
-                                projectService_->assembleOffset(idx), {}}};
-  }
 
   // Single-volume selection transforms that volume inside its host object.
   if (hasSingleVolumeSelection())
@@ -303,7 +424,7 @@ QList<EditorViewModel::GizmoMoveDragTarget> EditorViewModel::resolveGizmoMoveTar
   // Explicit per-instance selection (supports both single-object multi-instance
   // such as {"0:0","0:1"} and cross-object instance pairs such as {"0:1","1:0"}).
   // Use instance targets only when the key set cleanly covers every selected
-  // source object; otherwise fall back to object-level targets.
+  // source object; never widen a stale row selection to whole objects.
   if (!m_selectedInstanceKeysSet.isEmpty())
   {
     QList<QPair<int, int>> instancePairs;
@@ -312,7 +433,7 @@ QList<EditorViewModel::GizmoMoveDragTarget> EditorViewModel::resolveGizmoMoveTar
     {
       const QStringList parts = key.split(QLatin1Char(':'));
       if (parts.size() != 2)
-        continue;
+        return {};
       bool okObj = false;
       bool okInst = false;
       const int obj = parts.at(0).toInt(&okObj);
@@ -320,7 +441,7 @@ QList<EditorViewModel::GizmoMoveDragTarget> EditorViewModel::resolveGizmoMoveTar
       if (!okObj || !okInst || obj < 0 || obj >= m_objects.size()
           || !m_selectedSourceIndices.contains(obj)
           || inst < 0 || inst >= projectService_->objectInstanceCount(obj))
-        continue;
+        return {};
       instancePairs.append({obj, inst});
       coveredObjects.insert(obj);
     }
@@ -341,6 +462,7 @@ QList<EditorViewModel::GizmoMoveDragTarget> EditorViewModel::resolveGizmoMoveTar
       }
       return out;
     }
+    return {};
   }
 
   if (m_selectedSourceIndices.size() == 1)
@@ -372,23 +494,16 @@ QList<EditorViewModel::GizmoMoveDragTarget> EditorViewModel::resolveGizmoMoveTar
   return out;
 }
 
-bool EditorViewModel::isGizmoMoveTargetValid(const GizmoMoveDragTarget &target,
-                                             int canvasType) const
+bool EditorViewModel::isGizmoMoveTargetValid(const GizmoMoveDragTarget &target) const
 {
   if (!projectService_ || target.sourceIndex < 0 || target.sourceIndex >= m_objects.size())
     return false;
   if (target.objectId != 0 && projectService_->undoObjectId(target.sourceIndex) != target.objectId)
     return false;
-  if (canvasType != 2)
-  {
-    if (target.volumeIndex >= 0
-        && target.volumeIndex >= projectService_->objectVolumeCount(target.sourceIndex))
-      return false;
-    if (target.instanceIndex >= 0
-        && target.instanceIndex >= projectService_->objectInstanceCount(target.sourceIndex))
-      return false;
-  }
-  return true;
+  if (target.volumeIndex >= 0 && target.volumeIndex >= projectService_->objectVolumeCount(target.sourceIndex))
+    return false;
+  return target.instanceIndex < 0
+      || target.instanceIndex < projectService_->objectInstanceCount(target.sourceIndex);
 }
 
 bool EditorViewModel::matchesActiveGizmoMoveSelection(
@@ -399,12 +514,6 @@ bool EditorViewModel::matchesActiveGizmoMoveSelection(
     return false;
 
   const auto &first = dragTargets.front();
-  if (m_gizmoMoveDragCanvasType == 2)
-  {
-    return !hasSelectedVolume() && m_selectedSourceIndices.size() == 1
-        && m_selectedSourceIndices.contains(first.sourceIndex);
-  }
-
   if (dragTargets.size() == 1 && first.volumeIndex >= 0)
   {
     return hasSingleVolumeSelection() && m_selectedSourceIndices.size() == 1
@@ -448,6 +557,10 @@ bool EditorViewModel::matchesActiveGizmoMoveSelection(
 
 void EditorViewModel::beginGizmoMoveDrag()
 {
+  if (m_activeCanvasType == 2 || m_assemblyDrag) {
+    beginAssemblyDrag(AssemblyTool::Move);
+    return;
+  }
   m_gizmoMoveDragTargets = resolveGizmoMoveTargets();
   m_gizmoMoveDragAffectedPlates.clear();
   m_gizmoMoveDragPlatesInvalidated = false;
@@ -464,11 +577,9 @@ void EditorViewModel::beginGizmoMoveDrag()
   m_gizmoMoveDragActive = true;
   m_gizmoMoveDragCanvasType = m_activeCanvasType;
   m_gizmoMoveDragInstanceKeyCount = int(m_selectedInstanceKeysSet.size());
-  m_gizmoMoveDragIsMultiInstance = (m_activeCanvasType != 2
-      && m_gizmoMoveDragTargets.size() > 1
+  m_gizmoMoveDragIsMultiInstance = (m_gizmoMoveDragTargets.size() > 1
       && m_gizmoMoveDragTargets.front().instanceIndex >= 0);
 
-  if (m_activeCanvasType != 2)
   {
     QSet<int> plates;
     for (const auto &target : std::as_const(m_gizmoMoveDragTargets))
@@ -489,7 +600,11 @@ void EditorViewModel::applyGizmoMoveDelta(float dx, float dy, float dz)
   if (delta.lengthSquared() <= 1e-12f)
     return;
 
-  const int canvasType = m_gizmoMoveDragActive ? m_gizmoMoveDragCanvasType : m_activeCanvasType;
+  if (m_activeCanvasType == 2 || m_assemblyDrag) {
+    applyAssemblyDelta(AssemblyTool::Move, Slic3r::Vec3d(dx, -dz, dy));
+    return;
+  }
+
   QList<GizmoMoveDragTarget> discreteTargets;
   const QList<GizmoMoveDragTarget> *targetsPtr = nullptr;
   if (m_gizmoMoveDragActive)
@@ -498,7 +613,7 @@ void EditorViewModel::applyGizmoMoveDelta(float dx, float dy, float dz)
       return;
     for (const auto &target : std::as_const(m_gizmoMoveDragTargets))
     {
-      if (!isGizmoMoveTargetValid(target, m_gizmoMoveDragCanvasType))
+      if (!isGizmoMoveTargetValid(target))
         return;
     }
     targetsPtr = &m_gizmoMoveDragTargets;
@@ -512,47 +627,6 @@ void EditorViewModel::applyGizmoMoveDelta(float dx, float dy, float dz)
   const auto &targets = *targetsPtr;
   if (targets.isEmpty())
     return;
-
-  // Phase 138 (ASM-01): route to the assemble transform on the assembly canvas.
-  if (canvasType == 2)
-  {
-    const auto &target = targets.front();
-    const int idx = target.sourceIndex;
-    const QVector3D oldPos = projectService_->assembleOffset(idx);
-    const QVector3D newPos = oldPos + delta;
-    // S1 drag-frame merge: suppress the per-frame projectChanged spray (the
-    // VM relay + BackendContext's file-tree/markDirty consumers would
-    // re-deliver the whole page per frame). The move-end TransformCommand
-    // push re-emits projectChanged exactly once.
-    if (m_gizmoMoveDragActive)
-    {
-      const QSignalBlocker suppressPerFrameRelay(projectService_);
-      projectService_->setAssembleOffset(idx, newPos.x(), newPos.y(), newPos.z());
-    }
-    else
-    {
-      projectService_->setAssembleOffset(idx, newPos.x(), newPos.y(), newPos.z());
-    }
-    // No slice invalidation on AssembleView -- the assemble pose is not sliced (T-07).
-    if (!m_gizmoMoveDragActive && m_undoManager)
-    {
-      auto *cmd = new AssembleTransformCommand(idx, oldPos,
-                                               projectService_->assembleRotation(idx),
-                                               projectService_->assembleScale(idx),
-                                               projectService_);
-      cmd->setNewTransform(newPos,
-                           projectService_->assembleRotation(idx),
-                           projectService_->assembleScale(idx));
-      m_undoManager->push(cmd);
-    }
-    // S1: an active drag emits ONLY the transform channel (the audit's
-    // per-frame re-delivery cure); a discrete edit adds the umbrella.
-    if (m_gizmoMoveDragActive)
-      emit transformChanged();
-    else
-      emitTransformEdited();
-    return;
-  }
 
   struct DiscreteMoveEntry {
     GizmoMoveDragTarget target;
@@ -646,6 +720,10 @@ void EditorViewModel::applyGizmoMoveDelta(float dx, float dy, float dz)
 
 void EditorViewModel::endGizmoMoveDrag()
 {
+  if (m_assemblyDrag) {
+    endAssemblyDrag(AssemblyTool::Move);
+    return;
+  }
   // P15.11: drag ended (RhiViewport mouseReleaseEvent -> gizmoDragEnd) --
   // cancel stale computes and restore the validation payload. Runs BEFORE the
   // active-flag early return so every end path restores the overlay.
@@ -653,7 +731,6 @@ void EditorViewModel::endGizmoMoveDrag()
   if (!m_gizmoMoveDragActive)
     return;
 
-  const int dragCanvasType = m_gizmoMoveDragCanvasType;
   const QList<GizmoMoveDragTarget> targets = std::move(m_gizmoMoveDragTargets);
   m_gizmoMoveDragActive = false;
   m_gizmoMoveDragCanvasType = 0;
@@ -665,47 +742,6 @@ void EditorViewModel::endGizmoMoveDrag()
 
   if (targets.isEmpty() || !projectService_)
     return;
-
-  // Phase 138 (ASM-01): assemble-transform path on the assembly canvas.
-  if (dragCanvasType == 2)
-  {
-    const auto &target = targets.front();
-    if (!isGizmoMoveTargetValid(target, dragCanvasType))
-      return;
-    const int idx = target.sourceIndex;
-    const QVector3D finalPos = projectService_->assembleOffset(idx);
-    const QVector3D delta = finalPos - target.startPos;
-    if (delta.lengthSquared() <= 1e-12f)
-    {
-      // S1: net-zero drag -- the model converged back to its start pose, but
-      // intermediate frames ran with the umbrella suppressed, so one closing
-      // emission keeps the umbrella consumers (status/undo gates) in sync.
-      emitTransformEdited();
-      return;
-    }
-    if (m_undoManager)
-    {
-      auto *cmd = new AssembleTransformCommand(idx, target.startPos,
-                                               projectService_->assembleRotation(idx),
-                                               projectService_->assembleScale(idx),
-                                               projectService_);
-      cmd->setNewTransform(finalPos,
-                           projectService_->assembleRotation(idx),
-                           projectService_->assembleScale(idx));
-      if (m_undoManager->isInMacro()) {
-        m_undoManager->push(cmd);
-      } else {
-        m_undoManager->beginMacro(tr("Move object (assembly)"));
-        m_undoManager->push(cmd);
-        m_undoManager->endMacro();
-      }
-    }
-    // S1: move end -- the TransformCommand push above re-emitted the single
-    // coalesced projectChanged (file tree / persistence consumers); the
-    // cluster + umbrella close the drag for the rest.
-    emitTransformEdited();
-    return;
-  }
 
   struct MovedTarget {
     GizmoMoveDragTarget target;
@@ -719,7 +755,7 @@ void EditorViewModel::endGizmoMoveDrag()
 
   for (const auto &target : std::as_const(targets))
   {
-    if (!isGizmoMoveTargetValid(target, dragCanvasType))
+    if (!isGizmoMoveTargetValid(target))
       continue;
     const int idx = target.sourceIndex;
     const int volIdx = target.volumeIndex;
@@ -744,7 +780,7 @@ void EditorViewModel::endGizmoMoveDrag()
 
   if (moved.isEmpty())
   {
-    // S1: net-zero drag -- see the assemble branch above.
+    // Close a net-zero drag without adding to the undo stack.
     emitTransformEdited();
     return;
   }
@@ -821,6 +857,10 @@ void EditorViewModel::syncPlateMembershipAfterMove(int sourceIndex)
 
 void EditorViewModel::beginGizmoRotateDrag()
 {
+  if (m_activeCanvasType == 2 || m_assemblyDrag) {
+    beginAssemblyDrag(AssemblyTool::Rotate);
+    return;
+  }
   const int idx = primarySelectedSourceIndex(this);
   if (idx < 0 || !projectService_)
   {
@@ -834,21 +874,11 @@ void EditorViewModel::beginGizmoRotateDrag()
 
   m_gizmoRotateDragActive = true;
   m_gizmoRotateDragSourceIndex = idx;
-  m_gizmoRotateDragVolumeIndex = (m_activeCanvasType == 2) ? -1 : activeTransformTargetVolume(this);
-  // PER-INSTANCE-SEL: pin the instance row at drag begin (see beginGizmoMoveDrag).
-  m_gizmoRotateDragInstanceIndex = (m_activeCanvasType == 2)
-      ? -1 : activeTransformTargetInstance(this, idx, m_gizmoRotateDragVolumeIndex);
-  // Phase 138 (ASM-01): assemble-transform baseline on the assembly canvas.
-  if (m_activeCanvasType == 2)
-    m_gizmoRotateDragStartRot = projectService_->assembleRotation(idx);
-  else
-    m_gizmoRotateDragStartRot = readTargetRot(projectService_, idx, m_gizmoRotateDragVolumeIndex,
-                                              m_gizmoRotateDragInstanceIndex);
-  // P15.11: rotate drags drive the live clearance preview too (upstream
-  // update_sequential_clearance runs for the Move/Scale/Rotate gizmos,
-  // GLCanvas3D.cpp:4051-4056).
-  m_gizmoRotateStartBottoms = m_activeCanvasType == 2 ? QList<double>{}
-      : projectService_->gizmoStartBottoms(idx, m_gizmoRotateDragVolumeIndex >= 0);
+  m_gizmoRotateDragVolumeIndex = activeTransformTargetVolume(this);
+  m_gizmoRotateDragInstanceIndex = activeTransformTargetInstance(this, idx, m_gizmoRotateDragVolumeIndex);
+  m_gizmoRotateDragStartRot = readTargetRot(projectService_, idx, m_gizmoRotateDragVolumeIndex,
+                                               m_gizmoRotateDragInstanceIndex);
+  m_gizmoRotateStartBottoms = projectService_->gizmoStartBottoms(idx, m_gizmoRotateDragVolumeIndex >= 0);
   beginDragSequentialClearance();
 }
 
@@ -867,47 +897,11 @@ void EditorViewModel::applyGizmoRotateDelta(int axis, float radians)
   if (m_gizmoRotateDragActive && idx != m_gizmoRotateDragSourceIndex)
     return;
 
-  // Phase 138 (ASM-01): route to the assemble transform on the assembly canvas.
-  if (m_activeCanvasType == 2)
-  {
-    const QVector3D oldRot = projectService_->assembleRotation(idx);
-    QVector3D newRot = oldRot;
-    // AXES-ROT: same scene->slic3r axial mapping as the prepare path below.
-    const float degrees = radians * kRadiansToDegrees;
-    if (axis == 1)
-      newRot.setX(newRot.x() + degrees);
-    else if (axis == 2)
-      newRot.setZ(newRot.z() + degrees);
-    else
-      newRot.setY(newRot.y() - degrees);
-    // S1 drag-frame merge (see applyGizmoMoveDelta).
-    if (m_gizmoRotateDragActive)
-    {
-      const QSignalBlocker suppressPerFrameRelay(projectService_);
-      projectService_->setAssembleRotation(idx, newRot.x(), newRot.y(), newRot.z());
-    }
-    else
-    {
-      projectService_->setAssembleRotation(idx, newRot.x(), newRot.y(), newRot.z());
-    }
-    // No slice invalidation on AssembleView (T-07).
-    if (!m_gizmoRotateDragActive && m_undoManager)
-    {
-      auto *cmd = new AssembleTransformCommand(idx,
-                                               projectService_->assembleOffset(idx),
-                                               oldRot,
-                                               projectService_->assembleScale(idx),
-                                               projectService_);
-      cmd->setNewTransform(projectService_->assembleOffset(idx),
-                           newRot,
-                           projectService_->assembleScale(idx));
-      m_undoManager->push(cmd);
-    }
-    // S1: transform channel only during the drag frame.
-    if (m_gizmoRotateDragActive)
-      emit transformChanged();
-    else
-      emitTransformEdited();
+  if (m_activeCanvasType == 2 || m_assemblyDrag) {
+    // Scene rings X, up and depth map to native X, Z and negative Y.
+    applyAssemblyDelta(AssemblyTool::Rotate, Slic3r::Vec3d(axis == 1 ? radians : 0.0,
+                                                          axis == 3 ? -radians : 0.0,
+                                                          axis == 2 ? radians : 0.0));
     return;
   }
 
@@ -959,6 +953,10 @@ void EditorViewModel::applyGizmoRotateDelta(int axis, float radians)
 
 void EditorViewModel::endGizmoRotateDrag()
 {
+  if (m_assemblyDrag) {
+    endAssemblyDrag(AssemblyTool::Rotate);
+    return;
+  }
   // P15.11: cancel stale computes + restore the validation payload first.
   endDragSequentialClearance();
   if (!m_gizmoRotateDragActive)
@@ -974,41 +972,6 @@ void EditorViewModel::endGizmoRotateDrag()
 
   if (idx < 0 || !projectService_)
     return;
-
-  // Phase 138 (ASM-01): assemble-transform path on the assembly canvas.
-  if (m_activeCanvasType == 2)
-  {
-    const QVector3D finalRot = projectService_->assembleRotation(idx);
-    if ((finalRot - m_gizmoRotateDragStartRot).lengthSquared() <= 1e-12f)
-    {
-      m_gizmoRotateDragStartRot = {};
-      // S1: net-zero drag -- see endGizmoMoveDrag.
-      emitTransformEdited();
-      return;
-    }
-    if (m_undoManager)
-    {
-      auto *cmd = new AssembleTransformCommand(idx,
-                                               projectService_->assembleOffset(idx),
-                                               m_gizmoRotateDragStartRot,
-                                               projectService_->assembleScale(idx),
-                                               projectService_);
-      cmd->setNewTransform(projectService_->assembleOffset(idx),
-                           finalRot,
-                           projectService_->assembleScale(idx));
-      if (m_undoManager->isInMacro()) {
-        m_undoManager->push(cmd);
-      } else {
-        m_undoManager->beginMacro(tr("Rotate object (assembly)"));
-        m_undoManager->push(cmd);
-        m_undoManager->endMacro();
-      }
-    }
-    m_gizmoRotateDragStartRot = {};
-    // S1: rotate end -- coalesced projectChanged (command push) + cluster.
-    emitTransformEdited();
-    return;
-  }
 
   const QVector3D finalRot = readTargetRot(projectService_, idx, volIdx, instIdx);
   if ((finalRot - m_gizmoRotateDragStartRot).lengthSquared() <= 1e-12f)
@@ -1049,6 +1012,10 @@ void EditorViewModel::endGizmoRotateDrag()
 
 void EditorViewModel::beginGizmoScaleDrag()
 {
+  if (m_activeCanvasType == 2 || m_assemblyDrag) {
+    beginAssemblyDrag(AssemblyTool::Scale);
+    return;
+  }
   const int idx = primarySelectedSourceIndex(this);
   if (idx < 0 || !projectService_)
   {
@@ -1062,20 +1029,11 @@ void EditorViewModel::beginGizmoScaleDrag()
 
   m_gizmoScaleDragActive = true;
   m_gizmoScaleDragSourceIndex = idx;
-  m_gizmoScaleDragVolumeIndex = (m_activeCanvasType == 2) ? -1 : activeTransformTargetVolume(this);
-  // PER-INSTANCE-SEL: pin the instance row at drag begin (see beginGizmoMoveDrag).
-  m_gizmoScaleDragInstanceIndex = (m_activeCanvasType == 2)
-      ? -1 : activeTransformTargetInstance(this, idx, m_gizmoScaleDragVolumeIndex);
-  // Phase 138 (ASM-01): assemble-transform baseline on the assembly canvas.
-  if (m_activeCanvasType == 2)
-    m_gizmoScaleDragStartScale = projectService_->assembleScale(idx);
-  else
-    m_gizmoScaleDragStartScale = readTargetScale(projectService_, idx, m_gizmoScaleDragVolumeIndex,
-                                                 m_gizmoScaleDragInstanceIndex);
-  // P15.11: scale drags drive the live clearance preview (upstream
-  // Move/Scale/Rotate gizmo path, GLCanvas3D.cpp:4051-4056).
-  m_gizmoScaleStartBottoms = m_activeCanvasType == 2 ? QList<double>{}
-      : projectService_->gizmoStartBottoms(idx, m_gizmoScaleDragVolumeIndex >= 0);
+  m_gizmoScaleDragVolumeIndex = activeTransformTargetVolume(this);
+  m_gizmoScaleDragInstanceIndex = activeTransformTargetInstance(this, idx, m_gizmoScaleDragVolumeIndex);
+  m_gizmoScaleDragStartScale = readTargetScale(projectService_, idx, m_gizmoScaleDragVolumeIndex,
+                                               m_gizmoScaleDragInstanceIndex);
+  m_gizmoScaleStartBottoms = projectService_->gizmoStartBottoms(idx, m_gizmoScaleDragVolumeIndex >= 0);
   beginDragSequentialClearance();
 }
 
@@ -1097,51 +1055,13 @@ void EditorViewModel::applyGizmoScaleFactor(int axis, float factor)
   if (m_gizmoScaleDragActive && idx != m_gizmoScaleDragSourceIndex)
     return;
 
-  // Phase 138 (ASM-01): route to the assemble transform on the assembly canvas.
-  if (m_activeCanvasType == 2)
-  {
-    const QVector3D oldScale = projectService_->assembleScale(idx);
-    QVector3D newScale = oldScale;
-    // AXES-ROT: scene gizmo axes 1/2/3 = X/up/depth map to slic3r X/Z/Y.
-    // Axis 4 (Batch 4B uniform corner handles) scales all three.
-    if (axis == 4) {
-      newScale.setX(newScale.x() * clampedFactor);
-      newScale.setY(newScale.y() * clampedFactor);
-      newScale.setZ(newScale.z() * clampedFactor);
-    } else if (axis == 1)
-      newScale.setX(newScale.x() * clampedFactor);
-    else if (axis == 2)
-      newScale.setZ(newScale.z() * clampedFactor);
+  if (m_activeCanvasType == 2 || m_assemblyDrag) {
+    Slic3r::Vec3d scale = Slic3r::Vec3d::Ones();
+    if (axis == 4)
+      scale.setConstant(clampedFactor);
     else
-      newScale.setY(newScale.y() * clampedFactor);
-    // S1 drag-frame merge (see applyGizmoMoveDelta).
-    if (m_gizmoScaleDragActive)
-    {
-      const QSignalBlocker suppressPerFrameRelay(projectService_);
-      projectService_->setAssembleScale(idx, newScale.x(), newScale.y(), newScale.z());
-    }
-    else
-    {
-      projectService_->setAssembleScale(idx, newScale.x(), newScale.y(), newScale.z());
-    }
-    // No slice invalidation on AssembleView (T-07).
-    if (!m_gizmoScaleDragActive && m_undoManager)
-    {
-      auto *cmd = new AssembleTransformCommand(idx,
-                                               projectService_->assembleOffset(idx),
-                                               projectService_->assembleRotation(idx),
-                                               oldScale,
-                                               projectService_);
-      cmd->setNewTransform(projectService_->assembleOffset(idx),
-                           projectService_->assembleRotation(idx),
-                           newScale);
-      m_undoManager->push(cmd);
-    }
-    // S1: transform channel only during the drag frame.
-    if (m_gizmoScaleDragActive)
-      emit transformChanged();
-    else
-      emitTransformEdited();
+      scale[axis == 1 ? 0 : axis == 2 ? 2 : 1] = clampedFactor;
+    applyAssemblyDelta(AssemblyTool::Scale, scale);
     return;
   }
 
@@ -1198,6 +1118,10 @@ void EditorViewModel::applyGizmoScaleFactor(int axis, float factor)
 
 void EditorViewModel::endGizmoScaleDrag()
 {
+  if (m_assemblyDrag) {
+    endAssemblyDrag(AssemblyTool::Scale);
+    return;
+  }
   // P15.11: cancel stale computes + restore the validation payload first.
   endDragSequentialClearance();
   if (!m_gizmoScaleDragActive)
@@ -1213,41 +1137,6 @@ void EditorViewModel::endGizmoScaleDrag()
 
   if (idx < 0 || !projectService_)
     return;
-
-  // Phase 138 (ASM-01): assemble-transform path on the assembly canvas.
-  if (m_activeCanvasType == 2)
-  {
-    const QVector3D finalScale = projectService_->assembleScale(idx);
-    if ((finalScale - m_gizmoScaleDragStartScale).lengthSquared() <= 1e-12f)
-    {
-      m_gizmoScaleDragStartScale = {};
-      // S1: net-zero drag -- see endGizmoMoveDrag.
-      emitTransformEdited();
-      return;
-    }
-    if (m_undoManager)
-    {
-      auto *cmd = new AssembleTransformCommand(idx,
-                                               projectService_->assembleOffset(idx),
-                                               projectService_->assembleRotation(idx),
-                                               m_gizmoScaleDragStartScale,
-                                               projectService_);
-      cmd->setNewTransform(projectService_->assembleOffset(idx),
-                           projectService_->assembleRotation(idx),
-                           finalScale);
-      if (m_undoManager->isInMacro()) {
-        m_undoManager->push(cmd);
-      } else {
-        m_undoManager->beginMacro(tr("Scale object (assembly)"));
-        m_undoManager->push(cmd);
-        m_undoManager->endMacro();
-      }
-    }
-    m_gizmoScaleDragStartScale = {};
-    // S1: scale end -- coalesced projectChanged (command push) + cluster.
-    emitTransformEdited();
-    return;
-  }
 
   const QVector3D finalScale = readTargetScale(projectService_, idx, volIdx, instIdx);
   if ((finalScale - m_gizmoScaleDragStartScale).lengthSquared() <= 1e-12f)
@@ -1695,28 +1584,19 @@ void EditorViewModel::flattenHoverPick(int pickedSourceIndex,
                                        QVector3D worldOrigin,
                                        QVector3D worldDirection)
 {
-  if (!projectService_ || pickedSourceIndex < 0)
-  {
-    if (!m_flattenHoverData.isEmpty())
-    {
-      m_flattenHoverData.clear();
-      // S1: paint/flatten plane rides the paintDataChanged carrier.
-  emitPaintClusterChanged();
-    }
-    return;
-  }
-  // S4: the shared raycast lazily constructs the raycaster (single
-  // ITS-source lambda across all entries) and walks the shared chain.
-  const VolumeRaycastResult pick = raycastObjectVolumes(
-      projectService_, m_sceneRaycaster, pickedSourceIndex,
-      worldOrigin, worldDirection);
+  const int row = std::max(0, selectedInstanceIndex());
+  const bool eligible = canActivateGizmo(4) && pickedSourceIndex >= 0
+      && pickedSourceIndex == selectedSourceObjectIndex();
+  const VolumeRaycastResult pick = eligible
+      ? raycastObjectVolumes(projectService_, m_sceneRaycaster, pickedSourceIndex,
+                             worldOrigin, worldDirection, -1, -1, nullptr, row)
+      : VolumeRaycastResult{};
   if (!pick.hasHit)
   {
     if (!m_flattenHoverData.isEmpty())
     {
       m_flattenHoverData.clear();
-      // S1: paint/flatten plane rides the paintDataChanged carrier.
-  emitPaintClusterChanged();
+      emit flattenHoverChanged();
     }
     return;
   }
@@ -1753,8 +1633,7 @@ void EditorViewModel::flattenHoverPick(int pickedSourceIndex,
   if (m_flattenHoverData != bytes)
   {
     m_flattenHoverData = bytes;
-    // S1: paint/flatten plane rides the paintDataChanged carrier.
-  emitPaintClusterChanged();
+    emit flattenHoverChanged();
   }
 }
 
@@ -1762,19 +1641,18 @@ bool EditorViewModel::flattenPickFace(int pickedSourceIndex,
                                       QVector3D worldOrigin,
                                       QVector3D worldDirection)
 {
-  if (!projectService_ || m_selectedSourceIndices.isEmpty() || pickedSourceIndex < 0)
+  if (!canActivateGizmo(4) || pickedSourceIndex < 0 || pickedSourceIndex != selectedSourceObjectIndex())
     return false;
-  // S4: shared raycast + shared chain.
-  const VolumeRaycastResult pick = raycastObjectVolumes(
-      projectService_, m_sceneRaycaster, pickedSourceIndex,
-      worldOrigin, worldDirection);
-  if (!pick.hasHit)
+  const int idx = pickedSourceIndex;
+  const int row = std::max(0, selectedInstanceIndex());
+  const auto pick = raycastObjectVolumes(projectService_, m_sceneRaycaster, idx,
+                                         worldOrigin, worldDirection, -1, -1, nullptr, row);
+  if (!pick.hasHit || pick.hit.objectIndex != idx)
     return false;
 
-  const int idx = *m_selectedSourceIndices.constBegin();
-  const QVector3D oldPos = projectService_->objectPosition(idx);
-  const QVector3D oldRot = projectService_->objectRotation(idx);
-  const QVector3D oldScale = projectService_->objectScale(idx);
+  const QVector3D oldPos = readTargetPos(projectService_, idx, -1, row);
+  const QVector3D oldRot = readTargetRot(projectService_, idx, -1, row);
+  const QVector3D oldScale = readTargetScale(projectService_, idx, -1, row);
 
   // Upstream math (Selection.cpp:1299-1305): rotate so the picked world
   // normal faces DOWN; the offset is preserved. The rotation stored by
@@ -1787,20 +1665,22 @@ bool EditorViewModel::flattenPickFace(int pickedSourceIndex,
   const QVector3D hitNormalSlic3r =
       OWzx::SceneTransforms::glDirectionToSlic3r(hitNormalGL);
   const QVector3D newRot = flattenRotationForNormal(oldRot, hitNormalSlic3r);
-  projectService_->setObjectRotation(idx, newRot.x(), newRot.y(), newRot.z());
-  if (m_undoManager)
-  {
-    auto *cmd = new TransformCommand(idx, oldPos, oldRot, oldScale,
-                                     projectService_);
-    cmd->setNewTransform(oldPos, newRot, oldScale);
-    m_undoManager->push(cmd);
+  if (newRot == oldRot || !writeTargetRot(projectService_, idx, -1, row, newRot))
+    return false;
+  m_flattenHoverData.clear();
+  if (m_undoManager) {
+    const bool macro = !m_undoManager->isInMacro();
+    if (macro)
+      m_undoManager->beginMacro(tr("Placed on face (Gizmo)"));
+    m_undoManager->push(createTargetTransformCommand(idx, -1, row, oldPos, oldRot, oldScale,
+                                                     oldPos, newRot, oldScale, projectService_));
+    if (macro)
+      m_undoManager->endMacro();
   }
-  invalidateSliceResultsForCurrentPlate();
+  invalidateSliceResultsForPlates(projectService_->platesForObjectInstances(idx));
   statusText_ = tr("Placed on face (Gizmo)");
-  rebuildObjectEntriesFromService();
-  refreshMeshCacheAndFitHint();
-  // S1: paint/flatten plane rides the paintDataChanged carrier.
-  emitPaintClusterChanged();
+  emit flattenHoverChanged();
+  emitTransformEdited();
   return true;
 }
 

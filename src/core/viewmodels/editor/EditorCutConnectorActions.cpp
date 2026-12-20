@@ -11,7 +11,6 @@
 //   B5 (upstream :3639-3682 non-manifold prompt): pending open-edge state
 //   after a cut plus the real ModelVolume::repair CGAL repair / dismiss flow
 //   (D3 = engine parity, zero admesh fallback).
-#include "core/util/UiSettings.h"
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 #include "core/services/project/CutContourSelection.h" // 5.2 B6: contour gates
 
@@ -431,6 +430,7 @@ bool EditorViewModel::placeCutConnector(int pickedSourceIndex, QVector3D worldPl
 void EditorViewModel::raiseNonManifoldIfNeeded(int firstNewObjectIndex)
 {
   m_pendingNonManifoldVolumes.clear();
+  m_pendingCutVolumeIds.clear();
   emit cutNonManifoldStateChanged();
   if (!projectService_ || firstNewObjectIndex < 0)
     return;
@@ -440,6 +440,8 @@ void EditorViewModel::raiseNonManifoldIfNeeded(int firstNewObjectIndex)
   m_pendingNonManifoldVolumes = projectService_->findOpenEdgeVolumes(range);
   if (m_pendingNonManifoldVolumes.isEmpty())
     return;
+  for (const auto &[object, part] : std::as_const(m_pendingNonManifoldVolumes))
+    m_pendingCutVolumeIds.append(projectService_->volumeStableId(object, part));
   emit cutNonManifoldStateChanged();
   emit cutNonManifoldDetected(int(m_pendingNonManifoldVolumes.size()));
 }
@@ -448,63 +450,7 @@ bool EditorViewModel::repairPendingNonManifoldCutResults()
 {
   if (m_pendingNonManifoldVolumes.isEmpty() || !projectService_)
     return false;
-  // Same keep-painting preference the connector cut reads for KeepPaint.
-  const bool keepPainting =
-      OWzx::uiSettings()
-          .value(QStringLiteral("keep_painting"), false).toBool();
-  // Upstream repairs the cut results IN PLACE after the user confirms; one
-  // undo step wraps the whole repair. The undo carrier is the per-object
-  // ObjectSnapshotCommand (delete + restore-at-index from the OWZXOBJ blob)
-  // -- the same carrier the in-place mesh replacements (unit conversion,
-  // simplify) use, because the whole-scene SceneSnapshotCommand only
-  // re-imports blobs for MISSING objects and would leave a repaired mesh
-  // untouched on undo. One command per repaired OBJECT, pushed in ascending
-  // index order so the macro's LIFO undo deletes the highest index first.
-  QList<int> repairedObjects;
-  for (const QPair<int, int> &pair : m_pendingNonManifoldVolumes) {
-    if (!repairedObjects.contains(pair.first))
-      repairedObjects.append(pair.first);
-  }
-  std::sort(repairedObjects.begin(), repairedObjects.end());
-  if (m_undoManager)
-    m_undoManager->beginMacro(tr("Repair non-manifold cut edges"));
-  QList<ObjectSnapshotCommand *> commands;
-  for (int objectIndex : repairedObjects)
-    commands.append(m_undoManager
-                        ? new ObjectSnapshotCommand(objectIndex,
-                                                    tr("Repair non-manifold cut edges"),
-                                                    projectService_)
-                        : nullptr);
-  QString error;
-  const bool ok = projectService_->repairObjectVolumesWithCgal(
-      m_pendingNonManifoldVolumes, keepPainting, &error);
-  if (!ok) {
-    // Volumes repaired before the failure keep their mesh (upstream); the
-    // pending list stays so the user can retry or dismiss.
-    for (ObjectSnapshotCommand *cmd : commands)
-      delete cmd;
-    if (m_undoManager)
-      m_undoManager->endMacro();
-    statusText_ = error;
-    emit stateChanged();
-    return false;
-  }
-  for (ObjectSnapshotCommand *cmd : commands) {
-    if (cmd) {
-      cmd->setAfterState();
-      m_undoManager->push(cmd);
-    }
-  }
-  if (m_undoManager)
-    m_undoManager->endMacro();
-  m_pendingNonManifoldVolumes.clear();
-  emit cutNonManifoldStateChanged();
-  rebuildObjectEntriesFromService();
-  refreshMeshCacheAndFitHint();
-  invalidateSliceResultsForCurrentPlate();
-  statusText_ = tr("Non-manifold edges repaired");
-  emit stateChanged();
-  return true;
+  return runMeshRepair(m_pendingNonManifoldVolumes, true, false);
 }
 
 void EditorViewModel::dismissPendingNonManifoldCutResults()
@@ -514,5 +460,6 @@ void EditorViewModel::dismissPendingNonManifoldCutResults()
   if (m_pendingNonManifoldVolumes.isEmpty())
     return;
   m_pendingNonManifoldVolumes.clear();
+  m_pendingCutVolumeIds.clear();
   emit cutNonManifoldStateChanged();
 }

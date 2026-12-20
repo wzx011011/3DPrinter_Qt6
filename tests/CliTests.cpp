@@ -130,6 +130,50 @@ class CliTests : public QObject
         QVERIFY(!lines->isEmpty());
     }
 
+    // Measure deposited moves, not configuration comments. This fixture
+    // disables arcs and uses G90 XY with M82/M83 extrusion.
+    static QMap<int, QList<int>> deposits(const QList<QByteArray> &lines)
+    {
+        QMap<int, QList<int>> bounds;
+        int x = 0, y = 0, z = 0;
+        double e = 0.;
+        bool relative = false;
+        for (const auto &line : lines) {
+            const auto words = line.split(';').first().simplified().split(' ');
+            const auto &op = words.first();
+            if (op == "M82" || op == "M83")
+                relative = op == "M83";
+            if (op != "G0" && op != "G1" && op != "G92")
+                continue;
+            const int px = x, py = y;
+            double delta = 0.;
+            for (const auto &word : words) {
+                if (word.size() < 2)
+                    continue;
+                const double value = word.mid(1).toDouble();
+                switch (word.front()) {
+                case 'X': x = qRound(value * 1000); break;
+                case 'Y': y = qRound(value * 1000); break;
+                case 'Z': z = qRound(value * 1000); break;
+                case 'E':
+                    delta = relative && op != "G92" ? value : value - e;
+                    e += delta;
+                    break;
+                }
+            }
+            if (op != "G1" || delta <= 0. || (px == x && py == y))
+                continue;
+            auto &box = bounds[z];
+            if (box.isEmpty())
+                box = {px, py, px, py};
+            box[0] = qMin(box[0], qMin(px, x));
+            box[1] = qMin(box[1], qMin(py, y));
+            box[2] = qMax(box[2], qMax(px, x));
+            box[3] = qMax(box[3], qMax(py, y));
+        }
+        return bounds;
+    }
+
 private slots:
     void testHelpOption()
     {
@@ -242,6 +286,8 @@ private slots:
         const QString gcode2 = findGcodeInDir(out2);
         QVERIFY2(!gcode2.isEmpty(), "cached load must produce G-code");
         QVERIFY(validateGcode(gcode2));
+        QVERIFY(r2.stdout_.contains("Verified cached layers"));
+        QCOMPARE(deposits(readGcodeLines(gcode2)), deposits(readGcodeLines(gcode1)));
         // Cache HIT proof (not fallback): the slicing steps are skipped
         // entirely, and the engine's type_error.305 is gone (0026 patch).
         QVERIFY2(!r2.stdout_.contains(QLatin1String("Generating walls")),
@@ -269,6 +315,75 @@ private slots:
         const QString gcode3 = findGcodeInDir(out3);
         QVERIFY2(!gcode3.isEmpty(), "corrupt cache must fall back to normal slicing");
         QVERIFY(r3.stdout_.contains(QLatin1String("Generating walls")));
+    }
+
+    void testSliceDataFreshness()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString cache = dir.filePath("cache");
+        const QDir plate(cache + "/1");
+        QVERIFY(QDir().mkpath(plate.absolutePath()));
+        QFile keep(plate.filePath("unrelated.txt"));
+        QVERIFY(keep.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        QCOMPARE(keep.write("preserve"), qint64(8));
+        keep.close();
+        const QStringList args{"--load", testModelPath("Block20XY.stl"), "--enable_arc_fitting", "0"};
+        QList<QByteArray> seed;
+        sliceToGcodeLines(args + QStringList{"--export-slicedata", cache}, dir.filePath("seed"), &seed);
+        const auto baseline = deposits(seed);
+        QVERIFY(baseline.size() > 40);
+        QCOMPARE(readGcodeLines(keep.fileName()), QList<QByteArray>{"preserve"});
+        const auto ids = plate.entryList({"obj_*.json"}, QDir::Files);
+        QCOMPARE(ids.size(), 1);
+
+        // Re-run the same STL in a new process with unchanged instance IDs.
+        // Confirm the changed job actually differs from the seed, then
+        // compare every layer Z and XY extrusion envelope with a cold job.
+        for (const QString &key : {QString("scale-to-fit"), QString("layer_height")}) {
+            const auto changed = args + QStringList{"--" + key, key == "scale-to-fit" ? "12,12,12" : "0.16"};
+            QList<QByteArray> fresh, loaded;
+            const auto other = dir.filePath(key + "-cache");
+            sliceToGcodeLines(changed + QStringList{"--export-slicedata", other}, dir.filePath(key), &fresh);
+            QCOMPARE(QDir(other + "/1").entryList({"obj_*.json"}, QDir::Files), ids);
+            const auto expected = deposits(fresh);
+            QVERIFY(expected.size() > 20);
+            QVERIFY(expected.keys() != baseline.keys());
+            if (key == "scale-to-fit")
+                QVERIFY(expected.last().at(2) - expected.last().at(0) <
+                        baseline.last().at(2) - baseline.last().at(0));
+
+            CliResult result;
+            sliceToGcodeLines(changed + QStringList{"--load-slicedata", cache},
+                              dir.filePath(key + "-loaded"), &loaded, &result);
+            QCOMPARE(deposits(loaded), expected);
+            QVERIFY(result.stdout_.contains("Cached slice data not usable"));
+        }
+
+        // A valid JSON from another job must not pass merely by having
+        // the same ID, name and region hashes as the original file.
+        const QString obj = plate.filePath(ids.first());
+        QVERIFY(QFile::remove(obj));
+        QVERIFY(QFile::copy(dir.filePath("scale-to-fit-cache/1/" + ids.first()), obj));
+        QList<QByteArray> rebuilt;
+        CliResult result;
+        sliceToGcodeLines(args + QStringList{"--load-slicedata", cache}, dir.filePath("swapped"), &rebuilt, &result);
+        QCOMPARE(deposits(rebuilt), baseline);
+        QVERIFY(result.stdout_.contains("Cached slice data not usable"));
+
+        // Without an owning manifest an existing obj_<id>.json is not
+        // ours to replace. A failed export must leave the directory intact.
+        QVERIFY(QFile::remove(plate.filePath("owzx-slicedata.json")));
+        QFile collision(obj);
+        QVERIFY(collision.open(QIODevice::WriteOnly));
+        QCOMPARE(collision.write("other"), qint64(5));
+        collision.close();
+        const auto refused = runCli(args + QStringList{"--slice", "--export-slicedata", cache,
+                                                       "--output-dir", dir.filePath("collision")}, 120000);
+        QVERIFY(refused.finished && refused.exitStatus == QProcess::NormalExit && refused.exitCode != 0);
+        QVERIFY(refused.stderr_.contains("--export-slicedata failed"));
+        QCOMPARE(readGcodeLines(obj), QList<QByteArray>{"other"});
+        QCOMPARE(readGcodeLines(keep.fileName()), QList<QByteArray>{"preserve"});
     }
 
     void testLoadSliceDataMissingFallsBack()
@@ -985,6 +1100,41 @@ private slots:
         QVERIFY(lines.contains("; layer_height = 0.15"));
     }
 
+    void clearedMachineScriptsSurviveProjectRoundTrip()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile settings(dir.filePath("settings.json"));
+        QVERIFY(settings.open(QIODevice::WriteOnly));
+        const QByteArray json = R"({"change_filament_gcode":"","machine_end_gcode":""})";
+        QCOMPARE(settings.write(json), json.size());
+        settings.close();
+        const auto archive = dir.filePath("cleared.3mf");
+        QList<QByteArray> direct, reopened;
+        sliceToGcodeLines({"--load", testModelPath("Block20XY.stl"),
+                           "--load-settings", settings.fileName(), "--export-3mf", archive},
+                          dir.filePath("direct"), &direct);
+        if (QTest::currentTestFailed())
+            return;
+        sliceToGcodeLines({"--load", archive}, dir.filePath("reopened"), &reopened);
+        if (QTest::currentTestFailed())
+            return;
+        for (const auto *lines : {&direct, &reopened}) {
+            verifyConfigValue(*lines, "change_filament_gcode", "");
+            verifyConfigValue(*lines, "machine_end_gcode", "");
+        }
+        const auto commands = [](const QList<QByteArray> &lines) {
+            QList<QByteArray> result;
+            for (const auto &line : lines) {
+                const auto command = line.split(';').first().trimmed();
+                if (!command.isEmpty())
+                    result.append(command);
+            }
+            return result;
+        };
+        QCOMPARE(commands(reopened), commands(direct));
+    }
+
     void arraySettingsSurviveProjectRoundTrip()
     {
         // PRESET-07: boolean, numeric, and string array settings from
@@ -1363,8 +1513,16 @@ private slots:
         verifyConfigValue(materialLines, "gcode_flavor", "marlin");
     }
 
+    void outOfBedProjectSliceFailsWithoutHanging_data()
+    {
+        QTest::addColumn<bool>("exceedsHeight");
+        QTest::newRow("height") << true;
+        QTest::newRow("footprint") << false;
+    }
+
     void outOfBedProjectSliceFailsWithoutHanging()
     {
+        QFETCH(bool, exceedsHeight);
         // CLI-03: synchronous slice failure on an out-of-bed project must exit
         // normally with a non-zero exit code and concrete stderr reason, never
         // hanging until timeout or false-passing on a crash.
@@ -1385,17 +1543,23 @@ private slots:
         QVERIFY(QDir().mkpath(outDir));
         const auto failed = runCli({
             QStringLiteral("--load"), projectPath,
+            QStringLiteral("--printable_height"), exceedsHeight ? QStringLiteral("250") : QStringLiteral("450"),
             QStringLiteral("--slice"),
             QStringLiteral("--output-dir"), outDir
         }, 15000);
         QVERIFY2(failed.finished, "owzx-cli hung past timeout on synchronous slice failure");
         QCOMPARE(failed.exitStatus, QProcess::NormalExit);
         QVERIFY2(failed.exitCode != 0, qPrintable(failed.stdout_ + failed.stderr_));
-        QVERIFY2(failed.stderr_.contains(QLatin1String("Error: slice failed on plate 1:")),
-                 qPrintable(failed.stderr_));
-        QVERIFY2(failed.stderr_.contains(QLatin1String("no sliceable objects"))
-                     || failed.stderr_.contains(QLatin1String("outside the printable area")),
-                 qPrintable(failed.stderr_));
+        if (exceedsHeight) {
+            QVERIFY2(failed.stderr_.contains(QLatin1String("Error: slice failed on plate 1:"))
+                         && failed.stderr_.contains(QLatin1String("exceeds the maximum build volume height")),
+                     qPrintable(failed.stderr_));
+        } else {
+            // The engine may clip a partially printable model. The final
+            // path check still rejects the job before any file is published.
+            QVERIFY2(failed.stderr_.contains(QLatin1String("Error: plate 1: G-code exceeds the printable area or height")),
+                     qPrintable(failed.stderr_));
+        }
         QVERIFY2(findGcodeInDir(outDir).isEmpty(), "Failed out-of-bed slice must not write G-code");
     }
 

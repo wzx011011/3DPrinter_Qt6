@@ -1,0 +1,839 @@
+From: OWzx Slicer <dev@owzx.local>
+Subject: [PATCH] Limit mixed pass thickness at the final object or part layer
+
+Keep ToolOrdering ratios in physical tool order until the effective object or
+volume gradient and layer thickness are known. Apply one limit to Z and flow,
+preserve whole layers, and identify layers that cannot fit their components.
+Validate mixed material compatibility, nozzle routing and process conflicts.
+Expose the minimum as a print setting with a 0.02 mm default and a zero opt-out.
+
+diff --git a/src/libslic3r/FilamentMixer.cpp b/src/libslic3r/FilamentMixer.cpp
+index 48bd1982..c2fa7d58 100644
+--- a/src/libslic3r/FilamentMixer.cpp
++++ b/src/libslic3r/FilamentMixer.cpp
+@@ -430,6 +430,52 @@ std::vector<double> parse_mixed_ratios(const std::string &str, size_t n_componen
+     return ratios;
+ }
+ 
++std::vector<double> mixed_sublayer_heights(std::vector<double> weights, double layer_height, double minimum_height)
++{
++    if (weights.empty() || !std::isfinite(layer_height) || layer_height <= 0. ||
++        !std::isfinite(minimum_height) || minimum_height < 0.)
++        return {};
++    double total = 0.;
++    for (double weight : weights) {
++        if (!(weight > 0.) || !std::isfinite(weight))
++            return {};
++        total += weight;
++    }
++    if (!std::isfinite(total))
++        return {};
++
++    // A float layer profile may round down at an exact fit. Never add height.
++    const double equal_share = layer_height / weights.size();
++    if (minimum_height > equal_share * (1. + std::numeric_limits<float>::epsilon()))
++        return {};
++    if (minimum_height >= equal_share) {
++        std::fill(weights.begin(), weights.end(), equal_share);
++        return weights;
++    }
++
++    // Find the scale for the free components. Every pass either fixes the
++    // smallest one or finishes. Negative values mark reserved shares in place.
++    double remaining = layer_height;
++    for (;;) {
++        auto smallest = weights.end();
++        for (auto it = weights.begin(); it != weights.end(); ++it)
++            if (*it > 0. && (smallest == weights.end() || *it < *smallest))
++                smallest = it;
++        if (smallest == weights.end() || !(total > 0.))
++            return {};
++        if ((*smallest / total) * remaining >= minimum_height)
++            break;
++        total -= *smallest;
++        remaining -= minimum_height;
++        *smallest = -minimum_height;
++    }
++    for (double &value : weights)
++        value = value < 0. ? minimum_height : (value / total) * remaining;
++    auto largest = std::max_element(weights.begin(), weights.end());
++    *largest += layer_height - std::accumulate(weights.begin(), weights.end(), 0.);
++    return weights;
++}
++
+ std::string format_mixed_components(const std::vector<unsigned int> &components)
+ {
+     std::string out;
+diff --git a/src/libslic3r/FilamentMixer.hpp b/src/libslic3r/FilamentMixer.hpp
+index 39707aec..6113cba7 100644
+--- a/src/libslic3r/FilamentMixer.hpp
++++ b/src/libslic3r/FilamentMixer.hpp
+@@ -96,6 +96,10 @@ std::vector<unsigned int> parse_mixed_components(const std::string &str);
+ // Normalizes so the sum equals 1.0.
+ std::vector<double> parse_mixed_ratios(const std::string &str, size_t n_components);
+ 
++// Convert positive relative weights to millimeters, in input order. An empty
++// result means invalid input or insufficient height. Zero disables the floor.
++std::vector<double> mixed_sublayer_heights(std::vector<double> weights, double layer_height, double minimum_height);
++
+ // The text a mixed slot stores in filament_mixed_components, e.g. {1, 3} → "1,3".
+ std::string format_mixed_components(const std::vector<unsigned int> &components);
+ 
+diff --git a/src/libslic3r/GCode/ToolOrdering.cpp b/src/libslic3r/GCode/ToolOrdering.cpp
+index d2327ea3..0478c402 100644
+--- a/src/libslic3r/GCode/ToolOrdering.cpp
++++ b/src/libslic3r/GCode/ToolOrdering.cpp
+@@ -934,12 +934,12 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
+                 if (! vol_id.valid())
+                     continue;
+                 const PrintRegionConfig &rcfg = region.config();
+-                // Orca splits BBS's three role slots into five; cover them all so a mixed
+-                // slot used by any role is tracked.
+-                const unsigned int role_slots[5] = {
++                // Track mixed slots used by any extrusion role.
++                const unsigned int role_slots[] = {
+                     static_cast<unsigned int>(rcfg.outer_wall_filament_id.value),
+                     static_cast<unsigned int>(rcfg.inner_wall_filament_id.value),
+                     static_cast<unsigned int>(rcfg.sparse_infill_filament_id.value),
++                    static_cast<unsigned int>(rcfg.internal_solid_filament_id.value),
+                     static_cast<unsigned int>(rcfg.top_surface_filament_id.value),
+                     static_cast<unsigned int>(rcfg.bottom_surface_filament_id.value),
+                 };
+@@ -2346,19 +2346,13 @@ void ToolOrdering::resolve_mixed_filaments(const PrintConfig &config)
+         if (!is_mixed[i])
+             continue;
+         slots[i].components = parse_mixed_components(i < comp_strs.size() ? comp_strs[i] : "");
+-        if (slots[i].components.size() < 2) {
++        if (slots[i].components.size() < 2 || std::any_of(slots[i].components.begin(), slots[i].components.end(),
++                [&](unsigned int id) { return id == 0 || id > is_mixed.size() || is_mixed[id - 1]; })) {
++            if (std::binary_search(m_used_mixed_filaments.begin(), m_used_mixed_filaments.end(), i))
++                throw SlicingError(_u8L("A mixed filament cannot be resolved. Reselect its physical filaments before slicing."));
+             slots[i].components.clear();
+             continue;
+         }
+-        for (unsigned int cid : slots[i].components) {
+-            unsigned int idx0 = cid - 1;
+-            if (idx0 >= is_mixed.size() || (idx0 < is_mixed.size() && is_mixed[idx0])) {
+-                slots[i].components.clear();
+-                break;
+-            }
+-        }
+-        if (slots[i].components.empty())
+-            continue;
+         slots[i].ratios = parse_mixed_ratios(
+             i < ratio_strs.size() ? ratio_strs[i] : "", slots[i].components.size());
+         if (!sublayer_enabled) {
+@@ -2603,10 +2597,9 @@ void ToolOrdering::resolve_mixed_filaments(const PrintConfig &config)
+ 
+             // Skip sublayer splitting for the first layer to preserve bed adhesion.
+             if (sublayer_enabled && layer_idx > 0) {
+-                double lh = calc_slot_lh(ext, lt.print_z);
+                 size_t n = s.components.size();
+ 
+-                std::vector<double> sub_heights;
++                std::vector<double> ratios = s.ratios;
+                 bool gradient_last_no_split = false;
+                 unsigned int gradient_last_dominant_0b = 0;
+                 if (is_gradient[ext] && n == 2) {
+@@ -2622,8 +2615,7 @@ void ToolOrdering::resolve_mixed_filaments(const PrintConfig &config)
+                                      ? (gradient_info[ext].start + (gradient_info[ext].end_val - gradient_info[ext].start) * t)
+                                      : sample_gradient_curve(gradient_info[ext].curve, t);
+                         double r2  = 1.0 - r1;
+-                        sub_heights.push_back(r1 * lh);
+-                        sub_heights.push_back(r2 * lh);
++                        ratios = {r1, r2};
+                         // The sublayer split path sorts components by physical ID ascending;
+                         // the higher-ID component ends up on top (visible surface). If the
+                         // gradient's dominant component has the lower physical ID, splitting
+@@ -2640,13 +2632,7 @@ void ToolOrdering::resolve_mixed_filaments(const PrintConfig &config)
+                                 gradient_last_dominant_0b = dom_0b;
+                             }
+                         }
+-                    } else {
+-                        for (double r : s.ratios)
+-                            sub_heights.push_back(r * lh);
+                     }
+-                } else {
+-                    for (double r : s.ratios)
+-                        sub_heights.push_back(r * lh);
+                 }
+ 
+                 // Per-part gradient: when this slot has any qualifying volume, the global
+@@ -2667,13 +2653,12 @@ void ToolOrdering::resolve_mixed_filaments(const PrintConfig &config)
+ 
+                 LayerTools::MixedSubLayerGroup grp;
+                 grp.mixed_slot_0based = ext;
+-                grp.layer_height = lh;
+                 grp.is_gradient = is_gradient[ext];
+                 for (size_t k = 0; k < s.components.size(); ++k) {
+                     unsigned int comp_0based = s.components[k] - 1;
+                     grp.components_0based.push_back(comp_0based);
+                 }
+-                grp.sub_heights = sub_heights;
++                grp.ratios = std::move(ratios);
+ 
+                 // Write gradient metadata (run-aware). Both per_object_gradient and
+                 // per_volume_gradient are populated independently from their own run-state
+@@ -2741,13 +2726,13 @@ void ToolOrdering::resolve_mixed_filaments(const PrintConfig &config)
+                         return grp.components_0based[a] < grp.components_0based[b];
+                     });
+                     std::vector<unsigned int> sorted_comps;
+-                    std::vector<double> sorted_heights;
++                    std::vector<double> sorted_ratios;
+                     for (size_t i : idx) {
+                         sorted_comps.push_back(grp.components_0based[i]);
+-                        sorted_heights.push_back(grp.sub_heights[i]);
++                        sorted_ratios.push_back(grp.ratios[i]);
+                     }
+                     grp.components_0based = std::move(sorted_comps);
+-                    grp.sub_heights = std::move(sorted_heights);
++                    grp.ratios = std::move(sorted_ratios);
+                     if (grp.is_gradient) {
+                         for (size_t i = 0; i < grp.components_0based.size(); ++i) {
+                             if (grp.components_0based[i] == first_comp_0based) {
+diff --git a/src/libslic3r/GCode/ToolOrdering.hpp b/src/libslic3r/GCode/ToolOrdering.hpp
+index e38cae4f..937449c3 100644
+--- a/src/libslic3r/GCode/ToolOrdering.hpp
++++ b/src/libslic3r/GCode/ToolOrdering.hpp
+@@ -209,8 +209,8 @@ public:
+     struct MixedSubLayerGroup {
+         unsigned int              mixed_slot_0based;
+         std::vector<unsigned int> components_0based;
+-        std::vector<double>       sub_heights;       // per-component, sum ≈ layer_height
+-        double                    layer_height = 0.;  // the actual lh used to compute sub_heights
++        // Sorted component weights. Only the emitter knows each object's actual layer height.
++        std::vector<double>       ratios;
+         bool                      is_gradient = false;
+         int                       gradient_first_sorted_idx = 0; // index of "first" config component after sorting
+ 
+diff --git a/src/libslic3r/GCode.cpp b/src/libslic3r/GCode.cpp
+index 830c00e7..c2e34c78 100644
+--- a/src/libslic3r/GCode.cpp
++++ b/src/libslic3r/GCode.cpp
+@@ -57,6 +57,7 @@
+ #include <Shiny/ShinyMacros.h>
+ #include <algorithm>
+ #include <cctype>
++#include <charconv>
+ #include <boost/algorithm/string/predicate.hpp>
+ #include <boost/filesystem/operations.hpp>
+ #include <boost/filesystem/path.hpp>
+@@ -155,6 +156,144 @@ namespace Slic3r {
+ 
+ namespace {
+ 
++// GCodeReader::cmd() returns the first whitespace-delimited word. Decode
++// compact parameters (G92E0, M400U1), line numbers and zero-padded codes
++// here without treating a message or a comment as a separate command.
++const char *skip_change_trivia(const char *p)
++{
++    for (;;) {
++        while (*p == ' ' || *p == '\t')
++            ++p;
++        if (*p != '(')
++            return p;
++        while (*p && *p != ')' && *p != ';')
++            ++p;
++        if (*p != ')')
++            return p;
++        ++p;
++    }
++}
++
++std::string change_command(const char *&p)
++{
++    p = skip_change_trivia(p);
++    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
++    if ((*p == 'N' || *p == 'n') && digit(p[1])) {
++        while (digit(*++p)) {}
++        p = skip_change_trivia(p);
++    }
++    const char *start = p;
++    const char letter = char(std::toupper(static_cast<unsigned char>(*p)));
++    if ((letter == 'G' || letter == 'M' || letter == 'T') && digit(p[1])) {
++        const char *number = ++p;
++        while (digit(*p))
++            ++p;
++        while (number + 1 < p && *number == '0')
++            ++number;
++        // Keep named macros and subcodes distinct from an actual pause.
++        if (*p != '_' && *p != '.')
++            return letter + std::string(number, p);
++    }
++    while (*p && *p != ';' && *p != '*' && *p != '(' && *p != ' ' && *p != '\t')
++        ++p;
++    return boost::to_upper_copy(std::string(start, p));
++}
++
++int change_parameter(const char *p, char parameter)
++{
++    for (;;) {
++        p = skip_change_trivia(p);
++        if (!std::isalpha(static_cast<unsigned char>(*p)))
++            return -1;
++        const int letter = std::toupper(static_cast<unsigned char>(*p++));
++        char *end = nullptr;
++        const double value = std::strtod(p, &end);
++        if (end == p)
++            return -1;
++        if (letter == parameter)
++            return value >= 0. && value < INT_MAX && std::trunc(value) == value ? int(value) : -1;
++        p = end;
++    }
++}
++
++// Manual mode replaces the writer's T command with a comment. Inspect the
++// actual transition after template expansion, including filament start/end
++// code. A message or a movement cannot stand in for a change. Firmware
++// macros have no definition here, so flag those separately for review.
++void validate_manual_mixed_change(Print &print, int from, int to, const std::string &block)
++{
++    if (from < 0 || to < 0 || from == to || print.get_slice_used_mixed_filaments().empty())
++        return;
++
++    enum class Change { None, Verified, WrongTool, Unverified };
++    Change change = Change::None;
++    int selected = -1;
++    const auto select_tool = [&](int tool) {
++        const auto &mixed = print.config().filament_is_mixed.values;
++        if (size_t(tool) < mixed.size() && mixed[tool])
++            throw SlicingError(_u8L("Change filament G-code selects a virtual mixed filament. Select a physical tool instead.") +
++                               " [change_filament_gcode]");
++        // A later explicit selection supersedes an earlier pause or macro.
++        selected = tool;
++        change = tool == to ? Change::Verified : Change::WrongTool;
++    };
++    GCodeReader reader;
++    reader.parse_buffer(block, [&](GCodeReader &, const GCodeReader::GCodeLine &line) {
++        const char *parameters = line.raw().c_str();
++        const auto cmd = change_command(parameters);
++        if (cmd.empty())
++            return;
++        if (cmd == "M600" || cmd == "PAUSE" || cmd == "M601" || cmd == "M0" || cmd == "M1" || cmd == "M25" ||
++            (cmd == "M400" && change_parameter(parameters, 'U') == 1)) {
++            change = Change::Verified;
++            return;
++        }
++        // A user may supply a real tool command even in manual mode. Check
++        // the destination, including MakerWare, Sailfish and Bambu dialects.
++        if (cmd.size() > 1 && cmd.front() == 'T' && std::isdigit(static_cast<unsigned char>(cmd[1]))) {
++            int target = -1;
++            const auto parsed = std::from_chars(cmd.data() + 1, cmd.data() + cmd.size(), target);
++            if (parsed.ec == std::errc{} && parsed.ptr == cmd.data() + cmd.size())
++                select_tool(target);
++            return;
++        }
++        if (cmd == "M135" || cmd == "M108" || cmd == "M1020") {
++            const int target = change_parameter(parameters, cmd == "M1020" ? 'S' : 'T');
++            if (target >= 0)
++                select_tool(target);
++            return;
++        }
++        // Standard motion, retraction, heating, status and synchronization
++        // commands also occur in the slicer's own part of the transition.
++        static constexpr std::string_view auxiliary[] = {
++            "G0", "G1", "G2", "G3", "G4", "G10", "G11", "G17", "G21", "G28", "G90", "G91", "G92",
++            "M73", "M82", "M83", "M104", "M105", "M106", "M107", "M109", "M114", "M117", "M118", "M140",
++            "M190", "M201", "M202", "M203", "M204", "M205", "M220", "M221", "M300", "M400", "M486", "M566", "M572",
++            "M624", "M625", "M632", "M633", "M900", "M906", "M907",
++            "SET_PRESSURE_ADVANCE", "SET_VELOCITY_LIMIT", "SET_DISPLAY_TEXT", "RESPOND",
++            "SET_HEATER_TEMPERATURE", "TEMPERATURE_WAIT", "SET_FAN_SPEED", "SAVE_GCODE_STATE", "RESTORE_GCODE_STATE"
++        };
++        if (change == Change::None && std::find(std::begin(auxiliary), std::end(auxiliary), cmd) == std::end(auxiliary))
++            change = Change::Unverified;
++    });
++
++    if (change == Change::Verified)
++        return;
++    if (change == Change::WrongTool)
++        throw SlicingError(Slic3r::format(_u8L("Change filament G-code ends on tool T%1% instead of T%2%. "
++            "Select the correct tool or pause for manual filament change after the selection."), selected, to) +
++            " [change_filament_gcode]");
++    if (change == Change::Unverified) {
++        // PrintState reports an identical warning just once per export.
++        print.active_step_add_warning(PrintStateBase::WarningLevel::CRITICAL,
++            _u8L("Manual filament change uses an unverified firmware command. Check that the macro pauses or switches filament at every change before printing."));
++        return;
++    }
++    throw SlicingError(Slic3r::format(_u8L("Manual change from filament %1% to %2% contains no pause or matching tool selection. "
++        "Add M600, PAUSE or the printer's filament change command to Change filament G-code."), from + 1, to + 1) +
++        " [change_filament_gcode]");
++}
++
+ // Follow XY commands in a generated G-code block. This deliberately handles
+ // only standard motion/modal commands: an opaque macro that moves the head is
+ // already outside the position guarantees made by GCodeWriter.
+@@ -1502,6 +1641,8 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
+         // Taken while the old filament is still the active one, as its extruder offset is part of it.
+         const Vec2d position_before_change_gcode = gcodegen.point_to_gcode(gcodegen.last_pos()) - plate_origin_2d.cast<double>();
+ 
++        const int previous_tool = gcodegen.config().manual_filament_change.value && gcodegen.writer().filament()
++            ? int(gcodegen.writer().filament()->id()) : -1;
+         std::string toolchange_command;
+         if (tcr.priming || (new_filament_id >= 0 && gcodegen.writer().need_toolchange(new_filament_id)))
+             // Orca: null-safe, layer-aware nozzle lookup — group_result may be null on
+@@ -1649,6 +1790,8 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
+         config.set_key_value("filament_start_gcode", new ConfigOptionString(start_filament_gcode_str));
+         std::string tcr_gcode, tcr_escaped_gcode = gcodegen.placeholder_parser_process("tcr_rotated_gcode", tcr_rotated_gcode, new_filament_id, &config);
+         unescape_string_cstyle(tcr_escaped_gcode, tcr_gcode);
++        if (previous_tool >= 0)
++            validate_manual_mixed_change(*gcodegen.m_print, previous_tool, new_filament_id, tcr_gcode);
+         gcode += tower_height_tag(gcodegen, tcr, tcr_gcode);
+         gcode += tcr_gcode;
+         // Count the toolchange only when the emitted block really changed the tool —
+@@ -2892,8 +3035,14 @@ void GCode::do_export(Print* print, const char* path, GCodeProcessorResult* resu
+     CNumericLocalesSetter locales_setter;
+ 
+     // Does the file exist? If so, we hope that it is still valid.
+-    if (print->is_step_done(psGCodeExport) && boost::filesystem::exists(boost::filesystem::path(path)))
+-        return;
++    if (print->is_step_done(psGCodeExport)) {
++        if (boost::filesystem::exists(boost::filesystem::path(path)))
++            return;
++        // The plate worker may reuse a Print with a new output path. A
++        // completed step cannot accept warnings from a new manual export.
++        if (print->config().manual_filament_change.value && !print->get_slice_used_mixed_filaments().empty())
++            print->invalidate_gcode_export_from_worker();
++    }
+ 
+     BOOST_LOG_TRIVIAL(info) << boost::format("Will export G-code to %1% soon")%path;
+ 
+@@ -7922,19 +8071,7 @@ LayerResult GCode::process_layer(
+             if (mixed_instances_it == filament_to_print_instances.end() || mixed_instances_it->second.first.empty())
+                 continue;
+ 
+-            double lh = grp.layer_height > 0. ? grp.layer_height : static_cast<double>(height);
+-            double cumulative_h = 0.0;
+-            for (int i = 0; i < sub_idx; ++i)
+-                cumulative_h += grp.sub_heights[i];
+-            double default_sub_h = grp.sub_heights[sub_idx];
+-            double default_sub_z = print_z - lh + cumulative_h + default_sub_h;
+-
+-            m_sub_layer_flow_ratio = default_sub_h / lh;
+-            m_sub_layer_height     = default_sub_h;
+-            m_nominal_z            = default_sub_z;
+-
+-            gcode += this->set_extruder(extruder_id, default_sub_z);
+-
++            const double minimum = print.config().mixed_color_min_sublayer_height.value;
+             for (InstanceToPrint &instance_to_print : mixed_instances_it->second.first) {
+                 const bool use_per_volume = grp.is_gradient
+                     && !grp.per_volume_gradient.empty()
+@@ -7996,32 +8133,52 @@ LayerResult GCode::process_layer(
+                     double sub_h;
+                     double sub_z;
+                     std::function<bool(size_t region_idx)> region_filter;
+-                    bool skip = false;
+                 };
+                 std::vector<SubLayerEmitEntry> emit_plan;
+ 
+-                auto compute_sub_zh = [&](double r1, double r2, double &out_sub_h, double &out_sub_z) {
+-                    std::vector<double> sub_heights_local(grp.components_0based.size());
+-                    for (size_t ci = 0; ci < grp.components_0based.size(); ++ci)
+-                        sub_heights_local[ci] = (static_cast<int>(ci) == grp.gradient_first_sorted_idx) ? r1 * lh : r2 * lh;
+-                    double cum = 0.0;
+-                    for (int ci = 0; ci < sub_idx; ++ci)
+-                        cum += sub_heights_local[ci];
+-                    out_sub_h = sub_heights_local[sub_idx];
+-                    out_sub_z = print_z - lh + cum + out_sub_h;
+-                };
++                // The same slot may have different thicknesses at the same Z. Support
++                // and other objects can also interleave layers between two appearances.
++                const double lh = m_layer->height;
++                const double top = m_layer->print_z;
++                const PrintObject *po = &instance_to_print.print_object;
++                using Gradient = LayerTools::MixedSubLayerGroup::ObjectGradient;
++                const auto obj_gradient = grp.per_object_gradient.find(po);
++                const Gradient *object_run = obj_gradient == grp.per_object_gradient.end() ? nullptr : &obj_gradient->second;
++                auto append_sublayer = [&](const Gradient *run, bool volume_run, std::function<bool(size_t)> filter) {
++                    auto weights = grp.ratios;
++                    if (run) {
++                        const double t = (run->current_idx + 0.5) / run->total_layers;
++                        const double first = run->curve.empty()
++                            ? run->gradient_start + (run->gradient_end - run->gradient_start) * t
++                            : sample_gradient_curve(run->curve, t);
++                        weights[grp.gradient_first_sorted_idx] = first;
++                        weights[1 - grp.gradient_first_sorted_idx] = 1. - first;
++
++                        // As in ToolOrdering, leave a dominant lower-ID color visible
++                        // on the final surface. A whole layer has no sublayer minimum.
++                        if (volume_run && run->current_idx + 1 == run->total_layers &&
++                            (first >= 0.5) == (grp.gradient_first_sorted_idx == 0)) {
++                            if (sub_idx == 0)
++                                emit_plan.push_back({lh, top, std::move(filter)});
++                            return;
++                        }
++                    }
+ 
+-                auto gradient_ratios = [](const auto &g) -> std::pair<double, double> {
+-                    double t  = (g.total_layers > 0) ? (2.0 * g.current_idx + 1.0) / (2.0 * g.total_layers) : 0.5;
+-                    // Custom curve wins over linear range when present; OFF path stays bit-identical.
+-                    double r1 = g.curve.empty()
+-                                ? (g.gradient_start + (g.gradient_end - g.gradient_start) * t)
+-                                : sample_gradient_curve(g.curve, t);
+-                    return {r1, 1.0 - r1};
++                    const auto heights = mixed_sublayer_heights(std::move(weights), lh, minimum);
++                    if (heights.empty())
++                        throw SlicingError(Slic3r::format(_u8L(
++                            "Object '%1%' (ID %2%), layer %3% at Z=%4% mm: mixed filament %5% cannot fit "
++                            "%6% colors in %7% mm at a minimum of %8% mm each. Increase the layer height, "
++                            "reduce the number of colors or lower Minimum mixed sublayer thickness."),
++                            po->model_object()->name, po->id().id, m_layer->id() + 1, top, grp.mixed_slot_0based + 1,
++                            grp.components_0based.size(), lh, minimum), po->id().id);
++                    double z = top;
++                    for (size_t i = size_t(sub_idx) + 1; i < heights.size(); ++i)
++                        z -= heights[i];
++                    emit_plan.push_back({heights[sub_idx], z, std::move(filter)});
+                 };
+ 
+-                // Orca splits BBS's three role filaments into five; a region belongs to the slot
+-                // when any of its roles is assigned to it.
++                // A region belongs to the slot when any of its roles is assigned to it.
+                 auto region_uses_slot = [](const PrintRegionConfig &rcfg, unsigned int slot_1b) {
+                     return (unsigned int)rcfg.outer_wall_filament_id.value     == slot_1b
+                         || (unsigned int)rcfg.inner_wall_filament_id.value     == slot_1b
+@@ -8031,10 +8188,7 @@ LayerResult GCode::process_layer(
+                         || (unsigned int)rcfg.bottom_surface_filament_id.value == slot_1b;
+                 };
+ 
+-                double obj_sub_z = default_sub_z;
+-
+                 if (use_per_volume) {
+-                    const PrintObject *po = &instance_to_print.print_object;
+                     const unsigned int slot_1b = grp.mixed_slot_0based + 1;
+ 
+                     // Discover tagged volumes and untagged presence for this instance.
+@@ -8061,67 +8215,16 @@ LayerResult GCode::process_layer(
+                         auto vg_it = grp.per_volume_gradient.find({po, target_vid});
+                         if (vg_it == grp.per_volume_gradient.end())
+                             continue;
+-                        const auto &vg = vg_it->second;
+-                        auto [r1, r2] = gradient_ratios(vg);
+-
+-                        bool vol_no_split = false;
+-                        bool skip_entry   = false;
+-                        const size_t n = grp.components_0based.size();
+-                        if (n == 2 && vg.current_idx + 1 == vg.total_layers) {
+-                            const size_t dom_idx = (r1 >= r2) ? 0 : 1;
+-                            const unsigned int first_sorted_comp = grp.components_0based[grp.gradient_first_sorted_idx];
+-                            const unsigned int other_comp = grp.components_0based[1 - grp.gradient_first_sorted_idx];
+-                            const unsigned int dom_0b = (dom_idx == 0) ? first_sorted_comp : other_comp;
+-                            const unsigned int oth_0b = (dom_idx == 0) ? other_comp : first_sorted_comp;
+-                            if (dom_0b < oth_0b) {
+-                                vol_no_split = true;
+-                                if (extruder_id != dom_0b)
+-                                    skip_entry = true;
+-                            }
+-                        }
+-
+-                        double vol_sub_h = default_sub_h;
+-                        double vol_sub_z = default_sub_z;
+-                        if (vol_no_split) {
+-                            vol_sub_h = lh;
+-                            vol_sub_z = print_z;
+-                        } else {
+-                            compute_sub_zh(r1, r2, vol_sub_h, vol_sub_z);
+-                        }
+-
+-                        emit_plan.push_back({vol_sub_h, vol_sub_z,
+-                            [target_vid, &print](size_t r) {
+-                                return print.get_print_region(r).gradient_volume_id() == target_vid;
+-                            },
+-                            skip_entry});
+-                    }
+-
+-                    // Optional entry for untagged regions (modifier / painted / fuzzy_skin).
+-                    if (has_untagged_for_slot) {
+-                        double obj_sub_h = default_sub_h;
+-                        auto og_it = grp.per_object_gradient.find(po);
+-                        if (og_it != grp.per_object_gradient.end()) {
+-                            auto [r1, r2] = gradient_ratios(og_it->second);
+-                            compute_sub_zh(r1, r2, obj_sub_h, obj_sub_z);
+-                        }
+-                        emit_plan.push_back({obj_sub_h, obj_sub_z,
+-                            [&print](size_t r) {
+-                                return !print.get_print_region(r).gradient_volume_id().valid();
+-                            },
+-                            false});
++                        append_sublayer(&vg_it->second, true, [target_vid, &print](size_t r) {
++                            return print.get_print_region(r).gradient_volume_id() == target_vid;
++                        });
+                     }
++                    if (has_untagged_for_slot)
++                        append_sublayer(object_run, false, [&print](size_t r) {
++                            return !print.get_print_region(r).gradient_volume_id().valid();
++                        });
+                 } else {
+-                    // Legacy per-object path: single entry, no region filter.
+-                    double legacy_sub_h = default_sub_h;
+-                    obj_sub_z = default_sub_z;
+-                    if (grp.is_gradient) {
+-                        auto og_it = grp.per_object_gradient.find(&instance_to_print.print_object);
+-                        if (og_it != grp.per_object_gradient.end()) {
+-                            auto [r1, r2] = gradient_ratios(og_it->second);
+-                            compute_sub_zh(r1, r2, legacy_sub_h, obj_sub_z);
+-                        }
+-                    }
+-                    emit_plan.push_back({legacy_sub_h, obj_sub_z, nullptr, false});
++                    append_sublayer(object_run, false, nullptr);
+                 }
+ 
+                 // --- Unified emission loop ---
+@@ -8133,8 +8236,6 @@ LayerResult GCode::process_layer(
+                 };
+ 
+                 for (auto &entry : emit_plan) {
+-                    if (entry.skip)
+-                        continue;
+                     m_sub_layer_flow_ratio = entry.sub_h / lh;
+                     m_sub_layer_height     = entry.sub_h;
+                     m_nominal_z            = entry.sub_z;
+@@ -8176,7 +8277,12 @@ LayerResult GCode::process_layer(
+                 // --- Shared support ---
+                 if (instance_to_print.object_by_extruder.support && !instance_to_print.object_by_extruder.support->empty()) {
+                     if (use_per_volume) {
+-                        m_nominal_z = obj_sub_z;
++                        // Shared support follows the object's run, never the last tagged volume.
++                        append_sublayer(object_run, false, nullptr);
++                        const auto &support_pass = emit_plan.back();
++                        m_sub_layer_flow_ratio = support_pass.sub_h / lh;
++                        m_sub_layer_height = support_pass.sub_h;
++                        m_nominal_z = support_pass.sub_z;
+                         m_need_change_layer_lift_z = true;
+                     }
+                     ExtrusionRole support_role = instance_to_print.object_by_extruder.support_extrusion_role;
+@@ -11084,6 +11190,8 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
+     if (!m_writer.need_toolchange(new_filament_id))
+         return "";
+ 
++    const int previous_tool = m_config.manual_filament_change.value && m_writer.filament()
++        ? int(m_writer.filament()->id()) : -1;
+     const std::optional<ToolchangePositionState> position_before_toolchange =
+         this->capture_toolchange_position();
+ 
+@@ -11153,6 +11261,8 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
+ 
+         if (position_before_toolchange)
+             this->synchronize_toolchange_position(*position_before_toolchange, gcode);
++        if (previous_tool >= 0)
++            validate_manual_mixed_change(*m_print, previous_tool, int(new_filament_id), gcode);
+         return gcode;
+     }
+ 
+@@ -11572,6 +11682,8 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
+     if (position_before_toolchange)
+         this->synchronize_toolchange_position(*position_before_toolchange, gcode);
+ 
++    if (previous_tool >= 0)
++        validate_manual_mixed_change(*m_print, previous_tool, int(new_filament_id), gcode);
+     return gcode;
+ }
+ 
+diff --git a/src/libslic3r/Preset.cpp b/src/libslic3r/Preset.cpp
+index 7a532ff4..9b6847f4 100644
+--- a/src/libslic3r/Preset.cpp
++++ b/src/libslic3r/Preset.cpp
+@@ -1359,6 +1359,7 @@ static std::vector<std::string> s_Preset_print_options{
+     "flush_into_objects",
+     "flush_into_support",
+     "enable_mixed_color_sublayer",
++    "mixed_color_min_sublayer_height",
+     "tree_support_branch_angle",
+     "tree_support_angle_slow",
+     "tree_support_wall_count",
+diff --git a/src/libslic3r/Print.cpp b/src/libslic3r/Print.cpp
+index 958955f8..ba0b96c2 100644
+--- a/src/libslic3r/Print.cpp
++++ b/src/libslic3r/Print.cpp
+@@ -308,6 +308,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
+         "nozzle_height",
+         "extruder_colour",
+         "filament_flow_ratio",
++        "mixed_color_min_sublayer_height",
+         "reduce_fan_stop_start_freq",
+         "dont_slow_down_outer_wall",
+         "fan_cooling_layer_time",
+@@ -2065,6 +2066,101 @@ bool Print::wipe_tower_certain_before_slicing() const
+     return extruders.size() > 1;
+ }
+ 
++// A plate can combine ordinary filaments with several mixed recipes. Check
++// only its physical filaments, including all nozzles used by a dynamic plan.
++static StringObjectException validate_mixed_nozzles(const Print &print, const std::vector<unsigned int> &physical, bool planned)
++{
++    const auto &cfg = print.config();
++    const auto &diameters = cfg.nozzle_diameter.values;
++    const auto &mapping = cfg.filament_map.values;
++    const auto plan = planned ? print.get_layered_nozzle_group_result() : nullptr;
++    const bool shared = cfg.single_extruder_multi_material.value || cfg.manual_filament_change.value ||
++                        cfg.multicolor_method.value || print.is_BBL_printer();
++    std::set<int> assigned;
++    double reference = 0.;
++    for (unsigned int id : physical) {
++        if (id >= cfg.filament_diameter.size() || (id < cfg.filament_is_mixed.size() && cfg.filament_is_mixed.values[id]))
++            return { Slic3r::format(_u8L("No tool for filament %1%. Assign a physical tool or configure multi-material or manual filament changes."), id + 1),
++                     nullptr, "filament_map" };
++        // The automatic Bambu map is a seed until the selector runs.
++        if (!planned && print.is_BBL_printer() && is_auto_filament_map_mode(cfg.filament_map_mode.value))
++            continue;
++        std::set<int> heads;
++        if (plan)
++            for (const auto &nozzle : plan->get_nozzles_for_filament(int(id)))
++                heads.insert(nozzle.extruder_id);
++        if (heads.empty() && !(planned && cfg.filament_map_mode.value == fmmNozzleManual)) {
++            if (id < mapping.size())
++                heads.insert(mapping[id] - 1);
++            else if (diameters.size() == 1 && shared)
++                heads.insert(0);
++            else if (id < diameters.size())
++                heads.insert(int(id));
++        }
++        if (heads.empty())
++            return { _u8L("Complete the filament to nozzle mapping before slicing this mixed plate."), nullptr, "filament_map" };
++        for (int head : heads) {
++            if (head < 0 || size_t(head) >= diameters.size() || (!shared && !assigned.insert(head).second))
++                return { Slic3r::format(_u8L("Assign an available nozzle to filament %1% or configure filament changes."), id + 1),
++                         nullptr, "filament_map" };
++            const double diameter = diameters[head];
++            if (!std::isfinite(diameter) || diameter <= 0. || (reference > 0. && std::abs(reference - diameter) > EPSILON))
++                return { _u8L("Use nozzles of the same diameter for all filaments printed on this mixed plate."), nullptr, "nozzle_diameter" };
++            reference = diameter;
++        }
++    }
++    return {};
++}
++
++static StringObjectException validate_mixed_plate(const Print &print, const std::vector<unsigned int> &used,
++                                                   std::vector<unsigned int> &physical)
++{
++    const auto &cfg = print.config();
++    const auto &mixed = cfg.filament_is_mixed.values;
++    const auto is_virtual = [&mixed](unsigned int id) { return id < mixed.size() && mixed[id]; };
++    if (std::none_of(used.begin(), used.end(), is_virtual))
++        return {};
++
++    const auto &components = cfg.filament_mixed_components.values;
++    for (unsigned int slot : used) {
++        if (!is_virtual(slot))
++            continue;
++        const auto ids = slot < components.size() ? parse_mixed_components(components[slot]) : std::vector<unsigned int>{};
++        if (ids.size() < 2 || std::any_of(ids.begin(), ids.end(), [&](unsigned int id) {
++                return id == 0 || id > mixed.size() || is_virtual(id - 1);
++            }))
++            return { Slic3r::format(_u8L("Mixed filament %1% has a missing component. Reselect the physical filaments."), slot + 1),
++                     nullptr, "filament_mixed_components" };
++        const auto &types = cfg.filament_type;
++        if (types.values.empty() || std::any_of(ids.begin(), ids.end(), [&](unsigned int id) {
++                return types.get_at(id - 1).empty() || types.get_at(id - 1) != types.get_at(ids.front() - 1);
++            }))
++            return { Slic3r::format(_u8L("Select filaments of the same material type for mixed filament %1%."), slot + 1),
++                     nullptr, "filament_type" };
++    }
++    physical = expand_mixed_filaments(used, mixed, components);
++    if (auto error = validate_mixed_nozzles(print, physical, false); !error.string.empty())
++        return error;
++
++    // Spiral vase has its own validation, including fully painted objects.
++    if (!cfg.enable_mixed_color_sublayer.value)
++        return {};
++    for (const PrintObject *object : print.objects()) {
++        const auto object_ids = object->printing_extruders();
++        if (!std::any_of(object_ids.begin(), object_ids.end(), is_virtual))
++            continue;
++        for (const PrintRegion &region : object->all_regions()) {
++            if (region.config().zaa_enabled.value)
++                return { Slic3r::format(_u8L("Disable Z contouring on '%1%' to print mixed sublayers."), object->model_object()->name),
++                         object->model_object(), "zaa_enabled" };
++            if (region.config().seam_slope_type.value != SeamScarfType::None)
++                return { Slic3r::format(_u8L("Disable scarf joint seams on '%1%' to print mixed sublayers."), object->model_object()->name),
++                         object->model_object(), "seam_slope_type" };
++        }
++    }
++    return {};
++}
++
+ StringObjectException Print::validate(std::vector<StringObjectException> *warnings, Polygons* collison_polygons, std::vector<std::pair<Polygon, float>>* height_polygons) const
+ {
+     auto add_warning = [warnings](StringObjectException w) {
+@@ -2089,14 +2185,24 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
+     if (extruders.empty())
+         return { L("No extrusions under current settings.") };
+ 
++    std::vector<unsigned int> physical;
++    if (has_any_mixed_filament(m_config.filament_is_mixed.values)) {
++        auto used = extruders;
++        this->append_tool_change_extruders(used);
++        sort_remove_duplicates(used);
++        if (auto error = validate_mixed_plate(*this, used, physical); !error.string.empty())
++            return error;
++    }
++
+     // A flow ratio of 0 would extrude nothing, and a nil one would write NaN extrusion lengths.
+     {
++        const auto &flow_tools = physical.empty() ? extruders : physical;
+         const std::vector<double> &flow_ratios = m_config.filament_flow_ratio.values;
+         const std::vector<int>    &self_index  = m_config.filament_self_index.values;
+         for (size_t column = 0; column < flow_ratios.size(); ++column) {
+             // filament_self_index maps a column to its filament once the filament arrays hold one column per variant
+             const unsigned int filament_id = self_index.size() == flow_ratios.size() ? self_index[column] - 1 : column;
+-            if (flow_ratios[column] > 0. || !std::binary_search(extruders.begin(), extruders.end(), filament_id))
++            if (flow_ratios[column] > 0. || !std::binary_search(flow_tools.begin(), flow_tools.end(), filament_id))
+                 continue;
+             StringObjectException err;
+             // TRN %1% is the filament number as shown in the filament list, starting from 1.
+@@ -3942,6 +4048,12 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
+             append(printExtruders, tool_ordering.tools_for_layer(layers_to_print.front().first).extruders);
+         }
+ 
++        if (!m_slice_used_mixed_filaments.empty()) {
++            const auto error = validate_mixed_nozzles(*this, m_slice_used_filaments, true);
++            if (!error.string.empty())
++                throw SlicingError(error.string + " [" + error.opt_key + "]");
++        }
++
+         auto objectExtruderMap = getObjectExtruderMap(*this);
+         // Resolve mixed filament virtual slots to physical components so brim
+         // extruder matching works correctly (mixed slot IDs are not present
+diff --git a/src/libslic3r/PrintConfig.cpp b/src/libslic3r/PrintConfig.cpp
+index 05a2903f..928e4a70 100644
+--- a/src/libslic3r/PrintConfig.cpp
++++ b/src/libslic3r/PrintConfig.cpp
+@@ -8277,6 +8277,16 @@ void PrintConfigDef::init_fff_params()
+     def->mode = comSimple;
+     def->set_default_value(new ConfigOptionBool(false));
+ 
++    def = this->add("mixed_color_min_sublayer_height", coFloat);
++    def->label = L("Minimum mixed sublayer thickness");
++    def->tooltip = L("Adjust mixed and gradient ratios to keep each sublayer at least this thick. "
++                     "The total layer height stays the same. Set to 0 to disable the limit.");
++    def->category = L("Quality");
++    def->sidetext = L("mm");
++    def->min = 0;
++    def->mode = comSimple;
++    def->set_default_value(new ConfigOptionFloat(0.02));
++
+     def = this->add("enable_prime_tower", coBool);
+     def->label = L("Enable");
+     def->tooltip = L("The wiping tower can be used to clean up residue on the nozzle and stabilize the chamber pressure inside the nozzle in order to avoid appearance defects when printing objects.");
+@@ -12450,6 +12460,9 @@ std::map<std::string, std::string> validate(const FullPrintConfig &cfg, bool und
+         error_message.emplace("layer_height", _u8L("invalid value ") + std::to_string(cfg.get_abs_value("layer_height")));
+     }
+ 
++    if (!std::isfinite(cfg.mixed_color_min_sublayer_height.value) || cfg.mixed_color_min_sublayer_height.value < 0.)
++        error_message.emplace("mixed_color_min_sublayer_height", _u8L("Use a finite, non-negative thickness in mm."));
++
+     // --first-layer-height
+     if (cfg.initial_layer_print_height.value <= 0) {
+         error_message.emplace("initial_layer_print_height", _u8L("invalid value ") + std::to_string(cfg.initial_layer_print_height.value));
+diff --git a/src/libslic3r/PrintConfig.hpp b/src/libslic3r/PrintConfig.hpp
+index f45526be..858bfb3a 100644
+--- a/src/libslic3r/PrintConfig.hpp
++++ b/src/libslic3r/PrintConfig.hpp
+@@ -2099,6 +2099,7 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
+     ((ConfigOptionInts,               nozzle_temperature_range_high))
+     ((ConfigOptionFloats,             wipe_distance))
+     ((ConfigOptionBool,               enable_mixed_color_sublayer))
++    ((ConfigOptionFloat,              mixed_color_min_sublayer_height))
+     ((ConfigOptionBool,               enable_prime_tower))
+     ((ConfigOptionBool,               prime_tower_enable_framework))
+     // BBS: change wipe_tower_x and wipe_tower_y data type to floats to add partplate logic

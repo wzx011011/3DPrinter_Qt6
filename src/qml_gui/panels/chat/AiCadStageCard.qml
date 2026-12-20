@@ -4,14 +4,9 @@ import OWzx
 pragma ComponentBehavior: Bound
 
 // AiCadStageCard.qml -- non-intrusive AI CAD staging confirmation row of the
-// AI chat (方案 1). Instantiated ONLY for kind==="cad_stage" rows by
-// ChatSidebar's DelegateChooser. Shown when the async CAD sandbox finished
-// while the target plate already has models: the finished build is staged
-// (plate / selection / camera untouched) and the user picks one of three
-// actions — place on the current plate (non-overlapping free spot + build
-// timeline replay), place on a fresh plate, or keep refining in chat. The
-// resolved state patches the row in place (dataChanged), so the buttons
-// collapse to a quiet status line without any model reset.
+// AI chat. The service tracks the original plate by print identity. Its
+// current display index and the placement result arrive as in-place row
+// updates, even if a different plate is selected.
 Rectangle {
     id: stageCard
 
@@ -22,9 +17,9 @@ Rectangle {
     property var aiVm
 
     readonly property string stagedId: String(entry.stagedId || "")
-    // "pending" | "placed_current" | "placed_new" | "dismissed"
     readonly property string stagedState: String(entry.stagedState || "pending")
     readonly property bool isPending: stagedState === "pending"
+    readonly property int targetPlateIndex: entry.targetPlateIndex ?? -1
     readonly property string modelName: String(entry.name || "")
     readonly property var sizeMm: entry.sizeMm || {}
     readonly property string dimensionsText: {
@@ -62,8 +57,8 @@ Rectangle {
             spacing: Theme.spacingSM
 
             Rectangle {
-                width: 8
-                height: 8
+                implicitWidth: 8
+                implicitHeight: 8
                 radius: 4
                 color: stageCard.isWatertight && stageCard.fitsBed
                        ? Theme.statusSuccess : Theme.statusWarning
@@ -142,7 +137,9 @@ Rectangle {
 
                 Text {
                     visible: stageCard.buildStepCount > 1
-                    text: qsTranslate("ChatSidebar", "含 %1 个建模步骤").arg(stageCard.buildStepCount)
+                    text: stageCard.isPending
+                          ? qsTranslate("ChatSidebar", "放入后自动播放 %1 个建模步骤").arg(stageCard.buildStepCount)
+                          : qsTranslate("ChatSidebar", "含 %1 个建模步骤").arg(stageCard.buildStepCount)
                     color: Theme.textTertiary
                     font.pixelSize: Theme.fontSizeXS
                     elide: Text.ElideRight
@@ -159,9 +156,12 @@ Rectangle {
         }
 
         Text {
+            objectName: "cadStageTargetHint"
             visible: stageCard.isPending
             Layout.fillWidth: true
-            text: qsTranslate("ChatSidebar", "当前盘已有模型，选择放入位置：")
+            text: stageCard.targetPlateIndex >= 0
+                  ? qsTranslate("ChatSidebar", "原打印盘空间不足时，将新开一盘。")
+                  : qsTranslate("ChatSidebar", "原打印盘已删除，可放入新盘或暂不放入。")
             color: Theme.textSecondary
             font.pixelSize: Theme.fontSizeSM
             wrapMode: Text.Wrap
@@ -175,8 +175,11 @@ Rectangle {
 
             CxButton {
                 objectName: "cadStagePlaceCurrentButton"
+                visible: stageCard.targetPlateIndex >= 0
+                enabled: visible && !!stageCard.aiVm
                 Layout.fillWidth: true
-                text: qsTranslate("ChatSidebar", "放入当前盘并观看过程")
+                text: visible ? qsTranslate("ChatSidebar", "放入原打印盘（第 %1 盘）")
+                                .arg(stageCard.targetPlateIndex + 1) : ""
                 cxStyle: CxButton.Style.Primary
                 compact: true
                 onClicked: if (stageCard.aiVm) stageCard.aiVm.placeStagedCadModel(stageCard.stagedId, false)
@@ -185,7 +188,7 @@ Rectangle {
             CxButton {
                 objectName: "cadStagePlaceNewPlateButton"
                 Layout.fillWidth: true
-                text: qsTranslate("ChatSidebar", "新开一盘并观看过程")
+                text: qsTranslate("ChatSidebar", "放入新打印盘")
                 cxStyle: CxButton.Style.Secondary
                 compact: true
                 onClicked: if (stageCard.aiVm) stageCard.aiVm.placeStagedCadModel(stageCard.stagedId, true)
@@ -203,15 +206,19 @@ Rectangle {
 
         // ── Resolved state line (in-place dataChanged patch) ─────────────────
         Text {
+            objectName: "cadStageResolution"
             visible: !stageCard.isPending
             Layout.fillWidth: true
-            text: stageCard.stagedState === "placed_current"
-                  ? qsTranslate("ChatSidebar", "已放入当前打印盘")
-                  : (stageCard.stagedState === "placed_new"
-                     ? qsTranslate("ChatSidebar", "已放入新打印盘")
-                     : qsTranslate("ChatSidebar", "已暂不放入"))
-            color: stageCard.stagedState === "dismissed"
-                   ? Theme.textTertiary : Theme.statusSuccess
+            text: {
+                switch (stageCard.stagedState) {
+                case "placed_current": return qsTranslate("ChatSidebar", "已放入原打印盘")
+                case "placed_new": return qsTranslate("ChatSidebar", "已放入新打印盘")
+                case "expired": return qsTranslate("ChatSidebar", "暂存模型已失效")
+                default: return qsTranslate("ChatSidebar", "已暂不放入")
+                }
+            }
+            color: stageCard.stagedState === "placed_current" || stageCard.stagedState === "placed_new"
+                   ? Theme.statusSuccess : Theme.textTertiary
             font.pixelSize: Theme.fontSizeSM
             font.bold: true
             wrapMode: Text.Wrap

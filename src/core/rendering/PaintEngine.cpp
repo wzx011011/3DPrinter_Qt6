@@ -379,11 +379,10 @@ void applyPaintToSelector(Slic3r::TriangleSelector &selector,
                         /*highlight_by_angle_deg=*/highlightByAngleDeg);
 }
 
-// applySmartFillToSelector -- pure helper (Phase 240 GIZ-02). Unit-testable
-// without a Model. Mirrors the upstream SMART_FILL click sequence
-// (GLGizmoPainterBase.cpp:773-781): seed_fill_apply_on_triangles commits the
-// region staged by the previous click, then seed_fill_select_triangles stages
-// the current angle-bounded region (force_reselection=true supports re-click).
+// Upstream stages the current hit on hover (GLGizmoPainterBase::on_mouse,
+// lines 1005-1024) and applies it on press. Qt hover updates the cursor
+// without changing the selector. Resolve the actual press here, including
+// clicks with no intervening hover and changes in clipping or tool state.
 void applySmartFillToSelector(Slic3r::TriangleSelector &selector,
                               int facetIdx,
                               const Slic3r::Vec3f &meshLocalHit,
@@ -392,11 +391,6 @@ void applySmartFillToSelector(Slic3r::TriangleSelector &selector,
                               const Slic3r::Transform3d &trafo,
                               const Slic3r::TriangleSelector::ClippingPlane &clippingPlane)
 {
-  // Upstream applies the region selected by the previous click before
-  // selecting the region under the current click. The first click therefore
-  // stages a region, while the second click paints the first and stages the
-  // second (GLGizmoPainterBase.cpp SMART_FILL LeftDown ordering).
-  selector.seed_fill_apply_on_triangles(/*new_state=*/state);
   selector.seed_fill_select_triangles(/*hit=*/meshLocalHit,
                                       /*facet_start=*/facetIdx,
                                       /*trafo_no_translate=*/trafo,
@@ -405,19 +399,11 @@ void applySmartFillToSelector(Slic3r::TriangleSelector &selector,
                                       /*highlight_by_angle_deg=*/highlightByAngleDeg,
                                       /*up_direction=*/Slic3r::Vec3f::UnitZ(),
                                       /*force_reselection=*/true);
+  selector.seed_fill_apply_on_triangles(state);
 }
 
-// applyBucketFillToSelector -- pure helper (PAINT-MMU-TOOLS). Unit-testable
-// without a Model. Mirrors the upstream POINTER / BUCKET_FILL click sequence
-// (GLGizmoPainterBase.cpp:778-787): seed_fill_apply_on_triangles commits the
-// region staged by the previous click, then bucket_fill_select_triangles
-// stages the connected region under the current click. A negative
-// seedFillAngle disables edge detection (upstream passes -1.f for the
-// POINTER brush and whenever the edge_detection checkbox is off,
-// GLGizmoMmuSegmentation.cpp:625-637); propagate=false keeps only the hit
-// facet (POINTER), propagate=true floods the connected same-state region
-// (BUCKET_FILL). force_reselection=true mirrors the upstream call so a
-// re-click on an already staged facet restages it.
+// A negative threshold disables edge detection. Pointer mode selects
+// just the hit triangle. Bucket mode floods the connected same-state region.
 void applyBucketFillToSelector(Slic3r::TriangleSelector &selector,
                                int facetIdx,
                                const Slic3r::Vec3f &meshLocalHit,
@@ -427,7 +413,6 @@ void applyBucketFillToSelector(Slic3r::TriangleSelector &selector,
                                bool propagate,
                                const Slic3r::TriangleSelector::ClippingPlane &clippingPlane)
 {
-  selector.seed_fill_apply_on_triangles(/*new_state=*/state);
   // The trafo argument is unused by bucket_fill_select_triangles (the flood
   // walks topology + facet normals only); it is kept in the signature so the
   // helper mirrors the production call-site contract.
@@ -438,6 +423,7 @@ void applyBucketFillToSelector(Slic3r::TriangleSelector &selector,
                                         /*seed_fill_angle=*/seedFillAngle,
                                         /*propagate=*/propagate,
                                         /*force_reselection=*/true);
+  selector.seed_fill_apply_on_triangles(state);
 }
 
 // applyHeightRangeToSelector -- pure helper (PAINT-MMU-TOOLS). Unit-testable

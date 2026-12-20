@@ -1,0 +1,129 @@
+From: OWzx Slicer <dev@owzx.local>
+Subject: [PATCH] Keep registered part coordinates when reopening BBS 3MF
+
+A component marked by its producer already has a chosen local origin.
+Keep its native vertices and transform instead of moving the bounding
+box center into the component translation. Unmarked components continue
+using normal import centering even when they share the same resource.
+The standard model, mesh and build elements are unchanged.
+
+diff --git a/src/libslic3r/Model.hpp b/src/libslic3r/Model.hpp
+--- a/src/libslic3r/Model.hpp
++++ b/src/libslic3r/Model.hpp
+@@ -852,11 +852,13 @@
+         bool is_converted_from_inches{ false };
+         bool is_converted_from_meters{ false };
+         bool is_from_builtin_objects{ false };
++        // A registered replacement owns its local coordinate frame across archive reloads.
++        bool preserve_local_frame{ false };
+ 
+         template<class Archive> void serialize(Archive& ar) { 
+             //FIXME Vojtech: Serialize / deserialize only if the Source is set.
+             // likely testing input_file or object_idx would be sufficient.
+-            ar(input_file, object_idx, volume_idx, mesh_offset, transform, is_converted_from_inches, is_converted_from_meters, is_from_builtin_objects);
++            ar(input_file, object_idx, volume_idx, mesh_offset, transform, is_converted_from_inches, is_converted_from_meters, is_from_builtin_objects, preserve_local_frame);
+         }
+     };
+     Source              source;
+diff --git a/src/libslic3r/Format/bbs_3mf.cpp b/src/libslic3r/Format/bbs_3mf.cpp
+--- a/src/libslic3r/Format/bbs_3mf.cpp
++++ b/src/libslic3r/Format/bbs_3mf.cpp
+@@ -371,6 +371,7 @@
+ static constexpr const char* FIRST_TRIANGLE_ID_ATTR = "firstid";
+ static constexpr const char* LAST_TRIANGLE_ID_ATTR = "lastid";
+ static constexpr const char* SUBTYPE_ATTR = "subtype";
++static constexpr const char* PRESERVE_LOCAL_FRAME_ATTR = "owzx_preserve_local_frame";
+ static constexpr const char* LOCK_ATTR = "locked";
+ static constexpr const char* BED_TYPE_ATTR = "bed_type";
+ static constexpr const char* PRINT_SEQUENCE_ATTR = "print_sequence";
+@@ -995,6 +996,7 @@
+                 MetadataList metadata;
+                 RepairedMeshErrors mesh_stats;
+                 ModelVolumeType part_type;
++                bool preserve_local_frame = false;
+                 std::optional<TextConfiguration> text_configuration;
+                 std::optional<EmbossShape> shape_configuration;
+                 VolumeMetadata(unsigned int first_triangle_id, unsigned int last_triangle_id, ModelVolumeType type = ModelVolumeType::MODEL_PART)
+@@ -1263,7 +1265,9 @@
+         std::vector<std::string> m_sub_model_paths;
+         std::vector<ObjectImporter*> m_object_importers;
+ 
+-        std::map<int, ModelVolume*> m_shared_meshes;
++        // A single 3MF resource can serve both registered and ordinary components.
++        // Only share in-memory vertices and hulls within the same coordinate frame.
++        std::map<std::pair<int, bool>, ModelVolume*> m_shared_meshes;
+ 
+         //BBS: plater related structures
+         bool m_is_bbl_3mf { false };
+@@ -4597,6 +4601,8 @@
+             object->second.volumes.emplace_back(first_triangle_id, last_triangle_id, type);
+         else
+             object->second.volumes.emplace_back(subbject_id, type);
++        object->second.volumes.back().preserve_local_frame = type == ModelVolumeType::MODEL_PART &&
++            bbs_get_attribute_value_string(attributes, num_attributes, PRESERVE_LOCAL_FRAME_ATTR) == "1";
+         return true;
+     }
+ 
+@@ -5342,23 +5348,10 @@
+             }
+ 
+             ModelVolume* volume = nullptr;
+-            ModelVolume *shared_volume = nullptr;
+-            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": line %1%, subobject_id %2%, shared_mesh_id %3%")%__LINE__ %sub_object->id %shared_mesh_id;
+-            if (shared_mesh_id != -1) {
+-                std::map<int, ModelVolume*>::iterator iter = m_shared_meshes.find(shared_mesh_id);
+-                if (iter != m_shared_meshes.end()) {
+-                    shared_volume = iter->second;
+-                    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": line %1%, found shared mesh, id %2%, mesh %3%")%__LINE__%shared_mesh_id%shared_volume;
+-                }
+-            }
+-            else {
+-                //for some cases, object point to this shared mesh already loaded, treat that one as the root
+-                std::map<int, ModelVolume*>::iterator iter = m_shared_meshes.find(sub_object->id);
+-                if (iter != m_shared_meshes.end()) {
+-                    shared_volume = iter->second;
+-                    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": line %1%, already loaded copy-share mesh before, id %2%, mesh %3%")%__LINE__%sub_object->id%shared_volume;
+-                }
+-            }
++            const auto mesh_key = std::make_pair(shared_mesh_id == -1 ? sub_object->id : shared_mesh_id,
++                                                 volume_data->preserve_local_frame);
++            const auto shared = m_shared_meshes.find(mesh_key);
++            ModelVolume *shared_volume = shared == m_shared_meshes.end() ? nullptr : shared->second;
+ 
+             const size_t triangles_count = sub_object->geometry.triangles.size();
+             if (triangles_count == 0) {
+@@ -5417,20 +5410,16 @@
+                 if (triangle_mesh.volume() < 0)
+                     triangle_mesh.flip_triangles();
+ 
+-                volume = object.add_volume(std::move(triangle_mesh), ModelVolumeType::MODEL_PART, true, /*defer_hull=*/true);
+-
+-                if (shared_mesh_id != -1)
+-                    //for some cases the shared mesh is in other plate and not loaded in cli slicing
+-                    //we need to use the first one in the same plate instead
+-                    m_shared_meshes[shared_mesh_id] = volume;
+-                else
+-                    m_shared_meshes[sub_object->id] = volume;
++                volume = object.add_volume(std::move(triangle_mesh), ModelVolumeType::MODEL_PART,
++                                           !volume_data->preserve_local_frame, /*defer_hull=*/true);
++                m_shared_meshes[mesh_key] = volume;
+             }
+             else {
+                 //create volume to use shared mesh
+                 volume = object.add_volume_with_shared_mesh(*shared_volume);
+                 BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": line %1%, create volume using shared_mesh %2%")%__LINE__%shared_volume;
+             }
++            volume->source.preserve_local_frame = volume_data->preserve_local_frame;
+             // stores the volume matrix taken from the metadata, if present
+             if (has_transform)
+                 volume->source.transform = Slic3r::Geometry::Transformation(volume_matrix_to_object);
+@@ -8474,6 +8463,9 @@
+                                 volume_id = m_volume_paths.find(volume)->second.second;
+                             stream << ID_ATTR << "=\"" << volume_id << "\" ";
+ 
++                            if (volume->is_model_part() && volume->source.preserve_local_frame)
++                                stream << PRESERVE_LOCAL_FRAME_ATTR << "=\"1\" ";
++
+                             // Older slicers must recognize the base type even when they ignore seam metadata.
+                             const ModelVolumeType stored_type = volume->is_precise_seam() ? ModelVolumeType::PARAMETER_MODIFIER : volume->type();
+                             stream << SUBTYPE_ATTR << "=\"" << ModelVolume::type_to_string(stored_type) << "\">\n";

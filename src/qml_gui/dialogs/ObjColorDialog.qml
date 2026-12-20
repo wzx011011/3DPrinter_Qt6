@@ -4,51 +4,35 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import OWzx
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ObjColorDialog.qml — Phase 236 (DLG-03) OBJ mtl color -> extruder mapping.
-//
-// Upstream: when an OBJ with a multi-color .mtl is imported, the
-// ObjImportColorDialog lists the material colors and lets the user assign an
-// extruder; the chosen extruder is applied to the new object.
-//
-// OWzx data flow:
-//   ProjectService::objMtlColors parses the sibling .mtl (Kd lines) ->
-//   EditorViewModel::pendingObjColors + objColorMappingRequested ->
-//   this dialog -> applyPendingObjColors(extruderId) sets every volume of the
-//   pending object to the chosen extruder.
-// ─────────────────────────────────────────────────────────────────────────────
-
 CxDialog {
     id: root
-    modal: true
-    // U02: upstream runs ObjImportColorDialog modally (CenterOnParent,
-    // ObjColorDialog.cpp:175) — Esc = cancel, which now also dismisses the
-    // pending payload like the Cancel button.
-    closePolicy: Popup.CloseOnEscape
-    dialogTitle: qsTr("OBJ 颜色分配")
-    width: 420
-    height: 360
-    padding: Theme.spacingXL
-
+    objectName: "objColorDialog"
     required property var editorVm
-
-    property string targetObjectName: ""
-    property int extruderCount: 4
-    property int selectedExtruder: 0
-
-    signal applyRequested(int extruderId)
-
-    readonly property var colors: root.editorVm ? root.editorVm.pendingObjColors : []
-
-    function extruderLabel(i) {
-        return qsTr("挤出机 %1").arg(i + 1)
+    property var configVm: Backend.configViewModel
+    MixedFilamentHost {
+        id: objMix
+        configVm: root.configVm
+        editorVm: root.editorVm
     }
+    property string targetObjectName: ""
+    readonly property var colors: editorVm ? editorVm.pendingObjColors : []
+    readonly property var choices: editorVm ? editorVm.objColorChoices : ({})
+    readonly property var mapping: editorVm ? editorVm.objColorMapping : ({})
+    readonly property bool busy: !!mapping.busy
 
-    // U02: cancel / ✕ discard the pending mapping without touching the model
-    // (upstream close-without-confirm). reject() routes through onRejected.
-    onRejected: {
-        if (root.editorVm && root.editorVm.dismissPendingObjColors)
-            root.editorVm.dismissPendingObjColors()
+    dialogTitle: qsTr("分配 OBJ 颜色")
+    width: Math.min(680, Overlay.overlay ? Overlay.overlay.width - 32 : 680)
+    height: Math.min(580, Overlay.overlay ? Overlay.overlay.height - 32 : 580)
+    padding: Theme.spacingXL
+    onClosed: objMix.close()
+    onRejected: if (editorVm) editorVm.dismissPendingObjColors()
+    onOpened: {
+        rows.positionViewAtBeginning()
+        limit.forceActiveFocus()
+    }
+    onMappingChanged: {
+        if (visible && !mapping.maximum)
+            close()
     }
 
     contentItem: ColumnLayout {
@@ -56,148 +40,191 @@ CxDialog {
 
         Text {
             Layout.fillWidth: true
-            text: root.targetObjectName !== ""
-                ? qsTr("模型“%1”的材质文件包含 %2 种颜色。请选择用于打印的挤出机：")
-                    .arg(root.targetObjectName).arg(root.colors.length)
-                : qsTr("模型的材质文件包含 %1 种颜色。请选择用于打印的挤出机：").arg(root.colors.length)
-            color: Theme.textPrimary
+            text: root.mapping.parts > 1
+                ? qsTr("%1 个部件 · %2 种颜色").arg(root.mapping.parts).arg(root.colors.length)
+                : qsTr("%1 · %2 种颜色").arg(root.targetObjectName).arg(root.colors.length)
+            textFormat: Text.PlainText
+            elide: Text.ElideMiddle
             font.pixelSize: Theme.fontSizeMD
-            wrapMode: Text.WordWrap
+            font.bold: true
+            color: Theme.textPrimary
         }
 
-        // Color swatches (read-only; the whole object maps onto one extruder —
-        // per-color extruder assignment arrives with the per-extruder model)
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spacingSM
-
-            Repeater {
-                model: Math.min(root.colors.length, 8)
-
-                Rectangle {
-                    required property int index
-                    // U02: 24x24 swatch (R10 control size).
-                    width: 24
-                    height: 24
-                    radius: Theme.radiusSM
-                    color: root.colors[index] !== undefined ? root.colors[index] : Theme.bgCard
-                    border.color: Theme.borderDefault
-                    border.width: 1
-                    ToolTip.visible: swatchHover.hovered
-                    ToolTip.text: root.colors[index] !== undefined ? root.colors[index] : ""
-                    HoverHandler { id: swatchHover }
-                }
-            }
-
+            enabled: !root.busy
             Text {
-                visible: root.colors.length > 8
-                text: qsTr("+%1").arg(root.colors.length - 8)
-                color: Theme.textTertiary
-                font.pixelSize: Theme.fontSizeXS
+                id: limitLabel
+                text: qsTr("颜色上限")
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontSizeMD
             }
-
+            CxSpinBox {
+                id: limit
+                objectName: "objColorLimit"
+                Accessible.name: limitLabel.text
+                editable: true
+                from: 1
+                to: root.mapping.maximum || 1
+                // Both properties change on import. Re-evaluate when the
+                // range expands after the model has supplied its colors.
+                value: Math.min(to, root.colors.length || 1)
+                enabled: to > 1
+                onValueModified: root.editorVm.setObjColorLimit(value)
+            }
             Item { Layout.fillWidth: true }
+            CxButton {
+                objectName: "objColorMatch"
+                cxStyle: CxButton.Style.Secondary
+                text: qsTr("匹配现有耗材")
+                toolTipText: qsTr("按色差为每一行选择最接近的项目耗材")
+                onClicked: root.editorVm.resetObjColors(true)
+            }
+            CxButton {
+                objectName: "objColorReset"
+                cxStyle: CxButton.Style.Secondary
+                text: qsTr("重置")
+                onClicked: root.editorVm.resetObjColors(false)
+            }
         }
 
-        // Extruder picker
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spacingMD
+            spacing: Theme.spacingXL
+            Text {
+                text: qsTr("模型颜色")
+                Layout.preferredWidth: 126
+                font.pixelSize: Theme.fontSizeSM
+                color: Theme.textSecondary
+            }
+            Text {
+                text: qsTr("打印耗材")
+                Layout.fillWidth: true
+                font.pixelSize: Theme.fontSizeSM
+                color: Theme.textSecondary
+            }
+        }
+
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             color: Theme.bgInset
             radius: Theme.radiusSM
             border.color: Theme.borderSubtle
-            border.width: 1
-            clip: true
-
             ListView {
-                id: extruderList
+                id: rows
+                objectName: "objColorRows"
                 anchors.fill: parent
-                anchors.margins: Theme.spacingXS
+                anchors.margins: 1
                 clip: true
-                model: root.extruderCount
-                spacing: Theme.spacingXXS
-                currentIndex: root.selectedExtruder
-                // UI-review-helium P2: the list was mouse-only; give it a
-                // focus chain entry plus arrow-key selection.
-                activeFocusOnTab: true
-                Keys.onUpPressed: extruderList.decrementCurrentIndex()
-                Keys.onDownPressed: extruderList.incrementCurrentIndex()
-                Keys.onReturnPressed:
-                    root.selectedExtruder = extruderList.currentIndex
-                Keys.onEnterPressed:
-                    root.selectedExtruder = extruderList.currentIndex
-                Keys.onSpacePressed:
-                    root.selectedExtruder = extruderList.currentIndex
-
+                enabled: !root.busy
+                model: root.colors
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
                 delegate: Rectangle {
+                    id: row
                     required property int index
-                    width: parent.width
-                    height: 32
-                    radius: Theme.radiusSM
-                    color: extruderList.currentIndex === index ? Theme.accentSubtle
-                           : (extruderHover.hovered ? Theme.bgHover : "transparent")
-                    border.width: extruderList.activeFocus
-                                  && extruderList.currentIndex === index ? 1 : 0
-                    border.color: Theme.borderFocus
+                    required property string modelData
+                    width: rows.width
+                    height: Math.max(46, selector.implicitHeight + Theme.spacingMD)
+                    color: selector.activeFocus ? Theme.accentSubtle : "transparent"
 
-                    Accessible.role: Accessible.ListItem
-                    Accessible.name: root.extruderLabel(index)
-                    Accessible.selected: extruderList.currentIndex === index
-                    Accessible.onPressAction: {
-                        root.selectedExtruder = index
-                        extruderList.currentIndex = index
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.spacingMD
+                        anchors.rightMargin: Theme.spacingXL
+                        spacing: Theme.spacingXL
+
+                        RowLayout {
+                            Layout.preferredWidth: 126
+                            spacing: Theme.spacingSM
+                            Rectangle {
+                                Layout.preferredWidth: 24
+                                Layout.preferredHeight: 24
+                                radius: Theme.radiusSM
+                                color: row.modelData
+                                border.color: Theme.borderDefault
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: row.modelData
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSizeMD
+                            }
+                        }
+                        CxComboBox {
+                            id: selector
+                            objectName: "objColorTarget" + row.index
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Accessible.name: qsTr("颜色 %1 的打印耗材").arg(row.modelData)
+                            model: root.choices.names || []
+                            swatchColors: root.choices.colors || []
+                            swatchLabels: root.choices.labels || []
+                            currentIndex: root.mapping.selected && row.index >= 0 && row.index < root.mapping.selected.length
+                                ? root.mapping.selected[row.index] : -1
+                            // Changing currentIndex transfers keyboard focus to
+                            // the delegate and interrupts the open combo box.
+                            onActiveFocusChanged: if (activeFocus) rows.positionViewAtIndex(row.index, ListView.Contain)
+                            onActivated: function(choice) {
+                                root.editorVm.assignObjColor(row.index, root.choices.ids[choice])
+                            }
+                        }
+                        CxButton {
+                            objectName: "objMix" + row.index
+                            compact: true
+                            cxStyle: CxButton.Style.Secondary
+                            text: qsTr("调色")
+                            Accessible.name: qsTr("为 %1 调色").arg(row.modelData)
+                            onClicked: objMix.forObj(row.index, row.modelData)
+                        }
                     }
-
-                    Row {
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left
-                        anchors.leftMargin: Theme.spacingSM
-                        spacing: Theme.spacingSM
-
-                        Rectangle {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 16
-                            height: 16
-                            radius: Theme.radiusLG
-                            color: extruderList.currentIndex === index ? Theme.accent : Theme.bgCard
-                        }
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: root.extruderLabel(index)
-                            color: extruderList.currentIndex === index ? Theme.textPrimary : Theme.textSecondary
-                            font.pixelSize: Theme.fontSizeSM
-                        }
-                    }
-
-                    HoverHandler { id: extruderHover }
-                    TapHandler {
-                        onTapped: {
-                            root.selectedExtruder = index
-                            extruderList.currentIndex = index
-                        }
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 1
+                        color: Theme.borderSubtle
                     }
                 }
             }
         }
 
+        Text {
+            Layout.fillWidth: true
+            visible: !!root.mapping.uncolored
+            text: qsTr("%1 个三角面没有颜色或缺少材质，将保留未涂色状态。").arg(root.mapping.uncolored || 0)
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontSizeSM
+            wrapMode: Text.Wrap
+        }
+        Text {
+            Layout.fillWidth: true
+            objectName: "objColorStatus"
+            text: root.mapping.error || (root.busy ? qsTr("正在生成面涂装…")
+                 : root.mapping.newCount > 0
+                     ? qsTr("应用时新增 %1 个项目耗材，沿用首个实体耗材的预设。请核对实际装料。").arg(root.mapping.newCount)
+                     : qsTr("取消将保留模型，不应用颜色分配。"))
+            color: root.mapping.error ? Theme.statusError : Theme.textSecondary
+            font.pixelSize: Theme.fontSizeSM
+            wrapMode: Text.Wrap
+        }
         RowLayout {
             Layout.fillWidth: true
-            Layout.alignment: Qt.AlignRight
             spacing: Theme.spacingMD
-
+            Item { Layout.fillWidth: true }
             CxButton {
                 text: qsTr("取消")
+                objectName: "objColorCancel"
                 cxStyle: CxButton.Style.Secondary
                 onClicked: root.reject()
             }
             CxButton {
-                text: qsTr("确定")
-                cxStyle: CxButton.Style.Primary
-                onClicked: {
-                    root.applyRequested(root.selectedExtruder)
-                    root.accept()
-                }
+                objectName: "objColorApply"
+                text: qsTr("应用涂装")
+                enabled: !!root.mapping.canApply
+                onClicked: root.editorVm.applyPendingObjColors()
             }
         }
     }

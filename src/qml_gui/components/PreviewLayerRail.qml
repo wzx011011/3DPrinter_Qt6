@@ -25,6 +25,7 @@ Item {
     readonly property real badgeHeight: upperBadge.height
 
     readonly property int totalLayers: root.previewVm ? root.previewVm.layerCount : 0
+    readonly property var configuredTools: root.previewVm && root.previewVm.configuredTools || []
     readonly property int lastLayerIndex: Math.max(0, root.totalLayers - 1)
     readonly property bool hasTemplateGcode: root.previewVm
         && root.previewVm.fullConfig
@@ -403,28 +404,33 @@ Item {
                 }
             }
 
-            // Batch 4A (rail polish): multi-color band strip behind the range
+            // Batch 4A (rail polish): multi-color band strip beside the range
             // fill (upstream IMSlider::draw_colored_band, IMSlider.cpp:619-697
             // -- one color span per filament/ColorChange range on the vertical
             // slider). Segments come from PreviewViewModel::layerRailBands
             // ({startLayer, endLayer, color} covering [0, lastLayerIndex]);
             // the model recomputes whenever ticks are added/edited/removed or
-            // the plate switches (tickMarksChanged). Mouse-transparent: the
+            // the plate or palette changes. Mouse-transparent: the
             // slider underneath keeps drag/wheel input.
             Repeater {
                 model: root.previewVm ? root.previewVm.layerRailBands : []
                 delegate: Rectangle {
                     id: bandDelegate
                     required property var modelData
-                    readonly property real spanRange: Math.max(1, root.lastLayerIndex)
+                    objectName: "previewLayerBand" + modelData.startLayer
                     readonly property int bandTopLayer: Math.min(modelData.endLayer, root.lastLayerIndex)
                     readonly property int bandBottomLayer: Math.max(0, modelData.startLayer)
-                    x: railTrackHost.width / 2 - width / 2
-                    y: railTrackHost.trackMargin
-                       + railTrackHost.trackHeight * (1 - bandTopLayer / spanRange)
+                    // Adjacent spans meet halfway between layer centers. A
+                    // single layer still fills the whole track. Keep the strip
+                    // outside the opaque selection even at full range.
+                    readonly property real topEdge: bandTopLayer === root.lastLayerIndex
+                        ? 1 : (bandTopLayer + 0.5) / Math.max(1, root.lastLayerIndex)
+                    readonly property real bottomEdge: bandBottomLayer === 0
+                        ? 0 : (bandBottomLayer - 0.5) / Math.max(1, root.lastLayerIndex)
+                    x: rangeSpanFill.x - width - 2
+                    y: railTrackHost.trackMargin + railTrackHost.trackHeight * (1 - topEdge)
                     width: 6
-                    height: Math.max(2,
-                                     railTrackHost.trackHeight * (bandTopLayer - bandBottomLayer + 1) / spanRange)
+                    height: Math.max(0, railTrackHost.trackHeight * (topEdge - bottomEdge))
                     radius: Theme.radiusSM
                     color: String(modelData.color)
                 }
@@ -815,8 +821,9 @@ Item {
     // here; Triggered handling stays with each use site.
     component FilamentMenuItem: MenuItem {
         id: filamentItem
-        required property int index
-        text: qsTr("Filament %1").arg(index + 1)
+        required property var modelData
+        readonly property int extruderId: modelData.extruderId
+        text: qsTr("Filament %1").arg(extruderId + 1)
         implicitHeight: 28
         leftPadding: Theme.spacingLG + 16
         background: Rectangle {
@@ -832,12 +839,13 @@ Item {
             verticalAlignment: Text.AlignVCenter
         }
         Rectangle {
+            objectName: "filamentMenuSwatch"
             x: Theme.spacingLG
             y: (filamentItem.height - height) / 2
             width: 14
             height: 14
             radius: Theme.radiusXS
-            color: root.previewVm ? root.previewVm.extruderColor(filamentItem.index) : Theme.accent
+            color: filamentItem.modelData.color
             border.width: 1
             border.color: Theme.bgBase
         }
@@ -854,7 +862,7 @@ Item {
     CxMenu {
         id: sliderAddMenu
         delegate: CxMenuItem {
-            visible: subMenu ? subMenu.rowVisible : true
+            visible: !subMenu || root.configuredTools.length > 1
         }
 
         CxMenuItem {
@@ -937,20 +945,23 @@ Item {
         // disabled when m_can_change_color is false. A click on Filament N
         // inserts the ToolChange tick immediately at the active handle layer.
         CxMenu {
+            id: addFilamentMenu
+            objectName: "previewAddFilamentMenu"
             title: qsTr("Change Filament")
-            property bool rowVisible: root.previewVm
-                                      && root.previewVm.configuredExtruderCount() > 1
             enabled: root.previewVm && root.previewVm.canChangeColor
-            Repeater {
-                model: root.previewVm ? root.previewVm.configuredExtruderCount() : 0
+            Instantiator {
+                model: root.configuredTools
+                onObjectAdded: (index, object) => addFilamentMenu.insertItem(index, object)
+                onObjectRemoved: (index, object) => addFilamentMenu.removeItem(object)
                 delegate: FilamentMenuItem {
+                    objectName: "previewAddFilament" + extruderId
                     HoverHandler { id: addFilamentHover }
                     ToolTip.visible: addFilamentHover.hovered
                     ToolTip.delay: 400
                     ToolTip.text: qsTr("Change filament at the beginning of this layer.")
                     onTriggered: {
                         if (root.previewVm && root.addMenuTargetLayer >= 0)
-                            root.previewVm.addFilamentChangeAtLayer(root.addMenuTargetLayer, index)
+                            root.previewVm.addFilamentChangeAtLayer(root.addMenuTargetLayer, extruderId)
                     }
                 }
             }
@@ -965,7 +976,7 @@ Item {
     CxMenu {
         id: sliderEditMenu
         delegate: CxMenuItem {
-            visible: subMenu ? subMenu.rowVisible : true
+            visible: !subMenu || (root.editMenuTickType === 3 && root.configuredTools.length > 1)
         }
 
         // PausePrint tick (type 0, upstream :1549-1553)
@@ -1006,17 +1017,19 @@ Item {
         // menu stays empty like upstream. Change Filament is a submenu that
         // re-picks the tick's extruder in place (editFilamentChangeAtLayer).
         CxMenu {
+            id: editFilamentMenu
+            objectName: "previewEditFilamentMenu"
             title: qsTr("Change Filament")
-            property bool rowVisible: root.editMenuTickType === 3
-                                      && root.previewVm
-                                      && root.previewVm.configuredExtruderCount() > 1
             enabled: root.previewVm && root.previewVm.canChangeColor
-            Repeater {
-                model: root.previewVm ? root.previewVm.configuredExtruderCount() : 0
+            Instantiator {
+                model: root.configuredTools
+                onObjectAdded: (index, object) => editFilamentMenu.insertItem(index, object)
+                onObjectRemoved: (index, object) => editFilamentMenu.removeItem(object)
                 delegate: FilamentMenuItem {
+                    objectName: "previewEditFilament" + extruderId
                     onTriggered: {
                         if (root.previewVm && root.editMenuTickLayer >= 0)
-                            root.previewVm.editFilamentChangeAtLayer(root.editMenuTickLayer, index)
+                            root.previewVm.editFilamentChangeAtLayer(root.editMenuTickLayer, extruderId)
                     }
                 }
             }
@@ -1024,8 +1037,7 @@ Item {
         CxMenuItem {
             text: qsTr("Delete Filament Change")
             visible: root.editMenuTickType === 3
-                     && root.previewVm
-                     && root.previewVm.configuredExtruderCount() > 1
+                     && root.configuredTools.length > 1
             onTriggered: root.removeEditMenuTick()
         }
 
@@ -1085,11 +1097,14 @@ Item {
 
         onOpened: {
             if (!isEditMode) {
-                selectedExtruder = 0
+                selectedExtruder = root.previewVm ? root.previewVm.initialExtruderId() : -1
                 selectedColor = root.previewVm ? root.previewVm.defaultColorChangePalette()[0] : ""
             } else if (selectedColor === "" && root.previewVm) {
                 selectedColor = root.previewVm.defaultColorChangePalette()[0]
             }
+            const selected = root.configuredTools.findIndex(tool => tool.extruderId === selectedExtruder)
+            if (selected >= 0)
+                colorTools.positionViewAtIndex(selected, ListView.Contain)
         }
 
         ColumnLayout {
@@ -1103,18 +1118,26 @@ Item {
                 wrapMode: Text.WordWrap
             }
 
-            Repeater {
-                model: root.previewVm ? root.previewVm.configuredExtruderCount() : 0
+            ListView {
+                id: colorTools
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(6, count) * (32 + spacing)
+                clip: true
+                spacing: Theme.spacingSM
+                model: root.configuredTools
+                ScrollBar.vertical: ScrollBar {}
 
                 delegate: Rectangle {
                     id: colorExtruderRow
-                    required property int index
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 32
+                    required property var modelData
+                    readonly property int extruderId: modelData.extruderId
+                    objectName: "previewColorFilament" + extruderId
+                    width: colorTools.width
+                    height: 32
                     radius: Theme.radiusSM
                     color: colorExtruderMouse.containsMouse ? Theme.bgHover : "transparent"
                     border.width: 1
-                    border.color: colorChangeDialog.selectedExtruder === colorExtruderRow.index
+                    border.color: colorChangeDialog.selectedExtruder === colorExtruderRow.extruderId
                                    ? Theme.accent : Theme.borderSubtle
 
                     RowLayout {
@@ -1127,11 +1150,11 @@ Item {
                             Layout.preferredWidth: 14
                             Layout.preferredHeight: 14
                             radius: Theme.radiusSM
-                            color: root.previewVm ? root.previewVm.extruderColor(colorExtruderRow.index) : Theme.accent
+                            color: colorExtruderRow.modelData.color
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: qsTr("Filament %1").arg(colorExtruderRow.index + 1)
+                            text: qsTr("Filament %1").arg(colorExtruderRow.extruderId + 1)
                             color: Theme.textPrimary
                             font.pixelSize: Theme.fontSizeMD
                         }
@@ -1142,7 +1165,7 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: colorChangeDialog.selectedExtruder = colorExtruderRow.index
+                        onClicked: colorChangeDialog.selectedExtruder = colorExtruderRow.extruderId
                     }
                 }
             }
@@ -1192,6 +1215,7 @@ Item {
                 CxButton {
                     text: qsTr("OK")
                     highlighted: true
+                    enabled: root.configuredTools.some(tool => tool.extruderId === colorChangeDialog.selectedExtruder)
                     onClicked: {
                         if (root.previewVm && colorChangeDialog.targetLayer >= 0
                                 && colorChangeDialog.selectedColor !== "") {

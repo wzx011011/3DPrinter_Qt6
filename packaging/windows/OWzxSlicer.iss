@@ -1,18 +1,21 @@
 ; OWzxSlicer Inno Setup 6 installer script.
 ; Compiled by .github/workflows/tag-build.yml via:
-;   ISCC.exe /DAppVersion=<tag> /DReleaseDir=build/release \
+;   ISCC.exe /DAppVersion=<compiled> /DAppFileVersion=<numeric> /DReleaseDir=<absolute> \
 ;     /F<output-name> packaging/windows/OWzxSlicer.iss
 ;
 ; The installer deploys the complete self-contained build/release payload
 ; (GUI, CLI, all 6 translation catalogs, Qt runtime, QML plugins, and the
-; built-in profiles/textures/info/handy_models trees) into {autopf}\OWzxSlicer,
+; built-in engine, mixing and reconstruction resources) into {autopf}\OWzxSlicer,
 ; with optional Start Menu / Desktop shortcuts and file associations.
 
 #ifndef AppVersion
-  #define AppVersion "dev"
+  #error AppVersion must match the compiled application
+#endif
+#ifndef AppFileVersion
+  #error AppFileVersion must be numeric
 #endif
 #ifndef ReleaseDir
-  #define ReleaseDir "build/release"
+  #error ReleaseDir must point at the verified payload
 #endif
 
 #define AppName "OWzxSlicer"
@@ -24,6 +27,8 @@
 AppId={#AppId}
 AppName={#AppName}
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppFileVersion}
+VersionInfoProductTextVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
 AppPublisherURL=https://github.com/OWzx/OWzxSlicer
@@ -89,6 +94,4 @@ Root: HKA; Subkey: "Software\Classes\OWzxSlicer.gcode\shell\open\command"; Value
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
-[UninstallDelete]
-; Remove everything we installed, including any user-generated resource dirs.
-Type: filesandordirs; Name: "{app}"
+; Inno tracks installed files. Never recursively delete a user-selected directory.

@@ -14,6 +14,7 @@
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/MultipartPrompt.h"
 #include "core/services/StepMeshPrompt.h"
+#include "core/util/RuntimeResources.h"
 
 #include "core/util/PrintableArea.h"  // owzx::flatPointCoords (MP8 bed geometry parse)
 
@@ -92,8 +93,9 @@ ProjectService::ProjectService(QObject *parent)
     , stepMeshPrompt_(new StepMeshPrompt(), [](StepMeshPrompt *p) { p->deleteLater(); })
     , multipartPrompt_(new MultipartPrompt(), [](MultipartPrompt *p) { p->deleteLater(); })
 {
-  Slic3r::set_temporary_dir(QDir::tempPath().toStdString());
+  OWzx::initializeEnginePaths();
   model_ = new Slic3r::Model();
+  m_plateList->setModel(model_);
   attachPlateInstanceBounds();
 }
 
@@ -280,51 +282,14 @@ bool ProjectService::deleteObject(int index)
 
     syncObjectMetadataMirrors();
 
-    modelCount_ = objectNames_.size();
-    if (modelCount_ <= 0)
-    {
-      // No objects left: reset to a single empty plate, current unset.
-      m_plateList->resetForProject();
-      if (m_bedSizeKnown)
-        m_plateList->setPlateSize(m_bedWidthMm, m_bedDepthMm, 0);
-      applyCachedBedExcludeAreas();
-      m_plateList->setCurrentPlateIndex(-1);
-    }
-    else
-    {
-      // Rebuild per-plate instance membership: drop the deleted object index and
-      // decrement every higher index. Empty plates are pruned (keep >= 1).
-      if (m_plateList && m_plateList->plateCount() > 0) {
-        // If the single plate has no membership, seed it with all current objects.
-        OWzx::PartPlate *first = m_plateList->plate(0);
-        if (first && first->objToInstanceSet().empty()) {
-          for (int i = 0; i < modelCount_; ++i)
-            first->addInstance(i, 0);
-          if (first->name().empty())
-            first->setName(tr("平板 1").toStdString());
-        }
-        for (int pi = 0; pi < m_plateList->plateCount(); ++pi) {
-          OWzx::PartPlate *p = m_plateList->plate(pi);
-          if (!p) continue;
-          std::set<std::pair<int,int>> rebuilt;
-          for (const auto &pair : p->objToInstanceSet()) {
-            if (pair.first == index) continue;  // deleted object
-            int adjusted = pair.first > index ? pair.first - 1 : pair.first;
-            if (adjusted >= 0 && adjusted < modelCount_)
-              rebuilt.insert({adjusted, pair.second});
-          }
-          p->clearInstances();
-          for (const auto &pair : rebuilt)
-            p->addInstance(pair.first, pair.second);
-        }
-        // Prune empty plates (keep >= 1), highest index first.
-        for (int p = m_plateList->plateCount() - 1; p >= 0; --p) {
-          if (m_plateList->objectIndicesOnPlate(p).isEmpty() && m_plateList->plateCount() > 1)
-            m_plateList->deletePlate(p);
-        }
-        if (m_plateList->currentPlateIndex() < 0 && m_plateList->plateCount() > 0)
-          m_plateList->setCurrentPlateIndex(0);
-      }
+    // Deleting an object never deletes a plate. An empty bed still owns its
+    // identity, configuration and layer instructions.
+    if (m_plateList) {
+      m_plateList->remapMembers([index](OWzx::PartPlateList::InstanceKey key) {
+        if (key.first == index) key.first = -1;
+        else if (key.first > index) --key.first;
+        return key;
+      });
     }
 
     lastError_.clear();
@@ -349,20 +314,8 @@ bool ProjectService::deleteObject(int index)
 
 void ProjectService::fixMeshForObject(int objectIndex)
 {
-  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
-    return;
-  auto *obj = model_->objects[size_t(objectIndex)];
-  if (!obj) return;
-  for (auto *vol : obj->volumes) {
-    if (vol) {
-      // OrcaSlicer repairs meshes at STL import time; no public repair() on TriangleMesh.
-      Slic3r::TriangleMesh m = vol->mesh();
-      vol->set_mesh(std::move(m));
-    }
-  }
-  emit projectChanged();
+  fixMesh(objectIndex);
 }
-
 
 bool ProjectService::renameObject(int index, const QString &newName)
 {
@@ -1241,6 +1194,7 @@ bool ProjectService::setObjectPosition(int index, float x, float y, float z)
     {
       // GL(AXES-ROT 旋转映射) → slic3r(X,Y,Z): slic3r.x=GL.x, slic3r.y=-GL.z, slic3r.z=GL.y
       inst->set_offset(Slic3r::Vec3d(x, -z, y));
+      model_->objects[size_t(index)]->invalidate_bounding_box();
     }
   }
   while (objectPositions_.size() <= index)
@@ -1263,6 +1217,7 @@ bool ProjectService::setObjectRotation(int index, float x, float y, float z)
       // 角度 → 弧度
       inst->set_rotation(Slic3r::Vec3d(
         qDegreesToRadians(x), qDegreesToRadians(y), qDegreesToRadians(z)));
+      model_->objects[size_t(index)]->invalidate_bounding_box();
     }
   }
   while (objectRotations_.size() <= index)
@@ -1283,6 +1238,7 @@ bool ProjectService::setObjectScale(int index, float x, float y, float z)
     if (inst)
     {
       inst->set_scaling_factor(Slic3r::Vec3d(x, y, z));
+      model_->objects[size_t(index)]->invalidate_bounding_box();
     }
   }
   while (objectScales_.size() <= index)
@@ -1770,144 +1726,118 @@ void ProjectService::setBedExcludeAreas(const QVariantList &flatAreas)
   applyCachedBedExcludeAreas();
 }
 
-// ---- ASM-01 (Phase 138): assemble-transform accessors ----
-// Mirror the ordinary objectPosition/Rotation/Scale dual-path pattern but target
-// ModelInstance::m_assemble_transformation (upstream Model.hpp:1253-1298) instead of
-// m_transformation. Same slic3r(X,Y,Z) <-> GL(X,Z,Y) Y/Z swap for offset, deg<->rad
-// for rotation. The Prepare/View3D path above is unchanged.
-QVector3D ProjectService::assembleOffset(int index) const
+namespace {
+Slic3r::ModelInstance *assemblyInstance(Slic3r::Model *model, int index, int row)
 {
-  if (model_ && index >= 0 && size_t(index) < model_->objects.size() &&
-      model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
-  {
-    const auto *inst = model_->objects[size_t(index)]->instances.front();
-    if (inst)
-    {
-      const auto off = inst->get_assemble_transformation().get_offset();
-      // slic3r(X,Y,Z) -> GL(AXES-ROT 旋转映射): GL.x=slic3r.x, GL.y=slic3r.z, GL.z=-slic3r.y
-      return QVector3D(static_cast<float>(off.x()), static_cast<float>(off.z()), -static_cast<float>(off.y()));
-    }
-  }
-  return (index >= 0 && index < assembleOffsets_.size()) ? assembleOffsets_[index] : QVector3D(0, 0, 0);
+  if (!model || index < 0 || size_t(index) >= model->objects.size())
+    return nullptr;
+  const auto *obj = model->objects[size_t(index)];
+  return obj && row >= 0 && size_t(row) < obj->instances.size() ? obj->instances[size_t(row)] : nullptr;
 }
 
-QVector3D ProjectService::assembleRotation(int index) const
+const Slic3r::Geometry::Transformation &effectiveAssembly(Slic3r::ModelInstance &instance)
 {
-  if (model_ && index >= 0 && size_t(index) < model_->objects.size() &&
-      model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
-  {
-    const auto *inst = model_->objects[size_t(index)]->instances.front();
-    if (inst)
-    {
-      const auto rot = inst->get_assemble_transformation().get_rotation();  // radians in slic3r space
-      return QVector3D(
-        qRadiansToDegrees(static_cast<float>(rot.x())),
-        qRadiansToDegrees(static_cast<float>(rot.y())),
-        qRadiansToDegrees(static_cast<float>(rot.z())));
-    }
-  }
-  return (index >= 0 && index < assembleRotations_.size()) ? assembleRotations_[index] : QVector3D(0, 0, 0);
+  return instance.is_assemble_initialized() ? instance.get_assemble_transformation()
+                                            : instance.get_transformation();
+}
+} // namespace
+
+std::optional<OWzx::AssemblyTransform> ProjectService::assemblyTransform(int index, int row) const
+{
+  auto *instance = assemblyInstance(model_, index, row);
+  if (!instance)
+    return std::nullopt;
+  return OWzx::AssemblyTransform{index, row, quint64(model_->id().id), undoObjectId(index),
+                                 quint64(instance->id().id), effectiveAssembly(*instance).get_matrix(),
+                                 instance->get_offset_to_assembly(), instance->is_assemble_initialized()};
 }
 
-QVector3D ProjectService::assembleScale(int index) const
+bool ProjectService::setAssemblyTransform(const OWzx::AssemblyTransform &pose)
 {
-  if (model_ && index >= 0 && size_t(index) < model_->objects.size() &&
-      model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
-  {
-    const auto *inst = model_->objects[size_t(index)]->instances.front();
-    if (inst)
-    {
-      const auto sc = inst->get_assemble_transformation().get_scaling_factor();
-      return QVector3D(static_cast<float>(sc.x()), static_cast<float>(sc.y()), static_cast<float>(sc.z()));
-    }
-  }
-  return (index >= 0 && index < assembleScales_.size()) ? assembleScales_[index] : QVector3D(1, 1, 1);
-}
-
-bool ProjectService::setAssembleOffset(int index, float x, float y, float z)
-{
-  if (index < 0 || index >= objectNames_.size())
+  auto *instance = assemblyInstance(model_, pose.objectIndex, pose.instanceIndex);
+  if (!instance || model_->id().id != pose.modelId || undoObjectId(pose.objectIndex) != pose.objectOrigin
+      || instance->id().id != pose.instanceId || !pose.offsetToAssembly.allFinite()
+      || (pose.initialized && !pose.matrix.matrix().allFinite()))
     return false;
-  if (model_ && size_t(index) < model_->objects.size() &&
-      model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
-  {
-    auto *inst = model_->objects[size_t(index)]->instances.front();
-    if (inst)
-    {
-      // GL(AXES-ROT 旋转映射) -> slic3r(X,Y,Z): slic3r.x=GL.x, slic3r.y=-GL.z, slic3r.z=GL.y
-      inst->set_assemble_offset(Slic3r::Vec3d(x, -z, y));  // Model.hpp:1290
-      // set_assemble_offset does NOT flip m_assemble_initialized; re-assign the
-      // transformation through set_assemble_transformation (Model.hpp:1281) so the
-      // 3MF <assemble> block write gate (bbs_3mf.cpp:8076 is_assemble_initialized())
-      // passes and the transform round-trips.
-      inst->set_assemble_transformation(inst->get_assemble_transformation());
-    }
-  }
-  while (assembleOffsets_.size() <= index)
-    assembleOffsets_.append(QVector3D(0, 0, 0));
-  assembleOffsets_[index] = QVector3D(x, y, z);
+
+  // Publish only after both independent 3MF fields and the write gate agree.
+  if (pose.initialized)
+    instance->set_assemble_from_transform(pose.matrix);
+  else
+    instance->clear_assemble_transformation();
+  instance->set_offset_to_assembly(pose.offsetToAssembly);
   emit projectChanged();
   return true;
 }
 
-bool ProjectService::setAssembleRotation(int index, float x, float y, float z)
+QVector3D ProjectService::assembleOffset(int index, int row) const
 {
-  if (index < 0 || index >= objectNames_.size())
-    return false;
-  if (model_ && size_t(index) < model_->objects.size() &&
-      model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
-  {
-    auto *inst = model_->objects[size_t(index)]->instances.front();
-    if (inst)
-    {
-      auto assemble = inst->get_assemble_transformation();
-      assemble.set_rotation(Slic3r::Vec3d(
-        qDegreesToRadians(x), qDegreesToRadians(y), qDegreesToRadians(z)));
-      inst->set_assemble_transformation(assemble);
-    }
-  }
-  while (assembleRotations_.size() <= index)
-    assembleRotations_.append(QVector3D(0, 0, 0));
-  assembleRotations_[index] = QVector3D(x, y, z);
-  emit projectChanged();
-  return true;
+  auto *instance = assemblyInstance(model_, index, row);
+  if (!instance)
+    return {};
+  const auto off = effectiveAssembly(*instance).get_offset();
+  return QVector3D(float(off.x()), float(off.z()), -float(off.y()));
 }
 
-bool ProjectService::setAssembleScale(int index, float x, float y, float z)
+QVector3D ProjectService::assembleRotation(int index, int row) const
 {
-  if (index < 0 || index >= objectNames_.size())
-    return false;
-  if (model_ && size_t(index) < model_->objects.size() &&
-      model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
-  {
-    auto *inst = model_->objects[size_t(index)]->instances.front();
-    if (inst)
-    {
-      // get_assemble_transformation() returns const; take a copy, mutate, re-assign
-      // via set_assemble_transformation (Model.hpp:1281) which also flips
-      // m_assemble_initialized so the 3MF <assemble> write gate passes.
-      auto t = inst->get_assemble_transformation();
-      t.set_scaling_factor(Slic3r::Vec3d(x, y, z));
-      inst->set_assemble_transformation(t);
-    }
-  }
-  while (assembleScales_.size() <= index)
-    assembleScales_.append(QVector3D(1, 1, 1));
-  assembleScales_[index] = QVector3D(x, y, z);
-  emit projectChanged();
-  return true;
+  auto *instance = assemblyInstance(model_, index, row);
+  if (!instance)
+    return {};
+  const auto rot = effectiveAssembly(*instance).get_rotation();
+  return QVector3D(float(qRadiansToDegrees(rot.x())), float(qRadiansToDegrees(rot.y())),
+                   float(qRadiansToDegrees(rot.z())));
 }
 
-bool ProjectService::isAssembleInitialized(int index)
+QVector3D ProjectService::assembleScale(int index, int row) const
 {
-  if (model_ && index >= 0 && size_t(index) < model_->objects.size() &&
-      model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
-  {
-    auto *inst = model_->objects[size_t(index)]->instances.front();
-    if (inst)
-      return inst->is_assemble_initialized();  // Model.hpp:1345 (non-const upstream)
-  }
-  return false;
+  auto *instance = assemblyInstance(model_, index, row);
+  if (!instance)
+    return {1, 1, 1};
+  const auto scale = effectiveAssembly(*instance).get_scaling_factor();
+  return QVector3D(float(scale.x()), float(scale.y()), float(scale.z()));
+}
+
+bool ProjectService::setAssembleOffset(int index, float x, float y, float z, int row)
+{
+  auto pose = assemblyTransform(index, row);
+  if (!pose)
+    return false;
+  pose->matrix.translation() = Slic3r::Vec3d(x, -z, y);
+  pose->initialized = true;
+  return setAssemblyTransform(*pose);
+}
+
+bool ProjectService::setAssembleRotation(int index, float x, float y, float z, int row)
+{
+  auto pose = assemblyTransform(index, row);
+  if (!pose || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+    return false;
+  Slic3r::Geometry::Transformation transform(pose->matrix);
+  transform.set_rotation(Slic3r::Vec3d(qDegreesToRadians(double(x)), qDegreesToRadians(double(y)),
+                                         qDegreesToRadians(double(z))));
+  pose->matrix = transform.get_matrix();
+  pose->initialized = true;
+  return setAssemblyTransform(*pose);
+}
+
+bool ProjectService::setAssembleScale(int index, float x, float y, float z, int row)
+{
+  auto pose = assemblyTransform(index, row);
+  const Slic3r::Vec3d scale(x, y, z);
+  if (!pose || !scale.allFinite() || scale.minCoeff() <= 0.0)
+    return false;
+  Slic3r::Geometry::Transformation transform(pose->matrix);
+  transform.set_scaling_factor(scale);
+  pose->matrix = transform.get_matrix();
+  pose->initialized = true;
+  return setAssemblyTransform(*pose);
+}
+
+bool ProjectService::isAssembleInitialized(int index, int row) const
+{
+  auto *instance = assemblyInstance(model_, index, row);
+  return instance && instance->is_assemble_initialized();
 }
 
 void ProjectService::clearProject()
@@ -1947,6 +1877,7 @@ void ProjectService::clearProject()
   {
     delete model_;
     model_ = new Slic3r::Model();
+    m_plateList->setModel(model_);
   }
 
   emit loadingChanged();

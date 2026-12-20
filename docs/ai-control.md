@@ -6,34 +6,61 @@
 
 ## Vibe 3D 创作模式
 
-在准备页选中一个对象，右键对象或部件，选择 **Vibe 3D**。启用 AI 助手后，也可从侧栏标题区进入。普通聊天不会自动替换部件。工作区提供正面、轴测、顶部和右侧四个固定视角。绿色标出当前目标，单实体可直接圈选，多实体可在左上角选择目标后切换重塑与替换。两种工具都支持本地操作，无需启用 AI。
+在准备页选中一个对象，右键对象或部件，选择 **Vibe 3D**。启用 AI 助手后，也可从侧栏标题区进入。普通聊天不会自动替换部件。工作区有正面、轴测、顶部和右侧四个对比视角。编辑时按住右键拖动可旋转到任意水平方向，俯仰限制在 ±85°。旋转在后台渲染，画面与深度一同更新。绿色标出目标，切换部件会清除当前草稿。离线编辑无需启用 AI。
 
 ### 圈选重塑
 
-在绿色表面按住鼠标左键拖出闭合轮廓。松手后，金色区域标示当前视角中可见的选区。切换视角会清空尚未预览的选区。选取凸起、内凹、向上提拉或向下提拉，设置 0.1 到 10 mm 幅度后点击“重塑预览”。凸起朝向相机，内凹背向相机，上下方向以当前画面为准。幅度是平滑变形的最大值，边界逐渐回落到零。
+按住鼠标左键拖出轮廓，金色标示第一层可见表面。切换编辑视角会清空圈选。凸起、内凹、向上及向下提拉支持 0.1 至 10 mm。凸起朝向相机，上下方向以当前画面为准。平滑控制局部表面的起伏，扭转与弯曲以选区加权中心为轴心，支持正反方向，最大 45°。边界逐渐回落到零。这些操作针对可见顶点，不会推断关节和骨骼。选区太小、翻面或产生自交时会拒绝重塑。
 
-屏幕圈选按四视图中的深度和面编号确定。局部细分共享边以保持粗网格连续，投影和逐顶点射线共同排除背面与被遮挡区域。对原部件和候选网格检查自交。若原件已有自交，需要先修复网格。对面积过小、翻面或自交的重塑拒绝应用。局部变形支持上述四种操作，尚不支持骨骼姿态推断或自动将单个网格拆成语义部件。
+打开部件后，本机先检查局部编辑所用的网格。对近乎共面的局部折回，只在副本上替换三角形的公共对角线，保留全部顶点。修复前后的局部表面偏差须在网格坐标的 0.01 mm 内，体积变化不超过 0.01%，且修复后仍须是无自交的封闭实体。预览会标明修复，应用时才与本次修改一起写入工程，撤销会恢复原件。如果无法安全修复，局部重塑、分件和姿态会停止。多实体对象仍可用合格的完整配件替换该部件。
 
-### 分件替换
+### 替换和单图重建
 
-仅当对象包含至少两个普通实体时可使用。载入单个封闭实体的 STL 配件，按毫米处理。若识别到原部件与主体的主要交叠区，默认使用 **智能连接**。程序估计新配件的握端并将它平移到连接位置，保留原有方向与大小。无法确认连接时不会自动提交。**中心对齐** 将包围盒中心对齐，**原坐标** 适合已配准的本地 STL。后者保留部件局部坐标，仍会应用原部件的变换。
+多实体对象可以选择已有部件，载入单个封闭的 STL 配件，或用文字生成配件。两种输入都以毫米为单位。预览时可以查看定位方式，继续创作或从历史中选回候选时沿用该版本的定位。
+
+- **原坐标** 适合已配准的配件。按目标部件的局部 XYZ 直接使用配件顶点，包括负的 Z 坐标。文字生成会向模型提供原件包围盒中心和已知连接点，生成件不会被平移到打印板。普通参数化 CAD 的落盘规则保持不变。
+- **中心对齐** 平移配件，让新旧包围盒的中心重合。原坐标和中心对齐都需要手动检查连接。
+- **智能连接** 根据原件和主体的主要交叠估计握点，平移新配件的握端，保留方向和大小。
+
+应用后所有实例沿用各自的打印和装配变换。用原坐标替换过的部件会在 OWzx 保存的 3MF 中保留局部坐标系，重开后可以继续使用同一组坐标。旧工程和外部软件保存的无标记部件仍按原有方式导入，请先在预览中确认位置。圈选替换还要求配件覆盖选定的连接位置并能与保留部分可靠融合。
+
+单体可以用 **圈选替换** 标出希望移除的附属部分。算法根据面邻接和三个局部坐标轴上的截面寻找小壳体或窄颈，用实体布尔运算封口和融合。仅支持边界和朝向明确、体积较小的附属部分。遇到跨壳体、多个可能连接处、交叠过多或接触不足时停止。圈选不等同于自动识别任意模型中的手或配件。
+
+也可在 **圈选替换** 下描述要移除和保留的部位。例如“只取右上方夹爪，从细腕中部切开，保留下方持剑的手臂”。勾选 **允许发送模型视图**，点击 **AI 识别部件**。模型提供目标点、保护点和一至两条截线，本机用深度、截面和网格连通性确定实际部件。切换固定视角查看金色区域，核对后再载入或生成配件。若选区有误，清除选区后重新描述。识别本身不修改工程。多处粘连、遮挡和不明确的截面可能使识别失败。
+
+安装[本地 TripoSR 运行环境](vibe-reconstruction.md)后可使用白底或透明背景的配件图片重建。模型在本机预测形状，以原件最长边确定比例。单图的背面和尺寸细节需要人工核对。运行环境和模型权重单独安装。
+
+### 手臂姿态
+
+选择能看清整条手臂的视角，进入 **手臂姿态**。依次点击肩、肘、腕、期望腕部到达的位置，双臂各标一组。也可输入动作描述，允许发送视图后点击 **AI 标记关节**。拖动标记校正位置，用 **朝向镜头** 调整腕部相对原位的深度，正值朝向相机，数值以当前图宽的百分比表示。
+
+手工标记的双臂共用一个深度滑块。AI 同时标记两条手臂时，按图上编号 **1–4** 和 **5–8** 分别调整。两个数值相同时也可独立编辑。撤回再补标第二条手臂的目标点会保留其深度。撤完第二组后重新手工标记，两臂恢复共用第一组的深度。切换编辑视角会清除标记和深度。
+
+点击 **预览姿态**，从正面、顶部和侧面检查肘部曲线、手部间距和穿插，再决定是否应用。模型会收到所选方形视图的毫米跨度。本机根据两段臂长求解目标，带动手臂背面。拳头后方有披风等遮挡层时，只有前后层分离、前臂和变形区域都能确认唯一连接时才尝试移动可见一层。手臂与身体贴合、关节被遮挡、目标超出臂长或变形会产生翻面和自交时，可能无法生成。该模式未提供手指骨骼、全身动作或衣物模拟。
 
 ### 文字创作与确认
 
-在 AI 偏好设置中启用兼容 OpenAI 或 Anthropic 的 HTTP 模型。命令行模型暂未接入这个模式。独立请求仅发送系统提示、输入的文字和目标局部 XYZ 尺寸。智能连接替换还会发送局部握点坐标。不会附带网格、图片、聊天记录或应用工具。
+在 AI 偏好设置选择兼容 OpenAI 或 Anthropic 的 HTTP 模型，或选择已登录的本地 Codex CLI。Vibe 3D 的 Codex 路径默认使用 High 推理。选择 `gpt-6.3-astra` 后可勾选 **使用 Max 推理**，模型名旁会显示当前档位。任务执行中不能切换，变更模型配置后恢复 High。Codex 在临时目录内使用只读沙箱，不提供应用工具。每次请求最多等待 15 分钟。超时后会提示工程未改动，不会自动重发。可随时点 **停止**。Claude CLI 与 Antigravity CLI 未接入此模式。普通聊天保持原有设置。
 
-- 圈选后可输入“让圈内表面凸起 1 毫米”。模型将文字转换为受限的操作和幅度，几何在本机计算。
-- 选中分件后可描述希望生成的配件形状、方向、厚度和握柄。模型返回含 `name` 和 `script` 的 JSON，现有 Three.js 沙箱构建配件。生成件使用智能连接或中心对齐。
+- 输入描述并点击生成。文字请求包含模型指令、本次描述、所选分支近期指令、目标尺寸及适用的连接信息。重塑请求返回受限的操作和幅度，替换请求返回部件名与 Three.js 脚本，通过本机受限运行器构建。只有通过预览和目标身份检查的结果才能应用。
+- **允许发送模型视图** 默认关闭。勾选后，将向所选模型发送渲染视图，如有选区则附加掩码与相对深度，微调时还会发送所选候选视图。原始工程文件与聊天记录不会附加。切换目标或后端时清除授权。模型需要能处理这些图像。
+- **AI 评审并按需修正一次** 在有文字设计记录和视图授权时可用。它发送设计意图、几何测量与前后对照图，按评审结果最多再生成一次，最多产生两次模型调用。评分、评语和连接测量只属于受评版本。修订后若没有复评，新候选会显示尚未评审。切回原版本可查看原评语。更改仍需手动采纳。
+- **自动优化** 默认最多两轮评审和一次修订，共三次请求。勾选 **允许第三轮评审** 后最多五次请求。比较候选时先看装配风险，再看模型评分。通过要求模型明确接纳、至少 85 分、无待处理问题，且本地检查未发现装配风险。重复网格、重复建议、检查不完整或质量退步会提前停止，保留较佳版本供手动选择。保留某个版本并不表示它已通过评审。
+- 可回看和继续修改历史候选。每个候选都相对于初始网格生成，沿用选中版本的指令，历史最多保留六个版本，密集网格会提前淘汰旧版本。停止后迟到回调无效。放弃当前预览可从历史中找回，关闭工作区则清空会话。应用更新所有实例，支持一步撤销及重做。工程保存最终网格和部件结构，草稿和脚本不随 3MF 保存。
 
-点击“生成预览”后核对原件和候选，可切换视角、并排对比或单看效果。确认前可停止或放弃。停止会使迟到的结果失效，已派发的本地计算可能继续到完成。切换工程或更改选择后须重新选择目标。点击应用将更新该对象的所有实例，支持一步撤销与重做。3MF 保存网格和分件结构，不保存本次会话的可执行脚本或文字。
-
-带涂装、纹理 UV、文字或 SVG 的目标、切割对象及绑定参数化 CAD 记录的对象不参与编辑。预览展示对象局部装配关系，未包括盘面、修改器或实例变换。连接估计不保证强度与可打印性，应用前需核对接触位置和方向，应用后应检查切片、薄壁与支撑。
+带涂装、纹理 UV、文字或 SVG 的目标、切割对象及绑定参数化 CAD 记录的对象不参与编辑。预览展示对象局部装配关系，未包括盘面、修改器或实例变换。应用前检查接触位置和方向，切片后检查薄壁和支撑。生成或模型评审通过不能证明实际打印强度。
 
 ### 开发回归
 
-- `QT_QPA_PLATFORM=offscreen build/VibeGeometryTests` 覆盖可见性、亚像素遮挡、局部变形、输入与输出自交、主连接位置。可另设 `OWZX_VIBE_DENSE_STL` 为重采样的 F 版主体，`OWZX_VIBE_SELF_INTERSECTING_STL` 为有自交的原始 F 版主体，两者均需使用对应方向和尺寸的本地夹具。
+- `VibeSemanticTests`、`VibePoseTests`、`VibeVisionTests` 分别覆盖截面与保护区、关节变形、评审与退化停止。指定尚不存在的绝对输出路径 `OWZX_VIBE_SEGMENT_FIXTURE` 运行 `VibeSemanticTests angledWrist`，或用 `OWZX_VIBE_POSE_FIXTURE` 运行 `VibePoseTests doubleArm`，可导出两种合成 STL。
+- 给下述窗口测试指定 `OWZX_VIBE_GUIDED_CASE=segment` 或 `pose` 和对应的 `OWZX_VIBE_GUIDED_STL`。只接受已登记摘要的合成件。测试通过隔离设置配置后端，点击输入框并提交中文输入法事件，核对文本及视图授权门控，再点击识别或标记。默认使用注入回复。显式设置 `OWZX_VIBE_LIVE_ASTRA=1` 会使用本机已登录的 Codex CLI 调用在线 Astra，默认 High。另设 `OWZX_VIBE_MAX=1` 会点击 Max 开关并核对档位。在线请求消耗额度并发送测试视图，须先获授权。姿态测试可再设 `OWZX_VIBE_LIVE_REVIEW=1` 点击自动优化，设置 `OWZX_VIBE_OUTPUT` 保存和重开工程。
+- F 版熊猫的在线窗口实验要求 `OWZX_VIBE_LIVE_ASTRA=1` 和 `OWZX_VIBE_FIXTURE` 指向原始演示工程所在目录，测试会先核对 `F-Panda.3mf` 摘要。`OWZX_VIBE_GUIDED_CASE` 可选 `panda-segment`（区分剑刃与护手）、`panda-pose`（抬起空拳）或 `panda-fan`（整剑换成折扇）。前两项也可去掉所有在线开关，用 `OWZX_VIBE_REPLAY=1` 离线重放固定输入。换扇默认要求竹叶浮雕、扇骨、扇钉和折痕，可附加 `OWZX_VIBE_COMPACT_FAN=1` 单独试简洁版。启用 `OWZX_VIBE_LIVE_REVIEW=1` 时，简洁版点击一次评审并按需修正，常规版点击自动优化，含首次生成最多四次请求。每轮使用全新的 `OWZX_UI_SHOTS_DIR` 和 `OWZX_VIBE_OUTPUT`，核对日志、版本及 3MF 后另行切片。失败用例保留真实失败，不计入离线回归结果。
+- `QT_QPA_PLATFORM=offscreen build/VibeGeometryTests` 覆盖可见性、亚像素遮挡、局部变形、输入与输出自交、主连接位置。可另设 `OWZX_VIBE_DENSE_STL` 为重采样的 F 版主体，`OWZX_VIBE_SELF_INTERSECTING_STL` 为有自交的原始 F 版主体，两者均需使用对应方向和尺寸的本地夹具。原件局部修复回归将 `OWZX_VIBE_REPAIR_BODY`、`OWZX_VIBE_REPAIR_SWORD` 指向 F 原始身体及剑的局部坐标 STL，分别核对改接 8 面、2 面和顶点不变。将 `OWZX_VIBE_POSE_SOURCE` 指向相同身体 STL 的绝对路径，运行 `VibePoseTests` 核对位移与未动区域。
+- `QT_QPA_PLATFORM=offscreen build/QmlInteractiveUiTests vibePlacement` 检查偏心配件的三种定位、圈选替换、历史版本、撤销重做、工程切换及两次重开后再替换。另按标准 3MF 的顶点、组件和实例变换核对世界坐标。macOS 的文字生成行注入本地固定回复，使用真实 Three.js 运行器，需预先安装 Node.js 并运行 `bash scripts/cad/setup_threejs_sandbox.sh`。这些用例不连接在线模型。
 - `QT_QPA_PLATFORM=offscreen build/QmlInteractiveUiTests vibePartReplacement` 通过真实窗口事件检查单体圈选、分件替换、预览、取消、应用、撤销重做、3MF 保存重开和切工程失效。设置 `OWZX_VIBE_TEST_SANDBOX=1` 注入固定模型回复并执行真实 Three.js 沙箱，全程不连接在线模型。用 `OWZX_VIBE_MATRIX=1` 和 `OWZX_UI_SHOTS_DIR` 捕获 1100 × 720 六语深浅主题。设置 `OWZX_VIBE_SCULPT_OUTPUT` 可保留重塑工程。
 - 单独将 `OWZX_VIBE_FIXTURE` 指向包含 `F-Panda.3mf` 与 `Bamboo Fan.stl` 的目录，测试平移至远处的扇子能否通过智能连接替换原剑。设置 `OWZX_VIBE_OUTPUT` 可保留换扇工程。两个工程输出路径均须尚不存在。
+- 在未设置 `OWZX_VIBE_FIXTURE` 时，`OWZX_VIBE_RECONSTRUCT_IMAGE` 可指定白底或透明背景的本地配件图片，用已安装的 TripoSR 运行重建和取消。
+- **单独授权的换扇服务回归**。不设 `OWZX_VIBE_GUIDED_CASE`。仅对固定摘要的 F 版示例启用 `OWZX_VIBE_LIVE_ASTRA=1`，指定上述夹具目录和全新的工程输出路径，关闭 `OWZX_VIBE_TEST_SANDBOX`。测试会通过 Codex CLI 调用一次 GPT-6.3 Astra High，发送示例视图、尺寸、握点和设计要求，可能消耗额度。`OWZX_VIBE_LIVE_REVIEW=1` 再请求评审和至多一次修正。`OWZX_VIBE_REFINE_FAN=1` 则从指定摘要的首版折扇继续创作，额外发送其四张预览。每次 Codex 调用限时 900 秒。设置 `OWZX_VIBE_LIVE_ASTRA=1` 时 QtTest 默认总时限为 4000 秒，显式设置的 `QTEST_FUNCTION_TIMEOUT`（毫秒）仍优先。日常测试无须这些开关。
 
 ## 架构
 
@@ -54,7 +81,9 @@ EditorViewModel / ConfigViewModel / PreviewViewModel / MonitorViewModel / SliceS
 McpHttpServer（src/core/ai/，127.0.0.1 Bearer Token）──▶ 复用同一 AppToolRegistry
 ```
 
-- **破坏性工具确认**：`NativeAiAgentRuntime` 在执行任何标记 `destructive == true` 的工具前自动暂停工具队列并抛出 `permissionRequested` → `AiViewModel` 渲染原生确认卡（允许/拒绝）→ `answerPermission(callId, allow)` 回传继续或安全拒绝。
+- **工具授权**。聊天确认卡和外部 MCP 请求共享 `AppToolRegistry::requiresConfirmation`。应用将每次批准绑定到当次请求及其目标。外部请求只能由一个可见主窗口接收并显示确认框，只有该窗口能答复。窗口隐藏、销毁、请求方断开或目标变化都会取消授权。没有窗口接收时立即拒绝，重新显示窗口不会恢复旧请求。工程文件替换另需用户核对具体目标。
+- **工具分类**。`readOnlyHint` 只标记查询。普通写入和取消任务也会改变状态。`destructiveHint` 按操作中风险最高的变体标记。打印控制仅停止需要确认，局域网运动和温控等操作也需要确认。
+- **停止与异步交付**。取消聊天或断开 MCP 请求会撤销对应的异步写入权限。即使 CAD 子进程稍后才完成，也不得导入、暂存、替换网格或创建撤销项。
 - **上下文获取**：模型按需调用 `get_app_state` / `list_config_keys` / `get_scene` 等查询工具，并内置历史截断（`kMaxHistoryMessages = 40`）与步数熔断（`kMaxAgentTurns = 24`）。
 - **外部 MCP 兼容**：`McpHttpServer` 仍保留并共享同一 `AppToolRegistry`；若端口被占用，仅提示告警而不阻塞应用内原生 AI 助手运行。
 
@@ -80,7 +109,7 @@ EditorViewModel/ConfigViewModel 保持 undo 与 UI 一致。
   `set_extruder_for_selection` `set_instances_count` `add_remove_instance`
   `fill_bed` `array_object` `instance_to_object` `reload_from_disk`
 - P2 作用域参数/预设：`set_scoped_option` `get_scoped_option`
-  `reset_scoped_option` `get_presets` `get_current_presets` `save_preset`
+  `reset_scoped_option` `get_presets` `get_current_presets` `save_preset`(⚠)
   `create_preset` `delete_preset`(⚠) `rename_preset` `compare_presets`
   `set_extruder_count` `set_filament_color` `set_plate_settings`
 - P2 平盘（多盘操作，2026-10-20 v2 新增）：`select_plate`（切片中拒绝）
@@ -93,8 +122,8 @@ EditorViewModel/ConfigViewModel 保持 undo 与 UI 一致。
   `set_preview_mode` `set_layer_range` `jump_to_layer` `play_preview`
   `preview_step` `add_color_change` `add_pause_tick` `remove_tick`
   `toggle_preview_visibility` `open_gcode_preview`
-- P3 项目/导出：`new_project` `open_project` `get_project_files`
-  `export_model` `export_objects_stl`
+- P3 项目/导出：`new_project`(⚠) `open_project`(⚠) `get_project_files`
+  `export_model`(⚠) `export_objects_stl`(⚠)。模型与 G-code 工具只允许新建文件
 - P3 切片（异步，轮询 `get_slice_status`）：`slice_plate`
   `slice_all_plates` `cancel_slice` `export_gcode`
 - P4 设备（需 MonitorViewModel）：`get_devices` `scan_devices`
@@ -107,17 +136,16 @@ EditorViewModel/ConfigViewModel 保持 undo 与 UI 一致。
 - P4 校准（需 CalibrationViewModel）：`get_calibration_items`
   `select_calibration_item` `start_calibration` `get_calibration_history`
   `load_calibration_entry` `delete_calibration_entry`(⚠)
-  `save_calibration_result` `save_calibration_to_preset`
+  `save_calibration_result` `save_calibration_to_preset`(⚠)
   `set_calibration_params` `reset_calibration_params`(⚠)
-- P5 偏好（需 SettingsViewModel，QMetaObject 反射 + 属性白名单语义）：
-  `get_preference` `set_preference` `reset_preferences`(⚠)
+- P5 偏好。按 `get_preference` 与 `set_preference` 各自的名称枚举允许访问，写入校验类型和取值范围。`language` 只读。`reset_preferences`(⚠) 仅重置助手可修改的偏好。沿用设置草稿与应用、取消流程。AI 连接、凭据、设备和云端后端、隐私与调试设置均不开放。
 - P5 通知/杂项：`get_notifications` `dismiss_notification`
   `import_downloaded_model` `get_system_info` `check_updates`
 - P5 云（需 HomeViewModel）：`get_cloud_state` `cloud_login`
   `cloud_logout`(⚠) `bind_cloud_device` `unbind_cloud_device`(⚠)
   `sync_cloud_presets`
 - UI 可见控制：`switch_page` `select_object` `toggle_sidebar`
-- 全局：`undo` `redo` `save_project` `clear_project`(⚠)
+- 全局：`undo` `redo` `save_project`(⚠) `clear_project`(⚠)
 
 依赖注入：AppToolRegistry 构造追加带默认 nullptr 的
 Monitor/Preview/Settings/Project/Calibration/Home/AmsMaterials VM——
@@ -128,7 +156,7 @@ wysiwygGracefulDegradation 断言该契约）；BackendContext 组装点全部�
 无法用 JSON 合理表达，仅暴露清除/状态类；诚实禁用的 UI 占位（Auto
 Drop 等）不桥接。设备类工具在无设备环境返回结构化 error。
 
-(⚠) = destructive，经 can_use_tool 走用户确认卡。
+⚠ 表示最具破坏性的变体需要用户确认。运行时以 `tools/list` 和实际操作的授权规则为准。
 
 ## 安全
 

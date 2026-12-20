@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <memory>
 
 #include "core/services/PrintHostPrinterList.h"
 #include "core/services/AutoSaveService.h"
@@ -171,6 +172,7 @@ class BackendContext : public QObject, public OWzx::AppToolUiProvider
   // plus optional loopback MCP server for external clients.
   Q_PROPERTY(QObject *vibe3D READ vibe3D CONSTANT)
   Q_PROPERTY(QObject *aiViewModel READ aiViewModel CONSTANT)
+  Q_PROPERTY(QObject *mcpConfirmation READ mcpConfirmation CONSTANT)
   Q_PROPERTY(QObject *cadParametricService READ cadParametricService CONSTANT)
   Q_PROPERTY(bool aiControlActive READ aiControlActive NOTIFY stateChanged)
   // True when QtWebEngineQuick was enabled at build time (OWZX_ENABLE_WEBENGINE)
@@ -472,6 +474,7 @@ public:
   // AI assistant (OWzx-only, docs/ai-control.md)
   QObject *vibe3D() const;
   QObject *aiViewModel() const;
+  QObject *mcpConfirmation() const { return aiRegistry_ ? aiRegistry_->externalConfirmation() : nullptr; }
   QObject *cadParametricService() const;
   bool aiControlActive() const { return aiControlActive_; }
   bool webEngineEnabled() const;
@@ -488,11 +491,19 @@ public:
   // topbar/dialog entry points so AI tools share the UI's exact flows.
   // systemInfo()/notificationStack()/dismissNotificationById() already exist
   // below with matching signatures and override the interface implicitly.
-  bool newProject() override { topbarNewProject(); return true; }
-  bool openProject(const QString &path) override { return topbarOpenProject(path); }
+  void newProject(ProjectDone done, OWzx::ToolCallGuard guard) override;
+  void openProject(const QString &path, ProjectDone done, OWzx::ToolCallGuard guard) override;
+  void openGcodePreview(const QString &path, ProjectDone done, OWzx::ToolCallGuard guard) override;
+  void saveProject(const QString &path, ProjectDone done, OWzx::ToolCallGuard guard) override;
+  Q_INVOKABLE bool claimProjectTool(const QString &id, QObject *owner);
+  Q_INVOKABLE bool projectToolAuthorized(const QString &id) const;
+  Q_INVOKABLE void resolveProjectTool(const QString &id, bool approved);
+  Q_INVOKABLE bool saveBeforeProjectTool(const QString &id, const QString &filePath);
   bool importConfigs(const QString &path) override { return topbarImportConfigs(path); }
   void checkUpdates() override;
-  bool importDownloadedModel(const QString &path) override { return importDownloadedFile(path); }
+  // The tool promises an import onto the current plate. It cannot open a
+  // different document through the library's GUI-only project path.
+  bool importDownloadedModel(const QString &path) override { return importGeometry(path); }
   QString qtVersion() const { return QString::fromLatin1(qVersion()); }
   QString appVersion() const;
   // Phase 51: shell action gates (forward to EditorViewModel/PreviewViewModel)
@@ -510,8 +521,7 @@ public:
   /// U4: open a busy-work scope (reference counted). The application busy
   /// cursor is applied while at least one scope is open OR the state-driven
   /// long-operation families report activity. QML-side entry point for
-  /// synchronous shell operations; C++ side prefers the BusyWorkScope RAII
-  /// helper so early returns / exceptions cannot leak the scope.
+  /// shell operations. Asynchronous calls close the scope on completion.
   Q_INVOKABLE void beginBusyWork();
   /// U4: close one busy-work scope opened by beginBusyWork(). Degenerate
   /// calls (no open scope) are a no-op, so a finally-clause cannot underflow.
@@ -539,7 +549,8 @@ public:
   /// Plater.cpp:10037-10058): an externally sliced .gcode opens as a NEW
   /// project in a preview-only context -- the workspace is cleared and the
   /// Preview page consumes the file through PreviewViewModel's parser.
-  /// Returns false when the file is missing or parsing failed.
+  /// Returns true when accepted. The old project stays intact until the
+  /// asynchronous read succeeds and the input and project are revalidated.
   Q_INVOKABLE bool openExternalGcode(const QString &filePath);
   /// Request a Plater canvas view-mode change.
   /// Emits viewModeChangeRequested before updating currentViewMode.
@@ -705,7 +716,7 @@ public:
   /// "gcode_preview_lite_mode"; consumed by EnableLiteModeDialog).
   bool gcodePreviewLiteMode() const;
   void setGcodePreviewLiteMode(bool enabled);
-  Q_INVOKABLE void topbarNewProject();
+  Q_INVOKABLE bool topbarNewProject();
   /// Preset guard for new-project (pin check_and_keep_current_preset_changes):
   /// returns "none" | "keep" applied | "discard" applied | "save" handled.
   /// keep=true keeps edits; discard reverts all tiers; save persists tiers.
@@ -728,6 +739,7 @@ public:
   Q_INVOKABLE bool requestDesktopFile(const QString &filePath);
   Q_INVOKABLE bool topbarOpenProject(const QString &filePath);
   Q_INVOKABLE bool topbarImportModel(const QString &filePath);
+  Q_INVOKABLE bool importGeometry(const QString &filePath);
   /// Phase 237 (VIEW-02): Import Configs entry (upstream MainFrame::
   /// load_config_file, MainFrame.cpp:3204-3247). Loads a .json preset bundle
   /// through PresetService::importBundle and posts an import-result
@@ -883,6 +895,8 @@ signals:
   /// ProjectService::saveFinished) so the QML guard flow can continue the
   /// pending close/new/open action on success and abort on failure.
   void projectSaveFinished(bool success, const QString &filePath, const QString &error);
+  void projectImportChoiceRequested(const QString &path);
+  void projectToolRequested(const QString &id, const QString &action, const QString &path, bool replace);
   /// AU-grouping: multi-file import awaits the grouping decision in QML
   /// (upstream ask_multi). Emitted instead of importing directly.
   void importGroupingRequested(const QStringList &filePaths);
@@ -987,7 +1001,29 @@ private:
   /// startup probe gated by the startup check switch. Implemented in
   /// BackendContextUpdate.cpp.
   void initUpdateChecks();
-  bool openProjectDocument(const QString &filePath, const AutoSaveService::RestoreDone &recoveryDone);
+  bool resetWorkspaceForNewProject(bool showEditor);
+  bool projectCommandReady() const;
+  bool openProjectDocument(const QString &filePath, const AutoSaveService::RestoreDone &recoveryDone,
+                           ProjectDone done = {}, OWzx::ToolCallGuard guard = {});
+  enum class SaveMode { Current, SaveAs, Create, Replace };
+  bool dispatchProjectSave(const QString &path, SaveMode mode, ProjectDone done = {},
+                           OWzx::ToolCallGuard guard = {});
+  bool openGuardedGcode(const QString &filePath, OWzx::ToolCallGuard authorized,
+                        ProjectDone done = {});
+  void requestProjectTool(const QString &action, const QString &path, ProjectDone done,
+                          OWzx::ToolCallGuard guard);
+  struct PendingProjectTool {
+    QString id;
+    QString action;
+    QString path;
+    bool replace;
+    ProjectDone done;
+    OWzx::ToolCallGuard authorized;
+    QMetaObject::Connection owner;
+  };
+  std::unique_ptr<PendingProjectTool> pendingProjectTool_;
+  bool changingProject_ = false;
+  ProjectDone pendingSaveDone_;
   void prepareProjectPresetSnapshot();
   /// WP10: the printhost_port roster source (see refreshPrintHostPrinters).
   /// Empty = the default local-device-roster mock.
@@ -1007,21 +1043,6 @@ private:
   bool guiBusyActive_ = false; ///< Override cursor currently applied.
   int busyWorkDepth_ = 0;      ///< Open beginBusyWork() scopes.
   //@}
-  /// U4: exception-safe scope for C++-owned synchronous long operations
-  /// (openExternalGcode's GUI-thread G-code parse). Pairs
-  /// beginBusyWork()/endBusyWork() by construction, so every early return
-  /// releases the scope -- the QML finally-clause equivalent.
-  class BusyWorkScope
-  {
-  public:
-    explicit BusyWorkScope(BackendContext *ctx) : ctx_(ctx) { ctx->beginBusyWork(); }
-    ~BusyWorkScope() { ctx_->endBusyWork(); }
-    BusyWorkScope(const BusyWorkScope &) = delete;
-    BusyWorkScope &operator=(const BusyWorkScope &) = delete;
-  private:
-    BackendContext *ctx_;
-  };
-
   /// Shared async helper state for the host / network probes (the update
   /// check runs through OWzx::UpdateCheckService with its own manager).
   QNetworkAccessManager *probeNam_ = nullptr;
@@ -1287,13 +1308,6 @@ private:
 
   void pushLatencySample(const QString &operation, int elapsedMs, const QString &detail);
   static int percentile95(const QVector<int> &samples);
-  /// U8 复核（中 3 / 低 5）: the ONE rejection tail behind topbarSaveProject /
-  /// topbarSaveProjectAs — busy-in-flight reports accepted-for-now (true, so
-  /// the main.qml Ctrl+S fallback does not open Save-As), other rejections
-  /// post the service reason once.
-  bool handleSaveDispatchRejected(const char *latencyName,
-                                  qint64 start, const QString &detail);
-
   /// S6: the single theme dispatch point. Connected to
   /// SettingsViewModel::themeIndexChanged (the merged chain's only runtime
   /// trigger) and called once from the constructor for the startup sync.

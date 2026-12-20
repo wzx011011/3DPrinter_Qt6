@@ -1,6 +1,7 @@
 import QtQuick
 pragma ComponentBehavior: Bound
 import QtQuick.Controls
+import QtQuick.Layouts
 import OWzx
 
 // PrepareDialogHosts — the 5.2 batch 2 page-level dialog composition: the
@@ -82,8 +83,32 @@ Item {
         function onCutNonManifoldDetected(affectedVolumeCount) {
             cutNonManifoldDialog.openWithAction(function() {
                 if (root.editorVm)
-                    root.editorVm.repairPendingNonManifoldCutResults()
+                    root.editorVm.requestMeshRepair(true)
             })
+        }
+    }
+
+    CxDialog {
+        id: repairProgress
+        objectName: "meshRepairProgress"
+        dialogTitle: qsTr("修复模型")
+        visible: !!root.editorVm && !!root.editorVm.meshRepairBusy
+        onRejected: if (root.editorVm) root.editorVm.cancelMeshRepair()
+        padding: Theme.spacingXL
+
+        RowLayout {
+            spacing: Theme.spacingLG
+            CxBusyIndicator { running: repairProgress.visible }
+            Text {
+                text: qsTr("正在修复网格...")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontSizeMD
+            }
+            CxButton {
+                text: qsTr("取消")
+                cxStyle: CxButton.Style.Secondary
+                onClicked: repairProgress.reject()
+            }
         }
     }
 }

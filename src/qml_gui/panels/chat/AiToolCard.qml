@@ -78,7 +78,7 @@ Rectangle {
                 color: toolCard.statusColor
                 // 呼吸动画只在参数仍在流式生成时运行。
                 SequentialAnimation on opacity {
-                    running: toolCard.drafting
+                    running: toolCard.drafting && toolStatusDot.visible && !Theme.reducedMotion
                     loops: Animation.Infinite
                     NumberAnimation { to: 0.3; duration: 700; easing.type: Easing.InOutSine }
                     NumberAnimation { to: 1.0; duration: 700; easing.type: Easing.InOutSine }
@@ -89,6 +89,7 @@ Rectangle {
             Text {
                 Layout.fillWidth: true
                 text: toolCard.labelText
+                textFormat: Text.PlainText
                 color: Theme.textPrimary
                 font.pixelSize: Theme.fontSizeSM
                 font.bold: true
@@ -126,6 +127,7 @@ Rectangle {
             visible: toolCard.detailText.length > 0
             Layout.fillWidth: true
             text: toolCard.detailText
+            textFormat: Text.PlainText
             color: Theme.textSecondary
             font.pixelSize: Theme.fontSizeXS
             wrapMode: Text.Wrap
@@ -148,6 +150,7 @@ Rectangle {
             visible: toolCard.drafting && toolCard.previewExpanded
                      && toolCard.draftPreview.length > 0
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: (toolCard.drafting && toolCard.previewExpanded
                    && toolCard.draftPreview.length > 0)
                   ? toolCard.draftPreview.slice(-200) : ""
@@ -163,6 +166,7 @@ Rectangle {
             visible: toolCard.expanded && toolCard.resultText.length > 0
             Layout.fillWidth: true
             text: toolCard.resultText
+            textFormat: Text.PlainText
             color: Theme.textTertiary
             font.pixelSize: Theme.fontSizeXS
             font.family: Theme.fontMono

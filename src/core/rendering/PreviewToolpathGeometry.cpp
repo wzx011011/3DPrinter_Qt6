@@ -1,3 +1,5 @@
+#include <stdexcept>
+#include <type_traits>
 // Core 3D G-code preview toolpath geometry (batch 3A).
 // Pure data transforms consumed by RhiViewportRenderer's GCodeToolpathPass
 // and unit-tested in PreviewToolpathGeometryTests. Upstream anchors:
@@ -200,41 +202,119 @@ bool previewSegmentIsMarker(const PreviewSegment &seg)
       || seg.kind == PreviewKindSeam || seg.kind == PreviewKindToolChange;
 }
 
-BuiltPreviewInstances buildGpuPreviewInstances(
-    const PreviewRenderPackage &pkg)
+const PreviewSegment *previewCapSegment(const PreviewRenderPackage &pkg, int moveEnd)
 {
-  BuiltPreviewInstances out = buildGpuPreviewInstances(pkg.segments);
-  const bool bands = pkg.hasColorPrintBands();
-  const bool stealth = !pkg.layerTimesStealth.isEmpty();
-  if (!bands && !stealth)
-    return out;
-  for (GpuToolpathInstance &inst : out.extrusions)
-  {
-    if (bands)
-    {
-      const int layer = int(inst.layer + 0.5f);
-      const int extruder = int(inst.extruderId + 0.5f);
-      inst.reserved0 = float(pkg.colorPrintBandIdFor(layer, extruder));
-    }
-    if (stealth)
-    {
-      const int layer = qBound(0, int(inst.layer + 0.5f), pkg.layerTimesStealth.size() - 1);
-      inst.reserved1 = pkg.layerTimesStealth[layer];
-    }
-  }
-  return out;
+  if (moveEnd <= 0 || moveEnd >= pkg.moveCount)
+    return nullptr;
+  const int move = moveEnd - 1;
+  const auto &segments = pkg.segments;
+  if (size_t(move) < segments.size() && segments[size_t(move)].move == move)
+    return &segments[size_t(move)];
+  const auto it = std::lower_bound(segments.begin(), segments.end(), move,
+      [](const PreviewSegment &s, int index) { return s.move < index; });
+  return it != segments.end() && it->move == move ? &*it : nullptr;
 }
 
-BuiltPreviewInstances buildGpuPreviewInstances(
-    const std::vector<PreviewSegment> &segments)
+bool previewCapVisible(const PreviewPayloadSnapshot &snapshot, int moveEnd,
+                       int layerLow, int layerHigh, const QVector<bool> &roleVisibility)
 {
-  BuiltPreviewInstances out;
-  out.extrusions.reserve(segments.size());
-  out.lines.reserve(segments.size() / 4);
-  out.markers.reserve(segments.size() / 16);
+  const auto *s = snapshot.package ? previewCapSegment(*snapshot.package, moveEnd) : nullptr;
+  if (!s || !previewSegmentIsExtrusion(*s) || s->layer < layerLow || s->layer > layerHigh
+      || !roleVisibility.value(s->role, true))
+    return false;
+  const auto &vs = snapshot.viewState;
+  return vs.viewMode != PreviewVT_Filament || s->extruder_id < 0
+      || s->extruder_id >= PreviewViewState::kToolCount
+      || vs.toolColors()[size_t(s->extruder_id)][3] > 0.5f;
+}
+
+namespace
+{
+
+// Upstream Color is RGB8. Keep the literal as an integer-valued float,
+// never a float bit cast (NaNs and subnormals are not portable attributes).
+int packRgb24(float r, float g, float b)
+{
+  const auto channel = [](float v) { return int(std::clamp(v, 0.f, 1.f) * 255.f + 0.5f); };
+  return (channel(r) << 16) | (channel(g) << 8) | channel(b);
+}
+
+// Resolve once per tool/layer run. Only immutable events are baked into
+// the stream. Tool references remain live when the project palette changes.
+class ColorPrintResolver
+{
+public:
+  explicit ColorPrintResolver(const PreviewRenderPackage *pkg)
+      : package_(pkg && pkg->hasColorPrintBands() ? pkg : nullptr) {}
+
+  float resolve(const PreviewSegment &segment)
+  {
+    const int tool = segment.extruder_id;
+    if (!package_ || tool < 0 || tool >= PreviewViewState::kToolCount)
+      return float(tool);
+    Entry &entry = last_[size_t(tool)];
+    if (entry.layer != segment.layer)
+    {
+      entry.layer = segment.layer;
+      const int band = package_->colorPrintBandIdFor(segment.layer, tool);
+      if (band < package_->colorPrintExtruderCount)
+        entry.code = float(band < 0 ? tool : band);
+      else
+      {
+        // Includes the actual gray band at count - 1, even for one event.
+        const auto color = package_->colorPrintBandColor(band, {});
+        entry.code = -float(1 + packRgb24(color.r, color.g, color.b));
+      }
+    }
+    return entry.code;
+  }
+
+private:
+  struct Entry { int layer = -1; float code = 0.f; };
+  std::array<Entry, PreviewViewState::kToolCount> last_;
+  const PreviewRenderPackage *package_;
+};
+
+struct UploadWriter : PreviewUploadStream {
+  template<class T>
+  void push_back(const T &instance)
+  {
+    static_assert(std::is_trivially_copyable_v<T>);
+    if (bytes.size() > std::numeric_limits<quint32>::max() - sizeof(T))
+      throw std::length_error("Preview stream exceeds QRhi buffer capacity");
+    int layer = int(std::max(0.f, instance.layer));
+    if (layers.empty() || layers.back().layer != layer)
+      layers.push_back({layer, count, 0});
+    ++layers.back().instanceCount;
+    ++count;
+    bytes.append(reinterpret_cast<const char *>(&instance), sizeof(T));
+  }
+};
+struct UploadWriters { UploadWriter extrusions, lines, markers; };
+
+template<class Output = BuiltPreviewInstances>
+Output buildInstances(const std::vector<PreviewSegment> &segments, const PreviewRenderPackage *pkg,
+                      const std::atomic_bool *cancelled = nullptr)
+{
+  ColorPrintResolver colorPrint(pkg);
+  const bool stealth = pkg && !pkg->layerTimesStealth.isEmpty();
+  Output out;
+  if constexpr (std::is_same_v<Output, UploadWriters>) {
+    // Reserve only a bounded initial block for mixed travel-heavy files.
+    constexpr size_t initial = 1u << 20;
+    out.extrusions.bytes.reserve(std::min(segments.size(), initial) * sizeof(GpuToolpathInstance));
+    out.lines.bytes.reserve(std::min(segments.size() / 4, initial) * sizeof(GpuPreviewLineInstance));
+  } else {
+    out.extrusions.reserve(segments.size());
+    out.lines.reserve(segments.size() / 4);
+    out.markers.reserve(segments.size() / 16);
+  }
+  size_t index = 0;
 
   for (const PreviewSegment &seg : segments)
   {
+    if (cancelled && !(index++ & 4095) && cancelled->load(std::memory_order_relaxed))
+      return {};
     if (previewSegmentIsExtrusion(seg))
     {
       GpuToolpathInstance inst;
@@ -260,6 +340,10 @@ BuiltPreviewInstances buildGpuPreviewInstances(
       inst.pressureAdvance = seg.pressure_advance;
       inst.actualSpeed = seg.actual_speed;
       inst.actualFlow = seg.actual_flow;
+      inst.colorPrint = colorPrint.resolve(seg);
+      if (stealth)
+        inst.layerTimeStealth = pkg->layerTimesStealth.at(
+            qBound(0, seg.layer, int(pkg->layerTimesStealth.size()) - 1));
       out.extrusions.push_back(inst);
       continue;
     }
@@ -275,9 +359,10 @@ BuiltPreviewInstances buildGpuPreviewInstances(
       m.y = seg.z1 - kPreviewBeadGrounding * m.sizeH;
       m.z = -seg.y1;
       m.sizeW = std::max(seg.width * kPreviewMarkerScaling, kPreviewMarkerMinSizeMm);
-      m.baseR = seg.baseR;
-      m.baseG = seg.baseG;
-      m.baseB = seg.baseB;
+      const float *color = PreviewStyle::kindBaseColor(seg.kind);
+      m.baseR = color[0];
+      m.baseG = color[1];
+      m.baseB = color[2];
       m.layer = float(seg.layer);
       m.move = float(seg.move);
       m.kind = float(seg.kind);
@@ -297,10 +382,13 @@ BuiltPreviewInstances buildGpuPreviewInstances(
       l.y2 = seg.z2;
       l.z2 = -seg.y2;
       l.extruderId = float(seg.extruder_id);
-      l.baseR = seg.baseR;
-      l.baseG = seg.baseG;
-      l.baseB = seg.baseB;
+      l.feedrate = seg.feedrate;
+      l.actualSpeed = seg.actual_speed;
+      l.acceleration = seg.acceleration;
+      l.jerk = seg.jerk;
       l.role = float(seg.role);
+      if (seg.kind == PreviewKindTravel)
+        l.colorPrint = colorPrint.resolve(seg);
       l.layer = float(seg.layer);
       l.move = float(seg.move);
       out.lines.push_back(l);
@@ -309,6 +397,24 @@ BuiltPreviewInstances buildGpuPreviewInstances(
     // invisible degenerate line before and stays invisible now.
   }
   return out;
+}
+
+} // namespace
+
+PreviewUpload buildPreviewUpload(const PreviewRenderPackage &pkg, const std::atomic_bool &cancelled)
+{
+  auto data = buildInstances<UploadWriters>(pkg.segments, &pkg, &cancelled);
+  return {std::move(data.extrusions), std::move(data.lines), std::move(data.markers)};
+}
+
+BuiltPreviewInstances buildGpuPreviewInstances(const PreviewRenderPackage &pkg)
+{
+  return buildInstances(pkg.segments, &pkg);
+}
+
+BuiltPreviewInstances buildGpuPreviewInstances(const std::vector<PreviewSegment> &segments)
+{
+  return buildInstances(segments, nullptr);
 }
 
 std::vector<PreviewLayerRange> buildPreviewLayerRanges(
@@ -435,88 +541,62 @@ void fillPreviewUbo(char *dstBytes, const PreviewViewState &vs,
                     int layerMin, int layerMax, int moveEnd,
                     const QVector<bool> &roleVisibility)
 {
-  // Layout must stay in lock-step with the PreviewBlock declaration in
-  // gcode_instanced.vert / gcode_lines.vert / gcode_markers.vert:
-  //   rangeParams, valueParams, miscParams, roleColors[20], rangeColors[10],
-  //   extruderColors[16], extraParams, colorPrintBands[24] -- all vec4,
-  //   std140, 1184 bytes total. gcode_lines.vert / gcode_markers.vert only
-  //   declare the head (through extruderColors); the ColorPrint tail is
-  //   gcode_instanced-only and appended so the shared head bytes never move.
-  struct PreviewUboCpu
+  // The tool palette follows this std140 prefix in every preview shader.
+  struct Header
   {
     float rangeParams[4];
     float valueParams[4];
     float miscParams[4];
-    float roleColors[20][4];
-    float rangeColors[10][4];
-    float extruderColors[16][4];
+    float roleColors[PreviewStyle::kRoleCount][4];
+    float rangeColors[PreviewStyle::kRangeColorCount][4];
     float extraParams[4];
-    float colorPrintBands[24][4];
-  };
-  static_assert(sizeof(PreviewUboCpu) == 1184, "Preview UBO payload drifted");
-  static_assert(kPreviewUboBytes >= sizeof(PreviewUboCpu),
-                "UBO bytes must cover the payload");
-
-  std::array<char, kPreviewUboBytes> raw{};
-  auto *ubo = reinterpret_cast<PreviewUboCpu *>(raw.data());
+    float lineColors[2][4];
+  } ubo{};
+  static_assert(sizeof(Header) == 576);
+  static_assert(sizeof(Header) + sizeof(PreviewViewState::ToolColors) == kPreviewUboBytes);
 
   const int layerLow = std::min(layerMin, layerMax);
   const int layerHigh = std::max(layerMin, layerMax);
   const bool isScrubbed = !vs.fullColor && vs.topLayerOnly
       && moveEnd >= 0 && moveEnd < vs.moveCount;
 
-  ubo->rangeParams[0] = float(layerLow);
-  ubo->rangeParams[1] = float(layerHigh);
-  ubo->rangeParams[2] = float(moveEnd);
-  ubo->rangeParams[3] = float(vs.viewMode);
+  ubo.rangeParams[0] = float(layerLow);
+  ubo.rangeParams[1] = float(layerHigh);
+  ubo.rangeParams[2] = float(moveEnd);
+  ubo.rangeParams[3] = float(vs.viewMode);
 
-  ubo->valueParams[0] = (vs.minValue < FLT_MAX * 0.5f) ? vs.minValue : 0.0f;
-  ubo->valueParams[1] = (vs.maxValue > -FLT_MAX * 0.5f) ? vs.maxValue : 0.0f;
-  ubo->valueParams[2] = vs.topLayerOnly ? 1.0f : 0.0f;
-  ubo->valueParams[3] = vs.dimPreviousLayers ? 1.0f : 0.0f;
+  ubo.valueParams[0] = (vs.minValue < FLT_MAX * 0.5f) ? vs.minValue : 0.0f;
+  ubo.valueParams[1] = (vs.maxValue > -FLT_MAX * 0.5f) ? vs.maxValue : 0.0f;
+  ubo.valueParams[2] = vs.topLayerOnly ? 1.0f : 0.0f;
+  ubo.valueParams[3] = vs.dimPreviousLayers ? 1.0f : 0.0f;
 
-  ubo->miscParams[0] = float(vs.currentTopLayer);
-  ubo->miscParams[1] = vs.fullColor ? 1.0f : 0.0f;
-  ubo->miscParams[2] = isScrubbed ? 1.0f : 0.0f;
-  ubo->miscParams[3] = float(previewKindVisibilityMask(vs));
+  ubo.miscParams[0] = float(vs.currentTopLayer);
+  ubo.miscParams[1] = vs.fullColor ? 1.0f : 0.0f;
+  ubo.miscParams[2] = isScrubbed ? 1.0f : 0.0f;
+  ubo.miscParams[3] = float(previewKindVisibilityMask(vs));
 
   for (int r = 0; r < PreviewStyle::kRoleCount; ++r)
   {
-    ubo->roleColors[r][0] = PreviewStyle::kRoleColors[r][0];
-    ubo->roleColors[r][1] = PreviewStyle::kRoleColors[r][1];
-    ubo->roleColors[r][2] = PreviewStyle::kRoleColors[r][2];
-    ubo->roleColors[r][3] = (r < roleVisibility.size())
+    ubo.roleColors[r][0] = PreviewStyle::kRoleColors[r][0];
+    ubo.roleColors[r][1] = PreviewStyle::kRoleColors[r][1];
+    ubo.roleColors[r][2] = PreviewStyle::kRoleColors[r][2];
+    ubo.roleColors[r][3] = (r < roleVisibility.size())
         ? (roleVisibility[r] ? 1.0f : 0.0f)
         : 1.0f;
   }
   for (int k = 0; k < PreviewStyle::kRangeColorCount; ++k)
   {
-    ubo->rangeColors[k][0] = PreviewStyle::kRangeColors[k][0];
-    ubo->rangeColors[k][1] = PreviewStyle::kRangeColors[k][1];
-    ubo->rangeColors[k][2] = PreviewStyle::kRangeColors[k][2];
-    ubo->rangeColors[k][3] = 1.0f;
+    ubo.rangeColors[k][0] = PreviewStyle::kRangeColors[k][0];
+    ubo.rangeColors[k][1] = PreviewStyle::kRangeColors[k][1];
+    ubo.rangeColors[k][2] = PreviewStyle::kRangeColors[k][2];
+    ubo.rangeColors[k][3] = 1.0f;
   }
-  for (int e = 0; e < 16; ++e)
-  {
-    ubo->extruderColors[e][0] = vs.extruderColors[size_t(e)][0];
-    ubo->extruderColors[e][1] = vs.extruderColors[size_t(e)][1];
-    ubo->extruderColors[e][2] = vs.extruderColors[size_t(e)][2];
-    ubo->extruderColors[e][3] = vs.extruderColors[size_t(e)][3];
-  }
-
-  ubo->extraParams[0] = vs.stealthTime ? 1.0f : 0.0f;
-  ubo->extraParams[1] = float(vs.colorPrintBandBase);
-  ubo->extraParams[2] = float(vs.colorPrintBandCount);
-  ubo->extraParams[3] = vs.colorPrintBandCount > 0 ? 1.0f : 0.0f;
-  for (int b = 0; b < 24; ++b)
-  {
-    ubo->colorPrintBands[b][0] = vs.colorPrintBands[size_t(b)][0];
-    ubo->colorPrintBands[b][1] = vs.colorPrintBands[size_t(b)][1];
-    ubo->colorPrintBands[b][2] = vs.colorPrintBands[size_t(b)][2];
-    ubo->colorPrintBands[b][3] = vs.colorPrintBands[size_t(b)][3];
-  }
-
-  std::memcpy(dstBytes, raw.data(), kPreviewUboBytes);
+  ubo.extraParams[0] = vs.stealthTime ? 1.0f : 0.0f;
+  std::copy_n(PreviewStyle::kTravelColor, 3, ubo.lineColors[0]);
+  std::copy_n(PreviewStyle::kWipeColor, 3, ubo.lineColors[1]);
+  std::memcpy(dstBytes, &ubo, sizeof(ubo));
+  const auto &colors = vs.toolColors();
+  std::memcpy(dstBytes + sizeof(ubo), colors.data(), sizeof(colors));
 }
 
 } // namespace OWzx

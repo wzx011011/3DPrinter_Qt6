@@ -31,6 +31,8 @@ public:
   bool hasWritableProjectPath() const;
   QString currentProjectPath() const { return m_currentProjectPath; }
   bool isDirty() const { return m_isDirty; }
+  /// Flush the coalesced model comparison before an irreversible action.
+  Q_INVOKABLE bool hasUnsavedChanges();
   bool modelDirty() const { return m_modelDirty; }
   QString windowTitle() const;
   /// New project keeping preset edits (pin KEEP): reset model baseline only.
@@ -58,7 +60,9 @@ signals:
   void selectionChanged();
   void recentChanged();
 
-public slots:
+public:
+  // C++ commit hooks only. The shell and AI must go through the router:
+  // these methods do not load, save or clear the underlying document.
   void newProject();
   void openProject(const QString &path);
   /// Crash-recovery restore: the recovered snapshot is NOT a saved project —
@@ -69,18 +73,18 @@ public slots:
   void saveProject();
   void saveProjectAs(const QString &path);
   void importModel(const QStringList &paths);
+
+public slots:
   void selectFile(const QString &path);
   void clearRecentProjects();
+
+public:
   /// v5.16 (PLATE-05): real edit flows (object/plate/config mutations via
   /// ProjectService::projectChanged) mark the project dirty; the guard
   /// dialogs and title indicator consume it. Loading does NOT mark dirty.
   ///
-  /// AU-dirty derivation (upstream ProjectDirtyStateManager): dirty is
-  /// stack-derived — undoing back to the saved stack position clears the
-  /// model-dirty half — plus a latch for non-undo mutations landing exactly
-  /// on the saved position, plus the presets dimension fed by
-  /// setPresetsDirty (upstream presets_dirty). saveProject/saveProjectAs/
-  /// newProject/openProject re-baseline all three.
+  /// Model and preset fingerprints are compared against the last committed
+  /// document. Undoing to the baseline clears the corresponding dirty bit.
   void markDirty();
   /// (Removed: dirty derivation is fingerprint-based, no undo-stack wiring.)
   /// Presets dimension feed (BackendContext forwards a fingerprint of the

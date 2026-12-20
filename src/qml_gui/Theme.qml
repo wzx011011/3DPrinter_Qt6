@@ -225,9 +225,11 @@ QtObject {
     // 30/30 sites already on Easing.OutCubic. Loop animations whose duration
     // is the cycle time (busy spinner 900ms, progress pulses 1000/1400ms) are
     // exempt -- they are periods, not transition speeds.
-    readonly property int motionFast:     120
-    readonly property int motionNormal:   200
-    readonly property int motionSlow:     300
+    readonly property var styleHints: Qt.styleHints
+    readonly property bool reducedMotion: styleHints?.accessibility?.motionPreference === Qt.MotionPreference.ReducedMotion
+    readonly property int motionFast:     reducedMotion ? 0 : 120
+    readonly property int motionNormal:   reducedMotion ? 0 : 200
+    readonly property int motionSlow:     reducedMotion ? 0 : 300
     readonly property int easingStandard: Easing.OutCubic
 
     // ── Spacing

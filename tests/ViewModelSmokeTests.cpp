@@ -21,6 +21,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QCryptographicHash>
 #include <QJsonObject>
 #include <QMetaEnum>
 #include <QSettings>
@@ -785,9 +786,8 @@ private slots:
   // (AddObjectCommand) round-trips the mesh too.
   void pasteSnapshotRestoresMeshFidelity();
   // v5.16 (UNDO-02): volume-level mesh snapshot round-trip. Builds a
-  // 2-volume object (assembleObjects), deletes one volume, and restores it
-  // via captureVolumeMeshSnapshot/restoreVolumeSnapshot — the data path
-  // VolumeDeleteCommand undo uses.
+  // 2-volume object and checks the mesh serialization API. Structural
+  // deletion and facet/config restoration run in EditHistoryIntegrityTests.
   void volumeDeleteUndoRestoresMesh();
   // v5.16 (UNDO-06): layer-range edits bridge into the real
   // ModelObject::layer_config_ranges so slicing consumes variable layer
@@ -1192,11 +1192,12 @@ void ViewModelSmokeTests::sliceSettingsIdsFollowSelectionsAndProjectReload()
   EditorViewModel editor(&loaded, &slice);
   editor.setConfigViewModel(&reopened);
   QSignalSpy opened(&loaded, &ProjectService::loadFinished);
-  QVERIFY(editor.loadFile(path));
+  QSignalSpy restored(&loaded, &ProjectService::projectConfigLoaded);
+  connect(&loaded, &ProjectService::projectConfigLoaded, &reopened, &ConfigViewModel::applyProjectConfig);
+  QVERIFY(loaded.loadProject(path));
   QTRY_VERIFY_WITH_TIMEOUT(!opened.isEmpty(), 30000);
   QVERIFY2(opened.first().first().toBool(), qPrintable(loaded.lastError()));
-  const auto selection = loaded.takeProjectPresetSelection();
-  reopened.applyProjectConfig(QHash<QString, QVariant>(selection.begin(), selection.end()));
+  QCOMPARE(restored.count(), 1);
   checkIds(reopened, custom, renamed);
   QSignalSpy completed(&slice, &SliceService::sliceFinished);
   QSignalSpy failed(&slice, &SliceService::sliceFailed);
@@ -4984,10 +4985,13 @@ void ViewModelSmokeTests::createdPrinterReopensWithOffsetBedAndCompatibleTemplat
   EditorViewModel editor(&loaded, &slice);
   editor.setConfigViewModel(&active);
   QSignalSpy opened(&loaded, &ProjectService::loadFinished);
-  QVERIFY(editor.loadFile(path));
+  QSignalSpy restored(&loaded, &ProjectService::projectConfigLoaded);
+  connect(&loaded, &ProjectService::projectConfigLoaded, &active, &ConfigViewModel::applyProjectConfig);
+  QVERIFY(loaded.loadProject(path));
   QTRY_VERIFY_WITH_TIMEOUT(!opened.isEmpty(), 30000);
   QVERIFY2(opened.first().first().toBool(), qPrintable(loaded.lastError()));
-  const auto selection = loaded.takeProjectPresetSelection();
+  QCOMPARE(restored.count(), 1);
+  const auto selection = qvariant_cast<QHash<QString, QVariant>>(restored.first().first());
   QCOMPARE(selection.value("printer_preset_id").toString(), name);
   QCOMPARE(selection.value("printable_height").toDouble(), 275.);
   // PRESET-07: numeric array values (0.6 nozzle_diameter) must be written into
@@ -5005,7 +5009,6 @@ void ViewModelSmokeTests::createdPrinterReopensWithOffsetBedAndCompatibleTemplat
   const auto polygon = owzx::printableAreaPointsMm(selection.value("printable_area"));
   const QList<QPointF> corners{{-15.5, -8}, {195, -8}, {195, 182}, {-15.5, 182}};
   QCOMPARE(polygon, corners);
-  active.applyProjectConfig(QHash<QString, QVariant>(selection.begin(), selection.end()));
   QCOMPARE(loaded.bedPrintableAreaString(), QStringLiteral("-15.5,-8,195,-8,195,182,-15.5,182"));
   QCOMPARE(editor.bedWidth(), 210.5f);
   QCOMPARE(editor.bedDepth(), 190.f);
@@ -5040,12 +5043,12 @@ void ViewModelSmokeTests::createdPrinterReopensWithOffsetBedAndCompatibleTemplat
   EditorViewModel isolatedEditor(&isolatedLoaded, &isolatedSlice);
   isolatedEditor.setConfigViewModel(&isolatedConfig);
   QSignalSpy isolatedOpened(&isolatedLoaded, &ProjectService::loadFinished);
-  QVERIFY(isolatedEditor.loadFile(path));
+  QSignalSpy isolatedRestored(&isolatedLoaded, &ProjectService::projectConfigLoaded);
+  connect(&isolatedLoaded, &ProjectService::projectConfigLoaded, &isolatedConfig, &ConfigViewModel::applyProjectConfig);
+  QVERIFY(isolatedLoaded.loadProject(path));
   QTRY_VERIFY_WITH_TIMEOUT(!isolatedOpened.isEmpty(), 30000);
   QVERIFY2(isolatedOpened.first().first().toBool(), qPrintable(isolatedLoaded.lastError()));
-  const auto isolatedSelection = isolatedLoaded.takeProjectPresetSelection();
-  isolatedConfig.applyProjectConfig(
-      QHash<QString, QVariant>(isolatedSelection.begin(), isolatedSelection.end()));
+  QCOMPARE(isolatedRestored.count(), 1);
   QSignalSpy isolatedCompleted(&isolatedSlice, &SliceService::sliceFinished);
   QSignalSpy isolatedFailed(&isolatedSlice, &SliceService::sliceFailed);
   QVERIFY2(isolatedEditor.canRequestSlice(), qPrintable(isolatedEditor.sliceActionHint()));
@@ -5916,6 +5919,69 @@ void ViewModelSmokeTests::filamentSlotVectorResizesAndPersistsWithProject()
   QCOMPARE(restored.value("filament_settings_id").toStringList(), expected);
   QCOMPARE(restored.value("flush_volumes_matrix").toStringList(), matrix);
   QCOMPARE(restored.value("flush_volumes_vector").toStringList(), volumes);
+
+  // Regression: ABC -> ABCD -> ACD. The old 3x3 matrix used to survive
+  // the insertion, so removing B incorrectly reused A->B as A->C.
+  {
+    SliceService slice(&project);
+    UndoRedoManager undo;
+    EditorViewModel editor(&project, &slice);
+    editor.setConfigViewModel(&config);
+    editor.setUndoRedoManager(&undo);
+    const QStringList expanded{"0","100","300","30", "110","0","200","50",
+                               "310","210","0","70", "30","50","70","0"};
+    const QStringList retained{"0","300","30", "310","0","70", "30","70","0"};
+    const QStringList retainedVolumes{"10","20","50","60","10","20"};
+    QVERIFY(editor.addFilamentSlot());
+    QCOMPARE(config.filamentSlots().flushMatrix.toStringList(), expanded);
+    QCOMPARE(config.filamentSlots().flushVolumes.toStringList(),
+             QStringList({"10","20","30","40","50","60","10","20"}));
+    QVERIFY(editor.deleteFilamentSlot(1));
+    QCOMPARE(config.filamentSlotCount(), 3);
+    QCOMPARE(config.filamentPresetForSlot(1), other);
+    QCOMPARE(config.filamentSlots().flushMatrix.toStringList(), retained);
+    QCOMPARE(config.filamentSlots().flushVolumes.toStringList(), retainedVolumes);
+    editor.undo();
+    QCOMPARE(config.filamentSlots().flushMatrix.toStringList(), expanded);
+    editor.undo();
+    QCOMPARE(config.filamentSlots().flushMatrix.toStringList(), matrix);
+    QCOMPARE(config.filamentSlots().flushVolumes.toStringList(), volumes);
+    editor.redo();
+    editor.redo();
+    QCOMPARE(config.projectPresetConfigOverlay().value("flush_volumes_matrix").toStringList(), retained);
+    const auto checkSlice = [](ConfigViewModel &vm) {
+      OWzx::SliceConfigInputs request;
+      request.mergedPresetConfig = vm.mergedConfigValues();
+      request.filamentSlotNames = vm.slotFilamentPresetNames();
+      request.filamentSlotValues = vm.slotFilamentPresetValues();
+      request.filamentSlotColours = vm.slotFilamentColours();
+      request.mixedFilamentConfig = vm.mixedFilamentConfigOverlay();
+      const auto actual = OWzx::SliceConfigBuilder::buildSlicePrintConfig(request);
+      const auto *directions = actual.option<Slic3r::ConfigOptionFloats>("flush_volumes_matrix");
+      const auto *loadUnload = actual.option<Slic3r::ConfigOptionFloats>("flush_volumes_vector");
+      QVERIFY(directions && loadUnload);
+      QCOMPARE(directions->values, (std::vector<double>{0,300,30, 310,0,70, 30,70,0}));
+      QCOMPARE(loadUnload->values, (std::vector<double>{10,20,50,60,10,20}));
+    };
+    checkSlice(config);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto archive = dir.filePath("ACD.3mf");
+    QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+    project.setProjectConfigOverlay(config.projectPresetConfigOverlay());
+    QVERIFY2(project.saveProject(archive), qPrintable(project.lastError()));
+    ProjectService cold;
+    ConfigViewModel reloaded(&preset, &cold);
+    connect(&cold, &ProjectService::projectConfigLoaded, &reloaded, &ConfigViewModel::applyProjectConfig);
+    QSignalSpy loaded(&cold, &ProjectService::loadFinished);
+    QVERIFY(cold.loadProject(archive));
+    QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+    QVERIFY2(loaded.first().first().toBool(), qPrintable(cold.lastError()));
+    QCOMPARE(reloaded.filamentSlotCount(), 3);
+    QCOMPARE(reloaded.filamentPresetForSlot(1), other);
+    checkSlice(reloaded);
+    config.restoreFilamentSlots(original);
+  }
 
   // Promoting a slot with project-specific overrides must not change
   // another slot using the same factory filament.
@@ -9033,11 +9099,22 @@ void ViewModelSmokeTests::projectArchiveFailurePreservesExistingDestination()
   original.close();
   QVERIFY(project.addPrimitiveToPlate(0) >= 0);
   QSignalSpy finished(&project, &ProjectService::project3mfExportFinished);
+  // The source is protected even without cancellation. Exercise cancellation
+  // separately on a distinct, replaceable archive with real original bytes.
+  QVERIFY(!project.exportProject3mfCopyAsync(path));
+  QVERIFY(finished.isEmpty());
+  const QString copy = dir.filePath(QStringLiteral("copy.3mf"));
+  QVERIFY(QFile::copy(path, copy));
   connect(&project, &ProjectService::project3mfExportingChanged, &project,
           &ProjectService::cancelProject3mfExport, Qt::SingleShotConnection);
-  QVERIFY(project.exportProject3mfCopyAsync(path));
+  QVERIFY(project.exportProject3mfCopyAsync(copy));
   QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 30000);
   QVERIFY(!finished.first().first().toBool());
+  QFile cancelled(copy);
+  QVERIFY(cancelled.open(QIODevice::ReadOnly));
+  QCOMPARE(cancelled.readAll(), archive);
+  cancelled.close();
+  QVERIFY(cancelled.remove());
   QVERIFY(original.open(QIODevice::ReadOnly));
   QCOMPARE(original.readAll(), archive);
 #ifdef Q_OS_WIN
@@ -13627,6 +13704,95 @@ void ViewModelSmokeTests::assemblyMeasureGizmoActivabilityMirrorsUpstream()
   QVERIFY(!editor.assemblyMeasureGizmoActive());
   editor.setExplosionRatio(1.0f);  // restore
 
+  // One object can contribute two selected volume rows. Check the exact
+  // assembly pose, explosion displacement, orthogonal canvas and undo scopes.
+  {
+    ProjectService parts;
+    SliceService sliceParts(&parts);
+    EditorViewModel vm(&parts, &sliceParts);
+    UndoRedoManager undo;
+    vm.setUndoRedoManager(&undo);
+    QVERIFY(vm.addPrimitiveToPlate(0));
+    QVERIFY(parts.addVolume(0, 0));
+    QVERIFY(parts.setVolumePosition(0, 0, -18, 0, 0));
+    QVERIFY(parts.setVolumePosition(0, 1, 18, 0, 0));
+    QVERIFY(parts.setInstancePosition(0, 0, 60, 10, -100));
+    QVERIFY(parts.setAssembleOffset(0, 116, 10, -100));
+    vm.rebuildAndNotify();
+    vm.selectSourceObject(0);
+    const auto prepared = vm.sceneRenderStore()->sceneSnapshot();
+    QVERIFY(prepared && prepared->batches.size() == 2);
+    vm.setActiveCanvasType(2);
+    QCOMPARE(vm.selectedObjectCount(), 1);
+    QVERIFY(vm.canActivateGizmo(3));
+    QVERIFY(vm.canActivateGizmo(19));
+    QVERIFY(!vm.canActivateGizmo(2));
+    QVERIFY(!vm.canActivateGizmo(10));
+    parts.setActiveFilamentColours({"#ca230b", "#262fad"});
+    QVERIFY(vm.canActivateGizmo(10));
+    vm.selectVolumeBySource(0, 1);
+    QVERIFY(vm.canActivateGizmo(3));
+    QVERIFY(!vm.canActivateGizmo(19));
+    vm.selectSourceObject(0);
+    QVERIFY(vm.activateAssemblyMeasureGizmo());
+    const auto assembled = vm.sceneRenderStore()->sceneSnapshot();
+    const auto center = [](const auto &batch) {
+      const auto &b = batch.worldBounds;
+      return QVector3D(b.minX + b.maxX, b.minY + b.maxY, b.minZ + b.maxZ) * 0.5f;
+    };
+    const auto a = center(assembled->batches.at(0));
+    const auto b = center(assembled->batches.at(1));
+    QVERIFY(std::abs(a.x() - center(prepared->batches.at(0)).x() - 56.f) < 1e-4f);
+    const QVector3D up(0, 100, 0), down(0, -1, 0);
+    QVERIFY(vm.pickMeasureFeatureAt(a + up, down, 0, true));
+    QCOMPARE(vm.measureFeatureCount(), 1);
+    QVERIFY(vm.pickMeasureFeatureAt(b + up, down, 0, true));
+    QCOMPARE(vm.measureFeatureCount(), 2);
+    QVERIFY(std::abs(vm.measureDirectDistance() - 36.f) < 1e-3f);
+    QVERIFY(!vm.assemblyMeasureDistanceText().isEmpty());
+    vm.setExplosionRatio(2.f);
+    QVERIFY(!vm.assemblyMeasureGizmoActive());
+    QVERIFY(!vm.canActivateGizmo(19));
+    QVERIFY(!vm.canActivateGizmo(3));
+    QVERIFY(vm.canActivateGizmo(10));
+    QCOMPARE(vm.measureFeatureCount(), 0);
+    const auto exploded = vm.sceneRenderStore()->sceneSnapshot();
+    QCOMPARE(exploded->topologyRevision, prepared->topologyRevision);
+    QCOMPARE(exploded->batches.at(0).chunk, prepared->batches.at(0).chunk);
+    const auto moved = center(exploded->batches.at(0));
+    QVERIFY(std::abs(moved.x() - a.x() + 18.f) < 1e-4f);
+    QVERIFY(!exploded->pick(a + up, down).isValid());
+    QCOMPARE(exploded->pick(moved + up, down).volumeIndex, 0);
+    vm.resetExplosionRatio();
+    QVERIFY(vm.canActivateGizmo(19));
+    vm.setActiveCanvasType(0);
+    QCOMPARE(vm.sceneRenderStore()->sceneSnapshot()->batches.at(0).worldTransform,
+             prepared->batches.at(0).worldTransform);
+
+    QCOMPARE(parts.addObjectInstance(0), 1);
+    QVERIFY(parts.setAssembleOffset(0, 145, 10, -100, 1));
+    QVERIFY(parts.setAssembleRotation(0, 0, 0, 90, 1));
+    QVERIFY(parts.setAssembleScale(0, 2, 1, 1, 1));
+    vm.rebuildAndNotify();
+    vm.selectInstanceBySource(0, 1);
+    vm.setActiveCanvasType(2);
+    const auto rotated = vm.sceneRenderStore()->sceneSnapshot();
+    QCOMPARE(rotated->batches.size(), 4);
+    QCOMPARE(rotated->batches.at(2).instanceIndex, 1);
+    const auto axis = center(rotated->batches.at(3)) - center(rotated->batches.at(2));
+    QVERIFY(std::abs(axis.x()) < 1e-3f && std::abs(axis.z() + 72.f) < 1e-3f);
+    const auto first = parts.assembleOffset(0);
+    const auto second = parts.assembleOffset(0, 1);
+    vm.beginGizmoMoveDrag();
+    vm.applyGizmoMoveDelta(8, 0, 0);
+    vm.endGizmoMoveDrag();
+    QCOMPARE(parts.assembleOffset(0), first);
+    QCOMPARE(parts.assembleOffset(0, 1), second + QVector3D(8, 0, 0));
+    vm.undo();
+    QCOMPARE(parts.assembleOffset(0), first);
+    QCOMPARE(parts.assembleOffset(0, 1), second);
+  }
+
   // (d) AssembleView + ratio 1.0 + >=2 selected: activate returns true and flips
   //     the active flag. QSignalSpy records the stateChanged transition.
   //     Fixture: two primitives via addPrimitiveToPlate (synchronous + additive -
@@ -14677,13 +14843,46 @@ void ViewModelSmokeTests::paintClippingUsesActiveInstanceForHoverAndStroke()
                              rayOrigin, down, rayOrigin, down));
   QVERIFY(project.hasPaintOnModelVolume(0, 0, PaintKind::Support));
   QVERIFY(!project.hasPaintOnModelVolume(0, 1, PaintKind::Support));
-  const QByteArray overlay = editor.paintOverlayData();
-  constexpr qsizetype firstVertex = 3 * sizeof(qint32);
-  float point[3];
-  QVERIFY(overlay.size() >= firstVertex + qsizetype(sizeof(point)));
-  std::memcpy(point, overlay.constData() + firstVertex, sizeof(point));
-  QVERIFY(point[0] >= lower.value("minX").toFloat());
-  QVERIFY(point[0] <= lower.value("maxX").toFloat());
+  const auto overlay = editor.paintOverlayData();
+  QVERIFY(overlay && !overlay->indices.isEmpty());
+  QCOMPARE(overlay->ranges.size(), 1);
+  const auto &range = overlay->ranges.constFirst();
+  QCOMPARE(range.source, 0);
+  QCOMPARE(range.volume, 0);
+  QCOMPARE(range.state, 1);
+  QCOMPARE(range.indexCount, overlay->indices.size());
+  for (const auto &batch : snapshot->batches) {
+    if (batch.volumeIndex != 0)
+      continue;
+    const auto box = project.instanceWorldBoundingBox(0, batch.instanceIndex, 0);
+    for (quint32 i : overlay->indices) {
+      QVERIFY(i < overlay->positions.size());
+      const auto p = batch.worldTransform.map(overlay->positions.at(i)) - snapshot->plateShift;
+      QVERIFY(p.x() >= box.value("minX").toFloat() - 1e-4f);
+      QVERIFY(p.x() <= box.value("maxX").toFloat() + 1e-4f);
+      QVERIFY(p.y() >= box.value("minY").toFloat() - 1e-4f);
+      QVERIFY(p.y() <= box.value("maxY").toFloat() + 1e-4f);
+      QVERIFY(p.z() >= box.value("minZ").toFloat() - 1e-4f);
+      QVERIFY(p.z() <= box.value("maxZ").toFloat() + 1e-4f);
+    }
+  }
+  QTRY_VERIFY(store.paintOverlay() && !store.paintOverlay()->ranges.isEmpty());
+  const auto resident = store.paintOverlay();
+  const auto topology = store.sceneTopologyRevision();
+  editor.beginGizmoMoveDrag();
+  editor.applyGizmoMoveDelta(9, 0, 0);
+  QCoreApplication::processEvents();
+  QCOMPARE(store.sceneTopologyRevision(), topology);
+  QCOMPARE(store.paintOverlay(), resident);
+  const auto moved = store.sceneSnapshot();
+  for (int i = 0; i < moved->batches.size(); ++i) {
+    const auto &a = snapshot->batches.at(i);
+    const auto &b = moved->batches.at(i);
+    QCOMPARE(a.chunk, b.chunk);
+    const float delta = b.worldBounds.minX - a.worldBounds.minX;
+    QVERIFY(std::abs(delta - (a.instanceIndex == 1 ? 9.f : 0.f)) < 1e-4f);
+  }
+  editor.endGizmoMoveDrag();
   editor.resetPaintClippingPlane();
   QCOMPARE(editor.paintClipAnchor(), QVector4D());
 }
@@ -14836,7 +15035,7 @@ void ViewModelSmokeTests::sourceMappedProcessHierarchyMatchesTabPrint()
   // Notes :3128; slicing_pipeline_plugin needs a plugin runtime),
   // mirrored by ConfigOptionModel::processPageDefinitions().
   const QList<ExpectedGroup> expected = {
-      {QStringLiteral("Quality"), QStringLiteral("Layer height"), keys({"layer_height", "initial_layer_print_height", "enable_mixed_color_sublayer"})},
+      {QStringLiteral("Quality"), QStringLiteral("Layer height"), keys({"layer_height", "initial_layer_print_height", "enable_mixed_color_sublayer", "mixed_color_min_sublayer_height"})},
       {QStringLiteral("Quality"), QStringLiteral("Line width"), keys({"line_width", "initial_layer_line_width", "outer_wall_line_width", "inner_wall_line_width", "top_surface_line_width", "sparse_infill_line_width", "internal_solid_infill_line_width", "support_line_width", "bridge_line_width"})},
       {QStringLiteral("Quality"), QStringLiteral("Seam"), keys({"seam_position", "staggered_inner_seams", "seam_gap", "seam_slope_type", "seam_slope_conditional", "scarf_angle_threshold", "scarf_overhang_threshold", "scarf_joint_speed", "seam_slope_start_height", "seam_slope_entire_loop", "seam_slope_min_length", "seam_slope_steps", "scarf_joint_flow_ratio", "seam_slope_inner_walls", "role_based_wipe_speed", "wipe_speed", "wipe_on_loops", "wipe_before_external_loop"})},
       {QStringLiteral("Quality"), QStringLiteral("Precision"), keys({"slice_closing_radius", "resolution", "enable_arc_fitting", "xy_hole_compensation", "xy_contour_compensation", "elefant_foot_compensation", "elefant_foot_layers_density", "elefant_foot_compensation_layers", "precise_outer_wall", "precise_z_height", "hole_to_polyhole", "hole_to_polyhole_threshold", "hole_to_polyhole_twisted", "hole_to_polyhole_max_edges"})},
@@ -15021,7 +15220,10 @@ void ViewModelSmokeTests::deleteUndoRestoresFullObject()
   QVERIFY(editor.selectSourceObject(1));
   QVERIFY(editor.addObjectLayerRange(1, 1., 3., 0.12));
   const auto deletedId = project.objectStableId(1);
-  editor.deleteObject(1);  // pushes DeleteObjectsCommand (snapshot captured pre-delete)
+  const auto origin = project.undoObjectId(1);
+  const auto document = project.projectStateFingerprint();
+  const auto mesh = project.volumeMeshTriangleMesh(1, 0);
+  editor.deleteObject(1);
   QCOMPARE(project.modelCount(), 1);
 
   undoManager.undo();
@@ -15033,13 +15235,16 @@ void ViewModelSmokeTests::deleteUndoRestoresFullObject()
   QVERIFY2(itsUndo != nullptr && int(itsUndo->vertices.size()) == verticesBefore
                && int(itsUndo->indices.size()) == trianglesBefore,
            "UNDO-01: undo-restored object must carry the original mesh");
-  // Transform fidelity: the command re-applies the captured instance transform.
+  // Transform fidelity includes the entire original instance pose.
   QVERIFY2(qFuzzyCompare(project.objectPosition(1).x(), victimPos.x())
                && qFuzzyCompare(project.objectPosition(1).y(), victimPos.y())
                && qFuzzyCompare(project.objectPosition(1).z(), victimPos.z()),
            "UNDO-01: undo-restored object must keep its pre-delete transform");
 
   QVERIFY(project.objectStableId(1) != deletedId);
+  QCOMPARE(project.undoObjectId(1), origin);
+  QCOMPARE(project.projectStateFingerprint(), document);
+  QVERIFY(project.volumeMeshTriangleMesh(1, 0) == mesh);
   QCOMPARE(project.layerRangeValue(1, 0, "layer_height").toDouble(), 0.12);
   undoManager.undo();
   QCOMPARE(project.objectLayerRanges(1).size(), 0);
@@ -15095,7 +15300,7 @@ void ViewModelSmokeTests::pasteSnapshotRestoresMeshFidelity()
            "UNDO-05: pasted object must be shifted +5mm on X");
 
   // Paste undo removes it; paste redo restores it WITH the mesh
-  // (AddObjectCommand redo uses the captured full3mf snapshot).
+  // (AddObjectCommand retains the original object while absent).
   undoManager.undo();
   QCOMPARE(project.modelCount(), 0);
   undoManager.redo();
@@ -15133,7 +15338,7 @@ void ViewModelSmokeTests::volumeDeleteUndoRestoresMesh()
   const QString volName = project.objectVolumeName(0, 1);
   const int volType = project.objectVolumeType(0, 1);
 
-  // The data path VolumeDeleteCommand stores / replays.
+  // Retain explicit coverage of the mesh serialization API.
   const QByteArray volSnap = project.captureVolumeMeshSnapshot(0, 1);
   QVERIFY2(!volSnap.isEmpty(), "UNDO-02: captureVolumeMeshSnapshot must serialize the volume");
 
@@ -16512,7 +16717,7 @@ void ViewModelSmokeTests::cutPerHalfPlaceAndFlipAttributes()
 // 5.2 batch B3 (upstream Multiple group, GLGizmoCut.cpp:2956-2984): multi-slot
 // groove parameters -- clamped Count/Gap/Groove Angle inputs, the engine-backed
 // Spacing readout (gap + Cut::calculate_groove_width), a real 3-slot cut whose
-// interlock geometry removes more material than the single-slot cut, count=1
+// three tongues and sockets have the expected analytic volumes, count=1
 // compatibility with grooveCutExecutesRealTongueInterlock, and clean undo/redo.
 void ViewModelSmokeTests::grooveMultiSlotGeometry()
 {
@@ -16586,8 +16791,8 @@ void ViewModelSmokeTests::grooveMultiSlotGeometry()
   const auto namedPieceVolume = [&project](const char *suffix) {
     for (const Slic3r::ModelObject *obj : project.rawModel()->objects)
     {
-      if (obj->name.size() >= 2
-          && obj->name.compare(obj->name.size() - 2, 2, suffix) != 0)
+      if (obj->name.size() < 2
+          || obj->name.compare(obj->name.size() - 2, 2, suffix) != 0)
         continue;
       double sum = 0.0;
       for (const Slic3r::ModelVolume *vol : obj->volumes)
@@ -16627,10 +16832,7 @@ void ViewModelSmokeTests::grooveMultiSlotGeometry()
   const double multiUpperVolume = namedPieceVolume("_A");
   const double multiLowerVolume = namedPieceVolume("_B");
 
-  // count=1 compatibility: the same groove with a single centered slot keeps
-  // the grooveCutExecutesRealTongueInterlock behavior -- and transfers LESS
-  // wedge material across the interlock than the three-slot cut (three slots
-  // reassign three wedges from upper to lower).
+  // The same fixture must work after restoring its original instance frame.
   undo.undo();
   QCoreApplication::processEvents();
   QCOMPARE(project.modelCount(), 1);
@@ -16642,23 +16844,43 @@ void ViewModelSmokeTests::grooveMultiSlotGeometry()
   const double singleLowerVolume = namedPieceVolume("_B");
   QVERIFY2(singleUpperVolume > 0.0 && singleLowerVolume > 0.0,
            "count=1 pieces must materialize under the _A/_B names");
-  QVERIFY2(multiUpperVolume < singleUpperVolume - 1.0,
-           qPrintable(QStringLiteral("3-slot upper volume %1 must fall below the count=1 upper volume %2 "
-                                     "(three wedges reassigned)")
-                          .arg(multiUpperVolume)
-                          .arg(singleUpperVolume)));
-  QVERIFY2(multiLowerVolume > singleLowerVolume + 1.0,
-           qPrintable(QStringLiteral("3-slot lower volume %1 must exceed the count=1 lower volume %2")
-                          .arg(multiLowerVolume)
-                          .arg(singleLowerVolume)));
+  // CutUtils::perform_with_groove adds each tongue to _A and the
+  // surrounding material to _B. Integrate the trapezoid over the 20 mm
+  // width. Its Y taper cancels by symmetry. The 0.1 mm depth clearance
+  // leaves the tongue centred 0.05 mm above the midpoint of the slot.
+  const double middleWidth = 2. + 2. / std::tan(M_PI / 3.);
+  const double taper = 1. / (std::tan(M_PI / 3.) * std::cos(M_PI / 36.));
+  const double tongue = 20. * 1.9 * (middleWidth - .1 - .1 * taper);
+  const double socket = 20. * 2. * middleWidth;
+  const auto checkVolumes = [&](int slotsCount, double upper, double lower) {
+    const double expectedUpper = 60. * 20. * 9. + slotsCount * tongue;
+    const double expectedLower = 60. * 20. * 11. - slotsCount * socket;
+    QVERIFY2(std::abs(upper - expectedUpper) < .1,
+             qPrintable(QString("upper %1 vs %2").arg(upper,0,'f',4).arg(expectedUpper,0,'f',4)));
+    QVERIFY2(std::abs(lower - expectedLower) < .1,
+             qPrintable(QString("lower %1 vs %2").arg(lower,0,'f',4).arg(expectedLower,0,'f',4)));
+  };
+  checkVolumes(3, multiUpperVolume, multiLowerVolume);
+  checkVolumes(1, singleUpperVolume, singleLowerVolume);
 
-  // Undo/redo round-trip on the multi-slot state.
+  // Undo/redo round-trip on the single-slot state.
   undo.undo();
   QCoreApplication::processEvents();
   QCOMPARE(project.modelCount(), 1);
   undo.redo();
   QCoreApplication::processEvents();
   QCOMPARE(project.modelCount(), 2);
+  checkVolumes(1, namedPieceVolume("_A"), namedPieceVolume("_B"));
+
+  // Moving just the local origin must not slide the whole slot array off
+  // the part. Both the validity gate and execution use the same pivot.
+  undo.undo();
+  QCoreApplication::processEvents();
+  QVERIFY(project.setVolumePosition(0, 0, 37., 10., -42.));
+  editor.setCutGrooveCount(3);
+  QVERIFY(editor.canPerformCut());
+  QVERIFY(editor.performCut());
+  checkVolumes(3, namedPieceVolume("_A"), namedPieceVolume("_B"));
 }
 
 // 2026-12-14 parity closure (upstream GLGizmoCut3D::flip_cut_plane,
@@ -19433,20 +19655,14 @@ void ViewModelSmokeTests::paintEngineSmartFillRespectsAngleAndOverhangFilter()
                                    /*highlightByAngleDeg=*/0.f,
                                    Slic3r::EnforcerBlockerType::ENFORCER,
                                    trafo);
-    QVERIFY2(!selector.has_facets(Slic3r::EnforcerBlockerType::ENFORCER),
-             "GIZ-02: first smart-fill click must only stage the seed region");
-    OWzx::applySmartFillToSelector(selector, /*facetIdx=*/0, facet0Center,
-                                   /*seedFillAngle=*/30.f,
-                                   /*highlightByAngleDeg=*/0.f,
-                                   Slic3r::EnforcerBlockerType::ENFORCER,
-                                   trafo);
-    const int filled = selector.num_facets(Slic3r::EnforcerBlockerType::ENFORCER);
-    QVERIFY2(filled > 0 && filled <= 2,
-             qPrintable(QStringLiteral("GIZ-02: small-angle seed fill must mark >=1 facet, got %1").arg(filled)));
-    // The seed facet itself MUST be marked (num_facets counts triangles, the
-    // seed facet at minimum).
-    QVERIFY2(selector.has_facets(Slic3r::EnforcerBlockerType::ENFORCER),
-             "GIZ-02: the seed facet must be enforcer-marked");
+    QCOMPARE(selector.num_facets(Slic3r::EnforcerBlockerType::ENFORCER), 1);
+    // The next click belongs to the other side of the bend. It must not
+    // recolour the previous seed, even without an intervening hover.
+    const Slic3r::Vec3f other = (its.vertices[1] + its.vertices[3] + its.vertices[2]) / 3.f;
+    OWzx::applySmartFillToSelector(selector, 1, other, 30.f, 0.f,
+                                   Slic3r::EnforcerBlockerType::BLOCKER, trafo);
+    QCOMPARE(selector.num_facets(Slic3r::EnforcerBlockerType::ENFORCER), 1);
+    QCOMPARE(selector.num_facets(Slic3r::EnforcerBlockerType::BLOCKER), 1);
   }
 
   // (b) Overhang filter ON with a 45-degree threshold on the horizontal
@@ -19478,14 +19694,12 @@ void ViewModelSmokeTests::paintEngineSmartFillRespectsAngleAndOverhangFilter()
         0, 0, 0, facet0Center, 30.f, 0.f,
         Slic3r::EnforcerBlockerType::ENFORCER, trafo);
     QVERIFY2(first, "GIZ-02: smartFillAt must accept the first valid seed");
-    QVERIFY2(!engine.hasFacets(0, 0, Slic3r::EnforcerBlockerType::ENFORCER),
-             "GIZ-02: the first wrapper click must only stage the region");
+    QVERIFY(engine.hasFacets(0, 0, Slic3r::EnforcerBlockerType::ENFORCER));
     const bool second = engine.smartFillAt(
         0, 0, 0, facet0Center, 30.f, 0.f,
         Slic3r::EnforcerBlockerType::ENFORCER, trafo);
     QVERIFY2(second, "GIZ-02: smartFillAt must accept the second valid seed");
-    QVERIFY2(engine.hasFacets(0, 0, Slic3r::EnforcerBlockerType::ENFORCER),
-             "GIZ-02: the second wrapper click must apply the prior region");
+    QVERIFY(engine.hasFacets(0, 0, Slic3r::EnforcerBlockerType::ENFORCER));
   }
 }
 #else
@@ -19523,46 +19737,30 @@ void ViewModelSmokeTests::paintEngineMmuToolsBucketFillAndHeightRange()
                                       its.vertices[2]) / 3.f;
   const Slic3r::Transform3d identity = Slic3r::Transform3d::Identity();
 
-  // (a) Pointer brush (angle -1, propagate false): the FIRST click only
-  // stages the hit facet (nothing was staged before), the SECOND click
-  // applies exactly it (upstream POINTER click path,
-  // GLGizmoPainterBase.cpp:790-793 bucket_fill angle -1 propagate false).
+  // Pointer hits must apply immediately and independently, even on
+  // coplanar triangles. A subsequent erase only clears the picked one.
   {
     Slic3r::TriangleMesh mesh(its);
     Slic3r::TriangleSelector selector(mesh);
-    OWzx::applyBucketFillToSelector(selector, /*facetIdx=*/0, facet0Center,
-                                    /*seedFillAngle=*/-1.f,
-                                    Slic3r::EnforcerBlockerType::ENFORCER,
-                                    identity, /*propagate=*/false);
-    QVERIFY2(selector.num_facets(Slic3r::EnforcerBlockerType::ENFORCER) == 0,
-             "PAINT-MMU-TOOLS: first pointer click must only stage the facet");
-    OWzx::applyBucketFillToSelector(selector, /*facetIdx=*/0, facet0Center,
-                                    /*seedFillAngle=*/-1.f,
-                                    Slic3r::EnforcerBlockerType::ENFORCER,
-                                    identity, /*propagate=*/false);
-    QVERIFY2(selector.num_facets(Slic3r::EnforcerBlockerType::ENFORCER) == 1,
-             "PAINT-MMU-TOOLS: second pointer click must apply exactly the staged facet");
+    using State = Slic3r::EnforcerBlockerType;
+    OWzx::applyBucketFillToSelector(selector, 0, facet0Center, -1.f, State::ENFORCER, identity, false);
+    QCOMPARE(selector.num_facets(State::ENFORCER), 1);
+    const Slic3r::Vec3f other = (its.vertices[0] + its.vertices[2] + its.vertices[3]) / 3.f;
+    OWzx::applyBucketFillToSelector(selector, 1, other, -1.f, State::BLOCKER, identity, false);
+    QCOMPARE(selector.num_facets(State::ENFORCER), 1);
+    QCOMPARE(selector.num_facets(State::BLOCKER), 1);
+    OWzx::applyBucketFillToSelector(selector, 0, facet0Center, -1.f, State::NONE, identity, false);
+    QCOMPARE(selector.num_facets(State::ENFORCER), 0);
+    QCOMPARE(selector.num_facets(State::BLOCKER), 1);
   }
 
-  // (b) Bucket fill (angle -1 = edge detection off, propagate true): the
-  // flood crosses the shared edge and stages BOTH facets; the second click
-  // applies both (upstream BUCKET_FILL click path,
-  // GLGizmoPainterBase.cpp:795-797).
+  // With edge detection off a single bucket click crosses the shared edge.
   {
     Slic3r::TriangleMesh mesh(its);
     Slic3r::TriangleSelector selector(mesh);
-    OWzx::applyBucketFillToSelector(selector, /*facetIdx=*/0, facet0Center,
-                                    /*seedFillAngle=*/-1.f,
-                                    Slic3r::EnforcerBlockerType::ENFORCER,
-                                    identity, /*propagate=*/true);
-    QVERIFY2(selector.num_facets(Slic3r::EnforcerBlockerType::ENFORCER) == 0,
-             "PAINT-MMU-TOOLS: first bucket click must only stage the region");
-    OWzx::applyBucketFillToSelector(selector, /*facetIdx=*/0, facet0Center,
-                                    /*seedFillAngle=*/-1.f,
-                                    Slic3r::EnforcerBlockerType::ENFORCER,
-                                    identity, /*propagate=*/true);
-    QVERIFY2(selector.num_facets(Slic3r::EnforcerBlockerType::ENFORCER) == 2,
-             "PAINT-MMU-TOOLS: the no-edge-detection flood must apply both coplanar facets");
+    OWzx::applyBucketFillToSelector(selector, 0, facet0Center, -1.f,
+                                    Slic3r::EnforcerBlockerType::ENFORCER, identity, true);
+    QCOMPARE(selector.num_facets(Slic3r::EnforcerBlockerType::ENFORCER), 2);
   }
 
   // (c) Height range: mesh lifted to world Z = 5 by the FULL transform (the
@@ -22354,6 +22552,9 @@ void ViewModelSmokeTests::extruderPrintVolumesBehavior()
     QVERIFY2(project.hasExtruderPrintVolumes(), "extruder snapshot must be restored after import");
 
     QVERIFY(editor.addPlate());
+    // The 40 mm overlap is only a packing constraint. A second 200 mm
+    // plate must still have a 240 mm pitch after automatic arrangement.
+    QCOMPARE(project.plateOrigin(1).x(), 240.);
     const int goodIdx = project.modelCount();
     QVERIFY(editor.addPrimitiveToPlate(1));
     const int badIdx = project.modelCount();
@@ -22372,6 +22573,16 @@ void ViewModelSmokeTests::extruderPrintVolumesBehavior()
     project.setObjectPlateForIndex(goodIdx, 1);
     QCoreApplication::processEvents();
 
+    QVERIFY(project.hasExtruderPrintVolumes());
+    QCOMPARE(project.plateIndexForObject(badIdx), 0);
+    QCOMPARE(project.plateIndexForObject(goodIdx), 1);
+    const auto badBounds = project.rawModel()->objects.at(badIdx)->instance_bounding_box(0);
+    QVERIFY(badBounds.min.x() > 120. && badBounds.max.x() <= 200.);
+    const auto badTools = project.rawModel()->objects.at(badIdx)->volumes.front()->get_extruders();
+    QVERIFY(!badTools.empty());
+    QCOMPARE(badTools.front(), 1);
+    QVERIFY(project.physicalExtrudersForFilament(0, 1) == std::vector<int>{0});
+    QCOMPARE(project.extruderInsideForInstance(badIdx, 0), QVector<bool>({false, true}));
     QVERIFY2(project.extruderLimitedObjectNamesForPlate(0).contains(QStringLiteral("Plate0Bad")),
              "plate 0 must report its limited object");
     QVERIFY2(project.extruderLimitedObjectNamesForPlate(1).isEmpty(),
@@ -24329,6 +24540,25 @@ void ViewModelSmokeTests::sliceDataCacheExportLoadMultiPlate()
     const QByteArray head = dbg.readAll().left(300);
     QVERIFY2(head.contains("\"layers\""), "plate2 cache json must be an object with layers");
   }
+  // These are parser fixtures, so keep the payload checksum in sync
+  // while changing just the path shape. The ID and input key stay fixed.
+  // CliTests::testSliceDataFreshness separately rejects swapped payloads.
+  const auto sealFixture = [](const QString &fileName, const QByteArray &bytes) {
+    const QFileInfo entry(fileName);
+    QFile meta(entry.dir().filePath("owzx-slicedata.json"));
+    if (!meta.open(QIODevice::ReadOnly))
+      return false;
+    auto json = QJsonDocument::fromJson(meta.readAll()).object();
+    meta.close();
+    auto files = json.value("files").toObject();
+    if (!files.contains(entry.fileName()))
+      return false;
+    files[entry.fileName()] = QString::fromLatin1(
+        QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+    json["files"] = files;
+    const auto blob = QJsonDocument(json).toJson();
+    return meta.open(QIODevice::WriteOnly) && meta.write(blob) == blob.size() && meta.flush();
+  };
   // Non-zero z triples (sloped-path shape) must load as a HIT with XY
   // intact: rewrite the first path point's z in plate 2's cache file.
   // (Raw-text edit: a QJsonDocument round-trip would lossy-convert the
@@ -24349,8 +24579,10 @@ void ViewModelSmokeTests::sliceDataCacheExportLoadMultiPlate()
     text.replace(m.capturedStart(), m.capturedLength(),
                  QStringLiteral("\"polyline\": [[%1, %2, 777000]").arg(m.captured(1), m.captured(2)));
     QVERIFY(f.open(QIODevice::WriteOnly));
-    f.write(text.toUtf8());
+    const QByteArray bytes = text.toUtf8();
+    QCOMPARE(f.write(bytes), bytes.size());
     f.close();
+    QVERIFY(sealFixture(cacheFile, bytes));
   }
 
   // Consume the cache for plate 2: toolpaths regenerate from cached layers
@@ -24377,6 +24609,7 @@ void ViewModelSmokeTests::sliceDataCacheExportLoadMultiPlate()
     QStringList keys;
     for (const auto &step : slice.sliceStepTimeline())
       keys.append(step.key);
+    QVERIFY(keys.contains(QStringLiteral("cache_hit")));
     QVERIFY2(!keys.contains(QStringLiteral("mesh_slicing"))
                  && !keys.contains(QStringLiteral("perimeters"))
                  && !keys.contains(QStringLiteral("infill_regions")),
@@ -24403,8 +24636,10 @@ void ViewModelSmokeTests::sliceDataCacheExportLoadMultiPlate()
     text.replace(m.capturedStart(), m.capturedLength(),
                  QStringLiteral("\"polyline\": [[1, 2]"));
     QVERIFY(f.open(QIODevice::WriteOnly));
-    f.write(text.toUtf8());
+    const QByteArray bytes = text.toUtf8();
+    QCOMPARE(f.write(bytes), bytes.size());
     f.close();
+    QVERIFY(sealFixture(cacheFile, bytes));
   }
 
     QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
@@ -29983,15 +30218,14 @@ void ViewModelSmokeTests::measureShiftForcesPointSelection()
   QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
   QVERIFY2(loadSpy.takeFirst().at(0).toBool(), "cube import should complete");
 
-  // The import centers the object on the plate AND centers the volume mesh
-  // at its origin. The pick chain runs in the RENDER world frame:
-  // volumeWorldTransform maps the centered mesh (x, y, z) into the scene as
-  // (x + 100, -z, y - 100) for this bed-centered instance (chain translation
-  // (100, 0, -100)), so the 20mm cube spans world x [90,110], y [-10,10],
-  // z [-110,-90]. Straight down-Y rays 2mm apart in world X at the cube's
-  // mid-depth (world z=-100) land on two exactly-2mm-apart face points.
-  const QVector3D rayA(100.0f, 200.0f, -100.0f);
-  const QVector3D rayB(102.0f, 200.0f, -100.0f);
+  // Aim at the actual face interior in render coordinates. The imported
+  // volume's local offset contributes to its world center, as in the viewport.
+  const auto box = project.rawModel()->objects.at(0)->instance_bounding_box(0);
+  const auto center = box.center();
+  QVERIFY(std::abs(box.size().x() - 20.) < 1.e-4);
+  QVERIFY(std::abs(box.size().y() - 20.) < 1.e-4);
+  const QVector3D rayA(float(center.x()), 200.f, -float(center.y()));
+  const QVector3D rayB = rayA + QVector3D(2.f, 0.f, 0.f);
   const QVector3D down(0.0f, -1.0f, 0.0f);
 
   // Click A (shift held): the raw hit becomes the Point "from" feature. The
@@ -30002,7 +30236,8 @@ void ViewModelSmokeTests::measureShiftForcesPointSelection()
            int(OWzx::FeatureKind::Point));
   QCOMPARE(editor.property("measureReadoutValid").toBool(), false);
   const QVector3D pointA = editor.property("measureHoverWorldPosition").value<QVector3D>();
-  QVERIFY2(std::abs(pointA.x() - 100.0f) < 1e-3f && std::abs(pointA.z() + 100.0f) < 1e-3f,
+  QVERIFY2(std::abs(pointA.x() - rayA.x()) < 1e-3f && std::abs(pointA.z() - rayA.z()) < 1e-3f
+           && std::abs(pointA.y() - box.max.z()) < 1e-3,
            qPrintable(QStringLiteral("the raw hit must sit on the ray column, got %1,%2,%3")
                           .arg(pointA.x()).arg(pointA.y()).arg(pointA.z())));
 

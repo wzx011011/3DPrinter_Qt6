@@ -39,6 +39,10 @@
 #ifdef HAS_LIBSLIC3R
 #include "core/viewmodels/PreviewViewModel.h"
 #include <libslic3r/Point.hpp>
+#include <libslic3r/GCodeReader.hpp>
+#include <libslic3r/miniz_extension.hpp>
+#include <QScopeGuard>
+#include <QXmlStreamReader>
 #include <libslic3r/TriangleMesh.hpp>  // its_make_cube (Phase 113 raycaster test)
 #include <libslic3r/ModelArrange.hpp>  // get_arrange_polys (temp-model contract)
 #include <libslic3r/Format/stl.hpp>    // store_stl (sphere fixture writer)
@@ -191,6 +195,10 @@ class PartPlateTests final : public QObject {
 #ifdef HAS_LIBSLIC3R
   void sliceServiceRejectsNotReadyPlate();
   void parallelMultiPlateSlicing();
+  void clearPlatePreservesOtherInstancesAndHistory();
+  void reflowAndClonePreserveEveryInstance();
+  void plateHistoryKeepsStagedTargetsBoundToTheirDocument();
+  void plateLayerInstructionsFollowIdentityThroughReslice();
   void sliceInvalidationRejectsInFlightResult_data();
   void sliceInvalidationRejectsInFlightResult();
   void sliceAllPreservesActiveCachedResult();
@@ -1619,8 +1627,10 @@ void PartPlateTests::projectResetKeepsPrinterVolumeOnly()
   plates.plate(0)->setName("Old project");
   plates.plate(0)->setLocked(true);
   plates.plate(0)->setSliceResultValid(true);
+  const int previousHighWater = plates.plate(1)->printIndex();
   plates.resetForProject();
   QCOMPARE(plates.plateCount(), 1);
+  QVERIFY(plates.plate(0)->printIndex() > previousHighWater);
   QVERIFY(!plates.plate(0)->isLocked());
   QVERIFY(plates.plate(0)->name().empty());
   QVERIFY(!plates.plate(0)->sliceResultValid());
@@ -2018,6 +2028,400 @@ void verifyActiveGCodeExport(SliceService &slice, const QString &target) {
   QCOMPARE(exported.readAll(), expectedGCode);
 }
 }  // namespace
+
+namespace {
+using Members = std::set<std::pair<int, int>>;
+
+QList<int> plateIds(const ProjectService &project)
+{
+  QList<int> ids;
+  for (int i = 0; i < project.plateCount(); ++i)
+    ids.append(project.platePrintIndex(i));
+  return ids;
+}
+
+void checkMembers(const ProjectService &project, int plate, const Members &expected)
+{
+  const auto *p = project.plateListConst()->plate(plate);
+  QVERIFY(p);
+  QVERIFY(p->objToInstanceSet() == expected);
+  for (auto [oi, ii] : expected) {
+    QVERIFY(oi >= 0 && oi < project.modelCount());
+    QVERIFY(ii >= 0 && ii < project.objectInstanceCount(oi));
+    QCOMPARE(project.plateListConst()->findInstance(oi, ii), plate);
+  }
+}
+
+void markPlate(ProjectService &project, int plate)
+{
+  auto &info = project.rawModel()->plates_custom_gcodes[plate];
+  info.mode = Slic3r::CustomGCode::SingleExtruder;
+  info.gcodes.push_back({1.0, Slic3r::CustomGCode::Custom, 1, "", "M117 REV04_A"});
+}
+
+void checkArchiveMarker(ProjectService &project, const QString &path, int markedPlate)
+{
+  QVERIFY2(project.saveProjectAs(path), qPrintable(project.lastError()));
+  mz_zip_archive zip{};
+  QVERIFY(Slic3r::open_zip_reader(&zip, path.toStdString()));
+  const auto close = qScopeGuard([&] { Slic3r::close_zip_reader(&zip); });
+  const int index = mz_zip_reader_locate_file(&zip, "Metadata/custom_gcode_per_layer.xml", nullptr, 0);
+  if (index < 0) {
+    QCOMPARE(markedPlate, -1);
+    return;
+  }
+  mz_zip_archive_file_stat entry{};
+  QVERIFY(mz_zip_reader_file_stat(&zip, index, &entry));
+  QByteArray bytes(qsizetype(entry.m_uncomp_size), Qt::Uninitialized);
+  QVERIFY(mz_zip_reader_extract_to_mem(&zip, index, bytes.data(), bytes.size(), 0));
+  QXmlStreamReader xml(bytes);
+  int plate = -1;
+  QList<int> markers;
+  while (!xml.atEnd()) {
+    xml.readNext();
+    if (!xml.isStartElement()) continue;
+    if (xml.name() == u"plate") plate = -1;
+    if (xml.name() == u"plate_info") plate = xml.attributes().value("id").toInt() - 1;
+    if (xml.name() == u"layer") {
+      QVERIFY(plate >= 0 && plate < project.plateCount());
+      QCOMPARE(xml.attributes().value("extra").toString(), QStringLiteral("M117 REV04_A"));
+      QCOMPARE(xml.attributes().value("top_z").toDouble(), 1.);
+      markers.append(plate);
+    }
+  }
+  QVERIFY2(!xml.hasError(), qPrintable(xml.errorString()));
+  QCOMPARE(markers, markedPlate >= 0 ? QList<int>{markedPlate} : QList<int>{});
+}
+
+void checkSlice(SliceService &slice, int plate, double centerX, double centerY, bool marked)
+{
+  QSignalSpy finished(&slice, &SliceService::sliceFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  slice.startSlicePlate(plate);
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 60000);
+  QVERIFY2(failed.isEmpty(), qPrintable(slice.statusLabel()));
+  QCOMPARE(finished.size(), 1);
+  QVERIFY(slice.hasPlateResult(plate));
+  Slic3r::GCodeConfig config;
+  config.use_relative_e_distances.value = true;
+  Slic3r::GCodeReader reader;
+  reader.apply_config(config);
+  int markers = 0, walls = 0;
+  bool outer = false;
+  Slic3r::BoundingBoxf bounds;
+  const auto path = slice.plateOutputPath(plate);
+  QVERIFY(reader.parse_file(path.toStdString(), [&](Slic3r::GCodeReader &state,
+                                                    const Slic3r::GCodeReader::GCodeLine &line) {
+    if (line.cmd_is("M117") && line.raw().find("REV04_A") != std::string::npos)
+      ++markers;
+    if (line.raw().rfind(";TYPE:", 0) == 0)
+      outer = line.raw().rfind(";TYPE:Outer wall", 0) == 0;
+    if (outer && line.extruding(state) && line.dist_XY(state) > 0.) {
+      bounds.merge(Slic3r::Vec2d(line.new_X(state), line.new_Y(state)));
+      ++walls;
+    }
+  }));
+  QVERIFY(walls > 0);
+  QCOMPARE(markers, marked ? 1 : 0);
+  // The fixture is a 12 mm cube. Extrusion center lines sit half a line
+  // width inside the footprint, independently of the plate's grid offset.
+  QVERIFY(std::abs(bounds.min.x() - (centerX - 6.)) < 0.8);
+  QVERIFY(std::abs(bounds.max.x() - (centerX + 6.)) < 0.8);
+  QVERIFY(std::abs(bounds.min.y() - (centerY - 6.)) < 0.8);
+  QVERIFY(std::abs(bounds.max.y() - (centerY + 6.)) < 0.8);
+}
+} // namespace
+
+void PartPlateTests::clearPlatePreservesOtherInstancesAndHistory()
+{
+  ProjectService project;
+  project.setPlateSize(200, 180, 250);
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+  QCOMPARE(project.addPrimitiveToPlate(0), 0);
+  QCOMPARE(project.addPrimitiveToPlate(0), 1);
+  QVERIFY(project.addPlate());
+  QVERIFY(project.setCurrentPlateIndex(1));
+  QCOMPARE(project.addPrimitiveToPlate(1), 2);
+  auto *model = project.rawModel();
+  auto *shared = model->objects[1];
+  const auto mesh = project.volumeMeshTriangleMesh(0, 0);
+  const auto id = project.objectStableId(0);
+  const auto otherId = project.objectStableId(2);
+  auto *survivor = shared->add_instance(*shared->instances.front());
+  survivor->set_offset({316.25, 74., 9.25});
+  survivor->set_mirror(Slic3r::Vec3d(-1., 1., 1.));
+  const auto pose = survivor->get_transformation().get_matrix();
+  auto *second = project.plateListMut()->plate(1);
+  second->addInstance(1, 1);
+  second->setInstanceOutside(1, 1, true);
+  second->setLocked(true);
+  QVERIFY(project.setInstancePrintable(1, 0, false));
+  QImage cached(4, 4, QImage::Format_RGBA8888);
+  cached.fill(Qt::blue);
+  second->setThumbnail(cached);
+  const auto printOrder = plateIds(project);
+  markPlate(project, 0);
+  const auto codes = model->plates_custom_gcodes;
+  auto printable = project.clonePlateModel(1);
+  QVERIFY(printable && printable->objects.size() == 2);
+  QVERIFY(printable->objects[0]->instances[1]->printable);
+
+  for (int pass = 0; pass < 2; ++pass) {
+    if (!pass) editor.removeAllOnPlate(0);
+    else undo.redo();
+    QCOMPARE(undo.stack()->count(), 1);
+    QCOMPARE(project.modelCount(), 2);
+    QCOMPARE(plateIds(project), printOrder);
+    checkMembers(project, 0, {});
+    checkMembers(project, 1, {{0, 0}, {1, 0}});
+    QCOMPARE(second->thumbnail().cacheKey(), cached.cacheKey());
+    QVERIFY(second->instanceOutsideSet() == Members({{0, 0}}));
+    QCOMPARE(project.objectStableId(1), otherId);
+    QCOMPARE(model->objects[0], shared);
+    QCOMPARE(shared->instances.size(), size_t(1));
+    QCOMPARE(shared->instances[0], survivor);
+    QVERIFY(survivor->get_transformation().get_matrix().isApprox(pose));
+    QVERIFY(project.instancePrintable(0, 0));
+    QVERIFY(project.isPlateLocked(1));
+    QVERIFY(model->plates_custom_gcodes == codes);
+    editor.removeAllOnPlate(0);
+    QCOMPARE(undo.stack()->count(), 1);
+
+    undo.undo();
+    QVERIFY(!undo.canUndo());
+    QCOMPARE(project.modelCount(), 3);
+    QCOMPARE(project.objectStableId(0), id);
+    QCOMPARE(project.volumeMeshTriangleMesh(0, 0).get(), mesh.get());
+    QCOMPARE(project.objectStableId(2), otherId);
+    checkMembers(project, 0, {{0, 0}, {1, 0}});
+    checkMembers(project, 1, {{1, 1}, {2, 0}});
+    QCOMPARE(second->thumbnail().cacheKey(), cached.cacheKey());
+    QVERIFY(second->instanceOutsideSet() == Members({{1, 1}}));
+    QCOMPARE(shared->instances[1], survivor);
+    QVERIFY(!project.instancePrintable(1, 0));
+    QVERIFY(project.instancePrintable(1, 1));
+  }
+}
+
+void PartPlateTests::reflowAndClonePreserveEveryInstance()
+{
+  ProjectService project;
+  project.setPlateSize(190, 160, 200);
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+  while (project.plateCount() < 4) QVERIFY(project.addPlate());
+  QVERIFY(project.setCurrentPlateIndex(2));
+  QCOMPARE(project.addPrimitiveToPlate(0), 0);
+  auto *obj = project.rawModel()->objects.front();
+  const std::array<int, 3> owner{2, 3, 2};
+  const std::array<Slic3r::Vec3d, 3> local{{{34.125, 47., 8.}, {60., 70., 9.}, {87., 46., 10.}}};
+  for (int i = 0; i < 3; ++i) {
+    if (i) obj->add_instance(*obj->instances.front());
+    obj->instances[size_t(i)]->set_offset(project.plateOrigin(owner[i]) + local[i]);
+    project.plateListMut()->plate(owner[i])->addInstance(0, i);
+  }
+  obj->invalidate_bounding_box();
+  QVERIFY(project.setPlateLocked(3, true));
+  markPlate(project, 2);
+  const auto initial = plateIds(project);
+  const auto verify = [&] {
+    for (int i = 0; i < 3; ++i) {
+      const int pi = project.plateIndexForPrintIndex(initial[owner[i]]);
+      QCOMPARE(project.plateListConst()->findInstance(0, i), pi);
+      QVERIFY((obj->instances[size_t(i)]->get_offset() - project.plateOrigin(pi)).isApprox(local[i]));
+    }
+  };
+  QVERIFY(editor.addPlate());
+  QCOMPARE(project.plateCols(), 3);
+  verify();
+  const int added = project.platePrintIndex(4);
+  QVERIFY(editor.deletePlate(4));
+  QCOMPARE(project.plateCols(), 2);
+  verify();
+  undo.undo();
+  QCOMPARE(project.platePrintIndex(4), added);
+  verify();
+  undo.redo();
+  verify();
+
+  QVERIFY(editor.clonePlate(2));
+  const int cloned = project.platePrintIndex(4);
+  QVERIFY(cloned > added);
+  verify();
+  QCOMPARE(project.modelCount(), 2);
+  auto *copy = project.rawModel()->objects[1];
+  QVERIFY(copy != obj);
+  const auto copyMesh = project.volumeMeshTriangleMesh(1, 0);
+  QVERIFY(copyMesh && !copyMesh->its.indices.empty());
+  for (int pass = 0; pass < 2; ++pass) {
+    QCOMPARE(project.platePrintIndex(4), cloned);
+    QCOMPARE(project.modelCount(), 2);
+    QCOMPARE(project.rawModel()->objects[1], copy);
+    QCOMPARE(project.volumeMeshTriangleMesh(1, 0).get(), copyMesh.get());
+    QCOMPARE(copy->get_model(), project.rawModel());
+    QCOMPARE(copy->instances.size(), size_t(2));
+    checkMembers(project, 4, {{1, 0}, {1, 1}});
+    for (int i = 0; i < 2; ++i) {
+      QCOMPARE(copy->instances[size_t(i)]->get_object(), copy);
+      QVERIFY((copy->instances[size_t(i)]->get_offset() - project.plateOrigin(4)).isApprox(local[2*i]));
+    }
+    const auto &codes = project.rawModel()->plates_custom_gcodes;
+    QVERIFY(codes.count(2) && codes.count(4) && codes.at(2) == codes.at(4));
+    undo.undo();
+    QCOMPARE(plateIds(project), initial);
+    QCOMPARE(project.modelCount(), 1);
+    QCOMPARE(project.plateIndexForPrintIndex(cloned), -1);
+    QVERIFY(!project.rawModel()->plates_custom_gcodes.count(4));
+    verify();
+    undo.redo();
+    verify();
+  }
+  undo.undo();
+  QVERIFY(editor.addPlate());
+  QVERIFY(project.platePrintIndex(4) > cloned);
+  QVERIFY(!project.rawModel()->plates_custom_gcodes.count(4));
+  QVERIFY(!undo.canRedo());
+
+  // Delete a predecessor so both the index and column count change.
+  const auto beforeDelete = plateIds(project);
+  QVERIFY(editor.deletePlate(0));
+  QCOMPARE(plateIds(project), beforeDelete.mid(1));
+  QCOMPARE(project.plateCols(), 2);
+  QVERIFY(project.rawModel()->plates_custom_gcodes.count(1));
+  QVERIFY(!project.rawModel()->plates_custom_gcodes.count(2));
+  verify();
+  undo.undo();
+  QCOMPARE(plateIds(project), beforeDelete);
+  QVERIFY(project.rawModel()->plates_custom_gcodes.count(2));
+  verify();
+  undo.redo();
+  QCOMPARE(plateIds(project), beforeDelete.mid(1));
+  verify();
+}
+
+void PartPlateTests::plateLayerInstructionsFollowIdentityThroughReslice()
+{
+  SliceRegressionFiles files;
+  ProjectService project;
+  SliceService slice(&project);
+  files.prepare(project, slice);
+  if (QTest::currentTestFailed()) return;
+  // One model, two real instances with distinct local extrusion bounds.
+  auto *model = project.rawModel();
+  auto *obj = model->objects.front();
+  obj->add_instance(*obj->instances.front());
+  const auto place = [&](int plate, double x, double y) {
+    auto *inst = obj->instances[size_t(plate)];
+    const Slic3r::Vec3d center = obj->instance_bounding_box(size_t(plate), false).center();
+    inst->set_offset(inst->get_offset() + project.plateOrigin(plate)
+                     + Slic3r::Vec3d(x - center.x(), y - center.y(), 0.));
+    obj->invalidate_bounding_box();
+    project.plateListMut()->plate(plate)->addInstance(0, plate);
+  };
+  place(0, 60., 75.);
+  place(1, 145., 120.);
+  QVERIFY(project.deleteObject(1));
+  QCOMPARE(project.plateCount(), 2);
+  const auto a = project.platePrintIndex(0), b = project.platePrintIndex(1);
+  markPlate(project, 0);
+  checkSlice(slice, 0, 60., 75., true);
+  checkSlice(slice, 1, 145., 120., false);
+  if (QTest::currentTestFailed()) return;
+
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+  const auto resultB = slice.plateOutputPath(1);
+  editor.removeAllOnPlate(0);
+  QVERIFY(!slice.hasPlateResult(0));
+  QVERIFY(slice.hasPlateResult(1));
+  editor.undo();
+  checkMembers(project, 0, {{0, 0}});
+  checkMembers(project, 1, {{0, 1}});
+  QVERIFY(slice.hasPlateResult(1));
+  QCOMPARE(slice.plateOutputPath(1), resultB);
+  QVERIFY(editor.movePlate(0, 1));
+  QCOMPARE(project.plateIndexForPrintIndex(a), 1);
+  QCOMPARE(project.plateIndexForPrintIndex(b), 0);
+  checkMembers(project, 0, {{0, 1}});
+  checkMembers(project, 1, {{0, 0}});
+  checkSlice(slice, 0, 145., 120., false);
+  checkSlice(slice, 1, 60., 75., true);
+  if (QTest::currentTestFailed()) return;
+  const QString moved = files.filePath(QStringLiteral("moved.3mf"));
+  checkArchiveMarker(project, moved, 1);
+  undo.undo();
+  QCOMPARE(project.plateIndexForPrintIndex(a), 0);
+  QCOMPARE(project.plateIndexForPrintIndex(b), 1);
+  QVERIFY(model->plates_custom_gcodes.count(0) && !model->plates_custom_gcodes.count(1));
+  undo.redo();
+  QCOMPARE(project.plateIndexForPrintIndex(a), 1);
+  QCOMPARE(project.plateIndexForPrintIndex(b), 0);
+  const auto parkedBefore = obj->instances[0]->get_offset();
+  QVERIFY(editor.deletePlate(1));
+  QCOMPARE(project.plateIndexForPrintIndex(a), -1);
+  QCOMPARE(project.plateIndexForPrintIndex(b), 0);
+  QVERIFY(model->plates_custom_gcodes.empty());
+  checkMembers(project, 0, {{0, 1}});
+  checkSlice(slice, 0, 145., 120., false);
+  checkArchiveMarker(project, files.filePath(QStringLiteral("deleted.3mf")), -1);
+  undo.undo();
+  QCOMPARE(project.plateIndexForPrintIndex(a), 1);
+  QVERIFY(obj->instances[0]->get_offset().isApprox(parkedBefore));
+  checkMembers(project, 1, {{0, 0}});
+  checkArchiveMarker(project, files.filePath(QStringLiteral("undo.3mf")), 1);
+  undo.redo();
+  QVERIFY(editor.addPlate());
+  QVERIFY(project.platePrintIndex(1) != a);
+  QVERIFY(model->plates_custom_gcodes.empty());
+  checkMembers(project, 1, {});
+  project.rebuildPlateMembership();
+  checkMembers(project, 0, {{0, 1}});
+  checkMembers(project, 1, {});
+  QCOMPARE(project.plateCount(), 2);
+}
+
+void PartPlateTests::plateHistoryKeepsStagedTargetsBoundToTheirDocument()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+  QVERIFY(project.addPlate());
+  QVERIFY(project.setCurrentPlateIndex(1));
+  const int target = project.platePrintIndex(1);
+  markPlate(project, 1);
+  const auto input = project.captureArrangeSnapshotInput();
+  QVERIFY(project.deletePlate(1));
+  QCOMPARE(project.plateIndexForPrintIndex(target), -1);
+  project.restoreArrangePlateMetas(input.plates, input.currentPlateIndex);
+  QCOMPARE(project.plateIndexForPrintIndex(target), 1);
+  QCOMPARE(project.currentPlateIndex(), 1);
+  QVERIFY(project.rawModel()->plates_custom_gcodes.count(1));
+  QVERIFY(editor.deletePlate(1));
+  QCOMPARE(project.plateIndexForPrintIndex(target), -1);
+  undo.undo();
+  QCOMPARE(project.plateIndexForPrintIndex(target), 1);
+  undo.redo();
+  QVERIFY(editor.addPlate());
+  QCOMPARE(project.plateIndexForPrintIndex(target), -1);
+  QVERIFY(project.rawModel()->plates_custom_gcodes.empty());
+  const int replacement = project.platePrintIndex(1);
+  project.clearProject();
+  const auto fresh = plateIds(project);
+  QCOMPARE(project.plateIndexForPrintIndex(target), -1);
+  QCOMPARE(project.plateIndexForPrintIndex(replacement), -1);
+  undo.undo();
+  undo.undo();
+  QCOMPARE(plateIds(project), fresh);
+  QVERIFY(project.rawModel()->plates_custom_gcodes.empty());
+}
 
 void PartPlateTests::sliceInvalidationRejectsInFlightResult_data() {
   QTest::addColumn<bool>("parallel");
@@ -2722,9 +3126,8 @@ void PartPlateTests::multiInstanceMembershipSaveReloadRoundTrip() {
   // (reload_all_objects semantics) must agree -- the old deduped
   // (objIdx,0) reconstruction strided the two mechanisms apart.
   ProjectService service;
-  QSignalSpy loadSpy(&service, &ProjectService::loadFinished);
-  QVERIFY(service.loadFile(kStlPath));
-  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  service.setBedSize(220, 220);
+  QCOMPARE(service.addPrimitiveToPlate(0), 0);
   QCOMPARE(service.modelCount(), 1);
 
   // Give object 0 a second real instance (the rawModel test seam, same as
@@ -2737,7 +3140,6 @@ void PartPlateTests::multiInstanceMembershipSaveReloadRoundTrip() {
   Slic3r::Model *model = service.rawModel();
   QVERIFY(model != nullptr && !model->objects.empty());
   model->objects[0]->add_instance(*model->objects[0]->instances.front());
-  model->objects[0]->instances.back()->set_offset(Slic3r::Vec3d(280.0, 10.0, 0.0));
   QCOMPARE(int(model->objects[0]->instances.size()), 2);
 
   // Membership: plate 0 keeps instance 0; a new plate 1 holds instance 1.
@@ -2747,10 +3149,14 @@ void PartPlateTests::multiInstanceMembershipSaveReloadRoundTrip() {
   plates->plate(0)->addInstance(0, 0);
   OWzx::PartPlate *second = plates->createPlate();
   QVERIFY(second != nullptr);
+  model->objects[0]->instances.back()->set_offset(Slic3r::Vec3d(280.0, 10.0, 0.0));
+  model->objects[0]->invalidate_bounding_box();
   second->addInstance(0, 1);
 
-  const QString tempPath = QDir::tempPath() + QStringLiteral(
-      "/owzx_instance_roundtrip_%1.3mf").arg(QDateTime::currentMSecsSinceEpoch());
+  QVERIFY(service.setPlateLocked(1, true));
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString tempPath = dir.filePath(QStringLiteral("locked-instances.3mf"));
   QVERIFY(service.saveProject(tempPath));
   QVERIFY(QFileInfo::exists(tempPath));
 
@@ -2768,7 +3174,23 @@ void PartPlateTests::multiInstanceMembershipSaveReloadRoundTrip() {
            "plate 1 must hold (object 0, instance 1) -- the collapsed load "
            "stranded this instance");
 
-  QFile::remove(tempPath);
+  checkMembers(reloaded, 0, {{0, 0}});
+  checkMembers(reloaded, 1, {{0, 1}});
+  QVERIFY(reloaded.isPlateLocked(1));
+
+  ProjectService opened;
+  QSignalSpy openedSpy(&opened, &ProjectService::loadFinished);
+  QVERIFY(opened.loadProject(tempPath));
+  QTRY_COMPARE_WITH_TIMEOUT(openedSpy.size(), 1, 20000);
+  QVERIFY2(openedSpy.first().first().toBool(), qPrintable(opened.lastError()));
+  QCOMPARE(opened.plateCount(), 2);
+  QCOMPARE(opened.objectInstanceCount(0), 2);
+  QVERIFY(opened.isPlateLocked(1));
+  checkMembers(opened, 0, {{0, 0}});
+  checkMembers(opened, 1, {{0, 1}});
+  opened.rebuildPlateMembership();
+  checkMembers(opened, 0, {{0, 0}});
+  checkMembers(opened, 1, {{0, 1}});
 }
 
 void PartPlateTests::thumbnailSaveReloadRoundTrip() {
@@ -4658,11 +5080,10 @@ void PartPlateTests::measureStashResetsOnSceneTopologyChange()
   QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
   QVERIFY2(loadSpy.takeFirst().at(0).toBool(), "cube import should complete");
 
-  // The import centers the volume at the plate center: down-Y rays 2mm apart
-  // in world X hit two exactly-2mm-apart face points (the same frame
-  // ViewModelSmokeTests::measureShiftForcesPointSelection locks).
-  const QVector3D rayA(100.0f, 200.0f, -100.0f);
-  const QVector3D rayB(102.0f, 200.0f, -100.0f);
+  // Hit the face interior in render coordinates, including the local mesh offset.
+  const auto center = project.rawModel()->objects.at(0)->instance_bounding_box(0).center();
+  const QVector3D rayA(float(center.x()), 200.f, -float(center.y()));
+  const QVector3D rayB = rayA + QVector3D(2.f, 0.f, 0.f);
   const QVector3D down(0.0f, -1.0f, 0.0f);
 
   // Two-click A/B measure: a valid 2mm readout + one built per-volume

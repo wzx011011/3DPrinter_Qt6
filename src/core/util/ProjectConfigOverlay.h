@@ -198,7 +198,10 @@ inline void appendProjectConfigOverlay(QVariantMap &overlay,
       continue;
     }
     QString scalar;
-    if (formatProjectConfigScalar(v, scalar) && !scalar.isEmpty())
+    // An explicitly cleared machine script suppresses the preset command.
+    // Omitting the key would restore that command on the next open.
+    if (formatProjectConfigScalar(v, scalar) &&
+        (!scalar.isEmpty() || key.endsWith(QLatin1String("_gcode"))))
       overlay.insert(key, scalar);
   }
 }

@@ -333,22 +333,15 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
     emit gizmoDragEnd();
   resetGizmoDragState();
 
-  // Phase 115 (MEASURE-04): the measure gizmo does not drag the object -- a
-  // left click drives the two-click measure flow (first click sets A, second
-  // sets B). Emit measurePickRequested so the ViewModel runs the stage-2
-  // pick + getFeature + the readout math. Mirrors upstream GLGizmoMeasure
-  // gizmo_event handling LeftDown (the upstream two-click measure flow).
-  if (event->button() == Qt::LeftButton && m_gizmoMode == GizmoMeasure) {
+  // Tool clicks own both ends of the gesture. In particular the second
+  // assembly feature must not collapse the underlying volume selection.
+  if (event->button() == Qt::LeftButton &&
+      (m_gizmoMode == GizmoMeasure || m_gizmoMode == GizmoAssemblyMeasure)) {
+    m_featurePress = true;
+    m_dragButton = Qt::NoButton;
     emitMeasurePickIfActive(event->position(), event->modifiers());
     event->accept();
     return;
-  }
-  // X3: the assembly-measure gizmo (mode 19) ALSO drives the picked-feature
-  // two-click measurement (its readouts re-route to MeasureEngine), but the
-  // click must NOT be swallowed: the same click still toggles the assembly
-  // two-volume selection the overlay anchors on. Emit without accept.
-  if (event->button() == Qt::LeftButton && m_gizmoMode == GizmoAssemblyMeasure) {
-    emitMeasurePickIfActive(event->position(), event->modifiers());
   }
 
   // Phase HOLLOW: a left click in the hollow gizmo places a drain hole at
@@ -430,6 +423,8 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
   // the object so the picked facet's normal faces down (upstream
   // GLGizmoFlatten::on_mouse LeftDown, GLGizmoFlatten.cpp:22-38).
   if (event->button() == Qt::LeftButton && m_gizmoMode == GizmoFlatten) {
+    m_featurePress = true;
+    m_dragButton = Qt::NoButton;
     emitFlattenPickIfActive(event->position(), /*click=*/true);
     event->accept();
     return;
@@ -538,22 +533,7 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
     const ObjectPicking::Hit pressHit = pickHitAt(event->position());
     m_pressPickedSourceObjectIndex = pressHit.sourceObjectIndex;
     m_pressPickedInstanceIndex = pressHit.isValid() ? pressHit.instanceIndex : -1;
-    // SEL-MODIFIERS-RECT (GLCanvas3D.cpp:4135/4152-4168): Ctrl+click toggles
-    // the object, Alt+click picks the volume (part) under the cursor -- both
-    // need the full hit with the volume index, not just the source index.
-    if (m_pressPickedSourceObjectIndex >= 0
-        && (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier))) {
-      const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
-      const float aspect = float(viewSize.width()) / float(viewSize.height());
-      auto [rayOrigin, rayDirection] = GizmoMath::computeRay(
-          float(event->position().x()), float(event->position().y()),
-          viewSize,
-          m_camera.projMatrix(aspect),
-          m_camera.viewMatrix());
-      const ObjectPicking::Hit hit = pickSnapshotRay(rayOrigin, rayDirection);
-      if (hit.isValid())
-        m_pressPickedVolumeIndex = hit.volumeIndex;
-    }
+    m_pressPickedVolumeIndex = pressHit.volumeIndex;
     // CAM-PARITY: a plain left press on an object arms the bed drag-move
     // (upstream GLCanvas3D.cpp:4508-4526 arms m_mouse.drag.move_volume_idx
     // when m_moving_enabled and the press lands inside a volume bbox with no
@@ -813,13 +793,10 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
         // Select the grabbed object first so the move chain (which operates
         // on the primary selection) drives it; a drag past the threshold is
         // not a click, so the release-side click-select stays suppressed.
-        if (m_bedDragSourceIndex != m_selectedSourceObjectIndex) {
+        if (m_pressPickedInstanceIndex >= 0)
+          emit objectPickedInstance(m_bedDragSourceIndex, m_pressPickedInstanceIndex, false, true);
+        else
           emit objectPickedSource(m_bedDragSourceIndex);
-          // PER-INSTANCE-SEL: dragging a specific instance row selects that
-          // row (the move chain then routes deltas to it).
-          if (m_pressPickedInstanceIndex > 0)
-            emit objectPickedInstance(m_bedDragSourceIndex, m_pressPickedInstanceIndex);
-        }
         m_bedDragActive = true;
         emit bedDragMoveBegin();
       }
@@ -965,6 +942,11 @@ void RhiViewport::mouseReleaseEvent(QMouseEvent *event)
     event->accept();
     return;
   }
+  if (event->button() == Qt::LeftButton && m_featurePress) {
+    m_featurePress = false;
+    event->accept();
+    return;
+  }
   // GLGizmoPainterBase::on_mouse consumes both ends of the stroke. Its
   // press did not run object picking, so a generic release would deselect
   // the active instance as though the press hit empty space.
@@ -1080,28 +1062,17 @@ void RhiViewport::mouseReleaseEvent(QMouseEvent *event)
   if (event->button() == Qt::LeftButton && m_pressPickedSourceObjectIndex >= 0) {
     const QPointF releaseDelta = event->position() - m_pressPosition;
     const bool isClick = std::hypot(releaseDelta.x(), releaseDelta.y()) <= 4.0;
-    if (isClick && pickSourceObjectAt(event->position()) == m_pressPickedSourceObjectIndex) {
-      // SEL-MODIFIERS-RECT: Ctrl/Alt clicks route through the modifier-
-      // carrying signal (Ctrl = additive toggle, Alt = part pick); the
-      // no-modifier path keeps emitting objectPickedSource unchanged.
-      // MeshBoolean gizmo picking needs the hit volumeIndex on plain
-      // clicks too (pin GLGizmoMeshBoolean::gizmo_event picks volumes):
-      // route those through the modifier-carrying signal as well.
-      const bool modifierClick = (m_pressModifiers & (Qt::ControlModifier | Qt::AltModifier)) != 0
-          || m_gizmoMode == GizmoMeshBoolean;
-      if (modifierClick) {
+    const auto released = isClick ? pickHitAt(event->position()) : ObjectPicking::Hit{};
+    if (released.sourceObjectIndex == m_pressPickedSourceObjectIndex
+        && released.instanceIndex == m_pressPickedInstanceIndex) {
+      if (m_gizmoMode == GizmoMeshBoolean || (m_pressModifiers & Qt::AltModifier)) {
         emit objectPickedSourceWithModifiers(m_pressPickedSourceObjectIndex,
-                                             m_pressPickedVolumeIndex,
-                                             int(m_pressModifiers));
+                                             m_pressPickedVolumeIndex, int(m_pressModifiers));
+      } else if (m_pressPickedInstanceIndex >= 0) {
+        emit objectPickedInstance(m_pressPickedSourceObjectIndex, m_pressPickedInstanceIndex,
+                                  m_pressModifiers.testFlag(Qt::ControlModifier), false);
       } else {
         emit objectPickedSource(m_pressPickedSourceObjectIndex);
-        // PER-INSTANCE-SEL: report the clicked instance row right after the
-        // legacy object-level signal (instance 0 keeps the object-level
-        // selection path; the QML bridge routes rows > 0 to the instance
-        // selection).
-        if (m_pressPickedInstanceIndex > 0)
-          emit objectPickedInstance(m_pressPickedSourceObjectIndex,
-                                    m_pressPickedInstanceIndex);
       }
     }
   } else if (event->button() == Qt::LeftButton && m_pressPickedSourceObjectIndex < 0) {
@@ -1153,6 +1124,11 @@ bool RhiViewport::activeToolCapturesContextGesture() const
 
 void RhiViewport::mouseUngrabEvent()
 {
+  m_featurePress = false;
+  if (m_bedDragActive)
+    emit bedDragMoveEnd();
+  m_bedDragActive = m_bedDragCandidate = m_bedDragLastWorldValid = false;
+  m_bedDragSourceIndex = -1;
   // A stolen grab (popup opening, item hiding, window losing the pointer)
   // ends event delivery without a release. Leaving the latched drag state
   // would keep the camera orbit/pan (or an active tool) driving from stale
@@ -1224,7 +1200,8 @@ void RhiViewport::hoverMoveEvent(QHoverEvent *event)
   // while a button is held (drag/rect own the stream) or a rect drag runs.
   if (m_gizmoMode == GizmoBrimEars && m_dragButton == Qt::NoButton && !m_rectSelectActive)
     emitBrimEarHoverIfActive(event->position());
-  emitMeasurePickIfActive(event->position(), event->modifiers());
+  if (m_canvasType != CanvasAssembleView)
+    emitMeasurePickIfActive(event->position(), event->modifiers());
   // Phase 240 (GIZ-03): drive the flatten hover highlight on mouse-move
   // (upstream GLGizmoFlatten hover recolors the hovered plane,
   // GLGizmoFlatten.cpp:107).
@@ -1247,9 +1224,8 @@ void RhiViewport::hoverLeaveEvent(QHoverEvent *event)
   m_hoveredGizmoHandle = 0;
   setHoveredSourceObjectIndex(-1);
   // Phase 115 (MEASURE-04): clear the hovered feature when the cursor leaves
-  // the viewport so no stale highlight lingers off-mesh. X3: the assembly
-  // measure gizmo shares the flow.
-  if (m_gizmoMode == GizmoMeasure || m_gizmoMode == GizmoAssemblyMeasure)
+  // the viewport. Assembly retains clicked features while using the panel.
+  if (m_canvasType != CanvasAssembleView && m_gizmoMode == GizmoMeasure)
     emit measureHoverLeft();
   // Phase 240 (GIZ-03): clear the flatten hover highlight when the cursor
   // leaves the viewport (pickedSourceIndex -1 clears it in the ViewModel).
@@ -1422,10 +1398,8 @@ void RhiViewport::emitMeasurePickIfActive(const QPointF &position,
   if (m_gizmoMode != GizmoMeasure && m_gizmoMode != GizmoAssemblyMeasure)
     return;
 
-  // Stage-1: cheap ray->AABB prefilter over the scene vertices. Returns -1
-  // when the ray misses every object's AABB (the ViewModel clears the hover
-  // highlight in that case).
-  const int pickedSourceIndex = pickSourceObjectAt(position);
+  const auto hit = pickHitAt(position);
+  const int pickedSourceIndex = hit.sourceObjectIndex;
   if (pickedSourceIndex < 0) {
     emit measureHoverLeft();
     return;
@@ -1449,7 +1423,7 @@ void RhiViewport::emitMeasurePickIfActive(const QPointF &position,
   // The parameters are named worldOrigin/worldDirection on the signal (not
   // rayOrigin/rayDirection) to keep the literal "ray" out of PreparePage.qml
   // (the rhiViewportSelectionPickingBridgeStaysCppOwned audit forbids it).
-  emit measurePickRequested(rayOrigin, rayDirection, pickedSourceIndex, shiftHeld);
+  emit measurePickRequested(rayOrigin, rayDirection, pickedSourceIndex, shiftHeld, hit.instanceIndex);
 }
 
 // ===========================================================================
@@ -1679,9 +1653,9 @@ void RhiViewport::emitFlattenPickIfActive(const QPointF &position, bool click)
   if (m_gizmoMode != GizmoFlatten)
     return;
 
-  // Stage-1: cheap ray->AABB prefilter (same pickSourceObjectAt the measure
-  // path uses). -1 = miss (hover clears the highlight).
-  const int pickedSourceIndex = pickSourceObjectAt(position);
+  const auto hit = pickHitAt(position);
+  const int pickedSourceIndex = hit.sourceObjectIndex == m_selectedSourceObjectIndex
+      && hit.instanceIndex == std::max(0, m_selectedInstanceIndex) ? hit.sourceObjectIndex : -1;
 
   const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
   if (viewSize.width() <= 1 || viewSize.height() <= 1)

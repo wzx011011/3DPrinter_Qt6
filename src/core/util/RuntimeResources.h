@@ -6,6 +6,10 @@
 
 namespace OWzx
 {
+// Call on the application thread after setting the application identity,
+// before a project or stand-alone G-code processor can launch workers.
+void initializeEnginePaths();
+
 // Resolve engine data and bundled example models from the same deployment.
 // Never use the caller's working directory to locate bundled content.
 inline QDir runtimeResources()

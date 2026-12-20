@@ -238,80 +238,6 @@ void brightenColorHsl(float &r, float &g, float &b, float multiplier)
   b = hueToRgb(h - 1.0f / 3.0f);
 }
 
-void computeAssembleTransforms(
-    const OWzx::SceneSnapshot &snapshot,
-    int canvasType,
-    float explosionRatio,
-    const QHash<int, QMatrix4x4> &assembleTransformBySource,
-    const QHash<int, QVector3D> &assembleOffsetBySource,
-    QVector<QMatrix4x4> &outMatrices)
-{
-  const int batchCount = int(snapshot.batches.size());
-  outMatrices.resize(batchCount);
-  const bool isAssemble = (canvasType == RhiViewport::CanvasAssembleView);
-  const bool applyExplosion = isAssemble && !qFuzzyIsNull(explosionRatio - 1.0f);
-  const bool applyAssemble = isAssemble
-      && (!assembleTransformBySource.isEmpty() || !assembleOffsetBySource.isEmpty());
-
-  QHash<int, PrepareSceneData::ModelBounds> objectBoundsBySource;
-  if (applyExplosion) {
-    objectBoundsBySource.reserve(batchCount * 2);
-    for (const OWzx::SceneBatchSnapshot &b : snapshot.batches) {
-      if (b.sourceObjectIndex < 0 || !b.chunk || b.chunk->isEmpty())
-        continue;
-      auto it = objectBoundsBySource.find(b.sourceObjectIndex);
-      if (it == objectBoundsBySource.end()) {
-        objectBoundsBySource.insert(b.sourceObjectIndex, b.worldBounds);
-      } else {
-        PrepareSceneData::ModelBounds &ub = it.value();
-        ub.minX = std::min(ub.minX, b.worldBounds.minX);
-        ub.minY = std::min(ub.minY, b.worldBounds.minY);
-        ub.minZ = std::min(ub.minZ, b.worldBounds.minZ);
-        ub.maxX = std::max(ub.maxX, b.worldBounds.maxX);
-        ub.maxY = std::max(ub.maxY, b.worldBounds.maxY);
-        ub.maxZ = std::max(ub.maxZ, b.worldBounds.maxZ);
-      }
-    }
-  }
-
-  const float t = explosionRatio - 1.0f;
-  for (int i = 0; i < batchCount; ++i) {
-    const OWzx::SceneBatchSnapshot &b = snapshot.batches.at(i);
-    QMatrix4x4 mat = b.worldTransform;
-    if (applyExplosion && b.sourceObjectIndex >= 0) {
-      const auto obIt = objectBoundsBySource.constFind(b.sourceObjectIndex);
-      if (obIt != objectBoundsBySource.constEnd()) {
-        const PrepareSceneData::ModelBounds &ob = obIt.value();
-        const float offX = ((b.worldBounds.minX + b.worldBounds.maxX) * 0.5f
-                            - (ob.minX + ob.maxX) * 0.5f) * t;
-        const float offY = ((b.worldBounds.minY + b.worldBounds.maxY) * 0.5f
-                            - (ob.minY + ob.maxY) * 0.5f) * t;
-        const float offZ = ((b.worldBounds.minZ + b.worldBounds.maxZ) * 0.5f
-                            - (ob.minZ + ob.maxZ) * 0.5f) * t;
-        if (!qFuzzyIsNull(offX) || !qFuzzyIsNull(offY) || !qFuzzyIsNull(offZ)) {
-          QMatrix4x4 m;
-          m.translate(offX, offY, offZ);
-          mat = m * mat;
-        }
-      }
-    }
-    if (applyAssemble && b.sourceObjectIndex >= 0) {
-      const auto tIt = assembleTransformBySource.constFind(b.sourceObjectIndex);
-      if (tIt != assembleTransformBySource.constEnd()) {
-        mat = tIt.value() * mat;
-      } else {
-        const auto oIt = assembleOffsetBySource.constFind(b.sourceObjectIndex);
-        if (oIt != assembleOffsetBySource.constEnd()) {
-          QMatrix4x4 m;
-          m.translate(oIt.value());
-          mat = m * mat;
-        }
-      }
-    }
-    outMatrices[i] = mat;
-  }
-}
-
 void syncChunkGpuCache(
     QRhi *rhi,
     QRhiResourceUpdateBatch *updates,
@@ -488,13 +414,6 @@ bool RhiViewportRenderer::prepareInstancedModelFrame(QRhiResourceUpdateBatch *up
   syncChunkGpuCache(rhi(), updates, *m_sceneSnapshot, m_chunkGpuCache);
   m_chunkCacheDirty = false;
 
-  QVector<QMatrix4x4> worldMatrices;
-  computeAssembleTransforms(snapshot,
-                            m_canvasType,
-                            m_explosionRatio,
-                            m_assembleTransformBySource,
-                            m_assembleOffsetBySource,
-                            worldMatrices);
 
   std::array<FrustumPlane, 6> frustumPlanes{};
   const bool haveFrustum = extractFrustumPlanes(m_cameraMvp, frustumPlanes);
@@ -518,10 +437,7 @@ bool RhiViewportRenderer::prepareInstancedModelFrame(QRhiResourceUpdateBatch *up
   else
     opaqueCandidates.reserve(batchCount);
 
-  const bool useAssembleBounds = (m_canvasType == RhiViewport::CanvasAssembleView)
-      && (!qFuzzyIsNull(m_explosionRatio - 1.0f)
-          || !m_assembleTransformBySource.isEmpty()
-          || !m_assembleOffsetBySource.isEmpty());
+  const auto selected = effectiveSelectedSourceIndices();
 
   for (int i = 0; i < batchCount; ++i) {
     const OWzx::SceneBatchSnapshot &b = snapshot.batches.at(i);
@@ -539,7 +455,7 @@ bool RhiViewportRenderer::prepareInstancedModelFrame(QRhiResourceUpdateBatch *up
       continue;
 
     const ChunkGpuEntry &gpuEntry = cacheIt->second;
-    const QMatrix4x4 &worldMat = worldMatrices.at(i);
+    const QMatrix4x4 &worldMat = b.worldTransform;
 
     if (m_canvasType == RhiViewport::CanvasPreview) {
       if (b.volumeType != 0)
@@ -597,9 +513,9 @@ bool RhiViewportRenderer::prepareInstancedModelFrame(QRhiResourceUpdateBatch *up
     // selected instance's batches (upstream GLVolume::render_color carries
     // the (object, instance) pair); -1 keeps the object-level brighten.
     if (b.volumeType == 0
-        && effectiveSelectedSourceIndices().contains(b.sourceObjectIndex)
-        && (m_prepareScene.selectedInstanceIndex() < 0
-            || b.instanceIndex == m_prepareScene.selectedInstanceIndex())
+        && selected.contains(b.sourceObjectIndex)
+        && GizmoCenter::matchesInstance(m_selectedInstances, m_prepareScene.selectedInstanceIndex(),
+                                        b.sourceObjectIndex, b.instanceIndex)
         && !(a < 0.1f && r > 0.9f && g > 0.9f && bcol > 0.9f)) {
       brightenColorHsl(r, g, bcol, 1.25f);
       // Keep the alpha untouched (upstream brightens RGB only).
@@ -612,9 +528,7 @@ bool RhiViewportRenderer::prepareInstancedModelFrame(QRhiResourceUpdateBatch *up
       m_shadowDrawGroups.append(shadowStub);
     }
 
-    const PrepareSceneData::ModelBounds bounds = useAssembleBounds
-        ? OWzx::SceneSnapshot::transformBounds(b.chunk->localBounds, worldMat)
-        : b.worldBounds;
+    const auto &bounds = b.worldBounds;
     if (haveFrustum && !aabbInFrustum(frustumPlanes, bounds))
       continue;
 
@@ -958,13 +872,6 @@ void RhiViewportRenderer::prepareInstancedThumbnailInstances(QRhiResourceUpdateB
   }
 
   QVector<QMatrix4x4> worldMatrices;
-  computeAssembleTransforms(snapshot,
-                            m_canvasType,
-                            m_explosionRatio,
-                            m_assembleTransformBySource,
-                            m_assembleOffsetBySource,
-                            worldMatrices);
-
   const int batchCount = int(snapshot.batches.size());
   QVector<SortedModelCandidate> candidates;
   candidates.reserve(batchCount);
@@ -987,7 +894,7 @@ void RhiViewportRenderer::prepareInstancedThumbnailInstances(QRhiResourceUpdateB
 
     SortedModelCandidate cand;
     cand.chunkId = b.chunk->chunkId;
-    std::memcpy(cand.instance.world, worldMatrices.at(i).constData(), 16 * sizeof(float));
+    std::memcpy(cand.instance.world, b.worldTransform.constData(), 16 * sizeof(float));
     if (picking) {
       const quint32 h = quint32(b.sourceObjectIndex) * 2654435761u;
       cand.instance.color[0] = float((h >> 16) & 0xFF) / 255.0f;
@@ -1114,13 +1021,6 @@ void RhiViewportRenderer::renderInstancedGroundShadowMapPass(QRhiCommandBuffer *
     syncChunkGpuCache(rhi(), updates, *m_sceneSnapshot, m_chunkGpuCache);
 
   QVector<QMatrix4x4> worldMatrices;
-  computeAssembleTransforms(snapshot,
-                            m_canvasType,
-                            m_explosionRatio,
-                            m_assembleTransformBySource,
-                            m_assembleOffsetBySource,
-                            worldMatrices);
-
   m_shadowInstances.clear();
   m_shadowDrawGroups.clear();
 
@@ -1153,7 +1053,7 @@ void RhiViewportRenderer::renderInstancedGroundShadowMapPass(QRhiCommandBuffer *
 
     SortedModelCandidate cand;
     cand.chunkId = b.chunk->chunkId;
-    std::memcpy(cand.instance.world, worldMatrices.at(i).constData(), 16 * sizeof(float));
+    std::memcpy(cand.instance.world, b.worldTransform.constData(), 16 * sizeof(float));
     cand.instance.color[0] = r;
     cand.instance.color[1] = g;
     cand.instance.color[2] = bcol;

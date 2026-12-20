@@ -154,16 +154,21 @@ endif()
         src/core/viewmodels/AiMessageDecorate.h
         src/core/services/SliceService.cpp
         src/core/services/SliceService.h
+        src/core/services/SliceDataCache.h
         src/core/services/PreviewRenderPackage.cpp
         src/core/services/PreviewRenderPackage.h
         src/core/services/SliceConfigBuilder.cpp
         src/core/services/SliceConfigBuilder.h
+        src/core/services/FilamentLedger.h
         src/core/services/SliceArtifactExtractor.cpp
         src/core/services/SliceArtifactExtractor.h
         # Multi-nozzle batch A: printer capability snapshot + filament
         # assignment/validation helper (upstream MultiNozzleUtils dialect layer).
         src/core/services/MultiNozzleService.cpp
         src/core/services/MultiNozzleService.h
+        src/core/model/SliceOutputChecks.h
+        src/core/services/ExportDestination.cpp
+        src/core/services/ExportDestination.h
         src/core/services/GCodeExportService.cpp
         src/core/services/GCodeExportService.h
         # Batch 4A: post_process script execution on exported G-code
@@ -228,6 +233,8 @@ endif()
         # 收尾#1: 设备错误码→文案（ws err.errcode 呈现）
         src/core/services/LanErrorCodes.h
         src/core/services/LanErrorCodes.cpp
+        src/core/util/RuntimeResources.cpp
+        src/core/util/RuntimeResources.h
         src/core/services/ProjectService.cpp
         src/core/services/ProjectService.h
         src/core/services/project/ProjectServiceInternal.h
@@ -241,6 +248,10 @@ endif()
         src/core/services/project/ProjectStateFingerprint.cpp
         src/core/services/project/ProjectSnapshotStore.cpp
         src/core/services/project/ProjectIOService.cpp
+        src/core/services/project/ObjColorImport.cpp
+        src/core/services/project/ObjColorImport.h
+        src/core/services/project/ObjColorReader.cpp
+        src/core/services/project/AssemblyTransform.h
         src/core/services/project/ObjectPlacement.cpp
         src/core/services/project/GroupedImport.cpp
         src/core/services/project/BinaryStlFastReader.h
@@ -248,8 +259,11 @@ endif()
         src/core/services/project/Project3mfSidecars.cpp
         src/core/services/project/Project3mfPersistence.cpp
         src/core/services/project/ProjectGcode3mfExport.cpp
+        src/core/services/project/ArchiveTarget.h
         src/core/services/project/ProjectEmbossService.cpp
         src/core/services/project/MeshEditService.cpp
+        src/core/services/project/MeshRepairTransaction.cpp
+        src/core/services/project/MeshRepairTransaction.h
         # 5.2 batch B6: Cut by contour -- PartSelection port as a pure
         # libslic3r-backed unit (split classification + contour map + ray pick).
         src/core/services/project/CutContourSelection.h
@@ -258,6 +272,12 @@ endif()
         # :3448-3472 as pure libslic3r math).
         src/core/services/project/CutGrooveProfile.h
         src/core/services/project/CutGrooveProfile.cpp
+        src/core/services/project/PlateArchiveMembers.h
+        src/core/services/project/PlateContents.h
+        src/core/services/project/PlateContents.cpp
+        src/core/services/project/HistoryIdentity.h
+        src/core/services/project/VolumeRemoval.h
+        src/core/services/project/VolumeRemoval.cpp
         src/core/services/project/PlateLayoutService.cpp
         src/core/services/project/PlateFillBedService.cpp
         src/core/services/project/BrimEarsService.cpp
@@ -317,9 +337,23 @@ endif()
         # wrapper for the Qt UI) + the ConfigViewModel workflow slice.
         src/core/services/MixedFilamentService.cpp
         src/core/services/MixedFilamentService.h
+        src/core/services/MixedSurfaceStudy.cpp
+        src/core/services/MixedSurfaceStudy.h
+        src/core/services/ColorRecipe.cpp
+        src/core/services/ColorRecipe.h
+        src/core/services/ColorRecipe_p.h
+        src/core/services/ColorRecipeCatalog.cpp
+        src/core/services/ColorRecipeModel.cpp
+        src/core/services/ColorSpectrum.cpp
+        src/core/services/ColorSpectrum.h
+        src/core/services/MixedFilamentTranslations.h
         src/core/services/VariableLayerHeightService.cpp
         src/core/services/VariableLayerHeightService.h
         src/core/viewmodels/ConfigMixedFilament.cpp
+        src/core/viewmodels/MixedFilamentStudy.cpp
+        src/core/viewmodels/MixedFilamentEditor.cpp
+        src/core/viewmodels/MixedFilamentEditor.h
+        src/core/viewmodels/MixedFilamentPalette.cpp
         src/core/viewmodels/ConfigPrinterCreation.cpp
         src/core/viewmodels/ConfigPresetTransfer.cpp
         src/core/viewmodels/ConfigFilamentCreation.cpp
@@ -329,6 +363,7 @@ endif()
         src/core/services/UndoRedoManager.cpp
         src/core/services/UndoRedoManager.h
         src/core/services/UndoCommands.cpp
+        src/core/services/project/LayerInstructionsCommand.h
         src/core/services/project/ModelImportCommand.cpp
         src/core/services/UndoCommands.h
         src/core/services/NetworkService.cpp
@@ -390,6 +425,7 @@ endif()
         src/core/rendering/PaintSection.h
         src/core/rendering/PaintEngine.cpp
         src/core/rendering/PaintEngine.h
+        src/core/rendering/PaintOverlayBuilder.h
         src/core/model/PartPlate.cpp
         src/core/model/PartPlate.h
         src/core/model/PartPlateList.cpp
@@ -409,6 +445,7 @@ endif()
         src/core/viewmodels/editor/EditorTransformTargets.h
         src/core/viewmodels/editor/EditorTransformPanelValues.cpp
         src/core/viewmodels/editor/EditorMeshTools.cpp
+        src/core/viewmodels/editor/EditorMeshRepair.cpp
         # 5.2 batches B4/B5: connector per-pin select/delete/bulk edit +
         # non-manifold prompt / real ModelVolume::repair flow (PHASE-E-SIZE
         # slice out of EditorMeshTools/EditorTransformGizmo).
@@ -422,6 +459,8 @@ endif()
         src/core/viewmodels/editor/EditorSceneSelection.cpp
         src/core/viewmodels/editor/EditorInstanceSelection.cpp
         src/core/viewmodels/editor/EditorObjectActions.cpp
+        src/core/viewmodels/editor/EditorObjColor.cpp
+        src/core/viewmodels/editor/EditorMixedFilament.cpp
         src/core/viewmodels/editor/EditorAssembleActions.cpp
         src/core/viewmodels/editor/EditorCloneActions.cpp
         src/core/viewmodels/editor/EditorPlateCoordinator.cpp
@@ -484,6 +523,7 @@ endif()
         src/qml_gui/Renderer/passes/TextureDisplacementPass.cpp
         src/qml_gui/Renderer/passes/InstancedModelPass.cpp
         src/qml_gui/Renderer/passes/GCodeToolpathPass.cpp
+        src/qml_gui/Renderer/passes/GCodeToolpathPass.h
         src/qml_gui/Renderer/passes/GizmoPass.cpp
         src/qml_gui/Renderer/passes/OverlayPass.cpp
         src/core/rendering/PrepareSceneData.cpp
@@ -498,6 +538,7 @@ endif()
         src/core/rendering/BedSurfaceLayout.h
         src/core/rendering/MeshLodBuilder.cpp
         src/core/rendering/MeshLodBuilder.h
+        src/core/services/PreviewExtruderColor.cpp
         src/core/rendering/SceneRenderStore.cpp
         src/core/rendering/SceneRenderStore.h
         src/core/rendering/PreviewToolpathGeometry.cpp
@@ -595,6 +636,9 @@ endif()
     target_sources(owzx_app_core PRIVATE
         src/core/services/CadParametricService.h
         src/core/services/CadParametricService.cpp
+        src/core/services/CadArchiveBindings.h
+        src/core/viewmodels/editor/CadTimelinePreview.h
+        src/core/viewmodels/editor/CadTimelinePreview.cpp
         # CAD sandbox subprocess layer + .3mf parametric-CAD persistence
         # (extracted from CadParametricService.cpp; service stays the sole
         # public entry point, header unchanged).
@@ -608,12 +652,34 @@ endif()
         src/core/services/VibePartEdit.cpp
         src/core/services/VibeContact.cpp
         src/core/services/VibeSurface.cpp
+        src/core/services/VibeCodex.cpp
+        src/core/services/VibeVision.cpp
+        src/core/services/VibeVision.h
+        src/core/services/VibeSegmentation.cpp
+        src/core/services/VibeMeshRepair.cpp
+        src/core/services/VibeMeshRepair.h
+        src/core/services/VibeSemantic.cpp
+        src/core/services/VibePose.cpp
+        src/core/services/VibePoseBend.cpp
+        src/core/services/VibePoseBend.h
+        src/core/services/VibeQuality.cpp
+        src/core/services/VibeQualityContacts.h
+        src/core/services/VibeQuality.h
+        src/core/services/VibePose.h
+        src/core/services/VibeSemanticGeometry.h
+        src/core/viewmodels/Vibe3DGuidance.cpp
+        src/core/viewmodels/Vibe3DReview.cpp
+        src/core/services/VibeSegmentation.h
+        src/core/services/VibeReconstruction.cpp
+        src/core/services/VibeReconstruction.h
+        src/core/viewmodels/Vibe3DCreation.cpp
         src/core/services/VibeSculpt.cpp
         src/core/services/CadQuadViewRenderer.h
         src/core/services/CadQuadViewRenderer.cpp
         src/core/ai/AppToolRegistry.h
         src/core/ai/AppToolRegistry.cpp
         src/core/ai/AiToolHelpers.h
+        src/core/ai/AiToolPolicy.h
         src/core/ai/AiSceneTools.cpp
         src/core/ai/AiPresetSliceTools.cpp
         src/core/ai/AiCadTools.cpp
@@ -645,6 +711,9 @@ endif()
         src/core/services/doctor/SliceDoctorController.h
         src/core/services/doctor/SliceDoctorController.cpp
     )
+    if(NOT WIN32)
+        set_source_files_properties(src/core/services/VibeReconstruction.cpp PROPERTIES COMPILE_DEFINITIONS "OWZX_VIBE_RUNNER=\"${CMAKE_CURRENT_SOURCE_DIR}/scripts/cad/vibe_reconstruct.py\"")
+    endif()
     # resolveRelativeCadAsset() (OWZX_CAD_SOURCE_DIR fallback) lives in
     # CadSandboxRunner.cpp, so the source-tree override applies there too.
     set_source_files_properties(src/core/services/CadParametricService.cpp
@@ -829,7 +898,9 @@ endif()
             MACOSX_BUNDLE_ICON_FILE "EmberSlice.icns"
             MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/resources/branding/Info.plist.in"
         )
-        target_sources(OWzxSlicer PRIVATE "${OWZX_APP_ICON}")
+        target_sources(OWzxSlicer PRIVATE "${OWZX_APP_ICON}" scripts/cad/vibe_reconstruct.py)
+        set_source_files_properties(scripts/cad/vibe_reconstruct.py PROPERTIES
+            MACOSX_PACKAGE_LOCATION "Resources/scripts/cad")
         set_source_files_properties("${OWZX_APP_ICON}" PROPERTIES
             MACOSX_PACKAGE_LOCATION "Resources")
     endif()
@@ -857,6 +928,7 @@ endif()
     # Use the same compiled shaders in the app and the native window tests.
     # An object library keeps the resource initializers in both executables.
     add_library(owzx_viewport_shaders OBJECT)
+    target_sources(owzx_viewport_shaders PRIVATE src/qml_gui/Renderer/shaders/gcode_common.vert)
     target_link_libraries(owzx_viewport_shaders PRIVATE Qt6::Core)
     target_link_libraries(OWzxSlicer PRIVATE owzx_viewport_shaders)
     qt_add_shaders(owzx_viewport_shaders "rhi_viewport_shaders"
@@ -874,6 +946,7 @@ endif()
             src/qml_gui/Renderer/shaders/model_lit.frag
             src/qml_gui/Renderer/shaders/nozzle_marker.vert
             src/qml_gui/Renderer/shaders/model_p3.vert
+            src/qml_gui/Renderer/shaders/paint_instanced.vert
             src/qml_gui/Renderer/shaders/model_p3.frag
             src/qml_gui/Renderer/shaders/model_p3i.vert
             src/qml_gui/Renderer/shaders/model_p3i.frag
@@ -1014,14 +1087,32 @@ endif()
     if(CMAKE_CONFIGURATION_TYPES)
         string(APPEND _runtime_dir "/$<CONFIG>")
     endif()
+    set(_mixing_assets
+        "${OWZX_UPSTREAM_ROOT}/resources/filament_mixing/standard_color_recipes.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/filament_mixing/base_color_spectra.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/filament_mixing/cie_d65_1931_2deg.csv"
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/filament_mixing/SOURCES.md")
     add_custom_target(owzx_engine_metadata
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_runtime_dir}/resources/filament_mixing"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${_mixing_assets} "${_runtime_dir}/resources/filament_mixing"
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${OWZX_UPSTREAM_ROOT}/resources/info" "${_runtime_dir}/resources/info"
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${OWZX_UPSTREAM_ROOT}/resources/handy_models" "${_runtime_dir}/resources/handy_models"
         VERBATIM)
+    if(WIN32)
+        # Development builds and installed binaries use the same resource path.
+        add_custom_command(TARGET owzx_engine_metadata POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_runtime_dir}/resources/scripts/cad"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/cad/vibe_reconstruct.py"
+                "${_runtime_dir}/resources/scripts/cad/vibe_reconstruct.py"
+            VERBATIM)
+    endif()
     add_dependencies(owzx_app_core owzx_engine_metadata)
     if(APPLE)
+        set_property(TARGET OWzxSlicer APPEND PROPERTY LINK_DEPENDS ${_mixing_assets})
         add_custom_command(TARGET OWzxSlicer POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${OWZX_UPSTREAM_ROOT}/resources/info"
@@ -1029,6 +1120,9 @@ endif()
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${OWZX_UPSTREAM_ROOT}/resources/handy_models"
                 "$<TARGET_FILE_DIR:OWzxSlicer>/resources/handy_models"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:OWzxSlicer>/resources/filament_mixing"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                ${_mixing_assets} "$<TARGET_FILE_DIR:OWzxSlicer>/resources/filament_mixing"
             VERBATIM)
     endif()
 
@@ -1122,6 +1216,39 @@ if(BUILD_TESTING)
         ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
+    # Real archive round trips and asynchronous GUI project transactions.
+    qt_add_executable(ProjectIdentityTests tests/ProjectIdentityTests.cpp
+        src/qml_gui/qml_assets.qrc
+    )
+    target_link_libraries(ProjectIdentityTests PRIVATE owzx_app_core owzx_qml
+        Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::OpenGL Qt6::Concurrent Qt6::Network Qt6::Test
+    )
+    if(MSVC)
+        target_link_options(ProjectIdentityTests PRIVATE /FORCE:MULTIPLE)
+    else()
+        target_link_options(ProjectIdentityTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+    endif()
+    add_test(NAME ProjectIdentityTests COMMAND ProjectIdentityTests)
+    set_tests_properties(ProjectIdentityTests PROPERTIES
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+    )
+
+    qt_add_executable(ProjectDirtyStateTests tests/ProjectDirtyStateTests.cpp
+        src/qml_gui/qml_assets.qrc
+    )
+    target_link_libraries(ProjectDirtyStateTests PRIVATE owzx_app_core owzx_qml
+        Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::OpenGL Qt6::Concurrent Qt6::Network Qt6::Test
+    )
+    if(MSVC)
+        target_link_options(ProjectDirtyStateTests PRIVATE /FORCE:MULTIPLE)
+    else()
+        target_link_options(ProjectDirtyStateTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+    endif()
+    add_test(NAME ProjectDirtyStateTests COMMAND ProjectDirtyStateTests)
+    set_tests_properties(ProjectDirtyStateTests PROPERTIES
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+    )
+
     # PA pattern auto-split regression (upstream Plater::_calib_pa_pattern):
     # real multi-plate calibration slices through the production
     # CalibrationService entry, the single-plate counter-proof, exclusion
@@ -1140,6 +1267,34 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME PaPatternMultiPlateTests COMMAND PaPatternMultiPlateTests)
     set_tests_properties(PaPatternMultiPlateTests PROPERTIES
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+    )
+
+    qt_add_executable(PresetWriteConflictTests tests/PresetWriteConflictTests.cpp)
+    target_link_libraries(PresetWriteConflictTests PRIVATE owzx_app_core Qt6::Core Qt6::Gui Qt6::Test)
+    if(MSVC)
+        target_link_options(PresetWriteConflictTests PRIVATE /FORCE:MULTIPLE)
+    else()
+        target_link_options(PresetWriteConflictTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+    endif()
+    add_test(NAME PresetWriteConflictTests COMMAND PresetWriteConflictTests)
+    set_tests_properties(PresetWriteConflictTests PROPERTIES
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+    )
+
+    qt_add_executable(MeshRepairTransactionTests tests/MeshRepairTransactionTests.cpp
+        src/qml_gui/qml_assets.qrc
+    )
+    target_link_libraries(MeshRepairTransactionTests PRIVATE owzx_app_core owzx_qml
+        Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::OpenGL Qt6::Concurrent Qt6::Network Qt6::Test
+    )
+    if(MSVC)
+        target_link_options(MeshRepairTransactionTests PRIVATE /FORCE:MULTIPLE)
+    else()
+        target_link_options(MeshRepairTransactionTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+    endif()
+    add_test(NAME MeshRepairTransactionTests COMMAND MeshRepairTransactionTests)
+    set_tests_properties(MeshRepairTransactionTests PROPERTIES
         ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
@@ -1163,6 +1318,22 @@ if(BUILD_TESTING)
     set_tests_properties(ServiceSeamTests PROPERTIES
         ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
+
+    foreach(mix_suite IN ITEMS ColorRecipeTests ObjColorMappingTests MixedFilamentArchiveTests
+                               MixedPreviewToolTests PreviewColorEventTests)
+        qt_add_executable(${mix_suite} tests/${mix_suite}.cpp)
+        target_link_libraries(${mix_suite} PRIVATE owzx_app_core Qt6::Test)
+        target_compile_definitions(${mix_suite} PRIVATE QT_TESTCASE_SOURCEDIR="${CMAKE_SOURCE_DIR}")
+        if(MSVC)
+            target_link_options(${mix_suite} PRIVATE /FORCE:MULTIPLE)
+        else()
+            target_link_options(${mix_suite} PRIVATE ${OWZX_ALLOW_MULTIDEF})
+        endif()
+        add_test(NAME ${mix_suite} COMMAND ${mix_suite})
+        set_tests_properties(${mix_suite} PROPERTIES
+            ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+            TIMEOUT 300)
+    endforeach()
 
     # 创想云配置层与 HTTP 封装单测（feature/cloud-model-library M1）：
     # 端点矩阵/请求头协议/语言索引/UA/DUID 离线断言 +
@@ -1269,6 +1440,22 @@ if(BUILD_TESTING)
         ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
+    # Isolated tool permissions and real CAD sandbox/lifetime checks.
+    qt_add_executable(AiToolSafetyTests tests/AiToolSafetyTests.cpp)
+    target_link_libraries(AiToolSafetyTests PRIVATE owzx_app_core
+        Qt6::Concurrent Qt6::Network Qt6::Test
+    )
+    if(MSVC)
+        target_link_options(AiToolSafetyTests PRIVATE /FORCE:MULTIPLE)
+    else()
+        target_link_options(AiToolSafetyTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+    endif()
+    add_test(NAME AiToolSafetyTests COMMAND AiToolSafetyTests)
+    set_tests_properties(AiToolSafetyTests PROPERTIES
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+        TIMEOUT 300
+    )
+
     # AI 控制面回归（OWzx-only，docs/ai-control.md）：headless 服务栈 +
     # AppToolRegistry + McpHttpServer（本地 socket 全链路）。
     qt_add_executable(AppToolTests tests/AppToolTests.cpp)
@@ -1289,6 +1476,57 @@ if(BUILD_TESTING)
         TIMEOUT 120
     )
 
+    qt_add_executable(SliceFailureLifecycleTests tests/SliceFailureLifecycleTests.cpp)
+    target_link_libraries(SliceFailureLifecycleTests PRIVATE owzx_app_core
+        Qt6::Concurrent Qt6::Network Qt6::Test
+    )
+    if(MSVC)
+        target_link_options(SliceFailureLifecycleTests PRIVATE /FORCE:MULTIPLE)
+    else()
+        target_link_options(SliceFailureLifecycleTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+    endif()
+    add_test(NAME SliceFailureLifecycleTests COMMAND SliceFailureLifecycleTests)
+    set_tests_properties(SliceFailureLifecycleTests PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+        TIMEOUT 300
+    )
+
+    qt_add_executable(SliceFreshnessTests tests/SliceFreshnessTests.cpp)
+    target_link_libraries(SliceFreshnessTests PRIVATE owzx_app_core owzx_qml
+        Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::OpenGL Qt6::Concurrent Qt6::Network Qt6::Test
+    )
+    target_compile_definitions(SliceFreshnessTests PRIVATE
+        QT_TESTCASE_SOURCEDIR="${CMAKE_SOURCE_DIR}"
+    )
+    if(MSVC)
+        target_link_options(SliceFreshnessTests PRIVATE /FORCE:MULTIPLE)
+    else()
+        target_link_options(SliceFreshnessTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+    endif()
+    add_test(NAME SliceFreshnessTests COMMAND SliceFreshnessTests)
+    set_tests_properties(SliceFreshnessTests PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+        TIMEOUT 600
+    )
+
+    qt_add_executable(SliceExportSafetyTests tests/SliceExportSafetyTests.cpp)
+    target_link_libraries(SliceExportSafetyTests PRIVATE owzx_app_core
+        Qt6::Concurrent Qt6::Network Qt6::Test
+    )
+    target_compile_definitions(SliceExportSafetyTests PRIVATE
+        QT_TESTCASE_SOURCEDIR="${CMAKE_SOURCE_DIR}"
+    )
+    if(MSVC)
+        target_link_options(SliceExportSafetyTests PRIVATE /FORCE:MULTIPLE)
+    else()
+        target_link_options(SliceExportSafetyTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+    endif()
+    add_test(NAME SliceExportSafetyTests COMMAND SliceExportSafetyTests)
+    set_tests_properties(SliceExportSafetyTests PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+        TIMEOUT 600
+    )
+
     qt_add_executable(VibeGeometryTests tests/VibeGeometryTests.cpp)
     target_link_libraries(VibeGeometryTests PRIVATE owzx_app_core
         Qt6::Concurrent Qt6::Network Qt6::Test
@@ -1306,6 +1544,26 @@ if(BUILD_TESTING)
         ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
         TIMEOUT 120
     )
+
+    foreach(vibe_suite IN ITEMS VibeVisionTests VibePoseTests VibeSemanticTests)
+        qt_add_executable(${vibe_suite} tests/${vibe_suite}.cpp)
+        target_link_libraries(${vibe_suite} PRIVATE owzx_app_core
+            Qt6::Concurrent Qt6::Network Qt6::Test
+        )
+        target_compile_definitions(${vibe_suite} PRIVATE
+            QT_TESTCASE_SOURCEDIR="${CMAKE_SOURCE_DIR}"
+        )
+        if(MSVC)
+            target_link_options(${vibe_suite} PRIVATE /FORCE:MULTIPLE)
+        else()
+            target_link_options(${vibe_suite} PRIVATE ${OWZX_ALLOW_MULTIDEF})
+        endif()
+        add_test(NAME ${vibe_suite} COMMAND ${vibe_suite})
+        set_tests_properties(${vibe_suite} PROPERTIES
+            ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+            TIMEOUT 120
+        )
+    endforeach()
 
     qt_add_executable(QmlUiAuditTests tests/QmlUiAuditTests.cpp)
     target_link_libraries(QmlUiAuditTests PRIVATE Qt6::Test)
@@ -1366,6 +1624,9 @@ if(BUILD_TESTING)
     # contracts (no OS-specific font baseline drift) and optionally dumps real
     # grabWindow() PNGs when OWZX_UI_SHOTS_DIR is set.
     qt_add_executable(QmlInteractiveUiTests tests/QmlInteractiveUiTests.cpp
+        tests/VibePoseDepthTests.cpp
+        tests/VibePoseFixture.h
+        tests/VibePlacementTests.cpp
         src/qml_gui/qml_assets.qrc
         src/qml_gui/qml_web.qrc
     )
@@ -1385,6 +1646,32 @@ if(BUILD_TESTING)
         ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
         TIMEOUT 300
     )
+
+    # The production build123d sandbox requires macOS process isolation.
+    if(APPLE)
+        qt_add_executable(CadEditPersistenceTests tests/CadEditPersistenceTests.cpp)
+        target_link_libraries(CadEditPersistenceTests PRIVATE owzx_app_core
+            Qt6::Concurrent Qt6::Network Qt6::Test miniz_from_source)
+        target_link_options(CadEditPersistenceTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+        add_test(NAME CadEditPersistenceTests COMMAND CadEditPersistenceTests)
+        set_tests_properties(CadEditPersistenceTests PROPERTIES
+            ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+            TIMEOUT 360)
+        qt_add_executable(CadCardInteractionTests tests/CadCardInteractionTests.cpp
+            src/qml_gui/qml_assets.qrc
+            src/qml_gui/qml_web.qrc
+        )
+        target_link_libraries(CadCardInteractionTests PRIVATE
+            owzx_app_core owzx_qml owzx_viewport_shaders
+            Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::OpenGL Qt6::Concurrent Qt6::Network Qt6::Test
+        )
+        target_link_options(CadCardInteractionTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+        add_test(NAME CadCardInteractionTests COMMAND CadCardInteractionTests)
+        set_tests_properties(CadCardInteractionTests PROPERTIES
+            ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+            TIMEOUT 300
+        )
+    endif()
 
     # X4 (audit 2026-10-10 ④): visual regression suite — the first automated
     # visual-truth gate. Renders the key pages at a fixed 1440x900 viewport
@@ -1443,6 +1730,7 @@ if(BUILD_TESTING)
         src/core/rendering/BedSurfaceLayout.h
         src/core/rendering/MeshLodBuilder.cpp
         src/core/rendering/MeshLodBuilder.h
+        src/core/services/PreviewExtruderColor.cpp
         src/core/rendering/SceneRenderStore.cpp
         src/core/rendering/SceneRenderStore.h
         # PICK-BVH: PrepareSceneData.cpp references the lazy raycaster.
@@ -1601,6 +1889,7 @@ if(BUILD_TESTING)
         src/core/rendering/SmoothNormals.h
         src/core/rendering/MeshLodBuilder.cpp
         src/core/rendering/MeshLodBuilder.h
+        src/core/services/PreviewExtruderColor.cpp
         src/core/rendering/SceneRenderStore.cpp
         src/core/rendering/SceneRenderStore.h
         src/core/rendering/ViewportContextHit.h
@@ -1614,7 +1903,9 @@ if(BUILD_TESTING)
         ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
-    qt_add_executable(ViewportContextMenuTests tests/ViewportContextMenuTests.cpp)
+    qt_add_executable(ViewportContextMenuTests tests/ViewportContextMenuTests.cpp
+        src/qml_gui/qml_assets.qrc
+    )
     target_link_libraries(ViewportContextMenuTests PRIVATE owzx_app_core
         Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::OpenGL Qt6::Test
     )
@@ -1662,7 +1953,7 @@ if(BUILD_TESTING)
     # after slot edits; for incremental builds delete
     # build/PreviewToolpathGeometryTests_autogen/timestamp.
     qt_add_executable(PreviewToolpathGeometryTests tests/PreviewToolpathGeometryTests.cpp)
-    target_link_libraries(PreviewToolpathGeometryTests PRIVATE owzx_app_core
+    target_link_libraries(PreviewToolpathGeometryTests PRIVATE owzx_app_core owzx_viewport_shaders
         Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::OpenGL Qt6::Concurrent Qt6::Network Qt6::Test
     )
     if(MSVC)
@@ -1695,6 +1986,20 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME PartPlateTests COMMAND PartPlateTests)
     set_tests_properties(PartPlateTests PROPERTIES
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+    )
+
+    qt_add_executable(EditHistoryIntegrityTests tests/EditHistoryIntegrityTests.cpp)
+    target_link_libraries(EditHistoryIntegrityTests PRIVATE owzx_app_core
+        Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::OpenGL Qt6::Concurrent Qt6::Network Qt6::Test
+    )
+    if(MSVC)
+        target_link_options(EditHistoryIntegrityTests PRIVATE /FORCE:MULTIPLE /SUBSYSTEM:CONSOLE)
+    else()
+        target_link_options(EditHistoryIntegrityTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+    endif()
+    add_test(NAME EditHistoryIntegrityTests COMMAND EditHistoryIntegrityTests)
+    set_tests_properties(EditHistoryIntegrityTests PROPERTIES
         ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
     )
 
@@ -1743,6 +2048,7 @@ if(BUILD_TESTING)
         src/core/rendering/SmoothNormals.h
         src/core/rendering/MeshLodBuilder.cpp
         src/core/rendering/MeshLodBuilder.h
+        src/core/services/PreviewExtruderColor.cpp
         src/core/rendering/SceneRenderStore.cpp
         src/core/rendering/SceneRenderStore.h
         # PICK-BVH: PrepareSceneData.cpp references the lazy raycaster (same
@@ -1884,8 +2190,11 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/rendering/SmoothNormals.h
         src/core/rendering/MeshLodBuilder.cpp
         src/core/rendering/MeshLodBuilder.h
+        src/core/services/PreviewExtruderColor.cpp
         src/core/rendering/SceneRenderStore.cpp
         src/core/rendering/SceneRenderStore.h
+        src/core/util/RuntimeResources.cpp
+        src/core/util/RuntimeResources.h
         src/core/services/ProjectService.cpp
         src/core/services/ProjectService.h
         src/core/services/project/ProjectServiceInternal.h
@@ -1900,6 +2209,10 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/project/ProjectStateFingerprint.cpp
         src/core/services/project/ProjectSnapshotStore.cpp
         src/core/services/project/ProjectIOService.cpp
+        src/core/services/project/ObjColorImport.cpp
+        src/core/services/project/ObjColorImport.h
+        src/core/services/project/ObjColorReader.cpp
+        src/core/services/project/AssemblyTransform.h
         src/core/services/project/ObjectPlacement.cpp
         src/core/services/project/GroupedImport.cpp
         src/core/services/project/BinaryStlFastReader.h
@@ -1907,8 +2220,11 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/project/Project3mfSidecars.cpp
         src/core/services/project/Project3mfPersistence.cpp
         src/core/services/project/ProjectGcode3mfExport.cpp
+        src/core/services/project/ArchiveTarget.h
         src/core/services/project/ProjectEmbossService.cpp
         src/core/services/project/MeshEditService.cpp
+        src/core/services/project/MeshRepairTransaction.cpp
+        src/core/services/project/MeshRepairTransaction.h
         # 5.2 batch B6: Cut by contour -- PartSelection port as a pure
         # libslic3r-backed unit (split classification + contour map + ray pick).
         src/core/services/project/CutContourSelection.h
@@ -1917,6 +2233,12 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         # :3448-3472 as pure libslic3r math).
         src/core/services/project/CutGrooveProfile.h
         src/core/services/project/CutGrooveProfile.cpp
+        src/core/services/project/PlateArchiveMembers.h
+        src/core/services/project/PlateContents.h
+        src/core/services/project/PlateContents.cpp
+        src/core/services/project/HistoryIdentity.h
+        src/core/services/project/VolumeRemoval.h
+        src/core/services/project/VolumeRemoval.cpp
         src/core/services/project/PlateLayoutService.cpp
         src/core/services/project/PlateFillBedService.cpp
         src/core/services/project/BrimEarsService.cpp
@@ -1926,6 +2248,7 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/StepMeshPrompt.h
         src/core/services/SliceService.cpp
         src/core/services/SliceService.h
+        src/core/services/SliceDataCache.h
         src/core/services/PreviewRenderPackage.cpp
         src/core/services/PreviewRenderPackage.h
         src/core/services/SliceConfigBuilder.cpp
@@ -1936,8 +2259,12 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/BeltCalibration.h
         src/core/services/CalibrationSliceOverlay.cpp
         src/core/services/CalibrationSliceOverlay.h
+        src/core/services/FilamentLedger.h
         src/core/services/SliceArtifactExtractor.cpp
         src/core/services/SliceArtifactExtractor.h
+        src/core/model/SliceOutputChecks.h
+        src/core/services/ExportDestination.cpp
+        src/core/services/ExportDestination.h
         src/core/services/GCodeExportService.cpp
         src/core/services/GCodeExportService.h
         src/core/services/GCodePostProcessor.cpp
@@ -1950,6 +2277,8 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/OrcaPresetWriter.h
         src/core/services/OrcaPresetWriter.cpp
         src/core/services/PresetService.h
+        src/core/services/CadArchiveBindings.h
+        src/core/services/CadArchiveBindings.cpp
         src/cli/CliRunner.cpp
         src/cli/CliSettings.cpp
         src/cli/CliRunner.h
@@ -2043,7 +2372,16 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         target_compile_definitions(CliTests PRIVATE
             QT_TESTCASE_SOURCEDIR="${CMAKE_SOURCE_DIR}"
         )
+        if(TARGET CadEditPersistenceTests)
+            add_dependencies(CadEditPersistenceTests owzx-cli)
+            target_compile_definitions(CadEditPersistenceTests PRIVATE
+                OWZX_CAD_TEST_CLI="$<TARGET_FILE:owzx-cli>")
+        endif()
         add_dependencies(CliTests owzx-cli)
+        if(TARGET SliceExportSafetyTests)
+            add_dependencies(SliceExportSafetyTests owzx-cli)
+            target_compile_definitions(SliceExportSafetyTests PRIVATE OWZX_TEST_CLI)
+        endif()
         add_test(NAME CliTests COMMAND CliTests)
         set_tests_properties(CliTests PROPERTIES
             ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
@@ -2070,6 +2408,9 @@ endif()
 
 # I2 -- i18n 翻译文件
 set(owzx_translation_targets OWzxSlicer)
+if(TARGET E2EWorkflowTests)
+    list(APPEND owzx_translation_targets E2EWorkflowTests)
+endif()
 if(TARGET QmlInteractiveUiTests)
     list(APPEND owzx_translation_targets QmlInteractiveUiTests)
 endif()

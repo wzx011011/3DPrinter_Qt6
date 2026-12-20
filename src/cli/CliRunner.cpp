@@ -1,5 +1,6 @@
 ﻿#include "CliRunner.h"
 #include "core/util/ExportFile.h"
+#include "core/services/CadArchiveBindings.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
 #include "core/services/SliceConfigBuilder.h"
@@ -726,8 +727,8 @@ int CliRunner::runExports(const QHash<int, QString> &slicedGcodes)
         for (auto &info : sliceInfoByPlate)
             info.postProcessScripts.clear();
         for (auto it = slicedGcodes.constBegin(); it != slicedGcodes.constEnd(); ++it) {
-            const QString dest = exportGcode3mfDir_ + QStringLiteral("/")
-                                 + baseName + QStringLiteral("_plate%1.gcode.3mf").arg(it.key() + 1);
+            const QString dest = OWzx::availableExportPath(QDir(exportGcode3mfDir_),
+                baseName + QStringLiteral("_plate%1").arg(it.key() + 1), QStringLiteral(".gcode.3mf"));
             if (!projectService_->exportGcode3mf(it.key(), dest, it.value(),
                                                  sliceInfoByPlate)) {
                 QTextStream err(stderr);
@@ -797,6 +798,8 @@ int CliRunner::loadAndPrintInfo()
             err << "\n";
             return CLI_DATA_FILE_ERROR;
         }
+        if (!export3mfPath_.isEmpty() && !projectService_->lastImportMergedIntoScene())
+            OWzx::CadArchiveBindings::attachForExport(*projectService_, fi.absoluteFilePath());
     }
 
     if (!quiet_) {
@@ -859,8 +862,7 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
         return CLI_SLICING_ERROR;
     }
 
-    if (!loadSlicedataDir_.isEmpty())
-        sliceService_->setLoadCachedDataDir(loadSlicedataDir_);
+    sliceService_->setLoadCachedDataDir(loadSlicedataDir_);
     // export_cached_data creates only the per-plate leaf directory.
     if (!exportSlicedataDir_.isEmpty())
         QDir().mkpath(exportSlicedataDir_);
@@ -897,6 +899,13 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
             sliceExitCode = CLI_SUCCESS;
             if (!quiet_) {
                 QTextStream out(stdout);
+                if (!loadSlicedataDir_.isEmpty()) {
+                    const auto steps = sliceService_->plateStepTimeline(plate);
+                    const bool hit = std::any_of(steps.begin(), steps.end(), [](const auto &step) {
+                        return step.key == QStringLiteral("cache_hit");
+                    });
+                    out << (hit ? "Verified cached layers" : "Cached slice data not usable — slicing normally") << "\n";
+                }
                 out << "Slice complete: " << estimatedTime << "\n";
                 out << "  Weight: " << sliceService_->resultWeightLabel() << "\n";
                 out << "  Filament: " << sliceService_->resultFilamentLabel() << "\n";
@@ -944,17 +953,20 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
             return sliceExitCode;
         }
 
-        // Export G-code to output directory (plate-labeled name when multi-plate)
-        const QString gcodeSrc = sliceService_->outputPath();
-        if (gcodeSrc.isEmpty()) {
+        const QString blocked = sliceService_->exportBlockReason(plate);
+        if (!blocked.isEmpty()) {
             QTextStream err(stderr);
-            err << "Error: no G-code output from slice\n";
+            err << "Error: plate " << (plate + 1) << ": " << blocked << "\n";
             return CLI_SLICING_ERROR;
         }
+    }
+
+    // Check every requested plate before publishing the first file.
+    for (int plate : plateQueue) {
         const QString fileName = sliceService_->defaultExportGCodeFileName(plate);
         const QString gcodeDest = OWzx::availableExportPath(
             QDir(outDir), QFileInfo(fileName).completeBaseName(), QStringLiteral(".gcode"));
-        // exportNewGCodeToPath() can fail synchronously (emitting exportFailed
+        // exportNewPlateGCodeToPath() can fail synchronously (emitting exportFailed
         // and returning false) or complete asynchronously on a worker thread.
         bool exportDone = false;
         int exportExitCode = CLI_SLICING_ERROR;
@@ -977,7 +989,7 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
             if (exportLoop.isRunning())
                 exportLoop.quit();
         });
-        const bool exportStarted = sliceService_->exportNewGCodeToPath(gcodeDest);
+        const bool exportStarted = sliceService_->exportNewPlateGCodeToPath(plate, gcodeDest);
         if (!exportStarted) {
             if (!exportDone)
                 exportError = sliceService_->statusLabel();
@@ -1008,7 +1020,6 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
                 + QString::number(plate + 1);
             QString cacheError;
             if (!sliceService_->exportPlateCachedData(plate, plateDir, cacheError)) {
-                QDir(plateDir).removeRecursively();
                 QTextStream err(stderr);
                 err << "Error: --export-slicedata failed for plate " << (plate + 1)
                     << ": " << cacheError << "\n";

@@ -237,7 +237,7 @@ QVector<RhiViewportRenderer::Vertex> RhiViewportRenderer::buildHighlightVertices
   for (const PrepareSceneData::ModelBatch &batch : m_prepareScene.modelBatches()) {
     if (!selectedIndices.contains(batch.sourceObjectIndex) || batch.vertexCount <= 0)
       continue;
-    if (selectedInstance >= 0 && batch.instanceIndex != selectedInstance)
+    if (!GizmoCenter::matchesInstance(m_selectedInstances, selectedInstance, batch.sourceObjectIndex, batch.instanceIndex))
       continue;
     if (!hasBox) {
       box = batch.bounds;
@@ -321,7 +321,9 @@ bool RhiViewportRenderer::hasSelectedModelBatch() const
   if (selected.isEmpty())
     return false;
   for (const PrepareSceneData::ModelBatch &batch : m_prepareScene.modelBatches()) {
-    if (batch.vertexCount > 0 && selected.contains(batch.sourceObjectIndex))
+    if (batch.vertexCount > 0 && selected.contains(batch.sourceObjectIndex)
+        && GizmoCenter::matchesInstance(m_selectedInstances, m_prepareScene.selectedInstanceIndex(),
+                                        batch.sourceObjectIndex, batch.instanceIndex))
       return true;
   }
   return false;
@@ -337,7 +339,7 @@ QVector3D RhiViewportRenderer::computeGizmoCenter() const
   return GizmoCenter::fromSelectedIndices(
       effectiveSelectedSourceIndices(),
       m_prepareScene.modelBatches(),
-      m_prepareScene.selectedInstanceIndex());
+      m_prepareScene.selectedInstanceIndex(), m_selectedInstances);
 }
 
 // ===========================================================================

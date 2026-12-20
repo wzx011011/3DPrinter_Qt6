@@ -41,10 +41,8 @@ RhiViewport::RhiViewport(QQuickItem *parent)
   setAcceptedMouseButtons(Qt::AllButtons);
   setAcceptHoverEvents(true);
   setMirrorVertically(true);
-  // EXPERIMENT: MSAA sample count > 1 to trigger QQuickRhiItem internal
-  // depth-stencil buffer creation (QQuickRhiItem has no public depth buffer
-  // API; this is the only known trigger). Remove if depth test proves
-  // unworkable or MSAA visual/perf cost is unacceptable.
+  // QQuickRhiItem owns the output. Large Metal previews preserve this
+  // sample count across all passes and resolve into that same output.
   // MSAA 4x helps edge quality but multiplies the per-frame bandwidth budget;
   // at multi-million-vertex scenes it is the difference between 120 Hz and
   // jank on some GPUs. OWZX_MSAA=<n> overrides (benchmark ablation / quality
@@ -244,6 +242,29 @@ void RhiViewport::setPreviewCameraFrame(const QRectF &frame)
   emit previewCameraFrameChanged();
 }
 
+void RhiViewport::advanceSceneGeneration()
+{
+  ++m_sceneGeneration;
+  setPreviewTargetFailed(false);
+}
+
+void RhiViewport::setPreviewTargetFailed(bool failed)
+{
+  if (m_previewTargetFailed == failed)
+    return;
+  m_previewTargetFailed = failed;
+  emit previewTargetFailedChanged();
+}
+
+void RhiViewport::reportPreviewTarget(qint64 scene, quint64 geometry, bool failed)
+{
+  const auto snapshot = currentPreviewSnapshot();
+  if (scene != m_sceneGeneration || m_canvasType != CanvasPreview ||
+      !snapshot || !snapshot->package || snapshot->geometryRevision != geometry)
+    return;
+  setPreviewTargetFailed(failed);
+}
+
 void RhiViewport::setCanvasType(int value)
 {
   const int clamped = qBound(int(CanvasView3D), value, int(CanvasAssembleView));
@@ -252,6 +273,10 @@ void RhiViewport::setCanvasType(int value)
   resetCameraGesture();
   m_cameraRig[size_t(m_canvasType)] = m_camera;
   m_canvasType = clamped;
+  // The plate list may have changed while the Prepare quads were inactive.
+  if (m_canvasType == CanvasView3D)
+    refreshPlateIconQuads();
+  advanceSceneGeneration();
   schedulePaintRefresh();
 
   const size_t slot = size_t(m_canvasType);
@@ -301,6 +326,8 @@ void RhiViewport::setRenderStore(QObject *store)
     return;
   if (m_sceneStoreConn)
     disconnect(m_sceneStoreConn);
+  if (m_paintStoreConn)
+    disconnect(m_paintStoreConn);
   if (m_previewStoreConn)
     disconnect(m_previewStoreConn);
   m_renderStore = typed;
@@ -310,16 +337,18 @@ void RhiViewport::setRenderStore(QObject *store)
     m_sceneStoreConn = connect(
         m_renderStore, &OWzx::SceneRenderStore::sceneSnapshotChanged, this,
         [this](quint64, quint64, quint64) {
-          ++m_sceneGeneration;
+          advanceSceneGeneration();
           ++m_modelGeneration;
           schedulePaintRefresh();
           update();
         });
+    m_paintStoreConn = connect(m_renderStore, &OWzx::SceneRenderStore::paintOverlayChanged,
+                               this, [this]() { update(); });
     m_previewStoreConn = connect(
         m_renderStore, &OWzx::SceneRenderStore::previewSnapshotChanged, this,
         &RhiViewport::refreshPreviewSnapshot);
   }
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   ++m_modelGeneration;
   m_previewFitPlateIndex = -1;
   refreshPreviewSnapshot();
@@ -340,6 +369,7 @@ std::shared_ptr<const OWzx::PreviewPayloadSnapshot> RhiViewport::currentPreviewS
 
 void RhiViewport::refreshPreviewSnapshot()
 {
+  const auto previousGeometry = m_previewSnapshot ? m_previewSnapshot->geometryRevision : 0;
   m_previewSnapshot = m_renderStore ? m_renderStore->previewSnapshot() : nullptr;
   // Display slots are renumbered on reorder/delete. Only the print index
   // identifies the plate across these operations. External files have no key.
@@ -348,6 +378,9 @@ void RhiViewport::refreshPreviewSnapshot()
     if (key >= 0 && key != m_currentPlatePrintIndex)
       m_previewSnapshot.reset();
   }
+  if (!m_previewSnapshot || !m_previewSnapshot->package ||
+      previousGeometry != m_previewSnapshot->geometryRevision)
+    setPreviewTargetFailed(false);
   fitPreviewCameraToData();
   update();
 }
@@ -436,7 +469,7 @@ void RhiViewport::setShowBed(bool value)
   if (m_showBed == value)
     return;
   m_showBed = value;
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   update();
 }
 
@@ -445,7 +478,7 @@ void RhiViewport::setBedWidth(float value)
   if (qFuzzyCompare(m_bedWidth, value))
     return;
   m_bedWidth = value;
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   updateSceneExtent(true);
   update();
   // PLATEICONS-GL: the icon batch re-anchors with the bed layout/count.
@@ -457,7 +490,7 @@ void RhiViewport::setBedDepth(float value)
   if (qFuzzyCompare(m_bedDepth, value))
     return;
   m_bedDepth = value;
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   updateSceneExtent(true);
   update();
   // PLATEICONS-GL: the icon batch re-anchors with the bed layout/count.
@@ -469,7 +502,7 @@ void RhiViewport::setBedOriginX(float value)
   if (qFuzzyCompare(m_bedOriginX, value))
     return;
   m_bedOriginX = value;
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   updateSceneExtent(true);
   update();
   // PLATEICONS-GL: the icon batch re-anchors with the bed layout/count.
@@ -481,7 +514,7 @@ void RhiViewport::setBedOriginY(float value)
   if (qFuzzyCompare(m_bedOriginY, value))
     return;
   m_bedOriginY = value;
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   updateSceneExtent(true);
   update();
   // PLATEICONS-GL: the icon batch re-anchors with the bed layout/count.
@@ -493,7 +526,7 @@ void RhiViewport::setBedShapeType(int value)
   if (m_bedShapeType == value)
     return;
   m_bedShapeType = value;
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   updateSceneExtent(true);
   update();
 }
@@ -503,7 +536,7 @@ void RhiViewport::setBedDiameter(float value)
   if (qFuzzyCompare(m_bedDiameter, value))
     return;
   m_bedDiameter = value;
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   updateSceneExtent(true);
   update();
 }
@@ -578,7 +611,7 @@ void RhiViewport::setBedExcludeAreas(const QVariantList &value)
   if (m_bedExcludeAreas == value)
     return;
   m_bedExcludeAreas = value;
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   update();
 }
 
@@ -707,7 +740,7 @@ void RhiViewport::setCurrentPlateIndex(int value)
     return;
   m_currentPlateIndex = value;
   fitPreviewCameraToData();
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   ++m_modelGeneration;
   update();
 }
@@ -727,7 +760,7 @@ void RhiViewport::setPlateCount(int value)
   const bool addedPlate = value > m_plateCount;
   const auto previousCenter = plateCenter(m_currentPlateIndex);
   m_plateCount = value;
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   ++m_modelGeneration;
   updateSceneExtent(addedPlate);
   // Removing a plate can change the number of columns without changing the
@@ -745,7 +778,7 @@ void RhiViewport::setActivePlateObjectIndices(const QVariantList &value)
   if (m_activePlateObjectIndices == value)
     return;
   m_activePlateObjectIndices = value;
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   ++m_modelGeneration;
   update();
 }
@@ -755,7 +788,7 @@ void RhiViewport::setMeshBatchSourceObjectIndices(const QVariantList &value)
   if (m_meshBatchSourceObjectIndices == value)
     return;
   m_meshBatchSourceObjectIndices = value;
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   ++m_modelGeneration;
   update();
 }
@@ -765,7 +798,7 @@ void RhiViewport::setMeshBatchVolumeIndices(const QVariantList &value)
   if (m_meshBatchVolumeIndices == value)
     return;
   m_meshBatchVolumeIndices = value;
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   ++m_modelGeneration;
   update();
 }
@@ -775,7 +808,7 @@ void RhiViewport::setMeshBatchInstanceIndices(const QVariantList &value)
   if (m_meshBatchInstanceIndices == value)
     return;
   m_meshBatchInstanceIndices = value;
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   ++m_modelGeneration;
   update();
 }
@@ -786,7 +819,7 @@ void RhiViewport::setMeshBatchVolumeTypes(const QVariantList &value)
   if (m_meshBatchVolumeTypes == value)
     return;
   m_meshBatchVolumeTypes = value;
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   ++m_modelGeneration;
   update();
 }
@@ -796,7 +829,7 @@ void RhiViewport::setMeshBatchExtruderIds(const QVariantList &value)
   if (m_meshBatchExtruderIds == value)
     return;
   m_meshBatchExtruderIds = value;
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   ++m_modelGeneration;
   update();
 }
@@ -806,7 +839,7 @@ void RhiViewport::setMeshBatchPrintableFlags(const QVariantList &value)
   if (m_meshBatchPrintableFlags == value)
     return;
   m_meshBatchPrintableFlags = value;
-  ++m_sceneGeneration;
+  advanceSceneGeneration();
   ++m_modelGeneration;
   update();
 }
@@ -850,41 +883,6 @@ void RhiViewport::setLayerEditingInputActive(bool value)
 void RhiViewport::setContextToolInputCaptured(bool value)
 {
   m_contextToolInputCaptured = value;
-}
-
-// Phase 138 (ASM-01): per-source-object assemble offset. Force a model re-upload
-// so buildModelVertices re-applies the per-object translation on the
-// CanvasAssembleView branch. Gated to CanvasAssembleView in buildModelVertices,
-// so Prepare/Preview are unaffected.
-void RhiViewport::setAssembleOffsets(const QVariantList &value)
-{
-  if (m_assembleOffsets == value)
-    return;
-  m_assembleOffsets = value;
-  ++m_sceneGeneration;
-  ++m_modelGeneration;
-  update();
-}
-// Phase 141 (DEBT-04): parallel rotation/scale setters. Same invalidation pattern
-// as setAssembleOffsets — bump generations + update() so buildModelVertices re-applies
-// the full transform on the CanvasAssembleView branch.
-void RhiViewport::setAssembleRotations(const QVariantList &value)
-{
-  if (m_assembleRotations == value)
-    return;
-  m_assembleRotations = value;
-  ++m_sceneGeneration;
-  ++m_modelGeneration;
-  update();
-}
-void RhiViewport::setAssembleScales(const QVariantList &value)
-{
-  if (m_assembleScales == value)
-    return;
-  m_assembleScales = value;
-  ++m_sceneGeneration;
-  ++m_modelGeneration;
-  update();
 }
 
 // 5.2 batch 3: hidden assemble volume keys. update() triggers
@@ -945,6 +943,35 @@ void RhiViewport::setSelectedInstanceIndex(int value)
   update();
 }
 
+QStringList RhiViewport::selectedInstanceKeys() const
+{
+  QStringList keys;
+  for (const auto &row : m_selectedInstances)
+    keys.append(QStringLiteral("%1:%2").arg(row.first).arg(row.second));
+  keys.sort();
+  return keys;
+}
+
+void RhiViewport::setSelectedInstanceKeys(const QStringList &keys)
+{
+  GizmoCenter::InstanceSet rows;
+  rows.reserve(keys.size());
+  for (const auto &key : keys) {
+    const auto parts = QStringView(key).split(':');
+    if (parts.size() != 2)
+      continue;
+    bool okSource, okRow;
+    const int source = parts[0].toInt(&okSource);
+    const int row = parts[1].toInt(&okRow);
+    if (okSource && okRow && source >= 0 && row >= 0)
+      rows.insert({source, row});
+  }
+  if (m_selectedInstances == rows)
+    return;
+  m_selectedInstances = std::move(rows);
+  update();
+}
+
 // P15.11 (MULTICENTER): full multi-selection setter. update() triggers
 // synchronize() so the renderer re-unions the selection AABBs (gizmo pivot,
 // selection-center sphere, corner-tick highlight) on the next frame.
@@ -961,28 +988,6 @@ void RhiViewport::setHoveredSourceObjectIndex(int value)
   if (m_hoveredSourceObjectIndex == value)
     return;
   m_hoveredSourceObjectIndex = value;
-  update();
-}
-
-void RhiViewport::setAssemblyMeasureSelectedA(int value)
-{
-  // Phase 92 (ASMMEASURE-02): overlay selection index A. update() triggers
-  // synchronize()+render() so the renderer re-uploads and re-draws the
-  // Assembly measurement overlay anchored to the new selection.
-  if (m_assemblyMeasureSelectedA == value)
-    return;
-  m_assemblyMeasureSelectedA = value;
-  emit assemblyMeasureSelectionChanged();
-  update();
-}
-
-void RhiViewport::setAssemblyMeasureSelectedB(int value)
-{
-  // Phase 92 (ASMMEASURE-02): overlay selection index B (see setAssemblyMeasureSelectedA).
-  if (m_assemblyMeasureSelectedB == value)
-    return;
-  m_assemblyMeasureSelectedB = value;
-  emit assemblyMeasureSelectionChanged();
   update();
 }
 
@@ -1263,18 +1268,6 @@ void RhiViewport::setFlattenHoverData(const QByteArray &data)
   update();
 }
 
-// Phase 121 (PAINT-02/OV-02): reverse-channel setter. Stores the flattened
-// paint-facet byte stream (from EditorViewModel::paintOverlayData) and triggers
-// update() so synchronize() pulls it into the renderer. No equality short-circuit:
-// the byte stream may differ each paint stroke even at the same size, and a
-// redundant update() is cheap (one dirty check).
-void RhiViewport::setPaintOverlayData(const QByteArray &data)
-{
-  m_paintOverlayData = data;
-  ++m_paintOverlayGeneration;
-  update();
-}
-
 void RhiViewport::setPaintClippingPosition(double position)
 {
   const double ratio = qBound(0.0, position, 1.0);
@@ -1314,7 +1307,9 @@ void RhiViewport::setActivePaintInstanceIndex(int instance)
 
 bool RhiViewport::paintTargetActive() const
 {
-  return m_canvasType == CanvasView3D && m_selectedSourceObjectIndex >= 0
+  return (m_canvasType == CanvasView3D
+          || (m_canvasType == CanvasAssembleView && m_gizmoMode == GizmoMmuSegmentation))
+      && m_selectedSourceObjectIndex >= 0
       && m_activePaintInstanceIndex >= 0 && isPaintGizmoMode(m_gizmoMode);
 }
 

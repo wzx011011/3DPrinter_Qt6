@@ -1,0 +1,36 @@
+diff --git a/src/libslic3r/Format/bbs_3mf.cpp b/src/libslic3r/Format/bbs_3mf.cpp
+--- a/src/libslic3r/Format/bbs_3mf.cpp
++++ b/src/libslic3r/Format/bbs_3mf.cpp
+@@ -2368,12 +2368,16 @@
+             }
+         }
+ 
++        // Only OWzx projects explicitly preserving the instance frame opt out of
++        // folding a single part's translation into its instance on reload.
++        const auto frame = model_info.metadata_items.find("OWzxInstanceOrigins");
++        const bool keep_origins = frame != model_info.metadata_items.end() && frame->second == "1";
+         // If instances contain a single volume, the volume offset should be 0,0,0
+         // This equals to say that instance world position and volume world position should match
+         // Correct all instances/volumes for which this does not hold
+         for (int obj_id = 0; obj_id < int(model.objects.size()); ++obj_id) {
+             ModelObject *o = model.objects[obj_id];
+-            if (o->volumes.size() == 1) {
++            if (!keep_origins && o->volumes.size() == 1) {
+                 // An assembly pose and a print pose share the same component
+                 // transform. Folding it into just the print pose displaces
+                 // the assembled part and changes the pivot for later edits.
+@@ -7400,9 +7404,14 @@
+                     // popup, and no version marker survives to seed a later re-save.
+                     metadata_item_map.erase(BBL_APPLICATION_TAG);
+                     metadata_item_map.erase(ORCASLICER_TAG);
++                    metadata_item_map.erase("OWzxInstanceOrigins");
+                     metadata_item_map.erase(BBS_3MF_VERSION);
+                     metadata_item_map.erase(BBS_3MF_VERSION1);
+                 } else {
++                    // The Application branch emits the current Orca version once.
++                    // A stale entry copied from the input would add a duplicate.
++                    metadata_item_map.erase(ORCASLICER_TAG);
++                    metadata_item_map["OWzxInstanceOrigins"] = "1";
+                     metadata_item_map[BBL_APPLICATION_TAG] = (boost::format("%1%-%2%") % "BambuStudio" % SLIC3R_VERSION).str();
+                 }
+             }

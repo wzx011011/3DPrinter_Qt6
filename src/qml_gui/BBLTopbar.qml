@@ -375,8 +375,10 @@ Item {
 
                 Image {
                     anchors.centerIn: parent
-                    width: 20; height: 20
-                    source: "qrc:/qml/assets/icons/printer.svg"
+                    width: Theme.fontSizeDisplay
+                    height: width
+                    source: "qrc:/qml/assets/branding/EmberSlice.png"
+                    sourceSize: Qt.size(width * Screen.devicePixelRatio, height * Screen.devicePixelRatio)
                     fillMode: Image.PreserveAspectFit
                 }
                 HoverHandler { id: logoHover }

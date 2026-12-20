@@ -1,5 +1,6 @@
 // libslic3r headers before Qt (emit macro collision guard)
 #include <libslic3r/Model.hpp>
+#include <libslic3r/Print.hpp>
 #include <libslic3r/PrintConfig.hpp>
 #include <libslic3r/Slicing.hpp>
 
@@ -15,48 +16,28 @@ namespace OWzx {
 namespace {
 
 static double clampd(double v, double lo, double hi) { return std::max(lo, std::min(hi, v)); }
-static constexpr double kVlhEps = 1e-4;
-
-std::vector<double> baseProfile(const Slic3r::SlicingParameters &params)
-{
-  std::vector<double> profile;
-  const double h = params.object_print_z_uncompensated_height();
-  if (h <= 0.0)
-    return profile;
-  profile.push_back(0.0);
-  profile.push_back(params.first_object_layer_height > 0 ? params.first_object_layer_height : params.layer_height);
-  if (params.first_object_layer_height_fixed()) {
-    profile.push_back(params.first_object_layer_height);
-    profile.push_back(params.first_object_layer_height);
-  }
-  double z = params.first_object_layer_height > 0 ? params.first_object_layer_height : params.layer_height;
-  const double step = params.layer_height > 0 ? params.layer_height : 0.2;
-  while (z + kVlhEps < h) {
-    const double remain = h - z;
-    const double th = (remain < step * 0.5) ? remain : step;
-    profile.push_back(z);
-    profile.push_back(th);
-    z += th;
-    if (th <= kVlhEps)
-      break;
-  }
-  if (profile.size() < 4) {
-    profile = {0.0, h, h, h};
-  } else {
-    profile[profile.size() - 2] = h;
-    profile[profile.size() - 1] = std::max(params.min_layer_height, std::min(params.max_layer_height, h - profile[profile.size() - 4]));
-  }
-  return profile;
-}
-
+// Use the same profile and range rules as PrintObject::update_layer_height_profile.
+// A legacy range may inherit its height. Resolve it on a private range copy just
+// as SliceService does on its print snapshot, without mutating the live project.
 std::vector<double> ensureProfile(const Slic3r::ModelObject &obj, const Slic3r::SlicingParameters &params)
 {
-  auto profile = obj.layer_height_profile.get();
-  if (profile.empty())
-    profile = baseProfile(params);
-  if (profile.size() < 4)
-    profile = baseProfile(params);
-  return profile;
+  const auto &stored = obj.layer_height_profile.get();
+  if (stored.size() >= 4 && stored.size() % 2 == 0 &&
+      std::abs(stored[stored.size() - 2] - params.object_print_z_uncompensated_height()) <= 1.e-3 &&
+      stored[1] == params.first_object_layer_height)
+    return stored;
+
+  const auto &ranges = obj.layer_config_ranges;
+  if (std::any_of(ranges.begin(), ranges.end(), [](const auto &entry) {
+        return !entry.second.has("layer_height");
+      })) {
+    auto resolved = ranges;
+    for (auto &entry : resolved)
+      if (!entry.second.has("layer_height"))
+        entry.second.set_key_value("layer_height", new Slic3r::ConfigOptionFloat(params.layer_height));
+    return Slic3r::layer_height_profile_from_ranges(params, resolved);
+  }
+  return Slic3r::layer_height_profile_from_ranges(params, ranges);
 }
 
 } // namespace
@@ -65,20 +46,14 @@ Slic3r::SlicingParameters VariableLayerHeightService::makeSlicingParameters(
     Slic3r::ModelObject &obj,
     const QHash<QString, QVariant> &mergedConfig)
 {
-  Slic3r::SlicingParameters params;
-  Slic3r::DynamicPrintConfig fullConfig = SliceConfigBuilder::makeResolvedPlateConfig(mergedConfig, nullptr);
-  Slic3r::PrintConfig printConfig;
-  printConfig.apply(fullConfig, true);
-  Slic3r::PrintObjectConfig objectConfig;
-  objectConfig.apply(fullConfig, true);
-
-  std::vector<unsigned int> extruders;
-  extruders.push_back(0);
-  const double objectHeight = std::max(0.0, double(obj.bounding_box_exact().size().z()));
-  const Slic3r::Vec3d shrinkage(1.0, 1.0, 1.0);
-  params = Slic3r::SlicingParameters::create_from_config(
-      printConfig, objectConfig, objectHeight, extruders, shrinkage);
-  return params;
+  // GLCanvas3D::LayersEditing and PrintObject both measure from the bed.
+  // A bounding-box span includes the sunk part and makes the engine discard
+  // the entire profile when its last sample is above the printable top.
+  const double top = obj.instances.empty() ? 0.0 : obj.max_z();
+  if (!(top > 0.) || !std::isfinite(top))
+    return {};
+  const auto config = SliceConfigBuilder::makeResolvedPlateConfig(mergedConfig, nullptr);
+  return Slic3r::PrintObject::slicing_parameters(config, obj, float(top), Slic3r::Vec3d::Ones());
 }
 
 bool VariableLayerHeightService::applyAdaptive(Slic3r::ModelObject &obj,
@@ -167,17 +142,21 @@ QVector<VariableLayerHeightBand> VariableLayerHeightService::sampleBands(
     return out;
   std::vector<double> profile = ensureProfile(obj, params);
   const std::vector<double> layers = Slic3r::generate_object_layers(params, profile, false);
-  if (layers.size() < 4)
+  if (layers.empty() || maxSamples <= 0)
     return out;
   const double nominal = params.layer_height > 0 ? params.layer_height : 0.2;
   const double minH = params.min_layer_height > 0 ? params.min_layer_height : nominal * 0.25;
   const double maxH = params.max_layer_height > 0 ? params.max_layer_height : nominal * 2.0;
-  const int count = std::max(0, int(layers.size() / 2) - 1);
-  const int step = std::max(1, count / std::max(1, maxSamples));
-  for (int i = 0; i < count; i += step) {
-    const double zLow = layers[size_t(i * 2)];
-    const double zHigh = layers[size_t((i + 1) * 2)];
-    const double h = std::max(0.01, zHigh - zLow);
+  // The engine returns a (bottom, top) pair per layer, including the last.
+  const size_t count = layers.size() / 2;
+  const size_t samples = std::min(count, size_t(maxSamples));
+  out.reserve(qsizetype(samples));
+  for (size_t i = 0; i < samples; ++i) {
+    const size_t first = i * count / samples;
+    const size_t end = (i + 1) * count / samples;
+    const double zLow = layers[2 * first];
+    const double zHigh = layers[2 * end - 1];
+    const double h = (zHigh - zLow) / double(end - first);
     float normalized = 0.0f;
     if (h < nominal)
       normalized = -float(clampd((nominal - h) / std::max(0.001, nominal - minH), 0.0, 1.0));
@@ -211,9 +190,12 @@ QVariantList VariableLayerHeightService::bandsToVariantList(const QVector<Variab
   return list;
 }
 
-double VariableLayerHeightService::estimateLayerCount(const QVector<VariableLayerHeightBand> &bands)
+int VariableLayerHeightService::estimateLayerCount(const Slic3r::ModelObject &obj,
+                                                   const Slic3r::SlicingParameters &params)
 {
-  return double(bands.size());
+  if (!params.valid)
+    return 0;
+  return int(Slic3r::generate_object_layers(params, ensureProfile(obj, params), false).size() / 2);
 }
 
 } // namespace OWzx

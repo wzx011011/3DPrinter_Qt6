@@ -46,6 +46,7 @@ public:
     quint32 uploads = 0;
     quint64 uploadBytes = 0;
     qint64 buildUs = 0;
+    qint64 stagingUs = 0;
     qint64 enqueueUs = 0;
   };
 
@@ -57,6 +58,9 @@ public:
 
   void deactivate();
   void releaseResources();
+  // False with pending() requests another frame. False without it is a
+  // failure. A hit activates immediately and records no upload.
+  bool pending() const { return bool(pending_); }
   bool activate(const RhiDeviceContext &device, QRhiResourceUpdateBatch *updates,
                 const std::shared_ptr<const PreviewRenderPackage> &package);
   const Entry *active() const { return active_ ? &entries_.front() : nullptr; }
@@ -68,9 +72,15 @@ public:
   quint64 resets() const { return resets_; }
 
 private:
+  struct Staging;
+  std::shared_ptr<Staging> pending_;
+  // While a superseded job drains, only the most recent request is kept.
+  std::weak_ptr<Staging> building_;
   const quint64 maxBytes_;
   const unsigned maxEntries_;
   std::list<Entry> entries_; // MRU first
+  std::weak_ptr<const PreviewRenderPackage> failedSource_;
+  quint64 failedResult_ = 0;
   QRhi *device_ = nullptr;
   bool active_ = false;
   Activity activity_;

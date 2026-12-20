@@ -938,33 +938,14 @@ void GizmoGeometry::resolvePaintStateColor(int state,
     out[0] = 1.0f; out[1] = 0.9f; out[2] = 0.4f; out[3] = 1.0f;
     return;
   }
-  // In MMU mode, states 1..16 map directly to configured extruder colors
-  // (including Extruder 1 and 2 instead of hardcoding Support green/red).
-  if (mmuMode && state >= 1 && state <= 16)
+  if (mmuMode)
   {
-    if (!extruderColors.isEmpty())
-    {
-      const int idx = (state - 1) % extruderColors.size();
-      const QColor c(extruderColors.at(idx).toString());
-      if (c.isValid())
-      {
-        out[0] = float(c.redF());
-        out[1] = float(c.greenF());
-        out[2] = float(c.blueF());
-        out[3] = 1.0f;
-        return;
-      }
-    }
-    static constexpr float kFallbackMmu[4][3] = {
-        {0.00f, 0.68f, 0.26f},
-        {0.92f, 0.34f, 0.14f},
-        {0.18f, 0.56f, 0.92f},
-        {0.95f, 0.78f, 0.12f},
-    };
-    const int fi = (state - 1) % 4;
-    out[0] = kFallbackMmu[fi][0];
-    out[1] = kFallbackMmu[fi][1];
-    out[2] = kFallbackMmu[fi][2];
+    // Do not paint an unavailable slot with a different spool's colour.
+    const QColor c = state >= 1 && state <= kMaxPaintState && state <= extruderColors.size()
+        ? QColor(extruderColors.at(state - 1).toString()) : QColor();
+    out[0] = c.isValid() ? c.redF() : 0.7f;
+    out[1] = c.isValid() ? c.greenF() : 0.7f;
+    out[2] = c.isValid() ? c.blueF() : 0.7f;
     out[3] = 1.0f;
     return;
   }

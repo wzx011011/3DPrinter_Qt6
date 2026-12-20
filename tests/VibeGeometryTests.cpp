@@ -1,4 +1,6 @@
-#include "core/services/VibePartEdit.h"
+#include "core/services/VibeMeshRepair.h"
+#include "core/services/VibeSegmentation.h"
+#include <libslic3r/MeshBoolean.hpp>
 #include <libslic3r/TriangleMesh.hpp>
 #include <QtTest>
 using namespace OWzx;
@@ -24,6 +26,7 @@ private slots:
     const auto &view = maps.front();
     const QPolygonF square{{.31,.31},{.69,.31},{.69,.69},{.31,.69}};
     QCOMPARE(pickSurface(view, 0, square).faceCount, 2);
+    QVERIFY(!segmentExtent(target,view,pickSurface(view,0,square)));
     QCOMPARE(pickSurface(view, 0, {{0,0},{.02,0},{.02,.02}}).faceCount, 0);
     const auto &mesh = target.selected.mesh->its;
     for (int id : view.faces) {
@@ -66,6 +69,97 @@ private slots:
     }
     QVERIFY(!sculptPart(target, maps[0], mask, 1, 5., "bad").replacement);
   }
+  void organicPose()
+  {
+    PartTarget target;
+    target.selected = frame(Slic3r::make_sphere(10.,std::acos(-1.)/64.));
+    QVector<SurfaceView> maps;
+    previewTarget(target,&maps);
+    const auto mask=pickSurface(maps[0],0,{{.3,.3},{.7,.3},{.7,.7},{.3,.7}});
+    for (int mode : {4,5,6}) {
+      const auto result=sculptPart(target,maps[0],mask,mode,mode==4 ? 3. : -12.,"pose");
+      QVERIFY2(result.replacement,qPrintable(result.error));
+      const auto &before=target.selected.mesh->its.vertices;
+      const auto &after=result.replacement->its.vertices;
+      QVERIFY(after.size()>=before.size());
+      int changed=0;
+      for (size_t i=0; i<before.size(); ++i) {
+        if (before[i]==after[i]) continue;
+        ++changed;
+        const auto &v=before[i];
+        QVERIFY(v.y()<0);
+        const auto p=maps[0].projection.map(QVector3D(v.x(),v.y(),v.z()));
+        QVERIFY(mask.region.constScanLine(int(p.y()))[int(p.x())]);
+        if (mode==4) QVERIFY(after[i].norm()<=v.norm()+1e-5);
+        if (mode==5) QVERIFY(std::abs(after[i].y()-v.y())<1e-5);
+        if (mode==6) QVERIFY(std::abs(after[i].x()-v.x())<1e-5);
+      }
+      QVERIFY(changed>20);
+      QVERIFY(!Slic3r::MeshBoolean::cgal::does_self_intersect(*result.replacement));
+      QVERIFY(!sculptPart(target,maps[0],mask,mode,46.,"bad").replacement);
+    }
+  }
+
+  void segmentReplacement_data()
+  {
+    QTest::addColumn<bool>("connected");
+    QTest::newRow("separate shell") << false;
+    QTest::newRow("narrow wrist") << true;
+  }
+  void segmentReplacement()
+  {
+    QFETCH(bool,connected);
+    auto body=Slic3r::make_cube(20,20,20);
+    auto hand=Slic3r::make_cube(8,8,8);
+    hand.translate(26,6,6);
+    if (connected) {
+      auto wrist=Slic3r::make_cube(8,3,3);
+      wrist.translate(19,8.5,8.5);
+      Slic3r::MeshBoolean::cgal::plus(body,wrist);
+      Slic3r::MeshBoolean::cgal::plus(body,hand);
+    } else {
+      body.merge(hand);
+    }
+    PartTarget target;
+    target.selected=frame(std::move(body));
+    QVector<SurfaceView> maps;
+    previewTarget(target,&maps);
+    const auto &view=maps[0];
+    const auto center=view.projection.map(QVector3D(30,6,10));
+    const double x=center.x()/view.side, y=center.y()/view.side;
+    const auto mask=pickSurface(view,0,{{x-.04,y-.04},{x+.04,y-.04},{x+.04,y+.04},{x-.04,y+.04}});
+    QVERIFY(mask.faceCount>0);
+    const auto extent=segmentExtent(target,view,mask);
+    QVERIFY(extent);
+    QVERIFY(std::abs(*extent-(connected ? 11. : 8.))<.4);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path=dir.filePath("new.stl");
+    auto tool=Slic3r::make_cube(7,5,5);
+    tool.translate(100,20,30);
+    QVERIFY(tool.write_binary(path.toStdString().c_str()));
+    const auto result=replaceSegment(target,view,mask,path,"hand");
+    QVERIFY2(result.replacement,qPrintable(result.error));
+    const auto &mesh=*result.replacement;
+    QVERIFY(mesh.stats().manifold());
+    QVERIFY(!mesh.is_splittable());
+    QVERIFY(!Slic3r::MeshBoolean::cgal::does_self_intersect(mesh));
+    QVERIFY(mesh.stats().volume>8100 && mesh.stats().volume<8250);
+    QVERIFY(mesh.stats().max.x()>26 && mesh.stats().max.x()<31);
+    for (const auto &v : target.selected.mesh->its.vertices) {
+      if (v.x()>20) continue;
+      QVERIFY(std::find(mesh.its.vertices.begin(),mesh.its.vertices.end(),v)!=mesh.its.vertices.end());
+    }
+    QCOMPARE(target.selected.mesh->stats().max.x(),34.f);
+    const auto all=pickSurface(view,0,{{0,0},{1,0},{1,1},{0,1}});
+    QVERIFY(!segmentExtent(target,view,all));
+    QVERIFY(!replaceSegment(target,view,all,path,"ambiguous").replacement);
+    QVERIFY(!replaceSegment(target,view,mask,path,"loose",Fit::Original).replacement);
+    tool.its.indices.pop_back();
+    QVERIFY(tool.write_binary(path.toStdString().c_str()));
+    QVERIFY(!replaceSegment(target,view,mask,path,"broken").replacement);
+  }
+
   void denseVisibleSurface()
   {
     PartTarget target;
@@ -156,6 +250,79 @@ private slots:
     const auto result = sculptPart(target, maps[0], mask, 0, .3, "detail");
     QVERIFY(!result.replacement);
     QVERIFY(result.error.contains(QStringLiteral("自交")));
+    QVERIFY(!segmentExtent(target,maps[0],mask));
+    for (int mode : {4,5,6})
+      QVERIFY(!sculptPart(target,maps[0],mask,mode,3.,"invalid").replacement);
+  }
+  void repairSmallFolds()
+  {
+    // X lies inside ACD instead of ABC. The reversed CAX doubles back
+    // over ACD. Only the AC diagonal should be replaced, by XD.
+    indexed_triangle_set folded;
+    folded.vertices = {{0,0,0},{10,0,0},{10,10,0},{0,10,0},{3,6,0},{5,5,-8}};
+    folded.indices = {{0,1,4},{1,2,4},{2,0,4},{0,2,3},
+                      {1,0,5},{2,1,5},{3,2,5},{0,3,5}};
+    auto source = frame(Slic3r::TriangleMesh(folded)).mesh;
+    QVERIFY(Slic3r::MeshBoolean::cgal::does_self_intersect(*source));
+    QVERIFY(!validEditSolid(*source));
+    const auto fixed = prepareEditMesh(source);
+    QVERIFY(fixed && fixed != source);
+    QVERIFY(source->its.indices == folded.indices && source->its.vertices == folded.vertices);
+    QVERIFY(fixed->its.vertices == folded.vertices);
+    QCOMPARE(fixed->its.indices.size(),folded.indices.size());
+    for (size_t i=0; i<folded.indices.size(); ++i) {
+      const auto &face = fixed->its.indices[i];
+      if (i == 2 || i == 3) {
+        QVERIFY((face.array() == 4).any() && (face.array() == 3).any());
+      } else {
+        QVERIFY(face == folded.indices[i]);
+      }
+    }
+    QVERIFY(!Slic3r::MeshBoolean::cgal::does_self_intersect(*fixed));
+    QCOMPARE(prepareEditMesh(fixed),fixed);
+
+    // Never install a folded STL as the new independent accessory, even
+    // when the original part can still be replaced as a whole.
+    PartTarget assembly;
+    assembly.selected = frame(Slic3r::make_cube(10,10,10));
+    assembly.others = {frame(Slic3r::make_cube(20,20,20),8)};
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath("part.stl");
+    QVERIFY(source->write_binary(path.toStdString().c_str()));
+    QVERIFY(!previewPart(assembly,path,"folded",Fit::Center).replacement);
+    QVERIFY(fixed->write_binary(path.toStdString().c_str()));
+    QVERIFY(previewPart(assembly,path,"fixed",Fit::Center).replacement);
+
+    // Lifting B leaves a pronounced crease under the coplanar fold.
+    // The same flip now discards visible surface despite zero volume delta.
+    folded.vertices[1].z() = 4;
+    QVERIFY(!prepareEditMesh(frame(Slic3r::TriangleMesh(folded)).mesh));
+
+    auto cube = frame(Slic3r::make_cube(20,20,20));
+    QCOMPARE(prepareEditMesh(cube.mesh),cube.mesh);
+    auto overlap = Slic3r::make_cube(20,20,20);
+    auto second = overlap;
+    second.translate(5,5,5);
+    overlap.merge(second);
+    QVERIFY(!prepareEditMesh(frame(std::move(overlap)).mesh));
+    for (auto var : {"OWZX_VIBE_REPAIR_SWORD","OWZX_VIBE_REPAIR_BODY"}) {
+      const auto fixture=qEnvironmentVariable(var);
+      if (fixture.isEmpty()) continue;
+      Slic3r::TriangleMesh original;
+      QVERIFY(original.ReadSTLFile(fixture.toStdString().c_str()));
+      auto in=frame(std::move(original));
+      auto working=prepareEditMesh(in.mesh);
+      QVERIFY2(working,var);
+      QVERIFY(!Slic3r::MeshBoolean::cgal::does_self_intersect(*working));
+      QVERIFY(working->its.vertices==in.mesh->its.vertices);
+      QCOMPARE(working->its.indices.size(),in.mesh->its.indices.size());
+      int count=0;
+      for (size_t i=0;i<working->its.indices.size();++i)
+        count+=working->its.indices[i]!=in.mesh->its.indices[i];
+      qInfo()<<var<<"changed faces"<<count;
+      QCOMPARE(count,QByteArray(var).endsWith("SWORD") ? 2 : 8);
+    }
   }
   void strongestJoint()
   {

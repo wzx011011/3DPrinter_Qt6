@@ -651,6 +651,10 @@
             <source>确定要删除选中的对象吗？可通过撤销（%1）恢复。</source>
             <translation>선택한 객체를 삭제할까요? 실행 취소로 복구할 수 있습니다(%1).</translation>
         </message>
+        <message>
+            <source>多色涂装</source>
+            <translation>다색 페인팅</translation>
+        </message>
     </context>
     <context>
         <name>BBLTopbar</name>
@@ -1868,6 +1872,10 @@
         <message>
             <source>无法确认 %1 条 CAD 记录对应的对象。已保留模型，未恢复这些记录的参数。</source>
             <translation>CAD 기록 %1개에 해당하는 객체를 찾지 못했습니다. 모델은 유지되지만 해당 매개변수는 복원되지 않았습니다.</translation>
+        </message>
+        <message>
+            <source>未能打开 G-code 预览，请检查文件和当前工程后重试</source>
+            <translation>G-code 미리보기를 열 수 없습니다. 파일과 현재 프로젝트를 확인한 후 다시 시도하세요.</translation>
         </message>
     </context>
     <context>
@@ -4389,6 +4397,34 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
             <source>AI 切片助手</source>
             <translation>AI 슬라이싱 도우미</translation>
         </message>
+        <message>
+            <source>放入后自动播放 %1 个建模步骤</source>
+            <translation>배치 후 모델링 %1단계 자동 재생</translation>
+        </message>
+        <message>
+            <source>原打印盘空间不足时，将新开一盘。</source>
+            <translation>원래 플레이트에 공간이 부족하면 새 플레이트를 추가합니다.</translation>
+        </message>
+        <message>
+            <source>原打印盘已删除，可放入新盘或暂不放入。</source>
+            <translation>원래 플레이트가 삭제되었습니다. 새 플레이트에 배치하거나 보류하세요.</translation>
+        </message>
+        <message>
+            <source>放入原打印盘（第 %1 盘）</source>
+            <translation>원래 플레이트(%1)에 배치</translation>
+        </message>
+        <message>
+            <source>放入新打印盘</source>
+            <translation>새 플레이트에 배치</translation>
+        </message>
+        <message>
+            <source>已放入原打印盘</source>
+            <translation>원래 플레이트에 배치됨</translation>
+        </message>
+        <message>
+            <source>暂存模型已失效</source>
+            <translation>임시 모델이 더 이상 유효하지 않습니다</translation>
+        </message>
     </context>
     <context>
         <name>CloneDialog</name>
@@ -4735,6 +4771,18 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
         <message>
             <source>覆盖当前耗材预设前，请先保存或放弃未保存的修改。</source>
             <translation>현재 필라멘트 프리셋을 덮어쓰기 전에 변경 사항을 저장하거나 취소하세요.</translation>
+        </message>
+        <message>
+            <source>混色槽已更改，请重新打开编辑器。</source>
+            <translation>혼합 슬롯이 변경되었습니다. 편집기를 다시 여세요.</translation>
+        </message>
+        <message>
+            <source>可涂装槽已满，请先移除未使用的耗材。</source>
+            <translation>도색 슬롯이 가득 찼습니다. 사용하지 않는 필라멘트를 제거하세요.</translation>
+        </message>
+        <message>
+            <source>请选择不同的有效实体耗材。</source>
+            <translation>유효한 실제 필라멘트를 서로 다르게 선택하세요.</translation>
         </message>
     </context>
     <context>
@@ -6512,17 +6560,17 @@ Note: 노즐 온도, 베드 온도 및 최대 volumetric 속도 significantly af
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/editor/EditorObjectActions.cpp" line="1033" />
             <source>Dropped %1 file(s) imported</source>
-            <translation>Dropped %1 파일(s) imported</translation>
+            <translation>끌어다 놓은 파일 %1개를 가져왔습니다.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/editor/EditorObjectActions.cpp" line="1067" />
             <source>Imported %1 of %2 file(s); skipped %3</source>
-            <translation>Imported %1 의 %2 파일(s); skipped %3</translation>
+            <translation>파일 %2개 중 %1개를 가져오고 %3개를 건너뛰었습니다.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/editor/EditorObjectActions.cpp" line="1068" />
             <source>Imported %1 file(s)</source>
-            <translation>Imported %1 파일(s)</translation>
+            <translation>파일 %1개를 가져왔습니다.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/editor/EditorObjectActions.cpp" line="1197" />
@@ -7045,6 +7093,70 @@ Note: 노즐 온도, 베드 온도 및 최대 volumetric 속도 significantly af
         <message>
             <source>Move objects</source>
             <translation>객체 이동</translation>
+        </message>
+        <message>
+            <source>Some painting was removed during repair.</source>
+            <translation>복구 중 일부 도색이 제거되었습니다.</translation>
+        </message>
+        <message>
+            <source>添加配方所需实体耗材</source>
+            <translation>배합에 필요한 실제 필라멘트 추가</translation>
+        </message>
+        <message>
+            <source>保留未涂色</source>
+            <translation>도색 안 함</translation>
+        </message>
+        <message>
+            <source>新增同色实体耗材</source>
+            <translation>같은 색의 실제 필라멘트 추가</translation>
+        </message>
+        <message>
+            <source>%1 · 混色</source>
+            <translation>%1 · 혼합</translation>
+        </message>
+        <message>
+            <source>%1 · %2</source>
+            <translation>%1 · %2</translation>
+        </message>
+        <message>
+            <source>正在加载...</source>
+            <translation>불러오는 중…</translation>
+        </message>
+        <message>
+            <source>模型已更改，无法应用 OBJ 颜色。</source>
+            <translation>모델이 변경되어 OBJ 색상을 적용할 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>最多还可新增 %1 个可涂色耗材。请重新分配颜色。</source>
+            <translation>도색 슬롯을 %1개 더 추가할 수 있습니다. 색상을 다시 지정하세요.</translation>
+        </message>
+        <message>
+            <source>新增后混色槽将超出可涂色范围（1–%1）。</source>
+            <translation>추가하면 혼합 슬롯이 도색 범위(1–%1)를 벗어납니다.</translation>
+        </message>
+        <message>
+            <source>耗材已更改。请重置后重新分配。</source>
+            <translation>필라멘트가 변경되었습니다. 초기화 후 다시 지정하세요.</translation>
+        </message>
+        <message>
+            <source>工程正在读写，请稍后重试。</source>
+            <translation>프로젝트를 읽거나 쓰고 있습니다. 나중에 다시 시도하세요.</translation>
+        </message>
+        <message>
+            <source>分配 OBJ 颜色</source>
+            <translation>OBJ 색상 지정</translation>
+        </message>
+        <message>
+            <source>无法分配颜色。请检查涂装和耗材槽位后重试。</source>
+            <translation>색상을 지정할 수 없습니다. 도색과 필라멘트 슬롯을 확인한 후 다시 시도하세요.</translation>
+        </message>
+        <message>
+            <source>曲面混色</source>
+            <translation>표면 혼색</translation>
+        </message>
+        <message>
+            <source>添加混色色卡</source>
+            <translation>혼색 시편 추가</translation>
         </message>
     </context>
     <context>
@@ -8966,6 +9078,10 @@ Deleting 그것 합니다 break those components 및 mark  혼합 rows 으로 in
             <source>添加或移除耗材</source>
             <translation>필라멘트 추가 또는 제거</translation>
         </message>
+        <message>
+            <source>拆解颜色…</source>
+            <translation>색상 분해…</translation>
+        </message>
     </context>
     <context>
         <name>Legend</name>
@@ -9113,6 +9229,90 @@ Deleting 그것 합니다 break those components 및 mark  혼합 rows 으로 in
             <source>点击添加锚点 · 拖动编辑 · 双击删除</source>
             <translation>클릭 으로 추가  anchor · drag 으로 편집 · double-click 으로 제거</translation>
         </message>
+        <message>
+            <source>编辑混色耗材 %1</source>
+            <translation>혼합 필라멘트 %1 편집</translation>
+        </message>
+        <message>
+            <source>拆解耗材 %1 的颜色</source>
+            <translation>필라멘트 %1 색상 분해</translation>
+        </message>
+        <message>
+            <source>调色与混色耗材</source>
+            <translation>색상 조정 및 필라멘트 혼합</translation>
+        </message>
+        <message>
+            <source>正在读取本地色表…</source>
+            <translation>로컬 색상표 불러오는 중…</translation>
+        </message>
+        <message>
+            <source>预测色 %1  %2</source>
+            <translation>예측 색상 %1  %2</translation>
+        </message>
+        <message>
+            <source>预测色</source>
+            <translation>예측 색상</translation>
+        </message>
+        <message>
+            <source>请选择组分或输入目标色</source>
+            <translation>구성 요소 선택 또는 목표 색상 입력</translation>
+        </message>
+        <message>
+            <source>重新加载色表</source>
+            <translation>색상표 다시 로드</translation>
+        </message>
+        <message>
+            <source>组分与比例</source>
+            <translation>구성 및 비율</translation>
+        </message>
+        <message>
+            <source>双色</source>
+            <translation>두 색</translation>
+        </message>
+        <message>
+            <source>三色</source>
+            <translation>세 색</translation>
+        </message>
+        <message>
+            <source>兼容编辑 · 保留原组分和低比例。选择双色或三色会重新分配比例。</source>
+            <translation>호환 모드에서는 기존 구성과 낮은 비율을 유지합니다. 두 색 또는 세 색을 선택하면 비율이 재분배됩니다.</translation>
+        </message>
+        <message>
+            <source> 原配比 %1</source>
+            <translation> 원래 비율 %1</translation>
+        </message>
+        <message>
+            <source>组分 %1</source>
+            <translation>구성 요소 %1</translation>
+        </message>
+        <message>
+            <source>组分 %1 的比例</source>
+            <translation>구성 요소 %1 비율</translation>
+        </message>
+        <message>
+            <source>按高度渐变</source>
+            <translation>높이별 그라데이션</translation>
+        </message>
+        <message>
+            <source>使用耗材 %1</source>
+            <translation>필라멘트 %1 사용</translation>
+        </message>
+        <message>
+            <source>保存配方</source>
+            <translation>배합 저장</translation>
+        </message>
+        <message>
+            <source>添加混色耗材</source>
+            <translation>혼합 필라멘트 추가</translation>
+        </message>
+        <message>
+            <source>曲面与色卡</source>
+            <translation>표면 및 시편</translation>
+        </message>
+        <message>
+            <source>返回配方</source>
+            <translation>배합으로 돌아가기</translation>
+        </message>
     </context>
     <context>
         <name>MixedFilamentSection</name>
@@ -9161,6 +9361,14 @@ Deleting 그것 합니다 break those components 및 mark  혼합 rows 으로 in
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/MixedFilamentSection.qml" line="226" />
             <source>移除混色耗材丝</source>
             <translation>혼합 필라멘트 제거</translation>
+        </message>
+        <message>
+            <source>调色与混色耗材</source>
+            <translation>색상 조정 및 필라멘트 혼합</translation>
+        </message>
+        <message>
+            <source>添加同材质实体卷，或按目标色查找所需卷</source>
+            <translation>같은 재질의 스풀 추가 또는 목표 색상으로 검색</translation>
         </message>
     </context>
     <context>
@@ -10993,6 +11201,74 @@ Instead 의 considering 그것들 으로 multiple 개체, should  파일 입니�
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/ObjColorDialog.qml" line="173" />
             <source>确定</source>
             <translation>확인</translation>
+        </message>
+        <message>
+            <source>分配 OBJ 颜色</source>
+            <translation>OBJ 색상 지정</translation>
+        </message>
+        <message>
+            <source>%1 个部件 · %2 种颜色</source>
+            <translation>부품 %1개 · 색상 %2개</translation>
+        </message>
+        <message>
+            <source>%1 · %2 种颜色</source>
+            <translation>%1 · 색상 %2개</translation>
+        </message>
+        <message>
+            <source>颜色上限</source>
+            <translation>색상 수 제한</translation>
+        </message>
+        <message>
+            <source>匹配现有耗材</source>
+            <translation>기존 필라멘트와 일치</translation>
+        </message>
+        <message>
+            <source>按色差为每一行选择最接近的项目耗材</source>
+            <translation>각 행에서 색상 차이가 가장 작은 프로젝트 필라멘트 선택</translation>
+        </message>
+        <message>
+            <source>重置</source>
+            <translation>초기화</translation>
+        </message>
+        <message>
+            <source>模型颜色</source>
+            <translation>모델 색상</translation>
+        </message>
+        <message>
+            <source>打印耗材</source>
+            <translation>인쇄 필라멘트</translation>
+        </message>
+        <message>
+            <source>颜色 %1 的打印耗材</source>
+            <translation>색상 %1의 인쇄 필라멘트</translation>
+        </message>
+        <message>
+            <source>调色</source>
+            <translation>색 조정</translation>
+        </message>
+        <message>
+            <source>为 %1 调色</source>
+            <translation>%1 색상 조정</translation>
+        </message>
+        <message>
+            <source>%1 个三角面没有颜色或缺少材质，将保留未涂色状态。</source>
+            <translation>색상이나 재질이 없는 삼각형 %1개는 도색하지 않습니다.</translation>
+        </message>
+        <message>
+            <source>正在生成面涂装…</source>
+            <translation>면 도색 생성 중…</translation>
+        </message>
+        <message>
+            <source>应用时新增 %1 个项目耗材，沿用首个实体耗材的预设。请核对实际装料。</source>
+            <translation>적용 시 첫 실제 필라멘트의 프리셋으로 프로젝트 필라멘트 %1개를 추가합니다. 실제 장착 상태를 확인하세요.</translation>
+        </message>
+        <message>
+            <source>取消将保留模型，不应用颜色分配。</source>
+            <translation>취소하면 색상 지정 없이 모델을 유지합니다.</translation>
+        </message>
+        <message>
+            <source>应用涂装</source>
+            <translation>도색 적용</translation>
         </message>
     </context>
     <context>
@@ -14049,6 +14325,18 @@ This permanently removes the plugin folder.</source>
             <source>否</source>
             <translation>없음</translation>
         </message>
+        <message>
+            <source>修复模型</source>
+            <translation>모델 복구</translation>
+        </message>
+        <message>
+            <source>正在修复网格...</source>
+            <translation>메시 복구 중…</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>취소</translation>
+        </message>
     </context>
     <context>
         <name>PrepareEmbossAndTextPanels</name>
@@ -16214,6 +16502,22 @@ This permanently removes the plugin folder.</source>
             <source>确定要清除当前对象的全部多色分段数据吗？可通过撤销（Ctrl+Z）恢复。</source>
             <translation>현재 객체의 모든 다색 구간 데이터를 지울까요? 실행 취소로 복구할 수 있습니다(Ctrl+Z).</translation>
         </message>
+        <message>
+            <source>涂装耗材 %1</source>
+            <translation>도색 필라멘트 %1</translation>
+        </message>
+        <message>
+            <source>耗材缺失或不匹配。点击修复混色。</source>
+            <translation>필라멘트가 없거나 맞지 않습니다. 클릭하여 혼합을 수정하세요.</translation>
+        </message>
+        <message>
+            <source>调色</source>
+            <translation>색 조정</translation>
+        </message>
+        <message>
+            <source>编辑混色</source>
+            <translation>혼합 편집</translation>
+        </message>
     </context>
     <context>
         <name>PreparePlateDialogs</name>
@@ -18075,6 +18379,14 @@ Note: 후 closing 이 대화상자,  newly 수정됨 프리셋 합니다 입니�
             <source>压力前进</source>
             <translation>Pressure Advance</translation>
         </message>
+        <message>
+            <source>Edit layer instructions</source>
+            <translation>레이어 명령 편집</translation>
+        </message>
+        <message>
+            <source>正在加载预览</source>
+            <translation>미리보기 불러오는 중</translation>
+        </message>
     </context>
     <context>
         <name>PrimitiveSizeDialog</name>
@@ -18878,12 +19190,12 @@ Note that saving 합니다 overwrite  현재 preset.</translation>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/GroupedImport.cpp" line="37" />
             <source>Invalid model file</source>
-            <translation>잘못된 모델 파일</translation>
+            <translation>잘못된 모델 파일입니다.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/GroupedImport.cpp" line="64" />
             <source>Model file has no objects</source>
-            <translation>모델 파일 있습니다 없음 개체</translation>
+            <translation>모델 파일에 개체가 없습니다.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/GroupedImport.cpp" line="91" />
@@ -18894,18 +19206,18 @@ Note that saving 합니다 overwrite  현재 preset.</translation>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/GroupedImport.cpp" line="107" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectIOService.cpp" line="1470" />
             <source>Invalid plate import request</source>
-            <translation>잘못된 플레이트 가져오기 request</translation>
+            <translation>플레이트로 가져오기 요청이 잘못되었습니다.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/GroupedImport.cpp" line="126" />
             <source>No importable model files</source>
-            <translation>없음 importable 모델 파일</translation>
+            <translation>가져올 수 있는 모델 파일이 없습니다.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/GroupedImport.cpp" line="172" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectIOService.cpp" line="1686" />
             <source>Target plate is unavailable</source>
-            <translation>Target 플레이트 입니다 unavailable</translation>
+            <translation>대상 플레이트를 사용할 수 없습니다.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/GroupedImport.cpp" line="195" />
@@ -19889,6 +20201,58 @@ Note that saving 합니다 overwrite  현재 preset.</translation>
             <source>已有保存任务进行中</source>
             <translation> 저장 작업 입니다 이미 에서 진행</translation>
         </message>
+        <message>
+            <source>Cannot import into this plate now.</source>
+            <translation>지금은 이 플레이트로 가져올 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>完成导入</source>
+            <translation>가져오기 완료</translation>
+        </message>
+        <message>
+            <source>已取消加载</source>
+            <translation>불러오기를 취소했습니다.</translation>
+        </message>
+        <message>
+            <source>Imported %1 of %2 file(s); skipped %3</source>
+            <translation>파일 %2개 중 %1개를 가져오고 %3개를 건너뛰었습니다.</translation>
+        </message>
+        <message>
+            <source>Imported %1 file(s)</source>
+            <translation>파일 %1개를 가져왔습니다.</translation>
+        </message>
+        <message>
+            <source>读取数据</source>
+            <translation>데이터 읽는 중…</translation>
+        </message>
+        <message>
+            <source>Model import failed</source>
+            <translation>모델 가져오기 실패</translation>
+        </message>
+        <message>
+            <source>Invalid repair target</source>
+            <translation>복구 대상이 유효하지 않습니다</translation>
+        </message>
+        <message>
+            <source>The mesh does not enclose any volume.</source>
+            <translation>메시가 체적을 감싸지 않습니다.</translation>
+        </message>
+        <message>
+            <source>The repaired mesh still has self-intersections.</source>
+            <translation>복구한 메시에 자체 교차가 남아 있습니다.</translation>
+        </message>
+        <message>
+            <source>The mesh does not enclose a valid solid.</source>
+            <translation>메시가 유효한 솔리드를 형성하지 않습니다.</translation>
+        </message>
+        <message>
+            <source>The repair target has changed.</source>
+            <translation>복구 대상이 변경되었습니다.</translation>
+        </message>
+        <message>
+            <source>无法导出工程副本，请选择其他 3MF 文件名。</source>
+            <translation>프로젝트 사본을 내보낼 수 없습니다. 다른 3MF 파일 이름을 선택하세요.</translation>
+        </message>
     </context>
     <context>
         <name>QObject</name>
@@ -20529,7 +20893,7 @@ Note: FlashAir with firmware 2.00.02 or newer and activated upload function is r
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/Project3mfPersistence.cpp" line="1171" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectIOService.cpp" line="901" />
             <source>已取消加载</source>
-            <translation>불러오기 cancelled</translation>
+            <translation>불러오기를 취소했습니다.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/Project3mfPersistence.cpp" line="1171" />
@@ -20628,7 +20992,7 @@ Note: FlashAir with firmware 2.00.02 or newer and activated upload function is r
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectIOService.cpp" line="495" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectServiceInternal.cpp" line="99" />
             <source>读取数据</source>
-            <translation>읽기 데이터</translation>
+            <translation>데이터 읽는 중…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/ProjectIOService.cpp" line="528" />
@@ -21269,6 +21633,88 @@ Note: FlashAir with firmware 2.00.02 or newer and activated upload function is r
         <source>Instance Transform</source>
         <translation>인스턴스 변형</translation>
     </message>
+        <message>
+            <source>导入失败</source>
+            <translation>가져오기 실패</translation>
+        </message>
+        <message>
+            <source>Printed mass exceeds the printer limit (machine_max_printed_mass)</source>
+            <translation>인쇄 질량이 프린터 한도를 초과합니다 (machine_max_printed_mass)</translation>
+        </message>
+        <message>
+            <source>G-code exceeds the printable area or height</source>
+            <translation>G-code가 인쇄 영역 또는 높이를 초과합니다</translation>
+        </message>
+        <message>
+            <source>The first-layer filament is incompatible with the selected bed</source>
+            <translation>첫 레이어 필라멘트가 선택한 베드와 호환되지 않습니다</translation>
+        </message>
+        <message>
+            <source>G-code check failed (code %1)</source>
+            <translation>G-code 검사 실패(코드 %1)</translation>
+        </message>
+        <message>
+            <source>Clear Plate</source>
+            <translation>플레이트 비우기</translation>
+        </message>
+        <message>
+            <source>当前工程：%1</source>
+            <translation>현재 프로젝트: %1</translation>
+        </message>
+        <message>
+            <source>目标文件：%1</source>
+            <translation>대상 파일: %1</translation>
+        </message>
+        <message>
+            <source>仅选中对象</source>
+            <translation>선택한 객체만</translation>
+        </message>
+        <message>
+            <source>所有对象</source>
+            <translation>모든 객체</translation>
+        </message>
+        <message>
+            <source>%1
+目标文件：%2</source>
+            <translation>%1
+대상 파일: %2</translation>
+        </message>
+        <message>
+            <source>%1
+目标目录：%2
+按对象名逐个新建，重名时追加序号：%3</source>
+            <translation>%1
+대상 폴더: %2
+객체 이름별로 새 파일 생성, 중복 시 번호 추가: %3</translation>
+        </message>
+        <message>
+            <source>第 %1 块打印板</source>
+            <translation>플레이트 %1</translation>
+        </message>
+        <message>
+            <source>第 %1 项</source>
+            <translation>항목 %1</translation>
+        </message>
+        <message>
+            <source>仅重置助手可以修改的偏好设置。AI 连接和凭据将保持不变。</source>
+            <translation>어시스턴트가 변경할 수 있는 설정만 초기화합니다. AI 연결과 인증 정보는 유지됩니다.</translation>
+        </message>
+        <message>
+            <source>如需替换已有文件，应用将另行确认目标。</source>
+            <translation>기존 파일을 교체하기 전 앱에서 대상을 별도로 확인합니다.</translation>
+        </message>
+        <message>
+            <source>仅新建文件，不会覆盖已有文件。</source>
+            <translation>새 파일만 생성합니다. 기존 파일은 덮어쓰지 않습니다.</translation>
+        </message>
+        <message>
+            <source>此操作会替换当前工作区。</source>
+            <translation>현재 작업 공간을 교체합니다.</translation>
+        </message>
+        <message>
+            <source>将停止当前打印任务。</source>
+            <translation>현재 인쇄 작업을 중지합니다.</translation>
+        </message>
 </context>
     <context>
         <name>RecenterDialog</name>
@@ -22576,6 +23022,10 @@ Please note that saving will overwrite the current preset.</source>
             <source>export_cached_data failed for plate %1 (code %2)</source>
             <translation>export_cached_data 실패 용 플레이트 %1 (코드 %2)</translation>
         </message>
+        <message>
+            <source>Could not write verified slice data for plate %1 to %2</source>
+            <translation>플레이트 %1의 검증된 슬라이스 데이터를 %2에 쓸 수 없습니다.</translation>
+        </message>
     </context>
     <context>
         <name>StatsPanel</name>
@@ -22751,6 +23201,22 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <source>预计成本</source>
             <translation>예상 비용</translation>
+        </message>
+        <message>
+            <source>换入 %1 次 · 运动 %2 s · 材料费 %3</source>
+            <translation>전환 %1회 · 이동 %2초 · 재료비 %3</translation>
+        </message>
+        <message>
+            <source>模型 %1 g · 支撑 %2 g · 冲刷 %3 g · 擦料塔 %4 g</source>
+            <translation>모델 %1 g · 서포트 %2 g · 플러시 %3 g · 타워 %4 g</translation>
+        </message>
+        <message>
+            <source>查看实体耗材路径</source>
+            <translation>실제 필라멘트 경로 보기</translation>
+        </message>
+        <message>
+            <source>配方 %1 · 预测色 %2</source>
+            <translation>배합 %1 · 예상 색 %2</translation>
         </message>
     </context>
     <context>
@@ -24519,6 +24985,36 @@ Please note that saving will overwrite the current preset.</source>
 是否继续？</source>
             <translation>새 프로젝트가 생성되며, 저장되지 않은 변경 사항은 손실됩니다.
 계속하시겠습니까?</translation>
+        </message>
+        <message>
+            <source>外部助手请求操作</source>
+            <translation>외부 어시스턴트 작업 요청</translation>
+        </message>
+        <message>
+            <source>只允许本次请求。请核对操作和目标。</source>
+            <translation>이 요청만 허용합니다. 작업과 대상을 확인하세요.</translation>
+        </message>
+        <message>
+            <source>请选择导入方式</source>
+            <translation>가져오기 방식 선택</translation>
+        </message>
+        <message>
+            <source>作为项目打开</source>
+            <translation>프로젝트로 열기</translation>
+        </message>
+        <message>
+            <source>仅导入几何</source>
+            <translation>형상만 가져오기</translation>
+        </message>
+        <message>
+            <source>覆盖已有项目文件？</source>
+            <translation>기존 프로젝트 파일을 덮어쓰시겠습니까?</translation>
+        </message>
+        <message>
+            <source>覆盖后无法恢复原文件。
+%1</source>
+            <translation>덮어쓰면 원본 파일을 복구할 수 없습니다.
+%1</translation>
         </message>
     </context>
     <context>
@@ -26973,6 +27469,14 @@ ABS처럼 가장자리가 들뜨기 쉬운 재료를 출력할 때는 히팅 베
     <context>
         <name>SlicerEngine</name>
         <message>
+            <source>Cannot separate painted regions. Check the model and repaint the affected areas.</source>
+            <translation>칠한 영역을 분리할 수 없습니다. 모델을 확인하고 해당 영역을 다시 칠하세요.</translation>
+        </message>
+        <message>
+            <source>A painted region has an invalid setting. Select a valid setting and repaint the region.</source>
+            <translation>칠한 영역의 설정이 올바르지 않습니다. 유효한 설정을 선택하고 해당 영역을 다시 칠하세요.</translation>
+        </message>
+        <message>
             <source>Setting the jerk speed too low could lead to artifacts on curved surfaces</source>
             <translation>저크 속도를 너무 낮게 설정하면 곡면에 아티팩트가 생길 수 있습니다</translation>
         </message>
@@ -27007,6 +27511,98 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
             <translation>이동 가속도 설정이 프린터의 최대 이동 가속도(machine_max_acceleration_travel)를 초과합니다.
 EmberSlice는 이동 가속 속도를 자동으로 제한하여 프린터의 성능을 초과하지 않도록 합니다.
 더 빠른 속도를 얻으려면 프린터 구성에서 machine_max_acceleration_travel 값을 조정할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>A mixed filament cannot be resolved. Reselect its physical filaments before slicing.</source>
+            <translation>혼합 필라멘트를 확인할 수 없습니다. 슬라이스 전에 실제 필라멘트를 다시 선택하세요.</translation>
+        </message>
+        <message>
+            <source>Change filament G-code selects a virtual mixed filament. Select a physical tool instead.</source>
+            <translation>교체 G-code가 가상 혼합 필라멘트를 선택합니다. 실제 도구를 선택하세요.</translation>
+        </message>
+        <message>
+            <source>Change filament G-code ends on tool T%1% instead of T%2%. Select the correct tool or pause for manual filament change after the selection.</source>
+            <translation>교체 G-code가 T%2% 대신 T%1%로 끝납니다. 올바른 도구를 선택하거나 선택 후 일시 정지해 수동으로 교체하세요.</translation>
+        </message>
+        <message>
+            <source>Manual filament change uses an unverified firmware command. Check that the macro pauses or switches filament at every change before printing.</source>
+            <translation>수동 교체에 검증되지 않은 펌웨어 명령을 사용합니다. 인쇄 전 매 교체 시 매크로가 일시 정지하거나 필라멘트를 교체하는지 확인하세요.</translation>
+        </message>
+        <message>
+            <source>Manual change from filament %1% to %2% contains no pause or matching tool selection. Add M600, PAUSE or the printer's filament change command to Change filament G-code.</source>
+            <translation>필라멘트 %1%에서 %2%로 수동 교체 시 일시 정지 또는 해당 도구 선택이 없습니다. 교체 G-code에 M600, PAUSE 또는 프린터의 교체 명령을 넣으세요.</translation>
+        </message>
+        <message>
+            <source>Object '%1%' (ID %2%), layer %3% at Z=%4% mm: mixed filament %5% cannot fit %6% colors in %7% mm at a minimum of %8% mm each. Increase the layer height, reduce the number of colors or lower Minimum mixed sublayer thickness.</source>
+            <translation>객체 '%1%'(ID %2%), 레이어 %3%, Z=%4% mm에서 혼합 필라멘트 %5%의 %6%색을 각 최소 %8% mm로 %7% mm 안에 넣을 수 없습니다. 레이어 높이를 늘리거나 색상 수 또는 최소 하위 레이어 두께를 줄이세요.</translation>
+        </message>
+        <message>
+            <source>No tool for filament %1%. Assign a physical tool or configure multi-material or manual filament changes.</source>
+            <translation>필라멘트 %1%에 도구가 없습니다. 실제 도구를 할당하거나 다중 재료 또는 수동 교체를 설정하세요.</translation>
+        </message>
+        <message>
+            <source>Complete the filament to nozzle mapping before slicing this mixed plate.</source>
+            <translation>이 혼합 플레이트를 슬라이스하기 전에 필라멘트와 노즐 매핑을 완료하세요.</translation>
+        </message>
+        <message>
+            <source>Assign an available nozzle to filament %1% or configure filament changes.</source>
+            <translation>필라멘트 %1%에 사용 가능한 노즐을 할당하거나 교체를 설정하세요.</translation>
+        </message>
+        <message>
+            <source>Use nozzles of the same diameter for all filaments printed on this mixed plate.</source>
+            <translation>이 혼합 플레이트의 모든 필라멘트에 같은 지름의 노즐을 사용하세요.</translation>
+        </message>
+        <message>
+            <source>Mixed filament %1% has a missing component. Reselect the physical filaments.</source>
+            <translation>혼합 필라멘트 %1%의 구성 요소가 없습니다. 실제 필라멘트를 다시 선택하세요.</translation>
+        </message>
+        <message>
+            <source>Select filaments of the same material type for mixed filament %1%.</source>
+            <translation>혼합 필라멘트 %1%에 같은 재질의 필라멘트를 선택하세요.</translation>
+        </message>
+        <message>
+            <source>Disable Z contouring on '%1%' to print mixed sublayers.</source>
+            <translation>혼색 하위 레이어를 인쇄하려면 '%1%'의 Z 윤곽 보정을 끄세요.</translation>
+        </message>
+        <message>
+            <source>Disable scarf joint seams on '%1%' to print mixed sublayers.</source>
+            <translation>혼색 하위 레이어를 인쇄하려면 '%1%'의 스카프 이음매를 끄세요.</translation>
+        </message>
+        <message>
+            <source>Minimum mixed sublayer thickness</source>
+            <translation>혼색 하위 레이어 최소 두께</translation>
+        </message>
+        <message>
+            <source>Adjust mixed and gradient ratios to keep each sublayer at least this thick. The total layer height stays the same. Set to 0 to disable the limit.</source>
+            <translation>혼합과 그라데이션 비율을 조정해 각 하위 레이어가 이 두께 이상이 되도록 합니다. 전체 높이는 유지됩니다. 0으로 설정하면 제한이 해제됩니다.</translation>
+        </message>
+        <message>
+            <source>Use a finite, non-negative thickness in mm.</source>
+            <translation>두께를 0 이상의 유한한 값(mm)으로 입력하세요.</translation>
+        </message>
+        <message>
+            <source>Mixed color sublayer</source>
+            <translation>혼색 하위 레이어</translation>
+        </message>
+        <message>
+            <source>Enable mixed color sublayer splitting. When enabled, layers containing mixed color filaments will be split into sub-layers to achieve color mixing effects.</source>
+            <translation>혼합 필라멘트가 있는 레이어를 하위 레이어로 분할하여 색상을 혼합합니다.</translation>
+        </message>
+        <message>
+            <source>Mixed filament %1 has a missing component. Reselect its physical filaments.</source>
+            <translation>혼합 필라멘트 %1의 구성 요소가 없습니다. 실제 필라멘트를 다시 선택하세요.</translation>
+        </message>
+        <message>
+            <source>Select a multi-material printer or configure manual filament changes.</source>
+            <translation>다중 재료 프린터를 선택하거나 수동 교체를 설정하세요.</translation>
+        </message>
+        <message>
+            <source>Assign an available nozzle to filament %1.</source>
+            <translation>필라멘트 %1에 사용 가능한 노즐을 할당하세요.</translation>
+        </message>
+        <message>
+            <source>A gradient mixed filament is used, but 'Mixed color sublayer' is disabled. The gradient will not be printed.</source>
+            <translation>그라데이션 혼합 필라멘트를 사용하지만 ‘혼색 하위 레이어’가 꺼져 있습니다. 그라데이션이 인쇄되지 않습니다.</translation>
         </message>
     </context>
     <context>
@@ -27368,6 +27964,18 @@ EmberSlice는 이동 가속 속도를 자동으로 제한하여 프린터의 성
     <context>
         <name>OWzx::Vibe3DViewModel</name>
         <message>
+            <source>新版本尚未评审。</source>
+            <translation>아직 검토하지 않은 버전입니다.</translation>
+        </message>
+        <message>
+            <source>模型响应超时，工程未更改。</source>
+            <translation>모델 응답 시간이 초과되었습니다. 프로젝트는 변경되지 않았습니다.</translation>
+        </message>
+        <message>
+            <source>此网格无法安全地局部编辑，请先修复模型。</source>
+            <translation>이 메시의 일부를 안전하게 편집할 수 없습니다. 먼저 모델을 복구하세요.</translation>
+        </message>
+        <message>
             <source>无法预览此部件。</source>
             <translation>이 부품을 미리 볼 수 없습니다.</translation>
         </message>
@@ -27395,9 +28003,45 @@ EmberSlice는 이동 가속 속도를 자동으로 제한하여 프린터의 성
             <source>请选择未涂装的普通实体。</source>
             <translation>도색하지 않은 솔리드 부품을 선택하세요.</translation>
         </message>
-    </context>
+        <message>
+            <source>无法可靠识别选中的部件。</source>
+            <translation>선택한 부품을 정확히 식별할 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>模型未返回有效的评审结果。</source>
+            <translation>모델이 유효한 검토 결과를 반환하지 않았습니다.</translation>
+        </message>
+        <message>
+            <source>请选择 PNG 或 JPEG 图片。</source>
+            <translation>PNG 또는 JPEG 이미지를 선택하세요.</translation>
+        </message>
+        <message>
+        <source>几何检查失败，已保留之前的版本。</source>
+        <translation>형상 검사에 실패하여 이전 버전을 유지했습니다.</translation>
+    </message>
+    <message>
+        <source>未能定位关节，请手动标记。</source>
+        <translation>관절을 찾지 못했습니다. 직접 표시해 주세요.</translation>
+    </message>
+    <message>
+        <source>评审 %1 / %2</source>
+        <translation>검토 %1 / %2</translation>
+    </message>
+    <message>
+        <source>请在绿色模型上标记关节。</source>
+        <translation>녹색 모델 위에 관절을 표시하세요.</translation>
+    </message>
+</context>
     <context>
         <name>Vibe3DDialog</name>
+        <message>
+            <source>使用 Max 推理</source>
+            <translation>Max 추론 사용</translation>
+        </message>
+        <message>
+            <source>预览已修复局部自交，点击应用后才会写入工程。</source>
+            <translation>미리 보기에서 국소적인 자기 교차를 복구했습니다. 적용을 누르면 프로젝트에 반영됩니다.</translation>
+        </message>
         <message>
             <source>中心对齐</source>
             <translation>중심 맞춤</translation>
@@ -27499,8 +28143,8 @@ EmberSlice는 이동 가속 속도를 자동으로 제한하여 프린터의 성
             <translation>아래로 당기기</translation>
         </message>
         <message>
-            <source>在 AI 设置中配置 HTTP 模型即可使用文字创作。</source>
-            <translation>텍스트로 작업하려면 AI 설정에서 HTTP 모델을 구성하세요.</translation>
+            <source>在 AI 设置中选择 Codex CLI 或 HTTP 模型即可使用文字创作。</source>
+            <translation>텍스트로 작업하려면 AI 설정에서 Codex CLI 또는 HTTP 모델을 선택하세요.</translation>
         </message>
         <message>
             <source>在绿色表面拖动圈选。</source>
@@ -27562,7 +28206,143 @@ EmberSlice는 이동 가속 속도를 자동으로 제한하여 프린터의 성
             <source>重塑预览</source>
             <translation>미리보기</translation>
         </message>
-    </context>
+        <message>
+            <source>AI 评审并按需修正一次</source>
+            <translation>AI 검토 및 필요시 1회 수정</translation>
+        </message>
+        <message>
+            <source>从图片重建 3D</source>
+            <translation>이미지로 3D 재구성</translation>
+        </message>
+        <message>
+            <source>使用白底或透明背景的 PNG、JPEG 图片，在本机重建。</source>
+            <translation>흰색 또는 투명 배경의 PNG나 JPEG 이미지로 이 기기에서 재구성합니다.</translation>
+        </message>
+        <message>
+            <source>允许发送模型视图</source>
+            <translation>모델 보기 이미지 전송 허용</translation>
+        </message>
+        <message>
+            <source>历史版本</source>
+            <translation>버전 기록</translation>
+        </message>
+        <message>
+            <source>右键拖动旋转</source>
+            <translation>오른쪽 버튼으로 드래그해 회전</translation>
+        </message>
+        <message>
+            <source>右键拖动旋转 · 左键拖动圈选</source>
+            <translation>오른쪽 드래그로 회전 · 왼쪽 드래그로 영역 선택</translation>
+        </message>
+        <message>
+            <source>向 %1 发送本次描述、所选版本的指令、尺寸和连接信息。</source>
+            <translation>현재 설명, 선택한 버전의 지시 사항, 치수 및 연결 정보를 %1에 전송합니다.</translation>
+        </message>
+        <message>
+            <source>图片重建需要本机安装 TripoSR。</source>
+            <translation>이미지 재구성에는 로컬 TripoSR 설치가 필요합니다.</translation>
+        </message>
+        <message>
+            <source>圈选替换</source>
+            <translation>선택 영역 교체</translation>
+        </message>
+        <message>
+            <source>圈选要替换的部分，保留其余网格。</source>
+            <translation>교체할 부분을 둘러싸세요. 나머지 메시는 유지됩니다.</translation>
+        </message>
+        <message>
+            <source>平滑</source>
+            <translation>매끄럽게</translation>
+        </message>
+        <message>
+            <source>平滑强度</source>
+            <translation>평활화 강도</translation>
+        </message>
+        <message>
+            <source>弯曲</source>
+            <translation>굽히기</translation>
+        </message>
+        <message>
+            <source>扭转</source>
+            <translation>비틀기</translation>
+        </message>
+        <message>
+            <source>描述下一步修改</source>
+            <translation>다음 변경 사항 설명</translation>
+        </message>
+        <message>
+            <source>旋转角度</source>
+            <translation>회전 각도</translation>
+        </message>
+        <message>
+            <source>正在更新视角…</source>
+            <translation>보기 업데이트 중…</translation>
+        </message>
+        <message>
+            <source>版本 %1 / %2</source>
+            <translation>버전 %1 / %2</translation>
+        </message>
+        <message>
+            <source>生成新版本</source>
+            <translation>새 버전 생성</translation>
+        </message>
+        <message>
+            <source>发送模型视图及已有的选区和深度图。评审还会发送修改后的视图和几何数据。</source>
+            <translation>모델 보기 이미지와 선택 영역 및 깊이 맵이 있으면 함께 전송합니다. 검토 시 변경 후 이미지와 형상 측정값도 보냅니다.</translation>
+        </message>
+        <message>
+            <source>继续创作</source>
+            <translation>디자인 다듬기</translation>
+        </message>
+        <message>
+            <source>自由视角</source>
+            <translation>자유 시점</translation>
+        </message>
+        <message>
+        <source>AI 标记关节</source>
+        <translation>AI로 관절 찾기</translation>
+    </message>
+    <message>
+        <source>AI 识别部件</source>
+        <translation>AI로 부품 식별</translation>
+    </message>
+    <message>
+        <source>例如，双手抱拳</source>
+        <translation>예시로 두 주먹 모으기</translation>
+    </message>
+    <message>
+        <source>手臂姿态</source>
+        <translation>팔 자세</translation>
+    </message>
+    <message>
+        <source>按顺序点击肩、肘、腕和目标点。可拖动调整，再标记另一条手臂。</source>
+        <translation>어깨, 팔꿈치, 손목, 목표점을 차례로 클릭하세요. 드래그해서 조정하거나 다른 팔도 표시할 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>撤回一点</source>
+        <translation>점 하나 취소</translation>
+    </message>
+    <message>
+        <source>朝向镜头 %1%</source>
+        <translation>카메라 방향 %1%</translation>
+    </message>
+    <message>
+        <source>自动优化 · 最多 %1 次请求</source>
+        <translation>자동 개선 · 최대 %1회 요청</translation>
+    </message>
+    <message>
+        <source>请核对金色选区，再生成或载入配件。</source>
+        <translation>금색 선택 영역을 확인한 후 부품을 생성하거나 불러오세요.</translation>
+    </message>
+    <message>
+        <source>预览姿态</source>
+        <translation>자세 미리보기</translation>
+    </message>
+    <message>
+        <source>允许第三轮评审</source>
+        <translation>세 번째 검토 허용</translation>
+    </message>
+</context>
     <context>
         <name>VibePartEdit</name>
         <message>
@@ -27583,6 +28363,766 @@ EmberSlice는 이동 가속 속도를 자동으로 제한하여 프린터의 성
         <message>
             <source>无法安全重塑，请扩大选区或减小幅度。</source>
             <translation>변형할 수 없습니다. 선택 영역을 넓히거나 변형량을 줄이세요.</translation>
+        </message>
+    </context>
+    <context>
+        <name>VibeSegmentation</name>
+        <message>
+            <source>无法可靠融合替换件，请调整尺寸和位置。</source>
+            <translation>교체 부품을 안정적으로 결합할 수 없습니다. 크기와 위치를 조정하세요.</translation>
+        </message>
+        <message>
+            <source>无法识别唯一可分离的小部件，请只圈选一个独立壳体或窄颈外侧。</source>
+            <translation>분리할 작은 부품을 하나만 식별할 수 없습니다. 독립된 셸 하나 또는 좁은 목 바깥쪽만 선택하세요.</translation>
+        </message>
+        <message>
+            <source>无法读取替换部件。</source>
+            <translation>교체 부품을 읽을 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>替换件与主体连接不足或嵌入过深，请调整部件。</source>
+            <translation>교체 부품이 본체와 너무 적게 또는 너무 깊이 겹칩니다. 부품을 조정하세요.</translation>
+        </message>
+        <message>
+            <source>替换件未覆盖选定的连接位置。</source>
+            <translation>교체 부품이 선택한 연결 지점을 덮지 않습니다.</translation>
+        </message>
+        <message>
+            <source>网格处理失败，请检查原模型和替换部件。</source>
+            <translation>메시 처리에 실패했습니다. 원본 모델과 교체 부품을 확인하세요.</translation>
+        </message>
+        <message>
+            <source>请选择单个无破损的封闭实体。</source>
+            <translation>손상되지 않은 닫힌 솔리드 하나를 선택하세요.</translation>
+        </message>
+        <message>
+        <source>无法可靠识别选中的部件。</source>
+        <translation>선택한 부품을 정확히 식별할 수 없습니다.</translation>
+    </message>
+</context>
+    <context>
+        <name>VibeReconstruction</name>
+        <message>
+            <source>无法保存重建文件。</source>
+            <translation>재구성 파일을 저장할 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>无法创建重建文件。</source>
+            <translation>재구성 파일을 만들 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>无法启动本地重建进程。</source>
+            <translation>로컬 재구성 프로세스를 시작할 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>本地重建失败，请检查模型安装，使用透明或白底的单主体 PNG 或 JPEG。</source>
+            <translation>로컬 재구성에 실패했습니다. 모델 설치를 확인하고 투명 또는 흰색 배경에 물체 하나만 있는 PNG나 JPEG를 사용하세요.</translation>
+        </message>
+        <message>
+            <source>本地重建超时。</source>
+            <translation>로컬 재구성 시간이 초과되었습니다.</translation>
+        </message>
+        <message>
+            <source>请先安装本地 TripoSR 重建环境。</source>
+            <translation>먼저 로컬 TripoSR 재구성 환경을 설치하세요.</translation>
+        </message>
+        <message>
+            <source>请检查图片和重建尺寸。</source>
+            <translation>이미지와 재구성 치수를 확인하세요.</translation>
+        </message>
+        <message>
+            <source>重建已取消。</source>
+            <translation>재구성이 취소되었습니다.</translation>
+        </message>
+    </context>
+    <context>
+        <name>VibeQuality</name>
+        <message>
+            <source>无法验证候选网格。</source>
+            <translation>후보 메시를 검증할 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>装配检查不完整</source>
+            <translation>조립 검사가 불완전합니다</translation>
+        </message>
+        <message>
+            <source>未测到原件交叠</source>
+            <translation>원본 부품에서 겹침이 감지되지 않았습니다</translation>
+        </message>
+        <message>
+            <source>未测到原连接处交叠</source>
+            <translation>원래 연결 부위에서 겹침이 감지되지 않았습니다</translation>
+        </message>
+        <message>
+            <source>连接交叠约 %1 mm³，偏移 %2 mm</source>
+            <translation>연결 부위 겹침 약 %1 mm³, 오프셋 %2 mm</translation>
+        </message>
+        <message>
+            <source>连接偏移较大</source>
+            <translation>연결 부위가 크게 어긋났습니다</translation>
+        </message>
+        <message>
+            <source>其他位置新增 %1 处交叠，约 %2 mm³</source>
+            <translation>다른 위치에 새로 생긴 겹침 %1곳, 총 약 %2 mm³</translation>
+        </message>
+        <message>
+            <source>评审数据无效，已停止。</source>
+            <translation>검토 데이터가 유효하지 않아 중지했습니다.</translation>
+        </message>
+        <message>
+            <source>装配检查不完整，已停止。</source>
+            <translation>조립 검사가 불완전하여 중지했습니다.</translation>
+        </message>
+        <message>
+            <source>候选网格重复，已停止。</source>
+            <translation>동일한 후보 메시가 반복되어 중지했습니다.</translation>
+        </message>
+        <message>
+            <source>装配风险升高或评分下降，已保留较佳候选。</source>
+            <translation>조립 위험이 커지거나 점수가 낮아져 더 나은 후보를 유지했습니다.</translation>
+        </message>
+        <message>
+            <source>仍有装配风险，请手动核对。</source>
+            <translation>조립 위험이 남아 있습니다. 직접 확인하세요.</translation>
+        </message>
+        <message>
+            <source>已达到评审目标。</source>
+            <translation>검토 기준을 충족했습니다.</translation>
+        </message>
+        <message>
+            <source>已达到评审轮数上限。</source>
+            <translation>최대 검토 횟수에 도달했습니다.</translation>
+        </message>
+        <message>
+            <source>修订建议重复，已停止。</source>
+            <translation>동일한 수정 제안이 반복되어 중지했습니다.</translation>
+        </message>
+    </context>
+<context>
+    <name>VibePose</name>
+    <message>
+        <source>姿态可能导致网格折叠、自交或部件冲突，请调整关节或目标位置。</source>
+        <translation>메시가 접히거나 겹칠 수 있습니다. 관절이나 목표 위치를 조정하세요.</translation>
+    </message>
+    <message>
+        <source>目标超出手臂可达范围，或无法确定弯肘方向。</source>
+        <translation>목표에 닿을 수 없거나 팔꿈치를 굽히는 방향이 불명확합니다.</translation>
+    </message>
+    <message>
+        <source>请在同一条清晰可见的手臂上依次标出肩、肘和腕。</source>
+        <translation>잘 보이는 한쪽 팔의 어깨, 팔꿈치, 손목을 차례로 표시하세요.</translation>
+    </message>
+</context>
+    <context>
+        <name>AiMessageDecorate</name>
+        <message>
+            <source>新建工程</source>
+            <translation>새 프로젝트</translation>
+        </message>
+        <message>
+            <source>打开工程</source>
+            <translation>프로젝트 열기</translation>
+        </message>
+        <message>
+            <source>导出模型</source>
+            <translation>모델 내보내기</translation>
+        </message>
+        <message>
+            <source>导出对象</source>
+            <translation>객체 내보내기</translation>
+        </message>
+        <message>
+            <source>删除打印板</source>
+            <translation>플레이트 삭제</translation>
+        </message>
+        <message>
+            <source>保存预设</source>
+            <translation>프리셋 저장</translation>
+        </message>
+        <message>
+            <source>删除预设</source>
+            <translation>프리셋 삭제</translation>
+        </message>
+        <message>
+            <source>发送打印</source>
+            <translation>출력으로 보내기</translation>
+        </message>
+        <message>
+            <source>控制打印任务</source>
+            <translation>인쇄 작업 제어</translation>
+        </message>
+        <message>
+            <source>控制局域网打印机</source>
+            <translation>LAN 프린터 제어</translation>
+        </message>
+        <message>
+            <source>打印设备文件</source>
+            <translation>장치의 파일 인쇄</translation>
+        </message>
+        <message>
+            <source>删除设备文件</source>
+            <translation>장치의 파일 삭제</translation>
+        </message>
+        <message>
+            <source>删除校准记录</source>
+            <translation>보정 기록 삭제</translation>
+        </message>
+        <message>
+            <source>重置校准参数</source>
+            <translation>보정 매개변수 초기화</translation>
+        </message>
+        <message>
+            <source>保存校准结果到预设</source>
+            <translation>보정 결과를 프리셋에 저장</translation>
+        </message>
+        <message>
+            <source>重置助手可修改的偏好设置</source>
+            <translation>어시스턴트가 변경할 수 있는 설정 초기화</translation>
+        </message>
+        <message>
+            <source>退出云端账号</source>
+            <translation>클라우드 계정 로그아웃</translation>
+        </message>
+        <message>
+            <source>解绑云端设备</source>
+            <translation>클라우드 장치 연결 해제</translation>
+        </message>
+        <message>
+            <source>读取偏好设置</source>
+            <translation>환경 설정 읽기</translation>
+        </message>
+        <message>
+            <source>修改偏好设置</source>
+            <translation>환경 설정 변경</translation>
+        </message>
+    </context>
+    <context>
+        <name>CadParametricCard</name>
+        <message>
+            <source>已取消未提交的参数修改</source>
+            <translation>적용 전 매개변수 변경을 취소했습니다</translation>
+        </message>
+    </context>
+    <context>
+        <name>MixedFilamentEditor</name>
+        <message>
+            <source>%1 · %2</source>
+            <translation>%1 · %2</translation>
+        </message>
+        <message>
+            <source>按项目耗材预测。请核对实际装料和换料设置，首层使用整层。</source>
+            <translation>프로젝트 필라멘트 기준 예측입니다. 장착 상태와 교체 설정을 확인하세요. 첫 레이어는 분할하지 않습니다.</translation>
+        </message>
+        <message>
+            <source>切片前请为各实体卷分配等径喷嘴，或在打印机设置中启用多材料或手动换料。</source>
+            <translation>슬라이스 전에 각 스풀에 지름이 같은 노즐을 할당하거나 프린터 설정에서 다중 재료 또는 수동 교체를 활성화하세요.</translation>
+        </message>
+        <message>
+            <source>原工程 · 来源未知</source>
+            <translation>원본 프로젝트 · 출처 불명</translation>
+        </message>
+        <message>
+            <source>项目耗材</source>
+            <translation>프로젝트 필라멘트</translation>
+        </message>
+        <message>
+            <source>%1 · 参考表实测</source>
+            <translation>%1 · 색상표 실측</translation>
+        </message>
+        <message>
+            <source>%1 · 参考表插值</source>
+            <translation>%1 · 색상표 보간</translation>
+        </message>
+        <message>
+            <source>%1 · 参考光谱预测</source>
+            <translation>%1 · 기준 스펙트럼 예측</translation>
+        </message>
+        <message>
+            <source>%1 · 颜料模型估算</source>
+            <translation>%1 · 안료 모델 추정</translation>
+        </message>
+        <message>
+            <source>%1 · 单色</source>
+            <translation>%1 · 단색</translation>
+        </message>
+        <message>
+            <source>%1 · 高度渐变估算</source>
+            <translation>%1 · 높이별 그라데이션 추정</translation>
+        </message>
+        <message>
+            <source>%1 · 等待色表</source>
+            <translation>%1 · 색상표 대기 중</translation>
+        </message>
+        <message>
+            <source>%1 · 请重新配色</source>
+            <translation>%1 · 색상 재조정 필요</translation>
+        </message>
+        <message>
+            <source>未知来源</source>
+            <translation>출처 불명</translation>
+        </message>
+        <message>
+            <source>工程、耗材或工艺已更改。请关闭后重新打开。</source>
+            <translation>프로젝트, 필라멘트 또는 공정이 변경되었습니다. 닫았다가 다시 여세요.</translation>
+        </message>
+        <message>
+            <source>请从准备页打开混色编辑器。</source>
+            <translation>준비 화면에서 혼합 편집기를 여세요.</translation>
+        </message>
+        <message>
+            <source>请在新增配方时复用单色，编辑混色槽需要至少两卷。</source>
+            <translation>단색은 배합 추가 시 재사용하세요. 혼합 편집에는 스풀이 두 개 이상 필요합니다.</translation>
+        </message>
+        <message>
+            <source>请重新选择可用的单色耗材。</source>
+            <translation>사용 가능한 단색 필라멘트를 다시 선택하세요.</translation>
+        </message>
+        <message>
+            <source>可涂装槽已满。请移除未使用的耗材或复用单色。</source>
+            <translation>도색 슬롯이 가득 찼습니다. 미사용 필라멘트를 제거하거나 단색을 재사용하세요.</translation>
+        </message>
+        <message>
+            <source>请在准备页添加两卷同材质耗材，或按目标色查找所需卷。</source>
+            <translation>준비 화면에서 같은 재질의 스풀 두 개를 추가하거나 목표 색상으로 검색하세요.</translation>
+        </message>
+        <message>
+            <source>缺少实体卷。请选择有效耗材或先添加同材质卷。</source>
+            <translation>스풀이 없습니다. 유효한 필라멘트를 선택하거나 같은 재질의 스풀을 추가하세요.</translation>
+        </message>
+        <message>
+            <source>请选择不同的实体卷，不能使用待拆解的耗材。</source>
+            <translation>분해할 필라멘트를 제외하고 서로 다른 스풀을 선택하세요.</translation>
+        </message>
+        <message>
+            <source>请选择同系列的非支撑材料，并核对耗材预设。</source>
+            <translation>같은 계열의 서포트용이 아닌 재료를 선택하고 프리셋을 확인하세요.</translation>
+        </message>
+        <message>
+            <source>原配比无法按整数显示。请明确调整比例或取消以保留原值。</source>
+            <translation>원래 비율을 정수로 표시할 수 없습니다. 직접 조정하거나 취소하여 원래 값을 유지하세요.</translation>
+        </message>
+        <message>
+            <source>高度渐变需要两种耗材。</source>
+            <translation>높이별 그라데이션에는 필라멘트 두 개가 필요합니다.</translation>
+        </message>
+        <message>
+            <source>此建议缺少实体卷。请先核对所需耗材。</source>
+            <translation>추천 배합에 필요한 스풀이 부족합니다. 필요한 필라멘트를 확인하세요.</translation>
+        </message>
+        <message>
+            <source>高度 %1% · 颜料模型估算</source>
+            <translation>높이 %1% · 안료 모델 추정</translation>
+        </message>
+        <message>
+            <source>颜料模型估算</source>
+            <translation>안료 모델 추정</translation>
+        </message>
+        <message>
+            <source>ΔE00 %1</source>
+            <translation>ΔE00 %1</translation>
+        </message>
+        <message>
+            <source>原色组已失效，请重新选择组分或色组。</source>
+            <translation>기존 색상 세트가 유효하지 않습니다. 구성 요소나 색상 세트를 다시 선택하세요.</translation>
+        </message>
+        <message>
+            <source>层高不足。请增大层高、减少组分或降低最小子层厚度。</source>
+            <translation>레이어가 너무 얇습니다. 높이를 늘리거나 구성 수 또는 최소 하위 레이어 두께를 줄이세요.</translation>
+        </message>
+        <message>
+            <source>%1% (%2 mm)</source>
+            <translation>%1% (%2 mm)</translation>
+        </message>
+        <message>
+            <source>按常规层高 %1 mm 取样 · %2</source>
+            <translation>일반 레이어 높이 %1 mm 기준 · %2</translation>
+        </message>
+        <message>
+            <source>请按 #RRGGBB 输入六位十六进制颜色。</source>
+            <translation>#RRGGBB 형식으로 6자리 16진수 색상을 입력하세요.</translation>
+        </message>
+        <message>
+            <source>请从搜索结果选择配方，或清空目标色后手动调色。</source>
+            <translation>검색 결과에서 배합을 선택하거나 목표 색상을 지우고 직접 조정하세요.</translation>
+        </message>
+        <message>
+            <source>无法保存混色。请检查耗材、冲刷设置与工程状态后重试。</source>
+            <translation>혼합을 저장할 수 없습니다. 필라멘트, 플러시 설정과 프로젝트 상태를 확인하고 다시 시도하세요.</translation>
+        </message>
+        <message>
+            <source>Cyan</source>
+            <translation>시안</translation>
+        </message>
+        <message>
+            <source>Magenta</source>
+            <translation>마젠타</translation>
+        </message>
+        <message>
+            <source>Yellow</source>
+            <translation>노랑</translation>
+        </message>
+        <message>
+            <source>White</source>
+            <translation>흰색</translation>
+        </message>
+        <message>
+            <source>Red</source>
+            <translation>빨강</translation>
+        </message>
+        <message>
+            <source>Blue</source>
+            <translation>파랑</translation>
+        </message>
+        <message>
+            <source>参考色表缺失或损坏。请修复安装后重新加载。</source>
+            <translation>색상표가 없거나 손상되었습니다. 설치를 복구한 후 다시 불러오세요.</translation>
+        </message>
+        <message>
+            <source>光谱数据缺失或损坏。请修复安装后重新加载。</source>
+            <translation>스펙트럼 데이터가 없거나 손상되었습니다. 설치를 복구한 후 다시 불러오세요.</translation>
+        </message>
+        <message>
+            <source>标准观察者数据缺失或损坏。请修复安装后重新加载。</source>
+            <translation>표준 관찰자 데이터가 없거나 손상되었습니다. 설치를 복구한 후 다시 불러오세요.</translation>
+        </message>
+        <message>
+            <source>标准色组需要 PLA Basic 或 Hyper PLA。请更换材质或选择项目耗材。</source>
+            <translation>표준 색상 세트에는 PLA Basic 또는 Hyper PLA가 필요합니다. 재질을 변경하거나 프로젝트 필라멘트를 선택하세요.</translation>
+        </message>
+        <message>
+            <source>符合条件的实体卷不足。请添加同系列耗材或显示缺卷建议。</source>
+            <translation>조건에 맞는 스풀이 부족합니다. 같은 계열 필라멘트를 추가하거나 부족한 스풀이 있는 추천을 표시하세요.</translation>
+        </message>
+        <message>
+            <source>当前层高无法容纳配方。请调整最小子层厚度或层高。</source>
+            <translation>현재 높이에 배합이 맞지 않습니다. 최소 하위 레이어 두께나 레이어 높이를 조정하세요.</translation>
+        </message>
+        <message>
+            <source>找不到对应光谱。请检查耗材系列和颜色。</source>
+            <translation>일치하는 스펙트럼이 없습니다. 필라멘트 계열과 색상을 확인하세요.</translation>
+        </message>
+        <message>
+            <source>请核对颜色及耗材是否属于所选色组，或切换到项目耗材。</source>
+            <translation>색상과 필라멘트가 선택한 세트에 맞는지 확인하거나 프로젝트 필라멘트로 전환하세요.</translation>
+        </message>
+        <message>
+            <source>%1 · %2 %3 %4</source>
+            <translation>%1 · %2 %3 %4</translation>
+        </message>
+        <message>
+            <source>请先选择具有材料类型的耗材预设。</source>
+            <translation>먼저 재질 유형이 있는 필라멘트 프리셋을 선택하세요.</translation>
+        </message>
+        <message>
+            <source>缺 %1</source>
+            <translation>%1 부족</translation>
+        </message>
+        <message>
+            <source>槽 %1</source>
+            <translation>슬롯 %1</translation>
+        </message>
+        <message>
+            <source>%1 · %2%</source>
+            <translation>%1 · %2%</translation>
+        </message>
+        <message>
+            <source>未添加耗材。请检查可用槽位、涂面映射和冲刷设置。</source>
+            <translation>필라멘트가 추가되지 않았습니다. 빈 슬롯, 도색 매핑과 플러시 설정을 확인하세요.</translation>
+        </message>
+        <message>
+            <source>槽 %1 · %2%</source>
+            <translation>슬롯 %1 · %2%</translation>
+        </message>
+        <message>
+            <source>按配方顺序输入每卷的批次，用 / 分隔。</source>
+            <translation>배합 순서대로 각 로트를 / 로 구분해 입력하세요.</translation>
+        </message>
+        <message>
+            <source>无法读写本地色卡库，请稍后重试。</source>
+            <translation>로컬 시편 보관함에 접근할 수 없습니다. 나중에 다시 시도하세요.</translation>
+        </message>
+        <message>
+            <source>未能应用。请检查当前选区、可用宽度和配方。</source>
+            <translation>적용할 수 없습니다. 선택 영역, 사용 가능한 너비와 배합을 확인하세요.</translation>
+        </message>
+        <message>
+            <source>样本编号已存在。请使用独立的新样本。</source>
+            <translation>이미 등록된 시편 번호입니다. 별도의 새 시편을 사용하세요.</translation>
+        </message>
+        <message>
+            <source>记录已变更，请重新读取。</source>
+            <translation>기록이 변경되었습니다. 다시 불러오세요.</translation>
+        </message>
+        <message>
+            <source>请先保存固定比例配方，核对喷嘴和层高，待操作完成后重新打开。</source>
+            <translation>고정 비율을 저장하고 노즐과 레이어 높이를 확인한 뒤 작업이 끝나면 다시 여세요.</translation>
+        </message>
+        <message>
+            <source>请先记录同一批次与表面的基准样本。</source>
+            <translation>같은 로트와 표면의 기준 시편을 먼저 기록하세요.</translation>
+        </message>
+        <message>
+            <source>请切换到未锁定的空盘。</source>
+            <translation>잠기지 않은 빈 플레이트로 전환하세요.</translation>
+        </message>
+        <message>
+            <source>请填写样本编号、目标色和实测色（#RRGGBB）。</source>
+            <translation>시편 번호, 목표색과 측정색(#RRGGBB)을 입력하세요.</translation>
+        </message>
+        <message>
+            <source>请选择使用该配方、尚未涂色的单部件对象。所有副本须同向、同尺寸且未锁定。</source>
+            <translation>이 배합을 쓰는 도색하지 않은 단일 부품을 선택하세요. 모든 사본은 크기와 방향이 같고 잠금이 해제되어야 합니다.</translation>
+        </message>
+    </context>
+    <context>
+        <name>MixedGradientCurve</name>
+        <message>
+            <source>逐零件渐变</source>
+            <translation>부품별 그라데이션</translation>
+        </message>
+        <message>
+            <source>反转 B → A</source>
+            <translation>반전 B → A</translation>
+        </message>
+        <message>
+            <source>反转 A → B</source>
+            <translation>반전 A → B</translation>
+        </message>
+        <message>
+            <source>恢复线性</source>
+            <translation>선형으로 복원</translation>
+        </message>
+        <message>
+            <source>横轴为从底部到顶部的高度，纵轴为 A 的比例。单击添加锚点，拖动调整，双击删除。</source>
+            <translation>가로축은 아래에서 위까지의 높이, 세로축은 A의 비율입니다. 클릭하여 점을 추가하고 드래그하여 조정하거나 두 번 클릭하여 삭제하세요.</translation>
+        </message>
+        <message>
+            <source>高度曲线</source>
+            <translation>높이 곡선</translation>
+        </message>
+        <message>
+            <source>底部</source>
+            <translation>하단</translation>
+        </message>
+        <message>
+            <source>顶部</source>
+            <translation>위쪽</translation>
+        </message>
+        <message>
+            <source>混色子层已关闭。整层切片不会打印渐变，仍可保存配方。</source>
+            <translation>혼색 하위 레이어가 꺼져 있습니다. 레이어를 분할하지 않으면 그라데이션이 인쇄되지 않습니다. 배합은 저장할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>保存时启用全局混色子层</source>
+            <translation>저장 시 혼색 하위 레이어를 전체에 적용</translation>
+        </message>
+    </context>
+    <context>
+        <name>MixedRatioPicker</name>
+        <message>
+            <source>三色比例，方向键调节</source>
+            <translation>세 색 비율, 방향키로 조정</translation>
+        </message>
+        <message>
+            <source>双色比例，左右键调节</source>
+            <translation>두 색 비율, 좌우 키로 조정</translation>
+        </message>
+        <message>
+            <source>上 A · 左 B · 右 C   每卷至少 %1%</source>
+            <translation>위 A · 왼쪽 B · 오른쪽 C   각 %1% 이상</translation>
+        </message>
+        <message>
+            <source>左 A · 右 B   每卷至少 %1%</source>
+            <translation>왼쪽 A · 오른쪽 B   각 %1% 이상</translation>
+        </message>
+        <message>
+            <source>推荐色</source>
+            <translation>추천 색상</translation>
+        </message>
+    </context>
+    <context>
+        <name>MixedRecipePane</name>
+        <message>
+            <source>目标色</source>
+            <translation>목표 색상</translation>
+        </message>
+        <message>
+            <source>目标色十六进制值</source>
+            <translation>목표 색상 16진수 값</translation>
+        </message>
+        <message>
+            <source>取色</source>
+            <translation>색 추출</translation>
+        </message>
+        <message>
+            <source>清空</source>
+            <translation>비우기</translation>
+        </message>
+        <message>
+            <source>选择目标色</source>
+            <translation>목표 색상 선택</translation>
+        </message>
+        <message>
+            <source>项目耗材</source>
+            <translation>프로젝트 필라멘트</translation>
+        </message>
+        <message>
+            <source>配方材料</source>
+            <translation>배합 재질</translation>
+        </message>
+        <message>
+            <source>ΔE00 容差</source>
+            <translation>ΔE00 허용차</translation>
+        </message>
+        <message>
+            <source>目标色差容差</source>
+            <translation>목표 색상 차이 허용치</translation>
+        </message>
+        <message>
+            <source>仅看项目已有的实体卷</source>
+            <translation>프로젝트에 있는 스풀만</translation>
+        </message>
+        <message>
+            <source>正在计算本地配方…</source>
+            <translation>로컬 배합 계산 중…</translation>
+        </message>
+        <message>
+            <source>已从最接近的 8 种颜色中搜索。</source>
+            <translation>가장 가까운 8가지 색상에서 검색했습니다.</translation>
+        </message>
+        <message>
+            <source>按目标色差选配方 · 每卷至少 %1%</source>
+            <translation>색상 차이로 선택 · 각 %1% 이상</translation>
+        </message>
+        <message>
+            <source>输入目标色查找配方。项目耗材按预设与颜色匹配，请自行核对实际装料。</source>
+            <translation>목표 색상을 입력하여 배합을 찾으세요. 프로젝트 필라멘트는 프리셋과 색상으로 일치시킵니다. 실제 장착 상태를 확인하세요.</translation>
+        </message>
+        <message>
+            <source>缺卷</source>
+            <translation>스풀 부족</translation>
+        </message>
+        <message>
+            <source>容差内</source>
+            <translation>허용 범위 내</translation>
+        </message>
+        <message>
+            <source>超出容差</source>
+            <translation>허용 범위 밖</translation>
+        </message>
+        <message>
+            <source>可涂装槽不足，请先移除未使用的耗材。</source>
+            <translation>도색 슬롯이 부족합니다. 미사용 필라멘트를 제거하세요.</translation>
+        </message>
+        <message>
+            <source>请核对所需卷。确认仅新增项目耗材，不会确认设备装料。</source>
+            <translation>필요한 스풀을 확인하세요. 프로젝트에만 추가되며 프린터 장착은 확인되지 않습니다.</translation>
+        </message>
+        <message>
+            <source>确认所需卷并添加到项目</source>
+            <translation>스풀 확인 후 프로젝트에 추가</translation>
+        </message>
+        <message>
+            <source>容差内低料费</source>
+            <translation>허용 오차 내 최저 비용</translation>
+        </message>
+        <message>
+            <source>成色优先</source>
+            <translation>색상 우선</translation>
+        </message>
+        <message>
+            <source>按候选配方每 100 cm³ 估算材料费，未含冲刷和擦料塔。</source>
+            <translation>배합별 100 cm³당 재료비입니다. 플러시와 프라임 타워는 제외합니다.</translation>
+        </message>
+        <message>
+            <source>最近单色</source>
+            <translation>가장 가까운 단색</translation>
+        </message>
+    </context>
+    <context>
+        <name>MixedStudyPane</name>
+        <message>
+            <source>45° 斜面</source>
+            <translation>45° 경사면</translation>
+        </message>
+        <message>
+            <source>卷料批次</source>
+            <translation>필라멘트 로트</translation>
+        </message>
+        <message>
+            <source>圆弧</source>
+            <translation>곡면</translation>
+        </message>
+        <message>
+            <source>实测色 #RRGGBB</source>
+            <translation>측정색 #RRGGBB</translation>
+        </message>
+        <message>
+            <source>实测记录 · 每卷批次用 / 分隔，留出样本请另打印一份</source>
+            <translation>측정 기록 · 로트를 / 로 구분하고 검증용 시편은 별도로 출력하세요</translation>
+        </message>
+        <message>
+            <source>左侧为比例示意，右侧为预测色。切片后在预览中按耗材核对实际路径。</source>
+            <translation>왼쪽은 비율, 오른쪽은 예상 색입니다. 슬라이스 후 필라멘트별 미리보기에서 경로를 확인하세요.</translation>
+        </message>
+        <message>
+            <source>平缓顶面用 XY 分色，陡面保留 Z 叠层</source>
+            <translation>완만한 윗면은 XY 분할, 급경사면은 Z 적층</translation>
+        </message>
+        <message>
+            <source>当前条件没有记录。</source>
+            <translation>이 조건과 일치하는 기록이 없습니다.</translation>
+        </message>
+        <message>
+            <source>撤销记录</source>
+            <translation>기록 취소</translation>
+        </message>
+        <message>
+            <source>样本编号</source>
+            <translation>시편 번호</translation>
+        </message>
+        <message>
+            <source>涂装所选对象的全部副本</source>
+            <translation>선택한 개체의 모든 사본 도색</translation>
+        </message>
+        <message>
+            <source>目标 %1 · 预测 %2</source>
+            <translation>목표 %1 · 예측 %2</translation>
+        </message>
+        <message>
+            <source>目标色 #RRGGBB</source>
+            <translation>목표색 #RRGGBB</translation>
+        </message>
+        <message>
+            <source>空盘生成色卡 · 32 × 18 mm</source>
+            <translation>빈 플레이트에 시편 추가 · 32 × 18 mm</translation>
+        </message>
+        <message>
+            <source>竖壁</source>
+            <translation>수직 벽</translation>
+        </message>
+        <message>
+            <source>记录基准</source>
+            <translation>기준 저장</translation>
+        </message>
+        <message>
+            <source>读取</source>
+            <translation>불러오기</translation>
+        </message>
+        <message>
+            <source>顶面</source>
+            <translation>윗면</translation>
+        </message>
+        <message>
+            <source>验证留出样本</source>
+            <translation>별도 시편 검증</translation>
+        </message>
+    </context>
+    <context>
+        <name>Plater</name>
+        <message>
+            <source>无法分配刀路预览所需的图形资源。请缩小窗口或减少显示层数后重试。</source>
+            <translation>도구 경로 미리보기에 필요한 그래픽 리소스를 할당할 수 없습니다. 창을 줄이거나 표시할 레이어 수를 줄여 보세요.</translation>
         </message>
     </context>
 </TS>

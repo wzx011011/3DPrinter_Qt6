@@ -12,10 +12,39 @@ index 5151e53c..3a5ac6cf 100644
  		void JoinOutrecPaths(Active &e1, Active &e2);
  		void FixSelfIntersects(OutRec* outrec);
 diff --git a/deps_src/clipper2/Clipper2Lib/src/clipper.engine.cpp b/deps_src/clipper2/Clipper2Lib/src/clipper.engine.cpp
-index 2948565f..c076399b 100644
+index 515f869..824afa9 100644
 --- a/deps_src/clipper2/Clipper2Lib/src/clipper.engine.cpp
 +++ b/deps_src/clipper2/Clipper2Lib/src/clipper.engine.cpp
-@@ -2173,8 +2173,18 @@ namespace Clipper2Lib {
+@@ -816,10 +816,6 @@ namespace Clipper2Lib {
+       std::stable_sort(minima_list_.begin(), minima_list_.end(), LocMinSorter()); //#594
+       minima_list_sorted_ = true;
+     }
+-    LocalMinimaList::const_reverse_iterator i;
+-    for (i = minima_list_.rbegin(); i != minima_list_.rend(); ++i)
+-      InsertScanline((*i)->vertex->pt.y);
+-
+     current_locmin_iter_ = minima_list_.begin();
+     actives_ = nullptr;
+     sel_ = nullptr;
+@@ -889,5 +885,17 @@ namespace Clipper2Lib {
+   bool ClipperBase::PopScanline(int64_t& y)
+   {
++    // Merge the already sorted minima with the active edges' top Y values.
++    // InsertLocalMinimaIntoAEL consumes all minima at y. On ties, drain
++    // the heap below as well so each scanline is processed exactly once.
++    if (current_locmin_iter_ != minima_list_.end())
++    {
++      const int64_t next_y = (*current_locmin_iter_)->vertex->pt.y;
++      if (scanline_list_.empty() || next_y > scanline_list_.top())
++      {
++        y = next_y;
++        return true;
++      }
++    }
+     if (scanline_list_.empty()) return false;
+     y = scanline_list_.top();
+     scanline_list_.pop();
+@@ -2173,8 +2181,18 @@ namespace Clipper2Lib {
        }
        bot_y_ = y;  // bot_y_ == bottom of scanbeam
        if (!PopScanline(y)) break;  // y new top of scanbeam
@@ -36,7 +65,7 @@ index 2948565f..c076399b 100644
        while (PopHorz(e)) DoHorizontal(*e);
      }
      if (succeeded_) ProcessHorzJoins();
-@@ -2417,9 +2427,35 @@ namespace Clipper2Lib {
+@@ -2417,9 +2435,35 @@ namespace Clipper2Lib {
    {
      if (!actives_ || !actives_->next_in_ael) return false;
  
@@ -75,7 +104,7 @@ index 2948565f..c076399b 100644
      //Find all edge intersections in the current scanbeam using a stable merge
      //sort that ensures only adjacent edges are intersecting. Intersect info is
      //stored in FIntersectList ready to be processed in ProcessIntersectList.
-@@ -2731,7 +2767,7 @@ namespace Clipper2Lib {
+@@ -2731,7 +2775,7 @@ namespace Clipper2Lib {
      UpdateEdgeIntoAEL(&horz); // end of an intermediate horiz.
    }
  
@@ -84,7 +113,7 @@ index 2948565f..c076399b 100644
    {
      sel_ = nullptr;  // sel_ is reused to flag horizontals (see PushHorz below)
      Active* e = actives_;
-@@ -2755,7 +2791,7 @@ namespace Clipper2Lib {
+@@ -2755,7 +2799,7 @@ namespace Clipper2Lib {
              PushHorz(*e);  // horizontals are processed later
          }
        }
@@ -280,533 +309,50 @@ index 957627ab..bcd6b6ad 100644
  
      } // namespace detail
 diff --git a/src/libslic3r/ClipperUtils.cpp b/src/libslic3r/ClipperUtils.cpp
-index bdfd97b0..9738ea01 100644
+index bdfd97b..47eda39 100644
 --- a/src/libslic3r/ClipperUtils.cpp
 +++ b/src/libslic3r/ClipperUtils.cpp
-@@ -376,30 +376,236 @@ void c2_attach_stray_holes(ExPolygons &out, size_t first, const std::vector<cons
-     }
- }
- 
--ExPolygons c2_to_expolygons(const C2::PolyTree64 &tree)
-+void c2_to_expolygons_append(const C2::PolyTree64 &tree, ExPolygons &out)
- {
-+    const size_t first = out.size();
-     size_t cnt = 0;
-     for (const auto &outer : tree)
-         cnt += c2_count_expolygons(*outer);
--    ExPolygons out;
--    out.reserve(cnt);
-+    out.reserve(first + cnt);
-     std::vector<const C2::Path64*> stray_holes;
-     for (const auto &outer : tree)
-         c2_append_expolygons(*outer, out, stray_holes);
--    c2_attach_stray_holes(out, 0, stray_holes);
-+    c2_attach_stray_holes(out, first, stray_holes);
-+}
-+
-+ExPolygons c2_to_expolygons(const C2::PolyTree64 &tree)
-+{
-+    ExPolygons out;
-+    c2_to_expolygons_append(tree, out);
-     return out;
- }
- 
-+struct C2Box {
-+    int64_t min_x, min_y, max_x, max_y;
-+    bool    valid{ false };
-+};
-+
-+inline C2Box c2_path_box(const C2::Path64 &path)
-+{
-+    if (path.empty())
-+        return {};
-+    int64_t min_x = path[0].x, max_x = path[0].x;
-+    int64_t min_y = path[0].y, max_y = path[0].y;
-+    for (size_t i = 1; i < path.size(); ++ i) {
-+        const auto &pt = path[i];
-+        if (pt.x < min_x) min_x = pt.x;
-+        else if (pt.x > max_x) max_x = pt.x;
-+        if (pt.y < min_y) min_y = pt.y;
-+        else if (pt.y > max_y) max_y = pt.y;
-+    }
-+    return C2Box{ min_x, min_y, max_x, max_y, true };
-+}
-+
-+inline int64_t c2_sat_add(int64_t a, int64_t b)
-+{
-+    constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
-+    return (b > 0 && a > kMax - b) ? kMax : (a + b);
-+}
-+
-+inline int64_t c2_offset_cluster_margin(float delta, JoinType joinType, double miterLimit)
-+{
-+    if (delta <= 0.f)
-+        return 0;
-+    double mult = 1.0;
-+    if (joinType == jtSquare)
-+        mult = 1.4142136;
-+    else if (joinType == jtMiter)
-+        mult = std::max(miterLimit, 2.0);
-+    const double pad = std::ceil(double(delta) * mult) + 4.0;
-+    if (pad >= 1e15)
-+        return std::numeric_limits<int64_t>::max() / 2;
-+    return int64_t(pad) * 2;
-+}
-+
-+// Partition N boxes into 2D AABB connected components (with conservative gap `margin`).
-+// Returns empty vector when <= 1 component or when sweep work exceeds cap (caller runs monolithically).
-+std::vector<std::vector<uint32_t>> c2_cluster_boxes(const std::vector<C2Box> &boxes, int64_t margin)
-+{
-+    const size_t n = boxes.size();
-+    if (n < 2 || n > 512)
-+        return {};
-+
-+    std::vector<uint32_t> order;
-+    order.reserve(n);
-+    for (uint32_t i = 0; i < uint32_t(n); ++ i)
-+        if (boxes[i].valid)
-+            order.push_back(i);
-+    if (order.size() < 2)
-+        return {};
-+
-+    std::sort(order.begin(), order.end(), [&boxes](uint32_t a, uint32_t b) {
-+        return boxes[a].min_x < boxes[b].min_x;
-+    });
-+
-+    std::vector<uint32_t> parent(n);
-+    std::iota(parent.begin(), parent.end(), 0u);
-+    auto uf_find = [&parent](uint32_t x) {
-+        while (parent[x] != x) {
-+            parent[x] = parent[parent[x]];
-+            x = parent[x];
-+        }
-+        return x;
-+    };
-+    auto uf_union = [&parent, &uf_find](uint32_t a, uint32_t b) {
-+        a = uf_find(a);
-+        b = uf_find(b);
-+        if (a != b) {
-+            if (a < b) parent[b] = a;
-+            else parent[a] = b;
-+        }
-+    };
-+
-+    size_t checks = 0;
-+    constexpr size_t kMaxChecks = 16384;
-+    const size_t m = order.size();
-+    for (size_t i = 0; i < m; ++ i) {
-+        const uint32_t a = order[i];
-+        const C2Box &ba = boxes[a];
-+        const int64_t ax_max = c2_sat_add(ba.max_x, margin);
-+        const int64_t ay_max = c2_sat_add(ba.max_y, margin);
-+        for (size_t j = i + 1; j < m; ++ j) {
-+            const uint32_t b = order[j];
-+            const C2Box &bb = boxes[b];
-+            if (bb.min_x > ax_max)
-+                break;
-+            if (++checks > kMaxChecks)
-+                return {};
-+            if (ay_max >= bb.min_y && c2_sat_add(bb.max_y, margin) >= ba.min_y)
-+                uf_union(a, b);
-+        }
-+    }
-+
-+    // Map roots to compact component indices, then order components by
-+    // (max_y DESC, first_idx ASC) to match Clipper2's stable_sort(LocMinSorter) order.
-+    struct CompMeta {
-+        int64_t  max_y;
-+        uint32_t first_idx;
-+        std::vector<uint32_t> members;
-+    };
-+    std::vector<int32_t> root_to_comp(n, -1);
-+    std::vector<CompMeta> metas;
-+    for (uint32_t i = 0; i < uint32_t(n); ++ i) {
-+        if (! boxes[i].valid)
-+            continue;
-+        const uint32_t r = uf_find(i);
-+        int32_t cid = root_to_comp[r];
-+        if (cid < 0) {
-+            cid = int32_t(metas.size());
-+            root_to_comp[r] = cid;
-+            metas.push_back(CompMeta{ boxes[i].max_y, i, {} });
-+        } else {
-+            if (boxes[i].max_y > metas[size_t(cid)].max_y)
-+                metas[size_t(cid)].max_y = boxes[i].max_y;
-+        }
-+        metas[size_t(cid)].members.push_back(i);
-+    }
-+    if (metas.size() <= 1)
-+        return {};
-+    std::sort(metas.begin(), metas.end(), [](const CompMeta &a, const CompMeta &b) {
-+        if (a.max_y != b.max_y) return a.max_y > b.max_y;
-+        return a.first_idx < b.first_idx;
-+    });
-+    std::vector<std::vector<uint32_t>> comps;
-+    comps.reserve(metas.size());
-+    for (auto &meta : metas)
-+        comps.push_back(std::move(meta.members));
-+    return comps;
-+}
-+
-+template<class TOut>
-+void c2_clip_single(C2::ClipType type, const C2::Paths64 &subject, const C2::Paths64 &clip, C2::FillRule fill, TOut &out)
-+{
-+    if constexpr (std::is_same_v<TOut, ExPolygons>) {
-+        C2::PolyTree64 tree;
-+        C2::Clipper64 clipper;
-+        clipper.PreserveCollinear(false);
-+        clipper.AddSubject(subject);
-+        if (! clip.empty())
-+            clipper.AddClip(clip);
-+        clipper.Execute(type, fill, tree);
-+        c2_to_expolygons_append(tree, out);
-+    } else {
-+        C2::Clipper64 clipper;
-+        // Clipper2 keeps collinear vertices by default, Clipper1 removed them.
-+        clipper.PreserveCollinear(false);
-+        clipper.AddSubject(subject);
-+        if (! clip.empty())
-+            clipper.AddClip(clip);
-+        clipper.Execute(type, fill, out);
-+    }
-+}
-+
+@@ -393,6 +393,14 @@ ExPolygons c2_to_expolygons(const C2::PolyTree64 &tree)
  template<class TOut>
  void c2_clip(C2::ClipType type, const C2::Paths64 &subject, const C2::Paths64 &clip, C2::FillRule fill, TOut &out)
  {
--    C2::Clipper64 clipper;
--    // Clipper2 keeps collinear vertices by default, Clipper1 removed them.
--    clipper.PreserveCollinear(false);
--    clipper.AddSubject(subject);
--    if (! clip.empty())
--        clipper.AddClip(clip);
--    clipper.Execute(type, fill, out);
++    // Disconnected islands still contribute scanlines that affect intersection
++    // rounding and path order. Keep one global sweep for clipping and offsets.
 +    if (type == C2::ClipType::Intersection && (subject.empty() || clip.empty()))
 +        return;
 +    if (type == C2::ClipType::Difference && subject.empty())
 +        return;
 +    if (subject.empty() && clip.empty())
 +        return;
-+
-+    const size_t n_subj = subject.size();
-+    const size_t n_clip = clip.size();
-+    const size_t total  = n_subj + n_clip;
-+    if constexpr (std::is_same_v<TOut, C2::Paths64> || std::is_same_v<TOut, ExPolygons>) {
-+        if (total >= 3 && total <= 512) {
-+            std::vector<C2Box> boxes;
-+            boxes.reserve(total);
-+            for (const C2::Path64 &p : subject)
-+                boxes.push_back(c2_path_box(p));
-+            for (const C2::Path64 &p : clip)
-+                boxes.push_back(c2_path_box(p));
-+            auto comps = c2_cluster_boxes(boxes, 0);
-+            if (! comps.empty()) {
-+                C2::Paths64 c_subj, c_clip;
-+                for (const auto &comp : comps) {
-+                    c_subj.clear();
-+                    c_clip.clear();
-+                    for (uint32_t idx : comp) {
-+                        if (idx < n_subj)
-+                            c_subj.push_back(subject[idx]);
-+                        else
-+                            c_clip.push_back(clip[idx - n_subj]);
-+                    }
-+                    if (type == C2::ClipType::Intersection && (c_subj.empty() || c_clip.empty()))
-+                        continue;
-+                    if (type == C2::ClipType::Difference && c_subj.empty())
-+                        continue;
-+                    if constexpr (std::is_same_v<TOut, ExPolygons>) {
-+                        c2_clip_single(type, c_subj, c_clip, fill, out);
-+                    } else {
-+                        C2::Paths64 part;
-+                        c2_clip_single(type, c_subj, c_clip, fill, part);
-+                        append(out, std::move(part));
-+                    }
-+                }
-+                return;
-+            }
-+        }
-+    }
-+    c2_clip_single(type, subject, clip, fill, out);
- }
- 
- Polylines c2_clip_open(C2::ClipType type, const C2::Paths64 &subject, const C2::Paths64 &clip)
-@@ -446,8 +652,10 @@ bool c2_offset_as_group(const C2::Paths64 &paths, const std::vector<double> &are
- }
- 
+     C2::Clipper64 clipper;
+     // Clipper2 keeps collinear vertices by default, Clipper1 removed them.
+     clipper.PreserveCollinear(false);
+@@ -448,6 +456,8 @@ bool c2_offset_as_group(const C2::Paths64 &paths, const std::vector<double> &are
  template<class TOut>
--void c2_offset_closed_paths(C2::Paths64 &&paths, float delta, JoinType joinType, double miterLimit, TOut &out)
-+void c2_offset_closed_paths_single(const C2::Paths64 &paths, float delta, JoinType joinType, double miterLimit, TOut &out)
+ void c2_offset_closed_paths(C2::Paths64 &&paths, float delta, JoinType joinType, double miterLimit, TOut &out)
  {
 +    if (paths.empty())
 +        return;
      std::vector<double> areas;
      areas.reserve(paths.size());
      for (const C2::Path64 &path : paths)
-@@ -459,7 +667,13 @@ void c2_offset_closed_paths(C2::Paths64 &&paths, float delta, JoinType joinType,
-         if (delta < 0. && std::all_of(areas.begin(), areas.end(), [](double a) { return a == 0.; }))
-             return;
-         co.AddPaths(paths, to_c2(joinType), C2::EndType::Polygon);
--        co.Execute(delta, out);
-+        if constexpr (std::is_same_v<TOut, ExPolygons>) {
-+            C2::PolyTree64 tree;
-+            co.Execute(delta, tree);
-+            c2_to_expolygons_append(tree, out);
-+        } else {
-+            co.Execute(delta, out);
-+        }
-         return;
-     }
-     C2::Paths64 offsetted, single;
-@@ -475,6 +689,41 @@ void c2_offset_closed_paths(C2::Paths64 &&paths, float delta, JoinType joinType,
-     c2_clip(C2::ClipType::Union, offsetted, {}, delta > 0. ? C2::FillRule::NonZero : C2::FillRule::Positive, out);
- }
- 
-+template<class TOut>
-+void c2_offset_closed_paths(C2::Paths64 &&paths, float delta, JoinType joinType, double miterLimit, TOut &out)
-+{
-+    if (paths.empty())
-+        return;
-+    if constexpr (std::is_same_v<TOut, C2::Paths64> || std::is_same_v<TOut, ExPolygons>) {
-+        if (paths.size() >= 2 && paths.size() <= 512) {
-+            std::vector<C2Box> boxes;
-+            boxes.reserve(paths.size());
-+            for (const C2::Path64 &p : paths)
-+                boxes.push_back(c2_path_box(p));
-+            const int64_t margin = c2_offset_cluster_margin(delta, joinType, miterLimit);
-+            auto comps = c2_cluster_boxes(boxes, margin);
-+            if (! comps.empty()) {
-+                C2::Paths64 comp_paths;
-+                for (const auto &comp : comps) {
-+                    comp_paths.clear();
-+                    comp_paths.reserve(comp.size());
-+                    for (uint32_t idx : comp)
-+                        comp_paths.push_back(paths[idx]);
-+                    if constexpr (std::is_same_v<TOut, ExPolygons>) {
-+                        c2_offset_closed_paths_single(comp_paths, delta, joinType, miterLimit, out);
-+                    } else {
-+                        C2::Paths64 part;
-+                        c2_offset_closed_paths_single(comp_paths, delta, joinType, miterLimit, part);
-+                        append(out, std::move(part));
-+                    }
-+                }
-+                return;
-+            }
-+        }
-+    }
-+    c2_offset_closed_paths_single(paths, delta, joinType, miterLimit, out);
-+}
-+
- template<class PathsT, class TOut>
- void c2_offset_closed(PathsT &&src, float delta, JoinType joinType, double miterLimit, TOut &out)
- {
-@@ -499,35 +748,103 @@ inline const ExPolygon& expolygon_of(const ExPolygon *expoly) { return *expoly;
- inline const ExPolygon& expolygon_of(const Surface &surface) { return surface.expolygon; }
- inline const ExPolygon& expolygon_of(const Surface *surface) { return surface->expolygon; }
- 
-+inline C2Box c2_expolygon_box(const ExPolygon &expoly)
-+{
-+    if (expoly.contour.points.empty())
-+        return {};
-+    int64_t min_x = expoly.contour.points[0].x(), max_x = min_x;
-+    int64_t min_y = expoly.contour.points[0].y(), max_y = min_y;
-+    for (size_t i = 1; i < expoly.contour.points.size(); ++ i) {
-+        const Point &pt = expoly.contour.points[i];
-+        if (pt.x() < min_x) min_x = pt.x();
-+        else if (pt.x() > max_x) max_x = pt.x();
-+        if (pt.y() < min_y) min_y = pt.y();
-+        else if (pt.y() > max_y) max_y = pt.y();
-+    }
-+    for (const Polygon &hole : expoly.holes)
-+        for (const Point &pt : hole.points) {
-+            if (pt.x() < min_x) min_x = pt.x();
-+            else if (pt.x() > max_x) max_x = pt.x();
-+            if (pt.y() < min_y) min_y = pt.y();
-+            else if (pt.y() > max_y) max_y = pt.y();
-+        }
-+    return C2Box{ min_x, min_y, max_x, max_y, true };
-+}
-+
-+inline void c2_append_expolygon_for_offset(const ExPolygon &expoly, float delta, double shortest, C2::Paths64 &paths)
-+{
-+    if (! append_offset_path(paths, expoly.contour.points, shortest, C2::EndType::Polygon))
-+        return;
-+    if (const double area = C2::Area(paths.back()); area == 0.) {
-+        // A degenerate contour vanishes when shrunk and encloses no hole when grown.
-+        if (delta < 0.)
-+            paths.pop_back();
-+        return;
-+    } else if (area < 0.)
-+        std::reverse(paths.back().begin(), paths.back().end());
-+    for (const Polygon &hole : expoly.holes)
-+        if (append_offset_path(paths, hole.points, shortest, C2::EndType::Polygon)) {
-+            if (const double area = C2::Area(paths.back()); area == 0.)
-+                paths.pop_back();
-+            else if (area > 0.)
-+                std::reverse(paths.back().begin(), paths.back().end());
-+        }
-+}
-+
- // Clipper1 ignored the orientation of expolygons, a single group needs CCW contours and CW holes.
- template<class ExPolygonRange, class TOut>
- void c2_offset_expolygons(const ExPolygonRange &src, float delta, JoinType joinType, double miterLimit, TOut &out)
+@@ -505,6 +515,7 @@ void c2_offset_expolygons(const ExPolygonRange &src, float delta, JoinType joinT
  {
      const double shortest = std::abs(delta * ClipperOffsetShortestEdgeFactor);
--    C2::Paths64  paths;
--    for (const auto &item : src) {
--        const ExPolygon &expoly = expolygon_of(item);
--        if (! append_offset_path(paths, expoly.contour.points, shortest, C2::EndType::Polygon))
--            continue;
--        if (const double area = C2::Area(paths.back()); area == 0.) {
--            // A degenerate contour vanishes when shrunk and encloses no hole when grown.
--            if (delta < 0.)
--                paths.pop_back();
--            continue;
--        } else if (area < 0.)
--            std::reverse(paths.back().begin(), paths.back().end());
--        for (const Polygon &hole : expoly.holes)
--            if (append_offset_path(paths, hole.points, shortest, C2::EndType::Polygon)) {
--                if (const double area = C2::Area(paths.back()); area == 0.)
--                    paths.pop_back();
--                else if (area > 0.)
--                    std::reverse(paths.back().begin(), paths.back().end());
-+    if constexpr (std::is_same_v<TOut, C2::Paths64> || std::is_same_v<TOut, ExPolygons>) {
-+        if (src.size() >= 2 && src.size() <= 512) {
-+            std::vector<C2Box> boxes;
-+            boxes.reserve(src.size());
-+            for (const auto &item : src)
-+                boxes.push_back(c2_expolygon_box(expolygon_of(item)));
-+            const int64_t margin = c2_offset_cluster_margin(delta, joinType, miterLimit);
-+            auto comps = c2_cluster_boxes(boxes, margin);
-+            if (! comps.empty()) {
-+                C2::Paths64 paths;
-+                C2::ClipperOffset co;
-+                for (const auto &comp : comps) {
-+                    paths.clear();
-+                    for (uint32_t idx : comp)
-+                        c2_append_expolygon_for_offset(expolygon_of(src[idx]), delta, shortest, paths);
-+                    if (paths.empty())
-+                        continue;
-+                    co.Clear();
-+                    c2_offset_setup(co, delta, joinType, miterLimit);
-+                    co.AddPaths(paths, to_c2(joinType), C2::EndType::Polygon);
-+                    if constexpr (std::is_same_v<TOut, ExPolygons>) {
-+                        C2::PolyTree64 tree;
-+                        co.Execute(delta, tree);
-+                        c2_to_expolygons_append(tree, out);
-+                    } else {
-+                        C2::Paths64 part;
-+                        co.Execute(delta, part);
-+                        append(out, std::move(part));
-+                    }
-+                }
-+                return;
+     C2::Paths64  paths;
++    paths.reserve(src.size());
+     for (const auto &item : src) {
+         const ExPolygon &expoly = expolygon_of(item);
+         if (! append_offset_path(paths, expoly.contour.points, shortest, C2::EndType::Polygon))
+@@ -524,6 +535,8 @@ void c2_offset_expolygons(const ExPolygonRange &src, float delta, JoinType joinT
+                     std::reverse(paths.back().begin(), paths.back().end());
              }
-+        }
      }
-+    C2::Paths64 paths;
-+    for (const auto &item : src)
-+        c2_append_expolygon_for_offset(expolygon_of(item), delta, shortest, paths);
 +    if (paths.empty())
 +        return;
      C2::ClipperOffset co;
      c2_offset_setup(co, delta, joinType, miterLimit);
      co.AddPaths(paths, to_c2(joinType), C2::EndType::Polygon);
--    co.Execute(delta, out);
-+    if constexpr (std::is_same_v<TOut, ExPolygons>) {
-+        C2::PolyTree64 tree;
-+        co.Execute(delta, tree);
-+        c2_to_expolygons_append(tree, out);
-+    } else {
-+        co.Execute(delta, out);
-+    }
- }
- 
- template<class ExPolygonRange>
-@@ -541,9 +858,9 @@ Polygons c2_expolygons_offset(const ExPolygonRange &src, float delta, JoinType j
- template<class ExPolygonRange>
- ExPolygons c2_expolygons_offset_ex(const ExPolygonRange &src, float delta, JoinType joinType, double miterLimit)
- {
--    C2::PolyTree64 out;
-+    ExPolygons out;
-     c2_offset_expolygons(src, delta, joinType, miterLimit, out);
--    return c2_to_expolygons(out);
-+    return out;
- }
- 
- template<class PathsProvider>
-@@ -604,9 +921,9 @@ Slic3r::Polygons offset(const Slic3r::Polygons &polygons, const float delta, Joi
- }
- Slic3r::ExPolygons offset_ex(const Slic3r::Polygons &polygons, const float delta, JoinType joinType, double miterLimit)
- {
--    C2::PolyTree64 out;
-+    ExPolygons out;
-     c2_offset_closed(ClipperUtils::PolygonsProvider(polygons), delta, joinType, miterLimit, out);
--    return c2_to_expolygons(out);
-+    return out;
- }
- 
- Slic3r::Polygons offset(const Slic3r::Polyline &polyline, const float delta, JoinType joinType, double miterLimit, EndType end_type)
-@@ -651,19 +968,19 @@ Polygons offset2(const ExPolygons &expolygons, const float delta1, const float d
- }
- ExPolygons offset2_ex(const ExPolygons &expolygons, const float delta1, const float delta2, JoinType joinType, double miterLimit)
- {
--    C2::Paths64    first;
--    C2::PolyTree64 out;
-+    C2::Paths64 first;
-+    ExPolygons  out;
-     c2_offset_expolygons(expolygons, delta1, joinType, miterLimit, first);
-     c2_offset_closed(first, delta2, joinType, miterLimit, out);
--    return c2_to_expolygons(out);
-+    return out;
- }
- ExPolygons offset2_ex(const Surfaces &surfaces, const float delta1, const float delta2, JoinType joinType, double miterLimit)
- {
--    C2::Paths64    first;
--    C2::PolyTree64 out;
-+    C2::Paths64 first;
-+    ExPolygons  out;
-     c2_offset_expolygons(surfaces, delta1, joinType, miterLimit, first);
-     c2_offset_closed(first, delta2, joinType, miterLimit, out);
--    return c2_to_expolygons(out);
-+    return out;
- }
- 
- // Offset outside, then inside produces morphological closing. All deltas should be positive.
-@@ -679,17 +996,17 @@ Slic3r::ExPolygons closing_ex(const Slic3r::Polygons &polygons, const float delt
- {
-     assert(delta1 > 0);
-     assert(delta2 > 0);
--    C2::PolyTree64 out;
-+    ExPolygons out;
-     c2_offset2_closed(ClipperUtils::PolygonsProvider(polygons), delta1, - delta2, joinType, miterLimit, out);
--    return c2_to_expolygons(out);
-+    return out;
- }
- Slic3r::ExPolygons closing_ex(const Slic3r::Surfaces &surfaces, const float delta1, const float delta2, JoinType joinType, double miterLimit)
- {
-     assert(delta1 > 0);
-     assert(delta2 > 0);
--    C2::PolyTree64 out;
-+    ExPolygons out;
-     c2_offset2_closed(ClipperUtils::SurfacesProvider(surfaces), delta1, - delta2, joinType, miterLimit, out);
--    return c2_to_expolygons(out);
-+    return out;
- }
- 
- // Offset inside, then outside produces morphological opening. All deltas should be positive.
-@@ -823,9 +1140,9 @@ template <typename TSubject, typename TClip>
- static ExPolygons _clipper_ex(ClipType clipType, TSubject &&subject,  TClip &&clip, ApplySafetyOffset do_safety_offset, PolyFillType fill_type = pftNonZero)
- {
-     assert(do_safety_offset == ApplySafetyOffset::No || clipType != ctUnion);
--    C2::PolyTree64 out;
-+    ExPolygons out;
-     c2_clip(to_c2(clipType), to_paths64(std::forward<TSubject>(subject)), c2_clip_paths(std::forward<TClip>(clip), do_safety_offset), to_c2(fill_type), out);
--    return c2_to_expolygons(out);
-+    return out;
- }
- 
- Slic3r::ExPolygons diff_ex(const Slic3r::Polygons &subject, const Slic3r::Polygons &clip, ApplySafetyOffset do_safety_offset)
 diff --git a/src/libslic3r/GCode/SeamPlacer.cpp b/src/libslic3r/GCode/SeamPlacer.cpp
 index f3f95a73..2e9b7356 100644
 --- a/src/libslic3r/GCode/SeamPlacer.cpp
@@ -1542,21 +1088,18 @@ index f3f95a73..2e9b7356 100644
  #ifdef DEBUG_FILES
    result.debug_export(triangle_set);
 diff --git a/src/libslic3r/Support/SupportMaterial.cpp b/src/libslic3r/Support/SupportMaterial.cpp
-index 54a1de8a..accf9a88 100644
+index 54a1de8a..4d56932b 100644
 --- a/src/libslic3r/Support/SupportMaterial.cpp
 +++ b/src/libslic3r/Support/SupportMaterial.cpp
-@@ -44,6 +44,10 @@
+@@ -44,6 +44,7 @@
  #include <vector>
  #include <utility>
  #include <tuple>
 +#include <cstring>
-+#if defined(__ARM_NEON) || defined(__aarch64__)
-+#include <arm_neon.h>
-+#endif
  
  #define SUPPORT_USE_AGG_RASTERIZER
  
-@@ -239,48 +243,126 @@ static Polygons contours_simplified(const Vec2i32 &grid_size, const double pixel
+@@ -239,48 +240,126 @@ static Polygons contours_simplified(const Vec2i32 &grid_size, const double pixel
  
      // Fill in empty cells, which have a left / right neighbor filled.
      // Fill in empty cells, which have the top / bottom neighbor filled.
@@ -1711,7 +1254,7 @@ index 54a1de8a..accf9a88 100644
      std::vector<char> line_processed(lines.size(), false);
      Polygons out;
      for (int i_candidate = 0; i_candidate < int(lines.size()); ++ i_candidate) {
-@@ -291,31 +373,36 @@ static Polygons contours_simplified(const Vec2i32 &grid_size, const double pixel
+@@ -291,31 +370,36 @@ static Polygons contours_simplified(const Vec2i32 &grid_size, const double pixel
          poly.points.push_back(lines[i_candidate].b);
          int i_line_current = i_candidate;
          for (;;) {
@@ -1758,7 +1301,7 @@ index 54a1de8a..accf9a88 100644
                          break;
                      }
                  }
-@@ -1054,24 +1141,64 @@ private:
+@@ -1054,24 +1138,32 @@ private:
      SupportGridPattern& operator=(const SupportGridPattern &rhs);
  
  #ifdef SUPPORT_USE_AGG_RASTERIZER
@@ -1782,43 +1325,13 @@ index 54a1de8a..accf9a88 100644
 -                addr += grid_size.x();
 -                b = b && trimming[addr - 1] != 0 && trimming[addr] != 0 && trimming[addr + 1] != 0;
 -                dilated[addr - grid_size.x()] = b;
+-            }
 +        if (W < 3 || H < 3)
 +            return dilated;
 +        std::vector<unsigned char> horiz(trimming.size(), 0);
 +        const unsigned char *src = trimming.data();
 +        unsigned char       *hbuf = horiz.data();
 +        unsigned char       *dst = dilated.data();
-+#if defined(__ARM_NEON) || defined(__aarch64__)
-+        const uint8x16_t v_one = vdupq_n_u8(1);
-+        for (int r = 0; r < H; ++ r) {
-+            const unsigned char *row = src + r * W;
-+            unsigned char       *hrow = hbuf + r * W;
-+            int c = 1;
-+            for (; c + 16 <= W - 1; c += 16) {
-+                uint8x16_t a = vminq_u8(vld1q_u8(row + c - 1), v_one);
-+                uint8x16_t b = vminq_u8(vld1q_u8(row + c    ), v_one);
-+                uint8x16_t d = vminq_u8(vld1q_u8(row + c + 1), v_one);
-+                vst1q_u8(hrow + c, vandq_u8(vandq_u8(a, b), d));
-+            }
-+            for (; c + 1 < W; ++ c)
-+                hrow[c] = (row[c - 1] != 0 && row[c] != 0 && row[c + 1] != 0) ? 1 : 0;
-+        }
-+        for (int r = 1; r + 1 < H; ++ r) {
-+            const unsigned char *hm = hbuf + (r - 1) * W;
-+            const unsigned char *hc = hbuf + r * W;
-+            const unsigned char *hp = hbuf + (r + 1) * W;
-+            unsigned char       *drow = dst + r * W;
-+            int c = 1;
-+            for (; c + 16 <= W - 1; c += 16) {
-+                uint8x16_t a = vld1q_u8(hm + c);
-+                uint8x16_t b = vld1q_u8(hc + c);
-+                uint8x16_t d = vld1q_u8(hp + c);
-+                vst1q_u8(drow + c, vandq_u8(vandq_u8(a, b), d));
-             }
-+            for (; c + 1 < W; ++ c)
-+                drow[c] = hm[c] & hc[c] & hp[c];
-+        }
-+#else
 +        for (int r = 0; r < H; ++ r) {
 +            const unsigned char *row = src + r * W;
 +            unsigned char       *hrow = hbuf + r * W;
@@ -1833,11 +1346,10 @@ index 54a1de8a..accf9a88 100644
 +            for (int c = 1; c + 1 < W; ++ c)
 +                drow[c] = hm[c] & hc[c] & hp[c];
 +        }
-+#endif
          return dilated;
      }
  
-@@ -1086,6 +1213,26 @@ private:
+@@ -1086,6 +1178,26 @@ private:
                  int                  addr      = block_c * size + 1 + (block_r * size + 1) * stride;
                  unsigned char       *grid_data = grid.data() + addr;
                  const unsigned char *mask_data = trimming.data() + addr;

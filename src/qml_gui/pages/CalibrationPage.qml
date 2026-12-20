@@ -386,7 +386,7 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             text: root.activeFilter === "hardware"
                                   ? qsTr("HARDWARE CALIBRATION") : qsTr("SLICE CALIBRATION")
-                            color: Theme.textDisabled
+                            color: Theme.textSecondary
                             font.pixelSize: Theme.fontSizeXS
                             font.bold: true
                             font.letterSpacing: 1
@@ -498,7 +498,7 @@ Item {
                                             }
                                             Text {
                                                 text: modelData.desc || ""
-                                                color: Theme.textDisabled
+                                                color: Theme.textSecondary
                                                 font.pixelSize: Theme.fontSizeXS
                                                 width: calibTextCol.textMaxWidth
                                                 wrapMode: Text.Wrap
@@ -999,7 +999,7 @@ Item {
                                                 Text {
                                                     visible: !root.calibrationVm.hasCalibrationResult
                                                     text: qsTr("尚未获得校准结果，请先完成校准步骤")
-                                                    color: Theme.textDisabled
+                                                    color: Theme.textSecondary
                                                     font.pixelSize: Theme.fontSizeSM
                                                 }
 
@@ -1313,7 +1313,7 @@ Item {
                                                     anchors.centerIn: parent
                                                     visible: filPresetChipRow.count === 0
                                                     text: qsTr("当前打印机无可用耗材预设")
-                                                    color: Theme.textDisabled
+                                                    color: Theme.textSecondary
                                                     font.pixelSize: Theme.fontSizeXS
                                                 }
                                             }
@@ -1371,7 +1371,7 @@ Item {
 
                             Text {
                                 text: root.calibrationVm.selectedPreviewLabel || ""
-                                color: Theme.textDisabled
+                                color: Theme.textSecondary
                                 font.pixelSize: Theme.fontSizeMD
                                 horizontalAlignment: Text.AlignHCenter
                                 width: parent.width

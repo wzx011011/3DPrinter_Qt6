@@ -4,7 +4,7 @@
 
 # EmberSlice（烬切）
 
-**A native Qt 6.12 + QRhi (Metal / D3D11) desktop 3D-printing slicer with a dual-engine AI parametric CAD sandbox — and toolpath-equivalent speedups over OrcaSlicer `libslic3r`.**
+**A native Qt 6.12 desktop slicer built on OrcaSlicer `libslic3r`, with Metal rendering and two AI-assisted CAD engines on macOS.**
 
 [![Qt](https://img.shields.io/badge/Qt-6.12-D97757?logo=qt&logoColor=white)](#architecture)
 [![Graphics](https://img.shields.io/badge/QRhi-Metal%20%7C%20D3D11-475569)](#architecture)
@@ -26,7 +26,7 @@
 
 ---
 
-EmberSlice（烬切）pairs the battle-tested **OrcaSlicer `v2.5.3` (`libslic3r`)** slicing core — pinned at upstream `40c05129` and accelerated through our own patch series — with a **100% native Qt 6.12 / QML / QRhi** front end (**Metal** on macOS, **D3D11** on Windows), a **dual-engine AI parametric CAD sandbox** (build123d + Three.js/Manifold3D), and an **in-process C++ AI agent** with 125 WYSIWYG tools. No Python sidecar, no embedded browser, no OpenGL compatibility layer.
+EmberSlice（烬切）pairs the battle-tested **OrcaSlicer `v2.5.3` (`libslic3r`)** slicing core — pinned at upstream `40c05129` and accelerated through our own patch series — with a **100% native Qt 6.12 / QML / QRhi** front end (**Metal** on macOS, **D3D11** on Windows), a **dual-engine AI parametric CAD sandbox** (build123d + Three.js/Manifold3D), and an **in-process C++ AI agent** with 125 WYSIWYG tools. The macOS CAD engines run in isolated Python and Node.js processes.
 
 Every number in this README is traceable to a measurement recorded in the repository — see [Verified Performance](#verified-performance) for sources, hardware and methodology.
 
@@ -42,7 +42,7 @@ Pure C++ / Qt 6.12 / QML / **QRhi** — no WebEngine, no scene-graph shims. On m
 - **Parallel Binned-SAH BVH picking**, `mmap` + TBB 64-bucket binary STL/3MF import.
 - **Big-model behavior** (5M-triangle STL, installed DMG, this machine & model only): import-to-geometry-ready **0.586 s** (median of 3), max GUI frame gap **25 ms** (median), final RSS **~1.6 GiB** — see [MAC-05](tests/README.md#mac-05-法线模型尺寸和安装版对照).
 - **Ember theme**: terracotta `#D97757` accent across warm-charcoal (dark) and warm-parchment (light) themes, 246 re-themed toolbar/sidebar/active-state icons.
-- **6 UI languages**: `zh_CN`, `en`, `ja`, `ko`, `de`, `fr` — strict six-language audit of every user-facing string (3,925/3,925 at the release gate).
+- **6 UI languages**: `zh_CN`, `en`, `ja`, `ko`, `de`, `fr`.
 - **6-DOF FPV camera** with roll and wide-FOV control, verified with a 60 fps Metal screen capture.
 
 ### Dual-engine AI parametric CAD & in-process slicer agent
@@ -66,7 +66,7 @@ The agent loop around both engines:
 - **Local official CLI backends — zero API key**: instead of an HTTP key, the agent can drive your locally installed, already-authenticated official CLIs — **Codex CLI** (`codex exec --json`), **Claude Code CLI** (`claude -p --output-format stream-json --verbose`) and **Antigravity CLI** (`agy -p --output-format stream-json`) — using only their documented public streaming interfaces. CLI turns pass through a deterministic tool-call envelope, so they reach the exact same tool registry and permission gate as HTTP turns (`AiCliAdapter`).
 - **4-layer live process UI, hardened for extreme load**: a collapsible streaming-thinking card, a live tool-script drafting card with KB progress and tail preview, and a bottom activity bar with an elapsed timer track every turn in real time. Streaming deltas coalesce on a 50 ms timer (~20 Hz ceiling, flushed losslessly at every turn boundary) to end O(N²) glyph reshaping, and `DelegateChooser` single-card rows instantiate 3–16 QML objects per transcript row instead of 50 (~83% fewer).
 - **Modular AI stack**: SSE decoding (`AiSseParsers`), CLI transports (`AiCliAdapter`), the system prompt (`AiSystemPrompt`) and domain tool units (`AiSceneTools` / `AiPresetSliceTools` / `AiCadTools`) are separate units; `CadSandboxRunner` + `CadProjectPersistence` sit behind the CAD loop and five single-card components (`panels/chat/Ai*.qml`) behind the chat UI.
-- **125 WYSIWYG in-process tools** (`AppToolRegistry`): selection, transforms, layout, presets, slicing, export — destructive operations require an in-chat confirmation card. All of it runs inside the app process: no Python sidecar, no WebEngine.
+- **125 WYSIWYG in-process tools** (`AppToolRegistry`): selection, transforms, layout, presets, slicing, export — destructive operations require an in-chat confirmation card.
 
 ### Multi-brand LAN printing & honest Orca interop
 
@@ -90,13 +90,13 @@ Real captures from the Release build on QRhi **Metal** (Apple Silicon), in the E
 <a id="verified-performance"></a>
 ## Verified Performance
 
-Same-machine dual-CLI comparison against **official OrcaSlicer 2.5.3** — three alternating serial rounds, no warm-up, both sides slicing the identical fixed-plate 3MF on the same machine (Apple M6, macOS 27.0, 16 GiB, Release builds, 2026-12-17, after engine patches `0028`/`0029`). Ratios are computed **only** where toolpaths were verified equivalent; raw round-by-round JSON lives next to the docs.
+Same-machine dual-CLI comparison against **official OrcaSlicer 2.5.3** — three alternating serial rounds, no warm-up, both sides slicing the identical fixed-plate 3MF on the same machine (Apple M6, macOS 27.0, 16 GiB, Release builds, 2026-12-17, after engine patches `0028`/`0029`). Timings include process startup through export and exit. Raw JSON is archived locally.
 
 | Scenario | EmberSlice CLI | OrcaSlicer 2.5.3 CLI | Speedup | Toolpath equivalence | Peak RSS (Ember / Orca) |
 |---|---:|---:|---:|---|---|
-| 400k-face sphere · 500 layers | **949.2 ms** (min of 3) | 1,924.7 ms | **2.03×** | ✅ 334,155 machine instructions, 0 diff | **421** / 576 MiB |
+| 400k-face sphere · 500 layers | **949.2 ms** (min of 3) | 1,924.7 ms | **2.03×** | Machine commands and M73 values match. M73 positions differ. | **421** / 576 MiB |
 | Overhang tower · 500 layers + supports | **959.5 ms** (min of 3) | 1,749.3 ms | **1.82×** | ✅ `executable_sequence_equal=True` | **498** / 572 MiB |
-| 2M-face grid · 20 islands · 90 layers | **2,959.6 ms** (median) | 3,608.6 ms (median) | **1.22×** | ✅ 694,372 = 694,372 executable lines (24 M73/meta lines differ) | — |
+| 2M-face grid · 20 islands · 90 layers | **2,959.6 ms** (median) | 3,608.6 ms (median) | — | 694,372 commands each, 24 unclassified differences | — |
 
 Supplementary single-side scenarios (same machine, EmberSlice CLI):
 
@@ -107,10 +107,10 @@ In-process stages (PerfBench, 3-round medians): 2M-face load **54 ms** · scene 
 
 ### Methodology & honesty notes
 
-- **Sources**: full measurement boundaries, per-round data and validation flow are documented in [`docs/performance-comparison.md`](docs/performance-comparison.md) (dual-CLI runs) and [`docs/perf-baseline.md`](docs/perf-baseline.md) (same-machine baselines). Big-model GUI numbers come from the installed-DMG comparison in [`tests/README.md` · MAC-05](tests/README.md#mac-05-法线模型尺寸和安装版对照) — that machine and that sphere only.
-- **Counting rule**: a speedup is only published when both sides produce parseable G-code with equivalent effective parameters and verified instruction sequences. Scenarios that differ (e.g. seam/travel paths) keep their timings but get **no ratio**.
-- **Historical honesty**: before patches `0028`/`0029` (2026-12-15 baseline), EmberSlice was *slightly slower* than official OrcaSlicer on the 400k sphere (~0.95×). The speedups above are properties of the current build and were re-measured after landing those patches.
-- **Scope**: all figures are single-machine (Apple M6) results. They are reproducible via the documented benchmark entry points, not lab-fabricated numbers — and they will vary on your hardware.
+- [Comparison methodology](docs/performance-comparison.md) and [same-machine baselines](docs/perf-baseline.md) describe the historical tests.
+- Ratios require equivalent effective settings, matching machine command sequences and matching M73 progress values in order. M73 placement may differ.
+- These figures describe the December 17 build on one Mac. They do not predict performance for other models or releases.
+- [Four support fixtures and measurements for PR #18103](https://github.com/OrcaSlicer/OrcaSlicer/pull/18103#issuecomment-7890791797) isolate the support-grid changes in a local build.
 
 <a id="architecture"></a>
 ## Architecture
@@ -176,11 +176,11 @@ Headless slicing with the CLI (defaults match the GUI first-run profile — Crea
 ./build/owzx-cli --load model.stl --arrange --slice --output-dir out/
 ```
 
-Package a self-contained DMG (ad-hoc signed locally — **not** notarized, see [Status](#honest-status--roadmap)):
+For a local ad-hoc trial, follow the [macOS packaging and verification guide](docs/macos-release.md). Gatekeeper may block this unnotarized image.
 
 ```sh
 python3 -B tests/perf/test_mac_bundle.py
-bash scripts/package_mac_bundle.sh build   # → build/EmberSlice-macos-arm64.dmg
+bash scripts/package_mac_bundle.sh --adhoc build
 ```
 
 ### Windows
@@ -215,17 +215,17 @@ python3 scripts/perf/gen_benchmark_models.py build/perf_models
 <a id="honest-status--roadmap"></a>
 ## Honest Status & Roadmap
 
-**Verified and working today** (evidence links in [`docs/源码对照迁移任务追踪.md`](docs/源码对照迁移任务追踪.md), MAC-77 → MAC-81):
+**macOS validation history** · [milestone evidence](docs/源码对照迁移任务追踪.md)
 
 - Full offline slicing stack: multi-plate projects, supports, per-object settings, height ranges, calibration suites (retraction / pressure advance / flow / input shaping / temperature), undo/redo, crash recovery, project save/reopen, headless CLI.
 - Dual-engine AI parametric CAD with VLM self-check, sliders, timeline HUD and `.3mf` persistence; local official CLI backends (Codex / Claude Code / Antigravity) and the coalesced live-streaming chat UI.
 - 12/17 PrintHost protocols (loopback-verified), generic Klipper/Moonraker discovery + webcam probe, preset round-trip with OrcaSlicer, SMB/exFAT atomic export.
-- Release gate at MAC-81: 30/30 CTest suites (1,417 QtTest cases, 0 failed / 0 skipped), CAD sandboxes 11/11, six-language strict audit 3,925/3,925, PerfBench zero-regression, isolated-install DMG verification (SHA-256-verified `EmberSlice-macos-arm64.dmg`, 283 arm64 Mach-O images, offline CLI end-to-end).
+- RC-07 passed 54/54 offscreen CTest suites excluding Windows visual baselines. Its ad-hoc DMG passed isolated installation, project reopening and GUI/CLI G-code comparison for a 20 mm cube.
 
 **Deferred / known limitations**:
 
-- **Windows host & D3D11 parity** — the QRhi D3D11 backend path exists, but Windows adaptation, gates and acceptance are paused; visual baselines were captured on Windows and are not re-validated on the current build.
-- **Formal Apple signing & notarization** — current DMGs are ad-hoc signed; Gatekeeper will warn, which is expected. Notarization awaits a paid Apple Developer account.
+- **Windows** · D3D11 and installation need Windows validation. CAD execution is blocked on Windows until OS-level isolation is available.
+- **macOS distribution** · Trial images use ad-hoc signatures. Developer ID signing and Apple notarization are pending.
 - **Real-printer hardware validation** — PrintHost clients are loopback-tested; firmware-level testing on physical community printers is pending hardware access.
 - **Proprietary cloud channels** — Bambu cloud/device binding, OTA and SLA resin pipelines are out of scope; hidden stub entries have no backend and are not advertised as features.
 - LAN protocol coverage beyond the 12 listed above; multi-machine fleet aggregation and batch sending.

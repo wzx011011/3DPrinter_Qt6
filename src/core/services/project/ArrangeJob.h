@@ -16,6 +16,7 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <optional>
 
 namespace Slic3r
 {
@@ -125,6 +126,8 @@ Slic3r::Model buildTempArrangeModel(const QVector<ArrangeSourceObject> &sources)
 // capturePlateListSnapshot field layout exactly).
 struct ArrangePlateMeta
 {
+  int printIndex = -1;
+  std::optional<Slic3r::CustomGCode::Info> codes;
   bool present = false;
   QString name;
   bool locked = false;
@@ -144,7 +147,8 @@ struct ArrangePlateMeta
   QList<std::pair<QString, QString>> configSerialized; // key -> serialize()
   bool operator==(const ArrangePlateMeta &o) const
   {
-    return present == o.present && name == o.name && locked == o.locked
+    return printIndex == o.printIndex && codes == o.codes
+        && present == o.present && name == o.name && locked == o.locked
         && printable == o.printable && bedType == o.bedType
         && printSequence == o.printSequence && spiralMode == o.spiralMode
         && firstLayerSeqChoice == o.firstLayerSeqChoice

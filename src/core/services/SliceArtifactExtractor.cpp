@@ -1,6 +1,8 @@
+#include "FilamentLedger.h"
 // Include libslic3r headers BEFORE Qt to avoid Qt's `emit` macro colliding
 // with libslic3r headers.
 #include <libslic3r/GCode/GCodeProcessor.hpp>
+#include <libslic3r/BeltTransform.hpp>
 #include <libslic3r/Print.hpp>
 #include <libslic3r/PrintConfig.hpp>
 #include <libslic3r/GCode/ThumbnailData.hpp>
@@ -58,6 +60,69 @@ void appendPolygonFan(const PolygonLike &polygon, std::vector<float> &out, float
       out.push_back(-float(Slic3r::unscaled<double>(point->y())));
     }
   }
+}
+
+// GCodeViewer.cpp:1428-1530, 1676-1703. Machine Z is belt travel, so
+// testing the raw vertices against a Cartesian bed gives false failures.
+// Reconstruct the designed-view bounds without building viewer geometry.
+bool beltPathsInside(const Slic3r::Print &print, const Slic3r::GCodeProcessorResult &result)
+{
+  using namespace Slic3r;
+  auto inverse = BeltTransformPipeline::build_gcode_back_transform(print.config());
+  inverse.translate(Vec3d(0., 0., -double(result.belt_z_origin)));
+  BoundingBoxf3 model, bed, paths;
+  const Vec3d origin = print.get_plate_origin();
+  for (const auto &point : print.config().printable_area.values) {
+    bed.merge(Vec3d(point.x() + origin.x(), point.y() + origin.y(), 0.));
+    bed.merge(Vec3d(point.x() + origin.x(), point.y() + origin.y(), print.config().printable_height.value));
+  }
+  if (!bed.defined)
+    return true;
+  bed.offset(1.);
+  const bool anchor = !inverse.matrix().isApprox(Transform3d::Identity().matrix());
+  if (anchor)
+    for (const auto *object : print.objects())
+      for (const auto *instance : object->model_object()->instances)
+        model.merge(object->model_object()->instance_bounding_box(*instance));
+
+  // Align the body to the model's minimum corner. Support-only prints
+  // fall back to all extrusions above the prime layer. Clipping Y removes
+  // stray purge moves only when at least half the samples remain.
+  struct Anchor {
+    BoundingBoxf3 full, clipped;
+    size_t count = 0, kept = 0;
+    void add(const Vec3d &point, const BoundingBoxf3 &model)
+    {
+      full.merge(point);
+      ++count;
+      if (point.y() >= model.min.y() - 10. && point.y() <= model.max.y() + 10.) {
+        clipped.merge(point);
+        ++kept;
+      }
+    }
+  } body, all;
+  for (const auto &move : result.moves) {
+    if (move.type != EMoveType::Extrude)
+      continue;
+    const auto role = move.extrusion_role;
+    const Vec3d point = inverse * move.position.cast<double>();
+    if (role != erNone && role != erCustom)
+      paths.merge(point);
+    if (!model.defined || move.layer_id < 1)
+      continue;
+    all.add(point, model);
+    if (role != erSupportMaterial && role != erSupportMaterialInterface && role != erSupportTransition
+        && role != erSkirt && role != erBrim && role != erWipeTower)
+      body.add(point, model);
+  }
+  if (!paths.defined)
+    return true;
+  const auto &reference = body.count ? body : all;
+  if (reference.count) {
+    const auto &box = 2 * reference.kept >= reference.count ? reference.clipped : reference.full;
+    paths.translate(model.min - box.min);
+  }
+  return bed.contains(paths.min) && bed.contains(paths.max);
 }
 } // namespace
 
@@ -276,64 +341,27 @@ SliceResultSummary SliceArtifactExtractor::extractResultSummary(
     out.resultCostLabel = QStringLiteral("$%1").arg(QString::number(printStats.total_cost, 'f', 2));
 
   out.totalToolchanges = printStats.total_toolchanges;
-  out.wipeTowerWeightG = printStats.total_wipe_tower_filament;
-
-  // Per-extruder length (mm) and weight (g) from print_statistics + filament
-  // diameters/densities (upstream PrintStatistics::filament_stats +
-  // GCodeProcessorResult::PrintEstimatedStatistics).
-  const auto &diameters = print.config().filament_diameter.values;
-  const auto &densities = print.config().filament_density.values;
-  size_t maxSlot = 0;
-  for (const auto &kv : printStats.filament_stats)
-    maxSlot = std::max(maxSlot, kv.first + 1);
-  for (const auto &kv : processorResult.print_statistics.total_volumes_per_extruder)
-    maxSlot = std::max(maxSlot, size_t(kv.first) + 1);
-  if (maxSlot > 0)
-  {
-    out.perExtruderLengthMm.fill(0.0, int(maxSlot));
-    out.perExtruderWeightG.fill(0.0, int(maxSlot));
-    for (const auto &kv : printStats.filament_stats)
-    {
-      const size_t id = kv.first;
-      const double lengthMm = kv.second;
-      out.perExtruderLengthMm[int(id)] = lengthMm;
-      const double diam = (id < diameters.size() && diameters[id] > 0.0)
-          ? diameters[id]
-          : (!diameters.empty() && diameters.front() > 0.0 ? diameters.front() : 1.75);
-      const double dens = (id < densities.size() && densities[id] > 0.0)
-          ? densities[id]
-          : (!densities.empty() && densities.front() > 0.0 ? densities.front() : 1.24);
-      const double areaMm2 = 0.25 * 3.14159265358979323846 * diam * diam;
-      out.perExtruderWeightG[int(id)] = (lengthMm * areaMm2 / 1000.0) * dens;
-    }
-    for (const auto &kv : processorResult.print_statistics.total_volumes_per_extruder)
-    {
-      const size_t id = kv.first;
-      if (out.perExtruderLengthMm[int(id)] <= 0.0 && kv.second > 0.0)
-      {
-        const double diam = (id < diameters.size() && diameters[id] > 0.0)
-            ? diameters[id]
-            : (!diameters.empty() && diameters.front() > 0.0 ? diameters.front() : 1.75);
-        const double dens = (id < densities.size() && densities[id] > 0.0)
-            ? densities[id]
-            : (!densities.empty() && densities.front() > 0.0 ? densities.front() : 1.24);
-        const double areaMm2 = 0.25 * 3.14159265358979323846 * diam * diam;
-        out.perExtruderLengthMm[int(id)] = kv.second / std::max(1e-6, areaMm2);
-        out.perExtruderWeightG[int(id)] = (kv.second / 1000.0) * dens;
-      }
+  const auto &config = print.config();
+  const auto positive = [](const auto &column, size_t id, double fallback) {
+    const auto &values = column.values;
+    if (id < values.size() && values[id] > 0.)
+      return double(values[id]);
+    return !values.empty() && values.front() > 0. ? double(values.front()) : fallback;
+  };
+  const auto ledger = filamentLedger(processorResult.print_statistics,
+      [&](size_t id) { return positive(config.filament_diameter, id, 1.75); },
+      [&](size_t id) { return positive(config.filament_density, id, 1.24); });
+  if (!ledger.empty()) {
+    const int count = int(ledger.rbegin()->first + 1);
+    out.perExtruderLengthMm.fill(0., count);
+    out.perExtruderWeightG.fill(0., count);
+    for (const auto &[id, row] : ledger) {
+      out.perExtruderLengthMm[int(id)] = row.lengthMm;
+      out.perExtruderWeightG[int(id)] = row.grams;
+      out.flushWeightG += row.splitGrams[2];
+      out.wipeTowerWeightG += row.splitGrams[3];
     }
   }
-  double totalFlushMm3 = 0.0;
-  for (const auto &kv : processorResult.print_statistics.flush_per_filament)
-  {
-    const size_t id = kv.first;
-    const double dens = (id < densities.size() && densities[id] > 0.0)
-        ? densities[id]
-        : (!densities.empty() && densities.front() > 0.0 ? densities.front() : 1.24);
-    totalFlushMm3 += (kv.second / 1000.0) * dens;
-  }
-  out.flushWeightG = totalFlushMm3;
-
   return out;
 }
 
@@ -383,6 +411,19 @@ Slic3r::ThumbnailsList SliceArtifactExtractor::thumbnailsFromImage(
   return out;
 }
 
+QString SliceArtifactExtractor::exportBlockReason(const SliceOutputChecks &checks)
+{
+  if (checks.gcodeCheckErrorCode & (1 << 11))
+    return QObject::tr("Printed mass exceeds the printer limit (machine_max_printed_mass)");
+  if (checks.toolpathOutside || (checks.gcodeCheckErrorCode & 0xf))
+    return QObject::tr("G-code exceeds the printable area or height");
+  if (checks.filamentConflict)
+    return QObject::tr("The first-layer filament is incompatible with the selected bed");
+  if (checks.gcodeCheckErrorCode)
+    return QObject::tr("G-code check failed (code %1)").arg(checks.gcodeCheckErrorCode);
+  return {};
+}
+
 PlateSliceExportInfo SliceArtifactExtractor::extractSliceInfo(
     const Slic3r::Print &print,
     const Slic3r::GCodeProcessorResult &processorResult)
@@ -404,13 +445,11 @@ PlateSliceExportInfo SliceArtifactExtractor::extractSliceInfo(
   info.supportUsed = print.is_support_used();
   info.labelObjectEnabled = processorResult.label_object_enabled;
   info.toolpathOutside = processorResult.toolpath_outside;
+  if (print.config().belt_printer.value && processorResult.belt_tilt_angle > 0.f)
+    info.toolpathOutside |= !beltPathsInside(print, processorResult);
+  info.gcodeCheckErrorCode = processorResult.gcode_check_result.error_code;
+  info.filamentConflict = !processorResult.filament_printable_reuslt.conflict_filament.empty();
   info.printerModelId = QString::fromStdString(print.config().printer_model.value);
-
-  // v2.5.3 B4 (混色): the mixed (virtual) slots that appeared on a layer
-  // (upstream PartPlate.cpp:8592-8607 reads slice_result->used_mixed_filaments
-  // into plate metadata; the engine fills it at GCode.cpp:5117).
-  for (unsigned int fid : processorResult.used_mixed_filaments)
-    info.usedMixedFilaments.append(int(fid));
 
   // Per-filament rows. Usage volumes come from
   // print_statistics.total_volumes_per_extruder exactly like upstream
@@ -422,6 +461,22 @@ PlateSliceExportInfo SliceArtifactExtractor::extractSliceInfo(
   const auto &densities = processorResult.filament_densities;
   const std::vector<std::string> &filaTypes = print.config().filament_type.values;
   const std::vector<std::string> &filaColors = print.config().filament_colour.values;
+  // PartPlate.cpp:8595-8615. Only ToolOrdering knows which virtual slots
+  // reached a layer. Capture their rows before this Print can be reused.
+  const auto &usedMixed = processorResult.used_mixed_filaments.empty()
+      ? print.get_slice_used_mixed_filaments() : processorResult.used_mixed_filaments;
+  const auto &components = print.config().filament_mixed_components.values;
+  for (unsigned int fid : usedMixed)
+  {
+    auto &mixed = info.usedMixedFilaments[int(fid)];
+    if (fid < filaTypes.size())
+      mixed.type = filaTypes[fid];
+    if (fid < filaColors.size())
+      mixed.color = filaColors[fid];
+    if (fid < components.size())
+      mixed.components = components[fid];
+  }
+
   const Slic3r::ConfigOptionStrings *filaIds =
       print.full_print_config().opt<Slic3r::ConfigOptionStrings>("filament_settings_id");
   const Slic3r::ConfigOptionStrings *trayIds =

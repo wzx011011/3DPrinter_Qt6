@@ -11,6 +11,7 @@
 #include "core/services/ProjectService.h"
 #include "core/services/project/MeshExport.h"
 #include "core/services/project/ProjectServiceInternal.h"
+#include "core/services/project/PlateArchiveMembers.h"
 #include "core/services/SliceArtifactExtractor.h"  // Batch 4A slice_info fill
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/StepMeshPrompt.h"
@@ -20,6 +21,7 @@
 #include "core/services/PresetService.h"  // G-13: project-embedded presets
 
 #include "core/util/ExportFile.h"
+#include "core/services/project/ArchiveTarget.h"
 #include <filesystem>
 #include <QFileInfo>
 #include <QFile>
@@ -45,6 +47,9 @@
 #include <map>
 #include <QMetaObject>
 #include <QPointer>
+#include <QFutureWatcher>
+#include <QPromise>
+#include <QScopeGuard>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QtConcurrent/QtConcurrentRun>
@@ -78,6 +83,7 @@
 #include <libslic3r/Geometry.hpp>
 #include <libslic3r/CutUtils.hpp>
 #include <libslic3r/Semver.hpp>
+#include <libslic3r_version.h>
 #include <libslic3r/SLA/Hollowing.hpp>   // Phase HOLLOW: sla::DrainHole for hollow gizmo
 #include <libslic3r/miniz_extension.hpp>  // Phase 97: open_zip_reader/close_zip_reader for thumbnail extraction
 #include <cstring> // memcpy
@@ -155,29 +161,23 @@ bool encodeMesh(Slic3r::TriangleMesh &mesh, const QString &path, QStringView for
   return false;
 }
 
-bool writeMesh(Slic3r::TriangleMesh &mesh, const QString &path, QStringView format,
-               bool replaceExisting = true)
+bool writeMesh(Slic3r::TriangleMesh &mesh, const OWzx::ExportDestination &target, QStringView format,
+               const std::function<bool()> &canPublish = {})
 {
-  const QFileInfo target(path);
-  QTemporaryFile stage(target.absoluteDir().filePath(QStringLiteral(".owzx-mesh-XXXXXX")));
+  if (target.parent.isEmpty())
+    return false;
+  QTemporaryFile stage(QDir(target.parent).filePath(QStringLiteral(".owzx-mesh-XXXXXX")));
   if (!stage.open())
     return false;
   const QString staged = stage.fileName();
   stage.close();
-  if (!encodeMesh(mesh, staged, format))
+  if (!encodeMesh(mesh, staged, format) || (canPublish && !canPublish()) || !target.publish(staged))
     return false;
-  if (!replaceExisting)
-    return OWzx::publishNewExport(stage, path);
-
-  std::error_code error;
-  std::filesystem::rename(QFileInfo(staged).filesystemFilePath(), target.filesystemFilePath(), error);
-  if (!error)
-    stage.setAutoRemove(false);
-  return !error;
+  stage.setAutoRemove(false);
+  return true;
 }
 
-QString writeNamedMesh(Slic3r::TriangleMesh &mesh, const QDir &directory, QString name,
-                       const QString &format)
+QString meshFileStem(QString name)
 {
   // Plater.cpp get_save_file strips repeated model extensions, longest first.
   static const QRegularExpression extension(
@@ -195,19 +195,116 @@ QString writeNamedMesh(Slic3r::TriangleMesh &mesh, const QDir &directory, QStrin
   }
   if (name.isEmpty())
     name = QStringLiteral("object");
-  const auto path = OWzx::availableExportPath(directory, name, QLatin1Char('.') + format);
-  return writeMesh(mesh, path, format, false) ? path : QString();
+  return name;
+}
+
+QList<int> allObjects(const ProjectService &project)
+{
+  QList<int> indices;
+  for (int i = 0; i < project.modelCount(); ++i)
+    indices.append(i);
+  return indices;
 }
 
 } // namespace
 
-OWzx::MeshExportResult OWzx::exportModelMesh(const Slic3r::Model &model, const QString &path,
-                                             QStringView format)
+bool OWzx::prepareMeshExport(const ProjectService &project, QList<int> indices, const QString &path,
+                             const QString &format, bool separateFiles, bool allowReplacement,
+                             MeshExportPlan &plan, QString &error)
 {
-  auto combined = mergedExportMesh(model);
-  if (combined.empty())
-    return MeshExportResult::Empty;
-  return writeMesh(combined, path, format) ? MeshExportResult::Written : MeshExportResult::WriteFailed;
+  if (indices.isEmpty() || path.trimmed().isEmpty() || path.contains(QChar::Null)
+      || (format != "stl" && format != "obj" && format != "drc")) {
+    error = ProjectService::tr("No export target was supplied");
+    return false;
+  }
+  const auto *model = project.rawModel();
+  if (!model || project.loading()) {
+    error = ProjectService::tr("No model is loaded");
+    return false;
+  }
+  std::sort(indices.begin(), indices.end());
+  indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
+  for (int index : std::as_const(indices)) {
+    if (index < 0 || size_t(index) >= model->objects.size() || !model->objects[size_t(index)]) {
+      error = ProjectService::tr("Invalid export object");
+      return false;
+    }
+  }
+
+  const QDir directory = separateFiles ? QDir(path) : QFileInfo(path).absoluteDir();
+  if (!directory.exists()) {
+    error = ProjectService::tr("Export directory does not exist");
+    return false;
+  }
+  plan = {};
+  plan.format = format;
+  plan.indices = std::move(indices);
+  plan.separateFiles = separateFiles;
+  const auto protectedPaths = ExportDestination::protectedPaths(&project);
+  if (!separateFiles) {
+    ExportDestination target;
+    if (!ExportDestination::prepare(path, protectedPaths, allowReplacement, target, error)) {
+      error = ProjectService::tr("Export failed");
+      return false;
+    }
+    plan.targets.append(std::move(target));
+    return true;
+  }
+
+  const auto names = project.objectNames();
+  QSet<QString> reserved;
+  for (const auto &source : protectedPaths)
+    reserved.insert(ExportDestination::comparablePath(QFileInfo(source)));
+  QHash<QString, int> nextNumber;
+  for (int index : std::as_const(plan.indices)) {
+    const auto stem = meshFileStem(names.value(index));
+    int &number = nextNumber[stem];
+    for (;;) {
+      const QString tag = number ? QStringLiteral("(%1)").arg(number) : QString();
+      ++number;
+      const QFileInfo candidate(directory, stem + tag + QLatin1Char('.') + format);
+      const QString key = ExportDestination::comparablePath(candidate);
+      if (reserved.contains(key) || candidate.exists() || candidate.isSymLink())
+        continue;
+      ExportDestination target;
+      if (!ExportDestination::prepare(candidate.absoluteFilePath(), {}, false, target, error)) {
+        error = ProjectService::tr("Export failed");
+        return false;
+      }
+      reserved.insert(key);
+      plan.targets.append(std::move(target));
+      break;
+    }
+  }
+  return true;
+}
+
+OWzx::MeshExportOutcome OWzx::exportModelMesh(const Slic3r::Model &model, const MeshExportPlan &plan)
+{
+  MeshExportOutcome outcome;
+  try {
+    for (qsizetype n = 0; n < plan.targets.size(); ++n) {
+      Slic3r::TriangleMesh mesh;
+      if (plan.separateFiles)
+        appendExportMesh(mesh, *model.objects.at(size_t(plan.indices.at(n))));
+      else
+        for (int index : plan.indices)
+          appendExportMesh(mesh, *model.objects.at(size_t(index)));
+      if (mesh.empty()) {
+        outcome.result = MeshExportResult::Empty;
+        return outcome;
+      }
+      const auto &target = plan.targets.at(n);
+      if (!writeMesh(mesh, target, plan.format, plan.canPublish))
+        return outcome;
+      outcome.paths.append(target.path);
+    }
+  } catch (const std::exception &) {
+    return outcome;
+  }
+  if (!outcome.paths.isEmpty())
+    outcome.result = MeshExportResult::Written;
+  return outcome;
 }
 
 QString ProjectService::exportStlToDirectory(const QString &directory, const QString &baseName)
@@ -221,8 +318,14 @@ QString ProjectService::exportStlToDirectory(const QString &directory, const QSt
     lastError_ = tr("No printable mesh to export");
     return {};
   }
-  const QString path = writeNamedMesh(mesh, QDir(directory), baseName, QStringLiteral("stl"));
-  lastError_ = path.isEmpty() ? tr("Export failed") : QString();
+  const QString path = OWzx::availableExportPath(QDir(directory), meshFileStem(baseName), QStringLiteral(".stl"));
+  OWzx::ExportDestination target;
+  if (!OWzx::ExportDestination::prepare(path, OWzx::ExportDestination::protectedPaths(this),
+                                        false, target, lastError_) || !writeMesh(mesh, target, u"stl")) {
+    lastError_ = tr("Export failed");
+    return {};
+  }
+  lastError_.clear();
   return path;
 }
 
@@ -234,7 +337,11 @@ bool ProjectService::exportModel(const QString &filePath, const QString &format)
   }
   const auto ext = format.toLower();
   if (ext == "stl" || ext == "obj") {
-    const auto result = OWzx::exportModelMesh(*model_, filePath, ext);
+    OWzx::MeshExportPlan plan;
+    if (!OWzx::prepareMeshExport(*this, allObjects(*this), OWzx::urlToLocalPath(filePath),
+                                  ext, false, true, plan, lastError_))
+      return false;
+    const auto result = OWzx::exportModelMesh(*model_, plan).result;
     if (result == OWzx::MeshExportResult::Written) {
       lastError_.clear();
       return true;
@@ -244,8 +351,18 @@ bool ProjectService::exportModel(const QString &filePath, const QString &format)
     return false;
   }
   // Export a full archive without changing the current project's identity.
-  if (ext == "3mf")
-    return writeProjectSnapshot(filePath);
+  if (ext == "3mf") {
+    ArchiveTarget target;
+    const auto path = OWzx::urlToLocalPath(filePath);
+    QString error;
+    if (loadInFlight() || saving_ || !OWzx::isProjectArchivePath(path)
+        || !target.prepare(this, path, {}, true, error)) {
+      lastError_ = tr("无法导出工程副本，请选择其他 3MF 文件名。");
+      return false;
+    }
+    ProjectSavePayload payload;
+    return capture3mfPayload(target.destination.path, payload) && target.publish(payload, lastError_);
+  }
   qWarning("[Project] exportModel: unsupported format %s", format.toUtf8().constData());
   return false;
 }
@@ -369,59 +486,17 @@ bool ProjectService::exportObjects(const QList<int> &objectIndices,
                                        bool separateFiles,
                                        bool drcFormat)
 {
-  if (objectIndices.isEmpty() || outputPath.isEmpty()) {
-    lastError_ = tr("No export target was supplied");
+  OWzx::MeshExportPlan plan;
+  const auto format = drcFormat ? QStringLiteral("drc") : QStringLiteral("stl");
+  if (!OWzx::prepareMeshExport(*this, objectIndices, OWzx::urlToLocalPath(outputPath),
+                                format, separateFiles, true, plan, lastError_))
+    return false;
+  const auto result = OWzx::exportModelMesh(*model_, plan).result;
+  if (result != OWzx::MeshExportResult::Written) {
+    lastError_ = result == OWzx::MeshExportResult::Empty
+        ? tr("Selected object has no printable mesh") : tr("Export failed");
     return false;
   }
-
-  if (!model_) {
-    lastError_ = tr("No model is loaded");
-    return false;
-  }
-
-  QList<int> uniqueIndices = objectIndices;
-  std::sort(uniqueIndices.begin(), uniqueIndices.end());
-  uniqueIndices.erase(std::unique(uniqueIndices.begin(), uniqueIndices.end()), uniqueIndices.end());
-  for (int objectIndex : uniqueIndices) {
-    if (objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
-        || !model_->objects[size_t(objectIndex)]) {
-      lastError_ = tr("Invalid export object");
-      return false;
-    }
-  }
-
-  const QString localOutputPath = OWzx::urlToLocalPath(outputPath);
-  const QFileInfo outputInfo(localOutputPath);
-  QDir outputDirectory = separateFiles ? QDir(localOutputPath) : outputInfo.absoluteDir();
-  if (!outputDirectory.exists()) {
-    lastError_ = tr("Export directory does not exist");
-    return false;
-  }
-
-  const QString extension = drcFormat ? QStringLiteral("drc") : QStringLiteral("stl");
-  if (separateFiles) {
-    for (int objectIndex : uniqueIndices) {
-      Slic3r::TriangleMesh mesh;
-      appendExportMesh(mesh, *model_->objects[size_t(objectIndex)]);
-      if (mesh.empty()) {
-        lastError_ = tr("Selected object has no printable mesh");
-        return false;
-      }
-      if (writeNamedMesh(mesh, outputDirectory, objectNames_.value(objectIndex), extension).isEmpty()) {
-        lastError_ = tr("Export failed");
-        return false;
-      }
-    }
-  } else {
-    Slic3r::TriangleMesh combined;
-    for (int objectIndex : uniqueIndices)
-      appendExportMesh(combined, *model_->objects[size_t(objectIndex)]);
-    if (combined.empty() || !writeMesh(combined, localOutputPath, extension)) {
-      lastError_ = tr("Export failed");
-      return false;
-    }
-  }
-
   lastError_.clear();
   return true;
 }
@@ -430,7 +505,19 @@ bool ProjectService::capture3mfPayload(const QString &path, ProjectSavePayload &
                                        bool includePlateState)
 {
   Q_ASSERT(QThread::currentThread() == thread());
+  if (m_capturing3mf) {
+    lastError_ = saveBusyReason();
+    return false;
+  }
+  m_capturing3mf = true;
+  const QPointer<ProjectService> receiver(this);
+  const auto release = qScopeGuard([receiver] {
+    if (receiver)
+      receiver->m_capturing3mf = false;
+  });
   emit projectPresetSnapshotRequested();
+  if (!receiver)
+    return false;
   if (!buildProjectSavePayload(model_, m_plateList.get(), m_projectConfigOverlay,
                                m_projectEmbeddedPresets, path, payload)) {
     lastError_ = tr("3MF 保存失败");
@@ -438,10 +525,10 @@ bool ProjectService::capture3mfPayload(const QString &path, ProjectSavePayload &
   }
   if (includePlateState) {
     payload.sidecarBytes = buildOwzxPlateFilamentStateBytes(m_plateList.get());
-    if (m_parametricCadSerializer)
-      payload.parametricCadBytes = m_parametricCadSerializer();
+    if (const auto serialize = m_parametricCadSerializer)
+      payload.parametricCadBytes = serialize();
   }
-  return true;
+  return !receiver.isNull();
 }
 
 bool ProjectService::storeProject3mf(const QString &filePath)
@@ -470,8 +557,7 @@ bool ProjectService::storeProject3mf(const QString &filePath)
 }
 
 // ── U8 (保存/自动备份移 worker): async entries ─────────────────────────────
-// Structure mirrors the loadFile worker (QPointer receiver + shared worker
-// payload + QueuedConnection GUI delivery): the GUI thread builds the writer
+// A service-owned watcher observes the job. The GUI builds the writer
 // snapshot, the QtConcurrent worker runs store_bbs_3mf (+ the OWzx sidecar
 // rewrite for project saves), and the terminal outcome is delivered on the
 // GUI thread where the bookkeeping + signals fire. The busy gate (saving_)
@@ -487,6 +573,20 @@ bool ProjectService::saveProjectAsync(const QString &filePath)
 bool ProjectService::saveProjectAsAsync(const QString &filePath)
 {
   return startAsyncSave(filePath, AsyncSaveKind::ProjectAs);
+}
+
+bool ProjectService::saveProjectAsGuarded(const QString &path, bool replace,
+                                          std::function<bool()> authorized)
+{
+  return authorized
+      && startAsyncSave(path, AsyncSaveKind::ProjectAs, std::move(authorized), replace);
+}
+
+bool ProjectService::exportNew3mfAsync(const QString &path, std::function<bool()> authorized,
+                                      std::function<void(bool)> finished)
+{
+  return authorized && finished
+      && startAsyncSave(path, AsyncSaveKind::Export3mf, std::move(authorized), false, std::move(finished));
 }
 
 bool ProjectService::writeProjectSnapshotAsync(const QString &filePath)
@@ -514,8 +614,13 @@ void ProjectService::applyProjectSaveBookkeeping(AsyncSaveKind kind,
   emit projectChanged();
 }
 
-bool ProjectService::startAsyncSave(const QString &filePath, AsyncSaveKind kind)
+bool ProjectService::startAsyncSave(const QString &filePath, AsyncSaveKind kind,
+                                    std::function<bool()> authorized, bool replace,
+                                    std::function<void(bool)> finished)
 {
+  const QPointer<ProjectService> receiver(this);
+  if (authorized && (!authorized() || !receiver))
+    return false;
   // Snapshots have a private staging suffix (.3mf.tmp).
   if (kind != AsyncSaveKind::Snapshot && !OWzx::isProjectArchivePath(filePath))
   {
@@ -523,7 +628,7 @@ bool ProjectService::startAsyncSave(const QString &filePath, AsyncSaveKind kind)
     return false;
   }
 
-  if (loading_)
+  if (loadInFlight())
   {
     lastError_ = tr("加载中，无法保存");
     if (kind != AsyncSaveKind::Snapshot && kind != AsyncSaveKind::Export3mf)
@@ -556,30 +661,39 @@ bool ProjectService::startAsyncSave(const QString &filePath, AsyncSaveKind kind)
       model_ = new Slic3r::Model();
   }
 
-  // GUI-thread snapshot — the only section that touches live state. Bounded
-  // by memory copies (deep Model copy + PlateData configs + thumbnail bytes),
-  // orders of magnitude below the XML serialization + zip deflate that used
-  // to run here.
-  auto payload = std::make_shared<ProjectSavePayload>();
-  if (!capture3mfPayload(filePath, *payload))
-    return false;  // no Model — silent, matching storeProject3mf
-
-  saving_ = true;
-  emit savingChanged();
-
-  const QPointer<ProjectService> receiver(this);
-  // (void) keeps QtConcurrent's exception-swallow future semantics -- see the
-  // full rationale at the import lambda (G2 Qt 6.12 [[nodiscard]] review).
-  (void)QtConcurrent::run([receiver, payload, filePath, kind]()
+  ArchiveTarget target;
   {
+    QString reason;
+    const bool inPlace = kind != AsyncSaveKind::Export3mf && replace
+        && !currentProjectPath_.isEmpty() && filePath == currentProjectPath_;
+    const bool allowReplace = replace || kind == AsyncSaveKind::Snapshot;
+    if (!(inPlace ? OWzx::ExportDestination::prepare(filePath, {}, true, target.destination, reason)
+                  : target.prepare(this, filePath, {}, allowReplace, reason))) {
+      lastError_ = reason.isEmpty() ? tr("3MF 保存失败") : reason;
+      return false;
+    }
+    if (authorized)
+      authorized = OWzx::ExportDestination::workerGuard(this, std::move(authorized));
+  }
+
+  auto payload = std::make_shared<ProjectSavePayload>();
+  saving_ = true;
+  if (!capture3mfPayload(filePath, *payload)) {
+    if (receiver) saving_ = false;
+    return false;
+  }
+  emit savingChanged();
+  if (!receiver) return false;
+
+  struct SaveResult { bool ok; QString error; };
+  auto write = [payload = std::move(payload), target = std::move(target),
+                authorized = std::move(authorized)]() mutable {
     QString errText;
     bool ok = false;
-    // U8: on the worker a thrown writer exception cannot propagate to a
-    // caller — it must become the delivered failure reason (the sync path
-    // keeps its throw-through contract via runStoreBbs3mf's own catch).
     try
     {
-      ok = runStoreBbs3mf(*payload, errText);
+      ok = target.destination.path.isEmpty() ? runStoreBbs3mf(*payload, errText)
+                                           : target.publish(*payload, errText, nullptr, authorized);
     }
     catch (const std::exception &ex)
     {
@@ -591,50 +705,37 @@ bool ProjectService::startAsyncSave(const QString &filePath, AsyncSaveKind kind)
       ok = false;
       errText = ProjectService::tr("3MF 保存异常");
     }
-    // The payload (Model copy, PlateData, presets, staging dir) dies with the
-    // lambda — after the writer released every borrowed pointer, off the GUI
-    // thread.
+    return SaveResult{ok, std::move(errText)};
+  };
 
-    if (!receiver)
-      return;
-    QMetaObject::invokeMethod(receiver, [receiver, ok, filePath, kind, errText]()
-    {
-      if (!receiver)
-        return;
+  auto *watcher = new QFutureWatcher<SaveResult>(this);
+  connect(watcher, &QFutureWatcherBase::finished, this,
+          [receiver, watcher, filePath, kind, finished = std::move(finished)] {
+      watcher->deleteLater();
+      const auto [ok, errText] = watcher->isCanceled()
+          ? SaveResult{false, ProjectService::tr("3MF 保存失败")} : watcher->result();
       receiver->saving_ = false;
       emit receiver->savingChanged();
-      if (ok)
-      {
+      if (!receiver) return;
+      if (ok) {
         if (kind == AsyncSaveKind::Snapshot || kind == AsyncSaveKind::Export3mf)
-        {
-          // writeProjectSnapshot parity: bookkeeping-free, log only
-          // (FB-R11-02: the Export-3MF save carries the plate-state sidecar
-          // but — like a snapshot — must not rename/re-point the project).
-          qDebug("[Project] async project snapshot written: %s",
-                 filePath.toUtf8().constData());
-        }
+          qDebug("[Project] async project snapshot written: %s", filePath.toUtf8().constData());
         else
-        {
-          // saveProject / saveProjectAs bookkeeping, applied at delivery so a
-          // failed write never hijacks the current project identity. U8 复核:
-          // one shared body with the sync branches (applyProjectSaveBook-
-          // keeping) — the byte-level sync/async unification extends to the
-          // bookkeeping layer.
           receiver->applyProjectSaveBookkeeping(kind, filePath);
-        }
-      }
-      else
-      {
+      } else {
         receiver->lastError_ = errText;
         if (kind != AsyncSaveKind::Snapshot && kind != AsyncSaveKind::Export3mf)
-          emit receiver->projectChanged();  // sync-failure parity
+          emit receiver->projectChanged();
       }
-      if (kind == AsyncSaveKind::Snapshot || kind == AsyncSaveKind::Export3mf)
+      if (!receiver) return;
+      if (finished)
+        finished(ok);
+      else if (kind == AsyncSaveKind::Snapshot || kind == AsyncSaveKind::Export3mf)
         emit receiver->snapshotFinished(ok, filePath, errText);
       else
         emit receiver->saveFinished(ok, filePath, errText);
-    }, Qt::QueuedConnection);
-  });
+  }, Qt::QueuedConnection);
+  watcher->setFuture(QtConcurrent::run(std::move(write)));
   return true;
 }
 
@@ -894,7 +995,97 @@ bool ProjectService::exportProjectMetadata(const QString &filePath)
   return true;
 }
 
+QList<QList<std::pair<int, int>>> OWzx::ProjectInternal::plateArchiveMembers(
+    const Slic3r::Model &model, const Slic3r::PlateDataPtrs &plates)
+{
+  // bbs_3mf.cpp:2496-2528 resolves archive object IDs via m_index_paths.
+  // The importer can leave objects_and_instances empty and only set loaded_id.
+  using Member = std::pair<int, int>;
+  std::map<size_t, Member> byLoadedId;
+  for (int oi = 0; oi < int(model.objects.size()); ++oi) {
+    const auto *obj = model.objects[size_t(oi)];
+    if (!obj) continue;
+    for (int ii = 0; ii < int(obj->instances.size()); ++ii) {
+      const auto *inst = obj->instances[size_t(ii)];
+      if (!inst || !inst->loaded_id) continue;
+      auto [it, inserted] = byLoadedId.emplace(inst->loaded_id, Member{oi, ii});
+      if (!inserted) it->second = {-1, -1};
+    }
+  }
+  QList<QList<Member>> result;
+  result.reserve(qsizetype(plates.size()));
+  std::set<Member> assigned;
+  for (const auto *plate : plates) {
+    auto &members = result.emplaceBack();
+    if (!plate) continue;
+    for (const auto &[oi, ii] : plate->objects_and_instances) {
+      if (size_t(oi) >= model.objects.size()) continue;
+      const auto *obj = model.objects[size_t(oi)];
+      if (obj && size_t(ii) < obj->instances.size() && obj->instances[size_t(ii)]
+          && assigned.emplace(oi, ii).second)
+        members.emplaceBack(oi, ii);
+    }
+    for (const auto &item : plate->obj_inst_map) {
+      const auto [instanceIndex, identifyId] = item.second;
+      const auto match = byLoadedId.find(size_t(identifyId));
+      if (match != byLoadedId.end() && match->second.first >= 0
+          && match->second.second == instanceIndex && assigned.insert(match->second).second)
+        members.append(match->second);
+    }
+    std::sort(members.begin(), members.end());
+  }
+  return result;
+}
+
+namespace {
+// Workers build a detached candidate. The GUI takes it only after finished,
+// so a failed parse or a retired request never publishes partial plate data.
+struct ArchiveReadResult {
+  std::unique_ptr<Slic3r::Model> loadedModel;
+  bool ok = false;
+  QString errorText;
+  QString loadedProjectName;
+  QString loadedProjectVersion;
+  QStringList loadedPlateNames;
+  QList<QList<std::pair<int, int>>> loadedMembers;
+  QHash<QString, QVariant> loadedConfigMap;
+  QVariantList embeddedPayload;
+  OwzxPlateFilamentStates persistedFilamentStates;
+  QByteArray loadedParametricCadBytes;
+  QList<bool> pendingLocked;
+  QList<int> pendingBedType;
+  QList<int> pendingPrintSeq;
+  QList<int> pendingSpiral;
+  QList<QList<int>> pendingFirstLayerSeq;
+  QList<QList<int>> pendingOtherLayersSeq;
+  QList<int> pendingOtherLayersSeqNums;
+  QList<QList<int>> pendingFilamentMaps;
+  QList<int> pendingFilamentMapMode;
+  QList<QList<int>> pendingFilamentNozzleMaps;
+  QList<QList<int>> pendingFilamentVolumeMaps;
+  QList<QString> pendingImexModes;
+  QList<QString> pendingImexHeadMaps;
+  QList<QImage> pendingThumbnails;
+  // Absent bed dimensions retain the current plate defaults.
+  int loadedBedWidthMm = -1;
+  int loadedBedDepthMm = -1;
+  int loadedBedHeightMm = -1;
+  std::vector<Slic3r::Vec2d> loadedBedExcludeArea;
+};
+
+// Each upstream import stage restarts its percentage at zero. Give every
+// stage its own inclusive 0..100 span in QPromise's monotonic progress range.
+constexpr int stageSpan = 101;
+} // namespace
+
 bool ProjectService::loadProject(const QString &filePath)
+{
+  return loadProjectGuarded(filePath, false, {}, {});
+}
+
+bool ProjectService::loadProjectGuarded(const QString &filePath, bool recovery,
+                                        std::function<bool()> canCommit,
+                                        std::function<void(bool)> finished)
 {
   // U8 复核（阻塞 1）: 与 saving_ 单槽对称——保存 worker 在飞时拒绝换工程。
   // 换工程替换 model_/sourceFilePath_/currentProjectPath_/projectName_，而在
@@ -928,60 +1119,48 @@ bool ProjectService::loadProject(const QString &filePath)
   {
     loading_ = true;
     loadProgress_ = 0;
+    lastLoadCanceled_ = false;
     activeCancelFlag_ = std::make_shared<std::atomic_bool>(false);
+    const auto cancelFlag = activeCancelFlag_;
+    const QPointer<ProjectService> receiver(this);
+    const auto current = [receiver, cancelFlag] {
+      return receiver && receiver->activeCancelFlag_ == cancelFlag;
+    };
     emit loadingChanged();
+    if (!current())
+      return false;
     emit loadProgressChanged();
+    if (!current())
+      return false;
 
     const QString localPath = fi.absoluteFilePath();
-    const QPointer<ProjectService> receiver(this);
-    const auto cancelFlag = activeCancelFlag_;
-
-    // (void) keeps QtConcurrent's exception-swallow future semantics -- see the
-    // full rationale at the import lambda (G2 Qt 6.12 [[nodiscard]] review).
-    (void)QtConcurrent::run([receiver, localPath, cancelFlag]()
-    {
-      auto *loadedModel = new Slic3r::Model();
+    auto read = [localPath, cancelFlag](QPromise<ArchiveReadResult> &promise) {
+      if (cancelFlag->load())
+        return;
+      promise.setProgressRange(0, stageSpan * Slic3r::IMPORT_STAGE_MAX);
+      ArchiveReadResult result;
+      result.loadedModel = std::make_unique<Slic3r::Model>();
       std::string err;
-      int loadedPlateCount = 0;
-      // PLATE-PRINT-LIFECYCLE (batch 4): embedded bed geometry parsed from the
-      // project config (upstream set_bed_shape inputs). -1 sentinel = absent.
-      int loadedBedWidthMm = -1;
-      int loadedBedDepthMm = -1;
-      int loadedBedHeightMm = -1;
-      std::vector<Slic3r::Vec2d> loadedBedExcludeArea;
       Slic3r::PlateDataPtrs plateDataList;
       Slic3r::DynamicPrintConfig loadedConfig;
       Slic3r::ConfigSubstitutionContext configSubstCtx(Slic3r::ForwardCompatibilitySubstitutionRule::Enable);
-      bool isBbl3mf = false;
+      Slic3r::En3mfType fileType = Slic3r::En3mfType::From_Other;
       Slic3r::Semver fileVersion;
 
-      Slic3r::Import3mfProgressFn progressFn = [receiver, cancelFlag](int import_stage, int current, int total, bool &cancel) {
-        cancel = cancelFlag && cancelFlag->load();
-        int progress = (total > 0) ? qBound(0, int(double(current) * 100.0 / double(total)), 100) : 0;
-        if (!receiver) return;
-        const QString stageText = importStageToText(import_stage);
-        QMetaObject::invokeMethod(receiver, [receiver, progress, stageText]() {
-          if (!receiver) return;
-          if (receiver->loadProgress_ != progress)
-          {
-            receiver->loadProgress_ = progress;
-            emit receiver->loadProgressChanged();
-          }
-          emit receiver->loadProgressUpdated(progress, stageText);
-        }, Qt::QueuedConnection);
+      const auto releasePlates = qScopeGuard([&] {
+        if (!plateDataList.empty())
+          Slic3r::release_PlateData_list(plateDataList);
+      });
+      Slic3r::Import3mfProgressFn progressFn = [&promise, cancelFlag](int stage, int completed, int total, bool &cancel) {
+        cancel = cancelFlag->load();
+        if (cancel)
+          return;
+        const int percent = total > 0 ? qBound(0, int(double(completed) * 100.0 / double(total)), 100) : 0;
+        promise.setProgressValue(1 + stage * stageSpan + percent);
       };
 
-      bool ok = false;
       try
       {
-        QMetaObject::invokeMethod(receiver, [receiver]() {
-          if (!receiver) return;
-          receiver->loadProgress_ = 10;
-          emit receiver->loadProgressChanged();
-          emit receiver->loadProgressUpdated(10, QObject::tr("读取项目"));
-        }, Qt::QueuedConnection);
-
-        Slic3r::En3mfType fileType = Slic3r::En3mfType::From_Other;
         // load_bbs_3mf binds `*project_presets` to a reference without a null
         // check (bbs_3mf.cpp load_bbs_3mf) and, under LoadConfig, push_back()s
         // one heap Preset per Metadata/{process,filament,machine}_settings_N
@@ -1030,7 +1209,7 @@ bool ProjectService::loadProject(const QString &filePath)
         if (archiveAliasDir)
           for (Slic3r::ModelObject *object : loaded.objects)
             object->input_file = localPath.toStdString();
-        *loadedModel = std::move(loaded);
+        *result.loadedModel = std::move(loaded);
 
         // PLATE-PRINT-LIFECYCLE (batch 4): parse the embedded bed geometry
         // (upstream Plater::load_project -> set_bed_shape,
@@ -1043,14 +1222,14 @@ bool ProjectService::loadProject(const QString &filePath)
             // Pointfs extents are 2D (BoundingBoxf, Point.hpp:311) -- the bed
             // shape is a plane polygon, so only x/y sizes matter here.
             const Slic3r::BoundingBoxf bedBox(Slic3r::get_extents(areaOpt->values));
-            loadedBedWidthMm = int(bedBox.size().x() + 0.5);
-            loadedBedDepthMm = int(bedBox.size().y() + 0.5);
+            result.loadedBedWidthMm = int(bedBox.size().x() + 0.5);
+            result.loadedBedDepthMm = int(bedBox.size().y() + 0.5);
           }
         }
         if (const auto *heightOpt = loadedConfig.option<Slic3r::ConfigOptionFloat>("printable_height"))
-          loadedBedHeightMm = int(heightOpt->value + 0.5);
+          result.loadedBedHeightMm = int(heightOpt->value + 0.5);
         if (const auto *excludeOpt = loadedConfig.option<Slic3r::ConfigOptionPoints>("bed_exclude_area"))
-          loadedBedExcludeArea = excludeOpt->values;
+          result.loadedBedExcludeArea = excludeOpt->values;
 
         // Q10-1: a plate-only project (zero objects) is a legitimate archive
         // -- it is exactly what saveProject writes for an empty model and
@@ -1059,64 +1238,39 @@ bool ProjectService::loadProject(const QString &filePath)
         // bbs_3mf.cpp:7535). The parse above already validated the container,
         // so accept the object-less project instead of rejecting the very
         // file this app writes.
-        ok = true;
-        loadedPlateCount = int(plateDataList.size());
+        result.ok = true;
       }
       catch (const std::exception &ex)
       {
         err = ex.what();
-        ok = false;
+        result.ok = false;
       }
       catch (...)
       {
         err = "unknown error";
-        ok = false;
+        result.ok = false;
       }
 
-      // Extract plate data BEFORE releasing (matching loadFile() pattern)
-      QStringList loadedPlateNames;
-      QList<QList<int>> loadedPlateObjectIndices;
-      // Keep all pending plate state worker-local until the queued GUI delivery.
-      // These containers are plain QList/QImage and must not be shared with QML
-      // reads while the archive is being parsed.
-      QList<bool> pendingLocked;
-      QList<int> pendingBedType;
-      QList<int> pendingPrintSeq;
-      QList<int> pendingSpiral;
-      QList<QList<int>> pendingFirstLayerSeq;
-      QList<QList<int>> pendingOtherLayersSeq;
-      QList<int> pendingOtherLayersSeqNums;
-      QList<QList<int>> pendingFilamentMaps;
-      QList<int> pendingFilamentMapMode;
-      QList<QList<int>> pendingFilamentNozzleMaps;
-      QList<QList<int>> pendingFilamentVolumeMaps;
-      QList<QString> pendingImexModes;
-      QList<QString> pendingImexHeadMaps;
-      QList<QImage> pendingThumbnails;
-
-      // v3.0 Phase 18 (D-12): capture locked + bed-type/print-seq/spiral onto
-      // worker-local state; the GUI delivery lambda restores ALL plate state.
-
-      const OwzxPlateFilamentStates persistedFilamentStates =
+      if (cancelFlag->load())
+        return;
+      result.persistedFilamentStates =
           readOwzxPlateFilamentStates(localPath);
-      const QByteArray loadedParametricCadBytes =
+      result.loadedParametricCadBytes =
           readOwzxParametricCadBytes(localPath);
-      if (ok && !plateDataList.empty())
+      if (result.ok && !plateDataList.empty())
       {
-        loadedPlateCount = int(plateDataList.size());
-        loadedPlateNames.reserve(loadedPlateCount);
-        loadedPlateObjectIndices.reserve(loadedPlateCount);
-
-        const int modelObjCount = int(loadedModel->objects.size());
+        const int loadedPlateCount = int(plateDataList.size());
+        result.loadedPlateNames.reserve(loadedPlateCount);
+        result.loadedMembers = plateArchiveMembers(*result.loadedModel, plateDataList);
         for (int plateIdx = 0; plateIdx < loadedPlateCount; ++plateIdx)
         {
           const auto *plate = plateDataList[size_t(plateIdx)];
           const QString plateName = (plate && !plate->plate_name.empty())
                                         ? QString::fromStdString(plate->plate_name)
                                         : QObject::tr("平板 %1").arg(plateIdx + 1);
-          loadedPlateNames << plateName;
+          result.loadedPlateNames << plateName;
 
-          pendingLocked.append(plate ? plate->locked : false);
+          result.pendingLocked.append(plate ? plate->locked : false);
           int bedType = 0, printSeq = 0, spiral = 0;
           if (plate) {
             if (auto *opt = plate->config.option("curr_bed_type"))
@@ -1130,9 +1284,9 @@ bool ProjectService::loadProject(const QString &filePath)
             if (auto *opt = plate->config.option<Slic3r::ConfigOptionBool>("spiral_mode"))
               spiral = (opt->value ? 1 : 0);
           }
-          pendingBedType.append(bedType);
-          pendingPrintSeq.append(printSeq);
-          pendingSpiral.append(spiral);
+          result.pendingBedType.append(bedType);
+          result.pendingPrintSeq.append(printSeq);
+          result.pendingSpiral.append(spiral);
 
           QList<int> firstSeq;
           QList<int> otherSeq;
@@ -1145,9 +1299,9 @@ bool ProjectService::loadProject(const QString &filePath)
             if (auto *opt = plate->config.option("other_layers_print_sequence_nums"))
               otherNums = int(opt->getInt());
           }
-          pendingFirstLayerSeq.append(firstSeq);
-          pendingOtherLayersSeq.append(otherSeq);
-          pendingOtherLayersSeqNums.append(otherNums);
+          result.pendingFirstLayerSeq.append(firstSeq);
+          result.pendingOtherLayersSeq.append(otherSeq);
+          result.pendingOtherLayersSeqNums.append(otherNums);
 
           // v3.2 Phase 31 (FMAP-02) + v4.5 Phase 107 (FMAP-02): extract
           // filament maps + mode. The mode read applies the Pitfall 2 / FM-03
@@ -1179,13 +1333,13 @@ bool ProjectService::loadProject(const QString &filePath)
               }
             }
           }
-          if (persistedFilamentStates.contains(plateIdx)) {
-            const OwzxPlateFilamentState state = persistedFilamentStates.value(plateIdx);
+          if (result.persistedFilamentStates.contains(plateIdx)) {
+            const OwzxPlateFilamentState state = result.persistedFilamentStates.value(plateIdx);
             fmap = state.maps;
             fmapMode = state.mode;
           }
-          pendingFilamentMaps.append(fmap);
-          pendingFilamentMapMode.append(fmapMode);
+          result.pendingFilamentMaps.append(fmap);
+          result.pendingFilamentMapMode.append(fmapMode);
 
           // Multi-nozzle batch A: per-plate nozzle/volume map restore. The
           // engine channel gives the volume map (the upstream model.config
@@ -1200,15 +1354,15 @@ bool ProjectService::loadProject(const QString &filePath)
             if (auto *opt = plate->config.option<Slic3r::ConfigOptionInts>("filament_volume_map"))
               for (int m : opt->values) fVolumeMap.append(m);
           }
-          if (persistedFilamentStates.contains(plateIdx)) {
-            const OwzxPlateFilamentState state = persistedFilamentStates.value(plateIdx);
+          if (result.persistedFilamentStates.contains(plateIdx)) {
+            const OwzxPlateFilamentState state = result.persistedFilamentStates.value(plateIdx);
             if (!state.nozzleMap.isEmpty())
               fNozzleMap = state.nozzleMap;
             if (!state.volumeMap.isEmpty())
               fVolumeMap = state.volumeMap;
           }
-          pendingFilamentNozzleMaps.append(fNozzleMap);
-          pendingFilamentVolumeMaps.append(fVolumeMap);
+          result.pendingFilamentNozzleMaps.append(fNozzleMap);
+          result.pendingFilamentVolumeMaps.append(fVolumeMap);
 
           // Multi-nozzle batch B: the engine reader restores the per-plate
           // IDEX/IQEX parallel mode + head filament map into plate->config
@@ -1224,8 +1378,8 @@ bool ProjectService::loadProject(const QString &filePath)
             if (const auto *opt = plate->config.option<Slic3r::ConfigOptionString>("imex_head_filament_map"))
               imexHeadMap = QString::fromStdString(opt->value);
           }
-          pendingImexModes.append(imexMode);
-          pendingImexHeadMaps.append(imexHeadMap);
+          result.pendingImexModes.append(imexMode);
+          result.pendingImexHeadMaps.append(imexHeadMap);
 
           // v3.2 Phase 30 (THUMB-02) + Phase 97 fix (THUMBRT-01): restore the
           // persisted per-plate thumbnail so it survives save->reload. The
@@ -1241,147 +1395,155 @@ bool ProjectService::loadProject(const QString &filePath)
           QImage loadedThumb;
           if (plate)
             loadedThumb = extractPlateThumbnailFrom3mf(localPath, plate->plate_index);
-          pendingThumbnails.append(loadedThumb);
-
-          QSet<int> uniq;
-          QList<int> objList;
-          if (plate)
-          {
-            for (const auto &pair : plate->objects_and_instances)
-            {
-              const int objIndex = pair.first;
-              if (objIndex >= 0 && objIndex < modelObjCount && !uniq.contains(objIndex))
-              {
-                uniq.insert(objIndex);
-                objList.append(objIndex);
-              }
-            }
-          }
-          std::sort(objList.begin(), objList.end());
-          loadedPlateObjectIndices.append(objList);
+          result.pendingThumbnails.append(loadedThumb);
         }
       }
 
-      if (!plateDataList.empty())
-        Slic3r::release_PlateData_list(plateDataList);
-
-      const bool canceled = cancelFlag && cancelFlag->load();
+      if (cancelFlag->load())
+        return;
 
       // Collect object/plate data from loaded model. S5: the object mirrors
       // are rebuilt on the GUI thread by the converged
       // syncObjectMetadataMirrors(); the worker no longer pre-builds
       // name/module/printable/visible lists for the delivery.
-      QString errorText;
-      QString loadedProjectName;
-      const QString loadedProjectVersion =
-          (ok && !canceled) ? read3mfGeneratorVersion(localPath) : QString{};
-
-      if (ok && !canceled)
+      if (result.ok)
       {
-        loadedProjectName = QFileInfo(localPath).completeBaseName();
+        // Orca's writer also emits a BambuStudio compatibility tag. The
+        // importer has already selected the authoritative producer version.
+        if (fileType == Slic3r::En3mfType::From_Orca) {
+          const QString version = QString::fromStdString(fileVersion.to_string_sf());
+          const bool local = !result.persistedFilamentStates.isEmpty()
+              && version == QString::fromLatin1(SoftFever_VERSION);
+          result.loadedProjectVersion = (local ? QStringLiteral("OWzx / OrcaSlicer-")
+                                               : QStringLiteral("OrcaSlicer-")) + version;
+        } else {
+          result.loadedProjectVersion = read3mfGeneratorVersion(localPath);
+        }
+        result.loadedProjectName = QFileInfo(localPath).completeBaseName();
 
-        if (loadedPlateNames.isEmpty())
+        if (result.loadedPlateNames.isEmpty())
         {
-          loadedPlateCount = 1;
-          loadedPlateNames << QObject::tr("平板 1");
-          QList<int> allObjects;
-          allObjects.reserve(int(loadedModel->objects.size()));
-          for (int i = 0; i < int(loadedModel->objects.size()); ++i)
-            allObjects.append(i);
-          loadedPlateObjectIndices.append(allObjects);
+          result.loadedPlateNames << QObject::tr("平板 1");
+          QList<std::pair<int, int>> all;
+          for (int oi = 0; oi < int(result.loadedModel->objects.size()); ++oi) {
+            const auto *obj = result.loadedModel->objects[size_t(oi)];
+            if (obj)
+              for (int ii = 0; ii < int(obj->instances.size()); ++ii)
+                all.emplaceBack(oi, ii);
+          }
+          result.loadedMembers.append(std::move(all));
         }
       }
       else
       {
-        errorText = canceled ? QObject::tr("已取消加载") : (err.empty() ? QObject::tr("加载失败") : QString::fromStdString(err));
-        qWarning() << "[ProjectService] project load failed:" << localPath << errorText;
+        result.errorText = err.empty() ? QObject::tr("加载失败") : QString::fromStdString(err);
+        qWarning() << "[ProjectService] project load failed:" << localPath << result.errorText;
       }
 
-      if (!receiver)
-      {
-        delete loadedModel;
+      if (result.ok) {
+        result.embeddedPayload = readProjectEmbeddedPresets(localPath);
+        result.loadedConfigMap = projectConfigForRestore(loadedConfig, localPath);
+      }
+
+      promise.addResult(std::move(result));
+    };
+
+    auto *watcher = new QFutureWatcher<ArchiveReadResult>(this);
+    connect(this, &QObject::destroyed, watcher, [cancelFlag] { cancelFlag->store(true); });
+    const auto progress = [receiver, cancelFlag, current](int percent, const QString &stage) {
+      if (!current() || cancelFlag->load())
         return;
-      }
-
-      // Convert loadedConfig to QHash for main-thread emission
-      const QVariantList embeddedPayload = ok && !canceled ? readProjectEmbeddedPresets(localPath) : QVariantList{};
-      QHash<QString, QVariant> loadedConfigMap;
-      if (ok && !canceled)
-      {
-        // Review P1-4: the bed-geometry keys are machine-profile data. They
-        // are consumed by the plate-list restore above; letting them flow
-        // into the preset-value channel (projectConfigLoaded ->
-        // printPresetValues_ -> slice injection) would override the CURRENT
-        // bed with the bed baked into the project on every later slice.
-        const std::set<std::string> bedKeysSkip = {
-            "printable_area", "printable_height", "bed_exclude_area"};
-        for (const auto &key_str : loadedConfig.keys())
-        {
-          if (bedKeysSkip.count(key_str) > 0)
-            continue;
-          const QString key = QString::fromStdString(key_str);
-          const auto *opt = loadedConfig.option(key_str);
-          if (!opt) continue;
-
-          if (const auto *strings = dynamic_cast<const Slic3r::ConfigOptionStrings *>(opt))
-          {
-            QStringList values;
-            for (const auto &value : strings->values)
-              values.append(QString::fromStdString(value));
-            loadedConfigMap[key] = values;
-          }
-          // Dispatch by option type, not storage inheritance. Generic enums
-          // derive from Int and FloatOrPercent derives from Float. Both need
-          // the serializer below to retain their symbolic name or unit.
-          else if (opt->type() == Slic3r::coFloat || opt->type() == Slic3r::coPercent)
-            loadedConfigMap[key] = opt->getFloat();
-          else if (opt->type() == Slic3r::coInt)
-            loadedConfigMap[key] = opt->getInt();
-          else if (dynamic_cast<const Slic3r::ConfigOptionBool*>(opt))
-            loadedConfigMap[key] = dynamic_cast<const Slic3r::ConfigOptionBool*>(opt)->value != 0;
-          else
-          {
-            try { loadedConfigMap[key] = QString::fromStdString(opt->serialize()); }
-            catch (...) {}
-          }
-        }
-      }
-
-      QMetaObject::invokeMethod(receiver, [receiver, loadedModel, ok, canceled, errorText, loadedProjectName, loadedProjectVersion, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedConfigMap, embeddedPayload, persistedFilamentStates, loadedParametricCadBytes, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, pendingImexModes, pendingImexHeadMaps, loadedBedWidthMm, loadedBedDepthMm, loadedBedHeightMm, loadedBedExcludeArea]() {
-        if (!receiver) { delete loadedModel; return; }
-
-        // Publish worker-local plate state only on the GUI thread. This also
-        // clears vectors that may have belonged to an earlier project load.
-        receiver->pendingPlateLocked_ = pendingLocked;
-        receiver->pendingPlateBedType_ = pendingBedType;
-        receiver->pendingPlatePrintSeq_ = pendingPrintSeq;
-        receiver->pendingPlateSpiral_ = pendingSpiral;
-        receiver->pendingPlateFirstLayerSeq_ = pendingFirstLayerSeq;
-        receiver->pendingPlateOtherLayersSeq_ = pendingOtherLayersSeq;
-        receiver->pendingPlateOtherLayersSeqNums_ = pendingOtherLayersSeqNums;
-        receiver->pendingPlateThumbnails_ = pendingThumbnails;
-        receiver->pendingPlateFilamentMaps_ = pendingFilamentMaps;
-        receiver->pendingPlateFilamentMapMode_ = pendingFilamentMapMode;
-        receiver->pendingPlateFilamentNozzleMaps_ = pendingFilamentNozzleMaps;
-        receiver->pendingPlateFilamentVolumeMaps_ = pendingFilamentVolumeMaps;
-        receiver->pendingPlateImexModes_ = pendingImexModes;
-        receiver->pendingPlateImexHeadFilamentMaps_ = pendingImexHeadMaps;
-
-        receiver->loading_ = false;
-        receiver->activeCancelFlag_.reset();
-        emit receiver->loadingChanged();
-        receiver->loadProgress_ = (ok && !canceled) ? 100 : 0;
+      if (receiver->loadProgress_ != percent) {
+        receiver->loadProgress_ = percent;
         emit receiver->loadProgressChanged();
+      }
+      if (current() && !cancelFlag->load())
+        emit receiver->loadProgressUpdated(percent, stage);
+    };
+    connect(watcher, &QFutureWatcherBase::started, this,
+            [progress] { progress(10, QObject::tr("读取项目")); }, Qt::QueuedConnection);
+    connect(watcher, &QFutureWatcherBase::progressValueChanged, this, [progress](int value) {
+      if (value > 0)
+        progress((value - 1) % stageSpan, importStageToText((value - 1) / stageSpan));
+    }, Qt::QueuedConnection);
 
-        if (ok && !canceled)
+    // Queued slots run after the watcher's event returns. Synchronous signal
+    // listeners may now destroy the entire service, including its watcher.
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [receiver, watcher, current, cancelFlag, recovery, localPath,
+             canCommit = std::move(canCommit), finished = std::move(finished)] {
+        watcher->deleteLater();
+        // The per-request callback belongs to this reader even after a clear
+        // and restart. Only the current reader may emit untagged signals.
+        bool committed = false;
+        const auto complete = qScopeGuard([&] {
+          if (receiver && finished)
+            finished(committed);
+        });
+        if (!current())
+          return;
+        auto future = watcher->future();
+        auto result = !future.isCanceled() && future.resultCount() > 0
+            ? future.takeResult() : ArchiveReadResult{};
+        receiver->loadProgress_ = (result.ok && !cancelFlag->load()) ? 100 : 0;
+        emit receiver->loadProgressChanged();
+        if (!current())
+          return;
+
+        // Authorization itself can cancel, retire this reader or delete the owner.
+        const bool denied = result.ok && !cancelFlag->load() && canCommit && !canCommit();
+        if (!current())
+          return;
+        const bool canceled = cancelFlag->load() || denied;
+        receiver->lastLoadCanceled_ = canceled;
+        const auto finish = [&](bool success, const QString &message) {
+          receiver->loading_ = false;
+          emit receiver->loadingChanged();
+          if (!current())
+            return;
+          receiver->activeCancelFlag_.reset();
+          committed = success;
+          emit receiver->loadFinished(success, message);
+        };
+        if (!result.ok || canceled) {
+          // A direct listener or the authorization may have canceled at 100%.
+          if (receiver->loadProgress_ != 0) {
+            receiver->loadProgress_ = 0;
+            emit receiver->loadProgressChanged();
+            if (!current())
+              return;
+          }
+          if (canceled)
+            result.errorText = QObject::tr("已取消加载");
+          else if (result.errorText.isEmpty())
+            result.errorText = QObject::tr("加载失败");
+          receiver->lastError_ = result.errorText;
+          finish(false, result.errorText);
+          return;
+        }
+
+        // No document state, including pending plate data, changes before this point.
+        receiver->pendingPlateLocked_ = result.pendingLocked;
+        receiver->pendingPlateBedType_ = result.pendingBedType;
+        receiver->pendingPlatePrintSeq_ = result.pendingPrintSeq;
+        receiver->pendingPlateSpiral_ = result.pendingSpiral;
+        receiver->pendingPlateFirstLayerSeq_ = result.pendingFirstLayerSeq;
+        receiver->pendingPlateOtherLayersSeq_ = result.pendingOtherLayersSeq;
+        receiver->pendingPlateOtherLayersSeqNums_ = result.pendingOtherLayersSeqNums;
+        receiver->pendingPlateThumbnails_ = result.pendingThumbnails;
+        receiver->pendingPlateFilamentMaps_ = result.pendingFilamentMaps;
+        receiver->pendingPlateFilamentMapMode_ = result.pendingFilamentMapMode;
+        receiver->pendingPlateFilamentNozzleMaps_ = result.pendingFilamentNozzleMaps;
+        receiver->pendingPlateFilamentVolumeMaps_ = result.pendingFilamentVolumeMaps;
+        receiver->pendingPlateImexModes_ = result.pendingImexModes;
+        receiver->pendingPlateImexHeadFilamentMaps_ = result.pendingImexHeadMaps;
+
         {
           if (receiver->model_) delete receiver->model_;
-          receiver->model_ = loadedModel;
-          receiver->projectName_ = loadedProjectName;
+          receiver->model_ = result.loadedModel.release();
+          receiver->projectName_ = result.loadedProjectName;
           receiver->sourceFilePath_ = localPath;
-          // The previous document's Save As destination must not survive a
-          // replacement. A recovery snapshot is never a save destination.
-          receiver->currentProjectPath_.clear();
+          receiver->currentProjectPath_ = recovery ? QString{} : localPath;
           // S5: the converged single mirror rebuild replaces both the
           // worker-built name/module/printable/visible lists and the inline
           // transform loop (whose copy wrote +off.y for GL.z -- the AXES-ROT
@@ -1390,17 +1552,6 @@ bool ProjectService::loadProject(const QString &filePath)
 
           // v3.0 Phase 16 (D-05): rebuild m_plateList from loaded plate data.
           {
-            QStringList plateNames = loadedPlateNames;
-            QList<QList<int>> plateObjs = loadedPlateObjectIndices;
-            if (plateObjs.isEmpty())
-            {
-              plateNames.clear();
-              plateNames << QObject::tr("平板 1");
-              QList<int> all;
-              all.reserve(receiver->modelCount_);
-              for (int i = 0; i < receiver->modelCount_; ++i) all.append(i);
-              plateObjs.append(all);
-            }
             receiver->m_plateList->resetForProject();
             // PLATE-PRINT-LIFECYCLE (batch 4): restore the bed geometry from
             // the project's embedded machine config BEFORE creating plates, so
@@ -1408,23 +1559,23 @@ bool ProjectService::loadProject(const QString &filePath)
             // size (upstream load_project -> set_bed_shape ->
             // PartPlateList::set_shapes, Plater.cpp:12996-12998/:8169).
             // Sentinel -1 = key absent -> keep constructor defaults.
-            if (loadedBedWidthMm > 0 && loadedBedDepthMm > 0)
+            if (result.loadedBedWidthMm > 0 && result.loadedBedDepthMm > 0)
               receiver->m_plateList->setPlateSize(
-                  loadedBedWidthMm, loadedBedDepthMm,
-                  loadedBedHeightMm > 0 ? loadedBedHeightMm : 0);
-            if (!loadedBedExcludeArea.empty())
-              receiver->m_plateList->setExcludeAreas(loadedBedExcludeArea);
-            for (int pi = 0; pi < plateObjs.size(); ++pi) {
+                  result.loadedBedWidthMm, result.loadedBedDepthMm,
+                  result.loadedBedHeightMm > 0 ? result.loadedBedHeightMm : 0);
+            if (!result.loadedBedExcludeArea.empty())
+              receiver->m_plateList->setExcludeAreas(result.loadedBedExcludeArea);
+            for (int pi = 0; pi < result.loadedMembers.size(); ++pi) {
               OWzx::PartPlate *p = (pi == 0) ? receiver->m_plateList->plate(0)
                                              : receiver->m_plateList->createPlate();
               if (!p) continue;
-              if (pi < plateNames.size())
-                p->setName(plateNames[pi].toStdString());
-              if (auto it = persistedFilamentStates.constFind(pi); it != persistedFilamentStates.cend())
+              if (pi < result.loadedPlateNames.size())
+                p->setName(result.loadedPlateNames[pi].toStdString());
+              if (auto it = result.persistedFilamentStates.constFind(pi); it != result.persistedFilamentStates.cend())
                 applyOwzxPlateSettings(*p, it.value());
               p->clearInstances();
-              for (int objIdx : plateObjs[pi])
-                p->addInstance(objIdx, 0);
+              for (const auto &[oi, ii] : result.loadedMembers[pi])
+                p->addInstance(oi, ii);
               // v3.0 Phase 18 (D-12): restore locked + bed-type/print-seq/spiral.
               if (pi < receiver->pendingPlateLocked_.size()) p->setLocked(receiver->pendingPlateLocked_[pi]);
               if (pi < receiver->pendingPlateBedType_.size()) {
@@ -1530,54 +1681,31 @@ bool ProjectService::loadProject(const QString &filePath)
               if (pi < receiver->pendingPlateImexHeadFilamentMaps_.size())
                 p->setImexHeadFilamentMap(
                     receiver->pendingPlateImexHeadFilamentMaps_[pi].toStdString());
-              // NOTE: thumbnail restoration is applied AFTER arrangeObjects below.
-              // The in-loop setThumbnail would be wiped by arrangeObjects ->
-              // rebuildPlatesAfterArrangement (clearInstances + addInstance each
-              // invalidate m_thumbnail per PartPlate.h D-30-10). See the
-              // post-arrange restore pass at ~5863.
+              // Set thumbnails only after completing missing instance pairs.
             }
-            const int reconstructed = receiver->m_plateList->plateCount();
-            const int target = std::max(reconstructed, loadedPlateCount);
-            for (int pi = reconstructed; pi < target; ++pi)
-              receiver->m_plateList->createPlate();
-            // v3.2 Phase 29 (RESEARCH §6): defensive origin recompute so plate
-            // origins are consistent even if the auto-arrange-on-load below is
-            // later conditioned out. The width/depth come from the embedded
-            // bed geometry restored at the top of this block (batch 4); a
-            // project without embedded printable_area keeps the constructor
-            // defaults, and computeOrigin then yields (0,0,0) for 1 plate.
             receiver->m_plateList->refreshPlateOrigins();
-            receiver->m_plateList->setCurrentPlateIndex(
-                receiver->m_plateList->plateCount() > 0 ? 0 : -1);
-            if (receiver->m_plateList->currentPlateIndex() < 0 &&
-                receiver->m_plateList->plateCount() > 0)
-              receiver->m_plateList->setCurrentPlateIndex(0);
+            receiver->m_plateList->setCurrentPlateIndex(0);
           }
           receiver->lastError_.clear();
 
           // Phase 236 (DLG-03): publish the worker-parsed generator version
           // on the GUI thread together with the rest of the loaded state.
-          if (loadedProjectVersion != receiver->m_projectVersionInfo)
+          if (result.loadedProjectVersion != receiver->m_projectVersionInfo)
           {
-            receiver->m_projectVersionInfo = loadedProjectVersion;
+            receiver->m_projectVersionInfo = result.loadedProjectVersion;
             emit receiver->projectVersionInfoChanged();
+            if (!current())
+              return;
           }
 
-          // v5.16 (PLATE-04): project restore keeps the exact saved plate
-          // membership — upstream load_project never re-arranges. Re-derive
-          // membership from the restored instance offsets only (no object
-          // moves, no empty-plate recycling).
-          receiver->rebuildPlateMembership(/*exceptLocked=*/true);
-          if (receiver->m_parametricCadDeserializer)
-            receiver->m_parametricCadDeserializer(loadedParametricCadBytes);
+          receiver->m_plateList->completeLoadedMembership(receiver->model_);
+          if (const auto restore = receiver->m_parametricCadDeserializer) {
+            restore(result.loadedParametricCadBytes);
+            if (!current())
+              return;
+          }
 
-          // Phase 97 fix (THUMBRT-01): restore persisted thumbnails AFTER
-          // arrangeObjects. arrangeObjects -> rebuildPlatesAfterArrangement
-          // invalidates m_thumbnail via clearInstances()/addInstance()
-          // (PartPlate.h D-30-10), so an in-loop setThumbnail (pre-arrange) would
-          // be wiped before loadFinished fires. This post-arrange pass is the
-          // last writer of m_thumbnail before the load completes, so the
-          // restored thumbnail survives save->reload. (Mirrors loadFile above.)
+          // Adding instances invalidates thumbnail caches. Restore them last.
           if (receiver->m_plateList) {
             for (int pi = 0; pi < receiver->m_plateList->plateCount(); ++pi) {
               if (pi >= receiver->pendingPlateThumbnails_.size()) break;
@@ -1588,31 +1716,27 @@ bool ProjectService::loadProject(const QString &filePath)
           }
 
           emit receiver->projectChanged();
+          if (!current())
+            return;
           emit receiver->plateDataLoaded(receiver->m_plateList ? receiver->m_plateList->plateCount() : 0);
+          if (!current())
+            return;
           emit receiver->plateSelectionChanged();
-          receiver->m_projectEmbeddedPresetsFromLoad = embeddedPayload;
+          if (!current())
+            return;
+          receiver->m_projectEmbeddedPresetsFromLoad = result.embeddedPayload;
           receiver->m_projectPresetSelectionFromLoad.clear();
           emit receiver->projectPresetsLoaded();
-          if (!loadedConfigMap.isEmpty())
-            emit receiver->projectConfigLoaded(loadedConfigMap);
-          emit receiver->loadFinished(true, QObject::tr("项目加载完成"));
+          if (!current())
+            return;
+          if (!result.loadedConfigMap.isEmpty()) {
+            emit receiver->projectConfigLoaded(result.loadedConfigMap);
+          }
+          if (current())
+            finish(true, QObject::tr("项目加载完成"));
         }
-        else
-        {
-          delete loadedModel;
-          // A failed or cancelled load must leave the CURRENT project exactly
-          // as it was: the new model was only ever built in the worker-local
-          // loadedModel, receiver->model_ was never replaced. The old branch
-          // still zeroed modelCount_, reset the plate list and cleared the
-          // metadata mirrors while model_ kept its objects -- the scene
-          // vanished, the title kept the old project name and the project
-          // read as modified. Only report the error.
-          receiver->lastError_ = errorText;
-          emit receiver->projectChanged();
-          emit receiver->loadFinished(false, errorText);
-        }
-      }, Qt::QueuedConnection);
-    });
+    }, Qt::QueuedConnection);
+    watcher->setFuture(QtConcurrent::run(std::move(read)));
 
     return true;
   }
@@ -1822,101 +1946,27 @@ bool ProjectService::loadProject(const QString &filePath)
   loading_ = false;
   lastError_.clear();
 
+  const QPointer<ProjectService> receiver(this);
   emit projectChanged();
+  if (!receiver)
+    return false;
   emit plateDataLoaded(m_plateList ? m_plateList->plateCount() : 0);
+  if (!receiver)
+    return false;
   emit plateSelectionChanged();
+  if (!receiver)
+    return false;
   emit loadProgressChanged();
+  if (!receiver)
+    return false;
   emit loadingChanged();
+  if (!receiver)
+    return false;
   m_projectEmbeddedPresetsFromLoad.clear();
   m_projectPresetSelectionFromLoad.clear();
   emit projectPresetsLoaded();
+  if (!receiver)
+    return false;
   emit loadFinished(true, filePath);
   return true;
-}
-
-// AU-gcode3mf follow-up: ordinary project 3MF pure export
-// (Plater::export_3mf_copy, Plater.cpp:19742): Silence|SplitModel|ShareMesh
-// (never FullPathSources — a copy is for sharing, those are paths on this
-// machine), design-info normalized on the payload copy only, and NO
-// project bookkeeping (identity, dirty baseline and recents untouched).
-bool ProjectService::exportProject3mfCopyAsync(const QString &destPath)
-{
-  if (destPath.isEmpty())
-  {
-    lastError_ = tr("Export path is empty");
-    return false;
-  }
-  if (!model_)
-  {
-    lastError_ = tr("No model to export");
-    return false;
-  }
-  if (m_exportingGcode3mf || m_exportingProject3mf)
-  {
-    lastError_ = tr("3MF export already in progress");
-    return false;
-  }
-  auto payload = std::make_shared<OWzx::ProjectInternal::ProjectSavePayload>();
-  if (!capture3mfPayload(destPath, *payload))
-    return false;
-  payload->params.strategy = static_cast<Slic3r::SaveStrategy>(
-      static_cast<unsigned int>(Slic3r::SaveStrategy::Silence)
-      | static_cast<unsigned int>(Slic3r::SaveStrategy::SplitModel)
-      | static_cast<unsigned int>(Slic3r::SaveStrategy::ShareMesh));
-  if (payload->modelCopy && !payload->modelCopy->design_info)
-    payload->modelCopy->design_info = std::make_shared<Slic3r::ModelDesignInfo>();
-  auto cancel = std::make_shared<std::atomic_bool>(false);
-  payload->params.proFn = [cancel](int /*stage*/, int /*current*/, int /*total*/, bool &cbCancel) {
-    if (cancel->load())
-      cbCancel = true;
-  };
-  m_project3mfCancel = cancel;
-  m_exportingProject3mf = true;
-  emit project3mfExportingChanged();
-
-  const QPointer<ProjectService> receiver(this);
-  (void)QtConcurrent::run([receiver, payload, destPath, cancel]() {
-    QString errText;
-    bool ok = false;
-    try
-    {
-      ok = runStoreBbs3mf(*payload, errText, cancel.get());
-    }
-    catch (const std::exception &ex)
-    {
-      ok = false;
-      errText = ProjectService::tr("3MF 保存异常: %1").arg(QString::fromLatin1(ex.what()));
-    }
-    catch (...)
-    {
-      ok = false;
-      errText = ProjectService::tr("3MF 保存异常");
-    }
-    // Once QSaveFile has published the archive, a later cancel is too late.
-    if (!ok && cancel->load())
-    {
-      errText = ProjectService::tr("Project 3MF export cancelled");
-    }
-    if (!receiver)
-      return;
-    QMetaObject::invokeMethod(receiver, [receiver, ok, destPath, errText]() {
-      if (!receiver)
-        return;
-      receiver->m_exportingProject3mf = false;
-      receiver->m_project3mfCancel.reset();
-      emit receiver->project3mfExportingChanged();
-      if (!ok)
-        receiver->lastError_ = errText;
-      else
-        receiver->lastError_.clear();
-      emit receiver->project3mfExportFinished(ok, destPath, errText);
-    }, Qt::QueuedConnection);
-  });
-  return true;
-}
-
-void ProjectService::cancelProject3mfExport()
-{
-  if (m_project3mfCancel)
-    m_project3mfCancel->store(true);
 }

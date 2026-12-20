@@ -6,6 +6,7 @@
 
 #include <libslic3r/PrintConfig.hpp> // get_shared_poly
 
+#include <limits>
 #include <QSet>  // for distinct-object collapse in objectIndicesOnPlate
 
 namespace OWzx {
@@ -34,18 +35,24 @@ const PartPlate* PartPlateList::plate(int index) const {
 void PartPlateList::setCurrentPlateIndex(int index) {
   if (index < 0 || index >= plateCount()) return;
   m_current_plate = index;
+  if (m_model) m_model->curr_plate_index = index;
 }
 
-PartPlate* PartPlateList::createPlate() {
+PartPlate* PartPlateList::createPlate(bool moveInstances) {
   // Upstream create_plate guards against exceeding MAX_PLATE_COUNT.
   if (plateCount() >= kMaxPlateCount) return nullptr;
+  if (m_model)
+    m_model->plates_custom_gcodes.erase(plateCount());
+  const auto dock = moveInstances ? parkedInstances() : PartPlate{};
+  const int oldCols = m_plate_cols;
   auto p = std::make_unique<PartPlate>(plateCount());
   p->setPrintIndex(m_next_print_index++);
   PartPlate* raw = p.get();
   m_plate_list.push_back(std::move(p));
   // Keep grid geometry consistent with the new count (Phase 29 D-29-4).
   updatePlateCols();
-  updatePlateOrigins();
+  updatePlateOrigins(moveInstances && oldCols != m_plate_cols);
+  if (!dock.empty()) translateMembers(dock, dockOrigin());
   return raw;
 }
 
@@ -99,21 +106,11 @@ bool PartPlateList::deletePlate(int index) {
   if (plateCount() <= 1) return false;  // upstream invariant: keep >= 1 plate
   if (index < 0 || index >= plateCount()) return false;
 
-  // PLATE-DELETE-DOCK (GAP-2): upstream delete_plate re-homes the deleted
-  // plate's instances by first teleporting them to the unprintable dock slot
-  // (set_pos_and_size(compute_origin_for_unprintable(), with_instance_move=
-  // true), PartPlate.cpp:3761) and only then running the move_instances_to
-  // intersect test against the last plate (PartPlate.cpp:2483-2497, :3810)
-  // -- instances sitting at the off-grid dock virtually never intersect it,
-  // so the NET behavior is: the deleted plate's objects keep their geometry
-  // but leave EVERY printable plate. Qt6 mirror: clear the memberships here
-  // (the ProjectService wrapper physically moves the orphaned objects to
-  // the dock slot); no unconditional neighbor merge.
-  const std::set<std::pair<int, int>> orphans =
-      m_plate_list[index]->objToInstanceSet();
-  Q_UNUSED(orphans);
+  const auto previous = printOrder();
+  const auto dock = parkedInstances();
+  auto removed = std::move(m_plate_list[index]);
   m_plate_list.erase(m_plate_list.begin() + index);
-
+  remapCustomGcodes(previous);
   reindex();
   // MP6 (dev plan 多盘 2026-10-20): upstream delete_plate current-plate rule
   // (PartPlate.cpp:4888-4900) -- the deleted plate's successor must not
@@ -128,7 +125,10 @@ bool PartPlateList::deletePlate(int index) {
   }
   // Keep grid geometry consistent with the new count (Phase 29 D-29-4).
   updatePlateCols();
-  updatePlateOrigins();
+  updatePlateOrigins(true);
+  translateMembers(*removed, dockOrigin());
+  translateMembers(dock, dockOrigin());
+  if (m_model) m_model->curr_plate_index = m_current_plate;
   return true;
 }
 
@@ -151,6 +151,7 @@ bool PartPlateList::movePlate(int oldIndex, int newIndex) {
   if (newIndex < 0 || newIndex >= plateCount()) return false;
   if (oldIndex == newIndex) return false;
 
+  const auto previous = printOrder();
   // Extract the plate, shift the in-between elements, reinsert at newIndex.
   std::unique_ptr<PartPlate> moved = std::move(m_plate_list[oldIndex]);
   if (oldIndex < newIndex) {
@@ -164,7 +165,8 @@ bool PartPlateList::movePlate(int oldIndex, int newIndex) {
   reindex();
   // Recompute grid geometry for the new plate order (Phase 29 D-29-14).
   updatePlateCols();
-  updatePlateOrigins();
+  updatePlateOrigins(true);
+  remapCustomGcodes(previous);
 
   // Track the current plate through the shift.
   if (m_current_plate == oldIndex) {
@@ -178,6 +180,7 @@ bool PartPlateList::movePlate(int oldIndex, int newIndex) {
     if (m_current_plate >= newIndex && m_current_plate < oldIndex)
       ++m_current_plate;
   }
+  if (m_model) m_model->curr_plate_index = m_current_plate;
   return true;
 }
 
@@ -327,7 +330,9 @@ QList<int> PartPlateList::objectIndicesOnPlate(int plateIndex) const {
 void PartPlateList::swapLayout(PartPlateList &other) {
   m_plate_list.swap(other.m_plate_list);
   std::swap(m_current_plate, other.m_current_plate);
-  std::swap(m_next_print_index, other.m_next_print_index);
+  // Swapping a document back must not rewind the allocator on a redo branch.
+  m_next_print_index = other.m_next_print_index =
+      std::max(m_next_print_index, other.m_next_print_index);
   updatePlateCols();
   updatePlateOrigins();
 }
@@ -338,7 +343,6 @@ void PartPlateList::resetForProject() {
   // resend unchanged values on every load.
   m_plate_list.clear();
   m_current_plate = 0;
-  m_next_print_index = 0;
   m_model = nullptr;
   m_plate_width = m_plate_depth = m_plate_height = 0;
   m_exclude_areas.clear();
@@ -441,18 +445,154 @@ void PartPlateList::updatePlateCols() {
   m_plate_cols = compute_colum_count(m_plate_count);
 }
 
-void PartPlateList::updatePlateOrigins() {
-  // Mirrors the update_all_plates_pos_and_size core loop (PartPlate.cpp:4004,
-  // per-plate set_pos_and_size at :4014, PartPlate::set_pos_and_size :1810);
-  // wipe-tower and unprintable branches stripped (out of Phase 29 scope).
-  // Upstream set_pos_and_size writes BOTH the position and the plate size, so
-  // every plate carries its own width/depth/height (the per-plate print
-  // volume used by contains/intersects); Phase 29 dropped the size half.
+QList<int> PartPlateList::printOrder() const {
+  QList<int> ids;
+  ids.reserve(plateCount());
+  for (const auto &p : m_plate_list)
+    ids.append(p->printIndex());
+  return ids;
+}
+
+void PartPlateList::remapCustomGcodes(const QList<int> &previous) {
+  if (!m_model || m_model->plates_custom_gcodes.empty()) return;
+  auto &codes = m_model->plates_custom_gcodes;
+  decltype(m_model->plates_custom_gcodes) remapped;
   for (int i = 0; i < plateCount(); ++i) {
-    PartPlate* p = plate(i);
-    if (!p) continue;
+    const int old = previous.indexOf(plate(i)->printIndex());
+    if (old < 0) continue;
+    if (auto node = codes.extract(old); !node.empty()) {
+      node.key() = i;
+      remapped.insert(std::move(node));
+    }
+  }
+  codes.swap(remapped);
+}
+
+void PartPlateList::restorePrintOrder(const QList<int> &order) {
+  const auto previous = printOrder();
+  if (order == previous || order.isEmpty() || order.size() > kMaxPlateCount) return;
+  QSet<int> unique;
+  for (int id : order) {
+    if (id < 0 || id == std::numeric_limits<int>::max() || unique.contains(id)) return;
+    unique.insert(id);
+  }
+  std::vector<std::unique_ptr<PartPlate>> restored;
+  restored.reserve(size_t(order.size()));
+  for (int id : order) {
+    const int old = previous.indexOf(id);
+    if (old >= 0) {
+      restored.push_back(std::move(m_plate_list[size_t(old)]));
+    } else {
+      restored.push_back(std::make_unique<PartPlate>(int(restored.size())));
+      restored.back()->setPrintIndex(id);
+      m_next_print_index = std::max(m_next_print_index, id + 1);
+    }
+  }
+  m_plate_list.swap(restored);
+  reindex();
+  updatePlateCols();
+  // History supplies exact transforms, including the unprintable dock.
+  updatePlateOrigins();
+  remapCustomGcodes(previous);
+}
+
+Slic3r::Vec3d PartPlateList::dockOrigin() const {
+  // PartPlate.cpp:6069. A full square will grow a column at the next add.
+  const int square = m_plate_cols * m_plate_cols;
+  return plateCount() == square
+      ? computeOrigin(square + m_plate_cols - 1, m_plate_cols + 1)
+      : computeOrigin(plateCount(), m_plate_cols);
+}
+
+PartPlate PartPlateList::parkedInstances() const {
+  // The unprintable slot is not a real bed. Derive it from unassigned
+  // instances at the old dock before another plate takes that grid slot.
+  PartPlate dock;
+  if (!m_model || !plateCount() || m_plate_width <= 0 || m_plate_depth <= 0) return dock;
+  dock.setOrigin(dockOrigin());
+  for (int oi = 0; oi < int(m_model->objects.size()); ++oi) {
+    const auto *object = m_model->objects[size_t(oi)];
+    if (!object) continue;
+    for (int ii = 0; ii < int(object->instances.size()); ++ii) {
+      const auto *inst = object->instances[size_t(ii)];
+      if (!inst) continue;
+      const Slic3r::Vec3d local = inst->get_offset() - dock.origin();
+      if (std::abs(local.x() - m_plate_width * .5) <= plateStrideX() * .5 &&
+          std::abs(local.y() - m_plate_depth * .5) <= plateStrideY() * .5 &&
+          findInstance(oi, ii) < 0)
+        dock.addInstance(oi, ii);
+    }
+  }
+  return dock;
+}
+
+void PartPlateList::translateMembers(const PartPlate &p, const Slic3r::Vec3d &target) {
+  if (!m_model || p.empty()) return;
+  const Slic3r::Vec3d delta = target - p.origin();
+  if (delta.isZero()) return;
+  for (const auto &[oi, ii] : p.objToInstanceSet()) {
+    if (size_t(oi) >= m_model->objects.size()) continue;
+    auto *object = m_model->objects[size_t(oi)];
+    if (!object || size_t(ii) >= object->instances.size()) continue;
+    auto *instance = object->instances[size_t(ii)];
+    if (!instance) continue;
+    instance->set_offset(instance->get_offset() + delta);
+    object->invalidate_bounding_box();
+  }
+}
+
+void PartPlateList::updatePlateOrigins(bool moveInstances) {
+  for (int i = 0; i < plateCount(); ++i) {
+    PartPlate *p = plate(i);
+    const auto origin = computeOrigin(i, m_plate_cols);
+    if (moveInstances) translateMembers(*p, origin);
     p->setSize(m_plate_width, m_plate_depth, m_plate_height);
-    p->setOrigin(computeOrigin(i, m_plate_cols));
+    p->setOrigin(origin);
+  }
+}
+
+void PartPlateList::remapMembers(const std::function<InstanceKey(InstanceKey)> &remap) {
+  for (const auto &p : m_plate_list) {
+    std::set<InstanceKey> members, outside;
+    for (auto key : p->objToInstanceSet()) {
+      const auto next = remap(key);
+      if (next.first < 0 || next.second < 0) continue;
+      members.insert(next);
+      if (p->instanceOutsideSet().count(key)) outside.insert(next);
+    }
+    if (members == p->objToInstanceSet()) continue;
+    const bool removed = members.size() != p->objToInstanceSet().size();
+    // Pure renumbering leaves rendered plate contents unchanged.
+    const auto main = p->thumbnail(), top = p->topThumbnail();
+    const auto pick = p->pickThumbnail(), unlit = p->noLightThumbnail();
+    p->clearInstances();
+    for (auto [obj, inst] : members) p->addInstance(obj, inst);
+    for (auto [obj, inst] : outside) p->setInstanceOutside(obj, inst, true);
+    if (removed) {
+      p->setSliceResultValid(false);
+    } else {
+      p->setThumbnail(main);
+      p->setTopThumbnail(top);
+      p->setPickThumbnail(pick);
+      p->setNoLightThumbnail(unlit);
+    }
+  }
+}
+
+void PartPlateList::completeLoadedMembership(Slic3r::Model *model) {
+  setModel(model);
+  if (!model) return;
+  for (int oi = 0; oi < int(model->objects.size()); ++oi) {
+    const auto *object = model->objects[size_t(oi)];
+    if (!object) continue;
+    for (int ii = 0; ii < int(object->instances.size()); ++ii) {
+      const auto *inst = object->instances[size_t(ii)];
+      if (!inst || findInstance(oi, ii) >= 0) continue;
+      const auto pos = inst->get_offset();
+      const int owner = computePlateIndex(pos.x(), pos.y());
+      if (auto *p = plate(owner))
+        p->addInstance(oi, ii);
+    }
   }
 }
 
@@ -463,6 +603,8 @@ void PartPlateList::rebuildPlatesAfterArrangement(bool exceptLocked, bool recycl
   // ModelArrange.cpp:98 resets bed_idx to 0 so the per-bed split must be
   // reconstructed from the arranged translations.
   if (!m_model) return;
+
+  const auto dock = parkedInstances();
 
   // 1. CLEAR non-locked memberships (preserve locked when exceptLocked=true).
   //    Mirrors upstream clear(false,false,except_locked,...) at PartPlate.cpp:5261.
@@ -481,7 +623,11 @@ void PartPlateList::rebuildPlatesAfterArrangement(bool exceptLocked, bool recycl
     if (!obj) continue;
     for (int instIdx = 0; instIdx < int(obj->instances.size()); ++instIdx) {
       const auto& inst = obj->instances[size_t(instIdx)];
-      if (!inst) continue;
+      if (!inst || dock.containsInstance(objIdx, instIdx)) continue;
+      if (exceptLocked) {
+        const auto *owner = plate(findInstance(objIdx, instIdx));
+        if (owner && owner->isLocked()) continue;
+      }
       const Slic3r::Vec3d offset = inst->get_offset();  // world translation in mm
       const int plateIdx = computePlateIndex(offset.x(), offset.y());
       // Q8(3): a decode outside the plate grid (negative row/col from objects
@@ -498,12 +644,14 @@ void PartPlateList::rebuildPlatesAfterArrangement(bool exceptLocked, bool recycl
         // Create plates up to plateIdx if needed (createPlate caps the total
         // at kMaxPlateCount, so this cannot exceed the grid).
         while (plateCount() <= plateIdx) {
-          createPlate();  // createPlate keeps cols/origins consistent
+          createPlate(false);  // Positions are already in the new grid.
         }
         plate(plateIdx)->addInstance(objIdx, instIdx);
       }
     }
   }
+
+  translateMembers(dock, dockOrigin());
 
   // 3. RECYCLE trailing empty/non-printable non-locked plates
   //    (recyclePlates=true). Mirrors upstream PartPlate.cpp:6385-6401
@@ -520,10 +668,9 @@ void PartPlateList::rebuildPlatesAfterArrangement(bool exceptLocked, bool recycl
     for (int i = plateCount() - 1; i > 0; --i) {
       PartPlate* p = plate(i);
       if (!p) continue;
+      if (p->isLocked()) continue;
       if (p->empty() || !p->hasPrintableInstances()) {
-        deletePlate(i);  // deletePlate guards keep>=1; Plan 01 wired reindex+update
-      } else if (p->isLocked()) {
-        continue;
+        deletePlate(i);
       } else {
         break;  // contiguous trailing run only
       }

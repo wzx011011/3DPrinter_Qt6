@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ExportDestination.h"
+
 #include <QFileInfo>
 #include <QHash>
 #include <QList>
@@ -20,6 +22,7 @@ struct GCodeExportCopyOutcome
   QString error;
   QString finalPath;
   qint64 finalBytes = 0;
+  SliceFileVersion finalVersion;
 };
 
 class SliceOutput;
@@ -33,8 +36,12 @@ struct GCodePlateExportJob
   // file). Empty = no post-processing for this plate.
   QStringList postProcessScripts;
   QHash<QString, QString> postProcessEnv;
-  bool replaceExisting = true;
+  bool replaceExisting = false;
   std::shared_ptr<const SliceOutput> outputOwner;
+  ExportDestination destination;
+  SliceFileVersion sourceVersion;
+  QStringList protectedPaths;
+  std::function<bool()> canPublish;
 };
 
 struct GCodeBatchExportOutcome
@@ -49,7 +56,6 @@ struct GCodeBatchExportOutcome
 class GCodeExportService
 {
 public:
-  static QString comparablePath(const QFileInfo &info);
   static QString sanitizeFileStem(const QString &stem);
   static QString ensureGcodeSuffix(QString fileName);
   static void logExportFailure(const QString &operation,
@@ -57,14 +63,8 @@ public:
                                const QString &targetPath,
                                const QString &reason);
 
-  // Validates source and target paths synchronously on the GUI thread before
-  // launching the async chunked copy worker.
-  static bool validateSingleExportPaths(const QString &sourcePath,
-                                        const QString &targetPath,
-                                        QString *sourceAbsOut,
-                                        QString *targetAbsOut,
-                                        qint64 *sourceBytesOut,
-                                        QString *errorOut);
+  // Capture approval before any signal can reenter the caller.
+  static bool prepareJob(GCodePlateExportJob &job, QString &error);
 
   // Scripted exports edit a private copy first. Only the final copy
   // commits the user-visible destination, with per-chunk cancellation.

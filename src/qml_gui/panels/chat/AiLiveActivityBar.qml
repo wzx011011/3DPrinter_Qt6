@@ -53,7 +53,7 @@ Rectangle {
             radius: width / 2
             color: Theme.accent
             SequentialAnimation on opacity {
-                running: activityBar.visible
+                running: activityBar.visible && !Theme.reducedMotion
                 loops: Animation.Infinite
                 NumberAnimation { to: 0.3; duration: 700; easing.type: Easing.InOutSine }
                 NumberAnimation { to: 1.0; duration: 700; easing.type: Easing.InOutSine }

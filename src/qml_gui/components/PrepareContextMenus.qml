@@ -32,6 +32,13 @@ Item {
     }
 
     // Shared by the object and multi-selection menus (GUI_Factories.cpp).
+    component RepairAction: CxMenuItem {
+        objectName: "repairModelAction"
+        text: qsTr("修复模型")
+        enabled: root.ctxAvail("repair") && !root.editorVm.meshRepairBusy
+        onTriggered: root.editorVm.requestMeshRepair(false)
+    }
+
     component AutoDropAction: CxMenuItem {
         checkable: true
         text: qsTr("Auto Drop")
@@ -675,14 +682,7 @@ Item {
         }
         // Fix Model / Simplify Model / Subdivision mesh (Lost color)
         // (:1473-1475; labels :963/:2103/:2111).
-        // "修复模型": real CGAL repair backed by
-        // ProjectService::repairObjectVolumesWithCgal via the undoable
-        // EditorViewModel::repairSelectedObject (reports the edge count).
-        CxMenuItem {
-            text: qsTr("修复模型")
-            enabled: root.ctxAvail("repair")
-            onTriggered: root.editorVm.repairSelectedObject()
-        }
+        RepairAction { }
         CxMenuItem {
             text: qsTr("Simplify Model")
             enabled: root.ctxAvail("simplify")
@@ -865,12 +865,7 @@ Item {
             enabled: root.ctxAvail("delete")
             onTriggered: root.requestConfirmDelete()
         }
-        // "修复模型": real CGAL repair (undoable, reports repaired edge count).
-        CxMenuItem {
-            text: qsTr("修复模型")
-            enabled: root.ctxAvail("repair")
-            onTriggered: root.editorVm.repairSelectedObject()
-        }
+        RepairAction { }
         CxMenuItem {
             text: qsTr("Simplify Model")
             enabled: root.ctxAvail("simplify")
@@ -1034,11 +1029,7 @@ Item {
             enabled: root.ctxAvail("delete")
             onTriggered: root.requestConfirmDelete()
         }
-        CxMenuItem {
-            text: qsTr("Fix Model")
-            enabled: root.ctxAvail("repair")
-            onTriggered: root.editorVm.fixMeshSelected()
-        }
+        RepairAction { }
         CxMenuItem {
             text: qsTr("Simplify Model")
             enabled: root.ctxAvail("simplify")
@@ -1111,11 +1102,7 @@ Item {
             enabled: root.ctxAvail("delete")
             onTriggered: root.requestConfirmDelete()
         }
-        CxMenuItem {
-            text: qsTr("Fix Model")
-            enabled: root.ctxAvail("repair")
-            onTriggered: root.editorVm.fixMeshSelected()
-        }
+        RepairAction { }
         CxMenuItem {
             text: qsTr("Simplify Model")
             enabled: root.ctxAvail("simplify")
@@ -1189,11 +1176,7 @@ Item {
             enabled: root.ctxAvail("drop")
             onTriggered: root.editorVm.dropSelectedObjectsToBed()
         }
-        CxMenuItem {
-            text: qsTr("Fix Model")
-            enabled: root.ctxAvail("repair")
-            onTriggered: root.editorVm.fixMeshSelected()
-        }
+        RepairAction { }
         CxMenuItem {
             text: qsTr("Delete") + "\t" + qsTr("Del")
             enabled: root.ctxAvail("delete")
@@ -1318,8 +1301,15 @@ Item {
         ChangeFilamentSubmenu { }
     }
 
+    // The per-plate check is invokable, so it has no QML change signal.
+    // Refresh only this action while the popup is visible.
+    Connections {
+        target: plateMenu.visible ? root.editorVm : null
+        function onSliceReadinessChanged() { ++plateMenu.exportRevision }
+    }
     CxMenu {
         id: plateMenu
+        property int exportRevision: 0
         onAboutToShow: ++root.menuRefreshTick
         // Upstream create_plate_menu (GUI_Factories.cpp:1707-1813) plus the
         // plate_menu() tail (:2043-2048): Unlock/Lock and Edit Plate Name.
@@ -1467,8 +1457,13 @@ Item {
             onTriggered: root.editorVm.clonePlate(root.editorVm.contextPlateIndex)
         }
         CxMenuItem {
+            objectName: "exportPlateGCodeAction"
             text: qsTr("导出该盘 G-code...")
-            enabled: root.editorVm && root.editorVm.isPlateSliced(root.editorVm.contextPlateIndex)
+            enabled: {
+                void plateMenu.exportRevision
+                return plateMenu.visible && !!root.editorVm
+                        && root.editorVm.canExportPlateGCode(root.editorVm.contextPlateIndex)
+            }
             onTriggered: root.editorVm.requestExportPlateGCode(root.editorVm.contextPlateIndex)
         }
         CxMenuItem {

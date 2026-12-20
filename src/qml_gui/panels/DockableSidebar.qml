@@ -102,6 +102,11 @@ Item {
     // collapsedWidth（16px），本把手占满该列并提供悬停反馈。
     Rectangle {
         id: collapsedHandle
+        objectName: "prepareExpandSidebar"
+        activeFocusOnTab: true
+        Keys.onReturnPressed: if (root.toggleRequested) root.toggleRequested()
+        Keys.onSpacePressed: if (root.toggleRequested) root.toggleRequested()
+        border.color: activeFocus ? Theme.borderFocus : "transparent"
         anchors.fill: parent
         visible: root.collapsed
         color: handleMa.containsMouse ? Theme.bgHover : Theme.bgPanel

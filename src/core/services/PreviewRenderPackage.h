@@ -20,6 +20,7 @@
 #include <mutex>
 #include <vector>
 
+#include "core/model/SliceOutputChecks.h"
 #include "core/rendering/TickCodeTypes.h"
 
 namespace Slic3r
@@ -163,6 +164,10 @@ struct PreviewBedContext
   double shellZOffsetMm = 0.0;
 };
 
+// Also used by headless slicing without allocating a preview package.
+bool toolpathsContainedInBed(const Slic3r::GCodeProcessorResult &result,
+                             const PreviewBedContext &bed);
+
 struct PreviewConflictInfo
 {
   bool valid = false;
@@ -179,14 +184,14 @@ struct PreviewSourceGcodeLine
   QString text;
 };
 
-// Compact 16-byte line descriptor backed by PreviewSourceIndex::textArena
+// Line descriptor backed by PreviewSourceIndex::textArena
 // (zero per-line heap allocations on parse; decoded lazily for the 53-row window).
 struct PreviewSourceLineSpan
 {
   int lineNumber = 0;
   int moveIndex = -1;
-  quint32 offset = 0;
-  quint32 length = 0;
+  qsizetype offset = 0;
+  qsizetype length = 0;
 };
 
 struct PreviewSourceIndex
@@ -213,7 +218,7 @@ struct PreviewSourceIndex
   {
     if (!lineSpans.empty()) {
       const auto &s = lineSpans[size_t(idx)];
-      return QString::fromUtf8(textArena.constData() + s.offset, int(s.length));
+      return QString::fromUtf8(textArena.constData() + s.offset, s.length);
     }
     return sourceLines[idx].text;
   }
@@ -270,8 +275,6 @@ extern const float kUnretractColor[3];
 extern const float kSeamColor[3];
 extern const float kToolChangeColor[3];
 extern const float kWipeColor[3];
-extern const float kTravelExtrudeColor[3];
-extern const float kTravelRetractColor[3];
 
 int roleForType(const QString &type);
 const QString &roleLabel(int role);
@@ -298,6 +301,15 @@ struct PreviewRenderPackage
   int plateResultKey = -1;
 
   std::vector<PreviewSegment> segments;
+  // Keep motion durations independent of processor events with no physical
+  // segment. Several events can precede the same move.
+  struct ClockOffset {
+    int firstMove;
+    double normal;
+    double silent;
+  };
+  std::vector<ClockOffset> clockOffsets;
+  double eventSecondsAt(int move, bool silent) const;
   std::vector<float> moveAccumulatedTime;
   // Quiet/silent-mode per-move cumulative time (upstream
   // MoveVertex::time[ETimeMode::Silent]); empty when the source carries no
@@ -329,6 +341,8 @@ struct PreviewRenderPackage
 
   QMap<int, double> extruderUsedLength;
   QMap<int, double> extruderUsedWeight;
+  QMap<int, double> toolMotionSeconds, toolMotionSecondsStealth;
+  QMap<int, int> toolSelections;
   QMap<int, int> extruderSegmentCounts;
   QHash<int, double> roleFilamentLength;
   QHash<int, double> roleTimeByIndex;
@@ -364,6 +378,14 @@ struct PreviewRenderPackage
   // ColorChange, and the last index = the gray DUMMY_COLOR (pause/custom).
   QStringList colorPrintBands;
   int colorPrintExtruderCount = 0;
+  // Sparse, sorted transitions per physical tool. Multiple changes on one
+  // layer retain their input order and share the global band id space.
+  struct ColorPrintChange
+  {
+    int layer;
+    int bandId;
+  };
+  QVector<QVector<ColorPrintChange>> colorPrintChangesByTool;
   // Upstream get_vertex_color: layers carrying pause/custom-gcode options
   // render DUMMY gray in the ColorPrint/Summary views.
   QVector<int> colorPrintOptionLayers;
@@ -410,7 +432,7 @@ struct PreviewRenderPackage
   // direct processor-result builds leave sourceIndex null and populate
   // directMoveLineIndex so an async background scan can fill and cache it.
   std::shared_ptr<const PreviewSourceIndex> sourceIndex;
-  std::vector<quint32> directMoveLineIndex;
+  QVector<quint32> directMoveLineIndex;
 
   size_t estimatedMemoryBytes() const;
 
@@ -423,14 +445,16 @@ struct PreviewRenderPackage
   /// DEFAULT_FILAMENT_COST (GCodeProcessor.cpp:98).
   double slotPricePerKg(int extruderId) const;
 
-  // True when ColorPrint band data exists (any ColorChange tick recorded).
-  bool hasColorPrintBands() const { return !colorPrintBands.isEmpty(); }
+  // An option-only print still needs the final gray entry.
+  bool hasColorPrintBands() const
+  {
+    return !colorPrintBands.isEmpty() || !colorPrintOptionLayers.isEmpty();
+  }
   int colorPrintBandCount() const
   {
     return colorPrintExtruderCount + int(colorPrintBands.size()) + 1; // + gray
   }
-  /// Upstream LibVGCodeWrapper ObjectHelper::color_print_color_id for one
-  /// segment: resolves the ColorPrint band id of (layer, extruderId).
+  /// Resolve the ColorPrint band id for a segment's layer and actual tool.
   /// Returns -1 when the package carries no color bands (callers fall back
   /// to the extruder color).
   int colorPrintBandIdFor(int layer, int extruderId) const;
@@ -463,11 +487,12 @@ public:
   static std::shared_ptr<PreviewRenderPackage> buildFromGCodeFile(
       const QString &filePath,
       const PreviewPackOptions &packOptions = defaultPrepackOptions(),
-      QPointF plateOriginMm = {});
+      QPointF plateOriginMm = {},
+      const std::shared_ptr<std::atomic_bool> &cancelFlag = {});
 
   static std::shared_ptr<const PreviewSourceIndex> buildSourceIndex(
       const QString &gcodePath,
-      const std::vector<quint32> &directMoveLineIndex,
+      const QVector<quint32> &directMoveLineIndex,
       const std::shared_ptr<std::atomic_bool> &cancelFlag = {});
 
   // Takes the whole package: the ColorPrint band recolor needs the package's
@@ -485,9 +510,8 @@ public:
 };
 
 // Thread-safe per-plate LRU cache of immutable PreviewRenderPackages with an
-// explicit memory budget. Preserves the active entry even if it alone exceeds
-// the budget, and allows attaching asynchronously scanned source-line indices
-// onto cached packages without mutating any shared package instance in place.
+// explicit memory budget. Oversized packages may be displayed by an active
+// consumer, but the cache never pins them after the consumer goes away.
 class PlatePreviewCache
 {
 public:
@@ -503,7 +527,7 @@ public:
   explicit PlatePreviewCache(size_t maxMemoryBytes = kDefaultMaxMemoryBytes,
                              int maxEntries = kDefaultMaxEntries);
 
-  void insert(const QString &pathKey,
+  bool insert(const QString &pathKey,
               int plateResultKey,
               std::shared_ptr<const PreviewRenderPackage> package);
 
@@ -537,8 +561,7 @@ private:
     std::shared_ptr<const PreviewRenderPackage> package;
     std::shared_ptr<const PreviewSourceIndex> sourceIndex;
     size_t memoryBytes = 0;
-    qint64 sourceFileSize = -1;
-    qint64 sourceFileMtimeMs = -1;
+    SliceFileVersion fileVersion;
   };
 
   std::list<Entry>::iterator findEntryLocked(const QString &key, int plateResultKey);

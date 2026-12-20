@@ -8,7 +8,6 @@
 
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
-#include "core/viewmodels/EditorViewModel.h"
 #include "core/viewmodels/ProjectViewModel.h"
 
 #include "core/util/DiagnosticPaths.h"
@@ -178,24 +177,37 @@ bool BackendContext::exportDiagnosticLogs(const QString &destZipPath)
     QFile::remove(tmpPath);
     return false;
   }
-  QFile::remove(destZipPath);
+  // Preserve any pre-existing archive if replacing it fails.
+  const QString backupPath = destZipPath + QStringLiteral(".bak");
+  const bool hadExisting = QFileInfo::exists(destZipPath);
+  if (hadExisting) {
+    QFile::remove(backupPath);
+    if (!QFile::rename(destZipPath, backupPath)) {
+      QFile::remove(tmpPath);
+      return false;
+    }
+  }
   if (!QFile::rename(tmpPath, destZipPath))
   {
+    if (hadExisting)
+      QFile::rename(backupPath, destZipPath);
     QFile::remove(tmpPath);
     return false;
   }
+  if (hadExisting)
+    QFile::remove(backupPath);
   return true;
 }
 
 void BackendContext::initCrashRecovery()
 {
-  // Crash recovery (AutoSaveService): periodic snapshot of the dirty
-  // project (dirty + objects, never touching the dirty flag or the
-  // current project path), plus pending-recovery detection at startup.
+  // Flush the same comparison as the document guard. A timer can run
+  // before the queued dirty check, or while the editor is on another plate.
   {
     const auto projectActive = [this]() {
-      return projectViewModel_ && projectViewModel_->isDirty()
-          && editorViewModel_ && editorViewModel_->objectCount() > 0;
+      return !changingProject_ && projectService_ && !projectService_->loadInFlight()
+          && projectViewModel_ && projectViewModel_->hasUnsavedChanges()
+          && (projectService_->modelCount() > 0 || projectViewModel_->modelDirty());
     };
     // Async capture: dispatch the bookkeeping-free .3mf snapshot (the heavy
     // XML/zip write runs on a worker from a GUI-thread payload copy) and
@@ -219,6 +231,12 @@ void BackendContext::initCrashRecovery()
     // ignores paths it did not dispatch).
     connect(projectService_, &ProjectService::snapshotFinished, autoSaveService_,
             &AutoSaveService::onCaptureFinished);
+    // Undo can make a completed draft stale, or beat an in-flight capture.
+    // Adoption of another document has its own commit/retirement boundary.
+    connect(projectViewModel_, &ProjectViewModel::dirtyChanged, autoSaveService_, [this] {
+      if (!changingProject_ && !projectService_->loadInFlight() && !projectViewModel_->isDirty())
+        autoSaveService_->removeSession();
+    });
     connect(autoSaveService_, &AutoSaveService::crashRecoveryAvailable, this,
             &BackendContext::crashRecoveryAvailable);
     autoSaveService_->checkPendingRecovery();

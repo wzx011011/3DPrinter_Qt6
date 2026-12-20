@@ -9,6 +9,7 @@
 #include <QMatrix4x4>
 #include <QVector3D>
 #include <atomic>
+#include <functional>
 #include <optional>
 #include <vector>
 #include <memory>
@@ -18,6 +19,7 @@ namespace Slic3r { class AABBMesh; } // has_valid_groove raycast cache (shared_p
 
 #include "core/model/PartPlateList.h"
 #include "core/services/project/ArrangeJob.h"
+#include "core/services/project/AssemblyTransform.h"
 #include "core/services/project/ObjectPlacement.h"
 #include "core/services/UndoCommands.h"
 #include "core/services/MultiNozzleService.h"  // FilamentRequirement (multi-nozzle batch A)
@@ -27,7 +29,9 @@ class MultipartPrompt;
 class StepMeshPrompt;
 namespace OWzx
 {
+namespace ObjColor { struct Import; }
 class SliceOutput;
+class VolumeRemoval;
 struct SceneSnapshot;
 struct ArrangeJob;
 struct ArrangeOutcome;
@@ -42,6 +46,7 @@ struct FilamentSlotEdit
   int mergeTarget = -1;
   int defaultVolume = 0;
   int previousCount = -1;
+  int insertCount = 1;
   int replacement() const
   {
     return mergeTarget + 1 - (mergeTarget > slot ? 1 : 0);
@@ -49,12 +54,13 @@ struct FilamentSlotEdit
   int remapId(int id, int removedValue = 0) const
   {
     if (kind == Insert)
-      return id + (id > slot ? 1 : 0);
+      return id + (id > slot ? insertCount : 0);
     if (kind == Remove)
       return id == slot + 1 ? removedValue : id - (id > slot + 1 ? 1 : 0);
     return id;
   }
 };
+class MeshRepairTransaction;
 class CutContourSelection; // 5.2 B6: contour part selection (full type in project/CutContourSelection.h)
 // 5.2 batch B4: partial connector update (upstream apply_selected_connectors
 // writes only the field the user touched, GLGizmoCut.cpp:2413-2501). A nullopt
@@ -288,6 +294,9 @@ public:
   QString lastError() const;
   int loadProgress() const;
   bool loading() const;
+  // Editor imports can still be publishing synchronous progress and undo
+  // notifications after dropping the loading indicator.
+  bool loadInFlight() const { return loading_ || activeCancelFlag_; }
   QString sourceFilePath() const;
   // Opaque identity of the last calibration import. It is never a user file.
   QString calibrationSource() const;
@@ -298,10 +307,8 @@ public:
   Slic3r::Model *rawModel() const { return model_; }
   quint64 currentPlateGeometrySignature() const;
   quint64 plateGeometrySignature(int plateIndex) const;
-  /// AU-dirty: light whole-project state fingerprint (ids, instance
-  /// transforms, config/annotation timestamps, brim/drain counts — no vertex
-  /// walk) for ProjectViewModel's derived dirty state. Undoing back to the
-  /// saved state reproduces the saved fingerprint exactly.
+  /// Persisted document values. Cache revisions and allocation identities
+  /// never contribute to equality, so undo can restore the saved state.
   quint64 projectStateFingerprint() const;
 
   // Phase 122/123 (PAINT-04/05): write the painted TriangleSelector into the
@@ -353,11 +360,13 @@ public:
   /// flow.
   Q_INVOKABLE QString extractArchiveEntry(const QString &archivePath, const QString &entryName,
                                            const QString &destDir);
-  /// Phase 236 (DLG-03): diffuse (Kd) colours declared by the .mtl material
-  /// library that sits next to an .obj file (upstream ObjImportColorDialog
-  /// input). Returns "#RRGGBB" hex strings, de-duplicated in file order.
-  /// Empty when there is no sibling .mtl or it declares no Kd colors.
-  Q_INVOKABLE QStringList objMtlColors(const QString &objPath) const;
+  // An OBJ-containing plate import uses the same editor commit and undo
+  // boundary as loadFileForEditor, with grouping and drop choices preserved.
+  bool loadObjFilesForEditor(int plate, const QStringList &paths, bool grouped,
+                             bool singleObject, bool autoDrop);
+  std::shared_ptr<const OWzx::ObjColor::Import> takeImportedObjColors() {
+    return std::move(importedObjColors_);
+  }
   /// Phase 236 (DLG-03): slicer/generator version recorded in a 3MF
   /// (Application metadata, e.g. "OrcaSlicer-2.2.0"). Empty when absent.
   QString projectVersionInfo() const { return m_projectVersionInfo; }
@@ -392,6 +401,11 @@ public:
   // 不能接受的模式（loadFile 的忙拒绝同款语义）。
   Q_INVOKABLE bool saveProjectAsync(const QString &filePath);
   Q_INVOKABLE bool saveProjectAsAsync(const QString &filePath);
+  // Final publication follows GUI-thread authorization. A new export never
+  // replaces a file or changes the editable document identity.
+  bool saveProjectAsGuarded(const QString &path, bool replace, std::function<bool()> authorized);
+  bool exportNew3mfAsync(const QString &path, std::function<bool()> authorized,
+                         std::function<void(bool)> finished);
   /// U8: async auto-backup primitive (writeProjectSnapshot semantics:
   /// currentProjectPath_ / sourceFilePath_ stay untouched). Outcome via
   /// snapshotFinished.
@@ -419,7 +433,7 @@ public:
   // v2.4 IO-02: 导出模型（STL/3MF/OBJ 格式）
   QString exportStlToDirectory(const QString &directory, const QString &baseName);
   Q_INVOKABLE bool exportModel(const QString &filePath, const QString &format);
-  /// v2.4: 当前项目路径（saveProjectAs 后更新）
+  /// Committed writable document. Geometry imports and recovery never adopt their source.
   QString currentProjectPath() const { return currentProjectPath_; }
   /// G-13: embedded presets read from the last loaded 3MF; returns and
   /// clears. Empty when the archive carried none (or it was not a project).
@@ -533,7 +547,13 @@ public:
   /// Phase 222 (FIL-COLOUR): the active filament colour list, synced from
   /// PresetService by EditorViewModel. plateFilamentColours()/filamentCount()
   /// read this first (falls back to plate config when empty).
-  void setActiveFilamentColours(const QStringList &colours) { m_activeFilamentColours = colours; }
+  void setActiveFilamentColours(const QStringList &colours)
+  {
+    if (m_activeFilamentColours == colours)
+      return;
+    m_activeFilamentColours = colours;
+    emit activeFilamentColoursChanged();
+  }
   QStringList activeFilamentColours() const { return m_activeFilamentColours; }
   // v3.0 Phase 19 (D-15): per-plate DynamicPrintConfig for slice config merge.
   // Returns Slic3r::DynamicPrintConfig* (forward-declared in the HAS_LIBSLIC3R block).
@@ -1062,8 +1082,7 @@ public:
                                 const QString &name, bool printable, bool visible,
                                 int plateIndex);
 
-  // -- v5.16 UNDO-02: per-volume mesh snapshots (undo fidelity for
-  // deleteObjectVolume volume deletions) --
+  // Mesh replacement snapshots. Structural deletion uses VolumeRemoval.
   // 序列化指定 volume 的 its + 类型/耗材/4x4 变换矩阵（名字由调用方保存）。
   // 失败返回空。
   QByteArray captureVolumeMeshSnapshot(int objectIndex, int volumeIndex) const;
@@ -1085,9 +1104,8 @@ public:
   // count, current index, per-plate name/locked/printable/bedType/
   // printSequence/spiralMode/first+other layer sequences/filament maps+mode/
   // instance membership + per-plate DynamicPrintConfig) into one QByteArray.
-  // deepObjects=true additionally embeds per-object captureFullObjectSnapshot
-  // blobs for every object referenced by any plate — delete-plate undo uses
-  // this so members that die with the plate come back with their meshes.
+  // Structural scene edits may request full object blobs. Plate operations
+  // keep only exact instance poses, plate identities and layer instructions.
   QByteArray capturePlateListSnapshot(bool deepObjects = false) const;
   /// Value-only snapshot input for the arrange worker (plate metadata +
   /// per-object transforms/ids from the mirrors); paired with
@@ -1186,7 +1204,8 @@ public:
   // that moves -- transform changes ride this list instead of re-running
   // refreshMeshCacheAndFitHint (S3: change-driven instead of whitelist
   // enumeration; S1's transformChanged will own the NOTIFY re-point).
-  QList<QMatrix4x4> meshBatchInstanceTransforms() const;
+  QList<QMatrix4x4> meshBatchInstanceTransforms(bool assembly = false,
+                                               float explosionRatio = 1.0f) const;
   // S3 (2026-10-14): single-walk snapshot of ALL per-batch render tables
   // (the six meshBatch* lists in blob batch order + the instance transform
   // channel). The old contract ran one full model walk PER GETTER -- a mesh
@@ -1270,13 +1289,9 @@ public:
   /// (Slic3r::its_num_open_edges > 0, TriangleMesh.hpp:238). Only the listed
   /// object indices are inspected.
   QList<QPair<int, int>> findOpenEdgeVolumes(const QList<int> &objectIndices) const;
-  /// 5.2 batch B5 (D3 = engine parity): repairs the listed (objectIndex,
-  /// volumeIndex) pairs with the REAL upstream CGAL repair
-  /// (Slic3r::ModelVolume::repair(keep_painting, &stats, &error, progress),
-  /// Model.hpp:1071 -- the same entry FixModelByCgal.cpp:83-84 wraps).
-  /// Invalidates bounding boxes afterwards (FixModelByCgal.cpp:94). Returns
-  /// false when any volume fails to repair (errorOut carries the reason);
-  /// volumes repaired before a failure keep their new mesh (upstream).
+  // A single atomic operation. Invalid targets, engine failures and
+  // residual defects leave the live project and slice caches untouched.
+  bool applyMeshRepair(OWzx::MeshRepairTransaction &repair);
   bool repairObjectVolumesWithCgal(const QList<QPair<int, int>> &objectVolumePairs,
                                    bool keepPainting, QString *errorOut = nullptr);
   /// 从磁盘重新加载对象源文件（对齐上游 Plater::reload_from_disk）
@@ -1459,21 +1474,17 @@ public:
                                 float dxMm, float dyMm, float dzMm,
                                 int coordSystem) const;
 
-  // ASM-01 (Phase 138): per-instance assemble-transform accessors. In assembly
-  // mode the Move/Rotate/Scale gizmos target ModelInstance::m_assemble_transformation
-  // (upstream Model.hpp:1253-1298), NOT m_transformation. These mirror the ordinary
-  // objectPosition/Rotation/Scale dual-path convention (proxy to ModelInstance under
-  // HAS_LIBSLIC3R, else fall back to parallel mock stores) and apply the same
-  // slic3r(X,Y,Z) <-> GL(X,Z,Y) Y/Z swap for offset and deg<->rad for rotation.
-  QVector3D assembleOffset(int index) const;
-  QVector3D assembleRotation(int index) const;  // degrees
-  QVector3D assembleScale(int index) const;
-  bool setAssembleOffset(int index, float x, float y, float z);
-  bool setAssembleRotation(int index, float x, float y, float z);  // degrees in
-  bool setAssembleScale(int index, float x, float y, float z);
-  // Non-const: upstream ModelInstance::is_assemble_initialized() (Model.hpp:1345)
-  // is itself non-const, so we cannot expose this as a const query.
-  bool isAssembleInitialized(int index);
+  // The gizmo and history use the native matrix. Only the presentation
+  // accessors below convert to GL space and degrees.
+  std::optional<OWzx::AssemblyTransform> assemblyTransform(int index, int row) const;
+  bool setAssemblyTransform(const OWzx::AssemblyTransform &pose);
+  QVector3D assembleOffset(int index, int row = 0) const;
+  QVector3D assembleRotation(int index, int row = 0) const;  // degrees
+  QVector3D assembleScale(int index, int row = 0) const;
+  bool setAssembleOffset(int index, float x, float y, float z, int row = 0);
+  bool setAssembleRotation(int index, float x, float y, float z, int row = 0);  // degrees in
+  bool setAssembleScale(int index, float x, float y, float z, int row = 0);
+  bool isAssembleInitialized(int index, int row = 0) const;
 
   /// 清空当前项目（新建项目/重置场景）
   Q_INVOKABLE void clearProject();
@@ -1563,6 +1574,10 @@ public:
   Q_INVOKABLE bool isExportingGcode3mf() const { return m_exportingGcode3mf; }
   /// 加载项目元数据（对齐上游 Plater::load_project，Mock 模式从 JSON 恢复）
   Q_INVOKABLE bool loadProject(const QString &filePath);
+  // Archive requests own their completion. Both callbacks run on the GUI
+  // thread. A rejected dispatch does not install either callback.
+  bool loadProjectGuarded(const QString &filePath, bool recovery,
+                          std::function<bool()> canCommit, std::function<void(bool)> finished);
   /// 保存项目元数据（对齐上游 MainFrame::do_save / Plater::save_project）
   /// Mock 模式保存为 JSON；真实模式调用 3MF writer
   Q_INVOKABLE bool saveProject(const QString &filePath);
@@ -1679,7 +1694,9 @@ public:
   std::shared_ptr<const Slic3r::TriangleMesh> volumeMeshTriangleMesh(int objectIndex, int volumeIndex) const;
 
 signals:
+  void activeFilamentColoursChanged();
   void projectChanged();
+  void meshRepairCommitted(const QList<int> &plates);
   void plateDataLoaded(int plateCount);
   void plateSelectionChanged();
   void loadingChanged();
@@ -1733,23 +1750,19 @@ signals:
   void savingChanged();
 
 private:
+  friend class OWzx::PlateContents;
+  friend class OWzx::VolumeRemoval;
   friend class ModelImportCommand;
   friend class AddVolumeCommand;
   bool takeAddedVolume(int objectIndex, int volumeIndex, std::shared_ptr<Slic3r::ModelVolume> &part);
   bool restoreAddedVolume(int objectIndex, int volumeIndex, std::shared_ptr<Slic3r::ModelVolume> &part);
+  std::shared_ptr<const OWzx::ObjColor::Import> importedObjColors_;
   struct CalibrationImport {
     QString source;
     quint64 fingerprint;
   };
   bool loadFileImpl(const QString &filePath, bool prepareScene,
                     std::optional<CalibrationImport> calibration = std::nullopt);
-  /// MP6 (dev plan 多盘 2026-10-20): shift member objects to their plates'
-  /// new grid slots after addPlate/deletePlate/movePlate reflow the grid
-  /// (upstream update_all_plates_pos_and_size with_instance_move,
-  /// PartPlate.cpp:5141-5161). oldToNewPlateIndex[k] = new index of old
-  /// plate k (-1 = the plate was deleted; its objects are docked elsewhere).
-  void shiftObjectsForPlateReflow(int oldCount,
-                                  const QList<int> &oldToNewPlateIndex);
   /// v2.4: 当前项目保存路径（saveProjectAs 后更新）
   QString currentProjectPath_;
   /// Phase 236 (DLG-03): generator version string parsed from the loaded
@@ -1801,9 +1814,11 @@ private:
   /// U8: single async engine behind saveProjectAsync / saveProjectAsAsync /
   /// writeProjectSnapshotAsync. Builds the writer snapshot on the calling
   /// (GUI) thread, then runs store_bbs_3mf + the OWzx sidecar write on a
-  /// QtConcurrent worker (same structure as the loadFile worker: QPointer
-  /// receiver + shared payload + QueuedConnection delivery).
-  bool startAsyncSave(const QString &filePath, AsyncSaveKind kind);
+  /// QtConcurrent worker. A service-owned watcher delivers the result on
+  /// the GUI thread without making the worker depend on service lifetime.
+  bool startAsyncSave(const QString &filePath, AsyncSaveKind kind,
+                      std::function<bool()> authorized = {}, bool replace = true,
+                      std::function<void(bool)> finished = {});
   /// U8 复核: the ONE success-bookkeeping body behind saveProject (archive
   /// branch), saveProjectAs and the async delivery — a future field
   /// lands on all of them or none. Project = sourceFilePath_ + projectName_;
@@ -1818,6 +1833,12 @@ private:
   /// the GUI thread (set in startAsyncSave, cleared in the delivery lambda),
   /// so no atomicity is required; the worker never touches it.
   bool saving_ = false;
+  // Snapshot hooks can synchronously request another save or export.
+  bool m_capturing3mf = false;
+  enum class ArchiveExportKind { ProjectCopy, SlicedFile };
+  bool dispatchArchiveExport(ArchiveExportKind kind, const QString &path,
+                             const std::shared_ptr<std::atomic_bool> &cancel,
+                             std::function<bool(QString &)> write);
   bool m_exportingGcode3mf = false;
   std::shared_ptr<std::atomic_bool> m_gcode3mfCancel;
   bool m_exportingProject3mf = false;
@@ -1867,13 +1888,6 @@ private:
   QList<QVector3D> objectPositions_;   // (x, y, z) in mm
   QList<QVector3D> objectRotations_;   // (x, y, z) in degrees
   QList<QVector3D> objectScales_;      // (x, y, z) factors
-  // ASM-01 (Phase 138): per-instance assemble transforms (Mock mode). Mirror of the
-  // upstream ModelInstance::m_assemble_transformation (Model.hpp:1253). Used only on
-  // the non-lib path; under HAS_LIBSLIC3R these are kept in sync with the real Model
-  // field for consistency with the ordinary accessor pattern.
-  QList<QVector3D> assembleOffsets_;   // (x, y, z) in mm
-  QList<QVector3D> assembleRotations_; // (x, y, z) in degrees
-  QList<QVector3D> assembleScales_;    // (x, y, z) factors
   /// G-13: see setProjectEmbeddedPresets. Consumed (and cleared-to-last-push)
   /// by storeProject3mf.
   QVariantList m_projectEmbeddedPresets;
@@ -1933,19 +1947,8 @@ private:
   mutable QVector3D m_instanceChannelPlateShift{0.0f, 0.0f, 0.0f};
   mutable bool m_instanceChannelShiftValid = false;
   mutable OWzx::MeshBufferPool m_meshBufferPool;
-  // AU-dirty review: per-volume full mesh-content digest cache for
-  // projectStateFingerprint(). Entry validity: same volume id AND the same
-  // shared TriangleMesh allocation (pointer identity; the cache holds a
-  // shared_ptr copy so the address cannot be reused while cached) AND same
-  // vertex/index counts. set_mesh() always installs a fresh allocation, so
-  // replacement misses and rehashes exactly once; transform-only edits
-  // (drag) never rehash. Pruned to live volumes on every fingerprint pass.
-  struct MeshDigestEntry
-  {
-    std::shared_ptr<const Slic3r::TriangleMesh> mesh;
-    quint64 digest = 0;
-  };
-  mutable QHash<quint64, MeshDigestEntry> m_meshDigestCache;
+  struct FingerprintCache;
+  mutable std::shared_ptr<FingerprintCache> m_fingerprintCache;
   void applyCachedBedExcludeAreas();
   // FB-R2-06: authoritative bed footprint (see setBedSize()).
   int m_bedWidthMm = 220;

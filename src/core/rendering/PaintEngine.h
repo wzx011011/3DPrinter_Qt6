@@ -189,9 +189,8 @@ public:
 
   // PAINT-MMU-TOOLS: bucket (connected-region) fill. Mirrors the upstream
   // POINTER brush + BUCKET_FILL tool click path
-  // (GLGizmoPainterBase.cpp:778-787): seed_fill_apply_on_triangles commits the
-  // region staged by the previous click with `state`, then
-  // bucket_fill_select_triangles stages the connected region under the hit:
+  // (GLGizmoPainterBase.cpp:778-787, 1005-1024). Select and commit the
+  // region under this hit, even when Qt did not send a hover first.
   //
   // seedFillAngle: maximal angle between neighbouring facets filled by the
   //                same click (upstream m_smart_fill_angle). A NEGATIVE value

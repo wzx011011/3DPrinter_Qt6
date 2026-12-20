@@ -450,13 +450,24 @@ void preparePaPatternConfig(DynamicPrintConfig &config, Calib_Params &params)
 // Plater's arrangement allowance. A split can use every plate the project
 // can hold; beyond that there is no legal layout (the historical single-bed
 // bound, widened to the plate limit).
-void validatePaPatternFootprint(DynamicPrintConfig &config, double width, double depth,
-                                double height, const Calib_Params &params)
+struct PaPatternSize
 {
+  double width, depth, height;
+};
+
+PaPatternSize checkedPaPatternSize(const DynamicPrintConfig &config,
+                                   const CalibPressureAdvancePattern &pattern,
+                                   const Calib_Params &params)
+{
+  const double width = pattern.print_size_x() + 4;
+  const double height = pattern.max_layer_z();
   const Vec2d bedSize = get_extents(config.option<ConfigOptionPoints>("printable_area")->values).size();
   if (!std::isfinite(width) || width <= 0 || width > bedSize.x() ||
       height > config.opt_float("printable_height"))
     throw std::invalid_argument("PA pattern exceeds printable area or height");
+  // print_size_y enumerates every other label in max_numbering_length.
+  // Reject an over-wide sweep before paying that cost on the GUI thread.
+  const double depth = pattern.print_size_y() + 4;
   if (!std::isfinite(depth) || depth <= 0 || depth > bedSize.y())
     throw std::invalid_argument("PA pattern exceeds printable depth");
   const size_t speedCount = std::max<size_t>(1, params.speeds.size());
@@ -467,6 +478,7 @@ void validatePaPatternFootprint(DynamicPrintConfig &config, double width, double
   const double fitPerBed = (bedSize.x() / width) * (bedSize.y() / depth);
   if (double(speedCount * accelCount) > fitPerBed * double(kMaxPlateCount))
     throw std::invalid_argument("PA patterns exceed the plate limit");
+  return {width, depth, height};
 }
 
 // Bed exclusion regions relevant to a pattern of the given height.
@@ -486,16 +498,13 @@ arrangement::ArrangePolygons paPatternExclusions(const DynamicPrintConfig &confi
   return exclusions;
 }
 
-// Core self-arrangement over the resolved bed and exclusions. `pattern`
-// supplies the validated footprint; combos map to items by index like
+// Core self-arrangement over the resolved bed and exclusions. The
+// footprint is validated first. Combos map to items by index like
 // Plater.cpp:17060-17061 (speed = i % speeds.size, accel = i / speeds.size).
 PaPatternArrangement arrangePaPatternItems(DynamicPrintConfig &config, Calib_Params &params,
-                                           const CalibPressureAdvancePattern &pattern)
+                                           const PaPatternSize &size)
 {
-  const double width = pattern.print_size_x() + 4;
-  const double height = pattern.max_layer_z();
-  const double depth = pattern.print_size_y() + 4;
-  validatePaPatternFootprint(config, width, depth, height, params);
+  const auto &[width, depth, height] = size;
   const size_t speedCount = std::max<size_t>(1, params.speeds.size());
   const size_t accelCount = std::max<size_t>(1, params.accelerations.size());
   const size_t count = speedCount * accelCount;
@@ -541,13 +550,16 @@ PaPatternArrangement arrangePaPatternItems(DynamicPrintConfig &config, Calib_Par
 PaPatternArrangement arrangePaPatternSet(DynamicPrintConfig &config, Calib_Params &params,
                                          bool isBblPrinter)
 {
+  // Planning reaches get_num_patterns() before the worker runs. Apply the
+  // same range and int conversion checks here as in the actual slice.
+  applyPaCommon(config, params);
   preparePaPatternConfig(config, params);
   Model scratch;
   auto *scratchHandle = scratch.add_object("pa_pattern", "", make_cube(1, 1, 1));
   scratchHandle->center_around_origin();
   scratchHandle->add_instance();
   CalibPressureAdvancePattern pattern(params, config, isBblPrinter, *scratchHandle, Vec3d(0, 0, 0));
-  return arrangePaPatternItems(config, params, pattern);
+  return arrangePaPatternItems(config, params, checkedPaPatternSize(config, pattern, params));
 }
 
 // Stable assignment path: items come from the dispatch-time plan, never from
@@ -594,14 +606,12 @@ void applyPaPattern(DynamicPrintConfig &config, Model &model, Calib_Params &para
   // handle offsets match Plater's (calib.cpp handle_pos_offset rides on the
   // starting point).
   CalibPressureAdvancePattern pattern(params, config, isBblPrinter, *handle, origin);
-  const double width = pattern.print_size_x() + 4;
-  const double depth = pattern.print_size_y() + 4;
-  const double height = pattern.max_layer_z();
-  validatePaPatternFootprint(config, width, depth, height, params);
+  const auto size = checkedPaPatternSize(config, pattern, params);
+  const auto &[width, depth, height] = size;
   const bool hasPlan = patternPlan && patternPlan->plates > 0;
   const PaPatternArrangement layout = hasPlan
       ? layoutFromPlan(config, *patternPlan, params.extruder_id, width, depth, height)
-      : arrangePaPatternItems(config, params, pattern);
+      : arrangePaPatternItems(config, params, size);
   const Polygon bedPolygon(bed);
   Polygons placed;
   placed.reserve(layout.items.size());

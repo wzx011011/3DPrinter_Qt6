@@ -308,6 +308,7 @@ private slots:
   void mouseMappingsAndOrbitMultiplierDriveActualDrags();
   void nativeGesturesRotateAtPlateAndPanAtInitialDepth();
   void controlPivotSurvivesTouchpadOrbit();
+  void previewAllocationFailureTracksCurrentScene();
   void previewReentryFitsPublishedPlateBeforeFirstFrame_data();
   void previewReentryFitsPublishedPlateBeforeFirstFrame();
   void previewFrameTracksOverlaysAndLeavesOtherCanvasesCentered();
@@ -645,6 +646,43 @@ void ViewportContextMenuTests::nativeGesturesRotateAtPlateAndPanAtInitialDepth()
     const auto after = viewport.projectWorldToScreen(center.x(), center.y(), center.z());
     QVERIFY(QLineF(after, QPointF(424., 312.)).length() < .1);
   }
+}
+
+void ViewportContextMenuTests::previewAllocationFailureTracksCurrentScene()
+{
+  OWzx::SceneRenderStore store;
+  RhiViewport view;
+  view.setRenderStore(&store);
+  view.setCanvasType(RhiViewport::CanvasPreview);
+  view.setCurrentPlatePrintIndex(1);
+  store.publishPreviewSnapshot(buildPlatePreview(1, {100.f, 2.f, -100.f}), OWzx::PreviewViewState{});
+  const auto scene = view.sceneGeneration();
+  const auto geom = store.previewSnapshot()->geometryRevision;
+  QSignalSpy changes(&view, &RhiViewport::previewTargetFailedChanged);
+  view.reportPreviewTarget(scene, geom, true);
+  view.reportPreviewTarget(scene, geom, true);
+  QVERIFY(view.previewTargetFailed());
+  QCOMPARE(changes.count(), 1);
+  view.reportPreviewTarget(scene - 1, geom, false);
+  view.reportPreviewTarget(scene, geom + 1, false);
+  QVERIFY(view.previewTargetFailed());
+  view.reportPreviewTarget(scene, geom, false);
+  QVERIFY(!view.previewTargetFailed());
+  QCOMPARE(changes.count(), 2);
+  view.reportPreviewTarget(scene, geom, true);
+  store.publishPreviewSnapshot(buildPlatePreview(1, {110.f, 3.f, -110.f}), OWzx::PreviewViewState{});
+  QVERIFY(!view.previewTargetFailed());
+  view.reportPreviewTarget(scene, geom, true);
+  QVERIFY(!view.previewTargetFailed());
+  const auto next = store.previewSnapshot()->geometryRevision;
+  view.reportPreviewTarget(view.sceneGeneration(), next, true);
+  QVERIFY(view.previewTargetFailed());
+  view.setCanvasType(RhiViewport::CanvasView3D);
+  QVERIFY(!view.previewTargetFailed());
+  view.setCanvasType(RhiViewport::CanvasPreview);
+  view.reportPreviewTarget(scene, next, true);
+  QVERIFY(!view.previewTargetFailed());
+  QCOMPARE(changes.count(), 6);
 }
 
 void ViewportContextMenuTests::previewReentryFitsPublishedPlateBeforeFirstFrame_data()

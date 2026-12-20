@@ -64,7 +64,7 @@ Rectangle {
                     // 行实例化）：长会话里隐藏委托的无限动画是常驻空闲 CPU
                     // 来源。
                     SequentialAnimation on opacity {
-                        running: thinkingCard.streaming
+                        running: thinkingCard.streaming && thinkingStatusDot.visible && !Theme.reducedMotion
                         loops: Animation.Infinite
                         NumberAnimation { to: 0.3; duration: 700; easing.type: Easing.InOutSine }
                         NumberAnimation { to: 1.0; duration: 700; easing.type: Easing.InOutSine }

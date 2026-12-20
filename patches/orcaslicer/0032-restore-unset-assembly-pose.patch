@@ -1,0 +1,22 @@
+From: OWzx Slicer <dev@owzx.local>
+Subject: [PATCH] Let assembly undo restore an unset instance pose
+
+An unset assembly pose follows its print transform and does not emit
+an assemble_item in a 3MF file. Writing back the same coordinates as
+an explicit pose changes both behaviors. Keep the independent assembly
+offset intact while restoring the original unset state.
+
+diff --git a/src/libslic3r/Model.hpp b/src/libslic3r/Model.hpp
+--- a/src/libslic3r/Model.hpp
++++ b/src/libslic3r/Model.hpp
+@@ -1483,6 +1483,10 @@
+         m_assemble_initialized = true;
+         m_assemble_transformation = transformation;
+     }
++    void clear_assemble_transformation() {
++        m_assemble_initialized = false;
++        m_assemble_transformation = Geometry::Transformation();
++    }
+     void set_assemble_from_transform(const Transform3d& transform) {
+         m_assemble_initialized = true;
+         m_assemble_transformation.set_matrix(transform);

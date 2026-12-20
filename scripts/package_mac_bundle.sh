@@ -1,16 +1,45 @@
 #!/bin/bash
 # Package an existing Release build. The developer app and user data stay intact.
+set +x
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD="$(cd "${1:-build}" && pwd)"
+fail() { echo "ERROR: $*" >&2; exit 1; }
+log() { echo "[package_mac] $*"; }
+usage() { echo "Usage: bash scripts/package_mac_bundle.sh (--adhoc|--release) [build [new-output.dmg]]"; }
+case "${1:-}" in
+  --adhoc) MODE=adhoc; suffix=-adhoc ;;
+  --release) MODE=release; suffix= ;;
+  --help|-h) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+shift
+[ "$#" -le 2 ] && [ -n "${1-build}" ] && [ -n "${2-default}" ] || { usage >&2; exit 2; }
+BUILD="$(cd "${1:-build}" && pwd -P)"
+[ "$BUILD" = "$(cd "$ROOT/build" && pwd -P)" ] || fail "Use the repository build/ directory"
 # CMake names the bundle directory after the OWzxSlicer target; the staged
 # DMG payload carries the EmberSlice display name.
 SOURCE="$BUILD/OWzxSlicer.app/Contents"
 UPSTREAM="$ROOT/third_party/OrcaSlicer/resources"
-DMG_PATH="$BUILD/EmberSlice-macos-arm64.dmg"
-fail() { echo "ERROR: $*" >&2; exit 1; }
-log() { echo "[package_mac] $*"; }
+DMG_PATH="${2:-$BUILD/EmberSlice-macos-arm64$suffix.dmg}"
+case "$MODE:${DMG_PATH##*/}" in
+  adhoc:*-adhoc.dmg) log "AD-HOC trial only. Not for distribution." ;;
+  release:*-adhoc.dmg) fail "Trial filename in release mode" ;;
+  release:*.dmg) log "Developer ID release with Apple notarization" ;;
+  *) fail "Expected .dmg output (-adhoc.dmg for a trial)" ;;
+esac
+[ ! -e "$DMG_PATH" ] && [ ! -L "$DMG_PATH" ] || fail "Destination exists: $DMG_PATH"
+[ -d "$(dirname "$DMG_PATH")" ] || fail "Missing output directory for $DMG_PATH"
+
+verify_mac() { python3 -B "$ROOT/scripts/verify_mac_bundle.py" "$@"; }
+if [ "$MODE" = release ]; then
+  verify_mac --preflight --mode release
+elif [ "${APPLE_SIGNING_IDENTITY:--}" != "-" ]; then
+  fail "Unset APPLE_SIGNING_IDENTITY for --adhoc"
+fi
+
+python3 -B -c 'import os, sys; sys.exit(os.stat(sys.argv[1]).st_dev != os.stat(sys.argv[2]).st_dev)' \
+  "$BUILD" "$(dirname "$DMG_PATH")" || fail "Output must share the build/ volume"
 
 # Locates a provisioned three + manifold-3d node_modules directory for the
 # lean runtime bundle shipped inside the .app.
@@ -33,7 +62,7 @@ find_threejs_node_modules() {
   return 1
 }
 
-for tool in xcrun macdeployqt qmake otool install_name_tool codesign hdiutil python3 node; do
+for tool in xcrun macdeployqt qmake otool install_name_tool codesign hdiutil ditto python3 node; do
   command -v "$tool" >/dev/null || fail "$tool not found"
 done
 grep -q '^OWZX_QML_HOT_RELOAD:BOOL=OFF$' "$BUILD/CMakeCache.txt" || fail "Configure with OWZX_QML_HOT_RELOAD=OFF"
@@ -83,8 +112,13 @@ for rel in profiles textures info handy_models; do
   cp -R "$UPSTREAM/$rel" "$RES/"
 done
 [ -s "$RES/info/nozzle_info.json" ] || fail "Engine metadata missing"
+mkdir -p "$RES/filament_mixing"
+cp "$UPSTREAM/filament_mixing/standard_color_recipes.json" "$RES/filament_mixing/"
+cp "$ROOT/resources/filament_mixing/"{base_color_spectra.json,cie_d65_1931_2deg.csv,SOURCES.md} "$RES/filament_mixing/"
+cp "$ROOT/LICENSE" "$RES/"
 mkdir -p "$RES/data" "$RES/scripts/cad"
 cp "$ROOT/src/qml_gui/data/hints.json" "$RES/data/"
+cp "$ROOT/scripts/cad/vibe_reconstruct.py" "$RES/scripts/cad/"
 cp "$ROOT/scripts/cad/run_build123d_sandbox.py" "$RES/scripts/cad/"
 cp "$ROOT/scripts/cad/run_threejs_sandbox.mjs" "$RES/scripts/cad/"
 
@@ -155,25 +189,19 @@ console.log("bundled smoke ok: " + r.engineVersion + ", " +
 '
 log "lean node_modules adds $(du -sh "$CAD_NM_DST" | cut -f1) to the bundle"
 
-python3 "$ROOT/scripts/verify_mac_bundle.py" --repair --runtime-cache "$BUILD/mac-runtime-cache" --qt-libs "$QT_LIBS" "$APP"
-
-SIGN_ID="${APPLE_SIGNING_IDENTITY:--}"
-log "codesigning with identity: $SIGN_ID"
-if [ "$SIGN_ID" = "-" ]; then
-  codesign --force --deep --sign - "$APP"
-else
-  codesign --force --deep --sign "$SIGN_ID" --options runtime --timestamp "$APP"
-fi
-codesign --verify --deep --strict --verbose=1 "$APP" || fail "codesign verification FAILED"
-
-python3 "$ROOT/scripts/verify_mac_bundle.py" "$APP"
+verify_mac --repair --runtime-cache "$BUILD/mac-runtime-cache" --qt-libs "$QT_LIBS" "$APP"
+verify_mac --sign --mode "$MODE" "$APP"
 ln -s /Applications "$STAGE/Applications"
 log "creating $DMG_PATH"
-hdiutil create -volname "EmberSlice" -srcfolder "$STAGE" -format UDZO "$WORK/package.dmg" >/dev/null
-hdiutil verify "$WORK/package.dmg" >/dev/null
-# Installation reads only the verified image. Release this run's staging
-# copy before ditto expands another full app, keeping the last good DMG.
+hdiutil create -volname "EmberSlice$suffix" -srcfolder "$STAGE" -format UDZO "$WORK/package.dmg" >/dev/null
+# Installation reads only the image. Release staging space before copying it.
 rm -rf "$STAGE"
-python3 "$ROOT/scripts/verify_mac_bundle.py" "$WORK/package.dmg" --install-to "$WORK/acceptance"
-mv "$WORK/package.dmg" "$DMG_PATH"
-log "verified $DMG_PATH"
+if [ "$MODE" = release ]; then
+  verify_mac --notarize --mode release "$WORK/package.dmg"
+fi
+verify_mac "$WORK/package.dmg" --mode "$MODE" --install-to "$WORK/acceptance"
+# Publish locally in one exclusive step. Even a concurrent directory or link
+# at the destination must fail, never redirect an already verified artifact.
+python3 -B -c 'import os, sys; os.link(sys.argv[1], sys.argv[2])' "$WORK/package.dmg" "$DMG_PATH"
+log "verified $MODE image: $DMG_PATH"
+shasum -a 256 "$DMG_PATH"

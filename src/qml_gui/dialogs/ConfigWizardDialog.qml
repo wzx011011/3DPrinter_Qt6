@@ -63,9 +63,9 @@ CxDialog {
     // Screen sizes are read through the contentItem: the attached Screen
     // property is Item-scoped and the Popup root does not carry it.
     width: Math.min(indexPanelWidth + 90 * emUnit,
-                    contentRoot.screenW * 0.9)
+                    contentRoot.screenW * 0.9, Overlay.overlay ? Overlay.overlay.width - Theme.spacingXL : Infinity)
     height: Math.min(pageAreaHeight + 120,
-                     contentRoot.screenH * 0.9)
+                     contentRoot.screenH * 0.9, Overlay.overlay ? Overlay.overlay.height - Theme.spacingXL : Infinity)
 
     // The ViewModel applies both selections in a single Finish operation.
     property string selectedPrinter: ""
@@ -501,16 +501,24 @@ CxDialog {
                     }
                 }
 
-                // Panel-bottom 192px brand logo (ConfigWizard.cpp:1644-1647).
-                // OWzx brand asset — the upstream OrcaSlicer bitmap leaked the
-                // Orca brand into the wizard (U02b audit R1B-17).
-                Image {
+                RowLayout {
                     anchors.bottom: parent.bottom
-                    anchors.left: parent.left
-                    source: "qrc:/qml/assets/icons/owzx_horizontal_logo.svg"
-                    sourceSize.width: 192
-                    sourceSize.height: 64
-                    fillMode: Image.PreserveAspectFit
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    height: 64
+                    spacing: Theme.spacingMD
+                    Image {
+                        Layout.preferredWidth: 56
+                        Layout.preferredHeight: 56
+                        source: "qrc:/qml/assets/branding/EmberSlice.png"
+                        sourceSize: Qt.size(56 * Screen.devicePixelRatio, 56 * Screen.devicePixelRatio)
+                        fillMode: Image.PreserveAspectFit
+                    }
+                    Text {
+                        text: "EmberSlice"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXXL
+                        font.bold: true
+                    }
                 }
             }
 
@@ -660,6 +668,9 @@ CxDialog {
                     spacing: root.btnSpacing
 
                     Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        wrapMode: Text.Wrap
                         text: root.activeVendor.length > 0
                             ? qsTr("%1 机型").arg(root.activeVendor)
                             : qsTr("机型")
@@ -667,7 +678,6 @@ CxDialog {
                         font.pixelSize: Theme.fontSizeXXL
                         font.bold: true
                     }
-                    Item { Layout.fillWidth: true }
                     CxButton {
                         compact: true
                         cxStyle: CxButton.Style.Secondary
@@ -689,15 +699,16 @@ CxDialog {
                     }
                 }
 
-                // Printer grid: <=MAX_COLS=4 columns, hgap=0, vgap=20 with a 30px
+                // Printer grid: up to MAX_COLS=4 columns with a 30px
                 // row separator (wxFlexGridSizer(cols, 0, 20) + Add(1, 30),
                 // ConfigWizard.cpp:301-335). Each cell: thumbnail + bold wrapped
                 // model name (MODEL_MIN_WRAP=150) + variant checkboxes with a
                 // 0.9x "Alternate nozzles:" label before the second variant.
                 GridLayout {
                     Layout.fillWidth: true
-                    columns: 4
-                    columnSpacing: 0
+                    columns: Math.max(1, Math.min(4, Math.floor((printerPageScroll.availableWidth + columnSpacing)
+                                                             / (150 + columnSpacing))))
+                    columnSpacing: Theme.spacingMD
                     rowSpacing: 30
 
                     Repeater {
@@ -711,13 +722,8 @@ CxDialog {
                             readonly property var group: modelData
                             readonly property string modelName: group.model
 
-                            // UI-review fix (2026-12-19): the fixed 150px cell
-                            // width overflowed 4 columns on narrow wizard pages
-                            // (horizontal scrollbar in the historical
-                            // wizard-covers capture). Cells now shrink with the
-                            // grid, capped at the upstream 150px.
                             Layout.fillWidth: true
-                            Layout.maximumWidth: 150
+                            Layout.preferredWidth: 150
                             Layout.minimumWidth: 0
                             // Top-align cells: GridLayout centers shorter
                             // cells vertically by default, which staggered
@@ -765,7 +771,8 @@ CxDialog {
                                 color: Theme.textPrimary
                                 font.pixelSize: Theme.fontSizeMD
                                 font.bold: true
-                                Layout.preferredWidth: 150
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 wrapMode: Text.Wrap
                             }
 

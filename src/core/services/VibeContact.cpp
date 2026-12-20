@@ -1,4 +1,4 @@
-#include "core/services/VibePartEdit.h"
+#include "core/services/VibeQualityContacts.h"
 #include <libslic3r/TriangleMesh.hpp>
 #include <libslic3r/AABBTreeIndirect.hpp>
 #include <Eigen/LU>
@@ -40,13 +40,14 @@ struct Interval {
 
 // Integrate positive-thickness intersections. Only join neighbouring samples
 // with overlapping depth intervals. A tip touching the base stays separate.
-Contact largestJoint(const Solid &host, const Slic3r::TriangleMesh &part)
+template<class Visit>
+void visitJoints(const Solid &host, const Solid &tool, const Slic3r::TriangleMesh &part,
+                 Visit visit)
 {
-  constexpr int N = 144;
-  const Solid tool(part.its, Eigen::Affine3d::Identity());
+  constexpr int N = ContactSamples::resolution;
   const Vec3d low = part.stats().min.cast<double>();
   const Vec3d step = part.stats().size.cast<double>() / N;
-  if (step.minCoeff() <= 0) return {};
+  if (step.minCoeff() <= 0) return;
   // Start outside both solids, including when the connector is fully
   // embedded. Starting inside the host would discard odd hit counts.
   double base = low.y();
@@ -68,7 +69,6 @@ Contact largestJoint(const Solid &host, const Slic3r::TriangleMesh &part)
         if (hi - lo > 1e-4) map[k].push_back({lo, hi});
       }
   }
-  Contact best;
   std::vector<std::pair<int,Interval *>> todo;
   for (int seed=0; seed<N*N; ++seed) {
     for (auto &interval : map[seed]) {
@@ -98,13 +98,34 @@ Contact largestJoint(const Solid &host, const Slic3r::TriangleMesh &part)
         }
       }
       const double volume = weight * step.x() * step.z();
-      if (count >= 4 && volume > best.volume) {
+      if (count >= 4 && volume > 0) {
         center /= weight;
-        best = {{center.x(),center.y(),center.z()}, volume};
+        visit(Contact{{center.x(),center.y(),center.z()}, volume});
       }
     }
   }
-  return best;
+}
+
+// Build each sibling's acceleration structure only once, even when comparing
+// both the original and the proposed joint. Skip unusable solids explicitly.
+template<class Visit>
+bool visitHosts(const PartTarget &target, Visit visit)
+{
+  const Eigen::Affine3d local(Eigen::Map<const Eigen::Matrix4d>(target.selected.matrix.data()));
+  if (!local.matrix().allFinite() || std::abs(local.linear().determinant()) < 1e-12)
+    return false;
+  bool complete = true;
+  for (size_t i = 0; i < target.others.size(); ++i) {
+    const auto &sibling = target.others[i];
+    const Eigen::Affine3d host(Eigen::Map<const Eigen::Matrix4d>(sibling.matrix.data()));
+    if (!sibling.mesh || sibling.mesh->its.indices.empty() || !sibling.mesh->stats().manifold()
+        || !host.matrix().allFinite() || std::abs(host.linear().determinant()) < 1e-12) {
+      complete = false;
+      continue;
+    }
+    visit(i, Solid(sibling.mesh->its, host.inverse() * local));
+  }
+  return complete;
 }
 
 // Rank pairs of opposite end caps by relative transverse span. The
@@ -140,16 +161,36 @@ Vec3d grip(const Slic3r::TriangleMesh &m, const Vec3d &fallback)
 Contact partContact(const PartTarget &target, const Slic3r::TriangleMesh *candidate)
 {
   Contact best;
-  if (!target.selected.mesh) return best;
-  const Eigen::Affine3d local(Eigen::Map<const Eigen::Matrix4d>(target.selected.matrix.data()));
-  for (const auto &sibling : target.others) {
-    Eigen::Affine3d host(Eigen::Map<const Eigen::Matrix4d>(sibling.matrix.data()));
-    if (std::abs(host.linear().determinant()) < 1e-12 || !sibling.mesh->stats().manifold()) continue;
-    auto c = largestJoint(Solid(sibling.mesh->its, host.inverse() * local),
-                          candidate ? *candidate : *target.selected.mesh);
-    if (c.volume > best.volume) best = c;
-  }
+  if (!target.selected.mesh || target.others.empty()) return best;
+  const auto &part = candidate ? *candidate : *target.selected.mesh;
+  if (part.its.indices.empty()) return best;
+  const Solid tool(part.its, Eigen::Affine3d::Identity());
+  visitHosts(target, [&](size_t, const Solid &host) {
+    visitJoints(host, tool, part, [&](const Contact &c) {
+      if (c.volume > best.volume) best = c;
+    });
+  });
   return best;
+}
+
+ContactSamples sampleContacts(const PartTarget &target, const Slic3r::TriangleMesh &candidate)
+{
+  ContactSamples samples;
+  if (!target.selected.mesh || target.selected.mesh->its.indices.empty()
+      || !target.selected.mesh->stats().manifold() || candidate.its.indices.empty()
+      || !candidate.stats().manifold()) {
+    samples.incomplete = true;
+    return samples;
+  }
+  const Solid original(target.selected.mesh->its, Eigen::Affine3d::Identity());
+  const Solid proposed(candidate.its, Eigen::Affine3d::Identity());
+  samples.incomplete = !visitHosts(target, [&](size_t i, const Solid &host) {
+    visitJoints(host, original, *target.selected.mesh,
+                [&](const Contact &c) { samples.original.push_back({i, c}); });
+    visitJoints(host, proposed, candidate,
+                [&](const Contact &c) { samples.candidate.push_back({i, c}); });
+  });
+  return samples;
 }
 
 bool attachPart(const PartTarget &target, Slic3r::TriangleMesh &mesh, const Contact &contact)

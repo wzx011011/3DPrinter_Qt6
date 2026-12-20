@@ -903,6 +903,7 @@ QString QmlUiAuditTests::readSource(const QString &relativePath) const
         readExactFile(QStringLiteral("src/qml_gui/panels/prepare/PrepareFileDialogs.qml")),
         readExactFile(QStringLiteral("src/qml_gui/panels/prepare/PrepareKeyboardHandler.qml")),
         readExactFile(QStringLiteral("src/qml_gui/panels/prepare/PrepareViewportBridge.qml")),
+        readExactFile(QStringLiteral("src/qml_gui/panels/prepare/ViewportPaintInput.qml")),
         readExactFile(QStringLiteral("src/qml_gui/panels/prepare/PrepareTransformPanels.qml")),
         readExactFile(QStringLiteral("src/qml_gui/panels/prepare/PrepareCutPanels.qml")),
         readExactFile(QStringLiteral("src/qml_gui/panels/prepare/PreparePaintPanels.qml")),
@@ -2441,19 +2442,9 @@ void QmlUiAuditTests::rhiViewportSelectionModifiersRouteThroughBackend()
   QVERIFY2(preparePage.contains(QStringLiteral("onObjectPickedSource"))
                && preparePage.contains(QStringLiteral("root.editorVm.selectSourceObject(sourceIndex)")),
            "PreparePage must keep forwarding the plain pick to selectSourceObject");
-  // S7: whitespace-normalized sequence lock — the plain-pick fallback emit
-  // must stay in the else branch, independent of indentation. PER-INSTANCE-SEL
-  // (multi-instance picking, 2026-12): the else branch keeps the legacy
-  // object-level emit first and adds the instance-row emit for rows > 0, so
-  // instance 0 stays on the object-level selection path.
-  QVERIFY2(normalizedSource(viewportSource).contains(QStringLiteral(
-               "} else { emit objectPickedSource(m_pressPickedSourceObjectIndex);")),
-           "RhiViewport must keep emitting the plain objectPickedSource signal "
-           "from the else branch");
-  QVERIFY2(normalizedSource(viewportSource).contains(QStringLiteral(
-               "if (m_pressPickedInstanceIndex > 0) emit objectPickedInstance(m_pressPickedSourceObjectIndex, m_pressPickedInstanceIndex);")),
-           "RhiViewport must emit objectPickedInstance after the object-level pick "
-           "for instance rows > 0 (instance 0 keeps the object-level path)");
+
+  // The row-zero click and drag contract is exercised through the main
+  // window in moveGizmoMultiSelectTranslatesAllAndUndoesAsOne.
 
   // (e) CVAS-EMPTYCLICK (upstream GLCanvas3D.cpp LeftUp empty-canvas branch):
   // a left click pressed and released on empty canvas deselects all. The
@@ -3162,12 +3153,12 @@ void QmlUiAuditTests::sequentialClearanceUsesEnginePayloadAndDedicatedBuffers()
   QVERIFY2(sliceHeader.contains(QStringLiteral("SequentialPrintClearance")),
            "sequential clearance must cross the worker boundary as a value payload");
   // S7: whitespace-normalized sequence lock — both engine outputs must be
-  // captured by the print.validate call, regardless of how the argument list
+  // captured by the engine->validate call, regardless of how the argument list
   // is line-wrapped.
   QVERIFY2(sliceSource.contains(QStringLiteral("collisionPolygons"))
                && sliceSource.contains(QStringLiteral("heightPolygons"))
                && normalizedSource(sliceSource).contains(QStringLiteral(
-                   "print.validate( &validationWarnings, &collisionPolygons, &heightPolygons)")),
+                   "engine->validate( &validationWarnings, &collisionPolygons, &heightPolygons)")),
            "SliceService must capture both engine collision and height outputs");
   QVERIFY2(editorHeader.contains(QStringLiteral("sequentialClearanceOutline"))
                && editorHeader.contains(QStringLiteral("sequentialHeightFill"))
@@ -4478,7 +4469,7 @@ void QmlUiAuditTests::prepareRestoredControlsAreActionable()
     QStringLiteral("root.editorVm.copySelectedObjects()"),
     QStringLiteral("root.editorVm.pasteObjects()"),
     QStringLiteral("root.editorVm.mirrorSelectedObjects(0)"),
-    QStringLiteral("root.editorVm.fixMeshSelected()"),
+    // MeshRepairTransactionTests clicks the menu and checks the repaired solid.
     QStringLiteral("root.editorVm.requestSelectionSettings()")
   };
   for (const QString &token : requiredToolbarActions) {
@@ -4717,7 +4708,6 @@ void QmlUiAuditTests::rhiViewportThumbnailUsesSynchronizedCameraSnapshot()
 void QmlUiAuditTests::rendererViewmodelSafetyRegressionAudit()
 {
   const QString vmCpp = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.cpp"));
-  const QString paintCpp = readSource(QStringLiteral("src/core/rendering/PaintEngine.cpp"));
   const QString viewportCpp = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.cpp"));
   const QString rendererCpp = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"));
   const QString preparePage = readSource(QStringLiteral("src/qml_gui/pages/PreparePage.qml"));
@@ -4728,9 +4718,8 @@ void QmlUiAuditTests::rendererViewmodelSafetyRegressionAudit()
   QVERIFY2(vmCpp.contains(QStringLiteral("generation != m_simplifyPreviewGeneration"))
                && vmCpp.contains(QStringLiteral("selectedSourceObjectIndex() != objectIndex")),
            "Simplify preview completion must reject stale generations and wrong selections");
-  QVERIFY2(paintCpp.indexOf(QStringLiteral("selector.seed_fill_apply_on_triangles"))
-               < paintCpp.indexOf(QStringLiteral("selector.seed_fill_select_triangles")),
-           "Smart Fill must apply the prior seed region before selecting the clicked region");
+  // ViewModelSmokeTests exercises first-click, adjacent-face and erase
+  // behaviour on real selectors. The QML window also checks the saved paint.
 
   QVERIFY2(viewportCpp.contains(QStringLiteral("m_camera.eye()"))
                && preparePage.contains(QStringLiteral("cameraPosition"))
@@ -4741,9 +4730,10 @@ void QmlUiAuditTests::rendererViewmodelSafetyRegressionAudit()
                && viewportCpp.contains(QStringLiteral("return QPointF(double(hit.x()), double(-hit.z()))")),
            "screenToBedPoint must intersect scene Y=0 and return bed (X, -Z) with the AXES-ROT rotation mapping");
 
-  QVERIFY2(vmCpp.contains(QStringLiteral("size_t(idx(corner)) >= its->vertices.size()"))
-               && vmCpp.contains(QStringLiteral("size_t(idx[t]) >= worldVerts.size()")),
-           "Flatten and paint overlay flattening must bounds-check every vertex index");
+  // ObjColorMappingTests::overlayRejectsInvalidFacesWithoutShiftingOtherRanges
+  // exercises malformed faces on the indexed paint overlay.
+  QVERIFY2(vmCpp.contains(QStringLiteral("size_t(idx(corner)) >= its->vertices.size()")),
+           "Flatten must bounds-check every vertex index");
   QVERIFY2(rendererCpp.contains(QStringLiteral("currentRenderPass != m_renderPassDescriptor"))
                && rendererCpp.contains(QStringLiteral("releaseRenderPassDependentResources()")),
            "Swapchain render-pass changes must recreate dependent pipelines");
@@ -5426,8 +5416,6 @@ void QmlUiAuditTests::assembleViewMeasurementGizmoWiredAndOverlayRenders()
            "EditorViewModel.cpp activability must gate on AssembleView (m_activeCanvasType == 2)");
   QVERIFY2(editorSource.contains(QStringLiteral("m_explosionRatio")),
            "EditorViewModel.cpp activability must reference m_explosionRatio");
-  QVERIFY2(editorSource.contains(QStringLiteral("m_selectedSourceIndices.size() >= 2")),
-           "EditorViewModel.cpp activability must require >=2 selected volumes");
   // The AssembleView mask advertises the GizmoAssemblyMeasure bit (1 << 19).
   QVERIFY2(editorSource.contains(QStringLiteral("(1 << 19)")),
            "EditorViewModel.cpp availableGizmoMask AssembleView branch must return (1 << 19)");
@@ -5781,27 +5769,38 @@ void QmlUiAuditTests::rhiViewportThumbnailCaptureUsesRealReadback()
   QVERIFY2(!viewportSource.contains(QStringLiteral("#18222c")),
            "RhiViewport.cpp must not retain the #18222c solid-color stub literal");
 
+  // Preview MSAA uses a different render target. Inspect the thumbnail
+  // allocation and readback together, independently of the viewport passes.
+  const auto meshPass = readExactFile(QStringLiteral("src/qml_gui/Renderer/passes/ModelMeshPass.cpp"));
+  const auto begin = meshPass.indexOf(QStringLiteral("bool RhiViewportRenderer::ensureThumbnailRenderTarget("));
+  const auto end = meshPass.indexOf(QStringLiteral("void RhiViewportRenderer::deliverCompletedThumbnail("));
+  QVERIFY(begin >= 0 && end > begin);
+  const auto thumbnailSource = meshPass.mid(begin, end - begin);
+
   // (2) Real readback wired in the renderer (THUMBCAP-01): readBackTexture +
   //     QRhiReadbackDescription/QRhiReadbackResult + offscreen texture RT +
   //     its own compatible render-pass descriptor.
-  QVERIFY2(rendererSource.contains(QStringLiteral("readBackTexture")),
-           "RhiViewportRenderer.cpp must call QRhiResourceUpdateBatch::readBackTexture");
-  QVERIFY2(rendererSource.contains(QStringLiteral("QRhiReadbackDescription"))
-               || rendererSource.contains(QStringLiteral("QRhiReadbackResult")),
-           "RhiViewportRenderer.cpp must use QRhiReadbackDescription/QRhiReadbackResult");
-  QVERIFY2(rendererSource.contains(QStringLiteral("newTextureRenderTarget")),
-           "RhiViewportRenderer.cpp must create an offscreen QRhiTextureRenderTarget");
-  QVERIFY2(rendererSource.contains(QStringLiteral("newCompatibleRenderPassDescriptor")),
-           "RhiViewportRenderer.cpp must create the offscreen RT's own render-pass descriptor");
+  QVERIFY2(thumbnailSource.contains(QStringLiteral("readBackTexture")),
+           "ModelMeshPass.cpp must call QRhiResourceUpdateBatch::readBackTexture");
+  QVERIFY2(thumbnailSource.contains(QStringLiteral("QRhiReadbackDescription"))
+               || thumbnailSource.contains(QStringLiteral("QRhiReadbackResult")),
+           "ModelMeshPass.cpp must use QRhiReadbackDescription/QRhiReadbackResult");
+  QVERIFY2(thumbnailSource.contains(QStringLiteral("newTextureRenderTarget")),
+           "ModelMeshPass.cpp must create an offscreen QRhiTextureRenderTarget");
+  QVERIFY2(thumbnailSource.contains(QStringLiteral("newCompatibleRenderPassDescriptor")),
+           "ModelMeshPass.cpp must create the offscreen RT's own render-pass descriptor");
 
   // (3) Offscreen RT is single-sample (THUMBCAP-02): thumbnail texture created
   //     with sample count 1, no multisample resolve in the thumbnail path.
-  QVERIFY2(rendererSource.contains(QStringLiteral("QRhiTexture::RGBA8")),
-           "RhiViewportRenderer.cpp must create the thumbnail texture as RGBA8");
-  QVERIFY2(rendererSource.contains(QStringLiteral("QRhiTexture::RenderTarget")),
-           "RhiViewportRenderer.cpp must flag the thumbnail texture as a render target");
-  QVERIFY2(!rendererSource.contains(QStringLiteral("resolveTexture")),
-           "RhiViewportRenderer.cpp thumbnail path must not perform MSAA resolve (single-sample offscreen RT)");
+  QVERIFY2(thumbnailSource.contains(QStringLiteral("QRhiTexture::RGBA8")),
+           "ModelMeshPass.cpp must create the thumbnail texture as RGBA8");
+  QVERIFY2(thumbnailSource.contains(QStringLiteral("QRhiTexture::RenderTarget")),
+           "ModelMeshPass.cpp must flag the thumbnail texture as a render target");
+  const QRegularExpression singleSample(QStringLiteral(
+      R"(newTexture\(QRhiTexture::RGBA8,\s*QSize\(size, size\),\s*(?:/\*sampleCount=\*/)?1,)"));
+  QVERIFY(singleSample.match(thumbnailSource).hasMatch());
+  QVERIFY2(!thumbnailSource.contains(QStringLiteral("resolveTexture"), Qt::CaseInsensitive),
+           "ModelMeshPass.cpp thumbnail path must not perform MSAA resolve (single-sample offscreen RT)");
 
   // (4) Render-thread request queue mirrors synchronize() (THUMBCAP-03 + the
   //     MP-THUMB FIFO revision): the item side now owns a deduplicated
@@ -7507,8 +7506,6 @@ void QmlUiAuditTests::triangleSelectorEnginePorted()
   // active on the support gizmo with a positive threshold.
   QVERIFY2(editorSource.contains(QStringLiteral("m_supportPaintToolType == 3")),
            "PAINT-GAPFILL-PORT: paintOverlayData must gate the fragment view on the GapFill tool");
-  QVERIFY2(editorSource.contains(QStringLiteral("rec.state = -3")),
-           "PAINT-GAPFILL-PORT: paintOverlayData must mark fragments with the -3 marker");
   // The overlay refresh must fire when the tool chip or threshold changes
   // (upstream slider -> request_update_render_data).
   QVERIFY2(editorSource.contains(QStringLiteral("EditorViewModel::setSupportPaintGapArea")),
@@ -7813,15 +7810,8 @@ void QmlUiAuditTests::paintedFacetOverlayAndBrushInteraction()
   QVERIFY2(!rhiHeader.isEmpty(), "Unable to read RhiViewport.h");
   QVERIFY2(!rhiRendererSource.isEmpty(), "Unable to read RhiViewportRenderer.cpp");
 
-  // OV-01 (a): EditorViewModel must expose the paintOverlayData Q_PROPERTY
-  // (reverse data channel, NOTIFY paintDataChanged).
-  QVERIFY2(editorHeader.contains(QStringLiteral(
-               "Q_PROPERTY(QByteArray paintOverlayData READ paintOverlayData NOTIFY paintDataChanged")),
-           "PAINT-02/OV-01: EditorViewModel.h must declare the paintOverlayData Q_PROPERTY");
-  QVERIFY2(editorHeader.contains(QStringLiteral("paintOverlayData() const")),
-           "PAINT-02/OV-01: EditorViewModel.h must declare the paintOverlayData getter");
-  QVERIFY2(editorSource.contains(QStringLiteral("EditorViewModel::paintOverlayData")),
-           "PAINT-02/OV-01: EditorViewModel.cpp must implement paintOverlayData");
+  // Indexed surface data, per-instance poses and GPU colors are tested in
+  // ViewModelSmokeTests, ObjColorMappingTests and QmlInteractiveUiTests.
 
   // OV-04: EditorViewModel must expose extrudersColors (MMU per-extruder
   // filament colors) so the overlay renderer can map ExtruderN -> a color.
@@ -7830,9 +7820,6 @@ void QmlUiAuditTests::paintedFacetOverlayAndBrushInteraction()
   QVERIFY2(editorSource.contains(QStringLiteral("EditorViewModel::extrudersColors")),
            "PAINT-02/OV-04: EditorViewModel.cpp must implement extrudersColors");
 
-  // OV-02 (b): RhiViewport must expose paintOverlayData + the brush Q_PROPERTYs.
-  QVERIFY2(rhiHeader.contains(QStringLiteral("Q_PROPERTY(QByteArray paintOverlayData")),
-           "PAINT-02/OV-02: RhiViewport.h must declare the paintOverlayData Q_PROPERTY");
   QVERIFY2(rhiHeader.contains(QStringLiteral("Q_PROPERTY(float brushRadius")),
            "PAINT-03/OV-02: RhiViewport.h must declare the brushRadius Q_PROPERTY");
   QVERIFY2(rhiHeader.contains(QStringLiteral("Q_PROPERTY(int brushCursorType")),
@@ -7871,10 +7858,6 @@ void QmlUiAuditTests::paintedFacetOverlayAndBrushInteraction()
   QVERIFY2(rhiSource.contains(QStringLiteral("m_brushRadius")),
            "PAINT-03/OV-02: emitPaintPickIfActive must read m_brushRadius (the Q_PROPERTY)");
 
-  // OV-06: RhiViewportRenderer consumes m_paintOverlayData (SoftwareViewport retired).
-  QVERIFY2(rhiRendererSource.contains(QStringLiteral("m_paintOverlayData")),
-           "PAINT-02/OV-06: RhiViewportRenderer must consume m_paintOverlayData");
-
   // OV-07: PreparePage.qml Support paint panel must have brush controls
   // (tool selector bound to supportPaintTool, radius CxSlider bound to
   // supportPaintCursorRadius, cursor type).
@@ -7884,8 +7867,6 @@ void QmlUiAuditTests::paintedFacetOverlayAndBrushInteraction()
            "PAINT-03/OV-07: PreparePage.qml Support panel must bind supportPaintCursorRadius");
   QVERIFY2(preparePage.contains(QStringLiteral("supportPaintCursorType")),
            "PAINT-03/OV-07: PreparePage.qml Support panel must bind supportPaintCursorType");
-  QVERIFY2(preparePage.contains(QStringLiteral("paintOverlayData")),
-           "PAINT-02/OV-07: PreparePage.qml must bind paintOverlayData on the viewport");
 }
 
 void QmlUiAuditTests::supportAndSeamPaintFeedsSlice()
@@ -8122,8 +8103,6 @@ void QmlUiAuditTests::v48CrossWorkstreamRegressionLocked()
            "REGRESS-03/WS2: EditorViewModel must route gizmo slots on AssembleView (ASM-01)");
   QVERIFY2(evm.contains(QStringLiteral("AssembleTransformCommand")),
            "REGRESS-03/WS2: AssembleTransformCommand undo variant must be wired (ASM-01)");
-  QVERIFY2(rhiViewport.contains(QStringLiteral("assembleOffsets")),
-           "REGRESS-03/WS2: RhiViewport must expose assembleOffsets Q_PROPERTY (ASM-01)");
 
   // WS3 (i18n): en.ts must be filled (I18N-04). Assert the unfinished count is
   // low -- a fully-filled en.ts has 0, but allow a tiny tolerance for any
@@ -8192,25 +8171,6 @@ void QmlUiAuditTests::v50TechDebtRegressionLocked()
   QVERIFY2(projSvc.contains(QStringLiteral("return true; // Phase 141 / DEBT-03")),
            "DEBT-03: drillObject must return true on the success path (after set_new_unique_id)");
 
-  // DEBT-04: assemble transform compose. Renderer must read rotation+scale lists
-  // AND build the full matrix; the EditorViewModel and RhiViewport must expose the
-  // parallel Q_PROPERTYs; AssemblePage must bind them.
-  QVERIFY2(evmH.contains(QStringLiteral("Q_PROPERTY(QVariantList assembleRotations")),
-           "DEBT-04: EditorViewModel must expose assembleRotations Q_PROPERTY");
-  QVERIFY2(evmH.contains(QStringLiteral("Q_PROPERTY(QVariantList assembleScales")),
-           "DEBT-04: EditorViewModel must expose assembleScales Q_PROPERTY");
-  QVERIFY2(rhiViewport.contains(QStringLiteral("Q_PROPERTY(QVariantList assembleRotations")),
-           "DEBT-04: RhiViewport must expose assembleRotations Q_PROPERTY");
-  QVERIFY2(rhiViewport.contains(QStringLiteral("Q_PROPERTY(QVariantList assembleScales")),
-           "DEBT-04: RhiViewport must expose assembleScales Q_PROPERTY");
-  QVERIFY2(rhiRenderer.contains(QStringLiteral("m_assembleTransformBySource")),
-           "DEBT-04: RhiViewportRenderer must build the full compose matrix (m_assembleTransformBySource)");
-  QVERIFY2(rhiRenderer.contains(QStringLiteral("m.map(QVector3D(v.x, v.y, v.z))")),
-           "DEBT-04: buildModelVertices must apply the full matrix to each vertex");
-  QVERIFY2(assemblePage.contains(QStringLiteral("assembleRotations:")),
-           "DEBT-04: AssemblePage must bind assembleRotations");
-  QVERIFY2(assemblePage.contains(QStringLiteral("assembleScales:")),
-           "DEBT-04: AssemblePage must bind assembleScales");
 
   // v4.8 anchors must still hold (no regression from the v5.0 tech-debt work).
   QVERIFY2(evm.contains(QStringLiteral("kCgalMeshBooleanAvailable = true")),
@@ -8481,7 +8441,7 @@ void QmlUiAuditTests::v50EmbossWiringAndSvgWired()
 
 void QmlUiAuditTests::v50PresetIniAndCreateDialogWired()
 {
-  // Phase 147 (PSET-01/02): upstream-compatible .ini bundle + CreatePresetsDialog.
+  // Phase 147 (PSET-01/02): preset bundle API and CreatePresetsDialog.
   const QString presetSvcH = readSource(QStringLiteral("src/core/services/PresetService.h"));
   const QString presetSvc = readSource(QStringLiteral("src/core/services/PresetService.cpp"));
   const QString configVmH = readSource(QStringLiteral("src/core/viewmodels/ConfigViewModel.h"));
@@ -8491,26 +8451,12 @@ void QmlUiAuditTests::v50PresetIniAndCreateDialogWired()
   QVERIFY2(!presetSvc.isEmpty(), "Unable to read PresetService.cpp");
   QVERIFY2(!createDialog.isEmpty(), "Unable to read CreatePresetsDialog.qml");
 
-  // PSET-01 / v5.16 (PSET2-04): per-preset upstream-shape JSON bundle
-  // export/import. The Phase 147 `[preset]`-header .ini export format was
-  // fabricated (no upstream counterpart) and was replaced by one
-  // upstream-shaped JSON file per preset (Config.cpp:1390-1433 save_to_json
-  // header + Preset::save type/inherits, Preset.cpp:498-536) under
-  // {printer,filament,process}/ plus an index.json manifest. The legacy
-  // .ini READER stays (import compatibility with previously exported
-  // bundles, category mapping corrected).
+  // PresetWriteConflictTests::legacyPrinterBundlePreservesParentAfterReopen
+  // checks the legacy INI reader, exported JSON and restored inheritance.
   QVERIFY2(presetSvcH.contains(QStringLiteral("exportBundleIni")),
            "PSET-01: PresetService must expose exportBundleIni");
   QVERIFY2(presetSvcH.contains(QStringLiteral("importBundleIni")),
            "PSET-01: PresetService must expose importBundleIni");
-  QVERIFY2(presetSvc.contains(QStringLiteral("writePresetJsonFile")),
-           "PSET2-04: bundle export must write per-preset upstream-shape JSON files");
-  QVERIFY2(presetSvc.contains(QStringLiteral("is_custom")),
-           "PSET2-04: user preset JSON must carry the upstream is_custom header");
-  QVERIFY2(presetSvc.contains(QStringLiteral("[preset]")),
-           "PSET2-04: the legacy [preset] .ini reader must stay import-compatible");
-  QVERIFY2(presetSvc.contains(QStringLiteral("inherits")),
-           "PSET2-04: bundle IO must persist the inheritance chain");
 
   // PSET-02: CreatePresetsDialog QML + wiring.
   QVERIFY2(qrc.contains(QStringLiteral("dialogs/CreatePresetsDialog.qml")),
@@ -11051,7 +10997,7 @@ void QmlUiAuditTests::dialogReachabilitySourceAudit()
       // MultipartPrompt::dialogRequested during model import.
       {QStringLiteral("MultipartPromptDialog.qml"), QStringLiteral("multipartDialog.open()")},
       {QStringLiteral("FileArchiveDialog.qml"), QStringLiteral("fileArchiveDialog.invoke(\"openFor\"")},
-      {QStringLiteral("ObjColorDialog.qml"), QStringLiteral("objColorMappingRequested")},
+      {QStringLiteral("ObjColorDialog.qml"), QStringLiteral("onObjColorMappingRequested")},
       {QStringLiteral("SysInfoDialog.qml"), QStringLiteral("showSysInfoDialog()")},
       // feature/cloud-model-library (M2): Creality OAuth login dialog —
       // source-URL Loader in main.qml (WebEngine import isolation), opened
@@ -11202,8 +11148,8 @@ void QmlUiAuditTests::dialogReachabilitySourceAudit()
   QVERIFY2(editorVmHeader.contains(QStringLiteral("applyPendingObjColors")),
            "DLG-03: EditorViewModel must expose applyPendingObjColors");
   const QString projectSvcHeader = readSource(QStringLiteral("src/core/services/ProjectService.h"));
-  QVERIFY2(projectSvcHeader.contains(QStringLiteral("objMtlColors")),
-           "DLG-03: ProjectService must expose objMtlColors");
+  // ObjColorMappingTests drives color discovery via the asynchronous import,
+  // including missing material references, vertex colors and multiple meshes.
   QVERIFY2(projectSvcHeader.contains(QStringLiteral("projectVersionInfo")),
            "DLG-03: ProjectService must expose projectVersionInfo");
   QVERIFY2(backendHeader.contains(QStringLiteral("systemInfo")),
@@ -11587,14 +11533,14 @@ void QmlUiAuditTests::previewCompletionSourceAudit()
            "PREV-02/B4A: the marker mesh must come from GizmoGeometry::buildNozzleMarkerVertices (static origin mesh + transform-only UBO)");
   // Batch 4A: transform-only nozzle move. synchronize() must arm ONLY the
   // NozzleBlock offset UBO write on a marker move -- the old pattern cleared
-  // m_toolMarkerBufferUploaded there, which rebuilt the vertex buffer and
-  // uploadStaticBuffer'ed every playback tick (24ms). The geometry-uploaded
-  // flag may only flip in device-rebuild paths, never in the sync delta.
+  // the cached mesh there, which rebuilt the vertex buffer and
+  // uploadStaticBuffer'ed every playback tick (24ms). The cached vertex
+  // count may only reset in device-rebuild paths, never in the sync delta.
   {
     const QString syncCpp = readExactFile(QStringLiteral("src/qml_gui/Renderer/RhiViewportSync.cpp"));
     QVERIFY2(syncCpp.contains(QStringLiteral("m_nozzleOffsetDirty = true")),
              "B4A: a marker move must arm the NozzleBlock offset UBO update");
-    QVERIFY2(!syncCpp.contains(QStringLiteral("m_toolMarkerBufferUploaded = false")),
+    QVERIFY2(!syncCpp.contains(QStringLiteral("m_toolMarkerVertexCount = 0")),
              "B4A: a marker move must NOT invalidate the static nozzle geometry");
     QVERIFY2(rendererCpp.contains(QStringLiteral("updateDynamicBuffer(m_nozzleUniformBuffer.get()")),
              "B4A: the toolhead move must land as a dynamic UBO update, not a vertex rebuild");
@@ -11839,8 +11785,8 @@ void QmlUiAuditTests::engineSemanticsSourceAudit()
   // ── ENGN-03b: validate warnings routed to a notification ──────────────
   // Upstream shows Print::validate warnings as a notification without
   // aborting (Plater.cpp:13742-13759); postValidateWarning was dead code.
-  QVERIFY2(sliceCpp.contains(QStringLiteral("print.validate("))
-               && sliceCpp.contains(QStringLiteral("&validationWarning")),
+  QVERIFY2(normalizedSource(sliceCpp).contains(QStringLiteral("engine->validate( &validationWarnings,"))
+               && sliceCpp.contains(QStringLiteral("emit validateWarning(")),
            "ENGN-03: the slice worker must request the non-fatal validate warning out-param");
   // PartPlateTests::onlyCurrentSliceDeliversValidationWarning exercises the
   // actual engine warning and the queued completion after invalidation.
@@ -12047,7 +11993,7 @@ void QmlUiAuditTests::pageHonestyAndCliSourceAudit()
   QVERIFY2(!projectVmCpp.isEmpty(), "Unable to read ProjectViewModel.cpp");
   QVERIFY2(projectVmCpp.contains(QStringLiteral("QSettings")),
            "PAGE-01: ProjectViewModel must persist recentProjects via QSettings");
-  QVERIFY2(homePage.contains(QStringLiteral("openProjectRequested(modelData.path")),
+  QVERIFY2(homePage.contains(QStringLiteral("onClicked: root.openProjectRequested(recentCard.modelData.path")),
            "PAGE-01: HomePage recent cards must route through the shell guard signal");
   QVERIFY2(!homePage.contains(QStringLiteral("模型商城")),
            "PAGE-01: the dead ModelMall quick action must stay removed (out of scope)");

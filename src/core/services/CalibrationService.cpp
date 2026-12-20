@@ -1331,13 +1331,23 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
         ? towerModelQrcPathForMode(mode, m_flowRatePass, range.testModel) : overhangAsset;
     const bool needsIsolatedGeometry = mode == kCalibModePA_Pattern || !towerQrc.isEmpty();
     const bool flow = mode == kCalibModeFlowRate;
+    // As in the editor, a packer may still be reading the current output.
+    // An unaccepted request must leave its source and document alone.
+    const auto projectBusy = [this] {
+        return m_projectService && (m_projectService->loadInFlight() || m_projectService->isSaving()
+            || m_projectService->isExportingGcode3mf() || m_projectService->isExportingProject3mf());
+    };
     // Mutable: a PA pattern retry whose re-planned split no longer matches
     // the owned scene topology discards the scene and rebuilds below.
     bool owned = needsIsolatedGeometry && ownsCalibrationModel(mode);
     // Flow passes deliberately reload their coupon set. Other modes can
     // retry on the unmodified source because slicing transforms only a clone.
     bool reuse = owned && !flow && m_model.asset == towerQrc;
-    if (needsIsolatedGeometry && m_projectService && m_projectService->modelCount() > 0 && !owned) {
+    if (needsIsolatedGeometry && m_projectService
+        && (projectBusy()
+            || (!owned && (m_projectService->modelCount() > 0 || m_projectService->hasPlateEdits()
+                           || !m_projectService->currentProjectPath().isEmpty()
+                           || !m_projectService->sourceFilePath().isEmpty())))) {
         // Upstream starts these jobs in a new calibration project. Until OWzx
         // owns an isolated model context, fail closed instead of replacing or
         // mutating the user's live workspace.
@@ -1357,9 +1367,19 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
         return;
     }
 
+    // Reject busy slice/export before mutating run state or clearing results.
+    if (m_sliceService && (m_sliceService->slicing() || m_sliceService->exportBusy())) {
+        qWarning("[Calib] slice or export is busy; live work preserved");
+        emit calibrationFinished(false);
+        return;
+    }
+
     auto calibType = range;
     const quint64 serial = ++m_runSerial;
+    const auto currentRun = [this, serial] { return m_isRunning && serial == m_runSerial; };
     m_sliceGeneration = 0;
+    m_runPlates.clear();
+    m_runPatternPlan = {};
     m_material = material;
     if (!material.name.isEmpty()) history.filamentId = material.name;
     history.setNozzleDiameter(material.merged.value(QStringLiteral("nozzle_diameter")));
@@ -1369,12 +1389,26 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
     m_currentStepIndex = flow ? flowPassStep(m_calibTypes[itemIndex], m_flowRatePass, false) : 0;
     m_isRunning = true;
 
+    // Pattern planning can fail before beginSlice. Retire the owned sweep
+    // before any observer can export it as the new run. Tower replacements
+    // keep their current document until the asynchronous import commits.
+    if (mode == kCalibModePA_Pattern && owned && m_sliceService) {
+        m_sliceService->clearResults();
+        if (!currentRun())
+            return;
+    }
     setStatus(itemIndex, CalibrationStatus::InProgress);
+    if (!currentRun())
+        return;
     emit isRunningChanged();
+    if (!currentRun())
+        return;
     emit progressChanged();
+    if (!currentRun())
+        return;
     emit stepChanged();
 
-    if (!m_isRunning || serial != m_runSerial)
+    if (!currentRun())
         return;
     bool dispatchedRealSlice = false;
     // v2.7 P1: real calibration via SliceService (path B, mirrors upstream CalibUtils::send_to_print).
@@ -1395,10 +1429,10 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
             emit calibrationSliceRequested(calibType.calibMode, calibType.calibStart, calibType.calibEnd,
                                            calibType.calibStep, calibType.printNumbers, projectName);
 
-            if (!m_isRunning || serial != m_runSerial)
+            if (!currentRun())
                 return;
-            if (owned && (!ownsCalibrationModel(mode) || m_projectService->loading()
-                          || m_projectService->isSaving())) {
+            if (m_sliceService->slicing() || m_sliceService->exportBusy()
+                || (needsIsolatedGeometry && projectBusy()) || (owned && !ownsCalibrationModel(mode))) {
                 onSliceFailed(QStringLiteral("Calibration project changed"));
                 return;
             }
@@ -1406,7 +1440,7 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
             // The pattern plans on EVERY start - fresh or retry. The
             // assignment must always match the current combination, and the
             // same stable plan travels to every plate's slice job.
-            if (mode == kCalibModePA_Pattern && m_sliceService) {
+            if (mode == kCalibModePA_Pattern) {
                 Slic3r::Calib_Params sweep;
                 sweep.mode = Slic3r::CalibMode::Calib_PA_Pattern;
                 sweep.start = calibType.calibStart;
@@ -1428,25 +1462,24 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
                     disconnect(m_modelEdited);
                     m_model = {};
                     m_projectService->clearProject();
+                    if (!currentRun())
+                        return;
                     owned = false;
                     reuse = false;
                 }
-            } else if (mode == kCalibModePA_Pattern) {
-                m_runPatternPlan = {};
             }
             // The pattern needs a printable handle. The slice overlay sizes
             // and positions it using the resolved nozzle, process and bed.
             if (mode == kCalibModePA_Pattern && !reuse) {
-                if (!m_projectService || m_projectService->loading() || m_projectService->isSaving()
+                if (!m_projectService || projectBusy()
                     || m_projectService->modelCount() || !m_projectService->currentProjectPath().isEmpty()
-                    || m_projectService->plateCount() > 1 || m_sliceService->slicing()
+                    || !m_projectService->sourceFilePath().isEmpty() || m_projectService->hasPlateEdits()
+                    || m_sliceService->slicing()
                     || m_sliceService->exportBusy()) {
                     onSliceFailed(QStringLiteral("PA pattern requires an empty, idle project"));
                     return;
                 }
-                if (serial != m_runSerial)
-                    return;
-                const int patternPlates = m_runPatternPlan.plates > 0 ? m_runPatternPlan.plates : 1;
+                const int patternPlates = m_runPatternPlan.plates;
                 // Build the whole scene, then record it. Any failure restores
                 // the pristine pre-creation workspace: a half-built
                 // calibration scene never survives a failed start.
@@ -1472,7 +1505,7 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
                 }
                 m_projectService->setCurrentPlateIndex(0);
                 rememberCalibrationModel(mode, {}, {});
-                if (!m_isRunning)
+                if (!currentRun())
                     return;
             }
 
@@ -1532,43 +1565,28 @@ void CalibrationService::startWithMaterial(int itemIndex, const OWzx::Calibratio
                     onSliceFailed(QStringLiteral("Calibration slice unavailable"));
                     return;
                 }
+                // Validate the entire sweep before arming one-shot parameters.
+                // A rejected dispatch must not leak them into an ordinary slice.
+                if (mode == kCalibModePA_Pattern) {
+                    if (!ownsCalibrationModel(mode) || projectBusy()
+                        || m_projectService->plateCount() != m_runPatternPlan.plates) {
+                        onSliceFailed(QStringLiteral("Calibration project changed"));
+                        return;
+                    }
+                    if (m_runPatternPlan.plates > 1)
+                        for (int plate = 0; plate < m_runPatternPlan.plates; ++plate)
+                            m_runPlates.append(plate);
+                }
                 m_sliceService->setCalibParams(calibType.calibMode, calibType.calibStart, calibType.calibEnd,
                                                calibType.calibStep, calibType.printNumbers, testModel,
                                                calibType.freqStartX, calibType.freqEndX,
                                                calibType.freqStartY, calibType.freqEndY,
                                                calibType.shaperType, calibType.nozzleBasedResize, vfaLayerHeight,
                                                pattern.speeds, pattern.accelerations);
-                // A PA pattern run spanning several plates slices them all in
-                // one request (upstream slices every plate; results stay
-                // numbered per plate for preview and export). The dispatched
-                // plate list comes from the run's plan, re-verified against
-                // the live scene topology at dispatch time; single-plate runs
-                // keep the legacy startCurrentPlate dispatch untouched.
-                if (mode == kCalibModePA_Pattern && m_projectService && !m_projectService->loading()) {
-                    const int expected = m_runPatternPlan.plates > 0 ? m_runPatternPlan.plates : 1;
-                    QList<int> runPlates;
-                    if (m_projectService->plateCount() == expected) {
-                        for (int plate = 0; plate < expected; ++plate)
-                            runPlates.append(plate);
-                    }
-                    if (runPlates.size() > 1) {
-                        m_runPlates = runPlates;
-                        startCalibrationSlice(runPlates);
-                    } else if (runPlates.size() == 1) {
-                        m_runPlates.clear();
-                        startCalibrationSlice();
-                    } else {
-                        // Scene topology diverged from the plan between
-                        // creation and dispatch: fail closed instead of
-                        // slicing a mis-assigned subset.
-                        onSliceFailed(QStringLiteral("Calibration project changed"));
-                        return;
-                    }
-                } else {
-                    m_runPlates.clear();
-                    m_runPatternPlan = {};
+                if (m_runPlates.isEmpty())
                     startCalibrationSlice();
-                }
+                else
+                    startCalibrationSlice(m_runPlates);
                 dispatchedRealSlice = true;
                 qDebug("[Calib] calib slice dispatched: mode=%d start=%.3f end=%.3f step=%.4f",
                        calibType.calibMode, calibType.calibStart, calibType.calibEnd, calibType.calibStep);
@@ -1592,30 +1610,31 @@ void CalibrationService::cancelCalibration()
 {
     if (!m_isRunning) return;
     m_timer->stop();
+    const auto serial = m_runSerial;
     const bool cancelSlice = ownsSlice() && m_sliceService->slicing();
+    const bool cancelLoad = m_pendingCalibTowerLoad && m_projectService;
+    // Settle all fields before a direct listener can retry. The one-shot
+    // load callback can still record an already committed source.
+    m_pendingCalibTowerLoad = false;
     m_isRunning = false;
     m_sliceGeneration = 0;
+    m_progress = 0;
+    m_currentStepIndex = -1;
     m_runPlates.clear();
     m_runPatternPlan = {};
     if (cancelSlice)
         m_sliceService->cancelSlice();
-
-    // Disarm dispatch first. The one-shot completion still records an
-    // already committed calibration model, but cannot start the cancelled run.
-    const bool cancelLoad = m_pendingCalibTowerLoad && m_projectService;
-    m_pendingCalibTowerLoad = false;
     if (cancelLoad)
         m_projectService->cancelCalibrationLoad();
 
-    // Revert to NotStarted on cancel
-    if (m_currentItem >= 0)
+    if (serial == m_runSerial && m_currentItem >= 0)
         setStatus(m_currentItem, CalibrationStatus::NotStarted);
-
-    m_progress = 0;
-    m_currentStepIndex = -1;
-    emit isRunningChanged();
-    emit progressChanged();
-    emit stepChanged();
+    if (serial == m_runSerial)
+        emit isRunningChanged();
+    if (serial == m_runSerial)
+        emit progressChanged();
+    if (serial == m_runSerial)
+        emit stepChanged();
 }
 
 void CalibrationService::goToStep(int stepIndex)
@@ -1985,8 +2004,11 @@ void CalibrationService::onSliceProgressUpdated(int percent, const QString &labe
 {
     Q_UNUSED(label);
     if (!m_isRunning || (m_sliceService && !ownsSlice())) return;
+    const auto serial = m_runSerial;
     m_progress = qBound(0, percent, 100);
     emit progressChanged();
+    if (!m_isRunning || serial != m_runSerial)
+        return;
 
     // Advance wizard step based on progress
     if (m_currentItem >= 0 && m_currentItem < m_calibTypes.size()) {
@@ -2006,8 +2028,10 @@ void CalibrationService::onSliceFinished(const QString &estimatedTime)
 {
     Q_UNUSED(estimatedTime);
     if (!m_isRunning || (m_sliceService && !ownsSlice())) return;
+    const auto serial = m_runSerial;
     m_progress = 100;
     m_isRunning = false;
+    m_sliceGeneration = 0;
     m_timer->stop();
     m_runPlates.clear();
     m_runPatternPlan = {};
@@ -2017,13 +2041,20 @@ void CalibrationService::onSliceFinished(const QString &estimatedTime)
         m_currentStepIndex = type.calibMode == kCalibModeFlowRate
             ? flowPassStep(type, m_flowRatePass, true) : type.steps.size() - 1;
         setStatus(m_currentItem, CalibrationStatus::Completed);
+        // A direct status listener can already have started another sweep,
+        // including one that failed synchronously during planning.
+        if (serial != m_runSerial)
+            return;
         emit stepChanged();
-
+        if (serial != m_runSerial)
+            return;
         recordRunGuidance();
     }
 
-    emit isRunningChanged();
-    emit calibrationFinished(true);
+    if (serial == m_runSerial)
+        emit isRunningChanged();
+    if (serial == m_runSerial)
+        emit calibrationFinished(true);
 }
 
 // v2.8 W7: slice failed callback
@@ -2032,16 +2063,27 @@ void CalibrationService::onSliceFailed(const QString &message)
     Q_UNUSED(message);
     if (!m_isRunning || m_pendingCalibTowerLoad) return;
     m_isRunning = false;
+    m_sliceGeneration = 0;
+    m_progress = 0;
+    m_currentStepIndex = -1;
     m_timer->stop();
     m_runPlates.clear();
     m_runPatternPlan = {};
 
-    if (m_currentItem >= 0) {
+    const auto serial = m_runSerial;
+    if (m_currentItem >= 0)
         setStatus(m_currentItem, CalibrationStatus::Failed);
-    }
-
+    if (serial != m_runSerial)
+        return;
+    emit progressChanged();
+    if (serial != m_runSerial)
+        return;
+    emit stepChanged();
+    if (serial != m_runSerial)
+        return;
     emit isRunningChanged();
-    emit calibrationFinished(false);
+    if (serial == m_runSerial)
+        emit calibrationFinished(false);
 }
 
 void CalibrationService::setSliceService(SliceService *slice)
@@ -2069,16 +2111,9 @@ void CalibrationService::setSliceService(SliceService *slice)
                     if (ownsSlice())
                         onSliceFailed(message);
                 });
-        // PA pattern auto-split: one failed plate fails the whole run
-        // immediately - no half-published calibration. SliceService discards
-        // every result of the failed request, including plates that already
-        // finished, so no exportable half set survives.
-        connect(m_sliceService, &SliceService::plateSliceFailed,
-                this, [this](int plateIndex, const QString &message) {
-                    Q_UNUSED(plateIndex);
-                    if (ownsSlice() && !m_runPlates.isEmpty())
-                        onSliceFailed(message);
-                });
+        // A plate error is diagnostic. Settle only after the service releases
+        // the busy gate and accepts or discards the entire calibration batch.
+        // All-failed and cancelled batches use sliceFailed above.
         connect(m_sliceService, &SliceService::sliceAllCompleted,
                 this, [this](int succeeded, int failed) {
                     if (!m_isRunning || !ownsSlice() || m_runPlates.isEmpty())

@@ -20,14 +20,14 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QVariant>
 #include <QVariantList>
 #include <QVariantMap>
 
-#include <atomic>
 #include <functional>
-#include <memory>
 #include <vector>
 
 #include "core/services/CadParametricService.h"
@@ -46,6 +46,32 @@ class AmsMaterialsViewModel;
 
 namespace OWzx {
 
+// GUI-thread only. A false guard permanently revokes this particular call.
+// Check it before any deferred side effect, not just before reporting success.
+using ToolCallGuard = std::function<bool()>;
+
+class McpToolConfirmation final : public QObject {
+  Q_OBJECT
+ public:
+  void request(QObject *lifetime, const QString &tool, const QString &details,
+               std::function<void(bool)> respond);
+  // One live presenter must claim the request synchronously during requested().
+  Q_INVOKABLE bool claim(const QString &id, QObject *presenter);
+  Q_INVOKABLE void answer(const QString &id, bool allow, QObject *presenter);
+
+ signals:
+  void requested(const QString &id, const QString &tool, const QString &details);
+  void withdrawn(const QString &id);
+
+ private:
+  void finish(const QString &id, bool allow);
+  QString pendingId_;
+  QPointer<QObject> presenter_;
+  QMetaObject::Connection presenterExpired_;
+  QMetaObject::Connection expired_;
+  std::function<void(bool)> respond_;
+};
+
 /// UI actions the registry cannot reach from src/core. Implemented by the
 /// composition root; null in headless tests. Non-UI-provider methods carry
 /// default "unavailable" implementations so headless tests can keep using a
@@ -59,8 +85,13 @@ class AppToolUiProvider {
 
   // WYSIWYG extensions (P3/P5) — composition-root actions that live on
   // BackendContext rather than a src/core ViewModel. Default: unavailable.
-  virtual bool newProject() { return false; }
-  virtual bool openProject(const QString &path) { Q_UNUSED(path); return false; }
+  // After the document guard and the actual commit, or once on rejection.
+  // The path is the committed identity (empty for a new, untitled project).
+  using ProjectDone = std::function<void(bool, const QString &)>;
+  virtual void newProject(ProjectDone done, ToolCallGuard) { done(false, {}); }
+  virtual void openGcodePreview(const QString &, ProjectDone done, ToolCallGuard) { done(false, {}); }
+  virtual void openProject(const QString &, ProjectDone done, ToolCallGuard) { done(false, {}); }
+  virtual void saveProject(const QString &, ProjectDone done, ToolCallGuard) { done(false, {}); }
   virtual bool importConfigs(const QString &path) { Q_UNUSED(path); return false; }
   virtual QVariantMap systemInfo() const { return {}; }
   virtual void checkUpdates() {}
@@ -118,21 +149,16 @@ struct AppTool {
   QString name;
   QString description;
   QJsonObject inputSchema;  // JSON Schema "object" describing arguments.
-  bool destructive = false; // transport shows a confirmation card first
+  bool destructive = false; // Worst-case effect across argument variants.
   std::function<AppToolResult(const QJsonObject &args)> execute;
-  /// Optional non-blocking twin of execute(): when set, executeAsync()
-  /// prefers it over the synchronous path. Called on the GUI thread; must
-  /// invoke `done` exactly once — either synchronously (validation failures)
-  /// or later from the GUI thread after its background work completes.
-  /// NativeAiAgentRuntime uses this so slow tools (CAD sandbox subprocess)
-  /// never freeze the GUI thread; McpHttpServer keeps calling the
-  /// synchronous execute() unchanged.
+  // Report the terminal result once on the GUI thread, unless cancelled.
   std::function<void(const QJsonObject &args,
-                     std::function<void(AppToolResult)> done)>
+                     std::function<void(AppToolResult)> done, ToolCallGuard guard)>
       asyncHandler;
+  bool readOnly = false;
 };
 
-class AppToolRegistry final {
+class AppToolRegistry final : public QObject {
  public:
   AppToolRegistry(ProjectService *project, SliceService *slice,
                   ConfigViewModel *config, EditorViewModel *editor,
@@ -145,29 +171,26 @@ class AppToolRegistry final {
                   HomeViewModel *home = nullptr,
                   AmsMaterialsViewModel *ams = nullptr,
                   CadParametricService *cad = nullptr);
-  ~AppToolRegistry();
 
-  /// Liveness anchor for in-flight async tool completions: ~AppToolRegistry
-  /// flips it false so a CAD sandbox finishing after the registry died is
-  /// dropped instead of touching freed members (the inner completion runs on
-  /// the GUI thread via the service hop; the check is ordered before any
-  /// member access).
-  std::shared_ptr<std::atomic_bool> registryAliveFlag() const { return alive_; }
+  bool requiresConfirmation(const QString &name, const QJsonObject &args) const;
+  // Snapshot only the target of this action. Public details may be displayed,
+  // while the returned guard also checks private identity before dispatch.
+  ToolCallGuard approvalGuard(const QString &name, const QJsonObject &args, QJsonObject &details) const;
+  McpToolConfirmation *externalConfirmation() { return &externalConfirmation_; }
+
+  // Drop raw, disallowed preference arguments before history or UI publication.
+  static QJsonObject publicInput(const QString &name, const QJsonObject &args);
 
   /// MCP tools/list payload: [{name, description, inputSchema}].
   QJsonArray toolDefinitions() const;
 
-  /// Runs one tool by name. GUI thread only. Unknown name / bad args -> failure.
+  // Trusted invocations after authorization. Transport callers must use
+  // requiresConfirmation() or the external request gate below.
   AppToolResult execute(const QString &name, const QJsonObject &args);
-
-  /// Non-blocking dispatch used by NativeAiAgentRuntime: prefers the tool's
-  /// asyncHandler (background work off the GUI thread, `done` invoked once
-  /// back on the GUI thread) and falls back to the synchronous execute()
-  /// (inline `done`) for every tool without one — 100% backward compatible
-  /// with the MCP transport, which keeps calling execute() directly.
-  /// GUI thread only.
   void executeAsync(const QString &name, const QJsonObject &args,
-                    std::function<void(AppToolResult)> done);
+                    std::function<void(AppToolResult)> done, ToolCallGuard guard = {});
+  void executeExternal(const QString &name, const QJsonObject &args, QObject *lifetime,
+                       std::function<void(AppToolResult)> done);
 
   /// True when a tool with this name is registered.
   bool hasTool(const QString &name) const;
@@ -213,6 +236,8 @@ class AppToolRegistry final {
   void registerSystemTools();
   void registerCadTools();
   void registerClearProjectTool();
+  QJsonObject confirmationInput(const QString &name, const QJsonObject &args) const;
+  QVariantList targetIdentity(const QString &name) const;
 
   ProjectService *project_ = nullptr;
   SliceService *slice_ = nullptr;
@@ -226,8 +251,12 @@ class AppToolRegistry final {
   CalibrationViewModel *calibration_ = nullptr;
   HomeViewModel *home_ = nullptr;
   AmsMaterialsViewModel *ams_ = nullptr;
-  CadParametricService *cad_ = nullptr;
-  std::shared_ptr<std::atomic_bool> alive_ = std::make_shared<std::atomic_bool>(true);
+  QPointer<CadParametricService> cad_;
+  quint64 sceneRevision_ = 0;
+  quint64 presetRevision_ = 0;
+  quint64 cloudRevision_ = 0;
+  quint64 calibrationRevision_ = 0;
+  McpToolConfirmation externalConfirmation_;
   std::vector<AppTool> tools_;
 };
 

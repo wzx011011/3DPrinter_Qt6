@@ -2,12 +2,15 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 import plistlib
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
+import uuid
 
 try:
     from mac_runtime import stage_compatible
@@ -172,19 +175,45 @@ def verify_metadata(contents, repair, target):
     print(f"Verified version {version}, macOS {target} and extensions {formats}")
 
 
+def verify_color_data(contents):
+    """Check the actual deployed files. No links to a development checkout."""
+    root = Path(__file__).resolve().parents[1]
+    resources = contents / "Resources"
+    mixing = resources / "filament_mixing"
+    if resources.is_symlink() or mixing.is_symlink():
+        raise ValueError("External colour resource directory")
+    sources = {
+        resources / "LICENSE": root / "LICENSE",
+        mixing / "standard_color_recipes.json":
+            root / "third_party/OrcaSlicer/resources/filament_mixing/standard_color_recipes.json",
+    }
+    for name in ("base_color_spectra.json", "cie_d65_1931_2deg.csv", "SOURCES.md"):
+        sources[mixing / name] = root / "resources/filament_mixing" / name
+    for deployed, source in sources.items():
+        if (deployed.is_symlink() or not deployed.is_file() or not deployed.stat().st_size
+                or deployed.read_bytes() != source.read_bytes()):
+            raise ValueError(f"Missing, linked or changed colour resource: {deployed.name}")
+    print(f"Verified offline colour data in {mixing}")
+
+
 def verify_cad_scripts(contents):
-    """The Three.js AI CAD engine must work zero-setup out of the box."""
+    """Ship all entry points. Only Three.js bundles its model dependencies."""
     cad = contents / "Resources/scripts/cad"
     required = [
         "run_build123d_sandbox.py",
         "run_threejs_sandbox.mjs",
+        "vibe_reconstruct.py",
         "node_modules/three/build/three.module.js",
         "node_modules/manifold-3d/manifold.js",
         "node_modules/manifold-3d/manifold.wasm",
     ]
+    repo_cad = Path(__file__).resolve().parent / "cad"
     for rel in required:
-        if not (cad / rel).is_file():
-            raise ValueError(f"Missing CAD sandbox runtime file: Resources/scripts/cad/{rel}")
+        deployed = cad / rel
+        if deployed.is_symlink() or not deployed.is_file() or not deployed.stat().st_size:
+            raise ValueError(f"Missing, linked or empty CAD sandbox runtime file: Resources/scripts/cad/{rel}")
+        if "/" not in rel and (repo_cad / rel).is_file() and deployed.read_bytes() != (repo_cad / rel).read_bytes():
+            raise ValueError(f"CAD sandbox runtime script differs from source: Resources/scripts/cad/{rel}")
     print(f"Verified CAD sandbox runtime files in {cad}")
 
 
@@ -202,7 +231,7 @@ def verify_bundle(contents, repair=False, qt_libs=None, runtime_cache=None):
         stage_compatible(contents / "Frameworks", runtime_cache,
                          minimum_version(read_macho(main)), read_macho, minimum_version)
     files = sorted(binaries(contents, exhaustive=not repair))
-    if len(files) < 2 or main not in files:
+    if main not in files or contents / "MacOS/owzx-cli" not in files:
         raise ValueError("Missing main Mach-O or bundled libraries")
 
     def inspect(file):
@@ -236,11 +265,155 @@ def verify_bundle(contents, repair=False, qt_libs=None, runtime_cache=None):
         raise ValueError("arm64 audit failed:\n" + "\n".join(failures))
     verify_metadata(contents, repair, minimum)
     verify_cad_scripts(contents)
+    verify_color_data(contents)
     print(f"Verified {len(files)} arm64 Mach-O files in {contents.parent}")
+    return files
 
 
-def verify_installation(image, root):
+def apple_tool(command, operation):
+    # Never propagate subprocess diagnostics or argv containing identity/profile
+    # selectors, account information, or the account's submission history.
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError(f"{operation} failed (exit {result.returncode})")
+    return result
+
+
+def expected_team():
+    team = os.environ.get("APPLE_TEAM_ID", "")
+    if not re.fullmatch(r"[A-Z0-9]{10}", team):
+        raise ValueError("Set APPLE_TEAM_ID to the expected 10-character Team ID")
+    return team
+
+
+def release_credentials():
+    identity = os.environ.get("APPLE_SIGNING_IDENTITY", "")
+    if not identity.strip() or identity.strip() == "-":
+        raise ValueError("Release requires APPLE_SIGNING_IDENTITY (Developer ID Application)")
+    team = expected_team()
+    profile = os.environ.get("APPLE_NOTARY_PROFILE", "")
+    if not profile.strip() or profile.startswith("-"):
+        raise ValueError("Release requires APPLE_NOTARY_PROFILE (existing Keychain profile)")
+    listing = apple_tool(["security", "find-identity", "-v", "-p", "codesigning"],
+                         "Signing identity lookup").stdout
+    pattern = rf'^\s*\d+\)\s+([0-9a-fA-F]{{40}})\s+"(Developer ID Application: .+ \({team}\))"\s*$'
+    matches = {digest for digest, name in re.findall(pattern, listing, re.MULTILINE)
+               if identity == name or identity.upper() == digest.upper()}
+    if len(matches) != 1:
+        raise ValueError("Expected one valid Developer ID Application identity for APPLE_TEAM_ID")
+    return matches.pop(), profile
+
+
+def preflight():
+    _, profile = release_credentials()
+    for tool in ("notarytool", "stapler"):
+        apple_tool(["xcrun", "--find", tool], f"Locate {tool}")
+    if not shutil.which("spctl"):
+        raise ValueError("spctl is required for Gatekeeper assessment")
+    apple_tool(["xcrun", "notarytool", "history", "--keychain-profile", profile,
+                "--output-format", "json"], "Notary Keychain profile authentication")
+    print("Developer ID and notary preflight passed")
+
+
+def signing_targets(app, files):
+    """Replace each bundle's main executable with its enclosing signing unit."""
+    targets = set(files)
+    containers = {parent for file in files for parent in file.relative_to(app).parents
+                  if parent.suffix in {".app", ".appex", ".xpc", ".plugin", ".bundle", ".framework"}}
+    for container in [app, *(app / rel for rel in containers)]:
+        if container.suffix == ".framework":
+            versions = container / "Versions"
+            if versions.is_dir():
+                for version in versions.iterdir():
+                    if version.is_dir() and not version.is_symlink():
+                        targets.remove(version / container.stem)
+                        targets.add(version)
+            else:
+                targets.remove(container / container.stem)
+                targets.add(container)
+        else:
+            info = container / "Contents/Info.plist"
+            if container != app and not info.is_file():
+                continue  # Resource-only directory, e.g. a QML module.
+            executable = plistlib.loads(info.read_bytes())["CFBundleExecutable"]
+            targets.remove(container / "Contents/MacOS" / executable)
+            targets.add(container)
+    return sorted(targets, key=lambda p: (-len(p.parts), str(p)))
+
+
+def sign_app(app, files, mode):
+    options = ["--sign", "-", "--timestamp=none"]
+    if mode == "release":
+        identity, _ = release_credentials()
+        options = ["--sign", identity, "--options", "runtime", "--timestamp"]
+    for target in signing_targets(app, files):
+        apple_tool(["codesign", "--force", *options, target], f"Signing {target.name}")
+
+
+def verify_signature(path, mode, *, deep=False):
+    command = ["codesign", "--verify", "--strict"]
+    if deep:
+        command.append("--deep")
+    if mode == "release":
+        # Developer ID intermediate and Application leaf, pinned to our team.
+        requirement = ('anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists '
+                       'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
+                       f'and certificate leaf[subject.OU] = "{expected_team()}"')
+        command.extend(["-R", "=" + requirement])
+    apple_tool([*command, path], f"Signature verification for {path.name}")
+    details = apple_tool(["codesign", "--display", "--verbose=4", path],
+                         f"Signature details for {path.name}").stderr.splitlines()
+    if mode == "adhoc":
+        if "Signature=adhoc" not in details:
+            raise ValueError(f"Expected ad-hoc trial signature on {path.name}")
+        return
+    if not any(line.startswith("Timestamp=") and line.removeprefix("Timestamp=").strip() for line in details):
+        raise ValueError(f"Missing secure timestamp on {path.name}")
+    if path.suffix != ".dmg" and not any(
+            line.startswith("CodeDirectory ") and re.search(r"flags=0x[0-9a-fA-F]+\([^)]*\bruntime\b", line)
+            for line in details):
+        raise ValueError(f"Missing hardened runtime on {path.name}")
+
+
+def verify_app(app, files, mode):
+    verify_signature(app, mode, deep=True)
+    # --deep alone can miss native QML plug-ins sealed as resources.
+    for target in signing_targets(app, files):
+        if target != app:
+            verify_signature(target, mode)
+
+
+def notarize(image):
+    identity, profile = release_credentials()
+    apple_tool(["codesign", "--sign", identity, "--timestamp", "--identifier",
+                "com.owzx.OWzxSlicer.dmg", image], "Disk image signing")
+    verify_signature(image, "release")
+    result = apple_tool(["xcrun", "notarytool", "submit", image, "--keychain-profile", profile,
+                         "--wait", "--output-format", "json"], "Notary submission")
+    try:
+        response = json.loads(result.stdout)
+        submission = uuid.UUID(str(response["id"]))
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("Invalid notary submission response") from None
+    print(f"Apple notary submission {submission}")
+    if response.get("status") != "Accepted":
+        raise ValueError("Notarization not accepted; inspect the submission with notarytool log")
+    apple_tool(["xcrun", "stapler", "staple", image], "Disk image stapling")
+    verify_image_policy(image)
+
+
+def verify_image_policy(image):
+    verify_signature(image, "release")
+    apple_tool(["xcrun", "stapler", "validate", image], "Disk image ticket validation")
+    apple_tool(["spctl", "--assess", "--type", "open", "--context", "context:primary-signature",
+                image], "Gatekeeper disk image assessment")
+
+
+def verify_installation(image, root, mode):
     """Install from a mounted image and exercise both serializers in a fresh home."""
+    if mode == "release":
+        verify_image_policy(image)
+    subprocess.run(["hdiutil", "verify", image], check=True, stdout=subprocess.DEVNULL)
     root.mkdir(parents=True, exist_ok=False)
     mount, jobs, home, temp, logs = (root / name for name in ("mount", "jobs", "home", "tmp", "logs"))
     for folder in (mount, jobs, home, temp, logs, root / "Applications"):
@@ -251,13 +424,19 @@ def verify_installation(image, root):
     try:
         if (mount / "Applications").readlink() != Path("/Applications"):
             raise ValueError("Invalid Applications link in disk image")
-        subprocess.run(["ditto", mount / app.name, app], check=True)
+        source = mount / app.name
+        if source.is_symlink() or not source.is_dir():
+            raise ValueError("Expected a self-contained app in disk image")
+        subprocess.run(["ditto", source, app], check=True)
     finally:
         subprocess.run(["hdiutil", "detach", mount], check=True)
-    verify_signature = ["codesign", "--verify", "--deep", "--strict", app]
-    subprocess.run(verify_signature, check=True)
     contents = app / "Contents"
-    verify_bundle(contents)
+    if contents.is_symlink():
+        raise ValueError("Linked app Contents")
+    files = verify_bundle(contents)
+    verify_app(app, files, mode)
+    if mode == "release":
+        apple_tool(["spctl", "--assess", "--type", "execute", app], "Gatekeeper app assessment")
     if {p.name for p in (contents / "MacOS").iterdir()} != {"OWzxSlicer", "owzx-cli"}:
         raise ValueError("Unexpected payload in Contents/MacOS")
     samples = contents / "Resources/handy_models"
@@ -282,27 +461,56 @@ def verify_installation(image, root):
     if not project.is_file() or not project.stat().st_size:
         raise ValueError("Expected one saved project")
     gcode = verify_installed_gcode_dir(jobs)
-    subprocess.run(verify_signature, check=True)
-    print(f"Verified isolated installation, project round trip and {gcode.stat().st_size} bytes of G-code")
+    verify_signature(app, mode, deep=True)
+    print(f"Verified {mode} isolated installation, project round trip and {gcode.stat().st_size} bytes of G-code")
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", type=Path, help="Application bundle, or DMG with --install-to")
-    parser.add_argument("--install-to", type=Path, help="New isolated test directory for DMG validation")
-    parser.add_argument("--repair", action="store_true", help="Relocate staged libraries before signing")
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("app", type=Path, nargs="?", help="Staged .app or .dmg")
+    parser.add_argument("--mode", choices=("adhoc", "release"))
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--install-to", type=Path, help="New isolated test directory for DMG validation")
+    action.add_argument("--repair", action="store_true", help="Relocate staged libraries before signing")
+    action.add_argument("--preflight", action="store_true", help="Check release credentials without uploading")
+    action.add_argument("--sign", action="store_true", help="Sign and verify staged app in place")
+    action.add_argument("--notarize", action="store_true", help="Sign, submit and staple a staged DMG")
     parser.add_argument("--qt-libs", type=Path)
     parser.add_argument("--runtime-cache", type=Path, help="Verified Homebrew bottles for staged deployment")
     args = parser.parse_args()
-    if args.runtime_cache and not args.repair:
-        parser.error("--runtime-cache requires --repair")
-    if args.install_to:
-        if args.repair or args.qt_libs or args.app.suffix != ".dmg":
-            parser.error("--install-to expects a disk image without deployment options")
-        verify_installation(args.app.resolve(), args.install_to.resolve())
+    if (args.runtime_cache or args.qt_libs) and not args.repair:
+        parser.error("--runtime-cache and --qt-libs require --repair")
+    if args.preflight:
+        if args.app or args.mode != "release":
+            parser.error("--preflight requires --mode release and no path")
+        preflight()
         return
-    verify_bundle(args.app.resolve() / "Contents", args.repair, args.qt_libs, args.runtime_cache)
+    if not args.app or (not args.mode and not args.repair):
+        parser.error("provide a path and --mode adhoc or --mode release")
+    if args.install_to or args.notarize:
+        if args.app.suffix != ".dmg" or (args.notarize and args.mode != "release"):
+            parser.error("expected .dmg and --mode release for notarization")
+        if args.notarize:
+            notarize(args.app.resolve())
+        else:
+            if args.install_to.is_symlink():
+                parser.error("installation directory cannot be a link")
+            verify_installation(args.app.resolve(), args.install_to.resolve(), args.mode)
+        return
+    if args.app.suffix != ".app" or (args.repair and args.mode):
+        parser.error("expected .app; --repair cannot verify signing mode")
+    app = args.app.resolve()
+    if args.mode == "release":
+        expected_team()
+    files = verify_bundle(app / "Contents", args.repair, args.qt_libs, args.runtime_cache)
+    if args.sign:
+        sign_app(app, files, args.mode)
+    if not args.repair:
+        verify_app(app, files, args.mode)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, OSError, subprocess.SubprocessError, KeyError) as error:
+        sys.exit(f"ERROR: {error}")

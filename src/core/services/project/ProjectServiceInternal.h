@@ -148,6 +148,8 @@ QImage extractPlateThumbnailFrom3mf(const QString &archivePath, int plateIndex);
 bool extractBedGeometryFrom3mf(const QString &archivePath,
                                int &widthMm, int &depthMm);
 QVariantMap readProjectPresetSelection(const QString &archivePath);
+QHash<QString, QVariant> projectConfigForRestore(const Slic3r::DynamicPrintConfig &config,
+                                               const QString &archivePath);
 void applyOwzxPlateSettings(OWzx::PartPlate &plate, const OwzxPlateFilamentState &state);
 OwzxPlateFilamentStates readOwzxPlateFilamentStates(const QString &archivePath);
 QByteArray readOwzxParametricCadBytes(const QString &archivePath);

@@ -13,8 +13,8 @@
 //     .3mf projects.
 //   - parseRecordsJson(): backward-compatible reader for the same file.
 //     Legacy single-engine records without an "engine" field deserialize as
-//     "build123d"; records without "buildSteps" deserialize with an empty
-//     step list; missing "initialParams" fall back to "params"; any unknown
+//     "build123d"; scratch paths and timeline artifacts are session-only;
+//     missing "initialParams" fall back to "params"; any unknown
 //     extra fields are ignored.
 //
 // Design constraints (see .codex/rules/core-architecture.md):
@@ -40,6 +40,8 @@ namespace CadProjectPersistence {
 
 QJsonObject vec3ToJson(const QVector3D &v);
 QJsonArray vec3ToArray(const QVector3D &v);
+CadParamDescriptor parseParamDescriptor(const QJsonObject &obj);
+CadGeometryCheck parseGeometryCheck(const QJsonObject &obj);
 
 // ── .3mf Metadata/owzx_parametric_cad.json record file ─────────────────────
 

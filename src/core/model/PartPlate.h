@@ -20,7 +20,10 @@
 // Per-plate config (D-04): native Slic3r::DynamicPrintConfig m_config under HAS_LIBSLIC3R
 //   (PartPlate.hpp:159), NOT QHash<QString,QVariant>.
 
+#include "SliceOutputChecks.h"
+
 #include <functional>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
@@ -264,11 +267,26 @@ class PartPlate {
   bool sliceResultValid() const { return m_slice_result_valid; }
   void setSliceResultValid(bool valid) {
     m_slice_result_valid = valid;
-    if (!valid)
+    if (!valid) {
       m_toolpath_outside = false;
+      setSliceOutputChecks({});
+    }
   }
 
-  bool toolpathOutside() const { return m_toolpath_outside; }
+  void setSliceOutputChecks(std::shared_ptr<const SliceOutputChecks> checks) {
+    m_outputChecks = std::move(checks);
+    m_publishedSliceFile = {};
+  }
+  const SliceOutputChecks *sliceOutputChecks() const { return m_outputChecks.get(); }
+  // The CLI packs the already post-processed export. Only the exact file
+  // committed for this slice can stand in for the original worker output.
+  void setPublishedSliceFile(const SliceFileVersion &file) { m_publishedSliceFile = file; }
+  bool matchesSliceFile(const SliceFileVersion &file) const {
+    return file.size > 0 && (!m_outputChecks || file == m_outputChecks->outputVersion || file == m_publishedSliceFile);
+  }
+  bool toolpathOutside() const {
+    return m_toolpath_outside || (m_outputChecks && m_outputChecks->toolpathOutside);
+  }
   void setToolpathOutside(bool outside) { m_toolpath_outside = outside; }
 
   bool applyInvalid() const { return m_apply_invalid; }
@@ -286,10 +304,10 @@ class PartPlate {
   // by the PartPlateList aggregates is_all_slice_results_ready_for_print /
   // is_all_slice_result_ready_for_export (PartPlate.cpp:5000-5044).
 
-  /// Upstream is_slice_result_ready_for_print (PartPlate.hpp:669-677) requires
-  /// both a valid slice result AND toolpaths contained inside the bed.
+  /// PartPlate.hpp:675 checks geometry, engine errors and bed compatibility.
   bool isSliceResultReadyForPrint() const {
-    return m_slice_result_valid && !m_toolpath_outside;
+    return m_slice_result_valid && !m_toolpath_outside
+        && (!m_outputChecks || !m_outputChecks->blocksPrint());
   }
 
   /// Plate-granularity proxy for upstream is_all_instances_unprintable
@@ -537,6 +555,8 @@ class PartPlate {
   bool m_ready_for_slice = true;
   bool m_slice_result_valid = false;
   bool m_toolpath_outside = false;
+  std::shared_ptr<const SliceOutputChecks> m_outputChecks;
+  SliceFileVersion m_publishedSliceFile;
   bool m_apply_invalid = false;
   float m_slice_percent = 0.0f;
   int m_print_index = -1;

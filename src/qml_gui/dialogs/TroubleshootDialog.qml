@@ -386,12 +386,23 @@ CxDialog {
                 spacing: 0
 
                 // Header logo (:131/:321, 64px height, centered).
-                Image {
+                RowLayout {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.preferredHeight: 64
-                    Layout.preferredWidth: 171
-                    fillMode: Image.PreserveAspectFit
-                    source: "qrc:/qml/assets/icons/owzx_horizontal_logo.svg"
+                    spacing: Theme.spacingMD
+                    Image {
+                        Layout.preferredWidth: 56
+                        Layout.preferredHeight: 56
+                        source: "qrc:/qml/assets/branding/EmberSlice.png"
+                        sourceSize: Qt.size(56 * Screen.devicePixelRatio, 56 * Screen.devicePixelRatio)
+                        fillMode: Image.PreserveAspectFit
+                    }
+                    Text {
+                        text: "EmberSlice"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXXL
+                        font.bold: true
+                    }
                 }
 
                 // logo_line: 2px full-width brand underline (:133-134/:322).

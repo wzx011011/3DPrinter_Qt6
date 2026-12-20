@@ -1,10 +1,14 @@
 #include "core/services/CadParametricService.h"
 
+#include "core/services/CadArchiveBindings.h"
 #include "core/services/CadProjectPersistence.h"
 #include "core/services/CadQuadViewRenderer.h"
 #include "core/services/CadSandboxRunner.h"
 
 #include "core/services/ProjectService.h"
+
+#include <libslic3r/Format/STL.hpp>
+#include <libslic3r/Model.hpp>
 
 #include <QUrl>
 
@@ -12,12 +16,13 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QMetaObject>
+#include <QFutureWatcher>
 #include <QPointer>
 #include <QUuid>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
+#include <limits>
 
 namespace OWzx {
 
@@ -48,25 +53,42 @@ CadParametricService::CadParametricService(ProjectService *project,
   timelineTimer_->setInterval(550);
   connect(timelineTimer_, &QTimer::timeout, this,
           &CadParametricService::advanceTimelineStep);
-  workRootDir_ = std::make_unique<QTemporaryDir>(
+  workRootDir_ = std::make_shared<QTemporaryDir>(
       QDir::temp().filePath(QStringLiteral("owzx_cad_XXXXXX")));
   setProjectService(project);
 }
 
-void CadParametricService::invalidateCrossProjectState() {
+bool CadParametricService::invalidateCrossProjectState() {
   // 工程上下文切换（3MF 加载 / 清空 / 换 ProjectService 实例）：一切在途
   // 异步结果与暂存卡片都描述旧工程的盘与对象索引，写回去就是错绑。统一在
   // 这里失效（拒绝过期请求），并把 epoch 推给尚未抵达的完成回调自查。
-  ++projectEpoch_;
+  const QPointer<CadParametricService> self(this);
+  const auto epoch = ++projectEpoch_;
+  invalidatingProject_ = true;
   cancelAsyncUpdate();
+  if (!self || epoch != projectEpoch_)
+    return false;
   closeTimeline(false);
-  staged_.clear();
+  if (!self || epoch != projectEpoch_)
+    return false;
+  clearStagedBuilds();
+  if (!self || epoch != projectEpoch_)
+    return false;
+  invalidatingProject_ = false;
+  return true;
 }
 
 void CadParametricService::setProjectService(ProjectService *project) {
   if (project_ == project)
     return;
-  invalidateCrossProjectState();
+  // An editor may still have a debounce pending for the old project.
+  // Unpublish its records before exposing another project's object ids.
+  const QPointer<CadParametricService> guard(this);
+  const auto nextEpoch = projectEpoch() + 1;
+  clearRecords();
+  if (!guard || projectEpoch() != nextEpoch)
+    return;
+  disconnect(projectPlatesConn_);
   if (projectDestroyedConn_)
     disconnect(projectDestroyedConn_);
   if (project_)
@@ -75,7 +97,27 @@ void CadParametricService::setProjectService(ProjectService *project) {
   if (project_) {
     QPointer<CadParametricService> self(this);
     projectDestroyedConn_ = connect(project_, &QObject::destroyed, this,
-                                    [this]() { project_ = nullptr; });
+                                    [this] {
+                                      project_ = nullptr;
+                                      clearRecords();
+                                    });
+    projectPlatesConn_ = connect(project_, &ProjectService::plateDataLoaded, this, [this, self]() {
+      // A move can change the ordinal without changing the plate count.
+      // Keep a key snapshot because notifying a listener can resolve a card.
+      const auto ids = staged_.keys();
+      for (const auto &id : ids) {
+        auto it = staged_.find(id);
+        if (it == staged_.end())
+          continue;
+        const int index = project_->plateIndexForPrintIndex(it->targetPrintIndex);
+        if (it->targetPlateIndex != index) {
+          it->targetPlateIndex = index;
+          emit stagedTargetChanged(id, index);
+          if (!self)
+            return;
+        }
+      }
+    });
     project_->setParametricCadPersistence(
         [self]() -> QByteArray {
           return self ? self->serializeRecordsToJson() : QByteArray{};
@@ -94,8 +136,8 @@ CadParametricService::~CadParametricService() {
     disconnect(projectDestroyedConn_);
   if (project_)
     project_->setParametricCadPersistence({}, {});
-  cancelAsyncUpdate();
-  workRootDir_.reset();
+  // Do not publish busyChanged from a partially destroyed service.
+  ++asyncGeneration_;
 }
 
 void CadParametricService::setPythonExecutable(const QString &pythonPath) {
@@ -211,15 +253,34 @@ CadBuildResult CadParametricService::executeScript(
                                        checkOnly, timeoutMs_, bedW, bedD, bedHeightMm_);
 }
 
+bool CadBuildResult::prepareEdit() {
+  if (!ok)
+    return false;
+  if (editMesh)
+    return true;
+  try {
+    Slic3r::Model model;
+    if (!stlPath.isEmpty() && Slic3r::load_stl(stlPath.toStdString().c_str(), &model)) {
+      editMesh = model.objects.front()->volumes.front()->mesh_ptr();
+      editViews = renderStlQuadViews(stlPath, -1, 0, 320);
+      return true;
+    }
+  } catch (const std::exception &) {
+    editMesh.reset();
+  }
+  ok = false;
+  errorType = QStringLiteral("geometry_error");
+  error = QStringLiteral("Failed to read CAD STL mesh");
+  return false;
+}
+
 void CadParametricService::executeScriptAsync(
     const QString &script, const QString &modelName,
     const QVariantMap &paramOverrides, double stlTolerance,
     double stlAngularTolerance, bool checkOnly, const QString &engine,
-    std::function<void(const CadBuildResult &)> onDone) {
+    std::function<void(const CadBuildResult &)> onDone, bool prepareEdit, CadStlFrame stlFrame) {
   // Resolve every sandbox input on the caller's (GUI) thread, capture by
-  // value, and run the subprocess on the global pool. QMetaObject::invokeMethod
-  // hops the outcome back onto this service's thread; the QPointer guard
-  // drops the result cleanly when the service died while the sandbox ran.
+  // value, and run the subprocess on the global pool.
   double bedW = bedWidthMm_;
   double bedD = bedDepthMm_;
   if (project_) {
@@ -238,27 +299,31 @@ void CadParametricService::executeScriptAsync(
   const QString nodeModules = isThreejs ? resolveThreejsNodeModulesDir() : QString();
   const QString outDir = allocateRunDirectory();
 
-  QPointer<CadParametricService> self(this);
-  (void)QtConcurrent::run([self, normEngine, runtimeExe, runner, nodeModules,
-                           outDir, script, modelName, paramOverrides,
-                           stlTolerance, stlAngularTolerance, checkOnly,
-                           timeout, bedW, bedD, bedH, onDone]() {
-    const CadBuildResult result = CadSandbox::runSandboxProcess(
-        normEngine, runtimeExe, runner, nodeModules, outDir, script, modelName,
-        paramOverrides, stlTolerance, stlAngularTolerance, checkOnly, timeout,
-        bedW, bedD, bedH);
-    if (!self)
-      return;
-    QMetaObject::invokeMethod(
-        self.data(),
-        [self, onDone, result]() {
-          if (!self)
-            return;
-          if (onDone)
-            onDone(result);
-        },
-        Qt::QueuedConnection);
-  });
+  // QFutureWatcher owns the GUI-thread delivery. The worker never examines
+  // a QObject that might concurrently be destroyed, and retains its scratch
+  // directory until the sandbox subprocess exits.
+  auto *watcher = new QFutureWatcher<CadBuildResult>(this);
+  connect(watcher, &QFutureWatcher<CadBuildResult>::finished, this,
+          [watcher, onDone = std::move(onDone)] {
+            // Delivery itself may destroy the service.
+            watcher->setParent(nullptr);
+            watcher->deleteLater();
+            if (onDone)
+              onDone(watcher->result());
+          });
+  watcher->setFuture(QtConcurrent::run(
+      [normEngine, runtimeExe, runner, nodeModules, outDir, script, modelName,
+       paramOverrides, stlTolerance, stlAngularTolerance, checkOnly, timeout,
+       bedW, bedD, bedH, prepareEdit, stlFrame, workRoot = workRootDir_] {
+        Q_UNUSED(workRoot);
+        auto result = CadSandbox::runSandboxProcess(
+            normEngine, runtimeExe, runner, nodeModules, outDir, script, modelName,
+            paramOverrides, stlTolerance, stlAngularTolerance, checkOnly, timeout,
+            bedW, bedD, bedH, stlFrame);
+        if (prepareEdit)
+          result.prepareEdit();
+        return result;
+      }));
 }
 
 QString CadParametricService::registerRecord(const CadBuildResult &buildResult,
@@ -282,14 +347,11 @@ QString CadParametricService::registerRecord(const CadBuildResult &buildResult,
   rec.geometry = buildResult.geometry;
   rec.revision = 1;
 
+  rec.editSerial = ++editSerial_;
+  if (!rec.stlPath.isEmpty() && QFileInfo::exists(rec.stlPath))
+    rec.quadView = renderStlQuadViews(rec.stlPath, objectIndex, stableId, 320);
   records_.insert(rec.cadId, rec);
   recordOrder_.append(rec.cadId);
-  if (!rec.stlPath.isEmpty() && QFileInfo::exists(rec.stlPath)) {
-    const CadQuadViewSnapshot snap =
-        renderStlQuadViews(rec.stlPath, objectIndex, stableId, 320);
-    if (snap.available)
-      quadViewCache_.insert(rec.cadId, snap);
-  }
   if (!lastError_.isEmpty()) {
     lastError_.clear();
     emit lastErrorChanged();
@@ -311,9 +373,11 @@ QString CadParametricService::stageBuildResult(const CadBuildResult &buildRes,
                                                int targetPlateIndex) {
   StagedCadBuild staged;
   staged.stagedId = QUuid::createUuid().toString(QUuid::WithoutBraces).left(12);
-  staged.targetPlateIndex = targetPlateIndex;
-  if (project_ && targetPlateIndex >= 0)
+  if (project_ && targetPlateIndex >= 0) {
     staged.targetPrintIndex = project_->platePrintIndex(targetPlateIndex);
+    if (staged.targetPrintIndex >= 0)
+      staged.targetPlateIndex = targetPlateIndex;
+  }
   staged.createdAtMs = QDateTime::currentMSecsSinceEpoch();
   staged.build = buildRes;
   // The original script rides the staged card: placing it later registers a
@@ -394,7 +458,7 @@ bool CadParametricService::placeStagedBuild(const QString &stagedId,
         QStringLiteral("Staged CAD build artifacts are gone (temp files "
                        "cleaned); the card was discarded");
     emit lastErrorChanged();
-    emit stagedBuildResolved(stagedId, QStringLiteral("dismissed"));
+    emit stagedBuildResolved(stagedId, QStringLiteral("expired"));
     return false;
   }
   const int target = project_ ? project_->plateIndexForPrintIndex(staged.targetPrintIndex) : -1;
@@ -420,12 +484,13 @@ bool CadParametricService::placeStagedBuild(const QString &stagedId,
   // both, exactly matching the synchronous import path. The ORIGINAL script
   // rides the staged entry, so the placed object stays fully parametric.
   const quint64 stableId = project_ ? project_->undoObjectId(newIdx) : 0;
+  const bool placedOnOriginal = !onNewPlate && project_ &&
+      project_->platePrintIndex(project_->plateIndexForObject(newIdx)) == staged.targetPrintIndex;
   registerRecord(staged.build, staged.script, stableId, newIdx);
 
   staged_.remove(stagedId);
-  emit stagedBuildResolved(stagedId,
-                           onNewPlate ? QStringLiteral("placed_new")
-                                      : QStringLiteral("placed_current"));
+  emit stagedBuildResolved(stagedId, placedOnOriginal ? QStringLiteral("placed_current")
+                                                     : QStringLiteral("placed_new"));
   return true;
 }
 
@@ -440,16 +505,21 @@ bool CadParametricService::dismissStagedBuild(const QString &stagedId) {
 void CadParametricService::clearStagedBuilds() {
   if (staged_.isEmpty())
     return;
+  const QPointer<CadParametricService> self(this);
+  const auto ids = staged_.keys();
   staged_.clear();
-  emit recordsChanged();
+  for (const auto &id : ids) {
+    emit stagedBuildResolved(id, QStringLiteral("expired"));
+    if (!self)
+      return;
+  }
 }
 
 bool CadParametricService::updateRecordFromBuild(
     const QString &cadId, const CadBuildResult &buildResult, quint64 stableId,
     int objectIndex) {
-  closeTimeline(false);
   auto it = records_.find(cadId);
-  if (it == records_.end())
+  if (it == records_.end() || (it->stableId && stableId && it->stableId != stableId))
     return false;
   CadParametricRecord &rec = it.value();
   if (stableId != 0)
@@ -458,38 +528,58 @@ bool CadParametricService::updateRecordFromBuild(
     rec.lastObjectIndex = objectIndex;
   rec.params = buildResult.params;
   rec.paramSchema = buildResult.paramSchema;
-  if (!buildResult.buildSteps.isEmpty())
-    rec.buildSteps = buildResult.buildSteps;
+  rec.buildSteps = buildResult.buildSteps;
   rec.stepPath = buildResult.stepPath;
   rec.stlPath = buildResult.stlPath;
   rec.geometry = buildResult.geometry;
-  rec.revision += 1;
-  if (!rec.stlPath.isEmpty() && QFileInfo::exists(rec.stlPath)) {
-    const CadQuadViewSnapshot snap =
-        renderStlQuadViews(rec.stlPath, rec.lastObjectIndex, rec.stableId, 320);
-    if (snap.available)
-      quadViewCache_.insert(cadId, snap);
-  }
+  if (rec.revision < std::numeric_limits<int>::max())
+    ++rec.revision;
+  rec.editSerial = ++editSerial_;
+  rec.quadView = buildResult.editViews;
+  rec.quadView.objectIndex = rec.lastObjectIndex;
+  rec.quadView.stableId = rec.stableId;
+  // A notification can itself replace the document. The edit has already
+  // been committed, so the caller must never roll it back on the new one.
+  const auto current = editGuard(rec);
+  closeTimeline(false);
+  if (!current())
+    return true;
   if (!lastError_.isEmpty()) {
     lastError_.clear();
     emit lastErrorChanged();
+    if (!current())
+      return true;
   }
   emit recordUpdated(cadId);
-  emit recordsChanged();
+  if (current())
+    emit recordsChanged();
   return true;
 }
 
 bool CadParametricService::restoreRecordSnapshot(
     const QString &cadId, const CadParametricRecord &snapshot) {
-  if (cadId.isEmpty())
+  const auto it = records_.find(cadId);
+  if (it == records_.end() || snapshot.cadId != cadId || it->stableId != snapshot.stableId)
+    return false;
+
+  *it = snapshot;
+  it->editSerial = ++editSerial_;
+  if (project_) {
+    it->lastObjectIndex = resolveObjectIndex(*it);
+    it->quadView.objectIndex = it->lastObjectIndex;
+  }
+  const auto current = editGuard(*it);
+  if (busyCadId_ == cadId)
+    cancelAsyncUpdate();
+  if (!current())
     return false;
   closeTimeline(false);
-  if (!records_.contains(cadId))
-    recordOrder_.append(cadId);
-  records_.insert(cadId, snapshot);
+  if (!current())
+    return false;
   emit recordUpdated(cadId);
-  emit recordsChanged();
-  return true;
+  if (current())
+    emit recordsChanged();
+  return current();
 }
 
 int CadParametricService::resolveObjectIndex(
@@ -573,18 +663,21 @@ void CadParametricService::clearRecords() {
   // 再清记录本身。即使记录本来为空也必须执行——在途异步完成回调不看
   // records_，只认 epoch 与 asyncGeneration。
   const bool hadStaged = !staged_.isEmpty();
-  invalidateCrossProjectState();
-  if (records_.isEmpty() && quadViewCache_.isEmpty()) {
+  if (!invalidateCrossProjectState())
+    return;
+  if (records_.isEmpty()) {
     if (hadStaged)
       emit recordsChanged();  // 暂存卡片被清也要让面板知道
     return;
   }
   records_.clear();
   recordOrder_.clear();
-  quadViewCache_.clear();
   if (!lastError_.isEmpty()) {
+    const QPointer<CadParametricService> self(this);
     lastError_.clear();
     emit lastErrorChanged();
+    if (!self)
+      return;
   }
   emit recordsChanged();
 }
@@ -628,24 +721,27 @@ void CadParametricService::cacheQuadViewSnapshot(
     const QString &cadId, const CadQuadViewSnapshot &snapshot) {
   if (cadId.isEmpty() || !snapshot.available)
     return;
-  quadViewCache_.insert(cadId, snapshot);
+  auto it = records_.find(cadId);
+  if (it == records_.end())
+    return;
+  it->quadView = snapshot;
   emit recordUpdated(cadId);
 }
 
 std::optional<CadQuadViewSnapshot> CadParametricService::cachedQuadViewSnapshot(
     const QString &cadId) const {
-  const auto it = quadViewCache_.constFind(cadId);
-  if (it == quadViewCache_.constEnd())
+  const auto it = records_.constFind(cadId);
+  if (it == records_.cend() || !it->quadView.available)
     return std::nullopt;
-  return it.value();
+  return it->quadView;
 }
 
 QVariantList CadParametricService::quadViewDataUris(const QString &cadId) const {
   QVariantList out;
-  const auto it = quadViewCache_.constFind(cadId);
-  if (it == quadViewCache_.constEnd() || !it.value().available)
+  const auto it = records_.constFind(cadId);
+  if (it == records_.cend() || !it->quadView.available)
     return out;
-  for (const CadRenderedView &v : it.value().views) {
+  for (const CadRenderedView &v : it->quadView.views) {
     QVariantMap item;
     item.insert(QStringLiteral("view"), v.viewName);
     item.insert(QStringLiteral("label"), v.label);
@@ -732,56 +828,36 @@ QByteArray CadParametricService::serializeRecordsToJson() const {
 }
 
 int CadParametricService::restoreRecordsFromJson(const QByteArray &jsonBytes) {
+  const QPointer<CadParametricService> self(this);
+  const auto nextEpoch = projectEpoch() + 1;
   clearRecords();  // 顺带失效跨工程状态（epoch / 在途异步 / 暂存卡片）
+  if (!self || projectEpoch() != nextEpoch)
+    return 0;
   QList<CadParametricRecord> parsed;
   if (!CadProjectPersistence::parseRecordsJson(jsonBytes, &parsed))
     return 0;
   int restored = 0;
+  const auto names = project_ ? project_->objectNames() : QStringList{};
   for (CadParametricRecord &rec : parsed) {
+    if (records_.contains(rec.cadId))
+      continue;
     if (project_) {
-      // 3MF 保存/加载保持 model.objects 顺序（写入按对象表顺序产出
-      // <object> 元素，读取按文档顺序 add_object），而保存侧的 objectIndex
-      // 是按 stableId 精确解析的——因此同工程重开时保存的索引就是权威绑
-      // 定，即使对象被改名或与他人重名也能各归各位（双同名不同网格不串）。
-      // 名字匹配只兜底索引越界的异常文件，且仅接受唯一名字。
-      int matchedIdx = -1;
-      const QStringList names = project_->objectNames();
-      if (rec.lastObjectIndex >= 0 && rec.lastObjectIndex < names.size()) {
-        // Old sidecars may reference a slot now occupied by another object.
-        if (names.at(rec.lastObjectIndex) != rec.name)
-          continue;
-        matchedIdx = rec.lastObjectIndex;
-      } else {
-        int matchCount = 0;
-        for (int i = 0; i < names.size(); ++i) {
-          if (names.at(i) == rec.name) {
-            matchedIdx = i;
-            ++matchCount;
-          }
-        }
-        if (matchCount != 1)
-          matchedIdx = -1;
-      }
-      if (matchedIdx >= 0) {
-        rec.lastObjectIndex = matchedIdx;
-        // 跨进程的旧 stableId 不可信（id 计数器每进程重置），一律用当前
-        // 工程的 undoObjectId 重写；名字跟随对象，保持改名后的显示与兜底
-        // 匹配一致。
-        rec.stableId = project_->undoObjectId(matchedIdx);
-        if (!names.at(matchedIdx).isEmpty())
-          rec.name = names.at(matchedIdx);
-      } else {
-        continue;  // Never let an ambiguous record bind to a future object.
-      }
+      const int index = CadArchiveBindings::objectIndex(names, rec.lastObjectIndex, rec.name);
+      if (index < 0)
+        continue;
+      rec.lastObjectIndex = index;
+      rec.stableId = project_->undoObjectId(index);
+      if (!rec.stableId)
+        continue;
     }
-
+    rec.editSerial = ++editSerial_;
     records_.insert(rec.cadId, rec);
     recordOrder_.append(rec.cadId);
     ++restored;
   }
   if (restored > 0)
     emit recordsChanged();
-  if (restored < parsed.size())
+  if (self && projectEpoch() == nextEpoch && restored < parsed.size())
     emit restoreIncomplete(int(parsed.size()) - restored);
   return restored;
 }
@@ -802,82 +878,105 @@ QVariantMap CadParametricService::effectiveMergedParams(
   return merged;
 }
 
+std::function<bool()> CadParametricService::editGuard(const CadParametricRecord &record) const {
+  const int index = resolveObjectIndex(record);
+  const auto raw = index >= 0 ? project_->objectStableId(index) : 0;
+  const auto volume = index >= 0 ? project_->volumeStableId(index, 0) : 0;
+  const auto mesh = index >= 0 ? project_->volumeMeshTriangleMesh(index, 0) : nullptr;
+  return [self = QPointer<const CadParametricService>(this), id = record.cadId,
+          serial = record.editSerial, raw, volume, mesh = std::weak_ptr(mesh)] {
+    if (!self || self->invalidatingProject_)
+      return false;
+    const auto current = self->records_.constFind(id);
+    if (current == self->records_.cend() || current->editSerial != serial)
+      return false;
+    if (!self->project_)
+      return true; // Standalone sandbox clients have no scene to update.
+    const int live = self->resolveObjectIndex(*current);
+    return live >= 0 && raw && self->project_->objectStableId(live) == raw
+        && self->project_->volumeStableId(live, 0) == volume
+        && !mesh.expired() && self->project_->volumeMeshTriangleMesh(live, 0) == mesh.lock();
+  };
+}
+
 void CadParametricService::requestAsyncParamUpdate(
     const QString &cadId, const QVariantMap &newParams) {
-  closeTimeline(true);
-  const auto rec = recordByCadId(cadId);
-  if (!rec.has_value()) {
-    emit asyncBuildFailed(cadId, QStringLiteral("Unknown parametric CAD id: %1").arg(cadId));
+  if (invalidatingProject_)
+    return;
+  const QPointer<CadParametricService> self(this);
+  const auto previous = asyncGeneration_.load();
+  const auto id = cadId;
+  const auto params = newParams;
+  const auto rec = recordByCadId(id);
+  if (!rec) {
+    emit asyncBuildFailed(id, QStringLiteral("Unknown parametric CAD id: %1").arg(id));
     return;
   }
+
+  const auto target = editGuard(*rec);
+  if (!target()) {
+    emit asyncBuildFailed(id, QStringLiteral("Parametric object is no longer present"));
+    return;
+  }
+  closeTimeline(true);
+  if (!self || previous != asyncGeneration_.load() || !target())
+    return;
 
   QString mergeErr;
-  const QVariantMap merged = effectiveMergedParams(rec->params, newParams, &mergeErr);
+  const QVariantMap merged = effectiveMergedParams(rec->params, params, &mergeErr);
   if (!mergeErr.isEmpty()) {
-    emit asyncBuildFailed(cadId, mergeErr);
+    emit asyncBuildFailed(id, mergeErr);
     return;
   }
 
-  const quint64 gen = ++asyncGeneration_;
+  // Every direct signal may synchronously cancel, replace the update, switch
+  // projects, or destroy the service. Recheck the same generation afterwards.
+  const auto current = [self, gen = ++asyncGeneration_] {
+    return self && gen == self->asyncGeneration_.load();
+  };
+  busyCadId_ = id;
   if (!busy_) {
     busy_ = true;
     emit busyChanged();
+    if (!current())
+      return;
   }
 
-  const QString engine = CadSandbox::normalizeCadEngine(rec->engine);
-  const bool isThreejs = (engine == QLatin1String("threejs"));
-  const QString runtimeExe = isThreejs ? resolveNodeExecutable() : resolvePythonExecutable();
-  const QString runner = isThreejs ? resolveThreejsRunnerScriptPath() : resolveRunnerScriptPath();
-  const QString nodeModules = isThreejs ? resolveThreejsNodeModulesDir() : QString();
-  const QString outDir = allocateRunDirectory();
-  const QString script = rec->script;
-  const QString name = rec->name;
-  const int timeout = timeoutMs_;
-  const double bedW = (project_ && project_->bedWidthMm() > 0)
-                          ? double(project_->bedWidthMm())
-                          : bedWidthMm_;
-  const double bedD = (project_ && project_->bedDepthMm() > 0)
-                          ? double(project_->bedDepthMm())
-                          : bedDepthMm_;
-  const double bedH = bedHeightMm_;
+  if (!target()) {
+    cancelAsyncUpdate();
+    return;
+  }
+  executeScriptAsync(rec->script, rec->name, merged, 0.005, 0.1, false, rec->engine,
+      [this, current, target, id](const CadBuildResult &build) {
+        if (!current())
+          return;
+        const auto valid = [current, target] { return current() && target(); };
+        busyCadId_.clear();
+        busy_ = false;
+        emit busyChanged();
+        if (!valid())
+          return;
 
-  QPointer<CadParametricService> self(this);
-  (void)QtConcurrent::run([self, gen, cadId, engine, runtimeExe, runner, nodeModules,
-                           outDir, script, name, merged, timeout, bedW, bedD, bedH]() {
-    CadBuildResult result = CadSandbox::runSandboxProcess(
-        engine, runtimeExe, runner, nodeModules, outDir, script, name, merged,
-        0.005, 0.1, false, timeout, bedW, bedD, bedH);
-    result.cadId = cadId;
-
-    if (!self)
-      return;
-    QMetaObject::invokeMethod(
-        self.data(),
-        [self, gen, cadId, result]() {
-          if (!self || gen != self->asyncGeneration_.load())
-            return;  // Drop stale worker result cleanly.
-          if (self->busy_) {
-            self->busy_ = false;
-            emit self->busyChanged();
-          }
-          if (result.ok) {
-            if (!self->lastError_.isEmpty()) {
-              self->lastError_.clear();
-              emit self->lastErrorChanged();
-            }
-            emit self->asyncBuildCompleted(cadId, result);
-          } else {
-            self->lastError_ = result.error;
-            emit self->lastErrorChanged();
-            emit self->asyncBuildFailed(cadId, result.error);
-          }
-        },
-        Qt::QueuedConnection);
-  });
+        if (!build.ok || !lastError_.isEmpty()) {
+          lastError_ = build.ok ? QString() : build.error;
+          emit lastErrorChanged();
+          if (!valid())
+            return;
+        }
+        if (!build.ok) {
+          emit asyncBuildFailed(id, build.error);
+          return;
+        }
+        auto result = build;
+        result.cadId = id;
+        result.canCommit = valid;
+        emit asyncBuildCompleted(id, result);
+      }, project_ != nullptr);
 }
 
 void CadParametricService::cancelAsyncUpdate() {
   ++asyncGeneration_;
+  busyCadId_.clear();
   if (busy_) {
     busy_ = false;
     emit busyChanged();
@@ -930,15 +1029,9 @@ void CadParametricService::startTimelineReplay(const QString &cadId,
   activeTimelineStep_ = 0;
   timelineVisible_ = true;
   timelinePlaying_ = autoPlay && rec->buildSteps.size() > 1;
-  emit timelineChanged();
-
-  const int objIdx = resolveObjectIndex(*rec);
-  const QString &stepStl = rec->buildSteps.first().stlPath;
-  if (objIdx >= 0 && !stepStl.isEmpty() && QFileInfo::exists(stepStl))
-    emit timelineStepMeshRequested(objIdx, stepStl);
-
   if (timelinePlaying_ && timelineTimer_)
     timelineTimer_->start(550);
+  emit timelineChanged();
 }
 
 void CadParametricService::selectTimelineStep(int stepIndex) {
@@ -955,11 +1048,6 @@ void CadParametricService::selectTimelineStep(int stepIndex) {
   timelinePlaying_ = false;
   activeTimelineStep_ = stepIndex;
   emit timelineChanged();
-
-  const int objIdx = resolveObjectIndex(*rec);
-  const QString &stepStl = rec->buildSteps.at(stepIndex).stlPath;
-  if (objIdx >= 0 && !stepStl.isEmpty() && QFileInfo::exists(stepStl))
-    emit timelineStepMeshRequested(objIdx, stepStl);
 }
 
 void CadParametricService::toggleTimelinePlay() {
@@ -983,9 +1071,9 @@ void CadParametricService::toggleTimelinePlay() {
   }
 
   timelinePlaying_ = true;
-  emit timelineChanged();
   if (timelineTimer_)
     timelineTimer_->start(550);
+  emit timelineChanged();
 }
 
 void CadParametricService::closeTimeline(bool restoreFinal) {
@@ -995,24 +1083,9 @@ void CadParametricService::closeTimeline(bool restoreFinal) {
   const bool hadState =
       timelineVisible_ || !activeTimelineCadId_.isEmpty() ||
       activeTimelineStep_ != -1 || timelinePlaying_;
-  const QString prevCadId = activeTimelineCadId_;
-  const int prevStep = activeTimelineStep_;
-
-  int restoreObjIdx = -1;
-  QString restoreStlPath;
-  if (restoreFinal && !prevCadId.isEmpty()) {
-    if (const auto rec = recordByCadId(prevCadId)) {
-      const bool onNonFinalStep =
-          rec->buildSteps.isEmpty() ||
-          (prevStep >= 0 && prevStep < rec->buildSteps.size() - 1);
-      if (onNonFinalStep && !rec->stlPath.isEmpty() &&
-          QFileInfo::exists(rec->stlPath)) {
-        restoreObjIdx = resolveObjectIndex(*rec);
-        restoreStlPath = rec->stlPath;
-      }
-    }
-  }
-
+  // Previews only replace render chunks. Closing never reloads an STL or
+  // changes the document, even when a scratch file has already gone away.
+  Q_UNUSED(restoreFinal);
   activeTimelineCadId_.clear();
   activeTimelineStep_ = -1;
   timelinePlaying_ = false;
@@ -1020,8 +1093,6 @@ void CadParametricService::closeTimeline(bool restoreFinal) {
 
   if (hadState)
     emit timelineChanged();
-  if (restoreObjIdx >= 0 && !restoreStlPath.isEmpty())
-    emit timelineStepMeshRequested(restoreObjIdx, restoreStlPath);
 }
 
 void CadParametricService::ensureFinalGeometryActive() {
@@ -1058,11 +1129,6 @@ void CadParametricService::advanceTimelineStep() {
     timelinePlaying_ = false;
   }
   emit timelineChanged();
-
-  const int objIdx = resolveObjectIndex(*rec);
-  const QString &stepStl = rec->buildSteps.at(nextStep).stlPath;
-  if (objIdx >= 0 && !stepStl.isEmpty() && QFileInfo::exists(stepStl))
-    emit timelineStepMeshRequested(objIdx, stepStl);
 }
 
 }  // namespace OWzx

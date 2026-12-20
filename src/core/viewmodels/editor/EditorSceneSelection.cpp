@@ -58,7 +58,9 @@ QVariantList EditorViewModel::selectedHintLocalRotation() const
   {
     const int objectIndex = primarySelectedSourceIndex(this);
     if (objectIndex >= 0)
-      rotation = projectService_->objectInstanceRotationDegrees(objectIndex);
+      rotation = selectedInstanceIndex() >= 0
+          ? projectService_->objectInstanceRotation(objectIndex, selectedInstanceIndex())
+          : projectService_->objectInstanceRotationDegrees(objectIndex);
   }
   return {rotation.x(), rotation.y(), rotation.z()};
 }
@@ -103,31 +105,25 @@ bool EditorViewModel::canArrangeObjects() const
 
 int EditorViewModel::availableGizmoMask() const
 {
-  // Phase 90 (ASMROUTE-01): AssembleView-aware gizmo routing. When the active
-  // canvas is CanvasAssembleView (m_activeCanvasType == 2), do not advertise
-  // the Prepare gizmos (move/rotate/scale/cut/etc.) that have no AssembleView
-  // implementation yet. Phase 92 (ASMMEASURE-01) advertises ONLY the Assembly
-  // measurement gizmo (GizmoAssemblyMeasure = 19), and only when activable:
-  // explosion ratio ~= 1.0 AND >=2 volumes selected. Mirrors upstream
-  // GLGizmoAssembly::on_is_activable (GLGizmoAssembly.cpp:53-68) and the
-  // gizmos manager + snapshot selection routing on CanvasAssembleView
-  // (Plater.cpp:11601,11635). Prepare (CanvasView3D) path below is unchanged.
-  //
-  // Phase 138 (ASM-01): widen the mask to advertise the ordinary Move/Rotate/
-  // Scale gizmos (bits 0/1/2) on AssembleView when exactly one source object is
-  // selected. The apply-slots (applyGizmoMoveDelta/Rotate/Scale + begin/end*Drag)
-  // route these to the per-instance assemble transform (ModelInstance::
-  // m_assemble_transformation, Model.hpp:1280-1294) instead of the Prepare
-  // transform, so advertising them here is safe — the Prepare path is untouched.
+  // GLGizmosManager::init_assemble_view registers Move, Rotate, Measure,
+  // Assembly and MMU segmentation. Only the measurement tools need ratio 1.
   if (m_activeCanvasType == 2)
   {
-    int assembleMask = 0;
-    const bool hasSingleObject = !hasSelectedVolume() && m_selectedSourceIndices.size() == 1;
-    if (hasSingleObject)
-      assembleMask |= (1 << 0) | (1 << 1) | (1 << 2);  // GizmoMove / Rotate / Scale
-    if (isAssemblyMeasureActivable())
-      assembleMask |= (1 << 19);  // GizmoAssemblyMeasure
-    return assembleMask;
+    const int volumes = assemblySelectedVolumeCount();
+    const bool oneInstance = !hasSelectedVolume() && m_selectedSourceIndices.size() == 1
+        && (m_selectedInstanceKeysSet.size() == 1
+            || (m_selectedInstanceKeysSet.isEmpty()
+                && objectInstanceCountForSource(selectedSourceObjectIndex()) == 1));
+    int mask = oneInstance ? (1 << 0) | (1 << 1) : 0;
+    if (std::abs(m_explosionRatio - 1.0f) < 1e-2f) {
+      if (volumes > 0)
+        mask |= 1 << 3;
+      if (volumes >= 2)
+        mask |= 1 << 19;
+    }
+    if (volumes > 0 && (oneInstance || hasSelectedVolume()) && mmuExtruderCount() > 1)
+      mask |= 1 << 10;
+    return mask;
   }
 
   int mask = 0;
@@ -431,9 +427,23 @@ int EditorViewModel::synchronizeViewportContext(int targetKind,
                    == int(ProjectVolumeType::TextEmboss)
             || projectService_->objectVolumeType(sourceObjectIndex, volumeIndex)
                    == int(ProjectVolumeType::SvgEmboss));
+    const QString key = QStringLiteral("%1:%2").arg(sourceObjectIndex).arg(instanceIndex);
     if (hasPartTarget) {
+      m_selectedInstanceKeysSet.clear();
+      m_primaryInstanceIndex = -1;
+    } else if (!m_selectedInstanceKeysSet.isEmpty() && m_selectedInstanceKeysSet.contains(key)) {
+      m_primaryInstanceIndex = instanceIndex;
+    } else if (!m_selectedInstanceKeysSet.isEmpty() ||
+               (m_selectedSourceIndices.size() == 1 && objectInstanceCountForSource(sourceObjectIndex) > 1)) {
+      m_selectedSourceIndices = {sourceObjectIndex};
+      m_selectedInstanceKeysSet = {key};
+      m_primaryInstanceIndex = instanceIndex;
+    }
+    if (hasPartTarget) {
+      if (m_selectedVolumeObjectSourceIndex != sourceObjectIndex
+          || !m_selectedVolumeIndices.contains(volumeIndex))
+        m_selectedVolumeIndices.clear();
       m_selectedVolumeObjectSourceIndex = sourceObjectIndex;
-      m_selectedVolumeIndices.clear();
       m_selectedVolumeIndices.insert(volumeIndex);
       m_selectedVolumeIndex = volumeIndex;
       m_contextVolumeIndex = volumeIndex;
@@ -479,6 +489,8 @@ int EditorViewModel::synchronizeViewportContext(int targetKind,
     }
     m_showAllObjects = false;
     m_selectedSourceIndices.clear();
+    m_selectedInstanceKeysSet.clear();
+    m_primaryInstanceIndex = -1;
     m_primarySelectedSourceIndex = -1;
     m_selectedVolumeObjectSourceIndex = -1;
     m_selectedVolumeIndices.clear();
@@ -488,6 +500,8 @@ int EditorViewModel::synchronizeViewportContext(int targetKind,
     refreshMeshCacheAndFitHint();
   } else if (target == ViewportContextTarget::Empty) {
     m_selectedSourceIndices.clear();
+    m_selectedInstanceKeysSet.clear();
+    m_primaryInstanceIndex = -1;
     m_primarySelectedSourceIndex = -1;
     m_selectedVolumeObjectSourceIndex = -1;
     m_selectedVolumeIndices.clear();
@@ -532,7 +546,9 @@ bool EditorViewModel::contextActionAvailable(const QString &action) const
     return hasObject && canDuplicateSelectedObjects();
   if (normalized == QStringLiteral("paste"))
     return hasClipboardContent();
-  if (normalized == QStringLiteral("repair") || normalized == QStringLiteral("simplify")
+  if (normalized == QStringLiteral("repair"))
+    return hasObject && (hasPart || canTransformSelection()) && !meshRepairBusy();
+  if (normalized == QStringLiteral("simplify")
       || normalized == QStringLiteral("reload") || normalized == QStringLiteral("orient")
       || normalized == QStringLiteral("mirror") || normalized == QStringLiteral("visibility"))
     return hasObject && canTransformSelection();
@@ -823,6 +839,8 @@ void EditorViewModel::selectVolume(int i, int volumeIndex)
   m_selectedSourceIndices.clear();
   m_selectedSourceIndices.insert(sourceIndex);
   m_primarySelectedSourceIndex = sourceIndex;
+  m_selectedInstanceKeysSet.clear();
+  m_primaryInstanceIndex = -1;
   m_selectedVolumeObjectSourceIndex = sourceIndex;
   m_selectedVolumeIndices.clear();
   m_selectedVolumeIndices.insert(volumeIndex);
@@ -883,48 +901,16 @@ bool EditorViewModel::deleteSelectedVolumesBySource()
   if (!projectService_ || m_selectedVolumeObjectSourceIndex < 0 || m_selectedVolumeIndices.isEmpty())
     return false;
 
-  QList<int> volumeIndices = m_selectedVolumeIndices.values();
-  std::sort(volumeIndices.begin(), volumeIndices.end(), std::greater<int>());
-  volumeIndices.erase(std::unique(volumeIndices.begin(), volumeIndices.end()), volumeIndices.end());
-
-  // v5.16 (UNDO-02): capture each volume before its deletion and push the
-  // commands onto the undo stack (they were previously bypassed entirely).
-  // One command per volume; wrapped in a macro when >1 so a single Ctrl+Z
-  // restores the whole selection.
-  QList<VolumeDeleteCommand *> pendingCommands;
-  int deletedCount = 0;
-  for (int volumeIndex : volumeIndices)
-  {
-    VolumeDeleteCommand *cmd = nullptr;
-    if (m_undoManager)
-      cmd = new VolumeDeleteCommand(m_selectedVolumeObjectSourceIndex, volumeIndex,
-                                    projectService_, this);
-    if (!projectService_->deleteObjectVolume(m_selectedVolumeObjectSourceIndex, volumeIndex))
-    {
-      delete cmd;
-      statusText_ = projectService_->lastError();
-      emit stateChanged();
-      return deletedCount > 0;
-    }
-    if (cmd)
-      pendingCommands.append(cmd);
-    ++deletedCount;
+  const int deletedCount = m_selectedVolumeIndices.size();
+  auto command = std::make_unique<VolumeDeleteCommand>(
+      m_selectedVolumeObjectSourceIndex, m_selectedVolumeIndices.values(), projectService_, this);
+  if (!command->remove()) {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
   }
-
-  if (m_undoManager && !pendingCommands.isEmpty())
-  {
-    if (pendingCommands.size() == 1)
-    {
-      m_undoManager->push(pendingCommands.first());
-    }
-    else
-    {
-      m_undoManager->beginMacro(QObject::tr("Delete %1 Volumes").arg(pendingCommands.size()));
-      for (VolumeDeleteCommand *cmd : pendingCommands)
-        m_undoManager->push(cmd);
-      m_undoManager->endMacro();
-    }
-  }
+  if (m_undoManager)
+    m_undoManager->push(command.release());
 
   m_selectedVolumeObjectSourceIndex = -1;
   m_selectedVolumeIndices.clear();
@@ -1176,40 +1162,28 @@ void EditorViewModel::deleteObject(int i)
 {
   clearBrimEarHover();  // AU-3 review: hover ghost must not outlive its object
   const int sourceIndex = mapFilteredToSourceIndex(i);
-  if (sourceIndex < 0)
+  if (!projectService_ || sourceIndex < 0)
   {
     statusText_ = QStringLiteral("删除失败：对象索引无效");
     emit stateChanged();
     return;
   }
 
-  // Create undo command BEFORE deleting (captures snapshots)
-  DeleteObjectsCommand *deleteCmd = nullptr;
-  if (m_undoManager)
-    deleteCmd = new DeleteObjectsCommand({sourceIndex}, projectService_, this);
-
-  const int plateIndex = projectService_ ? projectService_->plateIndexForObject(sourceIndex) : -1;
-  if (projectService_->deleteObject(sourceIndex))
-  {
-    m_collapsedObjectSourceIndices.clear();
-    rebuildObjectEntriesFromService();
-    m_selectedSourceIndices.clear();
-    ensureValidObjectSelection(true);
-    refreshMeshCacheAndFitHint();
-    statusText_ = QStringLiteral("已删除对象，剩余 %1 个模型").arg(projectService_->modelCount());
-
-    if (m_undoManager && deleteCmd)
-      m_undoManager->push(deleteCmd);
-
-    invalidateSliceResultsForPlate(plateIndex);
-    emit stateChanged();
-  }
-  else
-  {
-    delete deleteCmd;
+  auto command = std::make_unique<DeleteObjectsCommand>(QList<int>{sourceIndex}, projectService_, this);
+  if (!command->remove()) {
     statusText_ = projectService_->lastError();
     emit stateChanged();
+    return;
   }
+  if (m_undoManager)
+    m_undoManager->push(command.release());
+  m_collapsedObjectSourceIndices.clear();
+  rebuildObjectEntriesFromService();
+  m_selectedSourceIndices.clear();
+  ensureValidObjectSelection(true);
+  refreshMeshCacheAndFitHint();
+  statusText_ = QStringLiteral("已删除对象，剩余 %1 个模型").arg(projectService_->modelCount());
+  emit stateChanged();
 }
 
 void EditorViewModel::deleteSelectedObjects()
@@ -1229,52 +1203,20 @@ void EditorViewModel::deleteSelectedObjects()
   if (sourceIndices.isEmpty())
     return;
 
-  std::sort(sourceIndices.begin(), sourceIndices.end(), std::greater<int>());
-  sourceIndices.erase(std::unique(sourceIndices.begin(), sourceIndices.end()), sourceIndices.end());
-  QSet<int> affectedPlates;
-  for (int sourceIndex : sourceIndices)
-  {
-    const int plateIndex = projectService_->plateIndexForObject(sourceIndex);
-    if (plateIndex >= 0)
-      affectedPlates.insert(plateIndex);
+  auto command = std::make_unique<DeleteObjectsCommand>(sourceIndices, projectService_, this);
+  if (!command->remove()) {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return;
   }
-
-  // Create undo command BEFORE deleting (captures snapshots)
-  DeleteObjectsCommand *deleteCmd = nullptr;
   if (m_undoManager)
-    deleteCmd = new DeleteObjectsCommand(sourceIndices, projectService_, this);
-
-  int deletedCount = 0;
-  for (int sourceIndex : sourceIndices)
-  {
-    if (!projectService_->deleteObject(sourceIndex))
-    {
-      statusText_ = projectService_->lastError();
-      rebuildObjectEntriesFromService();
-      ensureValidObjectSelection(true);
-      refreshMeshCacheAndFitHint();
-      m_selectedVolumeObjectSourceIndex = -1;
-      m_selectedVolumeIndices.clear();
-      m_selectedVolumeIndex = -1;
-      delete deleteCmd;
-      emit stateChanged();
-      return;
-    }
-    ++deletedCount;
-  }
-
+    m_undoManager->push(command.release());
   m_collapsedObjectSourceIndices.clear();
   rebuildObjectEntriesFromService();
   m_selectedSourceIndices.clear();
   ensureValidObjectSelection(true);
   refreshMeshCacheAndFitHint();
-  statusText_ = QStringLiteral("已删除 %1 个对象，剩余 %2 个模型").arg(deletedCount).arg(projectService_->modelCount());
-
-  if (m_undoManager && deleteCmd)
-    m_undoManager->push(deleteCmd);
-
-  for (int plateIndex : affectedPlates)
-    invalidateSliceResultsForPlate(plateIndex);
+  statusText_ = QStringLiteral("已删除 %1 个对象，剩余 %2 个模型").arg(sourceIndices.size()).arg(projectService_->modelCount());
   emit stateChanged();
 }
 
@@ -1287,12 +1229,16 @@ void EditorViewModel::selectObject(int i)
   // object; a new object selection drops it.
   unselectAllCutConnectors();
 
-  if (m_selectedSourceIndices.size() == 1 && m_selectedSourceIndices.contains(sourceIndex) && m_primarySelectedSourceIndex == sourceIndex)
+  if (m_selectedSourceIndices.size() == 1 && m_selectedSourceIndices.contains(sourceIndex)
+      && m_primarySelectedSourceIndex == sourceIndex && m_selectedInstanceKeysSet.isEmpty()
+      && !hasSelectedVolume())
     return;
 
   simplifyPreviewCancel();
   clearBrimEarHover();  // AU-3 review: hover belongs to the previous selection
   m_selectedSourceIndices.clear();
+  m_selectedInstanceKeysSet.clear();
+  m_primaryInstanceIndex = -1;
   m_selectedSourceIndices.insert(sourceIndex);
   m_primarySelectedSourceIndex = sourceIndex;
   m_selectedVolumeObjectSourceIndex = -1;
@@ -1323,7 +1269,7 @@ bool EditorViewModel::selectSourceObject(int sourceIndex)
   // the shared selection state is the AssembleView routing surface.)
 
   const QList<int> activePlateObjects = projectService_->currentPlateObjectIndices();
-  if (!activePlateObjects.contains(sourceIndex)) {
+  if (m_activeCanvasType != 2 && !activePlateObjects.contains(sourceIndex)) {
     if (m_primarySelectedSourceIndex >= 0) {
       m_selectedSourceIndices.clear();
       m_primarySelectedSourceIndex = -1;
@@ -1343,7 +1289,7 @@ bool EditorViewModel::selectSourceObject(int sourceIndex)
 
   if (m_selectedSourceIndices.size() == 1
       && m_selectedSourceIndices.contains(sourceIndex)
-      && m_primarySelectedSourceIndex == sourceIndex)
+      && m_primarySelectedSourceIndex == sourceIndex && !hasSelectedVolume())
   {
     // PER-INSTANCE-SEL: re-selecting the already-primary object's row still
     // drops a live instance scope (the early return must not keep a stale
@@ -1474,6 +1420,7 @@ void EditorViewModel::toggleObjectSelection(int i)
 
 void EditorViewModel::clearObjectSelection()
 {
+  finishActiveAssemblyDrag();
   simplifyPreviewCancel();
   // 5.2 batch B4: no selected object means no pin selection either.
   unselectAllCutConnectors();
@@ -1501,6 +1448,7 @@ void EditorViewModel::toggleSourceObjectSelection(int sourceIndex)
   if (sourceIndex < 0 || sourceIndex >= m_objects.size())
     return;
 
+  finishActiveAssemblyDrag();
   simplifyPreviewCancel();
   if (m_selectedSourceIndices.contains(sourceIndex))
   {

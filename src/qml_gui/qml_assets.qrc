@@ -11,7 +11,7 @@
         <file>assets/icons/monitor_axis_home_icon.svg</file>
         <file>assets/icons/im_visible.svg</file>
         <file>assets/icons/im_hidden.svg</file>
-        <file>assets/icons/owzx_horizontal_logo.svg</file>
+        <file alias="assets/branding/EmberSlice.png">../../resources/branding/EmberSlice_1024.png</file>
         <file>assets/icons/printer_host_browser.svg</file>
         <file>assets/icons/printer_host_test.svg</file>
         <file>assets/icons/monitor_signal_strong.svg</file>

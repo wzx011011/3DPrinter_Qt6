@@ -12,6 +12,12 @@
 | 图形 | 相机与几何测试验证数学条件。VisualRegressionTests 对照受控像素基线。真实 GPU 显示需在目标后端取得画面并关联业务状态。 |
 | 发布 | 从候选安装包启动并走关键流程，记录平台、二进制版本和外部依赖。 |
 
+## 跨卷导出夹具
+
+在 macOS 隔离测试卷上创建空目录，给 `OWZX_TEST_CROSS_VOLUME_DIR` 传入其绝对路径，再运行 `E2EWorkflowTests::test_export_all_plates_content_failure_and_cross_volume`。该目录须可写，且与两盘切片源文件位于不同设备。用例在目录内创建和回收自己的临时子目录，核对两个完成信号、零失败和两个文件的完整哈希。日志中的 `cross-volume export verified for both plates` 表示已执行此分支。未指定目录时仍运行同卷与错误场景，跨卷记为未测。测试不会遍历用户挂载盘。
+
+用隔离 exFAT 镜像复验时，再运行 `SliceExportSafetyTests crossVolumePublicationKeepsWinnerAndIdentity`。该用例让八个写入者在发布前拿到同名目标，检查大小写别名、获胜文件内容及文件身份。只向可回收的测试卷写入。
+
 ## 交互验证边界
 
 - 业务逻辑优先用 CLI、服务或 ViewModel。QML 操作默认使用隔离配置和 `QT_QPA_PLATFORM=offscreen`，复用 `QmlInteractiveUiTests` 的生产窗口和已有场景。下例只运行一个离屏场景，不需要解锁桌面。
@@ -23,12 +29,14 @@
   set -e
   cmake --build build --target QmlInteractiveUiTests --parallel
   run="$(mktemp -d "$PWD/build/offscreen-XXXXXX")"
-  mkdir "$run/home" "$run/tmp"
+  mkdir -p "$run/home/tmp"
   env HOME="$run/home" CFFIXED_USER_HOME="$run/home" OWZX_ISOLATED_HOME="$run/home" \
-    TMPDIR="$run/tmp/" QT_QPA_PLATFORM=offscreen OWZX_UI_NATIVE_METAL=0 \
+    TMPDIR="$run/home/tmp/" QT_QPA_PLATFORM=offscreen OWZX_UI_NATIVE_METAL=0 \
     ./build/QmlInteractiveUiTests topbarImportDialogChainDecodesUrls
 )
 ```
+
+文件框会把隔离目录以外的初始路径重定向到隔离目录。请让 `TMPDIR` 位于 `OWZX_ISOLATED_HOME` 内，避免临时夹具被重定向。全量回归时尽量用短路径，避免单实例测试超出系统的本地套接字路径限制。
 
 在上面的隔离环境中复查页面布局时，另建空的 `"$run/shots"`，给测试进程设置 `OWZX_UI_VISUAL_MATRIX=1 OWZX_UI_SHOTS_DIR="$run/shots"`，用例改为 `viewportToolbarClearsTopbarAndAiSidebar`。测试会切换窗口尺寸、主题、语言和 AI 侧栏，逐个点击几何按钮并核对工具状态。仅在全部截图成功后写入 `manifest.json`。按清单目视检查遮挡、文字截断和对比度，离屏图中的 3D 视口留待 Metal 验证。
 
@@ -74,6 +82,16 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 ```
 
 检查首个可绘制视口的六盘构图、不同盘轨迹和选中框。把日志里的 plate、result、builds、uploads、residentBytes、evictions 与截图对应，重切后要换结果。设备释放、复建及读回见 `PreviewToolpathGeometryTests`。相机的偏移原点和圆床见 `ViewportContextMenuTests::previewReentryFitsPublishedPlateBeforeFirstFrame`。键鼠和原生手势测试使用合成事件。
+
+### 多盘预览与大文件
+
+用同样的隔离方式运行 `QmlInteractiveUiTests previewNinePlatePressure`。九个盘轮换访问八项缓存，检查每次只发起一次读取、包身份与当前结果匹配。最后打开外部文件，核对挤出数、只读状态和关闭时释放。默认外部文件为 8,192 次挤出。可给独立进程设置 `OWZX_PREVIEW_STRESS_MOVES=3000000` 以超过默认显存缓存预算，记录实际包大小、上传字节和进程峰值内存。大件单独串行运行，避免与构建争用资源。在原生 Metal 窗口中，300 万次挤出使用横纵交替的 300 层栅格。固定相机执行 16 次层范围切换并核对相邻变化、重复抓图、83 与 300 层强制重绘和回访的预览区域。设置 OWZX_UI_SHOTS_DIR 后保留这 37 张区域图。
+
+在上述 300 万段原生用例中加 `OWZX_PREVIEW_INTERACTION=1`，固定画面检查后按旋转、缩放、拖层各运行六秒。另起进程将 `OWZX_PREVIEW_STRESS_MOVES` 设为 8192，指定 `OWZX_INTERACTION_MESH="$PWD/build/perf_models/bench_sphere_5m.stl"`，九盘用例关闭工程后再测模型旋转和缩放。两次均给 QtTest 加 `-maxwarnings 0`，防止截断。日志 `PreviewInteraction` 的 event 为定时器投递时刻，swap 为渲染线程 frameSwapped 时刻，单位为秒，分别按阶段取相邻差。只在同一时钟内作差，不能由此推算显示器呈现时间。
+
+设置 `OWZX_PREVIEW_SPEED_SCRUB=1` 可单独测速度着色与空驶开关。两种速度分别为 20 和 50 mm/s。用例同步改变层范围 30 次，验证整单颜色范围和几何代次保持，关掉空驶后核对上限回到 20。日志 `PreviewSpeedScrub` 为 ViewModel 同步耗时，单位是纳秒，随后另执行原生连续交互。
+
+`preview-pressure` 的 `dispatch_us` 记录请求返回时间，`snapshot_us` 记录匹配盘号和结果号的快照到达时间，`max_heartbeat_gap_us` 是 5 毫秒定时器观测到的最长间隔。原生窗口的 `toolpath_draw_us` 记录目标刀路绘制命令已录制的通知回到 GUI 的时间，不能据此推断 GPU 已完成或显示器已刷新。离屏模式该字段为 -1。配合 `PreviewParserTests ninePlateColdRotationAndSupersession externalRequestLifetime` 检查取消与过期结果，配合 `PreviewToolpathGeometryTests gpuCache_ninePlateRotationAndOversizedJob` 检查缓存淘汰。
 
 ## 已复核的行为边界
 
@@ -254,17 +272,21 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 ## macOS 安装包
 
 ```sh
-APPLE_SIGNING_IDENTITY=- bash scripts/package_mac_bundle.sh build
-root="$(mktemp -d "$PWD/build/dmg-XXXXXX")/suite"
-python3 -B scripts/verify_mac_bundle.py build/EmberSlice-macos-arm64.dmg --install-to "$root"
-profile="$root/gui"
-mkdir -p "$profile/tmp" "$profile/logs"
-# 仅复制合成模型。保留安装目录及隔离配置，避免原生列视图展开整个 build。
-fixture="$(mktemp -d /Users/Shared/OWzx-XXXXXX)" || exit 1
-mkdir "$fixture/jobs" && cp "$root/jobs/input.stl" "$fixture/jobs/" || exit 1
+set -e
+work="$(mktemp -d "$PWD/build/dmg-XXXXXX")"
+dmg="$work/EmberSlice-macos-arm64-adhoc.dmg"
+bash scripts/package_mac_bundle.sh --adhoc build "$dmg"
+root="$work/suite"
+python3 -B scripts/verify_mac_bundle.py --mode adhoc "$dmg" --install-to "$root"
+# 原生文件框优先进入隔离配置下的 jobs。只向这里复制合成模型。
+profile="$(mktemp -d /Users/Shared/OWzx-XXXXXX)"
+mkdir -p "$profile/tmp" "$profile/logs" "$profile/jobs" "$profile/config/OWzx"
+cp "$root/jobs/input.stl" "$profile/jobs/"
+printf '[General]\ncheckUpdates=false\n' > "$profile/config/OWzx/OWzxSlicer.ini"
+grep -qx 'checkUpdates=false' "$profile/config/OWzx/OWzxSlicer.ini"
 env -i HOME="$profile" CFFIXED_USER_HOME="$profile" OWZX_ISOLATED_HOME="$profile" \
   OWZX_DIAGNOSTIC_DIR="$profile/logs" TMPDIR="$profile/tmp/" PATH=/usr/bin:/bin LANG=zh_CN.UTF-8 \
-  "$root/Applications/OWzxSlicer.app/Contents/MacOS/OWzxSlicer" --allow-multiple-instances --load-model "$fixture/jobs/input.stl"
+  "$root/Applications/EmberSlice.app/Contents/MacOS/OWzxSlicer" --allow-multiple-instances --load-model "$profile/jobs/input.stl"
 ```
 
 用 Orca 操作原生保存框时，按隔离 PID 读取主窗口的最新快照，定位「导出 G-code」sheet。核对输入框、目标目录及无同名文件后，用本次快照中的 Save 或「保存」按钮索引执行一次。检查弹窗关闭、实际输出和外部重开。若出现覆盖提示，取消。若 `truncation.truncated` 为真且看不到按钮，先按 sheet 的当前索引读取子树。若仍被截断，核查各级目录列中的条目数量。`--query` 只筛选已读取的节点，不能以搜索不到 Save 推断弹窗没有焦点。保留原目录和窗口，另用上述独立夹具验证。深目录本身的兼容性需单独记录。验收结束将导出证据归档到本次安装目录，清理本次创建的夹具。

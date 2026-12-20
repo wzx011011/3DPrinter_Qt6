@@ -695,9 +695,6 @@ const S1NotifyExpectation kS1NotifyExpectations[] = {
     {"objectScaleZ", "transformChanged"},
     {"uniformScale", "transformChanged"},
     {"explosionRatio", "transformChanged"},
-    {"assembleOffsets", "transformChanged"},
-    {"assembleRotations", "transformChanged"},
-    {"assembleScales", "transformChanged"},
     {"meshBatchInstanceTransforms", "transformChanged"},
     {"measureDimensions", "transformChanged"},
     {"selectedHintLocalRotation", "transformChanged"},
@@ -757,8 +754,10 @@ const S1NotifyExpectation kS1NotifyExpectations[] = {
     {"meshBatchVolumeTypes", "sceneTopologyChanged"},
     {"fitHint", "sceneTopologyChanged"},
     {"canArrangeObjects", "sceneTopologyChanged"},
-    {"pendingObjColors", "sceneTopologyChanged"},
-    {"pendingObjObjectIndex", "sceneTopologyChanged"},
+    {"pendingObjColors", "pendingObjColorsChanged"},
+    {"pendingObjObjectIndex", "pendingObjColorsChanged"},
+    {"objColorChoices", "pendingObjColorsChanged"},
+    {"objColorMapping", "objColorMappingChanged"},
     // modelSizeText derives from measureDimensions -- it moves on scale
     // drags, so it rides the transform cluster (topology fan-out includes
     // transformChanged; the reverse does not hold).
@@ -792,16 +791,16 @@ const S1NotifyExpectation kS1NotifyExpectations[] = {
     {"paintHeightRange", "paintDataChanged"},
     {"paintClippingPosition", "paintClippingPositionChanged"},
     {"paintLockAxis", "paintDataChanged"},
-    {"flattenHoverData", "paintDataChanged"},
+    {"flattenHoverData", "flattenHoverChanged"},
+    {"measureFeatureCount", "measureReadoutChanged"},
     {"flattenFaceCount", "paintDataChanged"},
     {"faceDetectorAngle", "paintDataChanged"},
     {"faceDetectorResultCount", "paintDataChanged"},
-    // Commit 5 — assembly-measure readouts: selection-plane state.
-    {"assemblyMeasureGizmoActive", "selectionChanged"},
-    {"assemblyMeasureDistanceText", "selectionChanged"},
-    {"assemblyMeasureDistanceXyz", "selectionChanged"},
-    {"assemblyMeasureAngleText", "selectionChanged"},
-    {"assemblyMeasurePlaneText", "selectionChanged"},
+    {"assemblyMeasureGizmoActive", "assemblyMeasureGizmoActiveChanged"},
+    {"assemblyMeasureDistanceText", "measureReadoutChanged"},
+    {"assemblyMeasureDistanceXyz", "measureReadoutChanged"},
+    {"assemblyMeasureAngleText", "measureReadoutChanged"},
+    {"assemblyMeasurePlaneText", "measureReadoutChanged"},
 };
 
 } // namespace
@@ -811,6 +810,10 @@ void QmlSmokeTests::s1ClusterNotifyContract()
   QObject *vm = backendProperty("editorViewModel");
   QVERIFY2(vm != nullptr, "editorViewModel must be non-null");
   const QMetaObject *mo = vm->metaObject();
+
+  // Heavy paint geometry and assembly transforms stay in the C++ store.
+  for (const auto *name : {"paintOverlayData", "assembleOffsets", "assembleRotations", "assembleScales"})
+    QCOMPARE(mo->indexOfProperty(name), -1);
 
   for (const S1NotifyExpectation &expectation : kS1NotifyExpectations)
   {

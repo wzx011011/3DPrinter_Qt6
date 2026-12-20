@@ -165,9 +165,9 @@ void AutoSaveService::requestCapture()
 {
   if (m_captureInFlight || m_hasPendingRecovery)
     return; // never overwrite an unresolved recovery snapshot
-  // Only capture when the project is dirty and has objects; the dirty flag
-  // and current project path are never modified by this service.
-  if (!m_projectActive || !m_projectActive())
+  // The active check can publish a pending dirty transition synchronously.
+  // Recheck ownership before reserving the single writer.
+  if (!m_projectActive || !m_projectActive() || m_captureInFlight || m_hasPendingRecovery)
     return;
   if (!startSession())
     return;
@@ -195,6 +195,10 @@ void AutoSaveService::onCaptureFinished(bool success, const QString &filePath)
 {
   if (!m_captureInFlight || filePath != m_pendingCapturePath)
     return; // foreign snapshot (manual save / auto-backup) — not ours
+  // The writer can finish in the event turn of an undo. Revalidate before
+  // promotion, while removeSession() still knows the directory is in use.
+  if (success && !m_retireAfterCapture && !m_projectActive())
+    success = false;
   m_captureInFlight = false;
   m_pendingCapturePath.clear();
   if (m_retireAfterCapture) {

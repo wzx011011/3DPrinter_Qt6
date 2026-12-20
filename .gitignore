@@ -74,6 +74,9 @@ __pycache__/
 # docs/ is ignored by default so ad-hoc reports stay local; every maintained
 # doc is listed here explicitly (curated 2026-11-03, code is the source of truth).
 docs/*
+!docs/混色第二阶段打样清单.md
+!docs/混色打样记录.csv
+!docs/vibe-reconstruction.md
 !docs/源码对照迁移任务追踪.md
 !docs/架构说明.md
 !docs/上游基线与功能矩阵.md
@@ -132,6 +135,8 @@ build-asan/
 # macOS 本地构建目录（Apple Silicon 移植，Ninja/Release）
 build-mac/
 !docs/performance-comparison.md
+!docs/macos-release.md
+!docs/windows-release.md
 
 # Local-only AI agent workflow & internal reference assets (kept locally, excluded from public GitHub)
 .agents/

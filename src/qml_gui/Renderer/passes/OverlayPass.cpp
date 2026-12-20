@@ -1,6 +1,5 @@
 #include "../RhiViewportRenderer.h"
 #include "../RhiViewport.h"
-#include "core/rendering/AssemblyMeasureGeometry.h"
 #include "core/rendering/GizmoCenter.h"
 #include "core/rendering/GizmoGeometry.h"
 #include "core/rendering/GizmoMath.h"
@@ -173,8 +172,7 @@ bool RhiViewportRenderer::uploadAssemblyConnectorBuffer(QRhiResourceUpdateBatch 
   // Phase 91 (ASMEXPLODE-02): yellow dashed connector guide lines between
   // originally-adjacent volumes of the same object, visible only when ratio > 1.0
   // on AssembleView (matches shotScreen/装配页_爆炸.png; CONTEXT.md decision 7).
-  // Connectors join the ORIGINAL (pre-offset) volume centers — they stay anchored
-  // where the volumes were touching and bridge the gap created by the explosion.
+  // Endpoints follow the same display bounds as selection and picking.
   if (updates == nullptr || rhi() == nullptr)
     return false;
 
@@ -195,7 +193,7 @@ bool RhiViewportRenderer::uploadAssemblyConnectorBuffer(QRhiResourceUpdateBatch 
     // the original modelBatches() order so "adjacent" = consecutive batches of
     // the same object (the simplest faithful definition of originally-touching
     // volumes — upstream connects volumes that were adjacent pre-explosion).
-    struct VolumeCenter { int sourceObjectIndex; QVector3D center; };
+    struct VolumeCenter { int sourceObjectIndex; int row; QVector3D center; };
     QList<VolumeCenter> centers;
     for (const PrepareSceneData::ModelBatch &batch : m_prepareScene.modelBatches())
     {
@@ -203,6 +201,7 @@ bool RhiViewportRenderer::uploadAssemblyConnectorBuffer(QRhiResourceUpdateBatch 
         continue;
       VolumeCenter vc;
       vc.sourceObjectIndex = batch.sourceObjectIndex;
+      vc.row = batch.instanceIndex;
       vc.center = QVector3D((batch.bounds.minX + batch.bounds.maxX) * 0.5f,
                             (batch.bounds.minY + batch.bounds.maxY) * 0.5f,
                             (batch.bounds.minZ + batch.bounds.maxZ) * 0.5f);
@@ -219,7 +218,8 @@ bool RhiViewportRenderer::uploadAssemblyConnectorBuffer(QRhiResourceUpdateBatch 
     const int kDashCount = 6;
     for (int i = 1; i < centers.size(); ++i)
     {
-      if (centers[i].sourceObjectIndex != centers[i - 1].sourceObjectIndex)
+      if (centers[i].sourceObjectIndex != centers[i - 1].sourceObjectIndex
+          || centers[i].row != centers[i - 1].row)
         continue;
       const QVector3D &p0 = centers[i - 1].center;
       const QVector3D &p1 = centers[i].center;
@@ -302,38 +302,20 @@ bool RhiViewportRenderer::uploadAssemblyMeasureBuffers(QRhiResourceUpdateBatch *
       && m_gizmoMode == 19 /*GizmoAssemblyMeasure*/;
   if (active)
   {
-    // Locate the two selected volumes' first batches (mirrors uploadHighlightBuffer
-    // / renderAssemblyConnectors). Use the first batch per sourceObjectIndex.
-    bool foundA = false, foundB = false;
-    PrepareSceneData::ModelBounds boundsA{}, boundsB{};
-    for (const PrepareSceneData::ModelBatch &batch : m_prepareScene.modelBatches())
+    // Two three-axis crosses and the feature-to-feature segment. Use the
+    // exact picked anchors, including two volumes of one source object.
+    qint32 count = 0;
+    constexpr int segmentBytes = 6 * sizeof(float);
+    if (m_measureOverlayData.size() >= qsizetype(sizeof(count)))
+      std::memcpy(&count, m_measureOverlayData.constData(), sizeof(count));
+    if (count == 7 && m_measureOverlayData.size() == sizeof(count) + 7 * segmentBytes)
     {
-      if (batch.vertexCount <= 0 || batch.sourceObjectIndex < 0)
-        continue;
-      if (!foundA && batch.sourceObjectIndex == m_assemblyMeasureSelectedA)
+      float ends[6];
+      std::memcpy(ends, m_measureOverlayData.constData() + sizeof(count) + 6 * segmentBytes, sizeof(ends));
+      const QVector3D p0(ends[0], ends[1], ends[2]);
+      const QVector3D p1(ends[3], ends[4], ends[5]);
+      if (p0 != p1)
       {
-        boundsA = batch.bounds;
-        foundA = true;
-        continue;
-      }
-      if (!foundB && batch.sourceObjectIndex == m_assemblyMeasureSelectedB)
-      {
-        boundsB = batch.bounds;
-        foundB = true;
-        continue;
-      }
-      if (foundA && foundB)
-        break;
-    }
-
-    if (foundA && foundB)
-    {
-      const AssemblyMeasureResult result =
-          AssemblyMeasureGeometry::measure(boundsA, boundsB);
-      if (result.valid)
-      {
-        const QVector3D &p0 = result.centerA;
-        const QVector3D &p1 = result.centerB;
         // ── Dimension line: one solid white segment (ref shows a thin solid
         // leader line between the two anchors; the old dashed line + arrowhead
         // triangles are gone).
@@ -514,132 +496,79 @@ void RhiViewportRenderer::renderWipeTower(QRhiCommandBuffer *cb)
 }
 
 // ===========================================================================
-// Phase 121 (PAINT-02/OV-03): painted-facet overlay upload + render.
-//
-// uploadPaintOverlayBuffer parses the m_paintOverlayData byte stream (produced
-// by EditorViewModel::paintOverlayData) into GizmoVertex records with a
-// per-state color, then ensureBuffer + uploadStaticBuffer. The byte stream is
-// ALREADY world-transformed (the ViewModel applies rebuildWorldTransform), so
-// the renderer just copies the vertices and applies the upstream Y->Qt-Z axis
-// swap (the scene uses X/Z as the bed plane, Y up -- same swap as the mesh-data
-// path in parsePreviewSegments).
-//
-// Wire format (packed, little-endian):
-//   header: [int32 modeLabel, int32 triangleCount]
-//   body:   triangleCount * [int32 state, float vx,vy,vz (3 verts)] (40 B/ea)
-//
-// Color mapping (OV-04):
-//   Support/Seam Enforcer(1) = light green (0.5,1,0.5,1)
-//   Support/Seam Blocker(2)  = light red  (1,0.5,0.5,1)
-//   MMU ExtruderN(N in 1..16) = extrudersColors[N-1] hex -> QColor
-// ===========================================================================
-namespace {
-struct PaintOverlayHeader
-{
-  qint32 modeLabel;
-  qint32 triangleCount;
-};
-struct PaintOverlayTri
-{
-  qint32 state;
-  float verts[9]; // 3 verts x (x,y,z)
-};
-} // namespace
-
+// Upload indexed geometry once per paint edit. Dragging a copy updates the
+// instance stream only. The painter's isolated snapshot scopes active strokes.
 bool RhiViewportRenderer::uploadPaintOverlayBuffer(QRhiResourceUpdateBatch *updates)
 {
-  if (updates == nullptr || rhi() == nullptr)
-    return false;
-  if (m_paintOverlayBufferUploaded)
+  m_paintDraws.clear();
+  const auto &scene = m_paintScene ? m_paintScene : m_sceneSnapshot;
+  if (!scene || !m_paintOverlay || m_paintOverlay->ranges.isEmpty() || !m_sceneSnapshot
+      || m_paintOverlay->topologyRevision != m_sceneSnapshot->topologyRevision)
     return true;
+  if (!updates || !rhi())
+    return false;
 
-  QVector<Vertex> vertices;
-  m_paintOverlayModeLabel = 0;
-  if (m_paintOverlayData.size() >= int(sizeof(PaintOverlayHeader)))
-  {
-    const auto *hdr = reinterpret_cast<const PaintOverlayHeader *>(
-        m_paintOverlayData.constData());
-    m_paintOverlayModeLabel = hdr->modeLabel;
-    const bool mmuMode = (hdr->modeLabel == 3) || (m_gizmoMode == 10);
-    const qint32 triCount = hdr->triangleCount;
-    const qint64 expected = qint64(sizeof(PaintOverlayHeader))
-                            + qint64(triCount) * qint64(sizeof(PaintOverlayTri));
-    if (triCount > 0 && m_paintOverlayData.size() >= expected)
-    {
-      const auto *tris = reinterpret_cast<const PaintOverlayTri *>(
-          m_paintOverlayData.constData() + sizeof(PaintOverlayHeader));
-      vertices.reserve(int(triCount) * 3);
-      for (qint32 t = 0; t < triCount; ++t)
-      {
-        float color[4];
-        GizmoGeometry::resolvePaintStateColor(
-            int(tris[t].state), m_extrudersColors, mmuMode, color);
-        for (int v = 0; v < 3; ++v)
-        {
-          Vertex gv;
-          gv.x = tris[t].verts[v * 3 + 0];
-          gv.y = tris[t].verts[v * 3 + 1];
-          gv.z = tris[t].verts[v * 3 + 2];
-          gv.r = color[0];
-          gv.g = color[1];
-          gv.b = color[2];
-          gv.a = color[3];
-          vertices.append(gv);
-        }
-      }
+  const auto &overlay = *m_paintOverlay;
+  if (!m_paintOverlayBufferUploaded) {
+    const auto vertices = overlay.positions.size() * sizeof(QVector3D);
+    const auto indices = overlay.indices.size() * sizeof(quint32);
+    if (vertices > std::numeric_limits<quint32>::max() || indices > std::numeric_limits<quint32>::max()
+        || !ensureDynamicBuffer(m_paintOverlayBuffer, quint32(vertices), m_paintOverlayBufferBytes,
+                                QRhiBuffer::VertexBuffer)
+        || !ensureDynamicBuffer(m_paintIndexBuffer, quint32(indices), m_paintIndexBytes,
+                                QRhiBuffer::IndexBuffer))
+      return false;
+    updates->updateDynamicBuffer(m_paintOverlayBuffer.get(), 0, quint32(vertices), overlay.positions.constData());
+    updates->updateDynamicBuffer(m_paintIndexBuffer.get(), 0, quint32(indices), overlay.indices.constData());
+    m_paintOverlayBufferUploaded = true;
+  }
+
+  QHash<QPair<int, int>, QList<const OWzx::SceneBatchSnapshot *>> copies;
+  for (const auto &batch : scene->batches)
+    copies[{batch.sourceObjectIndex, batch.volumeIndex}].append(&batch);
+
+  QVector<PaintInstance> instances;
+  for (const auto &range : overlay.ranges) {
+    const auto found = copies.constFind({range.source, range.volume});
+    if (found == copies.constEnd())
+      continue;
+    PaintInstance instance{};
+    GizmoGeometry::resolvePaintStateColor(range.state, m_extrudersColors,
+                                          overlay.modeLabel == 3, instance.color);
+    m_paintDraws.append(PaintDraw{range.firstIndex, range.indexCount,
+                                 quint32(instances.size()), quint32(found->size())});
+    for (const auto *batch : *found) {
+      std::memcpy(instance.world, batch->worldTransform.constData(), sizeof(instance.world));
+      instances.append(instance);
     }
   }
-
-  const quint32 byteSize = quint32(vertices.size() * int(sizeof(Vertex)));
-  if (byteSize > 0
-      && !ensureDynamicBuffer(m_paintOverlayBuffer, byteSize,
-                              m_paintOverlayBufferBytes,
-                              QRhiBuffer::VertexBuffer))
+  if (instances.isEmpty())
+    return true;
+  const auto bytes = instances.size() * sizeof(PaintInstance);
+  if (bytes > std::numeric_limits<quint32>::max()
+      || !ensureDynamicBuffer(m_paintInstanceBuffer, quint32(bytes), m_paintInstanceBytes,
+                              QRhiBuffer::VertexBuffer)) {
+    m_paintDraws.clear();
     return false;
-
-  m_paintOverlayVertexCount = quint32(vertices.size());
-  if (m_paintOverlayBuffer && byteSize > 0)
-  {
-    updates->updateDynamicBuffer(m_paintOverlayBuffer.get(), 0, byteSize,
-                                 vertices.constData());
   }
-  m_paintOverlayBufferUploaded = true;
+  updates->updateDynamicBuffer(m_paintInstanceBuffer.get(), 0, quint32(bytes), instances.constData());
   return true;
 }
 
 void RhiViewportRenderer::renderPaintOverlay(QRhiCommandBuffer *cb)
 {
-  if (cb == nullptr)
+  if (!cb || !m_paintOverlay || m_paintDraws.isEmpty()
+      || (!RhiViewport::isPaintGizmoMode(m_gizmoMode) && m_paintOverlay->modeLabel != 3)
+      || !ensurePaintOverlayPipeline())
     return;
-  // Support (6) / Seam (7) / MMU (10) / FuzzySkin (20, Batch 4B) /
-  // TextureDisplacement (22, the B5-A mask overlay
-  // rides modeLabel 5) draw only in their gizmo modes; persistent MMU
-  // overlays (modeLabel == 3) remain visible across all objects in normal
-  // view.
-  const bool paintGizmoActive = RhiViewport::isPaintGizmoMode(m_gizmoMode);
-  if (!paintGizmoActive && m_paintOverlayModeLabel != 3)
-    return;
-  if (m_paintOverlayBuffer == nullptr || m_paintOverlayVertexCount == 0)
-    return;
-
-  if (ensurePaintOverlayPipeline() && m_paintOverlayPipeline != nullptr)
-  {
-    QRhiShaderResourceBindings *srb =
-        m_paintOverlaySrb ? m_paintOverlaySrb.get() : m_srb.get();
-    setPipeline(cb, m_paintOverlayPipeline.get(), srb);
+  setPipeline(cb, m_paintOverlayPipeline.get(), m_paintOverlaySrb ? m_paintOverlaySrb.get() : m_srb.get());
+  for (const auto &draw : std::as_const(m_paintDraws)) {
+    const QRhiCommandBuffer::VertexInput inputs[] = {
+        {m_paintOverlayBuffer.get(), 0},
+        {m_paintInstanceBuffer.get(), quint32(draw.firstInstance * sizeof(PaintInstance))}};
+    cb->setVertexInput(0, 2, inputs, m_paintIndexBuffer.get(), 0, QRhiCommandBuffer::IndexUInt32);
+    cb->drawIndexed(draw.count, draw.instances, draw.firstIndex);
   }
-  else if (m_fillPipeline != nullptr)
-  {
-    setSrb(cb, m_srb.get());
-    setPipeline(cb, m_fillPipeline.get());
-  }
-  else
-  {
-    return;
-  }
-  const QRhiCommandBuffer::VertexInput binding(m_paintOverlayBuffer.get(), 0);
-  cb->setVertexInput(0, 1, &binding);
-  cb->draw(m_paintOverlayVertexCount);
 }
 
 // ===========================================================================
@@ -812,7 +741,7 @@ bool RhiViewportRenderer::uploadVariableLayerHeightOverlay(QRhiResourceUpdateBat
     }
     if (found) {
       const float pad = 1.2f;
-      const float x0=b.minX-pad, x1=b.maxX+pad, z0=b.minY-pad, z1=b.maxY+pad;
+      const float x0=b.minX-pad, x1=b.maxX+pad, z0=b.minZ-pad, z1=b.maxZ+pad;
       auto quad=[&](float ax,float ay,float az,float bx,float by,float bz,float cx,float cy,float cz,float dx,float dy,float dz,float r,float g,float bl,float a){
         Vertex v1{ax,ay,az,r,g,bl,a}; Vertex v2{bx,by,bz,r,g,bl,a}; Vertex v3{cx,cy,cz,r,g,bl,a}; Vertex v4{dx,dy,dz,r,g,bl,a};
         vertices.append(v1); vertices.append(v2); vertices.append(v3); vertices.append(v1); vertices.append(v3); vertices.append(v4);
@@ -1022,10 +951,12 @@ bool RhiViewportRenderer::uploadMeasureOverlayBuffer(QRhiResourceUpdateBatch *up
         for (int e = 0; e < 2; ++e) {
           const float *c = coords + (qint64(s) * 2 + e) * 3;
           Vertex v;
-          // libslic3r world (X,Y,Z) -> scene (X,Z,Y).
-          v.x = c[0];
-          v.y = c[2];
-          v.z = c[1];
+  // libslic3r world? No — EditorViewModel::measureOverlayData() already packs
+  // hit.worldPosition / feature points in GL scene space (X, Y-up, Z-depth),
+  // matching uploadAssemblyMeasureBuffers.
+  v.x = c[0];
+  v.y = c[1];
+  v.z = c[2];
           v.r = 1.f;
           v.g = 1.f;
           v.b = 1.f;
@@ -1055,7 +986,8 @@ void RhiViewportRenderer::renderMeasureOverlay(QRhiCommandBuffer *cb)
   if (cb == nullptr)
     return;
   // Gate to the Measure gizmo only (mode 3).
-  if (m_gizmoMode != 3)
+  if (m_gizmoMode != RhiViewport::GizmoMeasure
+      && !(m_gizmoMode == RhiViewport::GizmoAssemblyMeasure && m_measureOverlayVertexCount == 6))
     return;
   if (m_linePipeline == nullptr || m_measureOverlayBuffer == nullptr ||
       m_measureOverlayVertexCount == 0)

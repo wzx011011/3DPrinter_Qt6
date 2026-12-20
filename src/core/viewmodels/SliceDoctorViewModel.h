@@ -44,6 +44,7 @@ public:
   int count() const { return entries_.size(); }
   QVariantMap entryAt(int row) const;
   void appendEntry(const QVariantMap &entry);
+  bool removePlate(int printIndex);
   void resetEntries(const QList<QVariantMap> &entries);
 
 private:
@@ -66,12 +67,15 @@ public:
 
   /// SliceDoctorController 的一条完成周期（不可变快照卡，kind
   /// "slice_report"）。仅 GUI 线程。
-  void appendReport(const QVariantMap &card);
+  QString appendReport(const QVariantMap &card);
+  void removePlateReports(int printIndex);
   /// 清空离线报告（测试与未来宿主面用；AI 生命周期不调用它）。
   Q_INVOKABLE void clearReports();
   Q_INVOKABLE QVariantMap reportAt(int row) const;
 
 signals:
+  /// Also invalidates workers when the visible list is already empty.
+  void reportsCleared();
   void reportsChanged();
 
 private:

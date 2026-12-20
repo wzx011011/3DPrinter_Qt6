@@ -2,11 +2,13 @@
 
 #include "AiMessageDecorate.h"
 
+#include "core/ai/AiToolPolicy.h"
+
+#include <QCoreApplication>
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QSet>
 
 namespace OWzx::AiMessageDecorate {
 
@@ -16,15 +18,34 @@ QString prettyToolName(const QString &name) {
 }
 
 bool isReadOnlyTool(const QString &name) {
-  static const QSet<QString> kReadOnly = {
-      QStringLiteral("get_app_state"),    QStringLiteral("get_scene"),
-      QStringLiteral("get_plate_info"),   QStringLiteral("get_slice_status"),
-      QStringLiteral("get_object_info"),  QStringLiteral("list_config_keys"),
-      QStringLiteral("cad_get_parametric_info")};
-  return kReadOnly.contains(name);
+  return AiToolPolicy::isQuery(name);
 }
 
 QString toolLabel(const QString &name) {
+  static const QHash<QString, const char *> actions = {
+      {QStringLiteral("new_project"), QT_TRANSLATE_NOOP("AiMessageDecorate", "新建工程")},
+      {QStringLiteral("open_project"), QT_TRANSLATE_NOOP("AiMessageDecorate", "打开工程")},
+      {QStringLiteral("export_model"), QT_TRANSLATE_NOOP("AiMessageDecorate", "导出模型")},
+      {QStringLiteral("export_objects_stl"), QT_TRANSLATE_NOOP("AiMessageDecorate", "导出对象")},
+      {QStringLiteral("delete_plate"), QT_TRANSLATE_NOOP("AiMessageDecorate", "删除打印板")},
+      {QStringLiteral("save_preset"), QT_TRANSLATE_NOOP("AiMessageDecorate", "保存预设")},
+      {QStringLiteral("delete_preset"), QT_TRANSLATE_NOOP("AiMessageDecorate", "删除预设")},
+      {QStringLiteral("send_print"), QT_TRANSLATE_NOOP("AiMessageDecorate", "发送打印")},
+      {QStringLiteral("print_control"), QT_TRANSLATE_NOOP("AiMessageDecorate", "控制打印任务")},
+      {QStringLiteral("device_lan_control"), QT_TRANSLATE_NOOP("AiMessageDecorate", "控制局域网打印机")},
+      {QStringLiteral("print_device_file"), QT_TRANSLATE_NOOP("AiMessageDecorate", "打印设备文件")},
+      {QStringLiteral("delete_device_file"), QT_TRANSLATE_NOOP("AiMessageDecorate", "删除设备文件")},
+      {QStringLiteral("delete_calibration_entry"), QT_TRANSLATE_NOOP("AiMessageDecorate", "删除校准记录")},
+      {QStringLiteral("reset_calibration_params"), QT_TRANSLATE_NOOP("AiMessageDecorate", "重置校准参数")},
+      {QStringLiteral("save_calibration_to_preset"), QT_TRANSLATE_NOOP("AiMessageDecorate", "保存校准结果到预设")},
+      {QStringLiteral("reset_preferences"), QT_TRANSLATE_NOOP("AiMessageDecorate", "重置助手可修改的偏好设置")},
+      {QStringLiteral("cloud_logout"), QT_TRANSLATE_NOOP("AiMessageDecorate", "退出云端账号")},
+      {QStringLiteral("unbind_cloud_device"), QT_TRANSLATE_NOOP("AiMessageDecorate", "解绑云端设备")},
+      {QStringLiteral("get_preference"), QT_TRANSLATE_NOOP("AiMessageDecorate", "读取偏好设置")},
+      {QStringLiteral("set_preference"), QT_TRANSLATE_NOOP("AiMessageDecorate", "修改偏好设置")},
+  };
+  if (const auto *label = actions.value(name))
+    return QCoreApplication::translate("AiMessageDecorate", label);
   static const QHash<QString, QString> kLabels = {
       {QStringLiteral("get_app_state"), QStringLiteral("查看应用状态")},
       {QStringLiteral("get_scene"), QStringLiteral("查看场景对象")},
@@ -80,6 +101,39 @@ QString pageDisplayName(const QVariantMap &input) {
 }  // namespace
 
 QString toolDetail(const QString &name, const QVariantMap &input) {
+  if (name == QLatin1String("open_project") || name == QLatin1String("new_project")
+      || name == QLatin1String("save_project") || name == QLatin1String("clear_project")) {
+    QStringList lines;
+    const auto current = input.value(QStringLiteral("currentProject")).toString();
+    const auto path = input.value(QStringLiteral("path")).toString();
+    if (!current.isEmpty() && current != path)
+      lines << QObject::tr("当前工程：%1").arg(current);
+    if (!path.isEmpty())
+      lines << QObject::tr("目标文件：%1").arg(path);
+    return lines.join(QLatin1Char('\n'));
+  }
+  if (name == QLatin1String("export_model") || name == QLatin1String("export_objects_stl")) {
+    const auto path = input.value(QStringLiteral("path")).toString();
+    const auto files = input.value(QStringLiteral("fileNames")).toString();
+    const QString scope = input.value(QStringLiteral("selectedOnly")).toBool()
+        ? QObject::tr("仅选中对象") : QObject::tr("所有对象");
+    if (files.isEmpty())
+      return QObject::tr("%1\n目标文件：%2").arg(scope, path);
+    return QObject::tr("%1\n目标目录：%2\n按对象名逐个新建，重名时追加序号：%3").arg(scope, path, files);
+  }
+  if (name == QLatin1String("delete_plate"))
+    return QObject::tr("第 %1 块打印板").arg(input.value(QStringLiteral("plateIndex")).toInt() + 1);
+  if (input.contains(QStringLiteral("preset")))
+    return input.value(QStringLiteral("preset")).toString();
+  if (name == QLatin1String("delete_calibration_entry") || name == QLatin1String("unbind_cloud_device"))
+    return QObject::tr("第 %1 项").arg(input.value(QStringLiteral("index")).toInt() + 1);
+  if (input.contains(QStringLiteral("device"))) {
+    QStringList fields;
+    for (const auto *key : {"device", "task", "action", "axis", "value", "fileName", "gcodePath"})
+      if (input.contains(QLatin1String(key)))
+        fields << input.value(QLatin1String(key)).toString();
+    return fields.join(QLatin1Char('\n'));
+  }
   if (name == QLatin1String("load_model")) {
     const QString path = input.value(QStringLiteral("path")).toString();
     return path.isEmpty() ? QString() : QFileInfo(path).fileName();
@@ -98,14 +152,13 @@ QString toolDetail(const QString &name, const QVariantMap &input) {
     return QStringLiteral("%1：%2").arg(
         key, input.value(QStringLiteral("value")).toString());
   }
-  if (name == QLatin1String("select_preset")) {
+  if (name == QLatin1String("select_preset") || name == QLatin1String("delete_preset")) {
     const QString name2 = input.value(QStringLiteral("name")).toString();
     return name2.isEmpty() ? QString()
                            : QStringLiteral("%1（%2）").arg(
                                  name2, input.value(QStringLiteral("kind")).toString());
   }
-  if (name == QLatin1String("export_gcode") ||
-      name == QLatin1String("save_project")) {
+  if (name == QLatin1String("export_gcode")) {
     const QString path = input.value(QStringLiteral("path")).toString();
     return path.isEmpty() ? QString() : QFileInfo(path).fileName();
   }
@@ -128,6 +181,16 @@ QString toolDetail(const QString &name, const QVariantMap &input) {
 }
 
 QString riskText(const QString &name, const QVariantMap &input) {
+  if (name == QLatin1String("reset_preferences"))
+    return QObject::tr("仅重置助手可以修改的偏好设置。AI 连接和凭据将保持不变。");
+  if (name == QLatin1String("save_project"))
+    return QObject::tr("如需替换已有文件，应用将另行确认目标。");
+  if (name == QLatin1String("export_model") || name == QLatin1String("export_objects_stl"))
+    return QObject::tr("仅新建文件，不会覆盖已有文件。");
+  if (name == QLatin1String("open_project") || name == QLatin1String("new_project"))
+    return QObject::tr("此操作会替换当前工作区。");
+  if (name == QLatin1String("print_control") && input.value(QStringLiteral("action")) == QStringLiteral("stop"))
+    return QObject::tr("将停止当前打印任务。");
   if (name == QLatin1String("delete_object")) {
     const int index = input.value(QStringLiteral("index"), -1).toInt();
     return index >= 0

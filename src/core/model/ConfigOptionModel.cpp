@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <QColor>
+#include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QDebug>
@@ -101,10 +102,16 @@ void ConfigOptionModel::setDisplayLanguage(const QString &code, const QTranslato
 
 QString ConfigOptionModel::translated(const QString &source) const
 {
-  if (source.isEmpty() || !m_catalog || m_displayLanguage == QLatin1String("en"))
+  if (source.isEmpty() || m_displayLanguage == QLatin1String("en"))
     return source;
-  const QString label = m_catalog->translate("", source.toUtf8().constData());
-  return label.isEmpty() ? source : label;
+  const QByteArray key = source.toUtf8();
+  if (m_catalog) {
+    const QString label = m_catalog->translate("", key.constData());
+    if (!label.isEmpty())
+      return label;
+  }
+  // Local engine extensions are absent from the pinned upstream catalogs.
+  return QCoreApplication::translate("SlicerEngine", key.constData());
 }
 
 QString ConfigOptionModel::displayLabel(const ConfigOption &option) const
@@ -1990,7 +1997,7 @@ namespace
   {
     static const QList<ProcessPageDefinition> definitions = {
         {QStringLiteral("Quality"), {
-            {QStringLiteral("Layer height"), processKeys({"layer_height", "initial_layer_print_height", "enable_mixed_color_sublayer"})},
+            {QStringLiteral("Layer height"), processKeys({"layer_height", "initial_layer_print_height", "enable_mixed_color_sublayer", "mixed_color_min_sublayer_height"})},
             {QStringLiteral("Line width"), processKeys({"line_width", "initial_layer_line_width", "outer_wall_line_width", "inner_wall_line_width", "top_surface_line_width", "sparse_infill_line_width", "internal_solid_infill_line_width", "support_line_width", "bridge_line_width"})},
             {QStringLiteral("Seam"), processKeys({"seam_position", "staggered_inner_seams", "seam_gap", "seam_slope_type", "seam_slope_conditional", "scarf_angle_threshold", "scarf_overhang_threshold", "scarf_joint_speed", "seam_slope_start_height", "seam_slope_entire_loop", "seam_slope_min_length", "seam_slope_steps", "scarf_joint_flow_ratio", "seam_slope_inner_walls", "role_based_wipe_speed", "wipe_speed", "wipe_on_loops", "wipe_before_external_loop"})},
             {QStringLiteral("Precision"), processKeys({"slice_closing_radius", "resolution", "enable_arc_fitting", "xy_hole_compensation", "xy_contour_compensation", "elefant_foot_compensation", "elefant_foot_layers_density", "elefant_foot_compensation_layers", "precise_outer_wall", "precise_z_height", "hole_to_polyhole", "hole_to_polyhole_threshold", "hole_to_polyhole_twisted", "hole_to_polyhole_max_edges"})},

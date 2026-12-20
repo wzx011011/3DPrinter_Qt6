@@ -160,7 +160,7 @@ CxDialog {
                         // StateColor #6B6B6C (unselected) / #363636 (selected),
                         // font Body_14 (Preferences.cpp:1477, 1487-1501). No row
                         // fill or border. Theme mapping for the neutralized
-                        // palette: chromeTextMuted = dim unselected role,
+                        // palette: textSecondary = unselected role,
                         // textPrimary + bold = selected role; fontSizeLG = 14.
                         color: "transparent"
 
@@ -168,7 +168,7 @@ CxDialog {
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: parent.left; anchors.leftMargin: 12
                             text: modelData
-                            color: root.settingsVm.prefCategory === index ? Theme.textPrimary : Theme.chromeTextMuted
+                            color: root.settingsVm.prefCategory === index ? Theme.textPrimary : Theme.textSecondary
                             font.pixelSize: Theme.fontSizeLG
                             font.bold: root.settingsVm.prefCategory === index
                         }
@@ -367,7 +367,7 @@ CxDialog {
                         // real backup file lands in AppData/backup); the hint
                         // documents the upstream interval-semantics delta.
                         text: qsTr("开启后，每 N 分钟将未保存的项目快照写入应用数据 backup 目录（上游为秒级崩溃备份；本版本为分钟级定期备份）。")
-                        color: Theme.textDisabled
+                        color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeXS
                         wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
@@ -434,7 +434,7 @@ CxDialog {
                         Layout.fillWidth: true
                         Layout.leftMargin: 196
                         text: qsTr("偏差越小网格质量越高，但处理时间更长。作为导入对话框的默认值；关闭导入对话框时直接使用。")
-                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
+                        color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 320
                     }
 
@@ -452,7 +452,7 @@ CxDialog {
                     Text {
                         Layout.fillWidth: true
                         text: qsTr("配置通知的显示方式和自动消失行为。通知将在切片完成、导出等操作时弹出。")
-                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
+                        color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                         Layout.bottomMargin: 4
                     }
@@ -490,7 +490,7 @@ CxDialog {
                         Layout.fillWidth: true
                         Layout.leftMargin: 196
                         text: qsTr("关闭后将不再显示切片进度弹窗，切片完成后仍会通知。")
-                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
+                        color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 320
                     }
 
@@ -516,7 +516,7 @@ CxDialog {
 
                     Text {
                         text: qsTr("区域、云同步和设备上传依赖未迁移的网络服务，当前不可用。")
-                        color: Theme.textDisabled
+                        color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeXS
                         wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
@@ -589,7 +589,7 @@ CxDialog {
                     }
                     Text {
                         text: qsTr("在切片预览中拖动层滑块时，将当前层之下的各层渲染为变暗状态，仅当前查看的层保持全亮。")
-                        color: Theme.textDisabled
+                        color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeXS
                         wrapMode: Text.Wrap
                         Layout.preferredWidth: 400
@@ -706,7 +706,7 @@ CxDialog {
                     Text {
                         Layout.fillWidth: true
                         text: qsTr("快捷键列表与《键盘快捷键》总览对话框同源渲染；部分快捷键仅在特定页面生效。")
-                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
+                        color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                         Layout.bottomMargin: 8
                     }
@@ -780,7 +780,7 @@ CxDialog {
                     Text {
                         Layout.fillWidth: true
                         text: qsTr("配置打印机默认参数。此处设置将作为新项目的初始值。")
-                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
+                        color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                         Layout.bottomMargin: 8
                     }
@@ -957,7 +957,7 @@ CxDialog {
 
                     Text {
                         text: qsTr("自动上传需要设备网络通道，当前不可用。")
-                        color: Theme.textDisabled
+                        color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeXS
                         wrapMode: Text.Wrap
                         Layout.preferredWidth: 400
@@ -1042,7 +1042,7 @@ CxDialog {
                     Text {
                         Layout.fillWidth: true
                         text: root.updateCheckMessage
-                        color: root.updateCheckOk ? Theme.statusSuccess : Theme.textDisabled
+                        color: root.updateCheckOk ? Theme.statusSuccess : Theme.textSecondary
                         font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 400
                     }
@@ -1056,7 +1056,7 @@ CxDialog {
                     Text {
                         Layout.fillWidth: true
                         text: qsTr("账号、隐私和云端备份依赖云服务，当前不可用。")
-                        color: Theme.textDisabled
+                        color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeXS
                         wrapMode: Text.Wrap
                         Layout.preferredWidth: 400
@@ -1133,7 +1133,7 @@ CxDialog {
                     Text {
                         Layout.fillWidth: true
                         text: qsTr("文件关联和单实例运行依赖未迁移的平台服务，当前不可用。")
-                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
+                        color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                     }
 
@@ -1165,7 +1165,7 @@ CxDialog {
                     Text {
                         Layout.fillWidth: true
                         text: qsTr("设置撤销/重做的历史记录上限。值越大可回退的操作越多，但占用更多内存。")
-                        color: Theme.textDisabled
+                        color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeXS
                         wrapMode: Text.Wrap
                         Layout.preferredWidth: 400
@@ -1200,7 +1200,7 @@ CxDialog {
                     Text {
                         Layout.fillWidth: true
                         text: qsTr("这些选项面向开发者调试使用，普通用户无需更改。")
-                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
+                        color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                         Layout.bottomMargin: 8
                     }
@@ -1220,7 +1220,7 @@ CxDialog {
                         // shows/hides this whole category); the knobs below
                         // persist only.
                         text: qsTr("开发者模式控制本分类的显隐；下方各项当前仅持久化，尚未接入运行时。")
-                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
+                        color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                     }
 
@@ -1300,7 +1300,7 @@ CxDialog {
                     Text {
                         Layout.fillWidth: true
                         text: qsTr("日志文件达到指定大小后将自动轮转。增大此值可保留更多历史日志，但占用更多磁盘空间。")
-                        color: Theme.textDisabled
+                        color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeXS
                         wrapMode: Text.Wrap
                         Layout.preferredWidth: 400
@@ -1326,7 +1326,7 @@ CxDialog {
                     Text {
                         Layout.fillWidth: true
                         text: qsTr("可连接兼容 Anthropic 或 OpenAI 的服务，也可使用本机 CLI。聊天助手会在执行破坏性操作前请你确认。")
-                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
+                        color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                         Layout.bottomMargin: 8
                     }
@@ -1467,14 +1467,14 @@ CxDialog {
                         Layout.fillWidth: true
                         visible: !aiSection.cliMode
                         text: qsTr("密钥保存在本机，仅用于相同协议、主机和端口。切换服务会清空当前对话。")
-                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
+                        color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                     }
                     Text {
                         Layout.fillWidth: true
                         visible: aiSection.cliMode
                         text: qsTr("本机官方 CLI 模式无需填写 API Key，将直接调用已登录的本机 CLI")
-                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
+                        color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                     }
 
@@ -1503,7 +1503,7 @@ CxDialog {
                     Text {
                         Layout.fillWidth: true
                         text: qsTr("Claude Code、Cursor 等外部客户端可通过本机 MCP 服务连接。服务仅监听 127.0.0.1，使用随机令牌验证身份。内置聊天无需此服务。")
-                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
+                        color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                     }
 
@@ -1564,7 +1564,7 @@ CxDialog {
                         text: cadEnvRow.cadStatus.available
                               ? qsTr("AI 自主建模将通过隔离的 build123d (OpenCASCADE B-Rep) 沙箱生成水密 STL 与精确 STEP，并附带实时调参滑块与四视图自检。")
                               : qsTr("安装命令：%1").arg(String(cadEnvRow.cadStatus.installCommand || "uv venv ~/.cache/owzx-cad-venv && uv pip install build123d"))
-                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
+                        color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                     }
                 }
@@ -1625,7 +1625,7 @@ CxDialog {
                         color: Theme.accent
                         font.pixelSize: Theme.fontSizeSM
                         opacity: 0
-                        Behavior on opacity { NumberAnimation { duration: 300 } }
+                        Behavior on opacity { NumberAnimation { duration: Theme.motionSlow } }
                     }
 
                     CxButton {

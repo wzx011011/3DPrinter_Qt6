@@ -62,6 +62,7 @@ const QHash<QString, QString> &OptionLabelTable::rowLabels()
       {QStringLiteral("enable_arc_fitting"), QStringLiteral("圆弧拟合")},
       {QStringLiteral("enable_extra_bridge_layer"), QStringLiteral("额外桥层（测试版）")},
       {QStringLiteral("enable_mixed_color_sublayer"), QStringLiteral("混色子层")},
+      {QStringLiteral("mixed_color_min_sublayer_height"), QStringLiteral("混色子层最小厚度")},
       {QStringLiteral("enable_overhang_speed"), QStringLiteral("悬垂降速")},
       {QStringLiteral("enable_prime_tower"), QStringLiteral("开启")},
       {QStringLiteral("enable_support"), QStringLiteral("开启支撑")},

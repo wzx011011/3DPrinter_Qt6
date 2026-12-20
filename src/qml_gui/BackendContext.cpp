@@ -66,6 +66,7 @@ quint64 BackendContext::presetsFingerprintOf() const
 #include "core/ai/AiCliAdapter.h"
 #include "core/ai/NativeAiAgentRuntime.h"
 #include "core/services/CadParametricService.h"
+#include "core/services/ExportDestination.h"
 #include "core/services/doctor/SliceDoctorController.h"
 
 #include <QByteArray>
@@ -163,14 +164,9 @@ QString BackendContext::modelDownloadDirectory() const
 
 bool BackendContext::importDownloadedFile(const QString &path)
 {
-  // 3mf → whole-project import (load_project semantics); anything else goes
-  // through the model import path. Both switch to the 3D editor page.
-  if (path.endsWith(QStringLiteral(".3mf"), Qt::CaseInsensitive))
-    topbarOpenProject(path);
-  else
-    topbarImportModel(path);
-  setCurrentPage(1);
-  return true;
+  // A downloaded project must resolve unsaved edits just like a local
+  // document. The editor tab is selected on successful adoption.
+  return requestDesktopFile(path);
 }
 
 void BackendContext::attachModelLibraryChannel(QObject *channel)
@@ -289,8 +285,7 @@ BackendContext::BackendContext(QObject *parent)
             // so the QML dialog observes the settled state first.
             if (finalPath.endsWith(QStringLiteral(".3mf"), Qt::CaseInsensitive)) {
               QTimer::singleShot(0, this, [this, finalPath]() {
-                topbarOpenProject(finalPath);
-                setCurrentPage(1);
+                requestDesktopFile(finalPath);
               });
             } else {
               Q_UNUSED(fileId);
@@ -301,16 +296,17 @@ BackendContext::BackendContext(QObject *parent)
   modelLibraryBridge_ = new ModelLibraryBridge(crealityAuthService_, modelDownloadService_, this);
   connect(modelLibraryBridge_, &ModelLibraryBridge::importProjectRequested, this,
           [this](const QString &path) {
-            topbarOpenProject(path);
-            setCurrentPage(1);
+            requestDesktopFile(path);
           });
   connect(modelLibraryBridge_, &ModelLibraryBridge::importModelFilesRequested, this,
           [this](const QStringList &paths) {
             if (paths.isEmpty())
               return;
-            if (paths.size() == 1)
+            if (paths.size() == 1) {
               topbarImportModel(paths.first());
-            else if (editorViewModel_)
+              return;
+            }
+            if (editorViewModel_)
             {
               // AU-grouping: multi-file sets without any .3mf/.amf member
               // take the upstream ask_multi decision in QML.
@@ -409,6 +405,7 @@ BackendContext::BackendContext(QObject *parent)
   auto *undoManager = new UndoRedoManager(this);
   editorViewModel_->setUndoRedoManager(undoManager);
   previewViewModel_ = new PreviewViewModel(projectService_, sliceService_, this);
+  previewViewModel_->setUndoRedoManager(undoManager);
   connect(this, &BackendContext::languageChanged, previewViewModel_, &PreviewViewModel::retranslatePreview);
   previewViewModel_->setSceneRenderStore(sceneRenderStore_);
   // Forward only shell-relevant fine-grained signals into BackendContext::stateChanged
@@ -435,6 +432,7 @@ BackendContext::BackendContext(QObject *parent)
           &BackendContext::updateGuiBusyCursor);
   monitorViewModel_ = new MonitorViewModel(deviceService_, networkService_, cameraService_, this);
   configViewModel_ = new ConfigViewModel(presetService_, projectService_, this);
+  previewViewModel_->setConfigViewModel(configViewModel_);
   // Phase 52 PREPSB-05: a real slicing config change makes previously-sliced
   // results stale, while preserving persistent Slic3r::Print slots so
   // Print::apply can reuse unchanged engine steps on reslice.
@@ -500,6 +498,9 @@ BackendContext::BackendContext(QObject *parent)
   // topbarOpenProject (upstream Plater::load_file).
   homeViewModel_->setProjectViewModel(projectViewModel_);
   projectViewModel_->setProjectService(projectService_);
+  // Texture parameters can be committed without a new undo index.
+  connect(editorViewModel_, &EditorViewModel::textureDisplacementChanged,
+          projectViewModel_, &ProjectViewModel::markDirty);
   // AU-dirty: presets dimension feed (model dirty derives from the
   // service fingerprint inside ProjectViewModel).
   const auto refreshPresetFingerprint = [this]() {
@@ -596,7 +597,7 @@ BackendContext::BackendContext(QObject *parent)
   connect(m_backupTimer, &QTimer::timeout, this, [this]()
           {
     if (settingsViewModel_ && settingsViewModel_->autoSave()
-        && projectViewModel_ && projectViewModel_->isDirty())
+        && projectViewModel_ && projectViewModel_->hasUnsavedChanges())
       triggerProjectBackup();
   });
   connect(settingsViewModel_, &SettingsViewModel::settingsChanged, this, [this]()
@@ -677,6 +678,7 @@ BackendContext::BackendContext(QObject *parent)
           {
             if (!projectViewModel_)
               return;
+            auto done = std::exchange(pendingSaveDone_, {});
             if (success)
             {
               if (m_hasPendingSaveBaseline)
@@ -691,7 +693,6 @@ BackendContext::BackendContext(QObject *parent)
                 projectViewModel_->saveProjectAs(filePath);
               else
                 projectViewModel_->saveProject();
-              m_hasPendingSaveBaseline = false;
               if (autoSaveService_ && !projectViewModel_->isDirty())
                 autoSaveService_->removeSession();
               postError(tr("项目已保存到: %1").arg(QFileInfo(filePath).fileName()),
@@ -699,10 +700,12 @@ BackendContext::BackendContext(QObject *parent)
             }
             else
             {
-              m_hasPendingSaveBaseline = false;
               postError(error.isEmpty() ? tr("项目保存失败") : error, NotiError);
             }
+            m_hasPendingSaveBaseline = false;
             emit projectSaveFinished(success, filePath, error);
+            if (done)
+              done(success, success ? filePath : QString{});
           });
   // U8: auto-backup snapshots report here (triggerProjectBackup dispatches
   // and returns; the archive outcome arrives asynchronously). U13: a
@@ -745,10 +748,7 @@ BackendContext::BackendContext(QObject *parent)
             else
               postError(tr("压缩包导入失败（%1 个模型均未加载）").arg(requested), NotiError);
           });
-  // U8: fold an in-flight save into the canSave gate (and keep it fresh) so a
-  // Ctrl+S during a background write is a silent no-op — with the gate open,
-  // main.qml's `backend.canSave && !backend.topbarSaveProject()` fallback
-  // would open the Save-As dialog on the busy rejection.
+  // Gate Save and Save As while the previous writer owns the document.
   connect(projectService_, &ProjectService::savingChanged, this,
           &BackendContext::stateChanged);
 
@@ -1037,6 +1037,11 @@ BackendContext::BackendContext(QObject *parent)
 
 BackendContext::~BackendContext()
 {
+  // Revoke pending tool calls before their service dependencies are torn down.
+  aiMcp_->stop();
+  aiRuntime_->stop();
+  delete aiRegistry_;
+  aiRegistry_ = nullptr;
   // U4: release the override cursor if the app tears down mid-long-operation
   // (shutdown during a busy scope or an in-flight worker). The aggregate may
   // legitimately still read busy at destruction (the workers outlive the
@@ -1057,31 +1062,46 @@ BackendContext::~BackendContext()
 
 bool BackendContext::openExternalGcode(const QString &filePath)
 {
-  // GAP-6 (upstream Plater::load_gcode, Plater.cpp:10037-10058): an
-  // externally sliced .gcode opens as a NEW project in a preview-only
-  // context -- the workspace resets (upstream load_gcode clears the plater)
-  // and the Preview page consumes the file through PreviewViewModel's
-  // parser. The plate grid stays empty, so there is nothing to slice or
-  // export until the user imports models again. The path arrives from a
-  // dialog pick or a drop, as a local path or a file:// URL string.
-  const QString localPath = OWzx::urlToLocalPath(filePath);
-  if (localPath.isEmpty() || !QFileInfo::exists(localPath))
+  return openGuardedGcode(filePath, {});
+}
+
+bool BackendContext::openGuardedGcode(const QString &filePath, OWzx::ToolCallGuard authorized,
+                                      ProjectDone done)
+{
+  const QFileInfo input(OWzx::urlToLocalPath(filePath));
+  if (!input.isFile() || !previewViewModel_ || pendingProjectTool_ || !projectCommandReady()
+      || (authorized && !authorized()))
     return false;
-  if (!previewViewModel_ || !canSave() || (projectService_ && projectService_->loading()))
-    return false;
-  std::shared_ptr<const OWzx::PreviewRenderPackage> prepared;
-  {
-    BusyWorkScope busyScope(this);
-    prepared = previewViewModel_->prepareExternalGcode(localPath);
-    if (!prepared || !previewViewModel_->packageIsPreviewable(prepared))
-      return false;
-  }
-  // Retire the previous document identity and undo history together only
-  // after validating the input. A later import must never save over it.
-  topbarNewProject();
-  if (!previewViewModel_->applyPreparedExternalGcode(prepared, localPath))
-    return false;
-  requestSelectTab(tpPreview());
+
+  // Match the guarded archive path. The old document stays editable during
+  // the read, so a change since approval must veto replacement at commit.
+  const auto localPath = input.absoluteFilePath();
+  const auto version = OWzx::ExportDestination::fileVersion(localPath);
+  const auto source = projectViewModel_->currentProjectPath();
+  const auto model = projectService_->projectStateFingerprint();
+  const auto presets = presetsFingerprintOf();
+  changingProject_ = true;
+  beginBusyWork();
+  previewViewModel_->prepareExternalGcodeAsync(localPath,
+      [this, localPath, version, source, model, presets, authorized = std::move(authorized),
+       done = std::move(done)](const auto &prepared) {
+        // Cursor changes can re-enter project commands. Keep the command
+        // gate closed until the busy scope has completely unwound.
+        endBusyWork();
+        changingProject_ = false;
+        const bool loaded = previewViewModel_->packageIsPreviewable(prepared)
+            && projectCommandReady() && (!authorized || authorized())
+            && OWzx::ExportDestination::fileVersion(localPath) == version
+            && projectViewModel_->currentProjectPath() == source
+            && model == projectService_->projectStateFingerprint() && presets == presetsFingerprintOf()
+            && resetWorkspaceForNewProject(false) && previewViewModel_->applyPreparedExternalGcode(prepared, localPath);
+        if (loaded)
+          requestSelectTab(tpPreview());
+        else if (!done)
+          postError(tr("未能打开 G-code 预览，请检查文件和当前工程后重试"), NotiWarning);
+        if (done)
+          done(loaded, loaded ? localPath : QString{});
+      });
   return true;
 }
 
@@ -1113,6 +1133,8 @@ void BackendContext::setDirtyProjectChoice(int choice)
 
 int BackendContext::presetGuardChoice() const
 {
+  if (pendingProjectTool_)
+    return 0; // Manual choices never authorize discarding presets from a tool call.
   QSettings settings;
   const QString choice = settings.value(QStringLiteral("owzx/project/presetGuardChoise"),
                                         QString()).toString();
@@ -1300,9 +1322,7 @@ bool BackendContext::canExport() const
 bool BackendContext::canSave() const
 {
   // Mutating the project mid-slice is unsafe (CONTEXT safety decision).
-  // U8: an in-flight async save gates too — the service busy-rejects a second
-  // job, and main.qml pairs `backend.canSave && !backend.topbarSaveProject()`
-  // so an open gate on a rejection would open the Save-As dialog.
+  // The service also rejects a second writer while the first is in flight.
   return !isSlicing() && !isBusy()
          && !(projectService_ && projectService_->isSaving());
 }

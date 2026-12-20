@@ -108,6 +108,7 @@ struct PatternFacts
     QSet<double> feedrates; // F mm/min values inside "PA pattern" blocks
     QSet<QPair<int, int>> feedrateAcceleration;
     QSet<double> paValues;  // SET_PRESSURE_ADVANCE / M900 K values
+    QSet<int> patternPaMilli; // PA commands inside generated pattern blocks only
     double minX = 0.0;
     double maxX = 0.0;
     bool hasBlocks = false;
@@ -143,8 +144,12 @@ PatternFacts parsePatternGcode(const QString &gcode)
             inBlock = false;
             continue;
         }
-        if (const auto pa = paRe.match(line); pa.hasMatch())
-            facts.paValues.insert(pa.captured(1).toDouble());
+        if (const auto pa = paRe.match(line); pa.hasMatch()) {
+            const auto value = pa.captured(1).toDouble();
+            facts.paValues.insert(value);
+            if (inBlock)
+                facts.patternPaMilli.insert(qRound(value * 1000));
+        }
         if (!inBlock)
             continue;
         if (const auto accel = accelRe.match(line); accel.hasMatch())
@@ -190,6 +195,12 @@ private slots:
     void retryWithDifferentCombinationRebuildsTopology();
     void exclusionZonesBoundPlacement();
     void impossiblePatternFailsClean();
+    void plannerRejectsInvalidSampleCounts();
+    void failedRetryFromCompletionSupersedesSuccess();
+    void cancelFromProgressKeepsStepReset();
+    void retryPlanFailureRetiresSweep_data();
+    void retryPlanFailureRetiresSweep();
+    void rejectedStartPreservesUserProject();
     void cancelLeavesNoHalfResults();
     void failedMultiPlateRunLeavesNoExportableResults();
 
@@ -570,10 +581,11 @@ void PaPatternMultiPlateTests::exclusionZonesBoundPlacement()
     for (int plate = 0; plate < blockedPlan; ++plate) {
         const PatternFacts facts = parsePatternGcode(readGcode(stack.slice->plateOutputPath(plate)));
         QVERIFY(facts.hasBlocks);
-        const double originX = stack.project.plateOrigin(plate).x();
-        QVERIFY2(facts.maxX - originX < 105.0 && facts.minX - originX > -5.0,
+        // CalibPressureAdvancePattern::_refresh_writer already subtracts the
+        // plate origin. The printer consumes these literal bed coordinates.
+        QVERIFY2(facts.maxX < 100.0 && facts.minX >= 0.0 && facts.maxX > facts.minX,
                  qPrintable(QStringLiteral("plate %1 pattern moved into the exclusion zone: X in [%2, %3]")
-                                .arg(plate).arg(facts.minX - originX).arg(facts.maxX - originX)));
+                                .arg(plate).arg(facts.minX).arg(facts.maxX)));
     }
 #else
     QSKIP("PA pattern slicing requires HAS_LIBSLIC3R");
@@ -606,6 +618,268 @@ void PaPatternMultiPlateTests::impossiblePatternFailsClean()
 #else
     QSKIP("PA pattern slicing requires HAS_LIBSLIC3R");
 #endif
+}
+
+void PaPatternMultiPlateTests::plannerRejectsInvalidSampleCounts()
+{
+    Stack stack;
+    stack.build();
+    const int type = stack.patternIndex();
+    // Equal sample counts and ample bed space. Only the second step is
+    // below the PA minimum, so footprint checks alone cannot reject it.
+    stack.calib->setCalibRange(type, 0., 0.01, 0.001);
+    QCOMPARE(stack.plan({13}, {500}).plates, 1);
+    stack.calib->setCalibRange(type, 0., 0.005, 0.0005);
+    QCOMPARE(stack.plan({13}, {500}).plates, 0);
+    // The generator's sample count is an int. Reject before constructing it.
+    stack.calib->setCalibRange(type, 0., 3000000., 0.001);
+    QCOMPARE(stack.plan({13}, {500}).plates, 0);
+    QCOMPARE(stack.project.modelCount(), 0);
+}
+
+void PaPatternMultiPlateTests::failedRetryFromCompletionSupersedesSuccess()
+{
+    Stack stack;
+    stack.build();
+    const int type = stack.patternIndex();
+    stack.setSweep("13", "500");
+    QSignalSpy done(stack.calib.get(), &CalibrationService::calibrationFinished);
+    bool retried = false;
+    connect(stack.calib.get(), &CalibrationService::statusChanged, this, [&](int item, int status) {
+        if (item != type || status != int(CalibrationStatus::Completed) || retried)
+            return;
+        retried = true;
+        QVERIFY(stack.slice->hasPlateResult(0));
+        stack.calib->setCalibRange(type, 0., 1., 0.001);
+        stack.calib->startCalibration(type);
+    });
+    stack.calib->startCalibration(type);
+    QTRY_VERIFY_WITH_TIMEOUT(retried, 60000);
+    // A trailing success would re-enable the failed run's result in the VM.
+    QCOMPARE(done.size(), 1);
+    QVERIFY(!done.first().first().toBool());
+    QVERIFY(!stack.calib->isRunning());
+    QCOMPARE(stack.calib->calibStatus(type), int(CalibrationStatus::Failed));
+    QCOMPARE(stack.calib->currentStepIndex(), -1);
+    QVERIFY(!stack.slice->hasPlateResult(0));
+    QVERIFY(!stack.project.isAllSliceResultReadyForExport());
+}
+
+void PaPatternMultiPlateTests::cancelFromProgressKeepsStepReset()
+{
+    Stack stack;
+    stack.build();
+    const int type = stack.patternIndex();
+    stack.setSweep("13", "500");
+    QSignalSpy done(stack.calib.get(), &CalibrationService::calibrationFinished);
+    bool cancelled = false;
+    bool sawReset = false;
+    connect(stack.calib.get(), &CalibrationService::statusChanged, this, [&](int item, int status) {
+        if (item == type && status == int(CalibrationStatus::NotStarted)) {
+            sawReset = true;
+            QVERIFY(!stack.calib->isRunning());
+            QCOMPARE(stack.calib->currentStepIndex(), -1);
+        }
+    });
+    connect(stack.calib.get(), &CalibrationService::progressChanged, this, [&] {
+        if (!cancelled && stack.slice->slicing() && stack.calib->isRunning()) {
+            cancelled = true;
+            stack.calib->cancelCalibration();
+        }
+    });
+    stack.calib->startCalibration(type);
+    QTRY_VERIFY_WITH_TIMEOUT(!stack.slice->slicing(), 60000);
+    QVERIFY(cancelled);
+    QVERIFY(sawReset);
+    QVERIFY(done.isEmpty());
+    QCOMPARE(stack.calib->calibStatus(type), int(CalibrationStatus::NotStarted));
+    QCOMPARE(stack.calib->progress(), 0);
+    QCOMPARE(stack.calib->currentStepIndex(), -1);
+    QVERIFY(!stack.slice->hasPlateResult(0));
+}
+
+void PaPatternMultiPlateTests::retryPlanFailureRetiresSweep_data()
+{
+    QTest::addColumn<bool>("split");
+    QTest::newRow("single") << false;
+    QTest::newRow("split") << true;
+}
+
+void PaPatternMultiPlateTests::retryPlanFailureRetiresSweep()
+{
+    QFETCH(bool, split);
+    Stack stack;
+    stack.build();
+    const int type = stack.patternIndex();
+    if (split) {
+        stack.syncConfig(kBedSmall);
+        stack.setSweep();
+    } else {
+        stack.setSweep("13", "500");
+    }
+    const int plates = stack.plan(split ? kSpeeds : QList<double>{13},
+                                  split ? kAccels : QList<double>{500}).plates;
+    QVERIFY(split ? plates > 1 : plates == 1);
+    QTemporaryDir exports;
+    QVERIFY(exports.isValid());
+    QSignalSpy done(stack.calib.get(), &CalibrationService::calibrationFinished);
+    QSignalSpy exported(stack.slice.get(), &SliceService::exportFinished);
+    QSignalSpy exportFailed(stack.slice.get(), &SliceService::exportFailed);
+    stack.calib->startCalibration(type);
+    waitForRun(stack, done, plates);
+    done.clear();
+
+    const auto original = stack.project.projectStateFingerprint();
+    const auto handle = stack.project.objectStableId(0);
+    const auto lastId = stack.slice->plateResultId(0);
+    QStringList previous;
+    for (int plate = 0; plate < plates; ++plate) {
+        previous << stack.slice->plateOutputPath(plate);
+        QVERIFY(parsePatternGcode(readGcode(previous.last())).patternPaMilli.contains(80));
+        QVERIFY2(stack.slice->exportBlockReason(plate).isEmpty(),
+                 qPrintable(stack.slice->exportBlockReason(plate)));
+    }
+    const QString first = exports.filePath("first.gcode");
+    QVERIFY(stack.slice->exportPlateGCodeToPath(0, first));
+    QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 30000);
+    const QString retained = readGcode(first);
+    QVERIFY(parsePatternGcode(retained).patternPaMilli.contains(80));
+
+    // Valid PA input, but even one pattern exceeds the bed. No slice worker
+    // will run. The old sweep must be gone before any start notification.
+    stack.calib->setCalibRange(type, 0., 1., 0.001);
+    QCOMPARE(stack.plan({13}, {500}).plates, 0);
+    if (!split) {
+        // This request must be refused before it retires an active 3MF
+        // writer's source. Completion is delivered on the GUI event loop.
+        QTemporaryDir archives;
+        QVERIFY(archives.isValid());
+        const QString target = archives.filePath("previous.gcode.3mf");
+        QSignalSpy packed(&stack.project, &ProjectService::gcode3mfExportFinished);
+        QSignalSpy requested(stack.calib.get(), &CalibrationService::calibrationSliceRequested);
+        QVERIFY(stack.project.exportGcode3mfAsync(0, target, {{0, previous.first()}},
+                                                  stack.slice->plateSliceInfos()));
+        QVERIFY(stack.project.isExportingGcode3mf());
+        stack.calib->startCalibration(type);
+        QCOMPARE(done.size(), 1);
+        QVERIFY(!done.takeFirst().first().toBool());
+        QVERIFY(requested.isEmpty());
+        QCOMPARE(stack.calib->calibStatus(type), int(CalibrationStatus::Completed));
+        QCOMPARE(stack.slice->plateResultId(0), lastId);
+        QTRY_COMPARE_WITH_TIMEOUT(packed.size(), 1, 30000);
+        QVERIFY2(packed.first().first().toBool(), qPrintable(packed.first().last().toString()));
+        QVERIFY(QFileInfo(target).size() > 0);
+    }
+    QSignalSpy dispatch(stack.slice.get(), &SliceService::slicingChanged);
+    bool sawStart = false;
+    connect(stack.calib.get(), &CalibrationService::statusChanged, this,
+            [&](int item, int status) {
+                QCOMPARE(item, type);
+                QCOMPARE(status, int(CalibrationStatus::InProgress));
+                sawStart = true;
+                for (int plate = 0; plate < plates; ++plate)
+                    QVERIFY(!stack.slice->hasPlateResult(plate));
+            }, Qt::SingleShotConnection);
+    stack.calib->startCalibration(type);
+    QVERIFY(sawStart);
+    QCOMPARE(done.size(), 1);
+    QVERIFY(!done.takeFirst().first().toBool());
+    QVERIFY(dispatch.isEmpty());
+    QVERIFY(!stack.calib->isRunning());
+    QCOMPARE(stack.calib->calibStatus(type), int(CalibrationStatus::Failed));
+    QCOMPARE(stack.calib->progress(), 0);
+    QCOMPARE(stack.calib->currentStepIndex(), -1);
+    QCOMPARE(stack.project.projectStateFingerprint(), original);
+    QCOMPARE(stack.project.objectStableId(0), handle);
+    QCOMPARE(stack.project.plateCount(), plates);
+    QCOMPARE(stack.slice->sliceState(), SliceService::State::Idle);
+    QVERIFY(!stack.slice->lastSliceOutcome().isValid());
+    QVERIFY(stack.slice->outputPath().isEmpty());
+    QVERIFY(!stack.project.isAllSliceResultReadyForExport());
+    const QString rejected = exports.filePath("stale.gcode");
+    QVERIFY(!stack.slice->exportGCodeToPath(rejected));
+    for (int plate = 0; plate < plates; ++plate) {
+        QVERIFY(!stack.slice->hasPlateResult(plate));
+        QCOMPARE(stack.slice->plateResultId(plate), 0);
+        QVERIFY(!stack.slice->plateSliceInfo(plate));
+        QVERIFY(!stack.slice->hasCachedPreviewPackage(previous.at(plate)));
+        QVERIFY(!stack.slice->activatePlateResult(plate));
+        QVERIFY(!stack.slice->exportPlateGCodeToPath(plate, rejected));
+    }
+    QVERIFY(!stack.slice->exportAllPlateGCodeToDirectory(exports.path(), "stale"));
+    QCOMPARE(exportFailed.size(), plates + 2);
+    QCOMPARE(QDir(exports.path()).entryList(QDir::Files), QStringList{"first.gcode"});
+    QCOMPARE(readGcode(first), retained);
+
+    // A valid new plan must export the new pressure values and speed.
+    stack.calib->setCalibRange(type, 0., 0.02, 0.005);
+    stack.setSweep("37", "500");
+    QCOMPARE(stack.plan({37}, {500}).plates, 1);
+    stack.calib->startCalibration(type);
+    waitForRun(stack, done, 1);
+    QVERIFY(stack.slice->plateResultId(0) > lastId);
+    QCOMPARE(stack.calib->calibStatus(type), int(CalibrationStatus::Completed));
+    if (!split)
+        QCOMPARE(stack.project.objectStableId(0), handle);
+    const QString retry = exports.filePath("retry.gcode");
+    QVERIFY(stack.slice->exportPlateGCodeToPath(0, retry));
+    QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 2, 30000);
+    const auto facts = parsePatternGcode(readGcode(retry));
+    QVERIFY(facts.hasBlocks);
+    QCOMPARE(facts.patternPaMilli, (QSet<int>{0, 5, 10, 15, 20}));
+    QVERIFY(facts.feedrates.contains(37 * 60));
+    QCOMPARE(readGcode(first), retained);
+}
+
+void PaPatternMultiPlateTests::rejectedStartPreservesUserProject()
+{
+    Stack stack;
+    stack.build();
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const int type = stack.patternIndex();
+    stack.setSweep("13", "500");
+    QSignalSpy done(stack.calib.get(), &CalibrationService::calibrationFinished);
+
+    // A named empty plate is a persistent user change.
+    QVERIFY(stack.project.renamePlate(0, "user plate"));
+    const auto plateOnly = stack.project.projectStateFingerprint();
+    stack.calib->startCalibration(type);
+    QCOMPARE(done.size(), 1);
+    QVERIFY(!done.takeFirst().first().toBool());
+    QCOMPARE(stack.project.modelCount(), 0);
+    QCOMPARE(stack.project.projectStateFingerprint(), plateOnly);
+
+    QVERIFY(stack.project.addPrimitiveToPlate(0, {12, 16, 4}) >= 0);
+    const auto projectPath = dir.filePath("user.3mf");
+    QVERIFY(stack.project.saveProjectAs(projectPath));
+    QFile file(projectPath);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto bytes = file.readAll();
+    file.close();
+    QVERIFY(!bytes.isEmpty());
+    const auto original = stack.project.projectStateFingerprint();
+    stack.slice->startSlicePlate(0);
+    QTRY_VERIFY_WITH_TIMEOUT(!stack.slice->slicing(), 60000);
+    QVERIFY2(stack.slice->hasPlateResult(0), qPrintable(stack.slice->statusLabel()));
+    const auto id = stack.slice->plateResultId(0);
+    const QString gcode = readGcode(stack.slice->plateOutputPath(0));
+    QVERIFY(!gcode.isEmpty());
+    QVERIFY(!parsePatternGcode(gcode).hasBlocks);
+    stack.calib->setCalibRange(type, 0., 1., 0.001);
+    stack.calib->startCalibration(type);
+    QCOMPARE(done.size(), 1);
+    QVERIFY(!done.first().first().toBool());
+    QCOMPARE(stack.project.projectStateFingerprint(), original);
+    QCOMPARE(stack.project.currentProjectPath(), projectPath);
+    QCOMPARE(stack.slice->plateResultId(0), id);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), bytes);
+    QSignalSpy exported(stack.slice.get(), &SliceService::exportFinished);
+    const QString path = dir.filePath("user.gcode");
+    QVERIFY(stack.slice->exportGCodeToPath(path));
+    QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 30000);
+    QCOMPARE(readGcode(path), gcode);
 }
 
 // Cancelling a split run must leave no half-published plate result, and the

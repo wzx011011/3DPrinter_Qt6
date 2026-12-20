@@ -1,16 +1,19 @@
 #pragma once
 
+#include "ColorRecipe.h"
+
 #include <QColor>
+#include <QFuture>
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
 
 // MixedFilamentService - pure-function surface over the v2.5.3 libslic3r
-// FilamentMixer engine for the Qt mixed-filament (混色) UI. Zero state: the
+// FilamentMixer engine for the Qt mixed-filament UI. Zero state: the
 // mixed-slot metadata lives on ConfigViewModel (upstream
 // PresetBundle::project_config), this namespace only adapts the engine calls
-// (Slic3r::blend_color_multi / sample_gradient_curve /
+// (Slic3r::filament_mixer_lerp / sample_gradient_curve /
 // validate_mixed_filament_params / parse & format helpers) so no Qt layer
 // ever re-implements the color math or the wire formats. Mirrors the
 // upstream GUI helpers FilamentBitmapUtils::blend_mixed_color /
@@ -38,8 +41,17 @@ QString formatRatios(const QList<int> &weights);
 /// Stored ratio text -> integer percent list for the UI ({50,50}).
 QList<int> ratiosPercentFromText(const QString &text);
 
-/// N-colour blend by int weights via the engine's polynomial pigment mixing
-/// (Slic3r::blend_color_multi). Returns "#RRGGBB".
+/// Preserve Hyper PLA's reference family even when filament_type is just PLA.
+/// The colour-specific product code is distinct from the preset's filament_id.
+QString recipeMaterial(const QString &type, const QString &presetName);
+
+/// Cancellable worker search. Publish only if Result::revision is still current.
+/// Pass a preloaded snapshot for repeated requests from an open editor.
+QFuture<ColorRecipe::Result> recommendColor(ColorRecipe::Request request,
+    std::optional<ColorRecipe::Catalog> catalog = std::nullopt);
+
+/// Material-free estimates use only the engine's polynomial pigment model.
+/// Use ColorRecipe::Catalog::predict for known materials and reference data.
 QString blendMulti(const QStringList &hexColors, const QList<int> &weights);
 /// Two-colour blend by ratio of colour B (Slic3r::blend_color).
 QString blendPair(const QString &hexA, const QString &hexB, float ratioB);

@@ -11,6 +11,7 @@
  *   --stl-tolerance <float>
  *   --stl-angular-tolerance <float>
  *   --result-json <path>
+ *   --part-local
  *   --check-only
  *   --timeout-ms <int>
  */
@@ -99,6 +100,7 @@ function parseArgs(argv) {
     stlTolerance: 0.005,
     stlAngularTolerance: 0.1,
     resultJson: "",
+    partLocal: false,
     checkOnly: false,
     timeoutMs: 25000,
   };
@@ -112,6 +114,7 @@ function parseArgs(argv) {
     else if (a === "--stl-tolerance" && i + 1 < argv.length) args.stlTolerance = Number(argv[++i]) || 0.005;
     else if (a === "--stl-angular-tolerance" && i + 1 < argv.length) args.stlAngularTolerance = Number(argv[++i]) || 0.1;
     else if (a === "--result-json" && i + 1 < argv.length) args.resultJson = argv[++i];
+    else if (a === "--part-local") args.partLocal = true;
     else if (a === "--check-only") args.checkOnly = true;
     else if (a === "--timeout-ms" && i + 1 < argv.length) args.timeoutMs = Math.max(50, Number(argv[++i]) || 25000);
   }
@@ -154,7 +157,6 @@ function resolveNodeModulesDir() {
   candidates.push(path.join(os.homedir(), ".cache", "owzx-threejs-sandbox", "node_modules"));
   candidates.push(path.resolve(__dirname, "..", "threejs-sandbox", "node_modules"));
   candidates.push(path.resolve(__dirname, "..", "..", "node_modules"));
-  candidates.push("/tmp/owzx-threejs-sandbox/node_modules");
 
   for (const dir of candidates) {
     const threeEntry = path.join(dir, "three", "build", "three.module.js");
@@ -1636,9 +1638,10 @@ async function main() {
     maxZ = Math.max(maxZ, fbb.max[2]);
   }
 
-  const dx = -0.5 * (minX + maxX);
-  const dy = -0.5 * (minY + maxY);
-  const dz = -minZ;
+  // A registered accessory shares its target's local origin, including negative Z.
+  const dx = args.partLocal ? 0 : -0.5 * (minX + maxX);
+  const dy = args.partLocal ? 0 : -0.5 * (minY + maxY);
+  const dz = args.partLocal ? 0 : -minZ;
 
   let alignedManifold = null;
   if (finalSolid.manifold) {
@@ -1827,6 +1830,7 @@ async function main() {
   writeResult(resultPath, {
     ok: true,
     name: args.name || stem,
+    partLocal: args.partLocal,
     engineVersion: `three@${threeVersion} + manifold-3d@${manifoldVersion}`,
     stepPath: "",
     stlPath,

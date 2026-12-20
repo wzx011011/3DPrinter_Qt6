@@ -27,6 +27,30 @@ function Assert-Rejected([scriptblock]$Check, [string]$Reason) {
     Assert-True $caught $Reason
 }
 
+. (Join-Path $root 'packaging/windows/release.ps1')
+. $functions['Get-VerificationSuites']
+$commit = 'a' * 40
+$candidate = 'refs/heads/candidate/windows-verify-20261221'
+foreach ($eventName in 'push','workflow_dispatch') {
+    $identity = Get-WindowsReleaseIdentity $eventName $candidate $commit
+    Assert-True (!$identity.Release -and !$identity.Version -and $identity.Artifact -eq "verify-$commit") "$eventName candidate is verification only"
+}
+$manual = Get-WindowsReleaseIdentity workflow_dispatch refs/heads/v1.2.3 $commit
+Assert-True (!$manual.Release) 'A branch named like a tag is still verification only'
+$shortTag = Get-WindowsReleaseIdentity push refs/tags/v5.16 $commit
+Assert-True ($shortTag.Release -and $shortTag.Version -ceq '5.16') 'Historical Windows major.minor release tags remain supported'
+$tag = Get-WindowsReleaseIdentity push refs/tags/v2.4.1-rc1+build5 $commit
+Assert-True ($tag.Release -and $tag.Version -ceq '2.4.1-rc1+build5') 'Pushed release tag preserves suffix and metadata'
+Assert-Rejected { Get-WindowsReleaseIdentity workflow_dispatch refs/tags/v2.4.1 $commit } 'Manual tag dispatch is rejected'
+Assert-Rejected { Get-WindowsReleaseIdentity push refs/heads/main $commit } 'Other branch pushes are rejected'
+Assert-Rejected { Get-WindowsReleaseIdentity push refs/tags/latest $commit } 'Non-version tag is rejected'
+Assert-Rejected { Get-WindowsReleaseIdentity pull_request $candidate $commit } 'Unexpected events fail closed'
+
+$discovery = '{"tests":[{"name":"AppToolTests"},{"name":"ColorRecipeTests"},{"name":"CadSandboxTests"},{"name":"ParamRegressionComparatorTests"},{"name":"PatchStateCheck"}]}'
+$suites = @(Get-VerificationSuites @('AppToolTests') $discovery)
+Assert-True (($suites -join ',') -ceq 'AppToolTests,ColorRecipeTests') 'Add configured Qt suites once without requiring absent platform targets or scripts'
+Assert-Rejected { Get-VerificationSuites @('AppToolTests','VisualRegressionTests') $discovery } 'Missing mandatory suite blocks discovery'
+
 . $functions['Invoke-QtTestReport']
 . $functions['Assert-ApplicationClosed']
 . $functions['Assert-SliceReport']
@@ -70,6 +94,14 @@ $null = New-Item -ItemType Directory -Path $here
 $oldReport = $env:PERF_BENCH_REPORT
 Push-Location $here
 try {
+    $header = Join-Path $here 'buildinfo.h'
+    Set-Content -LiteralPath $header -Value '#define OWZX_VERSION "2.4.1-rc1+build5"'
+    Assert-True ((Get-WindowsPackageVersion $header $tag.Version) -ceq $tag.Version) 'Compile and installer versions agree'
+    Assert-Rejected { Get-WindowsPackageVersion $header '2.4.1' } 'A stale compiled version blocks installation'
+    Set-Content -LiteralPath $header -Value '#define OWZX_VERSION "2.4.0-dev"'
+    Assert-True ((Get-WindowsPackageVersion $header '') -ceq '2.4.0-dev') 'Manual install uses compiled version instead of branch name'
+    Add-Content -LiteralPath $header -Value '#define OWZX_VERSION "2.4.1"'
+    Assert-Rejected { Get-WindowsPackageVersion $header '' } 'Ambiguous build version is rejected'
     $qt = Join-Path $here 'CliTests.ps1'
     $reportName = 'CliTests.verify.txt'
     @'

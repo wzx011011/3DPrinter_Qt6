@@ -36,7 +36,7 @@ QVector3D RhiViewport::currentGizmoCenter() const
     indices.append(entry.toInt());
   if (indices.isEmpty() && m_selectedSourceObjectIndex >= 0)
     indices.append(m_selectedSourceObjectIndex);
-  return GizmoCenter::fromSelectedIndices(indices, m_pickBatches, m_selectedInstanceIndex);
+  return GizmoCenter::fromSelectedIndices(indices, m_pickBatches, m_selectedInstanceIndex, m_selectedInstances);
 }
 
 int RhiViewport::pickGizmoAxisAt(const QPointF &position)

@@ -32,11 +32,12 @@ namespace CadSandbox {
 QString normalizeCadEngine(const QString &engine);
 
 /// Locates a sandbox asset (runner script etc.): explicit path -> envVar ->
-/// upward search from the app dir / cwd -> macOS bundle Resources ->
+/// macOS bundle Resources -> upward search from the app dir / cwd ->
 /// OWZX_CAD_SOURCE_DIR (set by CMake for dev builds).
 QString resolveRelativeCadAsset(const QString &explicitPath,
                                 const char *envVar,
-                                const QString &relPath);
+                                const QString &relPath,
+                                const QString &applicationDir = {});
 
 /// True when `nodeModulesDir` contains usable three + manifold-3d packages.
 bool hasThreejsPackages(const QString &nodeModulesDir);
@@ -109,7 +110,8 @@ CadBuildResult runSandboxProcess(const QString &engineRaw,
                                  int timeoutMs,
                                  double bedWidthMm,
                                  double bedDepthMm,
-                                 double bedHeightMm);
+                                 double bedHeightMm,
+                                 CadStlFrame stlFrame = CadStlFrame::PrintBed);
 
 }  // namespace CadSandbox
 

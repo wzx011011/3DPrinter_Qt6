@@ -9,6 +9,7 @@
 #include <libslic3r/CSGMesh/PerformCSGMeshBooleans.hpp> // X3: mcut CSG union
 
 #include "core/services/ProjectService.h"
+#include "core/services/project/HistoryIdentity.h"
 #include "core/services/project/ProjectServiceInternal.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/StepMeshPrompt.h"
@@ -26,6 +27,7 @@
 #include <QDebug>
 #include <QVariant>
 #include <QSet>
+#include <QScopeGuard>
 #include <QRegularExpression>
 #include <QTextStream>
 #include <QTemporaryDir>
@@ -210,8 +212,23 @@ namespace {
 // the header does not match, so in-flight/recorded snapshots stay loadable.
 constexpr char kFullObjectSnapshotMagic[8] = {'O', 'W', 'Z', 'X', 'O', 'B', 'J', '\0'};
 constexpr quint32 kFullObjectSnapshotVersion = 1;
-// Only undo snapshots have a trailing history ID. Copies are independent.
-constexpr quint32 kUndoSnapshotVersion = 2;
+// Copies have independent identity. Older undo records carried only the host
+// origin. Deep restores also need the volume IDs referenced by earlier edits
+// and each instance's exact pose, printable bit and plate membership.
+constexpr quint32 kHostOnlyVersion = 2;
+constexpr quint32 kVolumeIdsVersion = 3;
+constexpr quint32 kAssemblyVersion = 4;
+constexpr quint32 kUndoSnapshotVersion = kAssemblyVersion;
+struct UndoInstance {
+  Slic3r::Transform3d pose = Slic3r::Transform3d::Identity();
+  qint32 plate = -1;
+  bool printable = true;
+  bool outside = false;
+  quint64 id = 0;
+  bool assembled = false;
+  Slic3r::Transform3d assembly = Slic3r::Transform3d::Identity();
+  Slic3r::Vec3d offset = Slic3r::Vec3d::Zero();
+};
 }  // namespace
 
 quint64 ProjectService::undoObjectId(int index) const
@@ -325,8 +342,42 @@ QByteArray ProjectService::captureFullObjectSnapshot(int objectIndex, SnapshotPu
       const bool undo = purpose == SnapshotPurpose::Undo;
       ds << (undo ? kUndoSnapshotVersion : kFullObjectSnapshotVersion) << blob
          << QByteArray(sidecarData.data(), int(sidecarData.size()));
-      if (undo)
-        ds << undoObjectId(objectIndex);
+      if (undo) {
+        ds << undoObjectId(objectIndex) << quint64(model_->id().id) << quint32(obj->volumes.size());
+        for (auto *volume : obj->volumes)
+          ds << quint64(volume->id().id);
+        ds << quint32(obj->instances.size());
+        for (int ii = 0; ii < int(obj->instances.size()); ++ii) {
+          auto *instance = obj->instances[ii];
+          const auto &pose = instance->get_transformation().get_matrix();
+          for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 4; ++col)
+              ds << pose(row, col);
+          const OWzx::PartPlate *plate = nullptr;
+          for (int pi = 0; pi < plateCount(); ++pi) {
+            const auto *candidate = m_plateList->plate(pi);
+            if (candidate->containsInstance(objectIndex, ii)) {
+              plate = candidate;
+              break;
+            }
+          }
+          ds << (plate ? qint32(plate->printIndex()) : qint32(-1)) << instance->printable
+             << bool(plate && plate->instanceOutsideSet().count({objectIndex, ii}));
+          // Only undo records reuse live IDs. The intermediate 3MF may
+          // round the transform and never carries the runtime instance ID.
+          const bool assembled = instance->is_assemble_initialized();
+          ds << quint64(instance->id().id) << assembled;
+          if (assembled) {
+            const auto &matrix = instance->get_assemble_transformation().get_matrix();
+            for (int row = 0; row < 3; ++row)
+              for (int col = 0; col < 4; ++col)
+                ds << matrix(row, col);
+          }
+          const auto offset = instance->get_offset_to_assembly();
+          ds << offset.x() << offset.y() << offset.z();
+        }
+      }
+      if (ds.status() != QDataStream::Ok) return {};
     }
     return container;
   }
@@ -365,6 +416,9 @@ int ProjectService::restoreFullObjectSnapshot(const QByteArray &snapshot, int in
     QByteArray threeMfData;
     QByteArray connectorSidecar;
     quint64 origin = 0;
+    std::vector<quint64> volumeIds;
+    std::vector<UndoInstance> instances;
+    bool exact = false;
     if (snapshot.size() >= int(sizeof(kFullObjectSnapshotMagic))
         && std::memcmp(snapshot.constData(), kFullObjectSnapshotMagic,
                        sizeof(kFullObjectSnapshotMagic)) == 0)
@@ -377,15 +431,60 @@ int ProjectService::restoreFullObjectSnapshot(const QByteArray &snapshot, int in
         return -1;
       quint32 version = 0;
       ds >> version;
-      if (version != kFullObjectSnapshotVersion && version != kUndoSnapshotVersion)
+      if (version < kFullObjectSnapshotVersion || version > kUndoSnapshotVersion)
         return -1;
       ds >> threeMfData >> connectorSidecar;
-      if (version == kUndoSnapshotVersion) {
+      if (version >= kHostOnlyVersion) {
         ds >> origin;
         if (!origin) return -1;
         // An undo restore must not assign a second live object the same history.
         for (int i = 0; i < int(model_->objects.size()); ++i)
           if (undoObjectId(i) == origin) return -1;
+      }
+      if (version >= kVolumeIdsVersion) {
+        exact = true;
+        quint64 document = 0;
+        quint32 count = 0;
+        ds >> document >> count;
+        if (document != model_->id().id || count > ds.device()->bytesAvailable() / 8) return -1;
+        volumeIds.resize(count);
+        QSet<quint64> seen;
+        for (auto &id : volumeIds) {
+          ds >> id;
+          if (!id || seen.contains(id)) return -1;
+          seen.insert(id);
+        }
+        ds >> count;
+        const bool withAssembly = version >= kAssemblyVersion;
+        const int minSize = 12 * 8 + 4 + 2 + (withAssembly ? 8 + 1 + 3 * 8 : 0);
+        if (count > ds.device()->bytesAvailable() / minSize) return -1;
+        instances.resize(count);
+        for (auto &instance : instances) {
+          for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 4; ++col)
+              ds >> instance.pose(row, col);
+          ds >> instance.plate >> instance.printable >> instance.outside;
+          if (!instance.pose.matrix().allFinite()) return -1;
+          if (!withAssembly) continue;
+          ds >> instance.id >> instance.assembled;
+          if (!instance.id || seen.contains(instance.id)) return -1;
+          seen.insert(instance.id);
+          if (instance.assembled) {
+            for (int row = 0; row < 3; ++row)
+              for (int col = 0; col < 4; ++col)
+                ds >> instance.assembly(row, col);
+          }
+          ds >> instance.offset.x() >> instance.offset.y() >> instance.offset.z();
+          if (!instance.assembly.matrix().allFinite() || !instance.offset.allFinite()) return -1;
+        }
+        for (const auto *object : model_->objects) {
+          if (seen.contains(object->id().id)) return -1;
+          for (const auto *volume : object->volumes)
+            if (seen.contains(volume->id().id)) return -1;
+          for (const auto *instance : object->instances)
+            if (seen.contains(instance->id().id)) return -1;
+        }
+        if (!ds.atEnd()) return -1;
       }
       if (ds.status() != QDataStream::Ok)
         return -1;
@@ -403,7 +502,8 @@ int ProjectService::restoreFullObjectSnapshot(const QByteArray &snapshot, int in
     temp.setAutoRemove(true);
     if (!temp.open())
       return -1;
-    temp.write(threeMfData);
+    if (temp.write(threeMfData) != threeMfData.size() || !temp.flush())
+      return -1;
     temp.close();
 
     Slic3r::Model loaded = Slic3r::Model::read_from_file(
@@ -422,6 +522,11 @@ int ProjectService::restoreFullObjectSnapshot(const QByteArray &snapshot, int in
     // so re-merge the exploded components: each component's placement (the
     // loader baked it into its instance transform) becomes the volume matrix
     // relative to the merged object's single instance.
+    const auto oldSize = model_->objects.size();
+    auto rollback = qScopeGuard([&] {
+      while (model_->objects.size() > oldSize)
+        model_->delete_object(model_->objects.size() - 1);
+    });
     Slic3r::ModelObject *restored = nullptr;
     if (loaded.objects.size() == 1)
     {
@@ -445,15 +550,17 @@ int ProjectService::restoreFullObjectSnapshot(const QByteArray &snapshot, int in
         }
       }
       if (merged->volumes.empty())
-      {
-        model_->delete_object(model_->objects.size() - 1);
         return -1;
-      }
       merged->add_instance();
       restored = merged;
     }
     if (!restored)
       return -1;
+    if (exact && (restored->volumes.size() != volumeIds.size()
+                  || (!instances.empty() && restored->instances.size() != instances.size())))
+      return -1;
+    for (size_t vi = 0; vi < volumeIds.size(); ++vi)
+      OWzx::HistoryIdentity(Slic3r::ObjectID(volumeIds[vi])).restore(*restored->volumes[vi]);
 
     // UNDO-01a: reinstate (cut_connectors, cut_id) from the cereal sidecar
     // after the object joined model_ -- the same deserialization route
@@ -473,28 +580,37 @@ int ProjectService::restoreFullObjectSnapshot(const QByteArray &snapshot, int in
       sidecarArchive(restored->cut_connectors, restored->cut_id);
     }
 
-    // add_object 追加到尾部；insertAt 合法时把指针旋转到目标位置（vector
-    // 内指针搬移，所有权始终归 model_）。
+    restored->name = name.toStdString();
+    if (instances.empty()) {
+      if (restored->instances.empty())
+        restored->add_instance();
+      for (auto *instance : restored->instances)
+        instance->printable = printable;
+    } else {
+      for (size_t ii = 0; ii < instances.size(); ++ii) {
+        const auto &saved = instances[ii];
+        auto *instance = restored->instances[ii];
+        instance->printable = saved.printable;
+        instance->set_transformation(Slic3r::Geometry::Transformation(saved.pose));
+        if (saved.id) {
+          OWzx::HistoryIdentity(Slic3r::ObjectID(saved.id)).restore(*instance);
+          if (saved.assembled)
+            instance->set_assemble_from_transform(saved.assembly);
+          else
+            instance->clear_assemble_transformation();
+          instance->set_offset_to_assembly(saved.offset);
+        }
+      }
+      restored->invalidate_bounding_box();
+    }
+
+    rollback.dismiss();
+    // Move the new object into the recorded slot after validating all data.
     const bool insertValid = insertAt >= 0 && insertAt < int(model_->objects.size());
     if (insertValid)
       std::rotate(model_->objects.begin() + insertAt, model_->objects.end() - 1,
                   model_->objects.end());
     const int newIdx = insertValid ? insertAt : int(model_->objects.size()) - 1;
-
-    // 名字由调用方决定（快照里带原名字，此处允许覆盖）
-    restored->name = name.toStdString();
-    // printable 落到实例（对齐上游 ModelInstance::printable）
-    for (auto *inst : restored->instances)
-    {
-      if (inst)
-        inst->printable = printable;
-    }
-    if (restored->instances.empty())
-    {
-      auto *inst = restored->add_instance();
-      if (inst)
-        inst->printable = printable;
-    }
 
     if (origin)
       restoredObjectOrigins_.insert(objectStableId(newIdx), origin);
@@ -507,51 +623,25 @@ int ProjectService::restoreFullObjectSnapshot(const QByteArray &snapshot, int in
     if (newIdx >= 0 && newIdx < objectVisibleStates_.size())
       objectVisibleStates_[newIdx] = visible;
 
-    // 中间插入会使 >=newIdx 的对象索引 +1——先平移各 plate 的成员索引再归盘
-    if (m_plateList && m_plateList->plateCount() > 0 && int(model_->objects.size()) > 1)
-    {
-      for (int pi = 0; pi < m_plateList->plateCount(); ++pi)
-      {
-        OWzx::PartPlate *p = m_plateList->plate(pi);
-        if (!p)
-          continue;
-        std::set<std::pair<int, int>> rebuilt;
-        for (const auto &pair : p->objToInstanceSet())
-        {
-          std::pair<int, int> adj = pair;
-          if (pair.first >= newIdx)
-            ++adj.first;
-          rebuilt.insert(adj);
+    if (m_plateList) {
+      m_plateList->remapMembers([newIdx](OWzx::PartPlateList::InstanceKey key) {
+        if (key.first >= newIdx) ++key.first;
+        return key;
+      });
+      for (int ii = 0; ii < int(restored->instances.size()); ++ii) {
+        // A surrounding plate snapshot restores resurrected beds and their
+        // memberships after the objects have been put back.
+        const int pi = instances.empty() ? plateIndex : plateIndexForPrintIndex(instances[ii].plate);
+        if (auto *plate = pi < 0 ? nullptr : m_plateList->plate(pi)) {
+          plate->addInstance(newIdx, ii);
+          if (!instances.empty() && instances[ii].outside)
+            plate->setInstanceOutside(newIdx, ii, true);
         }
-        p->clearInstances();
-        for (const auto &pair : rebuilt)
-          p->addInstance(pair.first, pair.second);
       }
     }
-
-    modelCount_ = objectNames_.size();
-
-    // Seed empty plate membership（对齐 deleteObject 的播种——删光后 undo 恢复的
-    // 对象也要落在平板 1 上，否则平板视图看不到它）
-    if (m_plateList && m_plateList->plateCount() > 0)
-    {
-      OWzx::PartPlate *first = m_plateList->plate(0);
-      if (first && first->objToInstanceSet().empty())
-      {
-        for (int i = 0; i < modelCount_; ++i)
-          first->addInstance(i, 0);
-        if (first->name().empty())
-          first->setName(tr("平板 1").toStdString());
-      }
-    }
-
     lastError_.clear();
     emit projectChanged();
     emit plateDataLoaded(m_plateList ? m_plateList->plateCount() : 0);
-
-    // plate 归属用现有 API（依赖上面已同步的 objectNames_ 镜像）
-    if (plateIndex >= 0)
-      setObjectPlateForIndex(newIdx, plateIndex);
 
     return newIdx;
   }
@@ -803,9 +893,14 @@ constexpr quint32 kPlateSnapshotMagic = 0x4F575053u;
 // name list and inside each deep object snapshot, so undo reconciliation
 // is exact even when several objects share a name (same STL imported on
 // different plates). v1 (name-only) snapshots remain readable.
-constexpr quint32 kPlateSnapshotVersion = 2;
+// v3 restores by print identity and records exact per-instance transforms,
+// including objects parked off the printable grid.
+constexpr quint32 kPlateSnapshotVersion = 3;
 
 struct PlateSnapshotEntry {
+  qint32 printIndex = -1;
+  std::optional<Slic3r::CustomGCode::Info> codes;
+  std::set<std::pair<int, int>> outside;
   bool valid = false;
   QString name;
   bool locked = false;
@@ -829,6 +924,11 @@ struct PlateSnapshotEntry {
 };
 
 struct PlateObjectSnapshot {
+  struct Instance {
+    Slic3r::Transform3d transform = Slic3r::Transform3d::Identity();
+    bool printable = true;
+  };
+  std::vector<Instance> instances;
   qint32 objectIndex = -1;
   quint64 stableId = 0;  ///< G-06 (v2): undo identity of the captured object; 0 = unknown (v1).
   QByteArray full3mf;
@@ -862,7 +962,16 @@ QByteArray ProjectService::capturePlateListSnapshot(bool deepObjects) const
       ds << false;
       continue;
     }
-    ds << true;
+    ds << true << qint32(p->printIndex());
+    const bool hasCodes = model_ && model_->plates_custom_gcodes.count(i);
+    ds << hasCodes;
+    if (hasCodes) {
+      const auto &info = model_->plates_custom_gcodes.at(i);
+      ds << qint32(info.mode) << qint32(info.gcodes.size());
+      for (const auto &item : info.gcodes)
+        ds << item.print_z << qint32(item.type) << qint32(item.extruder)
+           << QByteArray::fromStdString(item.color) << QByteArray::fromStdString(item.extra);
+    }
     ds << QString::fromStdString(p->name());
     ds << p->isLocked() << p->isPrintable();
     ds << qint32(p->bedType()) << qint32(p->printSequence()) << qint32(p->spiralMode());
@@ -888,7 +997,8 @@ QByteArray ProjectService::capturePlateListSnapshot(bool deepObjects) const
     const auto &members = p->objToInstanceSet();
     ds << qint32(members.size());
     for (const auto &pair : members)
-      ds << qint32(pair.first) << qint32(pair.second);
+      ds << qint32(pair.first) << qint32(pair.second)
+         << bool(p->instanceOutsideSet().count(pair));
     // Per-plate DynamicPrintConfig (D-04): key -> ConfigOption::serialize()
     // string; restored via set_deserialize_strict (Config.hpp:2170).
     const std::vector<std::string> keys = p->config().keys();
@@ -901,9 +1011,6 @@ QByteArray ProjectService::capturePlateListSnapshot(bool deepObjects) const
     }
   }
 
-  // Object-list identity (name per index). restore() removes objects that are
-  // not present here — that is how clone-plate undo deletes the duplicated
-  // copies (duplicateObject names them "<name> (副本)", ProjectService.cpp:6817).
   const QStringList names = objectNames();
   ds << qint32(names.size());
   for (const QString &n : names) ds << n;
@@ -923,38 +1030,22 @@ QByteArray ProjectService::capturePlateListSnapshot(bool deepObjects) const
   ds << qint32(stableIds.size());
   for (quint64 id : stableIds) ds << id;
 
-  // Always record lightweight per-object transforms/identities for every object
-  // referenced by any plate so undo/redo of plate reorders (MovePlate) restores
-  // exact 3D positions; embed full 3MF mesh payloads only when deepObjects is true
-  // (DeletePlate).
-  {
-    QSet<qint32> plateObjects;
-    for (int i = 0; i < count; ++i)
-    {
-      const OWzx::PartPlate *p = m_plateList->plate(i);
-      if (!p)
-        continue;
-      for (const auto &pair : p->objToInstanceSet())
-        plateObjects.insert(qint32(pair.first));
+  ds << qint32(stableIds.size());
+  for (int idx = 0; idx < stableIds.size(); ++idx) {
+    const auto *object = model_->objects[size_t(idx)];
+    if (!object) return {};
+    const auto mesh = deepObjects ? captureFullObjectSnapshot(idx, SnapshotPurpose::Undo) : QByteArray{};
+    ds << qint32(idx) << stableIds[idx] << mesh << names.value(idx);
+    ds << qint32(object->instances.size());
+    for (const auto *instance : object->instances) {
+      if (!instance) return {};
+      const auto &matrix = instance->get_transformation().get_matrix();
+      for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 4; ++col)
+          ds << matrix(row, col);
+      ds << instance->printable;
     }
-    QList<qint32> sorted = plateObjects.values();
-    std::sort(sorted.begin(), sorted.end());
-    ds << qint32(sorted.size());
-    for (qint32 idx : sorted)
-    {
-      const quint64 sid = undoObjectId(idx);
-      const QVector3D pos = objectPosition(int(idx));
-      const QVector3D rot = objectRotation(int(idx));
-      const QVector3D scl = objectScale(int(idx));
-      const QByteArray full3mf = deepObjects ? captureFullObjectSnapshot(int(idx), SnapshotPurpose::Undo) : QByteArray{};
-      ds << idx << quint64(sid) << full3mf
-         << objectNames().value(int(idx));
-      ds << double(pos.x()) << double(pos.y()) << double(pos.z());
-      ds << double(rot.x()) << double(rot.y()) << double(rot.z());
-      ds << double(scl.x()) << double(scl.y()) << double(scl.z());
-      ds << objectPrintable(int(idx)) << objectVisible(int(idx))
-         << qint32(plateIndexForObject(int(idx)));
-    }
+    ds << objectPrintable(idx) << objectVisible(idx) << qint32(plateIndexForObject(idx));
   }
   return buffer;
 }
@@ -984,6 +1075,11 @@ OWzx::ArrangeSnapshotInput ProjectService::captureArrangeSnapshotInput() const
       continue;
     }
     meta.present = true;
+    meta.printIndex = p->printIndex();
+    if (model_) {
+      const auto it = model_->plates_custom_gcodes.find(i);
+      if (it != model_->plates_custom_gcodes.end()) meta.codes = it->second;
+    }
     meta.name = QString::fromStdString(p->name());
     meta.locked = p->isLocked();
     meta.printable = p->isPrintable();
@@ -1037,18 +1133,21 @@ void ProjectService::restoreArrangePlateMetas(const QList<OWzx::ArrangePlateMeta
 {
   if (!m_plateList)
     return;
-  // Exact rebuild: deletePlate keeps >= 1 plate, so delete down to the
-  // target count, create any missing plates, then CLEAR + rewrite every
-  // plate from its meta (reusing a plate without clearing left stale
-  // members/config from the pre-restore state).
-  const int targetCount = std::max(1, int(plates.size()));
-  while (m_plateList->plateCount() > targetCount)
-    if (!m_plateList->deletePlate(m_plateList->plateCount() - 1))
-      break;
-  while (m_plateList->plateCount() < targetCount)
-    if (!m_plateList->createPlate())
-      break;
-  const int count = std::min(targetCount, m_plateList->plateCount());
+  // Arrange undo already wrote each instance matrix. Reconcile plate
+  // identities without running another reflow or parking instances twice.
+  const auto previous = m_plateList->printOrder();
+  QList<int> order;
+  for (const auto &meta : plates) {
+    if (!meta.present || meta.printIndex < 0 || order.contains(meta.printIndex)) return;
+    order.append(meta.printIndex);
+  }
+  const int count = int(order.size());
+  if (count < 1 || count > OWzx::kMaxPlateCount) return;
+  m_plateList->setModel(model_);
+  m_plateList->restorePrintOrder(order);
+  for (int i = 0; i < count; ++i)
+    if (model_ && !previous.contains(order[i]) && plates[i].codes)
+      model_->plates_custom_gcodes[i] = *plates[i].codes;
   // Plates whose live state already equals the target meta are left
   // completely untouched (identity, slice validity and any state the
   // meta does not model survive); only changed plates are rewritten.
@@ -1093,9 +1192,9 @@ void ProjectService::restoreArrangePlateMetas(const QList<OWzx::ArrangePlateMeta
       } catch (...) {}
     }
   }
-  if (m_plateList->plateCount() == 0)
-    m_plateList->createPlate();
-  const int clamped = std::clamp(currentPlateIndex, 0, std::max(0, m_plateList->plateCount() - 1));
+  for (int id : previous)
+    if (!order.contains(id)) emit plateRemoved(id);
+  const int clamped = std::clamp(currentPlateIndex, 0, count - 1);
   m_plateList->setCurrentPlateIndex(clamped);
   emit plateDataLoaded(m_plateList->plateCount());
 }
@@ -1123,20 +1222,47 @@ bool ProjectService::restorePlateListSnapshot(const QByteArray &snapshot)
   quint32 magic = 0, version = 0;
   ds >> magic >> version;
   // G-06: v2 carries stable object ids; v1 (name-only) stays readable.
-  if (magic != kPlateSnapshotMagic || (version != 1 && version != kPlateSnapshotVersion))
+  if (magic != kPlateSnapshotMagic || version < 1 || version > kPlateSnapshotVersion)
     return false;
 
   qint32 count = 0, currentIdx = 0;
   ds >> count >> currentIdx;
-  if (count < 1)
+  if (count < 1 || count > OWzx::kMaxPlateCount)
     return false;
 
+  QList<int> printOrder;
   QList<PlateSnapshotEntry> plates;
   plates.reserve(count);
   for (qint32 i = 0; i < count; ++i)
   {
     PlateSnapshotEntry e;
     ds >> e.valid;
+    if (version >= 3) {
+      bool hasCodes = false;
+      ds >> e.printIndex >> hasCodes;
+      if (!e.valid || e.printIndex < 0 || e.printIndex == std::numeric_limits<int>::max()
+          || printOrder.contains(e.printIndex))
+        return false;
+      printOrder.append(e.printIndex);
+      if (hasCodes) {
+        auto &info = e.codes.emplace();
+        qint32 mode = 0, items = 0;
+        ds >> mode >> items;
+        if (mode < 0 || mode > Slic3r::CustomGCode::MultiExtruder || items < 0)
+          return false;
+        info.mode = Slic3r::CustomGCode::Mode(mode);
+        for (int k = 0; k < items; ++k) {
+          double z = 0.;
+          qint32 type = 0, extruder = 0;
+          QByteArray color, extra;
+          ds >> z >> type >> extruder >> color >> extra;
+          if (ds.status() != QDataStream::Ok || type < 0 || type > Slic3r::CustomGCode::Unknown)
+            return false;
+          info.gcodes.push_back({z, Slic3r::CustomGCode::Type(type), extruder,
+                                 color.toStdString(), extra.toStdString()});
+        }
+      }
+    }
     if (e.valid)
     {
       ds >> e.name >> e.locked >> e.printable;
@@ -1164,6 +1290,11 @@ bool ProjectService::restorePlateListSnapshot(const QByteArray &snapshot)
         qint32 obj = 0, inst = 0;
         ds >> obj >> inst;
         e.members.append(qMakePair(obj, inst));
+        if (version >= 3) {
+          bool outside = false;
+          ds >> outside;
+          if (outside) e.outside.emplace(obj, inst);
+        }
       }
       ds >> n;
       for (qint32 k = 0; k < n; ++k)
@@ -1216,17 +1347,53 @@ bool ProjectService::restorePlateListSnapshot(const QByteArray &snapshot)
     if (version >= 2)
       ds >> o.stableId;
     ds >> o.full3mf >> o.name;
-    ds >> posx >> posy >> posz >> rotx >> roty >> rotz >> sclx >> scly >> sclz;
+    if (version >= 3) {
+      qint32 instances = 0;
+      ds >> instances;
+      constexpr int instanceBytes = 12 * sizeof(double) + sizeof(quint8);
+      if (instances < 0 || instances > ds.device()->bytesAvailable() / instanceBytes)
+        return false;
+      o.instances.resize(size_t(instances));
+      for (auto &instance : o.instances) {
+        for (int row = 0; row < 3; ++row)
+          for (int col = 0; col < 4; ++col)
+            ds >> instance.transform(row, col);
+        ds >> instance.printable;
+      }
+    } else {
+      ds >> posx >> posy >> posz >> rotx >> roty >> rotz >> sclx >> scly >> sclz;
+    }
     ds >> o.printable >> o.visible >> o.plateIndex;
     o.pos[0] = posx; o.pos[1] = posy; o.pos[2] = posz;
     o.rot[0] = rotx; o.rot[1] = roty; o.rot[2] = rotz;
     o.scale[0] = sclx; o.scale[1] = scly; o.scale[2] = sclz;
-    deepObjects.append(o);
+    deepObjects.append(std::move(o));
   }
   if (ds.status() != QDataStream::Ok)
     return false;
 
   const int prevCurrent = m_plateList->currentPlateIndex();
+  const auto previousOrder = m_plateList->printOrder();
+  if (version >= 3) {
+    QHash<quint64, int> current;
+    if (model_)
+      for (int i = 0; i < int(model_->objects.size()); ++i)
+        current.insert(undoObjectId(i), i);
+    if (targetIds.size() != deepObjects.size()) return false;
+    for (int i = 0; i < deepObjects.size(); ++i) {
+      const auto &entry = deepObjects.at(i);
+      if (entry.objectIndex != i || entry.stableId != targetIds[i]) return false;
+      const int live = current.value(entry.stableId, -1);
+      if (live < 0 && entry.full3mf.isEmpty()) return false;
+      if (live >= 0 && model_->objects[size_t(live)]->instances.size() != entry.instances.size())
+        return false;
+    }
+    for (const auto &plate : plates)
+      for (const auto &member : plate.members)
+        if (model_ && (member.first < 0 || member.first >= deepObjects.size()
+            || size_t(member.second) >= deepObjects.at(member.first).instances.size()))
+          return false;
+  }
 
   // ── Phase 2: reconcile the object list ──
   // 2a. Remove objects that were not in the snapshot (clone-plate undo). The
@@ -1249,7 +1416,7 @@ bool ProjectService::restorePlateListSnapshot(const QByteArray &snapshot)
         const quint64 sid = undoObjectId(int(i));
         if (remaining.remove(sid))
           continue;
-        deleteObject(int(i));
+        if (!deleteObject(int(i))) return false;
         removedAny = true;
         break;
       }
@@ -1263,7 +1430,7 @@ bool ProjectService::restorePlateListSnapshot(const QByteArray &snapshot)
         const int pos = remaining.indexOf(current[i]);
         if (pos < 0)
         {
-          deleteObject(i);
+          if (!deleteObject(i)) return false;
           removedAny = true;
           break;
         }
@@ -1282,39 +1449,61 @@ bool ProjectService::restorePlateListSnapshot(const QByteArray &snapshot)
     int existingIdx = -1;
     if (o.stableId != 0)
     {
-      existingIdx = indexOfUndoObject(o.stableId);
+      existingIdx = o.objectIndex >= 0 && o.objectIndex < modelCount_ &&
+                    undoObjectId(o.objectIndex) == o.stableId
+          ? o.objectIndex : indexOfUndoObject(o.stableId);
     }
     else if (o.objectIndex >= 0 && o.objectIndex < objectNames().size()
              && objectNames().value(o.objectIndex) == o.name)
     {
       existingIdx = o.objectIndex;
     }
-    if (existingIdx >= 0)
-    {
-      // Surviving objects may have been shifted across plate slots (e.g. movePlate);
-      // restore their captured transform so undo returns them onto their original plate.
+    if (existingIdx < 0 && !o.full3mf.isEmpty())
+      existingIdx = restoreFullObjectSnapshot(
+          o.full3mf, o.objectIndex, o.name, o.printable, o.visible, o.plateIndex);
+    if (existingIdx < 0) {
+      if (version >= 3) return false;
+      continue;
+    }
+    if (version >= 3) {
+      auto *object = model_->objects[size_t(existingIdx)];
+      if (object->instances.size() != o.instances.size()) return false;
+      bool moved = false;
+      for (size_t ii = 0; ii < o.instances.size(); ++ii) {
+        auto *instance = object->instances[ii];
+        instance->printable = o.instances[ii].printable;
+        if (instance->get_transformation().get_matrix().matrix() == o.instances[ii].transform.matrix())
+          continue;
+        Slic3r::Geometry::Transformation pose;
+        pose.set_matrix(o.instances[ii].transform);
+        instance->set_transformation(pose);
+        moved = true;
+      }
+      if (moved) object->invalidate_bounding_box();
+    } else {
       setObjectPosition(existingIdx, float(o.pos[0]), float(o.pos[1]), float(o.pos[2]));
       setObjectRotation(existingIdx, float(o.rot[0]), float(o.rot[1]), float(o.rot[2]));
       setObjectScale(existingIdx, float(o.scale[0]), float(o.scale[1]), float(o.scale[2]));
-      continue;
-    }
-    if (o.full3mf.isEmpty())
-      continue;
-    const int newIdx = restoreFullObjectSnapshot(
-        o.full3mf, o.objectIndex, o.name, o.printable, o.visible, o.plateIndex);
-    if (newIdx >= 0)
-    {
-      setObjectPosition(newIdx, float(o.pos[0]), float(o.pos[1]), float(o.pos[2]));
-      setObjectRotation(newIdx, float(o.rot[0]), float(o.rot[1]), float(o.rot[2]));
-      setObjectScale(newIdx, float(o.scale[0]), float(o.scale[1]), float(o.scale[2]));
     }
   }
 
-  // ── Phase 3: rebuild the plate list itself ──
-  while (m_plateList->plateCount() > count)
-    m_plateList->deletePlate(m_plateList->plateCount() - 1);
-  while (m_plateList->plateCount() < count)
-    m_plateList->createPlate();
+  if (version >= 3) {
+    if (model_) syncObjectMetadataMirrors();
+    m_plateList->setModel(model_);
+    m_plateList->restorePrintOrder(printOrder);
+    // Live edits to a surviving plate follow its identity. Only resurrected
+    // plates need the codes carried by the snapshot.
+    if (model_) {
+      for (int i = 0; i < count; ++i)
+        if (!previousOrder.contains(printOrder[i]) && plates.at(i).codes)
+          model_->plates_custom_gcodes[i] = std::move(*plates[i].codes);
+    }
+  } else {
+    while (m_plateList->plateCount() > count)
+      m_plateList->deletePlate(m_plateList->plateCount() - 1);
+    while (m_plateList->plateCount() < count)
+      m_plateList->createPlate(false);
+  }
 
   for (qint32 i = 0; i < count; ++i)
   {
@@ -1345,9 +1534,16 @@ bool ProjectService::restorePlateListSnapshot(const QByteArray &snapshot)
     p->setOtherLayersSeqEntries(std::move(entries));
     p->setFilamentMaps(std::vector<int>(e.filamentMaps.begin(), e.filamentMaps.end()));
     p->setFilamentMapMode(int(e.filamentMapMode));
-    p->clearInstances();
-    for (const auto &pair : e.members)
-      p->addInstance(int(pair.first), int(pair.second));
+    const auto &members = p->objToInstanceSet();
+    if (members.size() != size_t(e.members.size()) ||
+        !std::equal(members.begin(), members.end(), e.members.cbegin()) ||
+        p->instanceOutsideSet() != e.outside) {
+      p->clearInstances();
+      for (const auto &pair : e.members)
+        p->addInstance(pair.first, pair.second);
+      for (auto [oi, ii] : e.outside)
+        p->setInstanceOutside(oi, ii, true);
+    }
     p->config().clear();
     for (const auto &kv : e.configOptions)
     {
@@ -1366,10 +1562,15 @@ bool ProjectService::restorePlateListSnapshot(const QByteArray &snapshot)
 
   m_plateList->setCurrentPlateIndex(int(qBound<qint32>(0, currentIdx, count - 1)));
   m_plateList->refreshPlateOrigins();
+  const auto restoredOrder = m_plateList->printOrder();
+  for (int old : previousOrder)
+    if (!restoredOrder.contains(old))
+      emit plateRemoved(old);
 
   emit projectChanged();
   emit plateDataLoaded(m_plateList->plateCount());
-  if (m_plateList->currentPlateIndex() != prevCurrent)
+  if (currentPlateIndex() != prevCurrent ||
+      previousOrder.value(prevCurrent, -1) != platePrintIndex(currentPlateIndex()))
     emit plateSelectionChanged();
   return true;
 }

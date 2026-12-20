@@ -13,6 +13,8 @@
 
 #include <libslic3r/PrintConfig.hpp>
 
+namespace Slic3r { class Model; }
+
 namespace OWzx
 {
 
@@ -79,6 +81,11 @@ public:
   // from a value snapshot captured on the GUI thread.
   static Slic3r::DynamicPrintConfig buildSlicePrintConfig(
       const SliceConfigInputs &inputs);
+
+  // After all job overlays, isolate deleted components on unrelated plates
+  // and check authored tool assignments before Print::apply normalizes them.
+  static void preparePlateMixes(Slic3r::DynamicPrintConfig &config,
+                                const SliceConfigInputs &inputs, const Slic3r::Model &model);
 };
 
 } // namespace OWzx

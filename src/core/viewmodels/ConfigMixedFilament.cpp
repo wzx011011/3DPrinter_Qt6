@@ -5,9 +5,11 @@
 #include <libslic3r/TriangleSelector.hpp>
 
 #include "core/viewmodels/ConfigViewModel.h"
+#include "core/viewmodels/MixedFilamentEditor.h"
 
 #include "core/services/MixedFilamentService.h"
 #include "core/services/PresetService.h"
+#include "core/services/project/ProjectFilamentColumns.h"
 
 #include <QColor>
 
@@ -49,8 +51,10 @@ struct MixedDraft
   bool perPart = false;
   QVariantList curveAnchors;
   bool valid = false;
+  bool preserveCurve = false;
+  QString originalRatios, originalCurve, originalRange;
 
-  explicit MixedDraft(const QVariantMap &draft)
+  explicit MixedDraft(const QVariantMap &draft, const ConfigViewModel &config, int slot)
   {
     const QVariantList compList = draft.value(QStringLiteral("components")).toList();
     for (const QVariant &v : compList)
@@ -73,6 +77,20 @@ struct MixedDraft
     perPart = draft.value(QStringLiteral("perPart")).toBool();
     curveAnchors = draft.value(QStringLiteral("curveAnchors")).toList();
     valid = components.size() >= 2 && ratiosPercent.size() == components.size();
+    if (config.isMixedFilamentSlot(slot))
+    {
+      const auto state = config.filamentSlots();
+      if (draft.value("preserveRatios").toBool() && ratiosPercent ==
+          OWzx::MixedFilamentService::ratiosPercentFromText(state.mixedSublayerRatios.value(slot)))
+        originalRatios = state.mixedSublayerRatios.value(slot);
+      if (gradient && flagTextTrue(state.mixedGradientFlags.value(slot))
+          && draft.value("preserveCurve").toBool())
+      {
+        preserveCurve = true;
+        originalCurve = state.mixedGradientCurve.value(slot);
+        originalRange = state.mixedGradientRange.value(slot);
+      }
+    }
   }
 
   QString componentsText() const
@@ -82,13 +100,16 @@ struct MixedDraft
 
   QString ratiosText() const
   {
-    return OWzx::MixedFilamentService::formatRatios(ratiosPercent);
+    return originalRatios.isEmpty() ? OWzx::MixedFilamentService::formatRatios(ratiosPercent)
+                                    : originalRatios;
   }
 
   QString rangeText() const
   {
     if (!gradient || components.size() != 2)
       return QString();
+    if (preserveCurve)
+      return originalRange;
     // Upstream edit write (Plater.cpp:5293-5301): direction 0 = "0.9000,0.1000"
     // (A->B), direction 1 = "0.1000,0.9000" (B->A).
     return gradientDirection == 0 ? QStringLiteral("0.9000,0.1000")
@@ -99,12 +120,60 @@ struct MixedDraft
   {
     if (!gradient || components.size() != 2)
       return QString();
+    if (preserveCurve)
+      return originalCurve;
     return OWzx::MixedFilamentService::serializeCurveIfCustom(
         gradientDirection, components.size(), curveAnchors);
   }
 };
 
 } // namespace
+
+QObject *ConfigViewModel::mixedEditor()
+{
+  if (!mixedEditor_)
+    mixedEditor_ = new MixedFilamentEditor(this);
+  return mixedEditor_;
+}
+
+QVariant ConfigViewModel::mixedSublayerOverride() const
+{
+  return printPresetValues_.value("enable_mixed_color_sublayer");
+}
+
+QString ConfigViewModel::recipeMaterialAt(int slot) const
+{
+  const QString name = filamentPresetForSlot(slot);
+  QString material = OWzx::MixedFilamentService::recipeMaterial(filamentTypeForPreset(name), name);
+  return material.compare("PLA Basic", Qt::CaseInsensitive) == 0 ? QStringLiteral("PLA") : material;
+}
+
+bool ConfigViewModel::insertRecipeRolls(int templateSlot, const QStringList &colors)
+{
+  const int first = physicalFilamentSlotCount();
+  if (templateSlot < 0 || templateSlot >= first || colors.isEmpty()
+      || filamentSlotCount() + colors.size() > kFilamentSlotLimit
+      || recipeMaterialAt(templateSlot).isEmpty()
+      || std::any_of(colors.cbegin(), colors.cend(), [](const QString &hex) {
+           return !QColor::isValidColorName(hex);
+         }))
+    return false;
+  const auto preset = filamentPresetForSlot(templateSlot);
+  const auto edits = additionalFilamentEdits_.value(templateSlot - 1);
+  if (preset.isEmpty() || !insertPhysicalFilamentSlots(int(colors.size())))
+    return false;
+  for (int i = 0; i < colors.size(); ++i)
+  {
+    filamentSlotPresets_[first + i - 1] = preset;
+    additionalFilamentEdits_[first + i - 1] = edits;
+    filamentSlotColours_[first + i] = colors.at(i);
+  }
+  refreshDynamicEnumOptions();
+  refreshFilamentSlotCompatibility();
+  emit stateChanged();
+  emit sliceAffectingConfigChanged();
+  return true;
+}
 
 QBitArray ConfigViewModel::mixedSlotsBitArray() const
 {
@@ -120,7 +189,7 @@ void ConfigViewModel::resizeMixedMetadata(int newCount)
   for (QStringList *column : {&filamentMixedFlags_, &filamentMixedComponents_,
                               &filamentMixedSublayerRatios_, &filamentMixedGradientFlags_,
                               &filamentMixedGradientRange_, &filamentMixedGradientCurve_,
-                              &filamentMixedGradientPerPart_})
+                              &filamentMixedGradientPerPart_, &filamentMixedSources_})
     column->resize(newCount);
 }
 
@@ -159,7 +228,7 @@ void ConfigViewModel::eraseMixedSlot(int slot)
   for (QStringList *list : {&filamentMixedFlags_, &filamentMixedComponents_,
                             &filamentMixedSublayerRatios_, &filamentMixedGradientFlags_,
                             &filamentMixedGradientRange_, &filamentMixedGradientCurve_,
-                            &filamentMixedGradientPerPart_})
+                            &filamentMixedGradientPerPart_, &filamentMixedSources_})
   {
     if (slot < list->size())
       list->removeAt(slot);
@@ -241,7 +310,8 @@ bool ConfigViewModel::mixedFilamentSlotBroken(int slot) const
                                ? filamentMixedComponents_.at(slot)
                                : QString();
   const QList<int> comps = OWzx::MixedFilamentService::parseComponents(compText);
-  if (comps.size() < 2)
+  const auto source = filamentMixedSources_.value(slot);
+  if (comps.size() < 2 || source.endsWith("/invalid") || source.endsWith("/pending"))
     return true;
   for (int c : comps)
   {
@@ -278,6 +348,9 @@ QString ConfigViewModel::mixedFilamentComputedColour(int slot) const
   // return the stored colour ("" when unset).
   if (!isMixedFilamentSlot(slot))
     return filamentColourForSlot(slot);
+  if (!filamentMixedSources_.value(slot).isEmpty()
+      && !flagTextTrue(filamentMixedGradientFlags_.value(slot)) && !mixedFilamentSlotBroken(slot))
+    return filamentSlotColours_.value(slot);
   const int physical = physicalFilamentSlotCount();
   const QString compText = slot < filamentMixedComponents_.size()
                                ? filamentMixedComponents_.at(slot)
@@ -322,6 +395,55 @@ QString ConfigViewModel::mixedFilamentComputedColour(int slot) const
   return OWzx::MixedFilamentService::blendMulti(hexColors, percent);
 }
 
+void ConfigViewModel::refreshDependentMixes(int physicalSlot)
+{
+  for (int slot : mixedFilamentSlotIndices())
+  {
+    const auto ids = OWzx::MixedFilamentService::parseComponents(filamentMixedComponents_.value(slot));
+    if (!ids.contains(physicalSlot + 1))
+      continue;
+    if (!filamentMixedSources_.value(slot).isEmpty() && !flagTextTrue(filamentMixedGradientFlags_.value(slot)))
+      refreshRecipePrediction(slot, ids);
+    else
+      refreshMixedSlotColour(slot);
+  }
+}
+
+void ConfigViewModel::refreshRecipePrediction(int slot, const QList<int> &ids)
+{
+  const auto mode = filamentMixedSources_.value(slot).section('/', 0, 0);
+  auto *session = static_cast<MixedFilamentEditor *>(mixedEditor());
+  if (!session->catalog_) {
+    filamentMixedSources_[slot] = mode + "/pending";
+    session->ensureCatalog();
+    return;
+  }
+  const auto ratios = OWzx::MixedFilamentService::ratiosPercentFromText(
+      filamentMixedSublayerRatios_.value(slot));
+  QString source;
+  const auto color = session->predictSlot(ids, ratios, mode, source);
+  if (color.isEmpty() || slot >= filamentSlotColours_.size())
+    filamentMixedSources_[slot] = mode + "/invalid";
+  else {
+    filamentSlotColours_[slot] = color;
+    filamentMixedSources_[slot] = source;
+  }
+}
+
+// Re-read current slot IDs after asynchronous load or redo. Never replay
+// cached positions from a different project or overwrite saved predictions.
+bool ConfigViewModel::refreshPendingMixes()
+{
+  bool updated = false;
+  for (int slot : mixedFilamentSlotIndices()) {
+    if (filamentMixedSources_.value(slot).endsWith("/pending")) {
+      refreshRecipePrediction(slot, OWzx::MixedFilamentService::parseComponents(filamentMixedComponents_.value(slot)));
+      updated |= !filamentMixedSources_.at(slot).endsWith("/pending");
+    }
+  }
+  return updated;
+}
+
 void ConfigViewModel::refreshMixedSlotColour(int slot)
 {
   if (!isMixedFilamentSlot(slot) || slot >= filamentSlotColours_.size())
@@ -344,6 +466,9 @@ QVariantList ConfigViewModel::mixedFilamentSlots() const
     if (!isMixedFilamentSlot(slot))
       continue;
     QVariantMap entry;
+    const auto source = filamentMixedSources_.value(slot);
+    entry.insert("source", source);
+    entry.insert("sourceLabel", MixedFilamentEditor::sourceLabel(source));
     entry.insert(QStringLiteral("slot"), slot);
     entry.insert(QStringLiteral("number"), slot + 1);
     const QString compText = slot < filamentMixedComponents_.size()
@@ -432,20 +557,32 @@ int ConfigViewModel::filamentSlotLimit() const
   return kFilamentSlotLimit;
 }
 
-QHash<QString, QVariant> ConfigViewModel::mixedFilamentConfigOverlay()
+QHash<QString, QVariant> ConfigViewModel::mixedFilamentConfigOverlay() const
 {
-  // The 7 upstream s_project_options mixed keys, sized to the slot count so
-  // SliceConfigBuilder can write them as engine vectors without guessing.
-  resizeMixedMetadata(filamentSlotCount());
-  QHash<QString, QVariant> out;
-  out.insert(QStringLiteral("filament_is_mixed"), filamentMixedFlags_);
-  out.insert(QStringLiteral("filament_mixed_components"), filamentMixedComponents_);
-  out.insert(QStringLiteral("filament_mixed_sublayer_ratios"), filamentMixedSublayerRatios_);
-  out.insert(QStringLiteral("filament_mixed_gradient"), filamentMixedGradientFlags_);
-  out.insert(QStringLiteral("filament_mixed_gradient_range"), filamentMixedGradientRange_);
-  out.insert(QStringLiteral("filament_mixed_gradient_curve"), filamentMixedGradientCurve_);
-  out.insert(QStringLiteral("filament_mixed_gradient_per_part"), filamentMixedGradientPerPart_);
-  return out;
+  // Physical slots can have implicit defaults. Materialize them in the
+  // snapshot, never in the document as a side effect of starting a slice.
+  const int count = filamentSlotCount();
+  const auto column = [count](QStringList values) {
+    if (values.size() != count)
+      values.resize(count);
+    return values;
+  };
+  const auto flags = [count](const QStringList &values) {
+    QStringList out;
+    out.reserve(count);
+    for (int i = 0; i < count; ++i)
+      out.append(flagTextTrue(values.value(i)) ? QStringLiteral("1") : QStringLiteral("0"));
+    return out;
+  };
+  return {
+      {QStringLiteral("filament_is_mixed"), flags(filamentMixedFlags_)},
+      {QStringLiteral("filament_mixed_components"), column(filamentMixedComponents_)},
+      {QStringLiteral("filament_mixed_sublayer_ratios"), column(filamentMixedSublayerRatios_)},
+      {QStringLiteral("filament_mixed_gradient"), flags(filamentMixedGradientFlags_)},
+      {QStringLiteral("filament_mixed_gradient_range"), column(filamentMixedGradientRange_)},
+      {QStringLiteral("filament_mixed_gradient_curve"), column(filamentMixedGradientCurve_)},
+      {QStringLiteral("filament_mixed_gradient_per_part"), flags(filamentMixedGradientPerPart_)}
+  };
 }
 
 QVariantMap ConfigViewModel::mixedFilamentEditorContext(int slot) const
@@ -488,7 +625,7 @@ QVariantMap ConfigViewModel::validateMixedFilamentDraft(const QVariantMap &draft
   QVariantMap result;
   result.insert(QStringLiteral("ok"), false);
   result.insert(QStringLiteral("errors"), QVariantMap{});
-  const MixedDraft parsed(draft);
+  const MixedDraft parsed(draft, *this, editSlot);
   const int total = filamentSlotCount();
   const int physical = physicalFilamentSlotCount();
   QVariantMap errors;
@@ -507,57 +644,43 @@ QVariantMap ConfigViewModel::validateMixedFilamentDraft(const QVariantMap &draft
     return result;
   }
 
-  // Simulate the slot metadata the commit would produce (upstream validates
-  // the full DynamicPrintConfig in DynamicPrintConfig::validate via
-  // validate_mixed_filament_params; the draft check runs the same engine
-  // function once over the post-commit shape).
-  const int simulatedTotal = editSlot >= 0 && editSlot < total ? total : total + 1;
-  QStringList components, ratios, gradientFlags, gradientRange, gradientCurve;
-  QVariantList isMixedVariant;
-  isMixedVariant.reserve(simulatedTotal);
-  for (int i = 0; i < simulatedTotal; ++i)
+  // Check one recipe against the actual physical pool. Unrelated damaged
+  // rows must not prevent the user from repairing this row.
+  if (editSlot >= 0 && (editSlot >= total || !isMixedFilamentSlot(editSlot)))
+    errors.insert("slot", tr("混色槽已更改，请重新打开编辑器。"));
+  if (editSlot < 0 && total >= kFilamentSlotLimit)
+    errors.insert("capacity", tr("可涂装槽已满，请先移除未使用的耗材。"));
+  QSet<int> seen;
+  for (int id : parsed.components)
   {
-    const int source = i < total ? i : -1;
-    isMixedVariant.append(bool(source >= 0 && isMixedFilamentSlot(source)) || source == editSlot);
-    components.append(source >= 0 && source < filamentMixedComponents_.size()
-                          ? filamentMixedComponents_.at(source)
-                          : QString());
-    ratios.append(source >= 0 && source < filamentMixedSublayerRatios_.size()
-                      ? filamentMixedSublayerRatios_.at(source)
-                      : QString());
-    gradientFlags.append(flagText(source >= 0
-                                      && source < filamentMixedGradientFlags_.size()
-                                      && flagTextTrue(filamentMixedGradientFlags_.at(source))));
-    gradientRange.append(source >= 0 && source < filamentMixedGradientRange_.size()
-                             ? filamentMixedGradientRange_.at(source)
-                             : QString());
-    gradientCurve.append(source >= 0 && source < filamentMixedGradientCurve_.size()
-                             ? filamentMixedGradientCurve_.at(source)
-                             : QString());
+    if (id < 1 || id > physical || isMixedFilamentSlot(id - 1) || seen.contains(id))
+      errors.insert("filament_mixed_components", tr("请选择不同的有效实体耗材。"));
+    seen.insert(id);
   }
-  if (editSlot >= 0 && editSlot < simulatedTotal)
+  if (!errors.isEmpty())
   {
-    components[editSlot] = parsed.componentsText();
-    ratios[editSlot] = parsed.ratiosText();
-    gradientFlags[editSlot] = flagText(parsed.gradient);
-    gradientRange[editSlot] = parsed.rangeText();
-    gradientCurve[editSlot] = parsed.curveText();
+    result.insert("errors", errors);
+    return result;
   }
-  else
+  QVariantList flags, gradients;
+  QStringList components, ratios, ranges, curves;
+  for (int i = 0; i < physical; ++i)
   {
-    const int newSlot = simulatedTotal - 1;
-    isMixedVariant[newSlot] = true;
-    components[newSlot] = parsed.componentsText();
-    ratios[newSlot] = parsed.ratiosText();
-    gradientFlags[newSlot] = flagText(parsed.gradient);
-    gradientRange[newSlot] = parsed.rangeText();
-    gradientCurve[newSlot] = parsed.curveText();
+    flags.append(false);
+    gradients.append(false);
+    components.append(QString());
+    ratios.append(QString());
+    ranges.append(QString());
+    curves.append(QString());
   }
-  QVariantList gradientFlagsVariant;
-  for (const QString &f : gradientFlags)
-    gradientFlagsVariant.append(flagTextTrue(f));
+  flags.append(true);
+  gradients.append(parsed.gradient);
+  components.append(parsed.componentsText());
+  ratios.append(parsed.ratiosText());
+  ranges.append(parsed.rangeText());
+  curves.append(parsed.curveText());
   const QVariantMap checked = OWzx::MixedFilamentService::validateMixedFilamentParams(
-      isMixedVariant, components, ratios, gradientFlagsVariant, gradientRange, gradientCurve);
+      flags, components, ratios, gradients, ranges, curves);
 
   result.insert(QStringLiteral("ok"), checked.value(QStringLiteral("ok")));
   result.insert(QStringLiteral("errors"), checked.value(QStringLiteral("errors")));
@@ -571,7 +694,7 @@ QVariantMap ConfigViewModel::commitMixedFilamentSlot(int slot, const QVariantMap
   result.insert(QStringLiteral("errors"), QVariantMap{});
   result.insert(QStringLiteral("slot"), slot);
 
-  const MixedDraft parsed(draft);
+  const MixedDraft parsed(draft, *this, slot);
   const int total = filamentSlotCount();
   const int physical = physicalFilamentSlotCount();
   const int editSlot = slot;
@@ -587,6 +710,18 @@ QVariantMap ConfigViewModel::commitMixedFilamentSlot(int slot, const QVariantMap
   if (editSlot >= 0 && (editSlot >= total || !isMixedFilamentSlot(editSlot)))
     return result;
 
+  QString source, predicted;
+  const QString mode = draft.value("mode").toString();
+  if (parsed.gradient && (mode == "Project" || mode == "CMYW" || mode == "RYBW"))
+    source = mode + "/gradient";
+  else if (!mode.isEmpty())
+  {
+    if (mixedEditor_)
+      predicted = mixedEditor_->predictSlot(parsed.components, parsed.ratiosPercent, mode, source);
+    if (predicted.isEmpty())
+      return result;
+  }
+
   if (editSlot < 0)
   {
     // Create: upstream create_mixed_filament_from_result (Plater.cpp:5042-5167)
@@ -600,6 +735,8 @@ QVariantMap ConfigViewModel::commitMixedFilamentSlot(int slot, const QVariantMap
       return result;
     // The preset of the first physical component (1-based -> slot index).
     const QString presetName = filamentPresetForSlot(firstComponent - 1);
+    if (!OWzx::insertProjectFlushSlots(printPresetValues_, globalOptionValues_, total, total, 1))
+      return result;
     filamentSlotPresets_.append(presetName);
     filamentSlotColours_.resize(total + 1);
     appendMixedSlotMetadata();
@@ -612,7 +749,8 @@ QVariantMap ConfigViewModel::commitMixedFilamentSlot(int slot, const QVariantMap
     filamentMixedGradientCurve_[newSlot] = parsed.curveText();
     filamentMixedGradientPerPart_[newSlot] =
         flagText(parsed.gradient && parsed.perPart);
-    refreshMixedSlotColour(newSlot);
+
+    updateMergedPresetValues();
     result.insert(QStringLiteral("slot"), newSlot);
   }
   else
@@ -626,10 +764,22 @@ QVariantMap ConfigViewModel::commitMixedFilamentSlot(int slot, const QVariantMap
     filamentMixedGradientCurve_[editSlot] = parsed.curveText();
     filamentMixedGradientPerPart_[editSlot] =
         flagText(parsed.gradient && parsed.perPart);
-    refreshMixedSlotColour(editSlot);
+
     result.insert(QStringLiteral("slot"), editSlot);
   }
 
+  const int target = result.value("slot").toInt();
+  filamentMixedSources_[target] = source;
+  if (!predicted.isEmpty())
+    filamentSlotColours_[target] = predicted;
+  else
+    refreshMixedSlotColour(target);
+  if (parsed.gradient && draft.value("enableSublayers").toBool())
+  {
+    printPresetValues_.insert("enable_mixed_color_sublayer", true);
+    markTierHandEdited(QStringLiteral("print"));
+    mergePresetHierarchy();
+  }
   refreshDynamicEnumOptions();
   refreshFilamentSlotCompatibility();
   emit stateChanged();

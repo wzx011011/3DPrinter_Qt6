@@ -2,9 +2,11 @@
 
 #include <QByteArray>
 #include <QList>
+#include <QMap>
 #include <QMatrix4x4>
 #include <QMutex>
 #include <QObject>
+#include <QStringList>
 #include <QVector3D>
 #include <QtGlobal>
 
@@ -111,15 +113,18 @@ struct PreviewViewState final
   /// Quiet/silent time mode (upstream ETimeMode::Silent): switches the
   /// layer-time dataset the shader colors with (ViewerImpl set_time_mode).
   bool stealthTime = false;
-  quint32 extruderVisibilityMask = 0xFFFFFFFFu;
-  std::array<std::array<float, 4>, 16> extruderColors{};
-  /// ColorPrint (upstream EViewType::ColorPrint) band palette AFTER the
-  /// extruder colors: one entry per ColorChange band resolved to rgb, so
-  /// the shader can recolor by band id without a texture. The gray DUMMY
-  /// band (pause/custom/option layers) is implicit (kColorPrintGrayId).
-  std::array<std::array<float, 4>, 24> colorPrintBands{};
-  int colorPrintBandBase = 0; // first band index that maps into colorPrintBands
-  int colorPrintBandCount = 0; // total bands incl. extruder colors + gray
+
+  // GCodeProcessor::process_T accepts T0..T254. Project and paint slot
+  // limits do not apply to external files. Alpha is the visibility flag
+  // for this tool, independent of the color selected by a layer event.
+  static constexpr int kToolCount = 255;
+  using ToolColors = std::array<std::array<float, 4>, kToolCount>;
+  void configureTools(const QStringList &colors, const QMap<int, bool> &visibility);
+  const ToolColors &toolColors() const;
+
+private:
+  struct ToolPalette;
+  std::shared_ptr<const ToolPalette> tools_;
 };
 
 // Immutable preview payload snapshot published by PreviewViewModel into
@@ -136,6 +141,21 @@ struct PreviewPayloadSnapshot final
   bool isEmpty() const;
 };
 
+// Indexed painted surfaces live in the same local GL frame as a MeshChunk.
+// A range is shared across instances. Only matrices and color change on drag.
+struct PaintOverlay final
+{
+  struct Range {
+    int source, volume, state;
+    quint32 firstIndex, indexCount;
+  };
+  int modeLabel = 0;
+  quint64 topologyRevision = 0;
+  QVector<QVector3D> positions;
+  QVector<quint32> indices;
+  QVector<Range> ranges;
+};
+
 // Shared C++ render data bus owned by BackendContext and passed as a single
 // lightweight QObject* reference (renderStore) to viewports. All heavy mesh
 // and G-code preview payloads flow through immutable shared_ptr snapshots
@@ -148,6 +168,8 @@ public:
   ~SceneRenderStore() override = default;
 
   std::shared_ptr<const SceneSnapshot> sceneSnapshot() const;
+  std::shared_ptr<const PaintOverlay> paintOverlay() const;
+  void publishPaintOverlay(std::shared_ptr<const PaintOverlay> overlay);
   quint64 sceneRevision() const;
   quint64 sceneTopologyRevision() const;
   quint64 sceneTransformRevision() const;
@@ -186,10 +208,12 @@ signals:
   void sceneSnapshotChanged(quint64 revision,
                             quint64 topologyRevision,
                             quint64 transformRevision);
+  void paintOverlayChanged();
   void previewSnapshotChanged(quint64 revision);
 
 private:
   mutable QMutex mutex_;
+  std::shared_ptr<const PaintOverlay> paintOverlay_;
   std::shared_ptr<const SceneSnapshot> sceneSnapshot_;
   std::shared_ptr<const PreviewPayloadSnapshot> previewSnapshot_;
   quint64 nextSceneRevision_ = 0;

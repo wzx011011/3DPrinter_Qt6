@@ -7,6 +7,14 @@ import OWzx
 Item {
     id: root
     required property var editorVm
+    property var configVm: Backend.configViewModel
+    readonly property var mixedSlots: configVm ? configVm.mixedFilamentSlotList : []
+    MixedFilamentHost {
+        id: paintMix
+        configVm: root.configVm
+        editorVm: root.editorVm
+        onSlotCommitted: slot => root.editorVm.mmuSelectedExtruder = slot
+    }
     required property var viewport3d
     required property int gizmoPanelTopOffset
 
@@ -429,56 +437,67 @@ Item {
                     Layout.alignment: Qt.AlignHCenter
                 }
 
-                // 耗材选择器（对齐上游 m_extruders_colors 色块选择）
-                Row {
+                Grid {
+                    columns: 8
                     spacing: 4
                     Layout.alignment: Qt.AlignHCenter
-                    // MMU painting only makes sense with >1 extruder (对齐上游
-                    // is_mm_painted guard). When the printer config is single-
-                    // material, show the honest notice below and disable picking.
-                    visible: root.editorVm && root.editorVm.mmuExtruderCount > 1
+                    visible: !!root.editorVm && root.editorVm.mmuExtruderCount > 1
                     Repeater {
-                        model: root.editorVm ? root.editorVm.mmuExtruderCount : 4
-                        Rectangle {
+                        model: root.editorVm ? root.editorVm.mmuExtruderCount : 0
+                        delegate: AbstractButton {
+                            id: paintColor
                             required property int index
-                            width: 28; height: 28; radius: Theme.radiusSM
-                            color: {
-                                // Bind to configured filament colours (对齐上游
-                                // m_extruders_colors) with a hard-coded fallback
-                                // palette only when the config list is shorter
-                                // than the extruder count (e.g. pre-load).
-                                var cfgColors = root.editorVm ? root.editorVm.mmuExtruderColors : [];
-                                var fallback = [Theme.statusInfo, Theme.statusError, Theme.accent, Theme.statusWarning,
-                                             Theme.extruderPalette[3], Theme.extruderPalette[4], Theme.statusInfo, Theme.statusWarning,
-                                             Theme.statusInfo, Theme.accentLight, Theme.statusError, Theme.extruderPalette[5], Theme.extruderPalette[6],
-                                             Theme.statusInfo, Theme.extruderPalette[7], Theme.statusWarning, Theme.accentLight];
-                                var c = index < cfgColors.length ? cfgColors[index]
-                                     : (index < fallback.length ? fallback[index] : Theme.textMuted);
-                                // 2026-12-19 UI review (P1): the unselected
-                                // dimming used to concatenate "66" onto the
-                                // color string. Qt reads 8-digit hex as
-                                // #AARRGGBB, so "#rrggbb66" parked the red
-                                // channel bytes in the alpha slot (and a
-                                // fallback color object + "66" degraded to an
-                                // invalid string). Qt.alpha is channel-safe.
-                                return root.editorVm && root.editorVm.mmuSelectedExtruder === index
-                                       ? c : Qt.alpha(c, 0.4)
+                            objectName: "mmuFilament" + index
+                            width: 28
+                            height: 28
+                            readonly property bool current: !!root.editorVm && root.editorVm.mmuSelectedExtruder === index
+                            readonly property var mix: root.configVm
+                                ? root.mixedSlots.find(m => m.slot === paintColor.index) : null
+                            readonly property color swatch: mix?.color || root.editorVm?.mmuExtruderColors?.[index] || Theme.bgInset
+                            Accessible.name: qsTr("涂装耗材 %1").arg(index + 1)
+                            Accessible.checked: current
+                            hoverEnabled: true
+                            ToolTip.visible: hovered && !!mix
+                            ToolTip.text: mix?.broken ? qsTr("耗材缺失或不匹配。点击修复混色。") : (mix?.sourceLabel || "")
+                            background: Rectangle {
+                                radius: Theme.radiusSM
+                                color: paintColor.swatch
+                                border.width: paintColor.current || paintColor.visualFocus ? 3 : 1
+                                border.color: paintColor.current || paintColor.visualFocus ? Theme.borderFocus : Theme.borderDefault
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: (paintColor.mix?.broken ? "! " : "") + (paintColor.index + 1)
+                                    color: paintColor.swatch.hslLightness > 0.55 ? "black" : "white"
+                                    font.pixelSize: Theme.fontSizeSM
+                                    font.bold: true
+                                }
                             }
-                            border.width: root.editorVm && root.editorVm.mmuSelectedExtruder === index ? 2 : 0
-                            border.color: Theme.textOnAccent
-                            Text {
-                                anchors.centerIn: parent
-                                text: index + 1
-                                color: root.editorVm && root.editorVm.mmuSelectedExtruder === index ? "white" : Theme.textPrimary
-                                font.pixelSize: Theme.fontSizeSM
-                                font.bold: true
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: if (root.editorVm) root.editorVm.mmuSelectedExtruder = index
+                            onClicked: {
+                                if (mix?.broken)
+                                    paintMix.openFor(index)
+                                else
+                                    root.editorVm.mmuSelectedExtruder = index
                             }
                         }
+                    }
+                }
+                RowLayout {
+                    Layout.alignment: Qt.AlignHCenter
+                    CxButton {
+                        objectName: "paintAddMix"
+                        text: qsTr("调色")
+                        compact: true
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: paintMix.openFor(-1)
+                    }
+                    CxButton {
+                        objectName: "paintEditMix"
+                        text: qsTr("编辑混色")
+                        compact: true
+                        cxStyle: CxButton.Style.Secondary
+                        visible: !!root.configVm && !!root.editorVm
+                            && root.mixedSlots.some(m => m.slot === root.editorVm.mmuSelectedExtruder)
+                        onClicked: paintMix.openFor(root.editorVm.mmuSelectedExtruder)
                     }
                 }
 

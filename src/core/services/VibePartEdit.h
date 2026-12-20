@@ -35,6 +35,7 @@ struct PartPreview {
   QString name;
   QStringList images;
   QString error;
+  bool preserveLocalFrame = false;
 };
 
 struct Contact {
@@ -46,6 +47,7 @@ bool attachPart(const PartTarget &, Slic3r::TriangleMesh &, const Contact &);
 enum class Fit { Original, Center, Grip };
 bool editablePart(ProjectService *project, int object, int volume);
 PartTarget capturePart(ProjectService *project, int object, int volume);
+QString orbitTarget(const PartTarget &, double yaw, double pitch, SurfaceView &map);
 QStringList previewTarget(const PartTarget &target, QVector<SurfaceView> *maps = nullptr);
 PartPreview previewPart(const PartTarget &target, const QString &path, const QString &name,
                         Fit fit, Contact contact = {});

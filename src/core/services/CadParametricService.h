@@ -37,6 +37,7 @@
 #include <optional>
 
 class ProjectService;
+namespace Slic3r { class TriangleMesh; }
 
 namespace OWzx {
 
@@ -100,6 +101,9 @@ struct CadParamDescriptor {
   QVariantMap toVariantMap() const;
 };
 
+// Part-local scripts specify their own origin. Ordinary CAD builds align to the bed.
+enum class CadStlFrame { PrintBed, PartLocal };
+
 struct CadGeometryCheck {
   bool valid = false;
   QVector3D bboxMinMm;
@@ -160,6 +164,15 @@ struct CadBuildResult {
   CadGeometryCheck geometry;
   int elapsedMs = 0;
 
+  // Built on the pool for an in-place edit. The undo command and the
+  // document retain the same immutable mesh handle.
+  std::shared_ptr<const Slic3r::TriangleMesh> editMesh;
+  CadQuadViewSnapshot editViews;
+  bool prepareEdit();
+
+  // GUI-thread delivery only. Never serialized or passed to the sandbox.
+  std::function<bool()> canCommit;
+
   QJsonObject toJson() const;
 };
 
@@ -178,6 +191,10 @@ struct CadParametricRecord {
   QString stlPath;
   CadGeometryCheck geometry;
   int revision = 1;
+  // Session state. Undo restores the views but always allocates a fresh
+  // edit serial, even if the public revision returns to its previous value.
+  CadQuadViewSnapshot quadView;
+  quint64 editSerial = 0;
 
   QJsonObject toJson(int resolvedObjectIndex = -1) const;
   QVariantMap toVariantMap(int resolvedObjectIndex = -1) const;
@@ -213,7 +230,7 @@ class ICadStagingHost {
 struct StagedCadBuild {
   QString stagedId;
   int targetPrintIndex = -1;
-  int targetPlateIndex = -1;  // plate the AI originally targeted
+  int targetPlateIndex = -1;  // display index only, derived from targetPrintIndex
   qint64 createdAtMs = 0;
   CadBuildResult build;
   /// The original build123d / Three.js script that produced `build`. Kept
@@ -248,6 +265,9 @@ class CadParametricService final : public QObject {
 
   void setProjectService(ProjectService *project);
   ProjectService *projectService() const { return project_; }
+
+  // Keep sandbox artifacts alive during an off-thread timeline mesh read.
+  std::shared_ptr<const QTemporaryDir> retainArtifacts() const { return workRootDir_; }
 
   void setPythonExecutable(const QString &pythonPath);
   QString pythonExecutable() const { return pythonExecutable_; }
@@ -318,13 +338,10 @@ class CadParametricService final : public QObject {
                                bool checkOnly = false,
                                const QString &engine = QStringLiteral("build123d")) const;
 
-  /// Non-blocking twin of executeScript() for the AI agent runtime: the
-  /// sandbox subprocess runs on the global thread pool (the GUI thread never
-  /// blocks) and `onDone` is delivered on this service's thread via
-  /// QMetaObject::invokeMethod with a QPointer guard, so a destroyed service
-  /// drops the result cleanly. `onDone` is always invoked exactly once on the
-  /// service's thread — synchronously never — so callers may re-enter the GUI
-  /// safely inside it.
+  /// Shared asynchronous path for AI tools and local parameter updates.
+  /// The pool job owns its inputs and retains the scratch root through exit.
+  /// A service-owned QFutureWatcher delivers onDone once on the service
+  /// thread, never synchronously. Destroying the service drops delivery.
   void executeScriptAsync(const QString &script,
                           const QString &modelName = {},
                           const QVariantMap &paramOverrides = {},
@@ -332,7 +349,9 @@ class CadParametricService final : public QObject {
                           double stlAngularTolerance = 0.1,
                           bool checkOnly = false,
                           const QString &engine = QStringLiteral("build123d"),
-                          std::function<void(const CadBuildResult &)> onDone = {});
+                          std::function<void(const CadBuildResult &)> onDone = {},
+                          bool prepareEdit = false,
+                          CadStlFrame stlFrame = CadStlFrame::PrintBed);
 
   /// Registers a newly imported parametric CAD object and returns its cadId.
   QString registerRecord(const CadBuildResult &buildResult,
@@ -419,6 +438,10 @@ class CadParametricService final : public QObject {
   QByteArray serializeRecordsToJson() const;
   int restoreRecordsFromJson(const QByteArray &jsonBytes);
 
+  // Captures the exact record, object incarnation and source mesh. A new
+  // selection or a shifted list index does not invalidate a live object.
+  std::function<bool()> editGuard(const CadParametricRecord &record) const;
+
   /// Non-blocking async parameter recompute for UI slider drags.
   /// Stale worker outcomes are discarded via a monotonic generation counter.
   Q_INVOKABLE void requestAsyncParamUpdate(const QString &cadId,
@@ -444,10 +467,11 @@ class CadParametricService final : public QObject {
   /// A finished sandbox build is waiting for placement confirmation
   /// (AiViewModel inserts the kind:"cad_stage" card from this payload).
   void buildStaged(const QString &stagedId, const QVariantMap &card);
-  /// The user resolved the card: "placed_current" | "placed_new" | "dismissed".
+  void stagedTargetChanged(const QString &stagedId, int targetPlateIndex);
+  /// "placed_current" means the original plate. A full bed may instead
+  /// yield "placed_new". Stale builds expire independently of dismissal.
   void stagedBuildResolved(const QString &stagedId, const QString &resolution);
   void timelineChanged();
-  void timelineStepMeshRequested(int objectIndex, const QString &stlPath);
   void timelineFocusRequested(int objectIndex);
 
  private:
@@ -456,13 +480,14 @@ class CadParametricService final : public QObject {
   /// Drops every piece of state that belongs to a previous project context:
   /// bumps projectEpoch_, cancels in-flight async work, closes the timeline
   /// without a restore emission, and discards staged confirmation cards.
-  void invalidateCrossProjectState();
+  bool invalidateCrossProjectState();
   static QVariantMap effectiveMergedParams(const QVariantMap &baseParams,
                                            const QVariantMap &overrides,
                                            QString *errorOut);
 
   ProjectService *project_ = nullptr;
   QMetaObject::Connection projectDestroyedConn_;
+  QMetaObject::Connection projectPlatesConn_;
   QString pythonExecutable_;
   QString runnerScriptPath_;
   QString nodeExecutable_;
@@ -472,17 +497,19 @@ class CadParametricService final : public QObject {
   double bedDepthMm_ = 220.0;
   double bedHeightMm_ = 250.0;
 
-  std::unique_ptr<QTemporaryDir> workRootDir_;
+  std::shared_ptr<QTemporaryDir> workRootDir_;
   mutable std::atomic<quint64> runSeq_{0};
 
   QHash<QString, CadParametricRecord> records_;
   QList<QString> recordOrder_;
-  QHash<QString, CadQuadViewSnapshot> quadViewCache_;
+  quint64 editSerial_ = 0;
 
   ICadStagingHost *stagingHost_ = nullptr;
   QHash<QString, StagedCadBuild> staged_;
 
+  bool invalidatingProject_ = false;
   bool busy_ = false;
+  QString busyCadId_;
   QString lastError_;
   std::atomic<quint64> asyncGeneration_{0};
   /// Project-context epoch (see projectEpoch()); bumped on every 3MF load /

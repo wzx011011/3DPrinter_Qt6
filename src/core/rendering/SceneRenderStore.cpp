@@ -14,6 +14,38 @@
 namespace OWzx
 {
 
+struct PreviewViewState::ToolPalette
+{
+  QStringList colors;
+  QMap<int, bool> visibility;
+  ToolColors rgba;
+
+  ToolPalette(const QStringList &configured, const QMap<int, bool> &visible)
+      : colors(configured), visibility(visible)
+  {
+    for (int id = 0; id < kToolCount; ++id)
+    {
+      const auto c = PreviewStyle::effectiveExtruderColor(id, configured);
+      rgba[size_t(id)] = {c.r, c.g, c.b, visible.value(id, true) ? 1.f : 0.f};
+    }
+  }
+};
+
+void PreviewViewState::configureTools(const QStringList &colors, const QMap<int, bool> &visibility)
+{
+  // Both input containers are implicitly shared across slider changes.
+  if (colors.isEmpty() && visibility.isEmpty())
+    tools_.reset();
+  else if (!tools_ || tools_->colors != colors || tools_->visibility != visibility)
+    tools_ = std::make_shared<const ToolPalette>(colors, visibility);
+}
+
+const PreviewViewState::ToolColors &PreviewViewState::toolColors() const
+{
+  static const ToolPalette defaults({}, {});
+  return tools_ ? tools_->rgba : defaults.rgba;
+}
+
 PrepareSceneData::ModelBounds SceneSnapshot::transformBounds(
     const PrepareSceneData::ModelBounds &localBounds,
     const QMatrix4x4 &worldMatrix)
@@ -196,6 +228,23 @@ std::shared_ptr<const SceneSnapshot> SceneRenderStore::sceneSnapshot() const
 {
   QMutexLocker lock(&mutex_);
   return sceneSnapshot_;
+}
+
+std::shared_ptr<const PaintOverlay> SceneRenderStore::paintOverlay() const
+{
+  QMutexLocker lock(&mutex_);
+  return paintOverlay_;
+}
+
+void SceneRenderStore::publishPaintOverlay(std::shared_ptr<const PaintOverlay> overlay)
+{
+  {
+    QMutexLocker lock(&mutex_);
+    if (paintOverlay_ == overlay)
+      return;
+    paintOverlay_.swap(overlay);
+  }
+  emit paintOverlayChanged();
 }
 
 quint64 SceneRenderStore::sceneRevision() const

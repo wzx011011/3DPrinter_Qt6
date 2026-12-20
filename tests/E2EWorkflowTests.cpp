@@ -21,10 +21,18 @@
 #include <QFileInfo>
 #include <QTemporaryFile>
 #include <QTemporaryDir>
+#include <QTranslator>
+#include <QXmlStreamReader>
+#include <QXmlStreamWriter>
 #include <QtTest>
 
 #ifdef HAS_LIBSLIC3R
+#include <libslic3r/FilamentMixer.hpp>
+#include <libslic3r/Exception.hpp>
+#include <libslic3r/ExPolygon.hpp>
+#include <libslic3r/MultiMaterialSegmentation.hpp>
 #include <libslic3r/GCodeReader.hpp>
+#include <libslic3r/TriangleSelector.hpp>
 #include <libslic3r/Flow.hpp>
 #include <libslic3r/miniz_extension.hpp>  // multi-nozzle batch A: slice_info.config zip read
 #endif
@@ -36,6 +44,7 @@
 
 #include "IsolatedTestProfile.h"
 #include "core/services/GCodeExportService.h"
+#include "core/services/FilamentLedger.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceArtifactExtractor.h"
@@ -56,6 +65,7 @@
 #include "core/util/PrintableArea.h"
 #ifdef HAS_LIBSLIC3R
 #include <libslic3r/TriangleMesh.hpp>
+#include <libslic3r_version.h>
 #endif
 
 namespace
@@ -211,6 +221,10 @@ private slots:
   void retractionTowerSlicesWithIsolatedOverrides();
   void test_config_injection_applies_preset_values();
   void userPrintOverridesSurviveStartupAndSlice();
+  void projectGeneratorUsesImportedVersion();
+  void sharedPartSourceFrames_data();
+  void sharedPartSourceFrames();
+  void filamentLedgerKeepsUnitsAndTotals();
   void factorySparseCr10ProjectRecomputesDefaultsAndSlices300x300x400();
   void embeddedProjectPresetInheritsSameCategoryParentAndSlices();
   void factoryProjectSelectionSourceOrderAndSettingsIsolation();
@@ -310,6 +324,18 @@ private slots:
   // preview package parses it with zero errors. The extractor surfaces the
   // used mixed slots (used_mixed_filaments).
   void mixedFilamentSliceResolvesPhysicalTools();
+  void mixedSublayerSettingsRoundTrip();
+  void mixedSublayerDeposits_data();
+  void mixedSublayerDeposits();
+  void mixedSublayerInterleavedObjects();
+  void mixedSublayerPerPartAndVariableHeight();
+  void paintedRegionErrorsTranslated();
+  void mixedSublayerFailureAndRecovery();
+  void mixedSublayerPlateIsolation();
+  void mixedSublayerGradientWarning();
+  void mixedSublayerProcessGuards();
+  void mixedSublayerManualChanges_data();
+  void mixedSublayerManualChanges();
   // Per-volume translate/rotate/scale through the real EditorViewModel
   // setters plus structural volume delete/add: every step restores the
   // exact per-volume state under undo and redo.
@@ -563,6 +589,206 @@ void E2EWorkflowTests::userPrintOverridesSurviveStartupAndSlice()
     QVERIFY(info && info->postProcessScripts.isEmpty());
   }
   QCOMPARE(restored.presetValue(custom, "post_process").toStringList(), localMarker);
+}
+
+void E2EWorkflowTests::filamentLedgerKeepsUnitsAndTotals()
+{
+  struct Stats {
+    std::map<size_t, double> model_volumes_per_extruder, support_volumes_per_extruder,
+        flush_per_filament, wipe_tower_volumes_per_extruder, total_volumes_per_extruder;
+  } stats;
+  stats.model_volumes_per_extruder = {{0, 1000}, {2, 500}};
+  stats.support_volumes_per_extruder = {{2, 100}};
+  stats.flush_per_filament = {{2, 50}};
+  stats.wipe_tower_volumes_per_extruder = {{2, 150}};
+  stats.total_volumes_per_extruder = {{0, 1000}, {2, 800}};
+  const auto rows = OWzx::filamentLedger(stats,
+      [](size_t id){ return id ? 2.85 : 1.75; }, [](size_t id){ return id ? 1.1 : 1.24; });
+  QCOMPARE(rows.size(), size_t(2));
+  QVERIFY(std::abs(rows.at(0).lengthMm - 415.75) < .01);
+  QCOMPARE(rows.at(0).grams, 1.24);
+  QCOMPARE(rows.at(2).grams, .88);
+  QCOMPARE(rows.at(2).splitGrams[3], .165);
+  QCOMPARE(rows.at(2).splitGrams[2], .055);
+  QVERIFY(std::abs(rows.at(2).lengthMm - 125.4) < .1);
+}
+
+void E2EWorkflowTests::sharedPartSourceFrames_data()
+{
+  QTest::addColumn<bool>("legacy");
+  QTest::newRow("noncommuting-and-explicit-identity") << false;
+  QTest::newRow("legacy-no-matrices") << true;
+}
+
+void E2EWorkflowTests::sharedPartSourceFrames()
+{
+#ifdef HAS_LIBSLIC3R
+  QFETCH(bool, legacy);
+  using Slic3r::Transform3d;
+  using Slic3r::Vec3d;
+  ScopedTestProfile profile;
+  QTemporaryDir dir;
+  QVERIFY(profile.isValid() && dir.isValid());
+
+  // The same off-centre mesh is referenced by both components. The reader
+  // centres the first mesh and must rotate/scale that shift for the second.
+  Transform3d part[2];
+  part[0].matrix() << 0, -.5, 0, -20, 2, 0, 0, -8, 0, 0, 1, 0, 0, 0, 0, 1;
+  part[1].matrix() << 0, 2, 0, 16, -1, 0, 0, 4, 0, 0, 1, 0, 0, 0, 0, 1;
+  Transform3d source[2];
+  source[0].matrix() << 1, 0, 0, 3, 0, 0, -2, -5, 0, .5, 0, 7, 0, 0, 0, 1;
+  source[1] = part[1].inverse();
+  QVERIFY(!(part[0] * source[0]).isApprox(source[0] * part[0], 1.e-10));
+  QVERIFY((part[1] * source[1]).isApprox(Transform3d::Identity(), 1.e-10));
+  Transform3d centre = Transform3d::Identity();
+  centre.translation() = Vec3d(4, 3, 2);
+  const Vec3d anchor(110, 110, 0);
+  auto path = dir.filePath("initial.3mf");
+  {
+    ProjectService writer;
+    QCOMPARE(writer.addPrimitiveToPlate(0), 0);
+    auto *obj = writer.rawModel()->objects.at(0);
+    obj->delete_volume(0);
+    auto *first = obj->add_volume(Slic3r::make_cube(8, 6, 4), Slic3r::ModelVolumeType::MODEL_PART, false);
+    obj->add_volume_with_shared_mesh(*first);
+    obj->instances.at(0)->set_offset(anchor);
+    for (int i = 0; i < 2; ++i) {
+      auto *volume = obj->volumes.at(i);
+      volume->set_transformation(part[i]);
+      volume->source.transform.set_matrix(source[i]);
+    }
+    obj->invalidate_bounding_box();
+    QVERIFY2(writer.saveProject(path), qPrintable(writer.lastError()));
+  }
+
+  constexpr auto entry = "Metadata/model_settings.config";
+  for (int pass = 0; pass < 3; ++pass) {
+    ProjectService reader;
+    QFile config(reader.extractArchiveEntry(path, QString::fromLatin1(entry), dir.path()));
+    QVERIFY(config.open(QIODevice::ReadOnly));
+    QXmlStreamReader xml(config.readAll());
+    config.close();
+    QByteArray stripped;
+    QXmlStreamWriter out(&stripped);
+    int partIndex = -1;
+    QSet<int> seen;
+    while (!xml.atEnd()) {
+      xml.readNext();
+      if (xml.isStartElement() && xml.name() == u"part")
+        ++partIndex;
+      if (xml.isStartElement() && xml.name() == u"metadata" &&
+          xml.attributes().value("key") == u"matrix") {
+        QVERIFY(partIndex >= 0 && partIndex < 2 && !seen.contains(partIndex));
+        seen.insert(partIndex);
+        const auto fields = xml.attributes().value("value").toString().simplified().split(' ');
+        QCOMPARE(fields.size(), 16);
+        Transform3d stored;
+        for (int k = 0; k < 16; ++k) {
+          bool ok = false;
+          stored(k / 4, k % 4) = fields[k].toDouble(&ok);
+          QVERIFY(ok);
+        }
+        // The old archive lacks both matrices. Its first re-save records
+        // the centred component pose because the source defaults to I.
+        const Transform3d expected = part[partIndex] * (legacy && pass > 0 ? centre : source[partIndex]);
+        QVERIFY(stored.isApprox(expected, 1.e-9));
+        xml.skipCurrentElement();
+        continue;
+      }
+      out.writeCurrentToken(xml);
+    }
+    QVERIFY2(!xml.hasError(), qPrintable(xml.errorString()));
+    QCOMPARE(partIndex, 1);
+    QCOMPARE(seen.size(), 2);
+    if (legacy && pass == 0) {
+      const auto old = dir.filePath("no-matrix.3mf");
+      QVERIFY(rewrite3mfEntry(path, old, entry, stripped));
+      path = old;
+    }
+
+    QSignalSpy loaded(&reader, &ProjectService::loadFinished);
+    QVERIFY(reader.loadProject(path));
+    QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 10000);
+    QVERIFY2(loaded.first().first().toBool(), qPrintable(reader.lastError()));
+    QCOMPARE(reader.modelCount(), 1);
+    const auto *obj = reader.rawModel()->objects.at(0);
+    QCOMPARE(obj->volumes.size(), size_t(2));
+    QCOMPARE(obj->instances.size(), size_t(1));
+    QVERIFY(obj->volumes[0]->mesh_ptr() == obj->volumes[1]->mesh_ptr());
+    for (int i = 0; i < 2; ++i) {
+      const auto *volume = obj->volumes[i];
+      QVERIFY(volume->get_matrix().isApprox(part[i] * centre, 1.e-9));
+      const Transform3d residual = legacy ? Transform3d::Identity() : centre.inverse() * source[i];
+      QVERIFY(volume->source.transform.get_matrix().isApprox(residual, 1.e-9));
+      const Transform3d world = obj->instances[0]->get_matrix() * volume->get_matrix();
+      const auto &vertices = volume->mesh().its.vertices;
+      QCOMPARE(vertices.size(), size_t(8));
+      unsigned seenCorners = 0;
+      for (const auto &v : vertices) {
+        const Vec3d actual = world * v.cast<double>();
+        for (int k = 0; k < 8; ++k) {
+          const Vec3d original(k & 1 ? 8 : 0, k & 2 ? 6 : 0, k & 4 ? 4 : 0);
+          if ((actual - (anchor + part[i] * original)).norm() < 1.e-6)
+            seenCorners |= 1u << k;
+        }
+      }
+      QCOMPARE(seenCorners, 255u);
+    }
+    if (pass < 2) {
+      path = dir.filePath(QStringLiteral("resaved-%1.3mf").arg(pass));
+      QVERIFY2(reader.saveProject(path), qPrintable(reader.lastError()));
+    }
+  }
+#endif
+}
+
+void E2EWorkflowTests::projectGeneratorUsesImportedVersion()
+{
+#ifdef HAS_LIBSLIC3R
+  ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const auto local = dir.filePath("local.3mf");
+  const auto external = dir.filePath("external.3mf");
+  ProjectService writer;
+  QVERIFY(writer.addPrimitiveToPlate(0, {20.0, 20.0, 20.0}) >= 0);
+  const QVector3D origin(100, 0, -100), part(10, 10, -10);
+  QVERIFY(writer.setObjectPosition(0, origin.x(), origin.y(), origin.z()));
+  QVERIFY(writer.setVolumePosition(0, 0, part.x(), part.y(), part.z()));
+  QVERIFY(writer.saveProject(local));
+  // Keep both generator tags. An empty sidecar cannot identify a local writer.
+  QVERIFY(rewrite3mfEntry(local, external, "Metadata/owzx_plate_state.json",
+                          R"({"version":1,"plates":[]})"));
+  const QString engine = QStringLiteral("OrcaSlicer-") + QString::fromLatin1(SoftFever_VERSION);
+  ProjectService reader;
+  const auto check = [&](const QString &path, const QString &expected) {
+    QSignalSpy loaded(&reader, &ProjectService::loadFinished);
+    QVERIFY(reader.loadProject(path));
+    QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 10000);
+    QVERIFY2(loaded.first().first().toBool(), qPrintable(reader.lastError()));
+    QCOMPARE(reader.projectVersionInfo(), expected);
+  };
+  check(local, QStringLiteral("OWzx / ") + engine);
+  QCOMPARE(reader.objectPosition(0), origin);
+  QCOMPARE(reader.volumePosition(0, 0), part);
+  const auto second = dir.filePath("second.3mf");
+  QVERIFY(reader.saveProject(second));
+  check(second, QStringLiteral("OWzx / ") + engine);
+  QCOMPARE(reader.objectPosition(0), origin);
+  QCOMPARE(reader.volumePosition(0, 0), part);
+  mz_zip_archive source{};
+  QVERIFY(Slic3r::open_zip_reader(&source, second.toStdString()));
+  size_t len = 0;
+  void *xml = mz_zip_reader_extract_file_to_heap(&source, "3D/3dmodel.model", &len, 0);
+  const QByteArray model(static_cast<const char *>(xml), qsizetype(len));
+  mz_free(xml);
+  Slic3r::close_zip_reader(&source);
+  QCOMPARE(model.count("name=\"OrcaSlicer\""), 1);
+  QCOMPARE(model.count("name=\"OWzxInstanceOrigins\""), 1);
+  check(external, engine);
+  check(local, QStringLiteral("OWzx / ") + engine);
+#endif
 }
 
 void E2EWorkflowTests::factorySparseCr10ProjectRecomputesDefaultsAndSlices300x300x400()
@@ -3073,6 +3299,22 @@ void E2EWorkflowTests::test_local_import_slice_preview_export_workflow()
   QVERIFY2(gcv1SegmentCount(preview.gcodePreviewData()) > 0,
            "Preview renderer payload should contain packed segments");
 
+  QCOMPARE(preview.currentMove(), preview.moveCount());
+  QVERIFY(!preview.totalTime().contains(QStringLiteral("--")));
+  QCOMPARE(preview.currentTime(), preview.totalTime());
+  const QString normalTime = preview.totalTime();
+  QCOMPARE(preview.moveWindowEnd(), preview.moveCount());
+  preview.stepCurrentMove(-1);
+  QVERIFY(preview.currentTime() != normalTime);
+  preview.setCurrentMove(preview.moveWindowEnd());
+  QCOMPARE(preview.currentTime(), normalTime);
+  preview.setStealthMode(true);
+  QCOMPARE(preview.timeAtMove(preview.moveCount()), preview.totalTime());
+  preview.setStealthMode(false);
+  QCOMPARE(preview.currentTime(), normalTime);
+  QCOMPARE(preview.timeAtMove(0), QStringLiteral("0s"));
+  QVERIFY(preview.timeAtMove(preview.moveCount() / 2) != normalTime);
+
   const QByteArray payloadBeforeInteraction = preview.gcodePreviewData();
   const int maxLayer = qMax(0, preview.layerCount() - 1);
   preview.setLayerRange(0, qMin(1, maxLayer));
@@ -3509,15 +3751,43 @@ void E2EWorkflowTests::test_variable_layer_height_adaptive_changes_gcode()
   const int baselineLayers = slice.resultLayerCount();
   QVERIFY(baselineLayers > 0);
 
+  const auto extrusionZ = [](SliceService &service) {
+    QList<int> layers;
+    const auto pkg = service.cachedPreviewPackage(service.outputPath()).package;
+    if (pkg)
+      for (const auto &segment : pkg->segments) {
+        if (segment.kind != OWzx::PreviewKindExtrude)
+          continue;
+        const int z = qRound(segment.z2 * 1000);
+        if (layers.isEmpty() || layers.back() != z)
+          layers.append(z);
+      }
+    return layers;
+  };
+  const auto baseline = extrusionZ(slice);
+  QVERIFY(baseline.size() > 5);
+  const auto reuse = slice.persistentSliceReuseCount();
   editor.selectObject(0);
+  const auto *object = project.rawModel()->objects.front();
+  const double top = object->instance_bounding_box(0).max.z();
+  QVERIFY(std::abs(editor.variableLayerHeightObjectHeightMm() - top) < 1.e-5);
   QVERIFY(editor.applyAdaptiveVariableLayerHeight(0.0f)); // quality=0 => finer layers
   QVERIFY(editor.variableLayerHeightHasProfile());
+  const auto &profile = object->layer_height_profile.get();
+  QVERIFY(profile.size() >= 4);
+  QVERIFY(std::abs(profile[profile.size() - 2] - top) < 1.e-5);
   const auto samples = editor.variableLayerHeightSamples();
   QVERIFY(samples.size() > 5);
+  const int estimatedLayers = editor.variableLayerHeightEstimatedLayers();
+  QCOMPARE(samples.size(), estimatedLayers);
+  QCOMPARE(samples.front().toMap().value("zMin").toDouble(), 0.);
+  QVERIFY(samples.back().toMap().value("zMax").toDouble() >
+          samples.back().toMap().value("zMin").toDouble());
   double minH=1e9,maxH=0; for (const auto &v:samples){const double h=v.toMap().value("height").toDouble(); minH=std::min(minH,h); maxH=std::max(maxH,h);} 
   QVERIFY(maxH > minH + 0.001);
 
-  slice.clearResults();
+  QVERIFY(!slice.hasPlateResult(0));
+  QCOMPARE(slice.persistentSliceCount(), 1);
   finished.clear();
   failed.clear();
   slice.startSlice(QStringLiteral("vlh_adaptive"));
@@ -3525,8 +3795,53 @@ void E2EWorkflowTests::test_variable_layer_height_adaptive_changes_gcode()
   E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("adaptive slice"), finished, failed);
   const int adaptiveLayers = slice.resultLayerCount();
   QVERIFY(adaptiveLayers > 0);
-  // Adaptive profile is non-uniform and the model sliced with it applied.
   QVERIFY(!slice.outputPath().isEmpty());
+  QCOMPARE(slice.persistentSliceReuseCount(), reuse + 1);
+  const auto hot = extrusionZ(slice);
+  SliceService cold(&project);
+  applyMinimalPrinterConfig(cold, project);
+  QSignalSpy coldFinished(&cold, &SliceService::sliceFinished);
+  QSignalSpy coldFailed(&cold, &SliceService::sliceFailed);
+  cold.startSlice(QStringLiteral("vlh_cold"));
+  QTRY_VERIFY_WITH_TIMEOUT(!coldFinished.isEmpty() || !coldFailed.isEmpty(), 120000);
+  E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("adaptive cold slice"), coldFinished, coldFailed);
+  const auto reference = extrusionZ(cold);
+  QVERIFY(reference.size() > 5);
+  QVERIFY(reference != baseline);
+  QCOMPARE(hot, reference);
+  QCOMPARE(estimatedLayers, reference.size());
+  QCOMPARE(adaptiveLayers, cold.resultLayerCount());
+
+  // Reuse the already sampled object. Invalidate cached Z extents on each
+  // edit even when the first instance is changed by an object-level action.
+  QVERIFY(project.setObjectPosition(0, 110.f, 0.5f, -110.f));
+  QVERIFY(std::abs(editor.variableLayerHeightObjectHeightMm() - top - 0.5) < 1.e-5);
+  QVERIFY(project.setObjectScale(0, 1.f, 1.f, 2.f));
+  QVERIFY(std::abs(editor.variableLayerHeightObjectHeightMm() - 2. * top - 0.5) < 1.e-5);
+  // The STL's Y coordinates are all negative. At +90 degrees the part
+  // is entirely below the bed, at -90 degrees it is above the bed.
+  QVERIFY(project.setObjectRotation(0, 90.f, 0.f, 0.f));
+  QVERIFY(object->instance_bounding_box(0).max.z() < 0.);
+  QCOMPARE(editor.variableLayerHeightObjectHeightMm(), 0.);
+  QCOMPARE(editor.variableLayerHeightEstimatedLayers(), 0);
+  QVERIFY(!editor.applyAdaptiveVariableLayerHeight(0.5f));
+  QVERIFY(project.setObjectRotation(0, -90.f, 0.f, 0.f));
+  QVERIFY(object->instance_bounding_box(0).max.z() > 0.);
+  QVERIFY(std::abs(editor.variableLayerHeightObjectHeightMm() -
+                   object->instance_bounding_box(0).max.z()) < 1.e-4);
+
+  // A single layer has a complete pair of bounds. A tall part keeps all
+  // physical layers even though the chart has at most 256 samples.
+  QVERIFY(project.setObjectRotation(0, 0.f, 0.f, 0.f));
+  QVERIFY(project.setObjectPosition(0, 110.f, 0.f, -110.f));
+  QVERIFY(project.setObjectScale(0, 1.f, 1.f, float(0.2 / top)));
+  QCOMPARE(editor.variableLayerHeightEstimatedLayers(), 1);
+  QCOMPARE(editor.variableLayerHeightSamples().size(), 1);
+  QVERIFY(project.setObjectScale(0, 1.f, 1.f, float(120. / top)));
+  const auto tall = editor.variableLayerHeightSamples();
+  QCOMPARE(tall.size(), 256);
+  QCOMPARE(editor.variableLayerHeightEstimatedLayers(), 600);
+  QVERIFY(std::abs(tall.last().toMap().value("zMax").toDouble() - 120.) < 1.e-4);
 }
 
 void E2EWorkflowTests::test_model_change_invalidates_slice_result()
@@ -4281,11 +4596,22 @@ G1 X1 Y0 E0.10 F1200
   QVERIFY(editor.setCurrentPlateIndex(0));
   QCOMPARE(slice.outputPath(), plate0Path);
   QTRY_COMPARE(preview.moveCount(), 2);
+  QVERIFY(preview.externalGcodeReadOnly());
+  QVERIFY(!editor.canExportGCode());
+  QVERIFY(!editor.canExportPlateGCode(0));
+  const auto unverified = tempDir.filePath("unverified.gcode");
+  QVERIFY(!slice.exportNewPlateGCodeToPath(0, unverified));
+  QVERIFY(!QFileInfo::exists(unverified));
   // The compact fixture has 1 travel + 1 extrusion move. showTravelMoves
   // defaults to false (only the extrusion segment is packed), so enable travel
   // visibility before asserting the GCV1 payload carries both moves.
   preview.setShowTravelMoves(true);
   QCOMPARE(gcv1SegmentCount(preview.gcodePreviewData()), 2);
+
+  QVERIFY(editor.setCurrentPlateIndex(1));
+  QTRY_VERIFY(preview.moveCount() > 2);
+  QVERIFY(!preview.externalGcodeReadOnly());
+  QCOMPARE(slice.outputPath(), plate1Path);
 
   if (QFileInfo::exists(generatedOutput))
     QFile::remove(generatedOutput);
@@ -4584,9 +4910,6 @@ void E2EWorkflowTests::test_slice_all_stores_outputs_for_printable_unlocked_plat
   QVERIFY2(!editor.requestExportAllGCode(exportDir.path(), QStringLiteral("allplates")),
            "an unsliced loaded plate must block all-plate export");
 
-  // Per-plate activation checks must run BEFORE plate 2 is emptied below:
-  // ProjectService::deleteObject prunes emptied plates (keep >= 1), so
-  // removing plate 2's objects deletes the plate itself.
   QVERIFY(editor.setCurrentPlateIndex(0));
   QCOMPARE(editor.sliceOutputPath(), slice.plateOutputPath(0));
   QVERIFY(editor.setCurrentPlateIndex(1));
@@ -4597,10 +4920,16 @@ void E2EWorkflowTests::test_slice_all_stores_outputs_for_printable_unlocked_plat
   QVERIFY2(!editor.canPreview(), "locked skipped plate must not be previewable");
   QVERIFY2(!editor.canExportGCode(), "locked skipped plate must not be exportable");
 
+  const int lockedIdentity = project.platePrintIndex(2);
   QVERIFY(project.removeAllOnPlate(2));
-  // Emptying the last plate's objects pruned the plate itself; its former
-  // index must now be rejected as out of range.
-  QVERIFY2(!editor.setCurrentPlateIndex(2), "a pruned plate index must refuse switching");
+  QCOMPARE(project.plateCount(), 3);
+  QCOMPARE(project.platePrintIndex(2), lockedIdentity);
+  QVERIFY(project.isPlateLocked(2));
+  QCOMPARE(project.plateObjectCount(2), 0);
+  QVERIFY(editor.setCurrentPlateIndex(2));
+  QVERIFY(!editor.canPreview());
+  QVERIFY(!editor.canExportGCode());
+  QVERIFY(!editor.setCurrentPlateIndex(3));
   QVERIFY2(editor.requestExportAllGCode(exportDir.path(), QStringLiteral("allplates")),
            "all printable valid plate results should export to a directory");
   const QString exportedPlate0 = exportDir.filePath(QStringLiteral("allplates_plate1.gcode"));
@@ -4789,54 +5118,37 @@ void E2EWorkflowTests::test_export_all_plates_content_failure_and_cross_volume()
     QCOMPARE(QFileInfo(fileTarget).size(), qint64(7));
   }
 
-  // Cross-volume: when the host exposes a second writable volume, the
-  // chunked copy must land there byte-identically (QSaveFile staging is
-  // volume-local, so a rename-based copy would fail here).
-  {
-    const QString tempDevice = QStorageInfo(QDir::tempPath()).device();
-    QStringList volumeCandidates;
-#ifdef Q_OS_WIN
-    for (const QFileInfo &drive : QDir::drives())
-      volumeCandidates.append(drive.absoluteFilePath());
-#else
-    const QDir volumes(QStringLiteral("/Volumes"));
-    for (const QString &entry : volumes.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
-      volumeCandidates.append(volumes.filePath(entry));
-#endif
-    // First different-device volume that accepts a temp dir wins; volumes
-    // that reject creation (read-only recovery volumes, the sealed system
-    // volume) are passed over, not fatal.
-    QTemporaryDir *crossDir = nullptr;
-    for (const QString &candidate : volumeCandidates)
-    {
-      if (QStorageInfo(candidate).device() == tempDevice)
-        continue;
-      auto *attempt = new QTemporaryDir(QDir(candidate).filePath(QStringLiteral("owzx_export_xvol_XXXXXX")));
-      if (attempt->isValid())
-      {
-        crossDir = attempt;
-        break;
-      }
-      delete attempt;
+  // Never probe a user's mounted drives for write access. The integration
+  // run supplies an isolated directory on its own temporary volume.
+  const QString testVolume = qEnvironmentVariable("OWZX_TEST_CROSS_VOLUME_DIR");
+  if (testVolume.isEmpty()) {
+    qInfo("[E2E] OWZX_TEST_CROSS_VOLUME_DIR unset; cross-volume export subcase not exercised");
+  } else {
+    const QFileInfo root(testVolume);
+    QVERIFY(root.isAbsolute() && root.isDir() && !root.isSymLink());
+    const QStorageInfo volume(root.canonicalFilePath());
+    QVERIFY(volume.isValid() && volume.isReady() && !volume.isReadOnly());
+    QVERIFY(!volume.device().isEmpty());
+    for (const auto &source : {src0, src1}) {
+      const QStorageInfo input(QFileInfo(source).absolutePath());
+      QVERIFY(input.isValid() && input.isReady() && !input.device().isEmpty());
+      QVERIFY2(input.device() != volume.device(), "fixture must differ from both G-code source volumes");
     }
-    if (crossDir == nullptr)
-    {
-      qInfo("[E2E] no writable second volume on this host; cross-volume export subcase skipped");
-    }
-    else
-    {
-      QVERIFY2(QStorageInfo(crossDir->path()).device() != tempDevice,
-               "cross-volume fixture must really be on a different device");
-      QSignalSpy finishedSpy(&slice, &SliceService::exportFinished);
-      QVERIFY(finishedSpy.isValid());
-      QVERIFY2(slice.exportAllPlateGCodeToDirectory(crossDir->path(), QStringLiteral("allx")),
-               "cross-volume all-plate export should be accepted");
-      QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() >= 2, 30000);
-      QTRY_VERIFY_WITH_TIMEOUT(!slice.exportBusy(), 30000);
-      QCOMPARE(hashFile(QDir(crossDir->path()).filePath(QStringLiteral("allx_plate1.gcode"))), hash0);
-      QCOMPARE(hashFile(QDir(crossDir->path()).filePath(QStringLiteral("allx_plate2.gcode"))), hash1);
-      delete crossDir;
-    }
+    QTemporaryDir crossDir(QDir(root.canonicalFilePath()).filePath(QStringLiteral("owzx_export_xvol_XXXXXX")));
+    QVERIFY2(crossDir.isValid(), qPrintable(crossDir.errorString()));
+    QCOMPARE(QStorageInfo(crossDir.path()).device(), volume.device());
+    QSignalSpy finishedSpy(&slice, &SliceService::exportFinished);
+    QSignalSpy failedSpy(&slice, &SliceService::exportFailed);
+    QVERIFY(finishedSpy.isValid() && failedSpy.isValid());
+    QVERIFY2(slice.exportAllPlateGCodeToDirectory(crossDir.path(), QStringLiteral("allx")),
+             "cross-volume all-plate export should be accepted");
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() >= 2 || !failedSpy.isEmpty(), 30000);
+    QTRY_VERIFY_WITH_TIMEOUT(!slice.exportBusy(), 30000);
+    QVERIFY(failedSpy.isEmpty());
+    QCOMPARE(finishedSpy.size(), 2);
+    QCOMPARE(hashFile(crossDir.filePath(QStringLiteral("allx_plate1.gcode"))), hash0);
+    QCOMPARE(hashFile(crossDir.filePath(QStringLiteral("allx_plate2.gcode"))), hash1);
+    qInfo("[E2E] cross-volume export verified for both plates");
   }
 
   if (QFileInfo::exists(src0))
@@ -5878,6 +6190,841 @@ void E2EWorkflowTests::mixedFilamentSliceResolvesPhysicalTools()
 
     if (!run.outputPath.isEmpty())
       QFile::remove(run.outputPath);
+  }
+}
+
+namespace
+{
+struct MixedSliceSetup
+{
+  QHash<QString, QVariant> process{
+      {"printable_height", 250.0}, {"nozzle_diameter", QVariantList{0.4}},
+      {"single_extruder_multi_material", true}, {"enable_mixed_color_sublayer", true},
+      {"enable_prime_tower", false}, {"enable_arc_fitting", false}, {"skirt_loops", 0},
+      {"use_relative_e_distances", true}, {"layer_height", 0.10}, {"initial_layer_print_height", 0.20},
+      {"min_layer_height", QVariantList{0.04}}};
+  QString components = "1,2";
+  QString ratios = "0.9,0.1";
+  QString curve;
+  QString range;
+  QString secondMaterial = "PLA";
+  bool perPart = false;
+  int physical = 2;
+
+  QHash<QString, QVariant> recipe() const
+  {
+    const auto column = [&](const QString &value, const QString &empty = {}) {
+      QStringList result(physical, empty);
+      result.append(value);
+      return result;
+    };
+    return {{"filament_is_mixed", column("1", "0")},
+            {"filament_mixed_components", column(components)},
+            {"filament_mixed_sublayer_ratios", column(ratios)},
+            {"filament_mixed_gradient", column(curve.isEmpty() && range.isEmpty() ? "0" : "1", "0")},
+            {"filament_mixed_gradient_curve", column(curve)},
+            {"filament_mixed_gradient_range", column(range)},
+            {"filament_mixed_gradient_per_part", column(perPart ? "1" : "0", "0")}};
+  }
+
+  void apply(SliceService &slice) const
+  {
+    slice.setBedShape({{0, 0}, {220, 0}, {220, 220}, {0, 220}});
+    auto merged = process;
+    QVariantList matrix;
+    for (int from = 0; from <= physical; ++from)
+      for (int to = 0; to <= physical; ++to)
+        matrix.append(from == to ? 0. : 280.);
+    merged["flush_volumes_matrix"] = matrix;
+    slice.setMergedPresetConfig(merged);
+    QStringList names;
+    QStringList colours{"#F03020", "#30F020", "#2030F0", "#777777"};
+    QList<QHash<QString, QVariant>> values;
+    for (int i = 0; i <= physical; ++i) {
+      names.append(QStringLiteral("Mix test %1").arg(i + 1));
+      values.append(QHash<QString, QVariant>{{"filament_diameter", 1.75},
+          {"filament_type", i == 1 ? secondMaterial : QStringLiteral("PLA")}, {"nozzle_temperature", 220}});
+    }
+    slice.setFilamentSlots(names, values, colours.mid(0, physical + 1));
+    slice.setMixedFilamentConfig(recipe());
+  }
+};
+
+bool loadMixedCube(ProjectService &project, int virtualId = 3)
+{
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  if (!project.loadFile(kObjPath) || (loaded.isEmpty() && !loaded.wait(10000)) || !loaded.first().first().toBool())
+    return false;
+  // Shorten the 20 mm cube to 2 mm, keeping the original bottom on the bed.
+  const auto pos = project.objectPosition(0);
+  return project.setObjectScale(0, 1, 1, 0.1f)
+      && project.setObjectPosition(0, pos.x(), pos.y() * 0.1f, pos.z())
+      && project.setVolumeExtruderId(0, 0, virtualId);
+}
+
+// Read deposited filament per physical tool and actual Z (micrometers).
+// Travel, lifts, retractions and stationary primes are not deposition.
+struct MixedDeposits
+{
+  QMap<int, QMap<int, double>> atZ;
+  QList<int> depositionOrder;
+  QSet<int> tools;
+  int pauses = 0;
+  bool read(const QString &path, double minX = -std::numeric_limits<double>::infinity(),
+            double maxX = std::numeric_limits<double>::infinity())
+  {
+    Slic3r::GCodeConfig cfg;
+    cfg.use_relative_e_distances.value = true;
+    Slic3r::GCodeReader reader;
+    reader.apply_config(cfg);
+    int tool = 0;
+    return reader.parse_file(path.toStdString(), [&](Slic3r::GCodeReader &state,
+                                                    const Slic3r::GCodeReader::GCodeLine &line) {
+      const auto cmd = line.cmd();
+      if (cmd.size() > 1 && cmd.front() == 'T') {
+        bool ok = false;
+        const int id = QByteArrayView(cmd.data() + 1, qsizetype(cmd.size() - 1)).toInt(&ok);
+        if (ok) {
+          tool = id;
+          tools.insert(tool);
+        }
+      }
+      if (line.cmd_is("M600"))
+        ++pauses;
+      if (line.extruding(state) && line.dist_XY(state) > 0. && line.new_X(state) >= minX && line.new_X(state) < maxX) {
+        const int z = qRound(1000. * line.new_Z(state));
+        if (depositionOrder.isEmpty() || depositionOrder.last() != z)
+          depositionOrder.append(z);
+        atZ[z][tool] += line.dist_E(state);
+      }
+    });
+  }
+};
+} // namespace
+
+void E2EWorkflowTests::mixedSublayerSettingsRoundTrip()
+{
+  ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
+  const QString key = QStringLiteral("mixed_color_min_sublayer_height");
+  const QString custom = QStringLiteral("Mixed sublayers 30 microns");
+  const auto defaults = OWzx::SliceConfigBuilder::buildSlicePrintConfig({});
+  QCOMPARE(defaults.opt_float(key.toStdString()), 0.02);
+  {
+    PresetService writer;
+    QVERIFY(writer.deriveUserPresetFrom(writer.selectedPresetForCategory(PresetService::PrintCat),
+                                        custom, {{key, 0.03}, {"enable_mixed_color_sublayer", true}}));
+    QVERIFY(writer.setSelectedPresetForCategory(PresetService::PrintCat, custom));
+  }
+  PresetService restored;
+  QCOMPARE(restored.presetValue(custom, key).toDouble(), 0.03);
+  ProjectService project;
+  ConfigViewModel config(&restored, &project);
+  auto *options = qobject_cast<ConfigOptionModel *>(config.printOptions());
+  QVERIFY(options);
+  const int row = options->indexOfKey(key);
+  QVERIFY(row >= 0);
+  QCOMPARE(options->optValue(row).toDouble(), 0.03);
+  options->setValue(row, 0.0);
+  const auto overlay = config.projectPresetConfigOverlay();
+  QVERIFY(overlay.contains(key));
+  QCOMPARE(overlay.value(key).toDouble(), 0.);
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("minimum.3mf");
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(kObjPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+  QVERIFY(loaded.first().first().toBool());
+  project.setProjectConfigOverlay(overlay);
+  QVERIFY2(project.saveProject(path), qPrintable(project.lastError()));
+  ProjectService reopened;
+  QSignalSpy finished(&reopened, &ProjectService::loadFinished);
+  QVERIFY(reopened.loadFile(path));
+  QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty(), 10000);
+  QVERIFY(finished.first().first().toBool());
+  const auto selection = reopened.takeProjectPresetSelection();
+  QVERIFY(selection.contains(key));
+  ConfigViewModel reloaded(&restored, &reopened);
+  reloaded.applyProjectConfig(QHash<QString, QVariant>(selection.cbegin(), selection.cend()));
+  const auto merged = reloaded.mergedConfigValues();
+  QVERIFY(merged.contains(key));
+  QCOMPARE(merged.value(key).toDouble(), 0.);
+  QCOMPARE(restored.presetValue(custom, key).toDouble(), 0.03);
+
+  // The UI uses this same engine projection in recipe order, before tool sorting.
+  const auto adjusted = Slic3r::mixed_sublayer_heights({1., 3., 6.}, 0.1, 0.02);
+  QCOMPARE(adjusted.size(), size_t(3));
+  QCOMPARE(adjusted[0], 0.02);
+  QCOMPARE(adjusted[1] / adjusted[2], 0.5);
+  QCOMPARE(std::accumulate(adjusted.begin(), adjusted.end(), 0.), 0.1);
+  const auto cascade = Slic3r::mixed_sublayer_heights({1., 20., 79.}, 0.1, 0.02);
+  QCOMPARE(cascade.size(), size_t(3));
+  QCOMPARE(cascade[0], 0.02);
+  QCOMPARE(cascade[1], 0.02);
+  QCOMPARE(cascade[2], 0.06);
+  QVERIFY(Slic3r::mixed_sublayer_heights({1., 1., 1.}, 0.05, 0.02).empty());
+  QCOMPARE(Slic3r::mixed_sublayer_heights({1., 1., 1.}, 0.06f, 0.02).size(), size_t(3));
+  QVERIFY(Slic3r::mixed_sublayer_heights({1., 1.}, 0.1, -0.01).empty());
+  QVERIFY(Slic3r::mixed_sublayer_heights({1., std::numeric_limits<double>::infinity()}, 0.1, 0.02).empty());
+}
+
+void E2EWorkflowTests::mixedSublayerDeposits_data()
+{
+  QTest::addColumn<double>("layer");
+  QTest::addColumn<QString>("ratios");
+  QTest::addColumn<QString>("components");
+  QTest::addColumn<double>("minimum");
+  QTest::addColumn<QString>("gradient");
+  QTest::addColumn<QList<int>>("microns");
+  QTest::newRow("60-40") << 0.2 << QString("60,40") << QString("1,2") << -1. << QString() << QList<int>{120, 80};
+  QTest::newRow("default-floor") << 0.1 << QString("90,10") << QString("1,2") << -1. << QString() << QList<int>{80, 20};
+  QTest::newRow("zero-disabled") << 0.1 << QString("90,10") << QString("1,2") << 0. << QString() << QList<int>{90, 10};
+  QTest::newRow("reversed") << 0.1 << QString("90,10") << QString("2,1") << 0.03 << QString() << QList<int>{30, 70};
+  QTest::newRow("three") << 0.1 << QString("70,20,10") << QString("1,2,3") << 0.02 << QString() << QList<int>{60, 20, 20};
+  QTest::newRow("linear") << 0.1 << QString("50,50") << QString("1,2") << 0.02 << QString("0.10,0.90") << QList<int>{20, 80};
+  QTest::newRow("curve") << 0.1 << QString("50,50") << QString("2,1") << 0.02 << QString("0,0.1|1,0.9") << QList<int>{80, 20};
+  QTest::newRow("whole-layers") << 0.2 << QString("60,40") << QString("1,2") << 0.2 << QString() << QList<int>{200};
+}
+
+void E2EWorkflowTests::mixedSublayerDeposits()
+{
+  QFETCH(double, layer);
+  QFETCH(QString, ratios);
+  QFETCH(QString, components);
+  QFETCH(double, minimum);
+  QFETCH(QString, gradient);
+  QFETCH(QList<int>, microns);
+  ProjectService project;
+  SliceService slice(&project);
+  MixedSliceSetup setup;
+  setup.components = components;
+  setup.ratios = ratios;
+  setup.physical = int(components.count(',')) + 1;
+  setup.process["layer_height"] = layer;
+  setup.process["enable_mixed_color_sublayer"] = microns.size() > 1;
+  if (minimum >= 0.)
+    setup.process["mixed_color_min_sublayer_height"] = minimum;
+  if (gradient.contains('|'))
+    setup.curve = gradient;
+  else
+    setup.range = gradient;
+  QVERIFY(loadMixedCube(project, setup.physical + 1));
+  setup.apply(slice);
+  const auto run = crossVolumeRunSlice(slice);
+  QVERIFY2(run.ok, qPrintable(run.failReason));
+  MixedDeposits deposits;
+  QVERIFY(deposits.read(run.outputPath));
+  QVERIFY(!deposits.atZ.isEmpty());
+  QCOMPARE(deposits.atZ.firstKey(), 200);
+  QCOMPARE(deposits.atZ.first().size(), 1);
+  QVERIFY(!deposits.tools.isEmpty());
+  for (int tool : deposits.tools)
+    QVERIFY(tool >= 0 && tool < setup.physical);
+  for (const auto &byTool : std::as_const(deposits.atZ))
+    for (int tool : byTool.keys())
+      QVERIFY(tool >= 0 && tool < setup.physical);
+  if (microns.size() == 1) {
+    int z = 0;
+    for (auto it = deposits.atZ.cbegin(); it != deposits.atZ.cend(); ++it) {
+      z += 200;
+      QCOMPARE(it.key(), z);
+      QCOMPARE(it->size(), 1);
+    }
+    QVERIFY(deposits.atZ.value(200).contains(0));
+    QVERIFY(deposits.atZ.value(400).contains(1));
+    return;
+  }
+
+  // The second layer is identical geometry for every component. Check the
+  // physical Z planes AND the share of total deposited E, independent of tags.
+  int z = 200;
+  double total = 0.;
+  QList<double> lengths;
+  for (int tool = 0; tool < microns.size(); ++tool) {
+    z += microns.at(tool);
+    QCOMPARE(deposits.atZ.value(z).keys(), QList<int>{tool});
+    const double e = deposits.atZ.value(z).value(tool);
+    QVERIFY(e > 0.);
+    total += e;
+    lengths.append(e);
+  }
+  QCOMPARE(z, 200 + qRound(layer * 1000));
+  QCOMPARE(std::distance(deposits.atZ.cbegin(), deposits.atZ.constFind(z)), microns.size());
+  for (int i = 0; i < lengths.size(); ++i)
+    QVERIFY(std::abs(lengths.at(i) / total - microns.at(i) / (layer * 1000.)) < 0.005);
+}
+
+void E2EWorkflowTests::mixedSublayerInterleavedObjects()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  QVERIFY(loadMixedCube(project));
+  const auto y = project.objectPosition(0).y();
+  QVERIFY(project.setObjectPosition(0, 60, y, -100));
+  const int other = project.duplicateObject(0);
+  QVERIFY(other >= 0);
+  project.setObjectPlateForIndex(other, 0);
+  QVERIFY(project.setObjectPosition(other, 150, y, -100));
+  QVERIFY(project.setScopedOptionValue(other, -1, "layer_height", 0.1));
+  MixedSliceSetup setup;
+  setup.process["layer_height"] = 0.2;
+  setup.apply(slice);
+  const auto run = crossVolumeRunSlice(slice);
+  QVERIFY2(run.ok, qPrintable(run.failReason));
+  MixedDeposits coarse, fine;
+  QVERIFY(coarse.read(run.outputPath, 0., 110.));
+  QVERIFY(fine.read(run.outputPath, 110., 220.));
+  // Both objects reach 0.40, but only the fine object passed through 0.30.
+  // Applying the limit to the slot-wide delta would give both objects a
+  // 4:1 flow ratio, even though their bottom passes happen to share Z=0.38.
+  QCOMPARE(coarse.atZ.keys().mid(0, 3), (QList<int>{200, 380, 400}));
+  QCOMPARE(fine.atZ.keys().mid(0, 5), (QList<int>{200, 280, 300, 380, 400}));
+  const auto ratio = [](const MixedDeposits &d) { return d.atZ.value(380).value(0) / d.atZ.value(400).value(1); };
+  QVERIFY(std::abs(ratio(coarse) - 9.) < 0.1);
+  QVERIFY(std::abs(ratio(fine) - 4.) < 0.1);
+
+  // Use an asymmetric sampled gradient so that applying the limit only
+  // before the object override or reusing the global Z delta is observable.
+  setup.ratios = "0.5,0.5";
+  setup.curve = "0,0.9|0.3,0.9|1,0.1";
+  setup.apply(slice);
+  const auto gradient = crossVolumeRunSlice(slice);
+  QVERIFY2(gradient.ok, qPrintable(gradient.failReason));
+  MixedDeposits a, b;
+  QVERIFY(a.read(gradient.outputPath, 0., 110.));
+  QVERIFY(b.read(gradient.outputPath, 110., 220.));
+  QVERIFY(std::abs(ratio(a) - 9.) < 0.1);
+  QVERIFY(std::abs(ratio(b) - 4.) < 0.1);
+
+  // The by-object export builds fresh orderings. Verify the actual return
+  // to first-layer Z after a complete object and the same two flow ratios.
+  QVERIFY(project.setPlatePrintSequence(0, 2));
+  const auto sequential = crossVolumeRunSlice(slice);
+  QVERIFY2(sequential.ok, qPrintable(sequential.failReason));
+  MixedDeposits ordered, first, second;
+  QVERIFY(ordered.read(sequential.outputPath));
+  QCOMPARE(ordered.depositionOrder.count(200), 2);
+  const auto restart = ordered.depositionOrder.lastIndexOf(200);
+  QCOMPARE(ordered.depositionOrder.at(restart - 1), 2000);
+  QVERIFY(first.read(sequential.outputPath, 0., 110.));
+  QVERIFY(second.read(sequential.outputPath, 110., 220.));
+  QCOMPARE(first.atZ.value(200).size(), 1);
+  QCOMPARE(second.atZ.value(200).size(), 1);
+  QVERIFY(std::abs(ratio(first) - 9.) < 0.1);
+  QVERIFY(std::abs(ratio(second) - 4.) < 0.1);
+}
+
+void E2EWorkflowTests::mixedSublayerPerPartAndVariableHeight()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  QVERIFY(loadMixedCube(project));
+  const auto y = project.objectPosition(0).y();
+  QVERIFY(project.setObjectPosition(0, 70, y, -100));
+  // Add Part cancels the instance scale on the inserted mesh. Request
+  // the final height in bed coordinates and keep its on-bed placement.
+  QVERIFY(project.addPrimitive(0, kPrimCube, kVolumeModelPart, std::vector<double>{12., 12., 1.}));
+  const auto *object = project.rawModel()->objects[0];
+  const auto *part = object->volumes[1];
+  const auto offset = part->get_offset();
+  QVERIFY(project.setVolumePosition(0, 1, 70.f, float(offset.z()), float(-offset.y())));
+  const auto bounds = part->mesh().transformed_bounding_box(object->instances[0]->get_matrix() * part->get_matrix());
+  QVERIFY(bounds.min.x() > 110. && bounds.max.x() < 220.);
+  QVERIFY(std::abs(bounds.min.z()) < 1e-5 && std::abs(bounds.max.z() - 1.) < 1e-5);
+  QVERIFY(project.setVolumeExtruderId(0, 1, 3));
+  MixedSliceSetup setup;
+  setup.ratios = "50,50";
+  setup.range = "0.10,0.90";
+  setup.perPart = true;
+  setup.apply(slice);
+  const auto gradient = crossVolumeRunSlice(slice);
+  QVERIFY2(gradient.ok, qPrintable(gradient.failReason));
+  MixedDeposits tall, shortPart;
+  QVERIFY(tall.read(gradient.outputPath, 0., 110.));
+  QVERIFY(shortPart.read(gradient.outputPath, 110., 220.));
+  QCOMPARE(tall.atZ.keys().mid(0, 3), (QList<int>{200, 220, 300}));
+  QCOMPARE(shortPart.atZ.keys().mid(0, 3), (QList<int>{200, 220, 300}));
+  // At Z=0.6 the fourth split is sampled at 3.5/18 and 3.5/8.
+  QCOMPARE(shortPart.atZ.lastKey(), 1000);
+  QVERIFY(tall.atZ.value(526).value(0) > 0.);
+  QVERIFY(shortPart.atZ.value(545).value(0) > 0.);
+  QVERIFY(tall.atZ.value(600).value(1) > 0.);
+  QVERIFY(shortPart.atZ.value(600).value(1) > 0.);
+
+  setup.range.clear();
+  setup.perPart = false;
+  setup.ratios = "90,10";
+  setup.process["layer_height"] = 0.2;
+  QVERIFY(project.addObjectLayerRange(0, 0.4, 1.2));
+  QVERIFY(project.setLayerRangeValue(0, 0, "layer_height", 0.1));
+  setup.apply(slice);
+  const auto variable = crossVolumeRunSlice(slice);
+  QVERIFY2(variable.ok, qPrintable(variable.failReason));
+  MixedDeposits actual;
+  QVERIFY(actual.read(variable.outputPath, 0., 110.));
+  QCOMPARE(actual.atZ.keys().mid(0, 7), (QList<int>{200, 380, 400, 480, 500, 580, 600}));
+}
+
+void E2EWorkflowTests::paintedRegionErrorsTranslated()
+{
+  ProjectService project;
+  SliceService slice(&project); // Installs the production engine translation callback.
+  const struct {
+    QString locale, boundary, selection;
+  } cases[] = {
+    {"zh_CN", "无法分隔涂色区域", "请重新选择"},
+    {"en", "Cannot separate painted regions", "Select a valid setting"},
+    {"de", "bemalten Bereiche", "gültige Einstellung"},
+    {"fr", "zones peintes", "réglage valide"},
+    {"ja", "塗装領域", "有効な設定"},
+    {"ko", "칠한 영역", "유효한 설정"}
+  };
+  using namespace Slic3r;
+  const ColoredLines invalid{{Line(Point(0,0), Point(1000000,0)), 2},
+                             {Line(Point(1000000,0), Point(0,1000000)), 0},
+                             {Line(Point(0,1000000), Point(0,0)), 0}};
+  for (const auto &entry : cases) {
+    QTranslator translator;
+    QVERIFY(translator.load(":/i18n/" + entry.locale + ".qm"));
+    QVERIFY(QCoreApplication::installTranslator(&translator));
+    try {
+      segment_painted_island({}, 2);
+      QFAIL("An empty boundary was accepted");
+    } catch (const SlicingError &error) {
+      QVERIFY2(QString::fromUtf8(error.what()).contains(entry.boundary), error.what());
+    }
+    try {
+      segment_painted_island({invalid}, 2);
+      QFAIL("An unknown paint state was accepted");
+    } catch (const SlicingError &error) {
+      QVERIFY2(QString::fromUtf8(error.what()).contains(entry.selection), error.what());
+    }
+    QVERIFY(QCoreApplication::removeTranslator(&translator));
+  }
+}
+
+void E2EWorkflowTests::mixedSublayerFailureAndRecovery()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  QVERIFY(loadMixedCube(project, 4));
+  QVERIFY(project.renameObject(0, "Triple"));
+  MixedSliceSetup setup;
+  setup.physical = 3;
+  setup.components = "1,2,3";
+  setup.ratios = "50,30,20";
+  setup.process["layer_height"] = 0.05;
+  setup.process["mixed_color_min_sublayer_height"] = 0.;
+  setup.apply(slice);
+  const auto before = crossVolumeRunSlice(slice);
+  QVERIFY2(before.ok, qPrintable(before.failReason));
+  QVERIFY(slice.hasPlateResult(0));
+  QVERIFY(project.setPlateScopedOptionValue(0, "mixed_color_min_sublayer_height", 0.02));
+  const auto failed = crossVolumeRunSlice(slice);
+  QVERIFY(!failed.ok);
+  QVERIFY2(failed.failReason.contains("Triple") && failed.failReason.contains("Z=0.25")
+           && failed.failReason.contains("0.05") && failed.failReason.contains("0.02")
+           && failed.failReason.contains("Increase"), qPrintable(failed.failReason));
+  QVERIFY(!slice.hasPlateResult(0));
+  QVERIFY(slice.outputPath().isEmpty());
+  QVERIFY(!slice.hasCachedPreviewPackage(before.outputPath));
+  // Reproduce the failure with every deployed language. Some translations
+  // put the minimum before the layer height, so check both values in context.
+  const struct {
+    QString locale, minimum, layer, action;
+  } cases[] = {
+    {"en", "minimum of 0.02 mm", "in 0.05 mm", "Increase the layer height"},
+    {"de", "mindestens 0.02 mm", "0.05 mm reichen", "Schichthöhe erhöhen"},
+    {"fr", "0.02 mm minimum", "dans 0.05 mm", "Augmentez la hauteur"},
+    {"ja", "各 0.02 mm", "0.05 mm に", "層高を上げる"},
+    {"ko", "최소 0.02 mm", "0.05 mm 안에", "레이어 높이를 늘리"},
+    {"zh_CN", "至少 0.02 mm", "在 0.05 mm 内", "请增大层高"}
+  };
+  for (const auto &entry : cases) {
+    QTranslator translator;
+    QVERIFY(translator.load(":/i18n/" + entry.locale + ".qm"));
+    QVERIFY(QCoreApplication::installTranslator(&translator));
+    const auto localized = crossVolumeRunSlice(slice);
+    QVERIFY(!localized.ok);
+    QVERIFY2(localized.failReason.contains(entry.action)
+             && localized.failReason.contains("Triple") && localized.failReason.contains("Z=0.25")
+             && localized.failReason.contains(entry.minimum) && localized.failReason.contains(entry.layer)
+             && !localized.failReason.contains("%1%"), qPrintable(localized.failReason));
+    QVERIFY(!slice.hasPlateResult(0));
+    QVERIFY(slice.outputPath().isEmpty());
+  }
+  QTemporaryDir folder;
+  QVERIFY(folder.isValid());
+  const auto target = folder.filePath("stale.gcode");
+  QVERIFY(!slice.exportGCodeToPath(target));
+  QVERIFY(!QFileInfo::exists(target));
+
+  QVERIFY(project.setPlateScopedOptionValue(0, "mixed_color_min_sublayer_height", 0.015));
+  const auto fixed = crossVolumeRunSlice(slice);
+  QVERIFY2(fixed.ok, qPrintable(fixed.failReason));
+  MixedDeposits actual;
+  QVERIFY(actual.read(fixed.outputPath));
+  QCOMPARE(actual.atZ.keys().mid(0, 4), (QList<int>{200, 220, 235, 250}));
+  slice.startSlice("cancel mixed reslice");
+  slice.cancelSlice();
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 30000);
+  QVERIFY(slice.outputPath().isEmpty());
+  QVERIFY(!slice.hasPlateResult(0));
+  QVERIFY(!slice.exportGCodeToPath(target));
+}
+
+void E2EWorkflowTests::mixedSublayerPlateIsolation()
+{
+  ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
+  PresetService presets;
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  SliceService slice(&project);
+  UndoRedoManager undo;
+  EditorViewModel editor(&project, &slice);
+  editor.setConfigViewModel(&config);
+  editor.setUndoRedoManager(&undo);
+  QVERIFY(loadMixedCube(project, 1));
+  QVERIFY(project.clonePlate(0));
+  QCOMPARE(project.plateCount(), 2);
+  QCOMPARE(project.modelCount(), 2);
+  config.setExtruderCount(3);
+  QCOMPARE(config.physicalFilamentSlotCount(), 3);
+  const QVariantMap draft{{"components", QVariantList{1, 3}}, {"ratiosPercent", QVariantList{60, 40}}};
+  QVERIFY(editor.commitMixedFilamentSlot(-1, draft).value("ok").toBool());
+  QVERIFY(project.setVolumeExtruderId(1, 0, 4));
+  const auto syncSlots = [&] {
+    slice.setFilamentSlots(config.slotFilamentPresetNames(), config.slotFilamentPresetValues(),
+                            config.slotFilamentColours());
+    slice.setMixedFilamentConfig(config.mixedFilamentConfigOverlay());
+  };
+  slice.setBedShape({{0, 0}, {220, 0}, {220, 220}, {0, 220}});
+  slice.setMergedPresetConfig(MixedSliceSetup{}.process);
+  syncSlots();
+  QVERIFY(project.setCurrentPlateIndex(1));
+  const auto initial = crossVolumeRunSlice(slice);
+  QVERIFY2(initial.ok, qPrintable(initial.failReason));
+  QVERIFY(initial.package->extruderUsedLength.value(2) > 0.);
+  QVERIFY(editor.deleteFilamentSlot(2));
+  QVERIFY(!slice.hasPlateResult(1));
+  QVERIFY(!slice.hasCachedPreviewPackage(initial.outputPath));
+  QCOMPARE(project.volumeExtruderId(1, 0), 3);
+  QVERIFY(config.mixedFilamentSlotBroken(2));
+  const auto brokenMetadata = config.mixedFilamentConfigOverlay();
+  QCOMPARE(config.filamentSlots().mixedComponents.at(2), QStringLiteral("1,0"));
+  syncSlots();
+  QVERIFY(project.setCurrentPlateIndex(0));
+  const auto ordinary = crossVolumeRunSlice(slice);
+  QVERIFY2(ordinary.ok, qPrintable(ordinary.failReason));
+  QVERIFY(project.setCurrentPlateIndex(1));
+  const auto broken = crossVolumeRunSlice(slice);
+  QVERIFY(!broken.ok);
+  QVERIFY2(broken.failReason.contains("filament_mixed_components"), qPrintable(broken.failReason));
+  QVERIFY(!slice.hasPlateResult(1));
+  QVERIFY(slice.outputPath().isEmpty());
+  QCOMPARE(slice.plateOutputPath(0), ordinary.outputPath);
+  QVERIFY(project.setCurrentPlateIndex(0));
+  QVERIFY(slice.activatePlateResult(0));
+  QCOMPARE(slice.outputPath(), ordinary.outputPath);
+  // A single painted face must make the formerly good plate fail too.
+  Slic3r::TriangleSelector paint(project.rawModel()->objects.at(0)->volumes.at(0)->mesh());
+  paint.set_facet(0, Slic3r::EnforcerBlockerType::Extruder3);
+  QVERIFY(project.writePaintToModelVolume(0, 0, PaintKind::Mmu, paint));
+  const auto painted = crossVolumeRunSlice(slice);
+  QVERIFY2(!painted.ok && painted.failReason.contains("filament_mixed_components"), qPrintable(painted.failReason));
+  QVERIFY(!slice.hasPlateResult(0));
+  QVERIFY(!slice.hasCachedPreviewPackage(ordinary.outputPath));
+  QTemporaryDir folder;
+  QVERIFY(folder.isValid());
+  QVERIFY(!slice.exportGCodeToPath(folder.filePath("stale-painted.gcode")));
+  QVERIFY(project.hasPaintOnModelVolume(0, 0, PaintKind::Mmu));
+  QCOMPARE(project.volumeExtruderId(0, 0), 1);
+  QVERIFY(project.clearPaintOnModelVolume(0, 0, PaintKind::Mmu));
+  QVERIFY(project.setCurrentPlateIndex(1));
+  QVERIFY(!slice.activatePlateResult(1));
+  QVERIFY(slice.outputPath().isEmpty());
+  QCOMPARE(config.mixedFilamentConfigOverlay(), brokenMetadata);
+  editor.undo();
+  QCOMPARE(config.physicalFilamentSlotCount(), 3);
+  QVERIFY(!config.mixedFilamentSlotBroken(3));
+  QCOMPARE(config.filamentSlots().mixedComponents.at(3), QStringLiteral("1,3"));
+  syncSlots();
+  const auto repaired = crossVolumeRunSlice(slice);
+  QVERIFY2(repaired.ok, qPrintable(repaired.failReason));
+  QCOMPARE(project.volumeExtruderId(1, 0), 4);
+  QVERIFY(repaired.package->extruderUsedLength.value(2) > 0.);
+  editor.redo();
+  QCOMPARE(config.mixedFilamentConfigOverlay(), brokenMetadata);
+  QVERIFY(!slice.hasPlateResult(1));
+  QVERIFY(!slice.exportGCodeToPath(folder.filePath("stale-redo.gcode")));
+}
+
+void E2EWorkflowTests::mixedSublayerGradientWarning()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  QVERIFY(loadMixedCube(project));
+  MixedSliceSetup setup;
+  setup.process["enable_mixed_color_sublayer"] = false;
+  setup.ratios = "50,50";
+  setup.range = "0.1,0.9";
+  setup.apply(slice);
+  QSignalSpy warnings(&slice, &SliceService::validateWarning);
+  QVERIFY(warnings.isValid());
+  const auto countGradientWarnings = [&] {
+    const QString source = QStringLiteral("A gradient mixed filament is used, but 'Mixed color sublayer' is disabled. The gradient will not be printed.");
+    qsizetype count = 0;
+    for (const auto &emission : std::as_const(warnings))
+      count += emission.at(1).toString().count(source);
+    warnings.clear();
+    return count;
+  };
+
+  // An unused gradient does not warn, even when a different plate prints it.
+  QVERIFY(project.setVolumeExtruderId(0, 0, 1));
+  const auto unused = crossVolumeRunSlice(slice);
+  QVERIFY2(unused.ok, qPrintable(unused.failReason));
+  QCOMPARE(countGradientWarnings(), 0);
+  QVERIFY(project.clonePlate(0));
+  QVERIFY(project.setVolumeExtruderId(1, 0, 3));
+  QVERIFY(project.setCurrentPlateIndex(0));
+  const auto ordinary = crossVolumeRunSlice(slice);
+  QVERIFY2(ordinary.ok, qPrintable(ordinary.failReason));
+  QCOMPARE(countGradientWarnings(), 0);
+  QVERIFY(project.setCurrentPlateIndex(1));
+  const auto whole = crossVolumeRunSlice(slice);
+  QVERIFY2(whole.ok, qPrintable(whole.failReason));
+  QCOMPARE(countGradientWarnings(), 1);
+  MixedDeposits layers;
+  QVERIFY(layers.read(whole.outputPath));
+  QCOMPARE(layers.tools, (QSet<int>{0, 1}));
+  QVERIFY(!layers.atZ.isEmpty());
+  QCOMPARE(layers.atZ.first().keys(), QList<int>{1});
+  int z = 200;
+  for (auto it = layers.atZ.cbegin(); it != layers.atZ.cend(); ++it, z += 100) {
+    QCOMPARE(it.key(), z);
+    QCOMPARE(it->size(), 1);
+  }
+  QCOMPARE(layers.atZ.lastKey(), 2000);
+
+  setup.process["enable_mixed_color_sublayer"] = true;
+  setup.apply(slice);
+  const auto split = crossVolumeRunSlice(slice);
+  QVERIFY2(split.ok, qPrintable(split.failReason));
+  QCOMPARE(countGradientWarnings(), 0);
+  MixedDeposits passes;
+  QVERIFY(passes.read(split.outputPath));
+  QCOMPARE(passes.tools, (QSet<int>{0, 1}));
+  QCOMPARE(passes.atZ.keys().mid(0, 3), (QList<int>{200, 220, 300}));
+  QCOMPARE(passes.atZ.value(220).keys(), QList<int>{0});
+  QCOMPARE(passes.atZ.value(300).keys(), QList<int>{1});
+
+  setup.range.clear();
+  setup.process["enable_mixed_color_sublayer"] = false;
+  setup.apply(slice);
+  const auto fixed = crossVolumeRunSlice(slice);
+  QVERIFY2(fixed.ok, qPrintable(fixed.failReason));
+  QCOMPARE(countGradientWarnings(), 0);
+  MixedDeposits fixedLayers;
+  QVERIFY(fixedLayers.read(fixed.outputPath));
+  QCOMPARE(fixedLayers.atZ.keys(), layers.atZ.keys());
+  QCOMPARE(fixedLayers.atZ.first().keys(), QList<int>{0});
+}
+
+void E2EWorkflowTests::mixedSublayerProcessGuards()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  QVERIFY(loadMixedCube(project));
+  MixedSliceSetup setup;
+  const auto rejected = [&](const QString &key) {
+    setup.apply(slice);
+    const auto run = crossVolumeRunSlice(slice);
+    QVERIFY2(!run.ok && run.failReason.contains(key), qPrintable(key + " / " + run.failReason));
+    QVERIFY(slice.outputPath().isEmpty());
+  };
+  // A missing component cannot be ignored when referenced through a
+  // support selector, an inherited object extruder or a height range.
+  setup.components = "1,0";
+  QVERIFY(project.setVolumeExtruderId(0, 0, 1));
+  setup.process["support_filament"] = 3;
+  QVERIFY(project.setScopedOptionValue(0, -1, "enable_support", true));
+  rejected("filament_mixed_components");
+  QVERIFY(project.resetScopedOptionValue(0, -1, "enable_support"));
+  setup.process.remove("support_filament");
+  QVERIFY(project.setVolumeExtruderId(0, 0, -1));
+  QVERIFY(project.setScopedOptionValue(0, -1, "extruder", 3));
+  rejected("filament_mixed_components");
+  QVERIFY(project.resetScopedOptionValue(0, -1, "extruder"));
+  QVERIFY(project.setVolumeExtruderId(0, 0, 1));
+  QVERIFY(project.addObjectLayerRange(0, 0.2, 1.));
+  QVERIFY(project.setLayerRangeValue(0, 0, "extruder", 3));
+  rejected("filament_mixed_components");
+  QVERIFY(project.removeObjectLayerRange(0, 0));
+  setup.process["layer_height"] = -0.1;
+  rejected("layer_height");
+  setup = MixedSliceSetup{};
+  QVERIFY(project.setVolumeExtruderId(0, 0, 3));
+  setup.secondMaterial = "PETG";
+  rejected("filament_type");
+  setup = MixedSliceSetup{};
+  setup.process["nozzle_diameter"] = QVariantList{0.4, 0.6};
+  // The percentage default uses the larger nozzle, invalid on the smaller one.
+  setup.process["bridge_line_width"] = 0.4;
+  QVERIFY(project.setPlateFilamentMap(0, int(Slic3r::fmmManual), {1, 2, 1}));
+  rejected("nozzle_diameter");
+  QVERIFY(project.setPlateFilamentMap(0, int(Slic3r::fmmManual), {1, 3, 1}));
+  rejected("filament_map");
+  QVERIFY(project.setPlateFilamentMap(0, int(Slic3r::fmmManual), {1, 1, 1}));
+  setup = MixedSliceSetup{};
+  setup.process.remove("single_extruder_multi_material");
+  rejected("filament_map");
+  setup.process["single_extruder_multi_material"] = false;
+  rejected("filament_map");
+  // An ordinary third filament on the other diameter still shares the
+  // same plate with the two mixed components.
+  setup = MixedSliceSetup{};
+  setup.physical = 3;
+  setup.process["nozzle_diameter"] = QVariantList{0.4, 0.6};
+  setup.process["bridge_line_width"] = 0.4;
+  QVERIFY(project.setVolumeExtruderId(0, 0, 4));
+  QVERIFY(project.setScopedOptionValue(0, 0, "outer_wall_filament_id", 3));
+  QVERIFY(project.setPlateFilamentMap(0, int(Slic3r::fmmManual), {1, 1, 2, 1}));
+  rejected("nozzle_diameter");
+  QVERIFY(project.resetScopedOptionValue(0, 0, "outer_wall_filament_id"));
+  setup.components = "1,2,3";
+  setup.ratios = "50,30,20";
+  setup.process.remove("single_extruder_multi_material");
+  rejected("filament_map");
+  QVERIFY(project.setVolumeExtruderId(0, 0, 3));
+  QVERIFY(project.setPlateFilamentMap(0, int(Slic3r::fmmManual), {1, 1, 1}));
+  setup = MixedSliceSetup{};
+  setup.process["spiral_mode"] = true;
+  rejected("spiral_mode");
+  setup = MixedSliceSetup{};
+  QVERIFY(project.setScopedOptionValue(0, 0, "zaa_enabled", true));
+  rejected("zaa_enabled");
+  QVERIFY(project.setScopedOptionValue(0, 0, "zaa_enabled", false));
+  setup.process["seam_slope_type"] = "external";
+  rejected("seam_slope_type");
+  setup = MixedSliceSetup{};
+  setup.process.remove("single_extruder_multi_material");
+  setup.process["manual_filament_change"] = true;
+  setup.process["change_filament_gcode"] = "; no actual command";
+  rejected("change_filament_gcode");
+  setup.process["change_filament_gcode"] = "M600";
+  setup.apply(slice);
+  const auto manual = crossVolumeRunSlice(slice);
+  QVERIFY2(manual.ok, qPrintable(manual.failReason));
+  MixedDeposits actual;
+  QVERIFY(actual.read(manual.outputPath));
+  QVERIFY(actual.pauses > 0);
+  QVERIFY(actual.tools.isEmpty());
+  QCOMPARE(actual.atZ.keys().mid(0, 3), (QList<int>{200, 280, 300}));
+}
+
+void E2EWorkflowTests::mixedSublayerManualChanges_data()
+{
+  QTest::addColumn<QString>("script");
+  QTest::addColumn<QString>("command");
+  QTest::addColumn<QString>("tower");
+  QTest::newRow("empty") << QString() << QString() << QString();
+  QTest::newRow("message") << QString("M117 PAUSE and M600") << QString() << QString();
+  QTest::newRow("reset") << QString("G92 E0 ; M600") << QString() << QString();
+  QTest::newRow("compact-reset") << QString("G92E0") << QString() << QString();
+  QTest::newRow("numbered-motion") << QString("N10 G01X10Y10F1200") << QString() << QString();
+  QTest::newRow("padded-message") << QString("M0117 M600") << QString() << QString();
+  QTest::newRow("wait-motion") << QString("M400 ; U1") << QString() << QString();
+  QTest::newRow("wait-comment") << QString("M0400 (U1)") << QString() << QString();
+  QTest::newRow("empty-after-expansion") << QString("{if next_extruder == 7}M600{endif}") << QString() << QString();
+  QTest::newRow("missing-return-change") << QString("{if next_extruder == 1}PAUSE{endif}") << QString() << QString();
+  QTest::newRow("selects-previous") << QString("T{previous_extruder}") << QString() << QString();
+  QTest::newRow("pause-then-wrong") << QString("M600\nT{previous_extruder}") << QString() << QString();
+  QTest::newRow("macro-then-wrong") << QString("MY_SWAP\nT{previous_extruder}") << QString() << QString();
+  QTest::newRow("wrong-final-tool") << QString("T{next_extruder}\nT{previous_extruder}") << QString() << QString();
+  QTest::newRow("wrong-compact-argument") << QString("PAUSE\nM0135T{previous_extruder}") << QString() << QString();
+  QTest::newRow("virtual") << QString("T2\nM600") << QString() << QString();
+  QTest::newRow("tower-type1") << QString("M117 change") << QString() << QString("type1");
+  QTest::newRow("tower-type2") << QString("M117 change") << QString() << QString("type2");
+  QTest::newRow("klipper") << QString("PAUSE ; swap") << QString("PAUSE") << QString();
+  QTest::newRow("prusa") << QString("M601") << QString("M601") << QString();
+  QTest::newRow("firmware-pause") << QString("M400 U1") << QString("M400") << QString();
+  QTest::newRow("compact-pause") << QString("M0400U1") << QString("M0400U1") << QString();
+  QTest::newRow("manual-after-selection") << QString("T{previous_extruder}\nM600") << QString("M600") << QString();
+  QTest::newRow("matching-final-tool") << QString("T{previous_extruder}\nT{next_extruder}") << QString("T1") << QString();
+  QTest::newRow("tool-command") << QString("T{next_extruder}") << QString("T1") << QString();
+  QTest::newRow("macro") << QString("MY_SWAP LANE={next_extruder}") << QString("MY_SWAP") << QString();
+}
+
+void E2EWorkflowTests::mixedSublayerManualChanges()
+{
+  QFETCH(QString, script);
+  QFETCH(QString, command);
+  QFETCH(QString, tower);
+  ProjectService project;
+  SliceService slice(&project);
+  QVERIFY(loadMixedCube(project));
+  MixedSliceSetup setup;
+  setup.process.remove("single_extruder_multi_material");
+  setup.process["manual_filament_change"] = true;
+  setup.process["change_filament_gcode"] = script;
+  if (!tower.isEmpty()) {
+    setup.process["enable_prime_tower"] = true;
+    setup.process["wipe_tower_type"] = tower;
+    setup.process["wipe_tower_x"] = QVariantList{25.};
+    setup.process["wipe_tower_y"] = QVariantList{25.};
+  }
+  setup.apply(slice);
+  QSignalSpy warnings(&slice, &SliceService::sliceStepWarning);
+  QVERIFY(warnings.isValid());
+  const auto run = crossVolumeRunSlice(slice);
+  if (command.isEmpty()) {
+    QVERIFY2(!run.ok && run.failReason.contains("change_filament_gcode"), qPrintable(run.failReason));
+    QVERIFY(!slice.hasPlateResult(0));
+    QVERIFY(slice.outputPath().isEmpty());
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(!slice.exportGCodeToPath(folder.filePath("no-change.gcode")));
+    return;
+  }
+  QVERIFY2(run.ok, qPrintable(run.failReason));
+  const auto macroWarnings = [&] {
+    int count = 0;
+    for (const auto &emission : std::as_const(warnings))
+      if (emission.at(1).toBool() && emission.first().toString().contains("unverified firmware command"))
+        ++count;
+    warnings.clear();
+    return count;
+  };
+  QCOMPARE(macroWarnings(), command == "MY_SWAP" ? 1 : 0);
+
+  // Count actual change commands, excluding the writer's comment-only tags
+  // and any command names in display messages or exported config strings.
+  const auto expected = command.toLatin1();
+  int changes = 0;
+  Slic3r::GCodeReader reader;
+  QVERIFY(reader.parse_file(run.outputPath.toStdString(), [&](Slic3r::GCodeReader &,
+                                                            const Slic3r::GCodeReader::GCodeLine &line) {
+    if (line.cmd_is(expected.constData())) {
+      float u = 0.f;
+      if (command != "M400" || (line.has_value('U', u) && u == 1.f))
+        ++changes;
+    }
+  }));
+  QVERIFY(changes > 1);
+  MixedDeposits actual;
+  QVERIFY(actual.read(run.outputPath));
+  QCOMPARE(actual.atZ.keys().mid(0, 3), (QList<int>{200, 280, 300}));
+  if (command == "T1" || command == "M600")
+    QCOMPARE(actual.tools, (QSet<int>{0, 1}));
+  else
+    QVERIFY(actual.tools.isEmpty());
+  if (command == "MY_SWAP") {
+    const auto again = crossVolumeRunSlice(slice);
+    QVERIFY2(again.ok, qPrintable(again.failReason));
+    QCOMPARE(macroWarnings(), 1);
   }
 }
 

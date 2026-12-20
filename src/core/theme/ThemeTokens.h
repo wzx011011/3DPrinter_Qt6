@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <atomic>
 
 // Single source of truth for the C++ design-token palette and process-wide
 // dark/light theme state. Owned by src/core/theme so both core viewmodels
@@ -156,12 +157,11 @@ public:
     static ThemeState s_state;
     return s_state;
   }
-  bool isDark() const { return m_isDark; }
+  bool isDark() const { return m_isDark.load(std::memory_order_acquire); }
   void setDark(bool dark)
   {
-    if (m_isDark == dark)
+    if (m_isDark.exchange(dark, std::memory_order_acq_rel) == dark)
       return;
-    m_isDark = dark;
     emit darkChanged();
   }
 signals:
@@ -169,5 +169,5 @@ signals:
 
 private:
   ThemeState() = default;
-  bool m_isDark = true;
+  std::atomic<bool> m_isDark{true};
 };

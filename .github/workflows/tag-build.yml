@@ -2,6 +2,8 @@ name: Tag Build (Windows)
 
 on:
   push:
+    branches:
+      - candidate/windows-verify-20261221
     tags:
       - "*"
   workflow_dispatch:
@@ -20,8 +22,8 @@ jobs:
     runs-on: windows-2022
     outputs:
       distribution: ${{ steps.distribution.outputs.name }}
+      release: ${{ steps.distribution.outputs.release }}
     env:
-      TAG_NAME: ${{ github.ref_name }}
       ORCA_DEPS_ROOT: ${{ github.workspace }}/third_party/OrcaSlicer/deps/build/OrcaSlicer_dep
       DEPS_PREFIX: ${{ github.workspace }}/third_party/OrcaSlicer/deps/build/OrcaSlicer_dep/usr/local
       VCPKG_INSTALLED_DIR: ${{ github.workspace }}/vcpkg_installed/x64-windows
@@ -41,11 +43,16 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Compute artifact name
+      - name: Validate event and derive version
         id: distribution
         shell: pwsh
         run: |
-          $safeName = $env:TAG_NAME -replace '[^A-Za-z0-9._-]', '-'
+          . ./packaging/windows/release.ps1
+          $identity = Get-WindowsReleaseIdentity $env:GITHUB_EVENT_NAME $env:GITHUB_REF $env:GITHUB_SHA
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          $safeName = $identity.Artifact
+          "release=$($identity.Release.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "OWZX_RELEASE_VERSION=$($identity.Version)" >> $env:GITHUB_ENV
           "ARTIFACT_NAME=$safeName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "name=OWzxSlicer-$safeName-windows-dist" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
@@ -91,6 +98,14 @@ jobs:
         with:
           python-version: "3.12"
           architecture: x64
+
+      - name: Test verification scripts before building dependencies
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/perf/test_windows_gate.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Windows gate tests failed ($LASTEXITCODE)" }
+          python -B tests/perf/test_windows_package.py
+          if ($LASTEXITCODE -ne 0) { throw "Windows package tests failed ($LASTEXITCODE)" }
 
       - name: Compute OrcaSlicer deps cache key
         shell: pwsh
@@ -235,12 +250,6 @@ jobs:
           path: third_party/paho-mqtt-prefix
           key: ${{ env.PAHO_MQTT_CACHE_KEY }}
 
-      - name: Test verification scripts under Windows PowerShell 5.1
-        shell: pwsh
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests/perf/test_windows_gate.ps1
-          if ($LASTEXITCODE -ne 0) { throw "Windows gate tests failed ($LASTEXITCODE)" }
-
       - name: Verify Windows release and slice regression
         id: verify
         shell: pwsh
@@ -298,7 +307,7 @@ jobs:
           path: |
             build/perf_out/**/*.json
             build/perf_out/**/*.log
-            build/perf_out/slice_gate/**/*.gcode
+            ${{ github.ref != 'refs/heads/candidate/windows-verify-20261221' && 'build/perf_out/slice_gate/**/*.gcode' || '' }}
             build/*.verify.txt
             build/*.verify.txt.native.log
             build/*report*.txt
@@ -329,7 +338,7 @@ jobs:
             build/ninja_log.txt
             build/CMakeError.log
             build/CMakeOutput.log
-            build/visual_failures/*.png
+            ${{ github.ref != 'refs/heads/candidate/windows-verify-20261221' && 'build/visual_failures/*.png' || '' }}
             build/CMakeFiles/CMakeConfigureLog.yaml
             third_party/OrcaSlicer/deps/build/**/CMakeConfigureLog.yaml
             third_party/OrcaSlicer/deps/build/**/*-stamp/*.log
@@ -339,7 +348,7 @@ jobs:
       # its original outcome and restore the checkout before packaging.
       - name: Capture Windows visual candidates
         id: capture
-        if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.capture_visual_candidates && hashFiles('build/VisualRegressionTests.verify.txt') != ''
+        if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/candidate/windows-verify-20261221' && inputs.capture_visual_candidates && hashFiles('build/VisualRegressionTests.verify.txt') != ''
         shell: pwsh
         working-directory: build
         run: |
@@ -370,13 +379,13 @@ jobs:
             build/visual-candidates/pages/*.png
           if-no-files-found: error
 
-      # Manual acceptance can exercise the installed binaries once the
+      # Verification branches can exercise the installed binaries once the
       # build has reached QtTest, even if an independent check failed. Keep
-      # all failures blocking, and never publish from a manual run.
+      # all failures blocking, and never upload a branch distribution.
       - name: Package release zip (self-contained)
         id: payload
         if: >-
-          success() || (!cancelled() && github.event_name == 'workflow_dispatch' &&
+          success() || (!cancelled() && startsWith(github.ref, 'refs/heads/') &&
           steps.verify.outcome == 'failure' && hashFiles('build/*.verify.txt') != '')
         shell: pwsh
         run: |
@@ -390,30 +399,22 @@ jobs:
           # exe by CMake POST_BUILD or by windeployqt below).
           Copy-Item "build/OWzxSlicer.exe" $outDir -Force
           Copy-Item "build/owzx-cli.exe" $outDir -Force
-          Get-ChildItem "build/*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
+          Get-ChildItem "build/*.dll" -File | ForEach-Object {
             Copy-Item $_.FullName $outDir -Force
           }
 
-          # All six compiled translation catalogs (compiled by qt_add_translations).
           foreach ($qm in @("en", "zh_CN", "ja", "ko", "de", "fr")) {
-            $src = "build/$qm.qm"
-            if (Test-Path $src) { Copy-Item $src $outDir -Force }
+            Copy-Item "build/$qm.qm" $outDir
           }
-
-          # Built-in runtime resource trees consumed at runtime relative to the
-          # executable (PresetService::resolveProfilesDir and
-          # TextureDisplacementService::resolveShippedTexturesDir walk appDir/
-          # resources/...). Copy the complete trees so a fresh machine has every
-          # vendor preset, displacement texture, nozzle info and handy model.
-          $upstreamResources = "third_party/OrcaSlicer/resources"
-          foreach ($rel in @("profiles", "textures", "info", "handy_models")) {
-            $src = Join-Path $upstreamResources $rel
-            # CMake already stages info/ and handy_models/ beside the exe.
-            if (-not (Test-Path $src)) { $src = Join-Path "build/resources" $rel }
-            if (Test-Path $src) {
-              New-Item -Path (Join-Path $outDir "resources") -ItemType Directory -Force | Out-Null
-              Copy-Item $src (Join-Path $outDir "resources/$rel") -Recurse -Force
-            }
+          Copy-Item LICENSE $outDir
+          $resources = New-Item -Path "$outDir/resources" -ItemType Directory
+          foreach ($rel in @("profiles", "textures")) {
+            Copy-Item "third_party/OrcaSlicer/resources/$rel" $resources.FullName -Recurse -Force
+          }
+          foreach ($rel in @("info", "handy_models", "filament_mixing", "scripts/cad")) {
+            $target = Join-Path $resources.FullName $rel
+            New-Item -Path (Split-Path $target) -ItemType Directory -Force | Out-Null
+            Copy-Item "build/resources/$rel" $target -Recurse -Force
           }
           # Deploy GUI and CLI dependencies. Retain the entire delay-loaded
           # OCCT set for STEP imports on machines without a developer kit.
@@ -426,49 +427,20 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $outDir = "build/release"
-          $fatal = $false
-          # All 6 translation catalogs must be present beside the exe.
-          foreach ($qm in @("en.qm", "zh_CN.qm", "ja.qm", "ko.qm", "de.qm", "fr.qm")) {
-            if (-not (Test-Path "$outDir/$qm")) {
-              Write-Error "MISSING required translation catalog: $outDir/$qm"
-              $fatal = $true
-            }
-          }
-          # Built-in vendor presets and displacement textures / info.
-          foreach ($dir in @(
-              "$outDir/resources/profiles",
-              "$outDir/resources/textures",
-              "$outDir/resources/handy_models",
-              "$outDir/resources/info/nozzle_info.json")) {
-            if (-not (Test-Path $dir)) {
-              Write-Error "MISSING required runtime resource dir: $dir"
-              $fatal = $true
-            }
-          }
-          if (-not (Test-Path "$outDir/OWzxSlicer.exe")) {
-            Write-Error "MISSING OWzxSlicer.exe in $outDir"
-            $fatal = $true
-          }
-          if (-not (Test-Path "$outDir/owzx-cli.exe")) {
-            throw "Missing CLI in Windows package"
-          }
-          $occt = @(Get-ChildItem "$env:DEPS_PREFIX/bin/occt/TK*.dll")
-          if (-not $occt.Count) { throw "Missing OCCT dependencies" }
-          foreach ($lib in $occt) {
-            if (-not (Test-Path (Join-Path $outDir $lib.Name))) { throw "Missing $($lib.Name)" }
-          }
-          if ($fatal) { throw "Self-contained payload verification FAILED" }
-          Write-Host "Pre-pack verification OK: 6 catalogs, profiles, textures, exe present."
+          . ./packaging/windows/release.ps1
+          $version = Get-WindowsPackageVersion build/libslic3r_generated/buildinfo.h $env:OWZX_RELEASE_VERSION
+          "PACKAGE_VERSION=$version" >> $env:GITHUB_ENV
+          python -B scripts/verify_windows_package.py build/release --occt "$env:DEPS_PREFIX/bin/occt"
+          if ($LASTEXITCODE -ne 0) { throw "Self-contained payload verification failed" }
 
       - name: Create portable zip
         id: portable
         if: "!cancelled() && steps.package_check.outcome == 'success'"
         shell: pwsh
         run: |
-          $zipPath = Join-Path build "OWzxSlicer-$env:ARTIFACT_NAME-windows.zip"
+          $zipPath = Join-Path (Resolve-Path build).Path "OWzxSlicer-$env:ARTIFACT_NAME-windows.zip"
           if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-          Compress-Archive -Path "build/release/*" -DestinationPath $zipPath
+          [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path build/release).Path, $zipPath)
 
       - name: Build Inno Setup installer
         id: installer
@@ -481,7 +453,9 @@ jobs:
           if (-not (Test-Path $iscc)) { $iscc = "iscc" }
           $payload = (Resolve-Path build/release).Path
           $destination = (Resolve-Path build).Path
-          & $iscc "/DAppVersion=$env:ARTIFACT_NAME" "/DReleaseDir=$payload" "/O$destination" `
+          $numericVersion = ($env:PACKAGE_VERSION -split '[-+]')[0]
+          & $iscc "/DAppVersion=$env:PACKAGE_VERSION" "/DAppFileVersion=$numericVersion" `
+            "/DReleaseDir=$payload" "/O$destination" `
             "/FOWzxSlicer-$env:ARTIFACT_NAME-windows-setup" "packaging/windows/OWzxSlicer.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup compile failed ($LASTEXITCODE)" }
 
@@ -492,15 +466,31 @@ jobs:
         run: |
           $dir = Join-Path $env:RUNNER_TEMP "OWzx installation"
           $installer = "build/OWzxSlicer-$env:ARTIFACT_NAME-windows-setup.exe"
+          if ((Get-Item -LiteralPath $installer).VersionInfo.ProductVersion -cne $env:PACKAGE_VERSION) {
+            throw 'Installer product version differs from the compiled application'
+          }
+          if (Test-Path -LiteralPath $dir) { throw "Installation path must be fresh" }
           $argsList = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER',('/DIR="' + $dir + '"'))
           $installed = Start-Process $installer -ArgumentList $argsList -Wait -PassThru
           if ($installed.ExitCode -ne 0) { throw "Installation failed ($($installed.ExitCode))" }
+          $archive = "build/OWzxSlicer-$env:ARTIFACT_NAME-windows.zip"
+          python -B scripts/verify_windows_package.py build/release --archive $archive --installed $dir
+          if ($LASTEXITCODE -ne 0) { throw "Packaged files differ from the payload" }
+          Get-FileHash -Algorithm SHA256 -LiteralPath $archive,$installer | Format-List
           $fixture = (Resolve-Path tests/test_models/Block20XY.stl).Path
+          foreach ($key in 'QT_PLUGIN_PATH','QML_IMPORT_PATH','QML2_IMPORT_PATH','QT_QPA_PLATFORM_PLUGIN_PATH',
+                             'QTWEBENGINEPROCESS_PATH','QTWEBENGINE_RESOURCES_PATH','QTWEBENGINE_LOCALES_PATH') {
+            Remove-Item "Env:$key" -ErrorAction SilentlyContinue
+          }
           $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
           Set-Location $env:RUNNER_TEMP
           $export = Join-Path $env:RUNNER_TEMP "OWzx export"
           New-Item -ItemType Directory -Path $export | Out-Null
           $cli = Join-Path $dir "owzx-cli.exe"
+          $version = & $cli --version
+          if ($LASTEXITCODE -ne 0 -or "$version".Trim() -cne "owzx-cli $env:PACKAGE_VERSION") {
+            throw "Installed CLI version mismatch: $version"
+          }
           & $cli --load $fixture --arrange --export-3mf "$export/sample.3mf" --output-dir $export
           if ($LASTEXITCODE -ne 0) { throw "Installed CLI export failed ($LASTEXITCODE)" }
           if (-not (Test-Path -LiteralPath "$export/sample.3mf" -PathType Leaf) -or (Get-Item -LiteralPath "$export/sample.3mf").Length -le 0) {
@@ -513,14 +503,15 @@ jobs:
           if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw "Missing configured Python: $python" }
           & $python -B "$env:GITHUB_WORKSPACE/scripts/verify_installed_gcode.py" $export
           if ($LASTEXITCODE -ne 0) { throw "Installed CLI G-code contract verification failed ($LASTEXITCODE)" }
-          # Do not resolve QML plugins from the runner's development kit.
-          foreach ($key in 'QT_PLUGIN_PATH','QML_IMPORT_PATH','QML2_IMPORT_PATH','QT_QPA_PLATFORM_PLUGIN_PATH') {
-            Remove-Item "Env:$key" -ErrorAction SilentlyContinue
-          }
           & "$env:GITHUB_WORKSPACE/scripts/verify_windows_gui.ps1" -AppDir $dir -DisposableInstallation
+          $sentinel = Join-Path $dir 'user-project.3mf'
+          Set-Content -LiteralPath $sentinel -Value 'preserve'
+          $uninstall = Start-Process (Join-Path $dir 'unins000.exe') -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0 -or (Test-Path $cli) -or (Test-Path "$dir/OWzxSlicer.exe") -or
+              (Get-Content -LiteralPath $sentinel) -cne 'preserve') { throw 'Uninstall or user file preservation failed' }
 
       - name: Upload release artifacts
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        if: success() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && steps.distribution.outputs.release == 'true' && steps.install_check.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.distribution.outputs.name }}
@@ -531,7 +522,7 @@ jobs:
 
   publish-windows:
     needs: build-windows
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    if: success() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && needs.build-windows.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write

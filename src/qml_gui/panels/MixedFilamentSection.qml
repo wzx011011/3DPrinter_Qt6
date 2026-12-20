@@ -35,15 +35,12 @@ ColumnLayout {
     spacing: 4
     // NOTIFY-ful counts (Q_PROPERTYs): an int-count binding must re-evaluate
     // on slot changes, which the bare Q_INVOKABLE call would pin.
-    readonly property int totalSlots: root.configVm ? root.configVm.filamentSlotTotal : 0
     readonly property int physicalCount: root.configVm
         ? root.configVm.physicalFilamentSlotCount : 0
     readonly property var mixedSlots: root.configVm ? root.configVm.mixedFilamentSlotList : []
     readonly property int mixedCount: mixedSlots.length
 
-    // Explicit ternaries: `undefined && x` yields undefined (not false) and
-    // trips the no-QML-warnings gate on pages whose sidebar has no ConfigViewModel.
-    visible: root.configVm ? root.totalSlots >= 2 : false
+    visible: !!root.configVm
 
     RowLayout {
         Layout.fillWidth: true
@@ -51,25 +48,15 @@ ColumnLayout {
         Layout.rightMargin: 4
         spacing: 4
 
-        Text {
-            Layout.fillWidth: true
-            text: qsTr("混色耗材丝")
-            color: Theme.textSecondary
-            font.pixelSize: Theme.fontSizeSM
-            font.bold: true
-            visible: root.mixedCount > 0
-        }
-
-        CxIconButton {
+        CxButton {
             objectName: "addMixedFilamentButton"
-            buttonSize: 24
-            iconSize: 14
-            cxStyle: CxIconButton.Style.Ghost
-            bareBorder: true
-            visible: root.configVm ? (root.physicalCount >= 2
-                     && root.totalSlots < root.configVm.filamentSlotLimit()) : false
+            Layout.fillWidth: true
+            compact: true
+            cxStyle: CxButton.Style.Secondary
             iconSource: "qrc:/qml/assets/icons/orca_add_filament.svg"
-            toolTipText: qsTr("添加混色耗材丝")
+            text: qsTr("调色与混色耗材")
+            toolTipText: root.physicalCount < 2
+                ? qsTr("添加同材质实体卷，或按目标色查找所需卷") : qsTr("添加混色耗材丝")
             onClicked: root.createRequested()
         }
         CxIconButton {
@@ -101,6 +88,7 @@ ColumnLayout {
             id: mixedRow
             required property var modelData
             required property int index
+            readonly property color predicted: modelData.color || Theme.bgInset
             Layout.fillWidth: true
             Layout.leftMargin: 4
             Layout.rightMargin: 4
@@ -115,6 +103,15 @@ ColumnLayout {
                 border.color: mixedRow.modelData.broken
                               ? Theme.statusError : Theme.presetBorder
 
+                MouseArea {
+                    objectName: "mixedSwatch" + mixedRow.index
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    hoverEnabled: true
+                    ToolTip.visible: containsMouse
+                    ToolTip.text: mixedRow.modelData.sourceLabel + " · " + mixedRow.modelData.color
+                    onClicked: root.editRequested(mixedRow.modelData.slot)
+                }
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 5
@@ -132,18 +129,20 @@ ColumnLayout {
                         border.color: Theme.presetBorder
                         color: mixedRow.modelData.gradientStops.length > 0
                                ? "#00000000"
-                               : String(mixedRow.modelData.color)
+                               : mixedRow.predicted
 
                         Column {
+                            id: gradientStrip
                             anchors.fill: parent
+                            rotation: 180
                             visible: mixedRow.modelData.gradientStops.length > 0
                             Repeater {
                                 model: mixedRow.modelData.gradientStops
                                 delegate: Rectangle {
                                     required property var modelData
                                     required property int index
-                                    width: parent.width
-                                    height: parent.height / mixedRow.modelData.gradientStops.length
+                                    width: gradientStrip.width
+                                    height: gradientStrip.height / Math.max(1, mixedRow.modelData.gradientStops.length)
                                     color: String(modelData)
                                 }
                             }
@@ -152,7 +151,7 @@ ColumnLayout {
                         Text {
                             anchors.centerIn: parent
                             text: String(mixedRow.modelData.number)
-                            color: Theme.textOnAccent
+                            color: mixedRow.predicted.hslLightness > 0.55 ? "black" : "white"
                             font.pixelSize: Theme.fontSizeXS
                             font.bold: true
                         }
@@ -171,6 +170,8 @@ ColumnLayout {
                                 label += " · " + qsTr("渐变")
                             if (mixedRow.modelData.perPart)
                                 label += " · " + qsTr("逐零件")
+                            if (mixedRow.modelData.source)
+                                label = mixedRow.modelData.sourceLabel + " · " + label
                             return label
                         }
                         color: mixedRow.modelData.broken

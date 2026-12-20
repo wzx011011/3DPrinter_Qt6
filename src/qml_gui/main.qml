@@ -43,6 +43,131 @@ ApplicationWindow {
         if (!aiEntryEnabled)
             aiChatOpen = false
     }
+    // A hidden shell must relinquish its prompt before it can be shown again.
+    function declinePendingMcp() {
+        const prompt = mcpApproval.item
+        if (prompt && prompt.requestId) {
+            const id = prompt.requestId
+            prompt.dismiss()
+            Backend.mcpConfirmation.answer(id, false, root)
+        }
+    }
+    onVisibleChanged: if (!visible) declinePendingMcp()
+    Connections {
+        target: Backend.mcpConfirmation
+        function onRequested(id, tool, details) {
+            if (!root.visible || !Backend.mcpConfirmation.claim(id, root))
+                return
+            mcpApproval.invoke("present", id, tool, details)
+        }
+        function onWithdrawn(id) {
+            if (mcpApproval.item && mcpApproval.item.requestId === id)
+                mcpApproval.item.dismiss()
+        }
+    }
+
+    CxDialogHost {
+        id: mcpApproval
+        deferredGate: false
+        sourceComponent: CxDialog {
+            id: question
+            objectName: "mcpApprovalDialog"
+            dialogTitle: qsTr("外部助手请求操作")
+            width: Math.min(540, root.width - 2 * Theme.spacingXL)
+            height: Math.min(390, root.height - 2 * Theme.spacingXL)
+            padding: Theme.spacingXL
+            property string requestId: ""
+            property string actionLabel: ""
+            property string details: ""
+            function present(id, tool, description) {
+                requestId = id
+                actionLabel = tool
+                details = description
+                open()
+            }
+            function respond(allow) {
+                if (requestId)
+                    Backend.mcpConfirmation.answer(requestId, allow, root)
+            }
+            function dismiss() {
+                requestId = ""
+                close()
+            }
+            onRejected: respond(false)
+            onClosed: respond(false)
+            onOpened: denyMcp.forceActiveFocus()
+
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: Theme.spacingMD
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTranslate("ChatSidebar", "需要确认：") + question.actionLabel
+                    textFormat: Text.PlainText
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSizeLG
+                    font.bold: true
+                    wrapMode: Text.Wrap
+                }
+                ScrollView {
+                    id: detailsView
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    contentWidth: availableWidth
+                    Text {
+                        objectName: "mcpApprovalDetails"
+                        width: detailsView.availableWidth
+                        text: question.details
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSizeMD
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("只允许本次请求。请核对操作和目标。")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSizeSM
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    Layout.alignment: Qt.AlignRight
+                    spacing: Theme.spacingMD
+                    CxButton {
+                        id: denyMcp
+                        objectName: "mcpDeny"
+                        text: qsTranslate("ChatSidebar", "拒绝")
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: question.respond(false)
+                    }
+                    CxButton {
+                        objectName: "mcpAllow"
+                        text: qsTranslate("ChatSidebar", "允许执行")
+                        cxStyle: CxButton.Style.Danger
+                        onClicked: question.respond(true)
+                    }
+                }
+            }
+        }
+    }
+
+    function toggleWorkspaceSidebar() {
+        const workspace = platerLoader.workspace
+        if (workspace && workspace.sidebarConstrained) {
+            // Expanding wins over the drawer. Only change a stored preference
+            // if the user had explicitly collapsed the settings panel.
+            const wasCollapsed = Backend.sidebarCollapsed
+            root.aiChatOpen = false
+            if (wasCollapsed)
+                Backend.requestSetSidebarCollapsed(false)
+            workspace.sharedViewportRef.forceActiveFocus()
+            return
+        }
+        Backend.requestToggleSidebar()
+    }
+
     function closeAiChat() {
         aiChatOpen = false
         if (aiEntryEnabled)
@@ -91,6 +216,16 @@ ApplicationWindow {
     property bool forceClose: false
     property string pendingGuardAction: ""
     property string pendingOpenPath: ""
+    property string projectToolId: ""
+
+    function finishProjectTool(approved) {
+        const id = projectToolId
+        if (!id)
+            return false
+        projectToolId = ""
+        Backend.resolveProjectTool(id, approved)
+        return true
+    }
     property bool openDialogGuardApproved: false
     // AU-dirty guard flow (upstream Plater::close_with_confirm): tri-state
     // remembered choice (Backend.dirtyProjectChoice 0=ask/1=save/2=discard).
@@ -105,11 +240,14 @@ ApplicationWindow {
     property int activeTabSwitchToken: -1
 
     function guardIsDirty() {
-        return Backend.projectViewModel && Backend.projectViewModel.isDirty
+        return Backend.projectViewModel && Backend.projectViewModel.hasUnsavedChanges()
     }
     function guardDecide() {
         if (!root.guardIsDirty())
             return "proceed"
+        // An automated request cannot reuse a remembered manual discard.
+        if (root.projectToolId)
+            return "dialog"
         var c = Backend.dirtyProjectChoice()
         if (c === 2)
             return "proceed"
@@ -118,6 +256,10 @@ ApplicationWindow {
         return "dialog"
     }
     function proceedGuardAction() {
+        if (root.projectToolId && !Backend.projectToolAuthorized(root.projectToolId)) {
+            root.abortGuard()
+            return
+        }
         var action = root.pendingGuardAction
         var path = root.pendingOpenPath
         root.pendingGuardAction = ""
@@ -135,6 +277,8 @@ ApplicationWindow {
             root.forceClose = true
             Qt.quit()
         } else if (action === "open") {
+            if (root.finishProjectTool(true))
+                return
             if (path !== "")
                 Backend.topbarOpenProject(path)
             else {
@@ -142,18 +286,21 @@ ApplicationWindow {
                 openProjectDialog.open()
             }
         } else if (action === "gcode") {
-            Backend.openExternalGcode(path)
+            if (!root.finishProjectTool(true))
+                Backend.openExternalGcode(path)
         } else if (action === "new") {
             if (Backend.presetsModified()) {
                 root.pendingGuardAction = "newpreset"
                 presetGuard.begin(!root.guardProjectSavedThisRound)
             } else {
                 root.guardProjectSavedThisRound = false
-                Backend.topbarNewProject()
+                if (!root.finishProjectTool(true))
+                    Backend.topbarNewProject()
             }
         } else if (action === "newpreset") {
             root.guardProjectSavedThisRound = false
-            Backend.topbarNewProject()
+            if (!root.finishProjectTool(true))
+                Backend.topbarNewProject()
         }
     }
     function abortGuard() {
@@ -165,15 +312,22 @@ ApplicationWindow {
         root.pendingProjectChoice = 0
         newProjectDialog.close()
         presetGuard.abort()
+        root.finishProjectTool(false)
     }
     function startGuardSave() {
         if (root.guardSaveInFlight)
             return
+        if (root.projectToolId && !Backend.projectToolAuthorized(root.projectToolId)) {
+            root.abortGuard()
+            return
+        }
         if (newProjectDialog.visible && rememberDiscardCheck.checked)
             root.pendingProjectChoice = 1
         root.guardSaveInFlight = true
         if (Backend.projectViewModel && Backend.projectViewModel.hasWritableProjectPath) {
-            if (!Backend.topbarSaveProject())
+            const started = root.projectToolId ? Backend.saveBeforeProjectTool(root.projectToolId, "")
+                                               : Backend.topbarSaveProject()
+            if (!started)
                 root.onGuardSaveFinished(false)
         } else {
             root.guardSaveAsPending = true
@@ -224,9 +378,16 @@ ApplicationWindow {
                 paths, singleObject, autoDropCheck.checked)
     }
 
-    function handleGuard(action, path) {
-        if (root.guardSaveInFlight || newProjectDialog.visible || presetGuard.active)
+    function guardBusy() {
+        return !!root.projectToolId || root.guardSaveInFlight || newProjectDialog.visible
+            || presetGuard.active || (projectImportChoice.item && projectImportChoice.item.visible)
+    }
+    function handleGuard(action, path, toolId) {
+        if (root.guardBusy())
             return
+        root.projectToolId = toolId || ""
+        // Flush an edit made in this same event turn before the empty check.
+        var decision = root.guardDecide()
         // Pin close_with_confirm: an empty project (no model dirt, no
         // objects) short-circuits the project stage straight to the preset
         // check, even though the combined isDirty star includes presets.
@@ -238,7 +399,6 @@ ApplicationWindow {
             root.proceedGuardAction()
             return
         }
-        var decision = root.guardDecide()
         if (decision === "proceed") {
             root.pendingGuardAction = action
             root.pendingOpenPath = path || ""
@@ -260,6 +420,10 @@ ApplicationWindow {
             close.accepted = true
             return
         }
+        if (root.guardBusy()) {
+            close.accepted = false
+            return
+        }
         if (root.guardDecide() !== "proceed") {
             close.accepted = false
             root.handleGuard("quit", "")
@@ -275,6 +439,8 @@ ApplicationWindow {
     }
 
     function requestOpenProject(filePath) {
+        if (root.guardBusy())
+            return
         var path = filePath || ""
         if (path !== "" && root.openDialogGuardApproved) {
             root.openDialogGuardApproved = false
@@ -357,6 +523,111 @@ ApplicationWindow {
         }
     }
 
+    // Plater::ProjectDropDialog. The geometry choice keeps the active
+    // document. Opening the archive still needs the normal document guard.
+    CxDialogHost {
+        id: projectImportChoice
+        deferredGate: root.dialogsReady
+        sourceComponent: CxDialog {
+            id: importChoice
+            objectName: "projectImportChoiceDialog"
+            property string path: ""
+            property bool openAsProject: false
+            onClosed: {
+                if (openAsProject) {
+                    openAsProject = false
+                    root.handleGuard("open", importChoice.path)
+                }
+            }
+            dialogTitle: qsTr("请选择导入方式")
+            width: Math.max(480, importActions.implicitWidth + 2 * padding)
+            padding: Theme.spacingXL
+            focus: true
+            onOpened: geometryButton.forceActiveFocus()
+            contentItem: ColumnLayout {
+                spacing: Theme.spacingLG
+                Label {
+                    Layout.fillWidth: true
+                    text: importChoice.path
+                    textFormat: Text.PlainText
+                    color: Theme.textPrimary
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    id: importActions
+                    Layout.alignment: Qt.AlignRight
+                    spacing: Theme.spacingMD
+                    CxButton {
+                        text: qsTr("取消")
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: importChoice.reject()
+                    }
+                    CxButton {
+                        objectName: "importOpenProjectButton"
+                        text: qsTr("作为项目打开")
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: {
+                            importChoice.openAsProject = true
+                            importChoice.close()
+                        }
+                    }
+                    CxButton {
+                        id: geometryButton
+                        objectName: "importGeometryButton"
+                        text: qsTr("仅导入几何")
+                        onClicked: {
+                            importChoice.close()
+                            Backend.importGeometry(importChoice.path)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    CxDialogHost {
+        id: projectReplace
+        deferredGate: root.dialogsReady
+        sourceComponent: CxDialog {
+            id: replaceChoice
+            objectName: "projectReplaceDialog"
+            property string path: ""
+            dialogTitle: qsTr("覆盖已有项目文件？")
+            width: 500
+            padding: Theme.spacingXL
+            onAccepted: root.finishProjectTool(true)
+            onRejected: root.finishProjectTool(false)
+            focus: true
+            onOpened: cancelReplace.forceActiveFocus()
+            contentItem: ColumnLayout {
+                spacing: Theme.spacingLG
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("覆盖后无法恢复原文件。\n%1").arg(replaceChoice.path)
+                    textFormat: Text.PlainText
+                    color: Theme.textPrimary
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    Layout.alignment: Qt.AlignRight
+                    spacing: Theme.spacingMD
+                    CxButton {
+                        id: cancelReplace
+                        text: qsTr("取消")
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: replaceChoice.reject()
+                    }
+                    CxButton {
+                        objectName: "confirmProjectReplaceButton"
+                        text: qsTr("覆盖")
+                        cxStyle: CxButton.Style.Danger
+                        onClicked: replaceChoice.accept()
+                    }
+                }
+            }
+        }
+    }
+
     CxDialogHost {
         id: openModelDialog
         deferredGate: root.dialogsReady
@@ -424,7 +695,12 @@ ApplicationWindow {
         nameFilters: [qsTr("项目文件 (*.3mf *.cxprj)")]
         defaultSuffix: "3mf"
         onAccepted: {
-            if (!Backend.topbarSaveProjectAs(selectedFile.toString()) && root.guardSaveAsPending)
+            const guarded = root.guardSaveAsPending
+            root.guardSaveAsPending = false
+            const started = guarded && root.projectToolId
+                ? Backend.saveBeforeProjectTool(root.projectToolId, selectedFile.toString())
+                : Backend.topbarSaveProjectAs(selectedFile.toString())
+            if (guarded && !started)
                 root.abortGuard()
         }
         onRejected: {
@@ -731,6 +1007,28 @@ ApplicationWindow {
 
     Connections {
         target: Backend
+        function onProjectImportChoiceRequested(path) {
+            if (root.guardBusy())
+                return
+            projectImportChoice.setProp("path", path)
+            projectImportChoice.open()
+        }
+        function onProjectToolRequested(id, action, path, replace) {
+            if (!root.visible || root.guardBusy() || root.pendingGuardAction
+                    || (openProjectDialog.item && openProjectDialog.item.visible)
+                    || (saveProjectAsDialog.item && saveProjectAsDialog.item.visible)
+                    || !Backend.claimProjectTool(id, root))
+                return
+            if (action !== "save") {
+                root.handleGuard(action, path, id)
+            } else if (replace) {
+                root.projectToolId = id
+                projectReplace.setProp("path", path)
+                projectReplace.open()
+            } else {
+                Backend.resolveProjectTool(id, true)
+            }
+        }
         function onDesktopDocumentRequested(path, gcode) {
             root.handleGuard(gcode ? "gcode" : "open", path)
         }
@@ -741,7 +1039,8 @@ ApplicationWindow {
             }
         }
         function onProjectSaveFinished(success, filePath, error) {
-            root.onGuardSaveFinished(success)
+            if (!root.guardSaveAsPending)
+                root.onGuardSaveFinished(success)
         }
     }
     Connections {
@@ -1079,6 +1378,7 @@ ApplicationWindow {
     CxDialog {
         id: newProjectDialog
         objectName: "projectGuardDialog"
+        focus: true
         onRejected: root.abortGuard()
         dialogTitle: root.pendingGuardAction === "quit" ? qsTr("退出")
                      : (root.pendingGuardAction === "open" || root.pendingGuardAction === "gcode") ? qsTr("打开项目")
@@ -1099,6 +1399,7 @@ ApplicationWindow {
             }
             CxCheckBox {
                 id: rememberDiscardCheck
+                visible: !root.projectToolId
                 text: qsTr("记住我的选择（不再提醒）")
             }
             Row {
@@ -1152,10 +1453,11 @@ ApplicationWindow {
     Shortcut {
         sequences: [StandardKey.Save]
         onActivated: {
-            // R-P1.I: topbarSaveProject() already gates on canSave() (visible
-            // error posted). The save-as fallback must not fire for a gated
-            // save -- only for the empty-path case.
-            if (Backend.canSave && !Backend.topbarSaveProject())
+            if (!Backend.canSave || root.guardBusy())
+                return
+            if (Backend.projectViewModel.hasWritableProjectPath)
+                Backend.topbarSaveProject()
+            else
                 saveProjectAsDialog.open()
         }
     }
@@ -1472,7 +1774,7 @@ ApplicationWindow {
         enabled: (Backend.currentPage === Backend.tp3DEditor
                   || Backend.currentPage === Backend.tpPreview)
                  && !root.navigationHoldsFocus
-        onActivated: Backend.requestToggleSidebar()
+        onActivated: root.toggleWorkspaceSidebar()
     }
 
     // Visual compare reference PNG 映射 — 使用 TabPosition 枚举替代整数（Pitfall 1）
@@ -1529,8 +1831,13 @@ ApplicationWindow {
                 onOpenProjectRequested: function(filePath) {
                     root.requestOpenProject(filePath)
                 }
-                onSaveAsRequested: saveProjectAsDialog.open()
+                onSaveAsRequested: {
+                    if (!root.guardBusy())
+                        saveProjectAsDialog.open()
+                }
                 onImportModelRequested: function(nameFilter) {
+                    if (root.guardBusy())
+                        return
                     openModelDialog.setProp("nameFilters", [nameFilter, qsTr("所有文件 (*)")])
                     openModelDialog.open()
                 }
@@ -1681,6 +1988,7 @@ ApplicationWindow {
                     sourceComponent: Component {
                         HomePage {
                             homeVm: Backend.homeViewModel
+                            rightOverlayWidth: aiChatPanelLoader.visible ? aiChatPanelLoader.width : 0
                             onNewProjectRequested: root.requestNewProject()
                             onOpenProjectRequested: function(filePath) {
                                 root.requestOpenProject(filePath)
@@ -1699,6 +2007,7 @@ ApplicationWindow {
                 // 进入 prepare/preview 时立即加载，二取先。
                 Loader {
                     id: platerLoader
+                    readonly property Plater workspace: item as Plater
                     active: root.deferredUiReady
                              || Backend.currentPage === Backend.tp3DEditor
                              || Backend.currentPage === Backend.tpPreview
@@ -1716,9 +2025,10 @@ ApplicationWindow {
                         sidebarMinWidth: Backend.sidebarMinWidth
                         sidebarMaxWidth: Backend.sidebarMaxWidth
                         sidebarDockArea: Backend.sidebarDockArea
-                        sidebarToggleRequested: function() { Backend.requestToggleSidebar() }
+                        sidebarToggleRequested: root.toggleWorkspaceSidebar
+                        previewNotificationHeight: notificationToasts.visible ? notificationToasts.height : 0
                         sidebarWidthChanged: function(w) { Backend.requestSetSidebarWidth(w) }
-                        rightOverlayWidth: (root.aiEntryEnabled && root.aiChatOpen) ? aiChatPanelLoader.width : 0
+                        rightOverlayWidth: aiChatPanelLoader.visible ? aiChatPanelLoader.width : 0
                         // Phase 4 (Sidebar Dockable) 会在此接 BBLTopbar 折叠按钮；当前默认展开
                         leftPanelVisible: true
                     }
@@ -1854,18 +2164,21 @@ ApplicationWindow {
         // bottom-right chrome of Preview (move bar + rail badges) and
         // Assemble (control bar / info box) instead of covering them.
         ErrorToast {
+            id: notificationToasts
             objectName: "notificationToasts"
             readonly property var preview: Backend.currentPage === Backend.tpPreview && platerLoader.item
                                            ? platerLoader.item.previewPageRef : null
-            rightClearWidth: preview ? preview.toastRightInset
-                            : (root.aiEntryEnabled && root.aiChatOpen ? aiChatPanelLoader.width : 0)
-            bottomClearHeight: preview ? preview.toastBottomInset
+            readonly property var assembly: Backend.currentPage === Backend.tp3DEditor
+                    && Backend.currentViewMode === Backend.vmAssembleView && platerLoader.workspace
+                    ? platerLoader.workspace.assemblePageRef : null
+            readonly property var canvas: preview || assembly
+            rightClearWidth: (aiChatPanelLoader.visible ? aiChatPanelLoader.width : 0)
+                             + (canvas ? canvas.toastRightInset : 0)
+            leftClearWidth: canvas ? canvas.toastLeftInset : 0
+            topClearHeight: canvas ? root.prepareChromeHeight + canvas.toastTopInset : 88
+            bottomClearHeight: canvas ? canvas.toastBottomInset
                              : Backend.currentPage === Backend.tp3DEditor && Backend.cadParametricService
-                               && Backend.cadParametricService.timelineVisible ? 96
-                             : (Backend.currentViewMode === Backend.vmAssembleView
-                                ? (Backend.editorViewModel
-                                   && Backend.editorViewModel.selectedObjectCount > 0 ? 124 : 64)
-                                : 0)
+                               && Backend.cadParametricService.timelineVisible ? 96 : 0
         }
 
         // Debug-only latency overlay (layout-1): replaces the latency text the
@@ -1927,13 +2240,14 @@ ApplicationWindow {
         // draggable left-edge handle (clampAiChatWidth), clamped per-window.
         Loader {
             id: aiChatPanelLoader
+            objectName: "aiChatPanelLoader"
             active: root.aiEntryEnabled && root.aiChatOpen
             visible: root.aiChatOpen && status === Loader.Ready
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             anchors.topMargin: root.prepareChromeHeight
-            width: Math.round(Math.max(320, Math.min(root.aiChatWidth, Math.max(360, Math.min(780, root.width * 0.55)))))
+            width: Math.round(root.clampAiChatWidth(root.aiChatWidth))
             z: 50
 
             source: Qt.resolvedUrl("panels/ChatSidebar.qml")
@@ -2275,22 +2589,14 @@ ApplicationWindow {
         }
     }
 
-    // Phase 236 (DLG-03) — OBJ mtl color → extruder mapping. Opened via
-    // editorVm.objColorMappingRequested after a multi-color .obj import.
+    // The editor emits objColorMappingRequested after adopting an OBJ batch.
     CxDialogHost {
         id: objColorDialog
         deferredGate: root.dialogsReady
         sourceComponent: ObjColorDialog {
-        editorVm: Backend.editorViewModel
-        onApplyRequested: function(extruderId) {
-            if (Backend.editorViewModel)
-                Backend.editorViewModel.applyPendingObjColors(extruderId)
-        }
+            editorVm: Backend.editorViewModel
         }
     }
-
-    // Phase 236 (DLG-03): editor-triggered dialog opens (obj color prompt)
-    // and the outside-bed recenter prompt.
     Connections {
         target: Backend.editorViewModel
         function onObjColorMappingRequested(objectName) {

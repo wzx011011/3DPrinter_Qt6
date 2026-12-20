@@ -232,20 +232,14 @@ bool extractBedGeometryFrom3mf(const QString &archivePath,
   return widthMm > 0 && depthMm > 0;
 }
 
-// C6: the preset selection + per-slot colours of a 3MF project, from the
-// same Metadata/project_settings.config JSON the bed geometry comes from.
-// Upstream (Orca/CP) writes printer_settings_id / print_settings_id /
-// filament_settings_id / filament_colour there; OWzx additionally writes
-// printer_preset_id / filament_preset_id / print_preset_id / filament_presets.
-QVariantMap readProjectPresetSelection(const QString &archivePath)
+static QJsonObject readProjectSettings(const QString &archivePath)
 {
-  QVariantMap selection;
   if (archivePath.isEmpty())
-    return selection;
+    return {};
   mz_zip_archive archive;
   mz_zip_zero_struct(&archive);
   if (!Slic3r::open_zip_reader(&archive, QDir::toNativeSeparators(archivePath).toStdString()))
-    return selection;
+    return {};
   QByteArray payload;
   const int index = mz_zip_reader_locate_file(&archive, "Metadata/project_settings.config",
                                               nullptr, 0);
@@ -260,10 +254,79 @@ QVariantMap readProjectPresetSelection(const QString &archivePath)
     }
   }
   Slic3r::close_zip_reader(&archive);
-  const QJsonDocument doc = QJsonDocument::fromJson(payload);
-  if (!doc.isObject())
-    return selection;
-  const QJsonObject root = doc.object();
+  return QJsonDocument::fromJson(payload).object();
+}
+
+QHash<QString, QVariant> projectConfigForRestore(const Slic3r::DynamicPrintConfig &loadedConfig,
+                                               const QString &archivePath)
+{
+  QHash<QString, QVariant> valuesByKey;
+  // Only restore explicitly stored bed geometry. Engine defaults must
+  // not replace the selected machine's bed. ConfigViewModel routes these
+  // options to the printer tier, which is cleared when changing machines.
+  const auto settings = readProjectSettings(archivePath);
+  for (const auto *name : {"printer_preset_id", "filament_preset_id", "print_preset_id",
+                           "filament_presets"}) {
+    const QString key = QString::fromLatin1(name);
+    const QString value = settings.value(key).toString();
+    if (!value.isEmpty())
+      valuesByKey.insert(key, value);
+  }
+  const std::set<std::string> bedKeysSkip = {
+      "printable_area", "printable_height", "bed_exclude_area"};
+  for (const auto &key_str : loadedConfig.keys())
+  {
+    const QString key = QString::fromStdString(key_str);
+    if (bedKeysSkip.count(key_str) && !settings.contains(key))
+      continue;
+    const auto *opt = loadedConfig.option(key_str);
+    if (!opt) continue;
+
+    if (const auto *strings = dynamic_cast<const Slic3r::ConfigOptionStrings *>(opt))
+    {
+      QStringList values;
+      for (const auto &value : strings->values)
+        values.append(QString::fromStdString(value));
+      valuesByKey[key] = values;
+    }
+    // Dispatch by option type, not storage inheritance. Generic enums
+    // derive from Int and FloatOrPercent derives from Float. Both need
+    // the serializer below to retain their symbolic name or unit.
+    else if (opt->type() == Slic3r::coFloat || opt->type() == Slic3r::coPercent)
+      valuesByKey[key] = opt->getFloat();
+    else if (opt->type() == Slic3r::coInt)
+      valuesByKey[key] = opt->getInt();
+    else if (dynamic_cast<const Slic3r::ConfigOptionBool*>(opt))
+      valuesByKey[key] = dynamic_cast<const Slic3r::ConfigOptionBool*>(opt)->value != 0;
+    else
+    {
+      try { valuesByKey[key] = QString::fromStdString(opt->serialize()); }
+      catch (...) {}
+    }
+  }
+
+  // The engine drops keys outside its schema. Preserve provenance alongside
+  // the recipe columns, but never promote arbitrary JSON into slice options.
+  const auto flags = loadedConfig.option<Slic3r::ConfigOptionBools>("filament_is_mixed");
+  if (flags && std::any_of(flags->values.begin(), flags->values.end(), [](auto v) { return v != 0; })) {
+    const auto key = QStringLiteral("owzx_mixed_color_source");
+    const auto sources = settings.value(key).toArray();
+    QStringList list;
+    if (size_t(sources.size()) == flags->values.size() && owzx::formatProjectConfigJsonArray(sources, list))
+      valuesByKey.insert(key, list);
+  }
+  return valuesByKey;
+}
+
+// C6: the preset selection + per-slot colours of a 3MF project, from the
+// same Metadata/project_settings.config JSON the bed geometry comes from.
+// Upstream (Orca/CP) writes printer_settings_id / print_settings_id /
+// filament_settings_id / filament_colour there; OWzx additionally writes
+// printer_preset_id / filament_preset_id / print_preset_id / filament_presets.
+QVariantMap readProjectPresetSelection(const QString &archivePath)
+{
+  QVariantMap selection;
+  const auto root = readProjectSettings(archivePath);
   for (const char *key : {"printer_settings_id", "print_settings_id", "printer_preset_id",
                           "filament_preset_id", "print_preset_id", "filament_presets"}) {
     const QJsonValue v = root.value(QLatin1String(key));
@@ -310,7 +373,8 @@ QVariantMap readProjectPresetSelection(const QString &archivePath)
     if (v.isString())
     {
       const QString s = v.toString();
-      if (s.isEmpty())
+      if (s.isEmpty() && !(optDef && optDef->type == Slic3r::coString &&
+                           key.endsWith(QLatin1String("_gcode"))))
         continue;
       selection.insert(key, isBoolean(optDef) ? owzx::projectBoolValues(s) : s);
     }
@@ -1137,7 +1201,21 @@ bool buildProjectSavePayload(const Slic3r::Model *liveModel,
         "bed_exclude_area",
         new Slic3r::ConfigOptionPoints(plateList->excludeAreas()));
   }
-  out.params.config = overlayConfig.keys().empty() ? nullptr : &overlayConfig;
+  // The BBS layer-instruction writer unconditionally dereferences these
+  // typed options for pause/template items. Service-only saves and imported
+  // partial profiles can omit them. Use the engine defaults in that case.
+  for (const auto &entry : liveModel->plates_custom_gcodes) {
+    for (const auto &item : entry.second.gcodes) {
+      const char *key = item.type == Slic3r::CustomGCode::PausePrint ? "machine_pause_gcode"
+                      : item.type == Slic3r::CustomGCode::Template ? "template_custom_gcode"
+                      : nullptr;
+      if (key && !dynamic_cast<const Slic3r::ConfigOptionString *>(overlayConfig.option(key, true)))
+        return false;
+    }
+  }
+  // StoreParams does not initialize this pointer. The sliced-file path
+  // still has to populate its typed options after the common snapshot.
+  out.params.config = nullptr;
 
   // v3.0 Phase 18 (D-10): populate plate_data_list so multi-plate state round-trips.
   // Fixes the v2.9 blocker where save lost all plate names/locked/objects/config.
@@ -1225,6 +1303,10 @@ bool buildProjectSavePayload(const Slic3r::Model *liveModel,
 // (sync path) or on the save worker (async path).
 static bool storeArchive(ProjectSavePayload &payload, QString &errText)
 {
+  // Decide whether a config is present only after the snapshot is complete.
+  // A sliced archive may start with no preset overlay, then acquire all
+  // required keys during prepareGcode3mfPayload (bbs_3mf.cpp:8882).
+  payload.params.config = payload.overlayConfig.empty() ? nullptr : &payload.overlayConfig;
   // G-11: bounded retry with exponential backoff (50/200/800ms) -- the bbs
   // writer's ".tmp" rename can be blocked briefly by antivirus/indexer file
   // holds under full-suite churn. When all attempts fail, the qWarning

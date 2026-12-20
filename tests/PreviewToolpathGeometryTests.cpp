@@ -12,7 +12,7 @@
 //   * GPU instance building: extrusion / line / marker stream split with
 //     the upstream option-marker diamond sizing and layer-mid centering,
 //   * PreviewBlock UBO packing: a layer/move slider delta only rewrites the
-//     1KB UBO bytes (the function takes no geometry at all -- the
+//     UBO bytes (the function takes no geometry at all -- the
 //     structural "no CPU rebuild on drag" guarantee), including the
 //     kind-visibility mask consumed by the line/marker shaders,
 //   * the ghost-shell raft offset (upstream SlicingParameters::
@@ -33,17 +33,25 @@
 #include <libslic3r/GCode/GCodeProcessor.hpp>
 #endif
 
+#include <QImage>
+#include <QTemporaryFile>
 #include <QVector>
 #include <QOffscreenSurface>
 #include <QtTest>
 #include <rhi/qrhi_platform.h>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
 
+#include "IsolatedTestProfile.h"
 #include "core/rendering/PreviewToolpathGeometry.h"
 #include "core/services/PreviewRenderPackage.h"
+#include "core/viewmodels/PreviewViewModel.h"
 #include "qml_gui/Renderer/passes/PreviewGpuCache.h"
+#include "qml_gui/Renderer/passes/MetalPreviewPasses.h"
+#include "qml_gui/Renderer/passes/PreviewExtrusionTemplate.h"
+#include "qml_gui/Renderer/passes/GCodeToolpathPass.h"
 
 using namespace OWzx;
 
@@ -80,6 +88,89 @@ std::shared_ptr<const PreviewRenderPackage> platePackage(int plate, quint64 resu
   return package;
 }
 
+std::shared_ptr<PreviewRenderPackage> parsePlate(const QByteArray &gcode)
+{
+  QTemporaryFile file;
+  if (!file.open() || file.write(gcode) != gcode.size())
+    return {};
+  file.close();
+  return PreviewGeometryBuilder::buildFromGCodeFile(file.fileName());
+}
+
+// The same layer series feeds the instance ABI and shader readback tests.
+struct ColorLayers
+{
+  QByteArray gcode = "G90\nM83\n;TYPE:Inner wall\n;WIDTH:0.42\n;HEIGHT:0.20\n";
+  QVector<int> expected; // -1 denotes the current tool palette
+
+  void add(int rgb, const QByteArray &event = {})
+  {
+    expected.append(rgb);
+    gcode += event + "G1 X0 Z" + QByteArray::number(0.2 * expected.size(), 'f', 2)
+        + " F3000\nG1 X4 E1 F1200\nG1 X7 F1800\n";
+  }
+
+  void changes(int count, bool options)
+  {
+    add(-1);
+    if (options) {
+      add(0x404040, ";PAUSE_PRINT\n");
+      add(-1);
+    }
+    int current = -1;
+    for (int i = 1; i <= count; ++i) {
+      // Include both endpoints and odd RGB codes above 2^23.
+      current = i == 1 ? 0xf00023 : i == 23 ? 0 : i == 24 ? 0xffffff : 0x810000 + 17 * i;
+      add(current, ";COLOR_CHANGE,T0,#" + QByteArray::number(current, 16).rightJustified(6, '0') + "\n");
+      if (options && (i == 1 || i == 23 || i == 24 || i == count)) {
+        add(0x404040, ";PAUSE_PRINT\n");
+        add(current);
+      }
+    }
+    if (options) {
+      add(0x404040, ";CUSTOM_GCODE: M117 Test\n");
+      add(current);
+    }
+  }
+};
+
+// Every move owns a separate column. An absent CPU row must leave that
+// column transparent, including when an opaque black filament is visible.
+void comparePreviewColors(const QRhiReadbackResult &result, const QByteArray &packed,
+                          int mode, int moveCount, int moveEnd)
+{
+  const QSize size = result.pixelSize;
+  const QImage image(reinterpret_cast<const uchar *>(result.data.constData()),
+                     size.width(), size.height(), QImage::Format_RGBA8888);
+  QVector<QColor> expected(moveCount, QColor(Qt::transparent));
+  int count = 0;
+  std::memcpy(&count, packed.constData() + 4, sizeof(count));
+  QCOMPARE(packed.size(), 8 + count * qsizetype(sizeof(PreviewPackedSegment)));
+  for (int i = 0; i < count; ++i) {
+    PreviewPackedSegment row;
+    std::memcpy(&row, packed.constData() + 8 + i * sizeof(row), sizeof(row));
+    QVERIFY(row.move >= 0 && row.move < moveCount);
+    if (row.move < moveEnd)
+      expected[row.move] = QColor::fromRgbF(row.r, row.g, row.b);
+  }
+  for (int move = 0; move < moveCount; ++move) {
+    QColor pixel(Qt::transparent);
+    for (int y = 0; y < size.height(); ++y) {
+      const auto sample = image.pixelColor(4 * move + 2, y);
+      if (sample.alpha())
+        pixel = sample;
+    }
+    const auto &want = expected[move];
+    const int tolerance = mode == PreviewVT_Filament || mode == PreviewVT_Tool
+        || mode == PreviewVT_Summary ? 0 : 1;
+    QVERIFY2(pixel.alpha() == want.alpha() && qAbs(pixel.red() - want.red()) <= tolerance
+                 && qAbs(pixel.green() - want.green()) <= tolerance
+                 && qAbs(pixel.blue() - want.blue()) <= tolerance,
+             qPrintable(QStringLiteral("mode %1 move %2 GPU %3 CPU %4")
+                 .arg(mode).arg(move).arg(pixel.name(QColor::HexArgb), want.name(QColor::HexArgb))));
+  }
+}
+
 // Submit real QRhi batches. Keep the device alive until the cache is released.
 struct PreviewDevice
 {
@@ -106,6 +197,17 @@ struct PreviewDevice
 
   bool submit(PreviewGpuCache &cache, const std::shared_ptr<const PreviewRenderPackage> &package,
               std::array<QByteArray, 3> *bytes = nullptr)
+  {
+    bool ready = false;
+    const bool settled = QTest::qWaitFor([&] {
+      ready = submitFrame(cache, package, bytes);
+      return ready || !cache.pending();
+    }, 30000);
+    return settled && ready;
+  }
+
+  bool submitFrame(PreviewGpuCache &cache, const std::shared_ptr<const PreviewRenderPackage> &package,
+                   std::array<QByteArray, 3> *bytes = nullptr)
   {
     QRhiCommandBuffer *cb = nullptr;
     if (!rhi || rhi->beginOffscreenFrame(&cb) != QRhi::FrameOpSuccess)
@@ -143,7 +245,9 @@ class PreviewToolpathGeometryTests final : public QObject
   Q_OBJECT
 
 private slots:
+  void initTestCase() { QVERIFY(installIsolatedTestProfile(profile_)); }
   void stadium_template_topology_and_normals();
+  void metalTemplate_preservesOrderedCornersAndSeparatesEdges();
   void stadium_template_is_z_grounded();
   void bead_instances_carry_layer_top_z();
   void layer_range_table_exact_sub_ranges();
@@ -155,13 +259,24 @@ private slots:
   void line_template_spans_unit_parameter();
   void ubo_updates_with_slider_drag_without_geometry();
   void ubo_kind_mask_follows_visibility_flags();
+  void toolPalette_preservesEveryToolAndVisibilityAcrossSnapshots();
+  void viewModel_scrubAndFilterOnlyChangeViewState();
+  void colorPrint_transmitsAllLayers_data();
+  void colorPrint_transmitsAllLayers();
+  void gpuShaders_matchCpuColorsAndVisibility_data();
+  void gpuShaders_matchCpuColorsAndVisibility();
+  void metalPasses_preserveColorAndDepth();
   void gpuCache_reusesThreeStreamsAcrossPlateSwitches();
   void gpuCache_invalidatesResliceAndReleasesDevice();
   void gpuCache_enforcesLruAndByteBudgets();
+  void gpuCache_stagingIsDeferredAndRequestBound();
+  void gpuCache_ninePlateRotationAndOversizedJob();
   void package_carries_ghost_shell_raft_offset();
   void legacy_cpu_expansion_matches_gpu_template_grounded();
 
 private:
+  QTemporaryDir profile_;
+
   static void expectClose(float a, float b, float eps = 1e-4f)
   {
     QVERIFY2(std::abs(a - b) <= eps,
@@ -216,6 +331,84 @@ void PreviewToolpathGeometryTests::stadium_template_topology_and_normals()
   QCOMPARE(flatTop, 4);
   QCOMPARE(flatBottom, 4);
   QCOMPARE(roundedFlank, 8);
+}
+
+void PreviewToolpathGeometryTests::metalTemplate_preservesOrderedCornersAndSeparatesEdges()
+{
+  const auto &src = stadiumTemplateVertices();
+  const auto &logical = stadiumTemplateIndices();
+  const auto metal = previewExtrusionTemplateForUpload(QRhi::Metal);
+  QCOMPARE(metal.vertexBytes, quint32(31 * sizeof(PreviewTemplateVertex)));
+  QCOMPARE(metal.indexBytes, quint32(96 * sizeof(std::uint16_t)));
+  const auto count = metal.vertexBytes / sizeof(PreviewTemplateVertex);
+  std::array<bool, 31> used{};
+  for (size_t j = 0; j < logical.size(); ++j) {
+    const auto physical = metal.indices[j];
+    QVERIFY(physical < count);
+    QVERIFY(logical[j] < src.size());
+    used[physical] = true;
+    QCOMPARE(std::memcmp(&metal.vertices[physical], &src[logical[j]], sizeof(PreviewTemplateVertex)), 0);
+  }
+  QVERIFY(std::all_of(used.begin(), used.end(), [](bool value) { return value; }));
+
+  int edges = 0;
+  int both = 0;
+  for (size_t a = 0; a < logical.size(); a += 3) {
+    int neighbors = 0;
+    for (size_t b = 0; b < logical.size(); b += 3) {
+      if (a == b)
+        continue;
+      int common = 0;
+      int shared = 0;
+      for (size_t i = a; i < a + 3; ++i) {
+        for (size_t j = b; j < b + 3; ++j) {
+          common += logical[i] == logical[j];
+          shared += metal.indices[i] == metal.indices[j];
+        }
+      }
+      if (common != 2)
+        continue;
+      ++neighbors;
+      QVERIFY2(shared < 2, "a Metal triangle pair still shares a complete indexed edge");
+      if (a < b) {
+        ++edges;
+        both += shared == 0;
+      }
+    }
+    QCOMPARE(neighbors, 3);
+  }
+  QCOMPARE(edges, 48);
+  QCOMPARE(both, 6);
+  // The alternate 31-entry layout splits 42 single-end and 6 double-end edges.
+  // Verify the actual physical order, independently of the face-copy declaration.
+  constexpr std::array<std::uint16_t, 96> expected{{
+      0, 1, 24, 0, 9, 8, 1, 19, 25, 1, 10, 9,
+      19, 3, 11, 19, 26, 10, 3, 4, 27, 3, 12, 26,
+      20, 5, 28, 4, 13, 12, 5, 21, 14, 5, 29, 13,
+      6, 7, 22, 6, 15, 29, 7, 18, 8, 7, 23, 15,
+      30, 1, 18, 17, 23, 9, 16, 2, 1, 17, 24, 10,
+      30, 3, 2, 17, 25, 26, 16, 20, 3, 17, 11, 12,
+      30, 5, 4, 17, 27, 28, 16, 6, 5, 17, 13, 14,
+      30, 7, 21, 17, 29, 22, 16, 0, 7, 17, 15, 8,
+  }};
+  for (size_t j = 0; j < expected.size(); ++j)
+    QCOMPARE(metal.indices[j], expected[j]);
+  const QRhi::Implementation otherBackends[] = {
+      QRhi::Null, QRhi::Vulkan, QRhi::OpenGLES2, QRhi::D3D11,
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+      QRhi::D3D12,
+#endif
+  };
+  for (auto backend : otherBackends) {
+    const auto original = previewExtrusionTemplateForUpload(backend);
+    QCOMPARE(original.vertices, src.data());
+    QCOMPARE(original.indices, logical.data());
+    QCOMPARE(original.vertexBytes, quint32(432));
+    QCOMPARE(original.indexBytes, quint32(192));
+  }
+  const auto again = previewExtrusionTemplateForUpload(QRhi::Metal);
+  QCOMPARE(again.vertices, metal.vertices);
+  QCOMPARE(again.indices, metal.indices);
 }
 
 void PreviewToolpathGeometryTests::stadium_template_is_z_grounded()
@@ -476,7 +669,7 @@ void PreviewToolpathGeometryTests::ubo_updates_with_slider_drag_without_geometry
   // Structural guarantee: the UBO packer takes ONLY view state + slider
   // values + role mask -- no instance buffers, no span lists. Dragging the
   // layer slider or move slider therefore cannot rebuild anything on the
-  // CPU; it only rewrites the 1KB UBO. Verify the encoded range fields.
+  // CPU; it only rewrites the UBO. Verify the encoded range fields.
   PreviewViewState vs;
   vs.viewMode = PreviewVT_LineType;
   vs.moveCount = 900;
@@ -551,6 +744,187 @@ void PreviewToolpathGeometryTests::ubo_kind_mask_follows_visibility_flags()
   QCOMPARE(mask2 & (1u << 5), 0u);
 }
 
+void PreviewToolpathGeometryTests::toolPalette_preservesEveryToolAndVisibilityAcrossSnapshots()
+{
+  QStringList colors;
+  QMap<int, bool> visible;
+  for (int tool = 0; tool <= 254; ++tool)
+  {
+    colors.append(QColor(tool, 255 - tool, (tool * 79) % 256).name());
+    visible.insert(tool, (tool & 16) == 0);
+  }
+  colors[33].clear(); // A gap in the slot list must not renumber later tools.
+  visible[32] = false;
+  visible[254] = false;
+  PreviewViewState state;
+  state.viewMode = PreviewVT_Filament;
+  state.configureTools(colors, visible);
+  SceneRenderStore store;
+  auto package = std::make_shared<PreviewRenderPackage>();
+  package->segments = {
+      makeSeg(PreviewKindTravel, 0, 0, 0, 1, 1, .2f),
+      makeSeg(PreviewKindExtrude, 1, 1, .2f, 2, 1, .2f, .4f, .2f, 1, 1, 32),
+      makeSeg(PreviewKindExtrude, 2, 1, .4f, 3, 1, .4f, .4f, .2f, 2, 2, 32)};
+  package->moveCount = 3;
+  store.publishPreviewSnapshot(package, state);
+  const auto first = store.previewSnapshot();
+  QVERIFY(!previewCapVisible(*first, 2, 0, 2, {}));
+  const auto verify = [](const PreviewViewState &state, const QStringList &palette,
+                         const QMap<int, bool> &visibility) {
+    std::array<char, kPreviewUboBytes> raw{};
+    fillPreviewUbo(raw.data(), state, 0, 10, 42, {});
+    // PreviewBlock: 3 parameter vectors, 20 roles, 10 stops, extraParams, two line colors.
+    constexpr size_t toolOffset = (3 + 20 + 10 + 1 + 2) * 16;
+    QVERIFY(raw.size() >= toolOffset + 255 * 16);
+    for (int tool = 0; tool <= 254; ++tool)
+    {
+      std::array<float, 4> rgba;
+      std::memcpy(rgba.data(), raw.data() + toolOffset + tool * 16, sizeof(rgba));
+      const auto expected = PreviewStyle::effectiveExtruderColor(tool, palette);
+      QCOMPARE(rgba[0], expected.r);
+      QCOMPARE(rgba[1], expected.g);
+      QCOMPARE(rgba[2], expected.b);
+      QCOMPARE(rgba[3], visibility.value(tool, true) ? 1.f : 0.f);
+    }
+  };
+  verify(first->viewState, colors, visible);
+  state.currentMove = 2;
+  state.configureTools(colors, visible);
+  store.updatePreviewViewState(state);
+  QCOMPARE(&store.previewSnapshot()->viewState.toolColors(), &first->viewState.toolColors());
+  const auto initialColors = colors;
+  const auto initialVisibility = visible;
+  colors[16] = QStringLiteral("#f01149");
+  visible[32] = true;
+  visible[0] = false;
+  state.configureTools(colors, visible);
+  store.updatePreviewViewState(state);
+  QCOMPARE(store.previewSnapshot()->geometryRevision, first->geometryRevision);
+  QVERIFY(previewCapVisible(*store.previewSnapshot(), 2, 0, 2, {}));
+  QVERIFY(!previewCapVisible(*store.previewSnapshot(), 2, 2, 2, {}));
+  QVERIFY(!previewCapVisible(*store.previewSnapshot(), 2, 0, 2, {false}));
+  QVERIFY(!previewCapVisible(*store.previewSnapshot(), 1, 0, 2, {}));
+  QVERIFY(!previewCapVisible(*store.previewSnapshot(), 3, 0, 2, {}));
+  verify(store.previewSnapshot()->viewState, colors, visible);
+  verify(first->viewState, initialColors, initialVisibility);
+  state.configureTools({}, {});
+  verify(state, {}, {});
+}
+
+void PreviewToolpathGeometryTests::viewModel_scrubAndFilterOnlyChangeViewState()
+{
+  QStringList colors(255, QString{});
+  colors[0] = QStringLiteral("#103050");
+  colors[32] = QStringLiteral("#ff0831");
+  colors[254] = QStringLiteral("#09ee87");
+  const QByteArray input = "; filament_colour = " + colors.join(';').toUtf8()
+      + "\nM83\n;WIDTH:0.42\n;HEIGHT:0.20\nT32\nG1 Z0.2 F1800\nG1 X4 E1\n"
+        "T254\nG1 Z0.4\nG1 X8 E1\n;COLOR_CHANGE,T254,#1100ff\nG1 Z0.6\nG1 X12 E1\n";
+  QTemporaryFile file;
+  QVERIFY(file.open());
+  QCOMPARE(file.write(input), input.size());
+  file.close();
+  SceneRenderStore store;
+  PreviewViewModel preview(nullptr, nullptr);
+  preview.setSceneRenderStore(&store);
+  preview.setViewModeIndex(PreviewViewModel::VT_Filament);
+  QVERIFY(preview.loadGCodeForPreview(file.fileName()));
+  const auto first = store.previewSnapshot();
+  QVERIFY(first && first->package);
+  const auto &rgba = first->viewState.toolColors();
+  for (int tool : {0, 32, 254}) {
+    const auto &c = rgba[size_t(tool)];
+    QCOMPARE(QColor::fromRgbF(c[0], c[1], c[2]).name(), colors.at(tool));
+    QCOMPARE(c[3], 1.f);
+  }
+  preview.setLayerRange(0, 1);
+  preview.setCurrentMove(4);
+  QCOMPARE(&store.previewSnapshot()->viewState.toolColors(), &rgba);
+  preview.toggleExtruderVisibility(32);
+  preview.toggleExtruderVisibility(254);
+  const auto hidden = store.previewSnapshot();
+  QCOMPARE(hidden->geometryRevision, first->geometryRevision);
+  QCOMPARE(hidden->package.get(), first->package.get());
+  QCOMPARE(hidden->viewState.toolColors()[0][3], 1.f);
+  QCOMPARE(hidden->viewState.toolColors()[32][3], 0.f);
+  QCOMPARE(hidden->viewState.toolColors()[254][3], 0.f);
+  preview.toggleExtruderVisibility(254);
+  preview.setViewModeIndex(PreviewViewModel::VT_Summary);
+  QCOMPARE(store.previewSnapshot()->geometryRevision, first->geometryRevision);
+  QCOMPARE(store.previewSnapshot()->viewState.toolColors()[254][3], 1.f);
+  QCOMPARE(hidden->viewState.toolColors()[254][3], 0.f);
+}
+
+void PreviewToolpathGeometryTests::colorPrint_transmitsAllLayers_data()
+{
+  QTest::addColumn<int>("changes");
+  QTest::addColumn<bool>("options");
+  QTest::newRow("plain") << 0 << false;
+  QTest::newRow("option-only") << 0 << true;
+  for (int count : {1, 23, 24, 25, 300, 301})
+    QTest::newRow(qPrintable(QString::number(count))) << count << true;
+}
+
+void PreviewToolpathGeometryTests::colorPrint_transmitsAllLayers()
+{
+  QFETCH(int, changes);
+  QFETCH(bool, options);
+  ColorLayers layers;
+  layers.changes(changes, options);
+  const auto package = parsePlate(layers.gcode);
+  QVERIFY(package);
+  QCOMPARE(package->colorPrintBands.size(), changes);
+  QCOMPARE(package->layerCount, layers.expected.size());
+  const auto streams = buildGpuPreviewInstances(*package);
+  std::atomic_bool cancelled{false};
+  const auto upload = buildPreviewUpload(*package, cancelled);
+  const auto compareUpload = [](const auto &expected, const auto &packed) {
+    QCOMPARE(packed.count, expected.size());
+    QCOMPARE(packed.bytes, QByteArray::fromRawData(reinterpret_cast<const char *>(expected.data()),
+                                                  expected.size() * sizeof(expected.front())));
+    const auto layers = buildPreviewLayerRanges(expected);
+    QCOMPARE(packed.layers.size(), layers.size());
+    for (size_t i = 0; i < layers.size(); ++i) {
+      QCOMPARE(packed.layers[i].layer, layers[i].layer);
+      QCOMPARE(packed.layers[i].firstInstance, layers[i].firstInstance);
+      QCOMPARE(packed.layers[i].instanceCount, layers[i].instanceCount);
+    }
+  };
+  compareUpload(streams.extrusions, upload.extrusions);
+  compareUpload(streams.lines, upload.lines);
+  compareUpload(streams.markers, upload.markers);
+  cancelled = true;
+  QVERIFY(buildPreviewUpload(*package, cancelled).extrusions.bytes.isEmpty());
+  QCOMPARE(streams.extrusions.size(), size_t(package->layerCount));
+  QVERIFY(!streams.lines.empty());
+  const auto verify = [&](const auto &stream) {
+    for (const auto &instance : stream) {
+      const int layer = int(instance.layer);
+      QVERIFY(layer >= 0 && layer < layers.expected.size());
+      const int rgb = layers.expected[layer];
+      QCOMPARE(instance.extruderId, 0.f);
+      QCOMPARE(instance.colorPrint, rgb < 0 ? 0.f : -float(rgb + 1));
+    }
+  };
+  verify(streams.extrusions);
+  verify(streams.lines);
+  for (int mode : {PreviewVT_Filament, PreviewVT_Summary, PreviewVT_Tool}) {
+    PreviewPackOptions opt;
+    opt.viewMode = mode;
+    opt.configuredExtruderColors = {QStringLiteral("#a72490")};
+    const auto bytes = PreviewGeometryBuilder::packSegments(*package, opt).gcv1Data;
+    QCOMPARE(bytes.size(), 8 + package->layerCount * qsizetype(sizeof(PreviewPackedSegment)));
+    for (int i = 0; i < package->layerCount; ++i) {
+      PreviewPackedSegment cpu;
+      std::memcpy(&cpu, bytes.constData() + 8 + i * sizeof(cpu), sizeof(cpu));
+      QCOMPARE(cpu.layer, i);
+      const int rgb = layers.expected[i];
+      const auto expected = QColor::fromRgb(mode == PreviewVT_Tool || rgb < 0 ? 0xa72490 : rgb);
+      QCOMPARE(QColor::fromRgbF(cpu.r, cpu.g, cpu.b).rgb(), expected.rgb());
+    }
+  }
+}
+
 void PreviewToolpathGeometryTests::package_carries_ghost_shell_raft_offset()
 {
   // The shells raise by SlicingParameters::object_print_z_min (upstream
@@ -609,6 +983,362 @@ void PreviewToolpathGeometryTests::legacy_cpu_expansion_matches_gpu_template_gro
   QCOMPARE(tpl.size(), size_t(18));
   Q_UNUSED(ux);
   Q_UNUSED(uz);
+}
+
+void PreviewToolpathGeometryTests::gpuShaders_matchCpuColorsAndVisibility_data()
+{
+  QTest::addColumn<int>("changes");
+  QTest::newRow("pause-only") << 0;
+  for (int count : {1, 23, 24, 25, 300})
+    QTest::newRow(qPrintable(QString::number(count))) << count;
+  QTest::newRow("301-plus-two-on-T254") << 303;
+}
+
+void PreviewToolpathGeometryTests::gpuShaders_matchCpuColorsAndVisibility()
+{
+  QFETCH(int, changes);
+  ColorLayers layers;
+  const bool sameLayer = changes > 300;
+  if (changes == 0) {
+    layers.add(-1);
+    layers.add(0x404040, ";PAUSE_PRINT\n");
+    layers.add(-1);
+  } else {
+    layers.changes(sameLayer ? changes - 2 : changes, true);
+  }
+  for (int id : {15, 16, 31, 32, 63, 254}) {
+    layers.gcode += "T" + QByteArray::number(id) + "\n";
+    layers.add(-1);
+    layers.gcode += ";TYPE:Outer wall\nG1 X8 E1\nG1 X7 E1\n;TYPE:Inner wall\n"
+                    "M204 S600\nM205 X7\nM220 S75\n;WIPE_START\nG1 X9 F2400\n;WIPE_END\n"
+                    "G1 E-0.5 F1500\nG1 E0.5\nM204 S1200\nM205 X10\nM220 S100\n";
+  }
+  if (sameLayer) {
+    layers.add(0xffeedd, ";COLOR_CHANGE,T254,#012345\n;COLOR_CHANGE,T254,#FFEEDD\n");
+    layers.add(0x404040, ";CUSTOM_GCODE: M117 Test\n");
+    layers.add(0xffeedd);
+  }
+  const auto plateA = parsePlate(layers.gcode);
+  const auto plateB = parsePlate(layers.gcode.replace(";COLOR_CHANGE", ";NO_CHANGE")
+      .replace(";PAUSE_PRINT", ";NO_PAUSE").replace(";CUSTOM_GCODE", ";NO_CUSTOM"));
+  QVERIFY(plateA && plateB);
+  QCOMPARE(plateA->moveCount, plateB->moveCount);
+  QVERIFY(plateA->hasColorPrintBands());
+  QCOMPARE(plateA->colorPrintBands.size(), changes);
+  QVERIFY(!plateB->hasColorPrintBands());
+  // Verify literal values independently before comparing both live pipelines.
+  const auto original = buildGpuPreviewInstances(*plateA);
+  QVERIFY(!original.extrusions.empty());
+  for (const auto &bead : original.extrusions) {
+    QVERIFY(bead.layer >= 0 && int(bead.layer) < layers.expected.size());
+    const int rgb = layers.expected.at(int(bead.layer));
+    QCOMPARE(bead.colorPrint, rgb < 0 ? bead.extruderId : -float(rgb + 1));
+  }
+  plateA->plateResultKey = 7;
+  plateB->plateResultKey = 8;
+  for (const auto &plate : {plateA, plateB}) {
+    QCOMPARE(plate->layerCount, layers.expected.size());
+    for (int id : {0, 15, 16, 31, 32, 63, 254})
+      QVERIFY(plate->extruderUsedLength.contains(id));
+    for (int kind : {PreviewKindTravel, PreviewKindWipe, PreviewKindRetract,
+                     PreviewKindUnretract, PreviewKindSeam, PreviewKindToolChange})
+      QVERIFY(plate->kindCounts[size_t(kind)] > 0);
+
+    // Spread the parsed moves over disjoint four-pixel intervals. The probe
+    // changes only positions and marker sizes, preserving all color and filter inputs.
+    for (auto &s : plate->segments) {
+      s.x1 = float(4 * s.move) + (previewSegmentIsMarker(s) ? 2.f : 0.5f);
+      s.x2 = float(4 * s.move) + 3.5f;
+      s.y1 = s.y2 = 0.f;
+      s.z1 = s.z2 = 0.f;
+      if (previewSegmentIsMarker(s)) {
+        s.width = 4.f;
+        s.height = 0.5f;
+      }
+    }
+  }
+  auto package = plateA;
+  const QSize size(4 * package->moveCount, 9);
+  PreviewDevice device;
+  QVERIFY(device.rhi);
+  auto *rhi = device.rhi.get();
+  qInfo() << "Preview shader readback" << rhi->backendName() << rhi->driverInfo().deviceName;
+  PreviewGpuCache cache;
+  QVERIFY(device.submit(cache, package));
+  const auto *initialBuffer = cache.active()->extrusions.buffer.get();
+  std::unique_ptr<QRhiTexture> texture(rhi->newTexture(QRhiTexture::RGBA8, size, 1,
+      QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+  QVERIFY(texture->create());
+  std::unique_ptr<QRhiRenderPassDescriptor> pass;
+  std::unique_ptr<QRhiTextureRenderTarget> target(rhi->newTextureRenderTarget(
+      QRhiTextureRenderTargetDescription(QRhiColorAttachment(texture.get()))));
+  pass.reset(target->newCompatibleRenderPassDescriptor());
+  target->setRenderPassDescriptor(pass.get());
+  QVERIFY(target->create());
+
+  std::unique_ptr<QRhiBuffer> camera, uniform;
+  quint32 cameraBytes = 0, previewBytes = 0;
+  QVERIFY(device.context.ensureBuffer(camera, 256, cameraBytes, QRhiBuffer::UniformBuffer));
+  QVERIFY(device.context.ensureBuffer(uniform, kPreviewUboBytes, previewBytes, QRhiBuffer::UniformBuffer));
+  std::unique_ptr<QRhiShaderResourceBindings> srb(rhi->newShaderResourceBindings());
+  srb->setBindings({
+      QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, camera.get()),
+      QRhiShaderResourceBinding::uniformBuffer(1, QRhiShaderResourceBinding::VertexStage, uniform.get())});
+  QVERIFY(srb->create());
+
+  // Read vColor before lighting using the production unlit fragment shader.
+  // Each pair of template vertices samples one full instance as a line.
+  const std::array<PreviewTemplateVertex, 2> bead{{{0, 0, 1, 0, 1, 0}, {1, 0, 1, 0, 1, 0}}};
+  const std::array<PreviewTemplateVertex, 2> marker{{{-0.5f, 0, 0, 0, 1, 0}, {0.5f, 0, 0, 0, 1, 0}}};
+  const auto &line = previewLineTemplateT();
+  struct Probe {
+    QString shader;
+    QRhiVertexInputLayout layout;
+    PreviewGpuCache::Stream PreviewGpuCache::Entry::*stream;
+    const void *vertices;
+    quint32 bytes;
+    std::unique_ptr<QRhiBuffer> buffer;
+    std::unique_ptr<QRhiGraphicsPipeline> pipeline;
+  };
+  Probe probes[] = {
+      {QStringLiteral("gcode_instanced"), previewExtrusionInputLayout(), &PreviewGpuCache::Entry::extrusions,
+       bead.data(), sizeof(bead), {}, {}},
+      {QStringLiteral("gcode_lines"), previewLineInputLayout(), &PreviewGpuCache::Entry::lines,
+       line.data(), sizeof(line), {}, {}},
+      {QStringLiteral("gcode_markers"), previewMarkerInputLayout(), &PreviewGpuCache::Entry::markers,
+       marker.data(), sizeof(marker), {}, {}}};
+  const QShader fragment = device.context.loadShader(QStringLiteral(":/rhi_viewport/shaders/gcode_lines.frag.qsb"));
+  QVERIFY2(fragment.isValid(), "PreviewToolpathGeometryTests requires owzx_viewport_shaders");
+  for (auto &probe : probes) {
+    QVERIFY((cache.active()->*probe.stream).buffer);
+    quint32 bytes = 0;
+    QVERIFY(device.context.ensureBuffer(probe.buffer, probe.bytes, bytes, QRhiBuffer::VertexBuffer));
+    const auto vertex = device.context.loadShader(
+        QStringLiteral(":/rhi_viewport/shaders/%1.vert.qsb").arg(probe.shader));
+    QVERIFY(vertex.isValid());
+    probe.pipeline.reset(rhi->newGraphicsPipeline());
+    probe.pipeline->setTopology(QRhiGraphicsPipeline::Lines);
+    probe.pipeline->setShaderStages({{QRhiShaderStage::Vertex, vertex}, {QRhiShaderStage::Fragment, fragment}});
+    probe.pipeline->setShaderResourceBindings(srb.get());
+    probe.pipeline->setVertexInputLayout(probe.layout);
+    probe.pipeline->setRenderPassDescriptor(pass.get());
+    QVERIFY2(probe.pipeline->create(), qPrintable(probe.shader));
+  }
+  QMatrix4x4 mvp = rhi->clipSpaceCorrMatrix();
+  mvp.ortho(0.f, float(size.width()), -1.f, 1.f, -10.f, 10.f);
+  QMatrix4x4 view;
+  view.translate(0, 0, -5);
+  std::array<float, 64> cameraData{};
+  std::copy_n(mvp.constData(), 16, cameraData.data());
+  std::copy_n(view.constData(), 16, cameraData.data() + 20);
+
+  PreviewPackOptions opt;
+  opt.showTravelMoves = opt.showWipeMoves = opt.showRetractMoves = opt.showUnretractMoves = true;
+  for (int id = 0; id <= 254; ++id)
+    opt.configuredExtruderColors << QColor(id, 255 - id, (id * 73) % 256).name();
+  PreviewViewState state;
+  bool first = true;
+  const auto check = [&](int mode, int moveEnd) {
+    opt.viewMode = mode;
+    const auto cpu = PreviewGeometryBuilder::packSegments(*package, opt);
+    QVERIFY(cpu.gcv1Data.size() > 8);
+    state.viewMode = mode;
+    state.minValue = cpu.minValue;
+    state.maxValue = cpu.maxValue;
+    state.moveCount = package->moveCount;
+    state.fullColor = opt.fullColor;
+    state.currentTopLayer = opt.currentTopLayer;
+    state.dimPreviousLayers = opt.dimPreviousLayers;
+    state.showTravelMoves = opt.showTravelMoves;
+    state.showWipeMoves = opt.showWipeMoves;
+    state.showRetractMoves = opt.showRetractMoves;
+    state.showUnretractMoves = opt.showUnretractMoves;
+    state.showSeamMarks = opt.showSeamMarks;
+    state.showToolChanges = opt.showToolChanges;
+    state.configureTools(opt.configuredExtruderColors, opt.extruderVisibility);
+    std::array<char, kPreviewUboBytes> raw;
+    fillPreviewUbo(raw.data(), state, 0, package->layerCount - 1, moveEnd, {});
+
+    QRhiCommandBuffer *cb = nullptr;
+    QCOMPARE(rhi->beginOffscreenFrame(&cb), QRhi::FrameOpSuccess);
+    auto *updates = rhi->nextResourceUpdateBatch();
+    if (first) {
+      for (const auto &probe : probes)
+        updates->uploadStaticBuffer(probe.buffer.get(), 0, probe.bytes, probe.vertices);
+      first = false;
+    }
+    updates->updateDynamicBuffer(camera.get(), 0, sizeof(cameraData), cameraData.data());
+    updates->updateDynamicBuffer(uniform.get(), 0, quint32(raw.size()), raw.data());
+    cb->beginPass(target.get(), Qt::transparent, {1.f, 0}, updates);
+    for (const auto &probe : probes) {
+      cb->setGraphicsPipeline(probe.pipeline.get());
+      cb->setShaderResources(srb.get());
+      cb->setViewport({0, 0, float(size.width()), float(size.height())});
+      const auto &stream = cache.active()->*probe.stream;
+      const QRhiCommandBuffer::VertexInput inputs[] = {{probe.buffer.get(), 0}, {stream.buffer.get(), 0}};
+      cb->setVertexInput(0, 2, inputs);
+      cb->draw(2, stream.count);
+    }
+    QRhiReadbackResult result;
+    auto *reads = rhi->nextResourceUpdateBatch();
+    reads->readBackTexture(QRhiReadbackDescription(texture.get()), &result);
+    cb->endPass(reads);
+    QCOMPARE(rhi->endOffscreenFrame(), QRhi::FrameOpSuccess);
+    QCOMPARE(result.pixelSize, size);
+    QCOMPARE(result.data.size(), size.width() * size.height() * 4);
+    comparePreviewColors(result, cpu.gcv1Data, mode, package->moveCount, moveEnd);
+  };
+  for (int mode = 0; mode < PreviewVT_ModeCount; ++mode)
+    check(mode, package->moveCount);
+  package = plateB;
+  QVERIFY(device.submit(cache, package));
+  QVERIFY(!cache.activity().hit);
+  auto paletteA = opt.configuredExtruderColors;
+  opt.configuredExtruderColors[0] = QStringLiteral("#f025c0");
+  opt.configuredExtruderColors[254] = QStringLiteral("#08ff04");
+  check(PreviewVT_Filament, package->moveCount);
+  package = plateA;
+  QVERIFY(device.submit(cache, package));
+  QVERIFY(cache.activity().hit);
+  QCOMPARE(cache.activity().uploads, 0u);
+  QCOMPARE(cache.activity().builds, 0u);
+  opt.configuredExtruderColors = paletteA;
+  check(PreviewVT_Filament, package->moveCount);
+
+  opt.extruderVisibility = {{0, false}, {16, false}, {31, false}, {63, false}, {254, false}};
+  for (int mode : {PreviewVT_Filament, PreviewVT_Tool, PreviewVT_Summary})
+    check(mode, package->moveCount);
+  opt.configuredExtruderColors[32] = QStringLiteral("#0c14fe");
+  check(PreviewVT_Filament, package->moveCount);
+  opt.showTravelMoves = opt.showRetractMoves = opt.showToolChanges = false;
+  opt.extruderVisibility = {{32, false}};
+  check(PreviewVT_Filament, package->moveCount);
+  opt.showTravelMoves = opt.showRetractMoves = opt.showToolChanges = true;
+  opt.showWipeMoves = opt.showUnretractMoves = opt.showSeamMarks = false;
+  check(PreviewVT_Filament, package->moveCount);
+  opt.fullColor = false;
+  opt.currentMove = package->moveCount - 1;
+  opt.currentTopLayer = package->layerCount - 1;
+  check(PreviewVT_Summary, opt.currentMove);
+  opt.dimPreviousLayers = true;
+  check(PreviewVT_Tool, opt.currentMove);
+  QCOMPARE(cache.active()->extrusions.buffer.get(), initialBuffer);
+}
+
+void PreviewToolpathGeometryTests::metalPasses_preserveColorAndDepth()
+{
+  // Exercise exact boundaries and a fragmented mixed-stream tail everywhere.
+  PreviewPassBudget budget;
+  QCOMPARE(budget.take(62501, 96), 62500u);
+  QCOMPARE(budget.take(1, 2), 0u);
+  budget.restart();
+  QCOMPARE(budget.take(62499, 96), 62499u);
+  QCOMPARE(budget.take(15, 2), 15u);
+  QCOMPARE(budget.take(2, 36), 1u);
+  QCOMPARE(budget.take(1, 36), 0u);
+#ifdef Q_OS_MACOS
+  // A near red left half, a farther green full screen, then a blue back
+  // plane. If either intermediate color or depth is discarded the pixels
+  // fail. Use the same renderbuffer formats as the Quick auto target.
+  for (int generation = 0; generation < 2; ++generation) {
+    PreviewDevice dev;
+    auto *rhi = dev.rhi.get();
+    QVERIFY(rhi);
+    QCOMPARE(rhi->backend(), QRhi::Metal);
+    MetalPreviewPasses passes;
+    PreviewGpuCache::Entry entry;
+    entry.extrusions.count = 1'200'000;
+    entry.extrusions.layers = {{0, 0, 62'500}, {1, 62'500, 337'500}, {2, 400'000, 800'000}};
+    for (int side : {32, 64}) {
+      QSize size(side, side);
+      std::unique_ptr<QRhiTexture> output(rhi->newTexture(QRhiTexture::RGBA8, size, 1,
+          QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+      std::unique_ptr<QRhiRenderBuffer> color(rhi->newRenderBuffer(
+          QRhiRenderBuffer::Color, size, 4, {}, QRhiTexture::RGBA8));
+      std::unique_ptr<QRhiRenderBuffer> depth(rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, size, 4));
+      QVERIFY(output->create() && color->create() && depth->create());
+      QRhiColorAttachment attachment(color.get());
+      attachment.setResolveTexture(output.get());
+      std::unique_ptr<QRhiRenderPassDescriptor> rp;
+      std::unique_ptr<QRhiTextureRenderTarget> base(rhi->newTextureRenderTarget({attachment, depth.get()}));
+      rp.reset(base->newCompatibleRenderPassDescriptor());
+      base->setRenderPassDescriptor(rp.get());
+      QVERIFY(base->create());
+      QCOMPARE(base->sampleCount(), 4);
+      QCOMPARE(passes.prepare(rhi, base.get(), output.get(), depth.get(), &entry, 0, 0),
+               static_cast<QRhiRenderTarget *>(base.get()));
+      auto *target = passes.prepare(rhi, base.get(), output.get(), depth.get(), &entry, 0, 2);
+      QVERIFY(target && target != base.get());
+      QCOMPARE(target->sampleCount(), 4);
+      QCOMPARE(passes.prepare(rhi, base.get(), output.get(), depth.get(), &entry, 0, 1), target);
+      QVERIFY(passes.split());
+      QCOMPARE(passes.take(400000, 96), 62500u);
+      QCOMPARE(passes.prepare(rhi, base.get(), output.get(), depth.get(), &entry, 0, 2), target);
+      const float vertices[][7] = {
+        {-1,-1,.2f,1,0,0,1}, {3,-1,.2f,1,0,0,1}, {-1,3,.2f,1,0,0,1},
+        {-1,-1,.5f,0,1,0,1}, {3,-1,.5f,0,1,0,1}, {-1,3,.5f,0,1,0,1},
+        {-1,-1,.8f,0,0,1,1}, {3,-1,.8f,0,0,1,1}, {-1,3,.8f,0,0,1,1}
+      };
+      std::unique_ptr<QRhiBuffer> vb(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, sizeof(vertices)));
+      std::unique_ptr<QRhiBuffer> ub(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::UniformBuffer, 64));
+      QVERIFY(vb->create() && ub->create());
+      std::unique_ptr<QRhiShaderResourceBindings> srb(rhi->newShaderResourceBindings());
+      srb->setBindings({QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, ub.get())});
+      QVERIFY(srb->create());
+      QRhiVertexInputLayout layout;
+      layout.setBindings({{28}});
+      layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, 0},
+                            {0, 1, QRhiVertexInputAttribute::Float4, 12}});
+      std::unique_ptr<QRhiGraphicsPipeline> ps(rhi->newGraphicsPipeline());
+      ps->setSampleCount(4);
+      ps->setDepthTest(true);
+      ps->setDepthWrite(true);
+      ps->setDepthOp(QRhiGraphicsPipeline::Less);
+      ps->setShaderStages({
+        {QRhiShaderStage::Vertex, dev.context.loadShader(QStringLiteral(":/rhi_viewport/shaders/rhi_viewport.vert.qsb"))},
+        {QRhiShaderStage::Fragment, dev.context.loadShader(QStringLiteral(":/rhi_viewport/shaders/rhi_viewport.frag.qsb"))}});
+      ps->setShaderResourceBindings(srb.get());
+      ps->setVertexInputLayout(layout);
+      ps->setRenderPassDescriptor(rp.get());
+      QVERIFY(ps->create());
+      QRhiCommandBuffer *cb = nullptr;
+      QCOMPARE(rhi->beginOffscreenFrame(&cb), QRhi::FrameOpSuccess);
+      auto *updates = rhi->nextResourceUpdateBatch();
+      const QMatrix4x4 identity;
+      updates->uploadStaticBuffer(vb.get(), vertices);
+      updates->uploadStaticBuffer(ub.get(), identity.constData());
+      QRhiReadbackResult read;
+      const QRhiCommandBuffer::VertexInput binding(vb.get(), 0);
+      for (int i = 0; i < 20; ++i) {
+        if (i) target = passes.resume();
+        cb->beginPass(target, Qt::black, {1, 0}, i ? nullptr : updates);
+        cb->setGraphicsPipeline(ps.get());
+        cb->setShaderResources(srb.get());
+        cb->setViewport({0, 0, float(i ? side : side / 2), float(side)});
+        cb->setVertexInput(0, 1, &binding);
+        cb->draw(3, 1, 3 * qMin(i, 2));
+        const auto n = passes.take(1200000 - i * 62500, 96);
+        if (i != 19) {
+          cb->endPass();
+        } else {
+          auto *reads = rhi->nextResourceUpdateBatch();
+          reads->readBackTexture(QRhiReadbackDescription(output.get()), &read);
+          cb->endPass(reads);
+        }
+        QCOMPARE(n, i == 19 ? 12500u : 62500u);
+      }
+      QCOMPARE(rhi->endOffscreenFrame(), QRhi::FrameOpSuccess);
+      QCOMPARE(read.pixelSize, size);
+      QCOMPARE(read.data.size(), side * side * 4);
+      QImage img(reinterpret_cast<const uchar *>(read.data.constData()), side, side, QImage::Format_RGBA8888);
+      QCOMPARE(img.pixelColor(side / 4, side / 2), QColor(Qt::red));
+      QCOMPARE(img.pixelColor(side * 3 / 4, side / 2), QColor(Qt::green));
+      QCOMPARE(passes.prepare(rhi, base.get(), output.get(), depth.get(), nullptr, 0, 0),
+               static_cast<QRhiRenderTarget *>(base.get()));
+      QVERIFY(!passes.split());
+    }
+  }
+#endif
 }
 
 void PreviewToolpathGeometryTests::gpuCache_reusesThreeStreamsAcrossPlateSwitches()
@@ -745,6 +1475,96 @@ void PreviewToolpathGeometryTests::gpuCache_enforcesLruAndByteBudgets()
   QCOMPARE(oversized.residentBytes(), bytes);
   oversized.deactivate();
   QCOMPARE(oversized.residentBytes(), 0ULL);
+}
+
+void PreviewToolpathGeometryTests::gpuCache_stagingIsDeferredAndRequestBound()
+{
+  auto device = std::make_unique<PreviewDevice>();
+  QVERIFY(device->rhi);
+  PreviewGpuCache gpu;
+  const auto a = platePackage(7, 11, 10.f);
+  const auto b = platePackage(7, 11, 50.f);
+  // Identical numeric ids in two documents. The first batch must not
+  // synchronously build, enqueue or expose data from the abandoned A.
+  QVERIFY(!device->submitFrame(gpu, a));
+  QVERIFY(gpu.pending());
+  QVERIFY(!gpu.active());
+  QCOMPARE(gpu.activity().uploads, 0u);
+  QVERIFY(!device->submitFrame(gpu, b));
+  QVERIFY(gpu.pending());
+  std::array<QByteArray, 3> bytes;
+  QVERIFY(device->submit(gpu, b, &bytes));
+  QVERIFY(!gpu.pending());
+  QCOMPARE(gpu.active()->source.lock(), b);
+  QCOMPARE(gpu.activity().uploads, 3u);
+  QCOMPARE(gpu.entryCount(), 1u);
+  GpuToolpathInstance first;
+  QVERIFY(bytes[0].size() >= qsizetype(sizeof(first)));
+  std::memcpy(&first, bytes[0].constData(), sizeof(first));
+  QCOMPARE(first.x1, 50.f);
+
+  QVERIFY(!device->submitFrame(gpu, a));
+  gpu.deactivate();
+  QVERIFY(!gpu.pending());
+  QVERIFY(!gpu.active());
+  QVERIFY(!device->submitFrame(gpu, a));
+  gpu.releaseResources();
+  QVERIFY(!gpu.pending());
+  QCOMPARE(gpu.residentBytes(), 0ULL);
+  device.reset();
+  device = std::make_unique<PreviewDevice>();
+  std::array<QByteArray, 3> recovered;
+  QVERIFY(device->submit(gpu, b, &recovered));
+  QCOMPARE(gpu.activity().uploads, 3u);
+  for (size_t i = 0; i < bytes.size(); ++i)
+    QCOMPARE(recovered[i], bytes[i]);
+}
+
+void PreviewToolpathGeometryTests::gpuCache_ninePlateRotationAndOversizedJob()
+{
+  PreviewDevice device;
+  QVERIFY(device.rhi);
+  PreviewGpuCache cache;
+  std::array<std::shared_ptr<const PreviewRenderPackage>, 9> plates;
+  for (int i = 0; i < 9; ++i)
+    plates[i] = platePackage(i, quint64(i + 1), float(10 * i));
+  for (int round = 0; round < 2; ++round) {
+    for (const auto &plate : plates) {
+      QVERIFY(device.submit(cache, plate));
+      QVERIFY(!cache.activity().hit);
+      QCOMPARE(cache.active()->source.lock(), plate);
+      QCOMPARE(cache.activity().uploads, 3u);
+      QVERIFY(cache.entryCount() <= 8u);
+    }
+  }
+  QCOMPARE(cache.evictions(), 10ULL);
+  const auto one = cache.residentBytes() / 8;
+  auto large = std::make_shared<PreviewRenderPackage>();
+  large->plateResultKey = 10;
+  large->resultId = 11;
+  const int moves = qMax(4096, qEnvironmentVariableIntValue("OWZX_PREVIEW_STRESS_MOVES"));
+  large->segments.reserve(size_t(moves));
+  for (int i = 0; i < moves; ++i) {
+    const auto x = float(i % 100);
+    large->segments.push_back(makeSeg(PreviewKindExtrude, x, 0, .2f, x + 1, 0, .2f,
+                                      .4f, .2f, i / 1000, i));
+  }
+  large->moveCount = moves;
+  const quint64 payload = quint64(moves) * sizeof(GpuToolpathInstance);
+  PreviewGpuCache limited(payload > 256ULL * 1024 * 1024 ? 256ULL * 1024 * 1024 : one * 2);
+  QVERIFY(device.submit(limited, plates[0]));
+  QVERIFY(device.submit(limited, large));
+  QCOMPARE(limited.entryCount(), 1u);
+  QCOMPARE(limited.active()->extrusions.count, quint32(moves));
+  QCOMPARE(limited.gpuBytes(), payload);
+  QCOMPARE(limited.activity().uploadBytes, payload);
+  qInfo() << "oversized preview" << moves << "moves" << limited.gpuBytes() << "GPU bytes"
+          << limited.activity().buildUs << "build_us" << limited.activity().stagingUs << "staging_us"
+          << limited.activity().enqueueUs << "enqueue_us";
+  limited.deactivate();
+  QVERIFY(!limited.active());
+  QCOMPARE(limited.residentBytes(), 0ULL);
+  QCOMPARE(limited.entryCount(), 0u);
 }
 
 QTEST_MAIN(PreviewToolpathGeometryTests)

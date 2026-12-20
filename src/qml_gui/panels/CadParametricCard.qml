@@ -1,13 +1,12 @@
 import QtQuick
 pragma ComponentBehavior: Bound
-import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import OWzx
 
 // CadParametricCard.qml -- Interactive parametric CAD (build123d B-Rep) control
 // card embedded in ChatSidebar. Binds to Backend.cadParametricService and
-// Backend.editorViewModel.selectedObjectIndex so users can tweak AI-generated
+// Backend.editorViewModel.selectedSourceObjectIndex so users can tweak AI-generated
 // dimensions locally (zero LLM tokens), inspect 4 rendered views, and export STEP.
 Rectangle {
     id: root
@@ -15,22 +14,20 @@ Rectangle {
 
     readonly property var cadService: Backend ? Backend.cadParametricService : null
     readonly property var editorVm: Backend ? Backend.editorViewModel : null
-    readonly property int selectedIndex: editorVm ? Number(editorVm.selectedObjectIndex) : -1
+    readonly property int selectedIndex: editorVm ? Number(editorVm.selectedSourceObjectIndex) : -1
     readonly property bool isBusy: cadService ? Boolean(cadService.busy) : false
     readonly property string serviceError: cadService ? String(cadService.lastError || "") : ""
 
-    property int refreshTick: 0
     property bool expanded: true
     property bool showQuadViews: false
     property string exportStatusText: ""
-    property var pendingOverrides: ({})
+    property var pendingEdit: null
 
-    readonly property var recordInfo: {
-        void root.refreshTick
-        if (!root.cadService || Number(root.cadService.recordCount) <= 0)
-            return ({})
-        return root.cadService.activeRecordInfo(root.selectedIndex) || ({})
-    }
+    // A session belongs to one view of a record. A restore can reuse even
+    // the same CAD id and revision. Stamp the controls as well as the timer
+    // so a focus-out or release from a retired delegate cannot start an edit.
+    property var editSession: ({ generation: 0, record: {}, fields: [] })
+    readonly property var recordInfo: editSession.record
     readonly property string cadId: String(recordInfo.cadId || "")
     readonly property string modelName: String(recordInfo.name || "")
     readonly property int revision: Number(recordInfo.revision || 1)
@@ -60,13 +57,40 @@ Rectangle {
     border.width: 1
     border.color: root.isBusy ? Theme.accent : Theme.borderSubtle
 
-    function queueParamUpdate(paramName, newValue) {
-        if (!root.cadService || !root.hasActiveRecord)
+    Component.onCompleted: refreshRecord()
+    onSelectedIndexChanged: refreshRecord()
+
+    function refreshRecord() {
+        root.discardPendingEdit()
+        const record = root.cadService && root.cadService.recordCount > 0
+                       ? root.cadService.activeRecordInfo(root.selectedIndex) : {}
+        const generation = (root.editSession?.generation ?? 0) + 1
+        const fields = (record.paramSchema || []).map(field => ({ field, generation }))
+        root.editSession = { generation, record, fields }
+    }
+
+    function discardPendingEdit() {
+        if (!root.pendingEdit)
             return
-        let next = Object.assign({}, root.pendingOverrides)
+        debounceTimer.stop()
+        root.pendingEdit = null
+        cancellationNotice.restart()
+    }
+
+    function queueParamUpdate(generation, paramName, newValue) {
+        if (generation !== root.editSession.generation || !root.hasActiveRecord || root.isBusy)
+            return
+        cancellationNotice.stop()
+        const previous = root.pendingEdit
+        const next = previous ? Object.assign({}, previous.overrides) : {}
         next[paramName] = newValue
-        root.pendingOverrides = next
+        root.pendingEdit = { generation, cadId: root.cadId, overrides: next }
         debounceTimer.restart()
+    }
+
+    Timer {
+        id: cancellationNotice
+        interval: 3000
     }
 
     Timer {
@@ -74,24 +98,34 @@ Rectangle {
         interval: 180
         repeat: false
         onTriggered: {
-            if (!root.cadService || !root.hasActiveRecord)
-                return
-            const payload = root.pendingOverrides
-            root.pendingOverrides = ({})
-            if (Object.keys(payload).length > 0)
-                root.cadService.requestAsyncParamUpdate(root.cadId, payload)
+            const edit = root.pendingEdit
+            root.pendingEdit = null
+            if (edit && edit.generation === root.editSession.generation && root.cadService)
+                root.cadService.requestAsyncParamUpdate(edit.cadId, edit.overrides)
         }
     }
 
     Connections {
         target: root.cadService
-        function onRecordsChanged() { root.refreshTick += 1 }
-        function onRecordUpdated() { root.refreshTick += 1 }
+        function onRecordsChanged() { root.refreshRecord() }
+        function onBusyChanged() {
+            if (root.pendingEdit && root.cadService.busy)
+                root.refreshRecord()
+        }
+        function onRecordUpdated(cadId) {
+            if (cadId === root.cadId)
+                root.refreshRecord()
+        }
+        function onAsyncBuildFailed(cadId) {
+            if (cadId === root.cadId)
+                root.refreshRecord()
+        }
     }
 
     Connections {
         target: root.editorVm
-        function onSelectionChanged() { root.refreshTick += 1 }
+        function onSceneTopologyChanged() { root.refreshRecord() }
+        function onCurrentPlateIndexChanged() { root.refreshRecord() }
     }
 
     FileDialog {
@@ -121,8 +155,8 @@ Rectangle {
             spacing: Theme.spacingSM
 
             Rectangle {
-                width: 8
-                height: 8
+                implicitWidth: 8
+                implicitHeight: 8
                 radius: 4
                 color: root.isBusy
                        ? Theme.statusWarning
@@ -171,6 +205,8 @@ Rectangle {
                     text: {
                         if (root.isBusy)
                             return qsTr("正在本地重算 B-Rep 几何...")
+                        if (cancellationNotice.running)
+                            return qsTr("已取消未提交的参数修改")
                         let parts = []
                         if (root.dimensionsText.length > 0)
                             parts.push(root.dimensionsText)
@@ -263,20 +299,21 @@ Rectangle {
                 spacing: Theme.spacingSM
 
                 Repeater {
-                    model: root.paramSchema
+                    model: root.editSession.fields
                     delegate: ColumnLayout {
                         id: paramItem
                         required property int index
                         required property var modelData
 
-                        readonly property string pName: String(modelData.name || "")
-                        readonly property string pLabel: String(modelData.label || pName)
-                        readonly property string pType: String(modelData.type || "number")
-                        readonly property string pUnit: String(modelData.unit || "")
-                        readonly property real pMin: modelData.min !== undefined ? Number(modelData.min) : 0.1
-                        readonly property real pMax: modelData.max !== undefined ? Number(modelData.max) : Math.max(pMin + 10, Number(modelData.value || 10) * 2)
-                        readonly property real pStep: modelData.step !== undefined && Number(modelData.step) > 0
-                                                      ? Number(modelData.step)
+                        readonly property var field: modelData.field
+                        readonly property string pName: String(field.name || "")
+                        readonly property string pLabel: String(field.label || pName)
+                        readonly property string pType: String(field.type || "number")
+                        readonly property string pUnit: String(field.unit || "")
+                        readonly property real pMin: field.min !== undefined ? Number(field.min) : 0.1
+                        readonly property real pMax: field.max !== undefined ? Number(field.max) : Math.max(pMin + 10, Number(field.value || 10) * 2)
+                        readonly property real pStep: field.step !== undefined && Number(field.step) > 0
+                                                      ? Number(field.step)
                                                       : (pType === "integer" ? 1.0 : Math.max(0.1, (pMax - pMin) / 100.0))
 
                         Layout.fillWidth: true
@@ -316,13 +353,13 @@ Rectangle {
                             from: paramItem.pMin
                             to: paramItem.pMax
                             stepSize: paramItem.pStep
-                            value: Number(paramItem.modelData.value || paramItem.pMin)
+                            value: Number(paramItem.field.value ?? paramItem.pMin)
                             enabled: !root.isBusy
                             onMoved: {
                                 const outVal = paramItem.pType === "integer"
                                                ? Math.round(value)
                                                : Math.round(value * 1000) / 1000
-                                root.queueParamUpdate(paramItem.pName, outVal)
+                                root.queueParamUpdate(paramItem.modelData.generation, paramItem.pName, outVal)
                             }
                         }
 
@@ -342,9 +379,9 @@ Rectangle {
 
                             CxSwitch {
                                 objectName: "cadParamSwitch_" + paramItem.pName
-                                checked: Boolean(paramItem.modelData.value)
+                                checked: Boolean(paramItem.field.value)
                                 enabled: !root.isBusy
-                                onToggled: root.queueParamUpdate(paramItem.pName, checked)
+                                onToggled: root.queueParamUpdate(paramItem.modelData.generation, paramItem.pName, checked)
                             }
                         }
 
@@ -365,9 +402,15 @@ Rectangle {
                             CxTextField {
                                 objectName: "cadParamText_" + paramItem.pName
                                 Layout.fillWidth: true
-                                text: String(paramItem.modelData.value || "")
+                                text: String(paramItem.field.value || "")
                                 enabled: !root.isBusy
-                                onEditingFinished: root.queueParamUpdate(paramItem.pName, text)
+                                property bool edited: false
+                                onTextEdited: edited = true
+                                onEditingFinished: {
+                                    if (edited)
+                                        root.queueParamUpdate(paramItem.modelData.generation, paramItem.pName, text)
+                                    edited = false
+                                }
                             }
                         }
                     }
@@ -406,7 +449,10 @@ Rectangle {
                 cxStyle: CxButton.Style.Chip
                 compact: true
                 enabled: !root.isBusy && root.paramSchema.length > 0
-                onClicked: if (root.cadService) root.cadService.resetParamsToInitial(root.cadId)
+                onClicked: {
+                    root.discardPendingEdit()
+                    root.cadService.resetParamsToInitial(root.cadId)
+                }
             }
 
             CxButton {

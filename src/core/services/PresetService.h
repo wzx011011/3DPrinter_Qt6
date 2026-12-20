@@ -376,16 +376,24 @@ private:
   static QString safePresetFileName(const QString &name);
   /// <baseDir>/<category>/<name>.json
   static QString presetJsonFilePath(const QString &baseDir, int category, const QString &name);
+  // A user preset owns only the file and revision actually read or committed.
+  struct UserPresetFile {
+    QString path;
+    QString digest;
+  };
+  QHash<QString, UserPresetFile> m_userPresetFiles;
   struct PresetFileChange;
-  bool commitPresetFiles(const QString &root, const QList<PresetFileChange> &files);
-  bool recoverPresetBatch(const QString &root);
-  /// Write one preset as upstream-shaped user JSON (Config.cpp:1390-1433
-  /// save_to_json header + Preset::save type/inherits, Preset.cpp:498-536).
-  static bool writePresetJsonFile(const QString &baseDir, int category, const QString &name,
-                                  const QHash<QString, QVariant> &values, const QString &inherits,
-                                  const PresetMetadata &metadata);
-  bool writeUserPresetFile(int category, const QString &name, const QHash<QString, QVariant> &values) const;
-  bool removeUserPresetFile(int category, const QString &name) const;
+  bool readUserPresetFile(int category, const QString &name, QByteArray &bytes) const;
+  bool hasLoadedPresetChildren(const QString &name) const;
+  enum class PresetDiskCheck { Clear, Conflict, Unavailable };
+  PresetDiskCheck checkPresetDirectory(const QString &root, const QHash<QString, QString> &additions,
+                                      const QSet<QString> &retired) const;
+  bool validatePresetChanges(const QString &root, const QList<PresetFileChange> &files) const;
+  bool writeUserPresetFiles(QList<PresetFileChange> files);
+  bool commitPresetFiles(const QString &root, QList<PresetFileChange> files);
+  bool recoverPresetBatch(const QString &root, qsizetype published = -1);
+  PresetFileChange presetUpdate(const QString &name, const QHash<QString, QVariant> &values,
+                                const QString &inherits) const;
   /// Scan <userDir>/{printer,filament,process}/*.json and register each as a
   /// user preset ahead of the system presets (upstream load_user_presets).
   void loadUserPresets();

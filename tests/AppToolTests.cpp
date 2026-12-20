@@ -33,10 +33,12 @@
 #include "core/ai/AiCliAdapter.h"
 #include "core/ai/AppToolRegistry.h"
 #include "core/ai/McpHttpServer.h"
+#include "core/viewmodels/SettingsViewModel.h"
 #include "core/ai/NativeAiAgentRuntime.h"
 #include "core/ai/PhotoDiagnosisService.h"
 #include "core/debug/CrashHandlerWin.h"
 #include "core/services/CadParametricService.h"
+#include <libslic3r/TriangleMesh.hpp>
 #include "core/services/CadQuadViewRenderer.h"
 #include "core/services/CalibrationService.h"
 #include "core/services/PresetService.h"
@@ -49,6 +51,8 @@
 #include "core/viewmodels/CalibrationViewModel.h"
 #include "core/viewmodels/ConfigViewModel.h"
 #include "core/viewmodels/EditorViewModel.h"
+#include "core/viewmodels/ProjectViewModel.h"
+#include <QCryptographicHash>
 
 #include <memory>
 
@@ -135,6 +139,7 @@ class AppToolTests final : public QObject {
   void plateToolsRoundTrip();
   void sliceGatesRejectInvalidRequests();
   void mcpServerInitializeListAndCall();
+  void mcpApprovalAndPreferenceIsolation();
   void mcpServerAuthAndErrorRouting();
   // WYSIWYG (AI-tool-surface expansion): editing bridge, scoped options and
   // presets, plus the headless degradation contract for VM-backed tools.
@@ -143,6 +148,8 @@ class AppToolTests final : public QObject {
   void wysiwygGracefulDegradation();
   void calibrationHistoryToolsRoundTrip();
   void modelExportReportsDispatchAndActualResult();
+  void projectCommandsWithoutUiPreserveFilesAndState();
+  void modelExportsProtectInputsAndRespectSelection();
   // Phase F: Native C++ AI runtime (SSE streaming, in-process tool loop,
   // destructive permission gating, cancellation, AiViewModel delta merging).
   void anthropicSseParserReassemblesChunkedTextAndToolCalls();
@@ -706,6 +713,143 @@ void AppToolTests::mcpServerInitializeListAndCall() {
   QVERIFY(toolPayload.value(QStringLiteral("objectCount")).toInt() >= 1);
 }
 
+void AppToolTests::mcpApprovalAndPreferenceIsolation() {
+  ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
+  const QString secret = QStringLiteral("fixture-mcp-secret-71");
+  SettingsViewModel settings;
+  settings.setAiBaseUrl(QStringLiteral("https://model.invalid/?q=") + secret);
+  settings.setAiApiKey(secret);
+  settings.setProperty("privateSetting", secret);
+  QSettings().setValue("aiControl/token", secret);
+
+  struct Host final : OWzx::AppToolUiProvider {
+    bool switchPage(int) override { return false; }
+    bool toggleSidebar() override { return false; }
+    int currentPage() const override { return 0; }
+    int attempts = 0;
+    int commits = 0;
+    bool succeed = false;
+    QObject delivery;
+    void saveProject(const QString &path, ProjectDone done, OWzx::ToolCallGuard guard) override {
+      ++attempts;
+      QTimer::singleShot(0, &delivery, [this, path, done, guard] {
+        if (!guard())
+          return;
+        if (succeed)
+          ++commits;
+        done(succeed, path);
+      });
+    }
+  } ui;
+  OWzx::AppToolRegistry tools(project_.get(), slice_.get(), config_.get(), editor_.get(),
+                             &ui, nullptr, nullptr, &settings);
+  OWzx::McpHttpServer server(&tools);
+  QVERIFY(server.start(0, kTestToken));
+  const auto auth = "Bearer " + kTestToken.toUtf8();
+  QSignalSpy log(&server, &OWzx::McpHttpServer::requestLogged);
+  const auto call = [&](const QString &name, const QJsonObject &arguments) {
+    const auto request = jsonRpcRequest("tools/call", {{"name", name}, {"arguments", arguments}}, 902);
+    return httpPost(server.port(), "POST", "/mcp", QJsonDocument(request).toJson(), auth);
+  };
+  const auto check = [&](const HttpResult &reply, bool ok) {
+    QCOMPARE(reply.status, 200);
+    QVERIFY(!reply.body.contains(secret.toUtf8()));
+    const auto result = QJsonDocument::fromJson(reply.body).object().value("result").toObject();
+    QCOMPARE(result.value("isError"), QJsonValue(!ok));
+    const auto content = result.value("content").toArray();
+    QCOMPARE(content.size(), 1);
+    const auto text = content.first().toObject().value("text").toString();
+    QCOMPARE(QJsonDocument::fromJson(text.toUtf8()).object().value("ok"), QJsonValue(ok));
+  };
+  for (const QString &key : QStringList{"aiBaseUrl", "aiApiKey", "aiControlToken", "privateSetting", secret}) {
+    check(call("get_preference", {{"name", key}}), false);
+    check(call("set_preference", {{"name", key}, {"value", secret + "-attempt"}}), false);
+  }
+  QCOMPARE(settings.aiApiKey(), secret);
+  check(call("set_preference", {{"name", "units"}, {"value", "1"}}), true);
+  QCOMPARE(settings.units(), 1);
+  check(call("get_preference", {{"name", "units"}}), true);
+  check(call("reset_preferences", {{"confirmed", true}}), false);
+  QCOMPARE(settings.units(), 1);
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto target = directory.filePath("approval.3mf");
+  const QJsonObject args{{"path", target}};
+  check(call("save_project", args), false);
+  QCOMPARE(ui.attempts, 0);
+  auto *gate = tools.externalConfirmation();
+  QString lastId;
+  QString details;
+  bool approve = false;
+  bool stop = false;
+  bool hold = false;
+  connect(gate, &OWzx::McpToolConfirmation::requested, &server,
+          [&](const QString &id, const QString &, const QString &summary) {
+    QVERIFY(gate->claim(id, &server));
+    lastId = id;
+    details = summary;
+    if (hold)
+      return;
+    QTimer::singleShot(0, &server, [&, id] {
+      if (stop)
+        server.stop();
+      gate->answer(id, approve, &server);
+    });
+  });
+  check(call("save_project", args), false);
+  QVERIFY(details.contains(target));
+  QVERIFY(!lastId.isEmpty());
+  QCOMPARE(ui.attempts, 0);
+  approve = true;
+  check(call("save_project", args), false); // Terminal failure after approval.
+  QCOMPARE(ui.attempts, 1);
+  QCOMPARE(ui.commits, 0);
+  ui.succeed = true;
+  check(call("save_project", args), true);
+  QCOMPARE(ui.attempts, 2);
+  QCOMPARE(ui.commits, 1);
+  gate->answer(lastId, true, &server);
+  QCOMPARE(ui.attempts, 2);
+  // Hold a real outstanding socket. Neither transport cancellation nor
+  // closing the client may leave an executable approval behind.
+  hold = true;
+  QSignalSpy withdrawn(gate, &OWzx::McpToolConfirmation::withdrawn);
+  for (const bool notify : {false, true}) {
+    const auto previous = lastId;
+    const auto body = QJsonDocument(jsonRpcRequest("tools/call",
+        {{"name", "save_project"}, {"arguments", args}}, 903)).toJson();
+    QTcpSocket client;
+    client.connectToHost(QHostAddress::LocalHost, server.port());
+    QTRY_COMPARE(client.state(), QAbstractSocket::ConnectedState);
+    client.write("POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: " + auth
+                 + "\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+    QTRY_VERIFY(lastId != previous);
+    if (notify) {
+      const QJsonObject cancellation{{"jsonrpc", "2.0"}, {"method", "notifications/cancelled"},
+                                     {"params", QJsonObject{{"requestId", 903}}}};
+      QCOMPARE(httpPost(server.port(), "POST", "/mcp",
+                        QJsonDocument(cancellation).toJson(), auth).status, 202);
+    } else {
+      client.abort();
+    }
+    QTRY_COMPARE(withdrawn.size(), 1);
+    QCOMPARE(withdrawn.takeFirst().first().toString(), lastId);
+    gate->answer(lastId, true, &server);
+    QCOMPARE(ui.attempts, 2);
+  }
+  hold = false;
+  stop = true;
+  const auto aborted = call("save_project", args);
+  QVERIFY(aborted.body.isEmpty());
+  QVERIFY(!server.isActive());
+  QCOMPARE(ui.attempts, 2);
+  QVERIFY(!log.isEmpty());
+  for (const auto &row : log)
+    for (const auto &value : row)
+      QVERIFY(!value.toString().contains(secret));
+}
+
 void AppToolTests::mcpServerAuthAndErrorRouting() {
   OWzx::McpHttpServer server(registry_.get());
   QVERIFY(server.start(0, kTestToken));
@@ -881,18 +1025,234 @@ void AppToolTests::modelExportReportsDispatchAndActualResult() {
   const auto path = dir.filePath(QStringLiteral("模型 #1 %25.stl"));
   const auto pick = QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded);
   QSignalSpy completed(editor_.get(), &EditorViewModel::modelExportFinished);
-  const auto result = registry_->execute("export_model", {{"path", pick}, {"format", "stl"}});
-  QVERIFY2(result.ok, qPrintable(result.error));
-  QCOMPARE(result.data.value("path").toString(), path);
-  QVERIFY(result.data.value("accepted").toBool());
-  QVERIFY(result.data.value("pending").toBool());
-  QCOMPARE(result.data.value("exported"), QJsonValue(false));
-  QVERIFY(completed.isEmpty());
-  QVERIFY(!registry_->execute("export_model", {{"path", pick}, {"format", "stl"}}).ok);
+  const QJsonObject args{{"path", pick}, {"format", "stl"}};
+  QVERIFY(!registry_->execute("export_model", args).ok);
+  QList<OWzx::AppToolResult> results;
+  registry_->executeAsync("export_model", args, [&](auto r) { results.append(r); });
+  QVERIFY(editor_->exporting());
+  QVERIFY(results.isEmpty() && completed.isEmpty());
+  registry_->executeAsync("export_model", args, [&](auto r) { results.append(r); });
+  QCOMPARE(results.size(), 1);
+  QVERIFY(!results.takeFirst().ok);
   QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 30000);
   QVERIFY2(completed.first().first().toBool(), qPrintable(completed.first().last().toString()));
   QCOMPARE(completed.first().at(1).toString(), path);
+  QCOMPARE(results.size(), 1);
+  const auto result = results.first();
+  QVERIFY2(result.ok, qPrintable(result.error));
+  QCOMPARE(result.data.value("path").toString(), path);
+  QCOMPARE(result.data.value("exported"), QJsonValue(true));
+  QVERIFY(!result.data.value("pending").toBool());
   QVERIFY(QFileInfo(path).size() > 0);
+}
+
+void AppToolTests::projectCommandsWithoutUiPreserveFilesAndState() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const auto a = dir.filePath("A.3mf");
+  const auto b = dir.filePath("B.3mf");
+  ProjectService project;
+  ProjectService second;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  ProjectViewModel document;
+  document.setProjectService(&project);
+  OWzx::AppToolRegistry tools(&project, &slice, nullptr, &editor, nullptr, nullptr, nullptr, nullptr, &document);
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  QVERIFY(project.saveProjectAs(a));
+  document.openProject(a);
+  QVERIFY(second.addPrimitiveToPlate(2) >= 0);
+  QVERIFY(second.saveProjectAs(b));
+  QVERIFY(project.addPrimitiveToPlate(3) >= 0);
+  document.markDirty();
+  QTRY_VERIFY(document.isDirty());
+  const auto before = project.projectStateFingerprint();
+  const auto hash = [](const QString &path) {
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? QCryptographicHash::hash(f.readAll(), QCryptographicHash::Sha256)
+                                       : QByteArray{};
+  };
+  const auto originalA = hash(a);
+  const auto originalB = hash(b);
+  QVERIFY(!originalA.isEmpty() && !originalB.isEmpty() && originalA != originalB);
+  QList<OWzx::AppToolResult> results;
+  const auto collect = [&](auto r) { results.append(r); };
+  for (const auto &name : {"new_project", "open_project", "save_project", "export_model", "export_objects_stl"})
+    QVERIFY2(tools.requiresConfirmation(QString::fromLatin1(name), {}), name);
+  tools.executeAsync("open_project", {{"path", b}}, collect);
+  tools.executeAsync("save_project", {}, collect);
+  tools.executeAsync("save_project", {{"path", b}}, collect);
+  tools.executeAsync("new_project", {}, collect);
+  QCOMPARE(results.size(), 4);
+  for (const auto &r : std::as_const(results))
+    QVERIFY(!r.ok);
+  QCOMPARE(hash(a), originalA);
+  QCOMPARE(hash(b), originalB);
+  QCOMPARE(document.currentProjectPath(), a);
+  QVERIFY(document.isDirty());
+  QCOMPARE(project.projectStateFingerprint(), before);
+  QVERIFY(!project.loading() && !project.isSaving());
+}
+
+void AppToolTests::modelExportsProtectInputsAndRespectSelection() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  ProjectService scene;
+  SliceService slice(&scene);
+  EditorViewModel editor(&scene, &slice);
+  OWzx::AppToolRegistry tools(&scene, &slice, nullptr, &editor);
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.addPrimitiveToPlate(2));
+  QVERIFY(editor.selectSourceObject(0));
+  QCOMPARE(editor.selectedSourceObjectIndices().size(), 1);
+  const auto project = dir.filePath("source.3mf");
+  QVERIFY(scene.saveProjectAs(project));
+  const auto hash = [](const QString &path) {
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? QCryptographicHash::hash(f.readAll(), QCryptographicHash::Sha256)
+                                       : QByteArray{};
+  };
+  const auto original = hash(project);
+  QVERIFY(!original.isEmpty());
+  const auto stl = dir.filePath("selected.stl");
+  QList<OWzx::AppToolResult> results;
+  const auto collect = [&](auto r) { results.append(r); };
+  const auto submit = [&](const QString &path, const QString &format, bool selected) {
+    tools.executeAsync("export_model", {{"path", path}, {"format", format}, {"selectedOnly", selected}}, collect);
+  };
+  submit(project, "3mf", false);
+  submit(stl, "obj", false);
+  submit(dir.filePath("partial.3mf"), "3mf", true);
+  tools.executeAsync("export_objects_stl", {{"path", stl}, {"drcFormat", true}}, collect);
+  tools.executeAsync("export_model", {{"path", stl}, {"format", "stl"}, {"overwrite", true}}, collect);
+  QCOMPARE(results.size(), 5);
+  for (const auto &r : std::as_const(results))
+    QVERIFY(!r.ok);
+  results.clear();
+  QVERIFY(!QFileInfo::exists(stl));
+  QVERIFY(!QFileInfo::exists(dir.filePath("partial.3mf")));
+  submit(stl, "stl", true);
+  QVERIFY(results.isEmpty());
+  QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 30000);
+  QVERIFY(results.takeFirst().ok);
+  const auto mesh = hash(stl);
+  QVERIFY(!mesh.isEmpty());
+  ProjectService reopened;
+  QSignalSpy loaded(&reopened, &ProjectService::loadFinished);
+  QVERIFY(reopened.loadFile(stl));
+  QVERIFY(loaded.wait(30000));
+  QVERIFY(loaded.first().first().toBool());
+  QCOMPARE(reopened.modelCount(), 1);
+  QCOMPARE(reopened.objectTriangleCount(0), scene.objectTriangleCount(0));
+  QVERIFY(reopened.objectTriangleCount(0) != scene.objectTriangleCount(1));
+
+  SliceService importedSlice(&reopened);
+  EditorViewModel imported(&reopened, &importedSlice);
+  OWzx::AppToolRegistry importedTools(&reopened, &importedSlice, nullptr, &imported);
+  QCOMPARE(reopened.sourceFilePath(), stl);
+  importedTools.executeAsync("export_model", {{"path", stl}, {"format", "stl"}}, collect);
+  importedTools.executeAsync("export_objects_stl", {{"path", stl}}, collect);
+  QCOMPARE(results.size(), 2);
+  QVERIFY(!results.takeFirst().ok);
+  QVERIFY(!results.takeFirst().ok);
+  QCOMPARE(hash(stl), mesh);
+  const auto obj = dir.filePath("selected.obj");
+  bool active = true;
+  tools.executeAsync("export_model", {{"path", obj}, {"format", "obj"}, {"selectedOnly", true}},
+                     collect, [&] { return active; });
+  QVERIFY(editor.exporting());
+  active = false;
+  QTRY_VERIFY_WITH_TIMEOUT(!editor.exporting(), 30000);
+  QVERIFY(results.isEmpty() && !QFileInfo::exists(obj));
+  submit(dir.filePath("absent/out.obj"), "obj", false);
+  QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 30000);
+  QVERIFY(!results.takeFirst().ok);
+  submit(obj, "obj", true);
+  QVERIFY(results.isEmpty());
+  QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 30000);
+  QVERIFY(results.takeFirst().ok);
+  ProjectService one;
+  QSignalSpy parsed(&one, &ProjectService::loadFinished);
+  QVERIFY(one.loadFile(obj));
+  QVERIFY(parsed.wait(30000));
+  QVERIFY(parsed.first().first().toBool());
+  QCOMPARE(one.modelCount(), 1);
+  QCOMPARE(one.objectTriangleCount(0), scene.objectTriangleCount(0));
+
+  const auto separate = dir.filePath("separate");
+  QVERIFY(QDir().mkpath(separate));
+  for (int round = 1; round <= 2; ++round) {
+    tools.executeAsync("export_objects_stl", {{"path", separate}, {"separateFiles", true}}, collect);
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 30000);
+    const auto result = results.takeFirst();
+    QVERIFY2(result.ok, qPrintable(result.error));
+    const auto paths = result.data.value("paths").toArray();
+    QCOMPARE(paths.size(), 2);
+    for (const auto &path : paths)
+      QVERIFY(QFileInfo(path.toString()).size() > 0);
+    QCOMPARE(QDir(separate).entryList(QDir::Files).size(), 2 * round);
+  }
+  // The publisher must refuse a name claimed after dispatch, even when
+  // a completed private staging file is already waiting to be published.
+  for (const auto &format : {QStringLiteral("stl"), QStringLiteral("3mf")}) {
+    const auto raced = dir.filePath("raced." + format);
+    submit(raced, format, false);
+    QVERIFY(results.isEmpty());
+    QVERIFY(format == "stl" ? editor.exporting() : scene.isSaving());
+    QVERIFY(QFile::copy(format == "stl" ? stl : project, raced));
+    const auto protectedBytes = hash(raced);
+    QVERIFY(!protectedBytes.isEmpty());
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 30000);
+    const auto failed = results.takeFirst();
+    QVERIFY(!failed.ok && failed.data.value("paths").toArray().isEmpty());
+    QCOMPARE(hash(raced), protectedBytes);
+  }
+  // Partial batch failure reports only files that were really published.
+  const auto batch = dir.filePath("collide");
+  QVERIFY(QDir().mkpath(batch));
+  const auto input = QDir(batch).filePath(scene.objectNames().at(1) + ".stl");
+  tools.executeAsync("export_objects_stl", {{"path", batch}, {"separateFiles", true}}, collect);
+  QVERIFY(editor.exporting() && results.isEmpty());
+  QVERIFY(QFile::copy(stl, input));
+  QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 30000);
+  const auto partial = results.takeFirst();
+  QVERIFY(!partial.ok);
+  const auto paths = partial.data.value("paths").toArray();
+  QCOMPARE(paths.size(), 1);
+  QVERIFY(paths.first().toString() != input && QFileInfo(paths.first().toString()).size() > 0);
+  QCOMPARE(hash(input), mesh);
+
+  editor.clearObjectSelection();
+  submit(dir.filePath("empty.obj"), "obj", true);
+  QCOMPARE(results.size(), 1);
+  QVERIFY(!results.takeFirst().ok);
+  QVERIFY(!QFileInfo::exists(dir.filePath("empty.obj")));
+  const auto copy = dir.filePath("copy.3mf");
+  const auto identity = scene.projectStateFingerprint();
+  active = true;
+  tools.executeAsync("export_model", {{"path", copy}, {"format", "3mf"}}, collect, [&] { return active; });
+  QVERIFY(scene.isSaving());
+  active = false;
+  QTRY_VERIFY_WITH_TIMEOUT(!scene.isSaving(), 30000);
+  QVERIFY(!QFileInfo::exists(copy));
+  QVERIFY(results.isEmpty()); // cancelled transport must not receive a late success
+  submit(dir.filePath("absent/out.3mf"), "3mf", false);
+  QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 30000);
+  QVERIFY(!results.takeFirst().ok);
+  submit(copy, "3mf", false);
+  QVERIFY(results.isEmpty());
+  QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 30000);
+  const auto result = results.takeFirst();
+  QVERIFY(result.ok);
+  QCOMPARE(result.data.value("path").toString(), copy);
+  QCOMPARE(scene.currentProjectPath(), project);
+  QCOMPARE(scene.projectStateFingerprint(), identity);
+  QCOMPARE(hash(project), original);
+  QCOMPARE(hash(stl), mesh);
+  QVERIFY(reopened.loadProject(copy));
+  QVERIFY(loaded.wait(30000));
+  QVERIFY(loaded.last().first().toBool());
+  QCOMPARE(reopened.modelCount(), 2);
 }
 
 void AppToolTests::wysiwygGracefulDegradation() {
@@ -2874,7 +3234,24 @@ void AppToolTests::cadBuildTimelineReplayAndSafetyGuards() {
   QVERIFY(step1VolMm3 > step0VolMm3 + 500.0);
   QVERIFY(finalVolMm3 < step1VolMm3 - 100.0);
 
-  QVERIFY(qAbs(double(project_->objectVolume(objIdx)) - step0VolMm3) < 120.0);
+  // Scrubbing changes the actual viewport mesh, while the model stays
+  // ready for save, recovery, export, slicing and history capture.
+  const auto finishedMesh = project_->volumeMeshTriangleMesh(objIdx, 0);
+  QVERIFY(finishedMesh);
+  const auto renderVolume = [&]() -> double {
+    const auto scene = editor_->sceneRenderStore()->sceneSnapshot();
+    if (scene) {
+      for (const auto &batch : scene->batches)
+        if (batch.sourceObjectIndex == objIdx && batch.volumeIndex == 0
+            && batch.chunk && batch.chunk->sourceMesh)
+          return Slic3r::its_volume(*batch.chunk->sourceMesh);
+    }
+    return -1.;
+  };
+  cad_->selectTimelineStep(0);
+  QTRY_VERIFY_WITH_TIMEOUT(qAbs(renderVolume() - step0VolMm3) < 120.0, 5000);
+  QVERIFY(qAbs(double(project_->objectVolume(objIdx)) - finalVolMm3) < 120.0);
+  QCOMPARE(project_->volumeMeshTriangleMesh(objIdx, 0), finishedMesh);
 
   const int undoCountBefore = undo_->stack()->count();
   // Select step 1 -> updates mesh preview without pushing an Undo entry.
@@ -2882,17 +3259,22 @@ void AppToolTests::cadBuildTimelineReplayAndSafetyGuards() {
   QCOMPARE(cad_->timelinePlaying(), false);
   QCOMPARE(cad_->activeTimelineStep(), 1);
   QCOMPARE(cad_->activeTimelineTitle(), QStringLiteral("长出凸台"));
-  QVERIFY(qAbs(double(project_->objectVolume(objIdx)) - step1VolMm3) < 120.0);
+  QTRY_VERIFY_WITH_TIMEOUT(qAbs(renderVolume() - step1VolMm3) < 120.0, 5000);
+  QVERIFY(qAbs(double(project_->objectVolume(objIdx)) - finalVolMm3) < 120.0);
+  QCOMPARE(project_->volumeMeshTriangleMesh(objIdx, 0), finishedMesh);
   QCOMPARE(undo_->stack()->count(), undoCountBefore);
 
   // Select step 0 again, then verify ensureFinalGeometryActive() restores the exact final mesh.
   cad_->selectTimelineStep(0);
-  QVERIFY(qAbs(double(project_->objectVolume(objIdx)) - step0VolMm3) < 120.0);
+  QTRY_VERIFY_WITH_TIMEOUT(qAbs(renderVolume() - step0VolMm3) < 120.0, 5000);
+  QVERIFY(qAbs(double(project_->objectVolume(objIdx)) - finalVolMm3) < 120.0);
+  QCOMPARE(project_->volumeMeshTriangleMesh(objIdx, 0), finishedMesh);
   QCOMPARE(undo_->stack()->count(), undoCountBefore);
 
   cad_->ensureFinalGeometryActive();
   QCOMPARE(cad_->timelineVisible(), false);
   QCOMPARE(cad_->activeTimelineStep(), -1);
+  QVERIFY(qAbs(renderVolume() - finalVolMm3) < 120.0);
   QVERIFY(qAbs(double(project_->objectVolume(objIdx)) - finalVolMm3) < 120.0);
   QCOMPARE(undo_->stack()->count(), undoCountBefore);
 
@@ -2900,7 +3282,9 @@ void AppToolTests::cadBuildTimelineReplayAndSafetyGuards() {
   // the final mesh BEFORE capturing Undo's beforeMesh snapshot.
   cad_->startTimelineReplay(cadId, false);
   QCOMPARE(cad_->activeTimelineStep(), 0);
-  QVERIFY(qAbs(double(project_->objectVolume(objIdx)) - step0VolMm3) < 120.0);
+  QTRY_VERIFY_WITH_TIMEOUT(qAbs(renderVolume() - step0VolMm3) < 120.0, 5000);
+  QVERIFY(qAbs(double(project_->objectVolume(objIdx)) - finalVolMm3) < 120.0);
+  QCOMPARE(project_->volumeMeshTriangleMesh(objIdx, 0), finishedMesh);
 
   const OWzx::AppToolResult updated = registry_->execute(
       QStringLiteral("cad_update_params"),
@@ -5453,7 +5837,9 @@ void AppToolTests::sliceDoctorFailureBeforePreflightPublishes() {
   controller->startSliceStartPreflightForTest(project_->currentPlateIndex());
   QVERIFY(QMetaObject::invokeMethod(
       slice_.get(), "plateSliceFailed", Q_ARG(int, project_->currentPlateIndex()),
-      Q_ARG(QString, QStringLiteral("注入失败：首层无法生成"))));
+      Q_ARG(QString, QStringLiteral("注入失败：首层无法生成")),
+      Q_ARG(int, project_->platePrintIndex(project_->currentPlateIndex())),
+      Q_ARG(quint64, slice_->sliceGeneration())));
   QCOMPARE(published.count(), 0);
 
   // Landing the preflight into the failed cycle publishes the before-only
@@ -5510,7 +5896,9 @@ void AppToolTests::sliceDoctorBackfillsMissingPreSliceOnCompletion() {
 
   // Wipe the doctor's stored reports while idle (the slice result itself
   // stays): stale-state handling, and the pre-slice section is gone.
-  QVERIFY(QMetaObject::invokeMethod(slice_.get(), "sliceResultCleared"));
+  vm.resetSliceDoctorReports();
+  QCOMPARE(vm.sliceDoctorReports()->property("reportCount").toInt(), 0);
+  QCOMPARE(slice_->plateResultId(plate), resultId);
   QCOMPARE(published.count(), 1);
 
   // Replay the completion for the SAME result: the audit re-runs and the

@@ -1,28 +1,15 @@
 #include "GCodeExportService.h"
+#include "core/services/GCodePostProcessor.h"
 
 #include <QByteArray>
 #include <QDir>
 #include <QFile>
 #include <QObject>
-#include <QSaveFile>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
-#include "core/util/ExportFile.h"
-#include "core/services/GCodePostProcessor.h"
-#include "core/util/LocalPath.h"
 
 namespace OWzx
 {
-
-QString GCodeExportService::comparablePath(const QFileInfo &info)
-{
-  const QString path = info.exists() ? info.canonicalFilePath() : info.absoluteFilePath();
-#ifdef Q_OS_WIN
-  return QDir::cleanPath(path).toCaseFolded();
-#else
-  return QDir::cleanPath(path);
-#endif
-}
 
 QString GCodeExportService::sanitizeFileStem(const QString &stem)
 {
@@ -64,63 +51,51 @@ void GCodeExportService::logExportFailure(const QString &operation,
            reason.toUtf8().constData());
 }
 
-bool GCodeExportService::validateSingleExportPaths(const QString &sourcePath,
-                                                   const QString &targetPath,
-                                                   QString *sourceAbsOut,
-                                                   QString *targetAbsOut,
-                                                   qint64 *sourceBytesOut,
-                                                   QString *errorOut)
+bool GCodeExportService::prepareJob(GCodePlateExportJob &job, QString &error)
 {
-  const auto fail = [errorOut](const QString &msg) {
-    if (errorOut)
-      *errorOut = msg;
+  if (job.sourceAbs.isEmpty()) {
+    error = QObject::tr("No G-code to export; slice first");
     return false;
-  };
-
-  if (sourcePath.isEmpty())
-    return fail(QObject::tr("No G-code to export; slice first"));
-
-  const QFileInfo srcInfo(urlToLocalPath(sourcePath));
-  if (!srcInfo.exists() || !srcInfo.isFile())
-    return fail(QObject::tr("G-code source file does not exist"));
-  if (srcInfo.size() <= 0)
-    return fail(QObject::tr("G-code source file is empty"));
-
-  const QString cleanTarget = QDir::cleanPath(urlToLocalPath(targetPath).trimmed());
-  if (cleanTarget.isEmpty())
-    return fail(QObject::tr("Choose a G-code export path"));
-
-  QFileInfo targetInfo(cleanTarget);
-  if (targetInfo.exists() && targetInfo.isDir())
-    return fail(QObject::tr("G-code export target is a directory"));
-
-  QDir targetDir = targetInfo.absoluteDir();
-  if (!targetDir.exists() && !targetDir.mkpath(QStringLiteral(".")))
-    return fail(QObject::tr("Failed to create G-code export directory"));
-
-  targetInfo = QFileInfo(cleanTarget);
-  if (comparablePath(srcInfo) == comparablePath(targetInfo))
-    return fail(QObject::tr("Choose a different G-code export path"));
-
-  if (sourceAbsOut)
-    *sourceAbsOut = srcInfo.absoluteFilePath();
-  if (targetAbsOut)
-    *targetAbsOut = targetInfo.absoluteFilePath();
-  if (sourceBytesOut)
-    *sourceBytesOut = srcInfo.size();
+  }
+  const auto version = ExportDestination::fileVersion(job.sourceAbs);
+  if (version.size <= 0 || (job.sourceVersion.size >= 0 && !(job.sourceVersion == version))) {
+    error = version.size < 0 ? QObject::tr("G-code source file does not exist")
+          : version.size == 0 ? QObject::tr("G-code source file is empty")
+                              : QObject::tr("G-code export verification failed");
+    return false;
+  }
+  job.sourceVersion = version;
+  if (!job.protectedPaths.contains(job.sourceAbs))
+    job.protectedPaths.append(job.sourceAbs);
+  if (!ExportDestination::prepare(job.targetAbs, job.protectedPaths, job.replaceExisting, job.destination, error))
+    return false;
+  job.targetAbs = job.destination.path;
+  if (job.destination.parent.isEmpty()) {
+    const QDir dir = QFileInfo(job.targetAbs).absoluteDir();
+    if (!dir.mkpath(QStringLiteral(".")) || (job.destination.parent = dir.canonicalPath()).isEmpty()) {
+      error = QObject::tr("Failed to create G-code export directory");
+      return false;
+    }
+  }
   return true;
 }
 
 static GCodeExportCopyOutcome copyAtomic(
     const QString &sourceAbs,
-    const QString &targetAbs,
+    const ExportDestination &destination,
+    const SliceFileVersion &sourceVersion,
     qint64 totalBytes,
     const std::shared_ptr<std::atomic_bool> &cancelFlag,
     const std::function<void(int)> &onProgress,
-    bool replaceExisting = true)
+    const std::function<bool()> &canPublish = {})
 {
   GCodeExportCopyOutcome outcome;
-  outcome.finalPath = targetAbs;
+  outcome.finalPath = destination.path;
+  if (cancelFlag && cancelFlag->load()) {
+    outcome.cancelled = true;
+    outcome.error = QObject::tr("Export cancelled");
+    return outcome;
+  }
 
   QFile input(sourceAbs);
   if (!input.open(QIODevice::ReadOnly))
@@ -129,11 +104,8 @@ static GCodeExportCopyOutcome copyAtomic(
     return outcome;
   }
 
-  QSaveFile replacement(targetAbs);
-  QTemporaryFile fresh(QFileInfo(targetAbs).absoluteDir().filePath(QStringLiteral(".owzx-export-XXXXXX")));
-  QFileDevice &output = replaceExisting ? static_cast<QFileDevice &>(replacement)
-                                       : static_cast<QFileDevice &>(fresh);
-  if (!(replaceExisting ? replacement.open(QIODevice::WriteOnly) : fresh.open()))
+  QTemporaryFile output(QDir(destination.parent).filePath(QStringLiteral(".owzx-export-XXXXXX")));
+  if (destination.parent.isEmpty() || !output.open())
   {
     outcome.error = QObject::tr("Failed to open G-code export target");
     return outcome;
@@ -153,7 +125,7 @@ static GCodeExportCopyOutcome copyAtomic(
       return outcome;
     }
     const qint64 readBytes = input.read(buffer.data(), buffer.size());
-    if (readBytes < 0)
+    if (readBytes <= 0)
     {
       outcome.error = QObject::tr("Failed to read G-code source file");
       return outcome;
@@ -178,40 +150,33 @@ static GCodeExportCopyOutcome copyAtomic(
     }
   }
 
-  if (totalBytes > 0 && copiedBytes != totalBytes)
-  {
+  if (copiedBytes <= 0 || copiedBytes != totalBytes || input.error() != QFileDevice::NoError) {
     outcome.error = QObject::tr("G-code export byte count mismatch");
     return outcome;
   }
-
-  if (cancelFlag && cancelFlag->load()) {
+  if (!output.flush() || output.size() != copiedBytes) {
+    outcome.error = QObject::tr("Failed to write G-code export target");
+    return outcome;
+  }
+  const QString stagedPath = output.fileName();
+  output.close();
+  if (!(ExportDestination::fileVersion(sourceAbs) == sourceVersion)) {
+    outcome.error = QObject::tr("G-code export verification failed");
+    return outcome;
+  }
+  if ((canPublish && !canPublish()) || (cancelFlag && cancelFlag->load())) {
     outcome.cancelled = true;
     outcome.error = QObject::tr("Export cancelled");
     return outcome;
   }
-  // Only paths confirmed at preflight may replace an existing file.
-  bool committed = false;
-  if (replaceExisting) {
-    committed = replacement.commit();
-  } else if (fresh.flush()) {
-    fresh.close();
-    committed = publishNewExport(fresh, targetAbs);
-  }
-  if (!committed)
-  {
+  if (output.error() != QFileDevice::NoError
+      || !destination.publish(stagedPath, &outcome.finalVersion)) {
     outcome.error = QObject::tr("Failed to finalize G-code export");
     return outcome;
   }
-
-  const QFileInfo finalInfo(targetAbs);
-  if (!finalInfo.exists() || !finalInfo.isFile() || (totalBytes > 0 && finalInfo.size() != totalBytes))
-  {
-    outcome.error = QObject::tr("G-code export verification failed");
-    return outcome;
-  }
-
+  output.setAutoRemove(false);
   outcome.ok = true;
-  outcome.finalBytes = finalInfo.size();
+  outcome.finalBytes = copiedBytes;
   return outcome;
 }
 
@@ -222,7 +187,7 @@ GCodeExportCopyOutcome GCodeExportService::copyGcodeChunked(
     const std::function<void()> &onScripts)
 {
   if (job.postProcessScripts.isEmpty())
-    return copyAtomic(job.sourceAbs, job.targetAbs, totalBytes, cancelFlag, onProgress, job.replaceExisting);
+    return copyAtomic(job.sourceAbs, job.destination, job.sourceVersion, totalBytes, cancelFlag, onProgress, job.canPublish);
 
   // BackgroundSlicingProcess::finalize_gcode runs scripts on a disposable
   // copy. They may replace or delete their input, or fail after writing it.
@@ -235,14 +200,20 @@ GCodeExportCopyOutcome GCodeExportService::copyGcodeChunked(
   if (!staging.isValid())
     return fail(staging.errorString());
   const QString input = staging.filePath(QFileInfo(job.targetAbs).fileName());
-  const auto prepared = copyAtomic(job.sourceAbs, input, totalBytes, cancelFlag,
+  const ExportDestination scratchFile{input, QDir(staging.path()).canonicalPath(), {}};
+  const auto prepared = copyAtomic(job.sourceAbs, scratchFile, job.sourceVersion, totalBytes, cancelFlag,
                                    [&](int pct) { if (onProgress) onProgress(pct / 2); });
   if (!prepared.ok)
     return prepared;
   if (onScripts)
     onScripts();
   const auto scripts = GCodePostProcessor::runScripts(job.postProcessScripts, input,
-      job.postProcessEnv, QStringLiteral("File"), job.targetAbs);
+      job.postProcessEnv, QStringLiteral("File"), job.targetAbs, cancelFlag.get());
+  if (cancelFlag && cancelFlag->load()) {
+    auto cancelled = fail(QObject::tr("Export cancelled"));
+    cancelled.cancelled = true;
+    return cancelled;
+  }
   if (!scripts.ok)
     return fail(scripts.error.isEmpty() ? QObject::tr("Post-processing script failed") : scripts.error);
   const QFileInfo processed(input);
@@ -251,7 +222,7 @@ GCodeExportCopyOutcome GCodeExportService::copyGcodeChunked(
 
   // PostProcessor.cpp accepts a bare filename or an absolute destination
   // with an existing parent. A script may not silently replace another file.
-  QString target = job.targetAbs;
+  ExportDestination destination = job.destination;
   QFile sidecar(input + QStringLiteral(".output_name"));
   const QFileInfo sidecarInfo(sidecar);
   if (sidecarInfo.isSymLink() || (sidecarInfo.exists() && !sidecarInfo.isFile()))
@@ -266,20 +237,19 @@ GCodeExportCopyOutcome GCodeExportService::copyGcodeChunked(
     if (name.trimmed().isEmpty() || requested.fileName().isEmpty()
         || (requested.isRelative() && requested.fileName() != name))
       return fail(QObject::tr("Choose a G-code export path"));
-    target = requested.isAbsolute() ? name : QFileInfo(job.targetAbs).absoluteDir().filePath(name);
-    const QFileInfo destination(target);
-    const QString parent = destination.absoluteDir().canonicalPath();
-    const QString scratch = QDir(staging.path()).canonicalPath();
-    if (parent.isEmpty() || destination.isDir() || parent == scratch
-        || parent.startsWith(scratch + QLatin1Char('/')))
-      return fail(QObject::tr("Choose a G-code export path"));
-    if (comparablePath(destination) != comparablePath(QFileInfo(job.targetAbs))
-        && (destination.exists() || destination.isSymLink()))
-      return fail(QObject::tr("G-code export targets collide"));
+    const QString target = requested.isAbsolute() ? name : QFileInfo(job.targetAbs).absoluteDir().filePath(name);
+    if (target != job.targetAbs) {
+      QString error;
+      if (!ExportDestination::prepare(target, job.protectedPaths, false, destination, error))
+        return fail(error);
+      const QString scratch = QDir(staging.path()).canonicalPath();
+      if (destination.parent.isEmpty() || destination.parent == scratch
+          || destination.parent.startsWith(scratch + QLatin1Char('/')))
+        return fail(QObject::tr("Choose a G-code export path"));
+    }
   }
-  return copyAtomic(input, target, processed.size(), cancelFlag,
-                    [&](int pct) { if (onProgress) onProgress(50 + pct / 2); },
-                    job.replaceExisting && target == job.targetAbs);
+  return copyAtomic(input, destination, ExportDestination::fileVersion(input), processed.size(), cancelFlag,
+                    [&](int pct) { if (onProgress) onProgress(50 + pct / 2); }, job.canPublish);
 }
 
 GCodeBatchExportOutcome GCodeExportService::copyPlateBatchChunked(
@@ -293,7 +263,20 @@ GCodeBatchExportOutcome GCodeExportService::copyPlateBatchChunked(
 
   for (const GCodePlateExportJob &job : jobs)
   {
-    const qint64 sourceBytes = QFileInfo(job.sourceAbs).size();
+    GCodePlateExportJob prepared = job;
+    if (job.destination.path.isEmpty()) {
+      // Raw jobs from non-UI callers have no preflight approval. A missing
+      // source fails at its own position in the batch.
+      prepared.replaceExisting = false;
+      prepared.sourceVersion = ExportDestination::fileVersion(job.sourceAbs);
+      if (prepared.sourceVersion.size <= 0) {
+        batch.failureReason = QObject::tr("G-code source file does not exist");
+        batch.failureSource = job.sourceAbs;
+        batch.failureTarget = job.targetAbs;
+        break;
+      }
+      prepared.destination = {job.targetAbs, QFileInfo(job.targetAbs).absoluteDir().canonicalPath(), {}};
+    }
     const auto onFileProgress = [&onOverallProgress, doneJobs, totalJobs](int percent) {
       if (!onOverallProgress || totalJobs <= 0)
         return;
@@ -301,7 +284,7 @@ GCodeBatchExportOutcome GCodeExportService::copyPlateBatchChunked(
     };
 
     const GCodeExportCopyOutcome outcome =
-        copyGcodeChunked(job, sourceBytes, cancelFlag, onFileProgress);
+        copyGcodeChunked(prepared, prepared.sourceVersion.size, cancelFlag, onFileProgress);
     if (outcome.cancelled)
     {
       batch.cancelled = true;

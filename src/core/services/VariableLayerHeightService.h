@@ -47,7 +47,7 @@ public:
       int maxSamples = 256);
 
   static QVariantList bandsToVariantList(const QVector<VariableLayerHeightBand> &bands);
-  static double estimateLayerCount(const QVector<VariableLayerHeightBand> &bands);
+  static int estimateLayerCount(const Slic3r::ModelObject &obj, const Slic3r::SlicingParameters &params);
   static QColor colorForNormalized(float normalized);
 };
 

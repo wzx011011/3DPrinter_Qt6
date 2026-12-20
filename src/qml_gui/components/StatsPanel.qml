@@ -106,9 +106,13 @@ Item {
                 // Batch 3A: ghost-shell (un-sliced model outline) visibility,
                 // upstream GCodeViewer::Shells lit translucent at alpha 0.15.
                 ToggleRow {
+                    switchName: "previewShellsSwitch"
                     label: qsTr("显示外壳")
                     checked: root.previewVm ? root.previewVm.showShells : false
-                    onChanged: if (root.previewVm) root.previewVm.setShowShells(checked)
+                    onChanged: function(show) {
+                        if (root.previewVm)
+                            root.previewVm.setShowShells(show)
+                    }
                 }
 
                 ToggleRow {
@@ -120,6 +124,7 @@ Item {
                 // Collapsible detailed breakdown keeps the floating card compact
                 // like shotScreen/预览页.png while retaining all telemetry rows.
                 RowLayout {
+                    objectName: "previewStatsDetailsToggle"
                     Layout.fillWidth: true
                     Layout.topMargin: 2
                     spacing: 4
@@ -226,8 +231,41 @@ Item {
                     }
                 }
 
+                Repeater {
+                    model: root.previewVm?.mixedRecipeRows || []
+                    delegate: RowLayout {
+                        id: mix
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Rectangle {
+                            implicitWidth: 26
+                            implicitHeight: 26
+                            radius: Theme.radiusSM
+                            border.color: Theme.borderDefault
+                            color: mix.modelData.color
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("配方 %1 · 预测色 %2").arg(mix.modelData.slot).arg(mix.modelData.color)
+                                  + "\n" + mix.modelData.tools
+                            font.pixelSize: Theme.fontSizeSM
+                            color: Theme.textPrimary
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+                CxButton {
+                    visible: !!root.previewVm?.mixedRecipeRows?.length
+                    objectName: "mixedPhysicalPaths"
+                    text: qsTr("查看实体耗材路径")
+                    compact: true
+                    cxStyle: CxButton.Style.Secondary
+                    onClicked: root.previewVm.setViewModeIndex(1)
+                }
+
                 Label {
-                    visible: root.previewVm && root.previewVm.extruderCount() > 0
+                    objectName: "previewUsageHeading"
+                    visible: usageRows.count > 0
                     text: qsTr("耗材用量")
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontSizeSM
@@ -236,48 +274,71 @@ Item {
                 }
 
                 Repeater {
-                    model: root.previewVm ? root.previewVm.extruderCount() : 0
-                    delegate: RowLayout {
+                    id: usageRows
+                    model: root.previewVm ? root.previewVm.extruderVisibilities : []
+                    delegate: ColumnLayout {
                         id: extruderRow
-                        required property int index
+                        required property var modelData
+                        objectName: "previewUsageTool" + modelData.extruderId
                         Layout.fillWidth: true
-                        spacing: 6
-                        visible: root.previewVm && root.previewVm.extruderUsedLength(extruderRow.index) > 0.001
+                        spacing: Theme.spacingXS
 
-                        Rectangle {
-                            Layout.preferredWidth: 10
-                            Layout.preferredHeight: 10
-                            radius: Theme.radiusXS
-                            color: root.previewVm ? root.previewVm.extruderColor(extruderRow.index) : Theme.accent
-                        }
-                        Label {
+                        RowLayout {
                             Layout.fillWidth: true
-                            text: qsTr("挤出机 %1").arg(extruderRow.index + 1)
-                            color: Theme.textPrimary
-                            font.pixelSize: Theme.fontSizeSM
-                            elide: Text.ElideRight
+                            spacing: 6
+                            Rectangle {
+                                objectName: "usageSwatch"
+                                Layout.preferredWidth: 10
+                                Layout.preferredHeight: 10
+                                radius: Theme.radiusXS
+                                color: extruderRow.modelData.color
+                            }
+                            Label {
+                                objectName: "usageLabel"
+                                Layout.fillWidth: true
+                                text: qsTr("挤出机 %1").arg(extruderRow.modelData.extruderId + 1)
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSizeSM
+                                elide: Text.ElideRight
+                            }
+                            // U12: selectable value cells (read-only TextEdit).
+                            TextEdit {
+                                objectName: "usageLength"
+                                text: extruderRow.modelData.lengthText
+                                readOnly: true
+                                selectByMouse: true
+                                color: Theme.textPrimary
+                                selectionColor: Theme.selectionColor
+                                selectedTextColor: Theme.selectionText
+                                font.pixelSize: Theme.fontSizeXS
+                                font.family: Theme.fontMono
+                                wrapMode: TextEdit.NoWrap
+                            }
+                            TextEdit {
+                                objectName: "usageWeight"
+                                text: extruderRow.modelData.weightText
+                                readOnly: true
+                                selectByMouse: true
+                                color: Theme.textSecondary
+                                selectionColor: Theme.selectionColor
+                                selectedTextColor: Theme.selectionText
+                                font.pixelSize: Theme.fontSizeXS
+                                wrapMode: TextEdit.NoWrap
+                            }
                         }
-                        // U12: selectable value cells (read-only TextEdit).
-                        TextEdit {
-                            text: root.previewVm ? root.previewVm.extruderUsedLength(extruderRow.index).toFixed(2) + " m" : "0.00 m"
-                            readOnly: true
-                            selectByMouse: true
-                            color: Theme.textPrimary
-                            selectionColor: Theme.selectionColor
-                            selectedTextColor: Theme.selectionText
-                            font.pixelSize: Theme.fontSizeXS
-                            font.family: Theme.fontMono
-                            wrapMode: TextEdit.NoWrap
-                        }
-                        TextEdit {
-                            text: root.previewVm ? root.previewVm.extruderUsedWeight(extruderRow.index).toFixed(1) + " g" : "0.0 g"
-                            readOnly: true
-                            selectByMouse: true
+                        Text {
+                            readonly property var usage: extruderRow.modelData
+                            objectName: "usageBreakdown"
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: qsTr("模型 %1 g · 支撑 %2 g · 冲刷 %3 g · 擦料塔 %4 g")
+                                .arg(usage.modelG.toFixed(2)).arg(usage.supportG.toFixed(2))
+                                .arg(usage.flushG.toFixed(2)).arg(usage.towerG.toFixed(2))
+                                + "\n" + qsTr("换入 %1 次 · 运动 %2 s · 材料费 %3")
+                                .arg(usage.changes).arg(Math.round(usage.motionSeconds))
+                                .arg(usage.materialCost.toFixed(2))
                             color: Theme.textSecondary
-                            selectionColor: Theme.selectionColor
-                            selectedTextColor: Theme.selectionText
                             font.pixelSize: Theme.fontSizeXS
-                            wrapMode: TextEdit.NoWrap
                         }
                     }
                 }
@@ -336,7 +397,7 @@ Item {
                 }
 
                 Label {
-                    visible: root.previewVm && root.previewVm.layerTimeCount() > 0
+                    visible: root.previewVm && root.previewVm.layerTimeSampleCount > 0
                     text: qsTr("层时间分布")
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontSizeSM
@@ -345,25 +406,26 @@ Item {
                 }
 
                 StatRow {
-                    visible: root.previewVm && root.previewVm.layerTimeCount() > 0
+                    visible: root.previewVm && root.previewVm.layerTimeSampleCount > 0
+                    objectName: "previewCurrentLayerTime"
                     label: qsTr("当前层耗时")
                     value: {
-                        if (!root.previewVm || root.previewVm.layerTimeCount() <= 0)
+                        if (!root.previewVm || root.previewVm.layerTimeSampleCount <= 0)
                             return "--"
                         const idx = Math.max(0, Math.min(root.previewVm.currentLayerMax,
-                                                         root.previewVm.layerTimeCount() - 1))
+                                                         root.previewVm.layerTimeSampleCount - 1))
                         return root.previewVm.layerTimeAt(idx).toFixed(1) + "s"
                     }
                 }
 
                 StatRow {
-                    visible: root.previewVm && root.previewVm.layerTimeCount() > 0
+                    visible: root.previewVm && root.previewVm.layerTimeSampleCount > 0
                     label: qsTr("累计耗时")
                     value: {
-                        if (!root.previewVm || root.previewVm.layerTimeCount() <= 0)
+                        if (!root.previewVm || root.previewVm.layerTimeSampleCount <= 0)
                             return "--"
                         const idx = Math.max(0, Math.min(root.previewVm.currentLayerMax,
-                                                         root.previewVm.layerTimeCount() - 1))
+                                                         root.previewVm.layerTimeSampleCount - 1))
                         return root.previewVm.layerTimeLabel(idx)
                     }
                 }
@@ -371,16 +433,28 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
-                    visible: root.previewVm && root.previewVm.layerTimeCount() > 1
+                    visible: root.previewVm && root.previewVm.layerTimeSampleCount > 1
 
-                    StatPill { label: qsTr("最短"); value: root.previewVm ? root.previewVm.minLayerTime().toFixed(1) + "s" : "--" }
-                    StatPill { label: qsTr("平均"); value: root.previewVm ? root.previewVm.avgLayerTime().toFixed(1) + "s" : "--" }
-                    StatPill { label: qsTr("最长"); value: root.previewVm ? root.previewVm.maxLayerTime().toFixed(1) + "s" : "--" }
+                    StatPill {
+                        label: qsTr("最短")
+                        value: root.previewVm && root.previewVm.layerTimeSampleCount > 1
+                               ? root.previewVm.minLayerTime().toFixed(1) + "s" : "--"
+                    }
+                    StatPill {
+                        label: qsTr("平均")
+                        value: root.previewVm && root.previewVm.layerTimeSampleCount > 1
+                               ? root.previewVm.avgLayerTime().toFixed(1) + "s" : "--"
+                    }
+                    StatPill {
+                        label: qsTr("最长")
+                        value: root.previewVm && root.previewVm.layerTimeSampleCount > 1
+                               ? root.previewVm.maxLayerTime().toFixed(1) + "s" : "--"
+                    }
                 }
 
                 Rectangle {
                     id: layerTimeChartCard
-                    visible: root.previewVm && root.previewVm.layerTimeCount() > 1
+                    visible: root.previewVm && root.previewVm.layerTimeSampleCount > 1
                     Layout.fillWidth: true
                     Layout.preferredHeight: 68
                     radius: Theme.radiusSM
@@ -397,7 +471,7 @@ Item {
                         Connections {
                             target: root.previewVm ? root.previewVm : null
                             function onLayerRangeChanged() { layerTimeCanvas.requestPaint() }
-                            function onStatisticsAndLegendChanged() { layerTimeCanvas.requestPaint() }
+                            function onLayerTimesChanged() { layerTimeCanvas.requestPaint() }
                         }
                         Component.onCompleted: requestPaint()
                         onWidthChanged: requestPaint()
@@ -408,7 +482,7 @@ Item {
                             ctx.clearRect(0, 0, width, height)
                             if (!root.previewVm)
                                 return
-                            const count = root.previewVm.layerTimeCount()
+                            const count = root.previewVm.layerTimeSampleCount
                             const maxT = root.previewVm.maxLayerTime()
                             if (count <= 0 || maxT <= 0 || width <= 2 || height <= 2)
                                 return
@@ -455,9 +529,9 @@ Item {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         readonly property int hoveredLayer: {
-                            if (!root.previewVm || root.previewVm.layerTimeCount() <= 0 || width <= 0)
+                            if (!root.previewVm || root.previewVm.layerTimeSampleCount <= 0 || width <= 0)
                                 return -1
-                            const count = root.previewVm.layerTimeCount()
+                            const count = root.previewVm.layerTimeSampleCount
                             return Math.max(0, Math.min(count - 1, Math.floor((mouseX / width) * count)))
                         }
                         onClicked: {
@@ -469,7 +543,7 @@ Item {
                         ToolTip.visible: containsMouse && hoveredLayer >= 0
                         ToolTip.delay: 200
                         ToolTip.text: {
-                            if (!root.previewVm || hoveredLayer < 0)
+                            if (!root.previewVm || hoveredLayer < 0 || hoveredLayer >= root.previewVm.layerTimeSampleCount)
                                 return ""
                             return qsTr("第 %1 层: %2s (累计 %3)")
                                 .arg(hoveredLayer + 1)
@@ -485,6 +559,7 @@ Item {
 
     component ToggleRow: RowLayout {
         id: toggleRoot
+        property string switchName: ""
         property string label: ""
         property bool checked: false
         signal changed(bool checked)
@@ -500,8 +575,10 @@ Item {
             elide: Text.ElideRight
         }
         CxSwitch {
+            id: optionSwitch
+            objectName: toggleRoot.switchName
             checked: toggleRoot.checked
-            onToggled: toggleRoot.changed(checked)
+            onToggled: toggleRoot.changed(optionSwitch.checked)
         }
     }
 

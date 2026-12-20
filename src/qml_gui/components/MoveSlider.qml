@@ -16,7 +16,6 @@ Item {
     required property var previewVm
 
     readonly property int totalMoves: root.previewVm ? root.previewVm.moveCount : 0
-    readonly property int toolChangeCount: root.previewVm ? root.previewVm.toolChangePositionCount() : 0
     // Scrub window (inclusive move indices). Guarded reads keep the shell
     // test mocks (which carry only a subset of the VM API) loadable.
     readonly property int windowStart: root.previewVm && root.previewVm.moveWindowStart !== undefined
@@ -25,9 +24,21 @@ Item {
                                      ? Math.max(root.windowStart, root.previewVm.moveWindowEnd) : 0
     readonly property int windowSpan: Math.max(1, root.windowEnd - root.windowStart)
 
-    RowLayout {
+    // Reserve a usable scrub track before fitting all ten controls on one row.
+    readonly property real singleRowWidth: prevMajorMoveButton.preferredWidth + prevMoveButton.preferredWidth
+        + nextMoveButton.preferredWidth + nextMajorMoveButton.preferredWidth
+        + playPauseButton.implicitWidth + speedCombo.implicitWidth + 9 * controls.columnSpacing
+        + currentTimeLabel.Layout.minimumWidth + totalTimeLabel.Layout.minimumWidth
+        + moveLabel.Layout.minimumWidth + 3 * prevMoveButton.preferredWidth
+    readonly property bool compactRows: width < singleRowWidth
+    implicitHeight: controls.implicitHeight
+
+    GridLayout {
+        id: controls
         anchors.fill: parent
-        spacing: 6
+        columns: root.compactRows ? 5 : 10
+        columnSpacing: 6
+        rowSpacing: Theme.spacingXS
 
         CxStepButton {
             id: prevMajorMoveButton
@@ -108,7 +119,9 @@ Item {
                 anchors.right: parent.right
                 anchors.top: parent.top
                 height: 6
-                anchors.topMargin: Theme.insetLG
+                // Leave the scrubber's opaque selection track unobstructed.
+                anchors.topMargin: Theme.spacingXS
+                visible: changeStripes.count > 0
 
                 Rectangle {
                     anchors.fill: parent
@@ -120,24 +133,23 @@ Item {
                 // SetSelectionSpan marks the layer-window span of the moves
                 // slider). Stripes fully outside the window hide.
                 Repeater {
-                    model: root.toolChangeCount
+                    id: changeStripes
+                    model: root.previewVm ? root.previewVm.toolChangeBands : null
                     delegate: Rectangle {
                         required property int index
-                        readonly property int tickPos: root.previewVm ? root.previewVm.toolChangePositionAt(index) : 0
-                        readonly property int nextPos: root.previewVm && index + 1 < root.toolChangeCount
-                            ? root.previewVm.toolChangePositionAt(index + 1)
-                            : root.totalMoves
-                        readonly property int clampedStart: Math.max(root.windowStart, Math.min(tickPos, root.windowEnd))
-                        readonly property int clampedEnd: Math.max(root.windowStart, Math.min(nextPos, root.windowEnd))
+                        required property int startMove
+                        required property int endMove
+                        required property int extruderId
+                        required property string toolColor
+                        objectName: "previewMoveBand" + index
+                        readonly property int clampedStart: Math.max(root.windowStart, Math.min(startMove, root.windowEnd))
+                        readonly property int clampedEnd: Math.max(root.windowStart, Math.min(endMove, root.windowEnd))
                         visible: root.totalMoves > 0 && clampedEnd > clampedStart
                         x: (clampedStart - root.windowStart) / root.windowSpan * toolBand.width
                         width: (clampedEnd - clampedStart) / root.windowSpan * toolBand.width
                         height: toolBand.height
                         radius: Theme.radiusSM
-                        color: root.previewVm
-                            ? root.previewVm.extruderColor(root.previewVm.toolChangeExtruderIdAt(index))
-                            : Theme.accent
-                        opacity: 0.65
+                        color: toolColor
                     }
                 }
             }
@@ -294,6 +306,7 @@ Item {
         }
 
         Label {
+            id: currentTimeLabel
             text: root.previewVm ? root.previewVm.currentTime : "0s"
             color: Theme.accentLight
             font.pixelSize: Theme.fontSizeSM
@@ -303,6 +316,7 @@ Item {
         }
 
         Label {
+            id: totalTimeLabel
             text: root.previewVm ? "/ " + root.previewVm.totalTime : "/ --:--:--"
             color: Theme.textSecondary
             font.pixelSize: Theme.fontSizeSM
@@ -310,6 +324,7 @@ Item {
         }
 
         Label {
+            id: moveLabel
             text: root.previewVm ? root.previewVm.currentMoveLabel : "-- / --"
             color: Theme.textSecondary
             font.pixelSize: Theme.fontSizeXS

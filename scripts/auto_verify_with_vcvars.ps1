@@ -289,6 +289,8 @@ foreach ($prefix in @('PAHO_MQTT_PREFIX', 'VCPKG_INSTALLED_DIR')) {
 }
 if ($env:GITHUB_ACTIONS -eq 'true') {
   $cmakeArgs += '-DOWZX_QML_HOT_RELOAD=OFF'
+  # A verification branch uses the in-tree version even on a reused runner.
+  $cmakeArgs += if ($env:OWZX_RELEASE_VERSION) { "-DOWZX_VERSION=$env:OWZX_RELEASE_VERSION" } else { '-UOWZX_VERSION' }
 }
 
 $configureSucceeded = $false
@@ -438,7 +440,7 @@ function Test-CachedDependencyPaths([string]$CachePath, [string[]]$CMakeArgument
 
 $dependencyPathsMatch = Test-CachedDependencyPaths 'CMakeCache.txt' $cmakeArgs
 $skipConfigure = $false
-if ((Test-Path $buildNinja) -and ($cmakeInputs.Count -gt 0) -and $dependencyPathsMatch -and
+if ($env:GITHUB_ACTIONS -ne 'true' -and (Test-Path $buildNinja) -and ($cmakeInputs.Count -gt 0) -and $dependencyPathsMatch -and
     $submodulePinMatches -and $patchSeriesMatches -and $submoduleDiffMatches) {
   $ninjaTime = (Get-Item $buildNinja).LastWriteTimeUtc
   $newestInput = ($cmakeInputs | Get-Item | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1)
@@ -535,6 +537,27 @@ $acceptanceSuites = @(
   'VisualRegressionTests', 'GizmoGeometryTests', 'NavigatorCubeTests',
   'CameraParityTests', 'ViewportContextMenuTests', 'PreviewParserTests', 'E2EWorkflowTests'
 )
+
+# Discover the Qt tests for this configuration before Ninja creates the
+# executables. CTest omits command paths for as-yet unbuilt targets.
+function Get-VerificationSuites([string[]]$Required, [string]$Inventory) {
+  $tests = @((ConvertFrom-Json -InputObject $Inventory -ErrorAction Stop).tests)
+  $names = @($tests | ForEach-Object { $_.name })
+  foreach ($suite in $Required) {
+    if ($names -cnotcontains $suite) { throw "Missing required CTest registration: $suite" }
+  }
+  $Required
+  foreach ($name in $names) {
+    if ($name -cmatch '^[A-Za-z0-9_]+Tests$' -and $Required -cnotcontains $name -and
+        $name -cnotin @('CadSandboxTests', 'ParamRegressionComparatorTests')) {
+      $name
+    }
+  }
+}
+
+$inventory = & ctest --show-only=json-v1
+if ($LASTEXITCODE -ne 0) { Fail-Stage 'Configure' 'Cannot discover registered tests' $LASTEXITCODE }
+$acceptanceSuites = @(Get-VerificationSuites $acceptanceSuites ($inventory -join "`n"))
 
 function Invoke-VerificationBuild([string[]]$Suites, [bool]$WithRenderer) {
   $targets = @('OWzxSlicer.exe', 'PerfBench', 'owzx-cli') + $Suites

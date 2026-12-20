@@ -8,6 +8,7 @@ import OWzx
 Item {
     id: root
     required property var homeVm
+    property real rightOverlayWidth: 0
     signal newProjectRequested()
     signal openProjectRequested(string filePath)
     // feature/cloud-model-library (M2): the Creality backend logs in through
@@ -423,52 +424,75 @@ Item {
         }
     }
 
-    ColumnLayout {
+    Flickable {
+        id: homeScroll
         anchors.fill: parent
-        anchors.margins: Theme.spacingXXL
+        anchors.rightMargin: root.rightOverlayWidth
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        contentWidth: width
+        contentHeight: homeContent.height + 2 * Theme.spacingXXL
+        ScrollBar.vertical: ScrollBar {}
+    }
+
+    ColumnLayout {
+        id: homeContent
+        parent: homeScroll.contentItem
+        x: Theme.spacingXXL
+        y: Theme.spacingXXL
+        width: Math.max(0, homeScroll.width - 2 * Theme.spacingXXL)
+        height: Math.max(implicitHeight, homeScroll.height - 2 * Theme.spacingXXL)
         spacing: Theme.spacingXL
 
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 88
+            implicitHeight: Math.max(88, headerGrid.implicitHeight + 2 * Theme.spacingLG)
             radius: Theme.radiusHero
             color: Theme.bgPanel
             border.width: 1
             border.color: Theme.borderSubtle
 
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 16
-                anchors.rightMargin: 16
-                spacing: Theme.spacingXL
+            GridLayout {
+                id: headerGrid
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.margins: Theme.spacingXL
+                anchors.verticalCenter: parent.verticalCenter
+                columns: width < 640 ? 1 : 2
+                columnSpacing: Theme.spacingXL
+                rowSpacing: Theme.spacingMD
 
-                Rectangle {
-                    width: 48
-                    height: 48
-                    radius: Theme.radiusXXL
-                    color: Theme.accentSubtle
-                    border.width: 1
-                    border.color: Theme.accentDark
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "△"
-                        color: Theme.accentLight
-                        font.pixelSize: Theme.fontSizeDisplay
-                        font.bold: true
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: Theme.spacingLG
+                    Image {
+                        objectName: "homeBrandIcon"
+                        Layout.preferredWidth: 48
+                        Layout.preferredHeight: 48
+                        source: "qrc:/qml/assets/branding/EmberSlice.png"
+                        sourceSize: Qt.size(48 * Screen.devicePixelRatio, 48 * Screen.devicePixelRatio)
+                        fillMode: Image.PreserveAspectFit
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spacingXS
+                        Text { text: "EmberSlice"; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeDisplay; font.bold: true }
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: qsTr("专业级 3D 打印切片软件")
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontSize13
+                        }
                     }
                 }
 
-                Column {
-                    spacing: 4
-                    Text { text: "EmberSlice"; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeDisplay; font.bold: true }
-                    Text { text: qsTr("专业级 3D 打印切片软件"); color: Theme.textSecondary; font.pixelSize: Theme.fontSize13 }
-                }
-
-                Item { Layout.fillWidth: true }
-
                 // ── Cloud account section (对齐 upstream WebUserLoginDialog / NetworkAgent) ──
                 RowLayout {
+                    Layout.alignment: Qt.AlignRight
+                    Layout.maximumWidth: headerGrid.columns === 1 ? headerGrid.width : headerGrid.width / 2
                     spacing: Theme.spacingSM
                     visible: !root.homeVm.cloudLoggedIn
 
@@ -493,12 +517,14 @@ Item {
                 }
 
                 RowLayout {
+                    Layout.alignment: Qt.AlignRight
+                    Layout.maximumWidth: headerGrid.columns === 1 ? headerGrid.width : headerGrid.width / 2
                     spacing: Theme.spacingSM
                     visible: root.homeVm.cloudLoggedIn
 
                     // User avatar placeholder
                     Rectangle {
-                        width: 32; height: 32; radius: Theme.radiusXXL
+                        Layout.preferredWidth: 32; Layout.preferredHeight: 32; radius: Theme.radiusXXL
                         color: Theme.accentSubtle
                         border.width: 1; border.color: Theme.accent
 
@@ -511,9 +537,13 @@ Item {
                         }
                     }
 
-                    Column {
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         spacing: Theme.spacingXXS
                         Text {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
                             text: root.homeVm.cloudUserName
                             color: Theme.textPrimary
                             font.pixelSize: Theme.fontSize13
@@ -530,7 +560,7 @@ Item {
 
                     // Sync button
                     Rectangle {
-                        width: 28; height: 28; radius: Theme.radiusLG
+                        Layout.preferredWidth: 28; Layout.preferredHeight: 28; radius: Theme.radiusLG
                         color: syncMA.containsMouse ? Theme.bgHover : "transparent"
                         visible: !root.homeVm.cloudSyncing
 
@@ -560,7 +590,7 @@ Item {
 
                     // Logout button
                     Rectangle {
-                        width: 28; height: 28; radius: Theme.radiusLG
+                        Layout.preferredWidth: 28; Layout.preferredHeight: 28; radius: Theme.radiusLG
                         color: logoutMA.containsMouse ? Theme.textOnAccent : "transparent"
 
                         Text {
@@ -594,7 +624,7 @@ Item {
                 font.bold: true
             }
 
-            RowLayout {
+            Flow {
                 Layout.fillWidth: true
                 spacing: Theme.spacingMD
 
@@ -613,7 +643,7 @@ Item {
 
                             // Online indicator
                             Rectangle {
-                                width: 8; height: 8; radius: Theme.radiusSM
+                                Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: Theme.radiusSM
                                 color: {
                                     var d = root.homeVm.cloudBoundDeviceAt(index)
                                     return d.online ? Theme.accent : Theme.borderActive
@@ -924,8 +954,13 @@ Item {
 
         Text { text: qsTr("最近项目"); color: Theme.textSecondary; font.pixelSize: Theme.fontSize13; font.bold: true }
 
-        ScrollView {
-            Layout.fillWidth: true; Layout.preferredHeight: 188; clip: true
+        CxScrollView {
+            id: recentScroll
+            Layout.fillWidth: true
+            Layout.preferredHeight: recentRepeater.count > 0 ? (recentRepeater.itemAt(0)?.height ?? 188) : 188
+            clip: true
+            contentWidth: availableWidth
+            contentHeight: Math.max(availableHeight, recentFlow.implicitHeight)
 
             // Phase 241 (PAGE-01): honest empty state — the persisted recent
             // list starts empty on a fresh install (no fabricated entries).
@@ -938,22 +973,37 @@ Item {
                 anchors.centerIn: parent
             }
             Flow {
-                width: parent.width; spacing: Theme.spacingMD
+                id: recentFlow
+                width: Math.max(0, recentScroll.availableWidth - Theme.spacingLG)
+                spacing: Theme.spacingMD
                 visible: root._recentProjects.length > 0
                 Repeater {
+                    id: recentRepeater
                     model: root._recentProjects
                     delegate: Rectangle {
                         required property var modelData
                         required property int index
-                        width: 196; height: 164; radius: Theme.radiusXXL; color: Theme.bgPanel; border.color: Theme.borderSubtle; border.width: 1
+                        id: recentCard
+                        objectName: "homeRecent_" + recentCard.index
+                        width: 196
+                        height: recentDetails.implicitHeight + 2 * Theme.spacingLG
+                        radius: Theme.radiusXXL
+                        color: Theme.bgPanel
+                        border.color: Theme.borderSubtle
+                        border.width: 1
                         Column {
-                            anchors.fill: parent; anchors.margins: 12; spacing: 8
-                            Rectangle { width: parent.width; height: 102; radius: Theme.radiusXL; color: Theme.bgElevated
+                            id: recentDetails
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: Theme.spacingLG
+                            spacing: Theme.spacingXS
+                            Rectangle { width: parent.width; height: 92; radius: Theme.radiusXL; color: Theme.bgElevated
                                 Text { anchors.centerIn: parent; text: "🖨"; font.pixelSize: Theme.fontSizeDisplayXL; color: Theme.textDisabled }
                             }
-                            Text { text: modelData.name || (qsTr("项目 ") + (index + 1)); color: Theme.textPrimary; font.pixelSize: Theme.fontSizeMD; font.bold: true; elide: Text.ElideRight; width: parent.width }
-                            Text { text: modelData.date || "—"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS }
-                            Text { text: modelData.path || ""; color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; elide: Text.ElideRight; width: parent.width }
+                            Text { text: recentCard.modelData.name || (qsTr("项目 ") + (recentCard.index + 1)); color: Theme.textPrimary; font.pixelSize: Theme.fontSizeMD; font.bold: true; elide: Text.ElideRight; width: parent.width }
+                            Text { text: recentCard.modelData.date || "—"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS }
+                            Text { text: recentCard.modelData.path || ""; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; elide: Text.ElideMiddle; width: parent.width }
                         }
                         HoverHandler { id: recentHover }
                         Rectangle { anchors.fill: parent; radius: parent.radius; color: recentHover.hovered ? Qt.alpha(Theme.accent, 0.06) : "transparent" }
@@ -964,7 +1014,10 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.openProjectRequested(modelData.path || "")
+                            ToolTip.visible: containsMouse && ToolTip.text.length > 0
+                            ToolTip.delay: 400
+                            ToolTip.text: recentCard.modelData.path || ""
+                            onClicked: root.openProjectRequested(recentCard.modelData.path || "")
                         }
                     }
                 }
@@ -975,6 +1028,7 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.maximumHeight: implicitHeight
             spacing: Theme.spacingLG
 
             Repeater {
@@ -991,19 +1045,23 @@ Item {
                     required property var modelData
                     objectName: "homeQuick_" + modelData.action
                     Layout.fillWidth: true
-                    height: 112
+                    Layout.fillHeight: true
+                    implicitHeight: Math.max(112, quickDetails.implicitHeight + 2 * Theme.spacingLG)
                     radius: Theme.radiusXXL
                     color: qaHover.hovered ? Theme.bgHover : Theme.bgPanel
                     border.color: Theme.borderSubtle
                     border.width: 1
 
                     Column {
-                        anchors.fill: parent
-                        anchors.margins: Theme.spacingXL
-                        spacing: 8
+                        id: quickDetails
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.margins: Theme.spacingLG
+                        spacing: Theme.spacingSM
                         Text { text: quickCard.modelData.icon; font.pixelSize: Theme.fontSizeDisplay; horizontalAlignment: Text.AlignHCenter; width: parent.width }
-                        Text { text: quickCard.modelData.title; color: Theme.textPrimary; font.pixelSize: Theme.fontSize13; font.bold: true; horizontalAlignment: Text.AlignHCenter; width: parent.width }
-                        Text { text: quickCard.modelData.sub; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; horizontalAlignment: Text.AlignHCenter; width: parent.width; wrapMode: Text.WordWrap }
+                        Text { text: quickCard.modelData.title; color: Theme.textPrimary; font.pixelSize: Theme.fontSize13; font.bold: true; horizontalAlignment: Text.AlignHCenter; width: parent.width; wrapMode: Text.Wrap }
+                        Text { text: quickCard.modelData.sub; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; horizontalAlignment: Text.AlignHCenter; width: parent.width; wrapMode: Text.Wrap }
                     }
 
                     HoverHandler { id: qaHover }
@@ -1036,6 +1094,6 @@ Item {
 
         // G3 debt ③: Qt version is runtime truth (was hardcoded "Qt 6.10"
         // while the app ships 6.12).
-        Text { text: qsTr("版本 %1  |  Qt %2  |  EmberSlice").arg(Backend.appVersion).arg(Backend.qtVersion); color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS }
+        Text { text: qsTr("版本 %1  |  Qt %2  |  EmberSlice").arg(Backend.appVersion).arg(Backend.qtVersion); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS }
     }
 }

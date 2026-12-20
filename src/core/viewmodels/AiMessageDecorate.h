@@ -27,7 +27,7 @@ QString toolDetail(const QString &name, const QVariantMap &input);
 // for non-destructive tools.
 QString riskText(const QString &name, const QVariantMap &input);
 
-// True for the six read-only query tools (rendered as quiet strips).
+// Shared with the registry's read-only query list (rendered as quiet strips).
 bool isReadOnlyTool(const QString &name);
 
 // One-line user-facing result extracted from the tool's JSON payload; empty

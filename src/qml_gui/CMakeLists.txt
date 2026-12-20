@@ -85,6 +85,8 @@ qt_add_qml_module(owzx_qml
         panels/MixedFilamentSection.qml
         panels/DockableSidebar.qml
         panels/ChatSidebar.qml
+        panels/vibe/VibeStage.qml
+        panels/vibe/VibeTools.qml
         dialogs/Vibe3DDialog.qml
         # AI chat transcript cards: ChatSidebar delegates each row through a
         # DelegateChooser on the "kind" role, instantiating exactly one of
@@ -112,9 +114,15 @@ qt_add_qml_module(owzx_qml
         panels/prepare/PrepareFileDialogs.qml
         panels/prepare/PrepareKeyboardHandler.qml
         panels/prepare/PrepareViewportBridge.qml
+        panels/prepare/ViewportPaintInput.qml
         panels/prepare/PrepareTransformPanels.qml
         panels/prepare/PrepareCutPanels.qml
         panels/prepare/PreparePaintPanels.qml
+        panels/prepare/MixedFilamentHost.qml
+        panels/prepare/MixedGradientCurve.qml
+        panels/prepare/MixedRatioPicker.qml
+        panels/prepare/MixedRecipePane.qml
+        panels/prepare/MixedStudyPane.qml
         panels/prepare/PrepareFuzzySkinPanel.qml
         # B5-B: texture-displacement workspace (layer panel + UV editor +
         # view-projected projector overlay).

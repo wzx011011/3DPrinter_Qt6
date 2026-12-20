@@ -1,0 +1,22 @@
+Subject: [PATCH] Preserve the shared part offset for explicit assembly poses
+
+Keep the existing single-part normalization for objects without an
+assembly pose. A separately stored assembly uses the original pivot
+for every instance, including the ones inheriting the print pose.
+
+diff --git a/src/libslic3r/Format/bbs_3mf.cpp b/src/libslic3r/Format/bbs_3mf.cpp
+--- a/src/libslic3r/Format/bbs_3mf.cpp
++++ b/src/libslic3r/Format/bbs_3mf.cpp
+@@ -2374,6 +2374,12 @@
+         for (int obj_id = 0; obj_id < int(model.objects.size()); ++obj_id) {
+             ModelObject *o = model.objects[obj_id];
+             if (o->volumes.size() == 1) {
++                // An assembly pose and a print pose share the same component
++                // transform. Folding it into just the print pose displaces
++                // the assembled part and changes the pivot for later edits.
++                if (std::any_of(o->instances.begin(), o->instances.end(),
++                                [](ModelInstance *i) { return i->is_assemble_initialized(); }))
++                    continue;
+                 ModelVolume *                           v                 = o->volumes.front();
+                 const Slic3r::Geometry::Transformation &first_inst_trafo  = o->instances.front()->get_transformation();
+                 const Vec3d                             world_vol_offset  = (first_inst_trafo * v->get_transformation()).get_offset();

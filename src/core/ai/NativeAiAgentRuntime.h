@@ -20,10 +20,8 @@
 #include <QString>
 #include <QUrl>
 
-#include <atomic>
 #include <functional>
 #include <memory>
-#include <vector>
 
 // SSE/JSON response parsers and their shared value types (AiApiProtocol,
 // ParsedToolCall, SseTurnParseResult, SseStreamCallbacks, AnthropicSseParser,
@@ -92,8 +90,8 @@ public:
   explicit NativeAiAgentRuntime(AppToolRegistry *registry, QObject *parent = nullptr);
   ~NativeAiAgentRuntime() override;
 
-  void setRegistry(AppToolRegistry *registry) { m_registry = registry; }
-  AppToolRegistry *registry() const { return m_registry; }
+  void setRegistry(AppToolRegistry *registry);
+  AppToolRegistry *registry() const;
   void setRequestSenderForTest(RequestSender sender) { m_testSender = std::move(sender); }
   void setCliProcessRunnerForTest(CliProcessRunner runner) { m_testCliRunner = std::move(runner); }
 
@@ -135,6 +133,14 @@ public:
   QString activityText() const { return m_activityText; }
   int turnDepth() const { return m_turnDepth; }
 
+  struct VisualAttachment
+  {
+    QString label;
+    QString base64Png;
+  };
+  // Only the first HTTP call receives these images. Never store them in history.
+  bool sendVisualMessage(const QString &text, const QList<VisualAttachment> &images);
+
 public slots:
   bool start();
   void stop();
@@ -174,11 +180,6 @@ private:
     // Anthropic thinking blocks produced with this assistant turn; replayed
     // while extended thinking is enabled so multi-turn tool loops stay valid.
     QJsonArray thinkingBlocks;
-    struct VisualAttachment
-    {
-      QString label;
-      QString base64Png;
-    };
     struct ToolOutcome
     {
       QString toolCallId;
@@ -190,7 +191,8 @@ private:
     QList<ToolOutcome> toolResults;
   };
 
-  void dispatchNextModelCall();
+  bool beginMessage(const QString &text, const QList<VisualAttachment> &images);
+  void dispatchNextModelCall(const QList<VisualAttachment> &images = {});
   void dispatchCliModelCall();
   // Local CLI backends: serializes the system prompt, the EmberSlice tool
   // envelope contract (tool catalog) and the conversation transcript into one
@@ -205,7 +207,7 @@ private:
   // Per-turn stream hook set (token-guarded) shared by the SSE and CLI
   // parsers so thinking/text/tool-draft signals behave identically.
   SseStreamCallbacks streamCallbacksForToken(quint64 token);
-  QByteArray buildRequestPayload(AiApiProtocol proto) const;
+  QByteArray buildRequestPayload(AiApiProtocol proto, const QList<VisualAttachment> &images) const;
   // Internal wire policy for Anthropic-protocol requests, derived from the
   // public capability class and the per-request choice (see above). Enabled
   // = send a thinking config (budget only on Budgeted models) and replay
@@ -237,22 +239,15 @@ private:
   // advance the cursor and hop to the next pending tool. Token-guarded.
   void completeToolExecution(const ParsedToolCall &call, const AppToolResult &res,
                              const QString &displayResultOverride = {});
-  // Liveness flags of in-flight async tool completions. executeToolAndAdvance
-  // hands each callback a shared flag; ~NativeAiAgentRuntime flips them false
-  // so a sandbox finishing after this runtime died is dropped instead of
-  // touching freed members. Same-thread lifecycle: the queued completion and
-  // the destructor both run on the GUI thread, so the check is race-free.
-  void invalidatePendingToolCompletions();
   void finishTurn(bool isError);
   void abortActiveRequest();
   void settleCancelledToolCalls();
-  bool isToolDestructive(const QString &toolName) const;
   // Activity phase store; dedupes consecutive identical phases before
   // emitting activityChanged so QML bindings stay quiet during a turn.
   void setActivityPhase(const QString &phase, const QString &text);
   QString friendlyToolLabel(const QString &toolName) const;
 
-  AppToolRegistry *m_registry = nullptr;
+  QPointer<AppToolRegistry> m_registry;
   QNetworkAccessManager *m_nam = nullptr;
   RequestSender m_testSender;
   CliProcessRunner m_testCliRunner;
@@ -297,9 +292,7 @@ private:
   QList<ParsedToolCall> m_pendingTools;
   int m_pendingToolCursor = 0;
   QList<ConversationTurn::ToolOutcome> m_currentToolOutcomes;
-  // Liveness flags of in-flight async tool completions (see
-  // invalidatePendingToolCompletions).
-  std::vector<std::shared_ptr<std::atomic_bool>> m_activeToolGuards;
+  std::function<bool()> m_permissionCurrent;
   bool m_waitingPermission = false;
   int m_waitingPermissionCallId = -1;
   bool m_visionDisabledForSession = false;

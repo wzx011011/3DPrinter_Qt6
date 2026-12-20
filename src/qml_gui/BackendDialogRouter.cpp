@@ -2,8 +2,11 @@
 
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QMetaMethod>
+#include <QScopedValueRollback>
 #include <QtConcurrentRun>
 #include "core/services/PresetImport.h"
+#include "core/services/ExportDestination.h"
 
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/DeviceServiceMock.h"
@@ -323,6 +326,8 @@ bool BackendContext::presetsModified() const
 
 QString BackendContext::applyNewProjectPresetChoice(const QString &choice, const QVariantMap &keysByTier)
 {
+  if (pendingProjectTool_ && !projectToolAuthorized(pendingProjectTool_->id))
+    return QStringLiteral("failed");
   if (!presetsModified())
     return QStringLiteral("none");
   if (choice != QStringLiteral("keep") && choice != QStringLiteral("discard"))
@@ -347,6 +352,8 @@ QString BackendContext::applyNewProjectPresetSaveAsSelected(const QVariantMap &n
                                                              const QVariantMap &keysByTier,
                                                              const QStringList &overwriteTiers)
 {
+  if (pendingProjectTool_ && !projectToolAuthorized(pendingProjectTool_->id))
+    return QStringLiteral("failed");
   if (!presetsModified())
     return QStringLiteral("none");
   return configViewModel_->applyNewProjectPresets(ConfigViewModel::NewProjectPresetAction::Save,
@@ -354,13 +361,28 @@ QString BackendContext::applyNewProjectPresetSaveAsSelected(const QVariantMap &n
       ? QStringLiteral("save") : QStringLiteral("failed");
 }
 
-void BackendContext::topbarNewProject()
+bool BackendContext::projectCommandReady() const
 {
-  // Pending completions still belong to the current document.
-  if (!canSave() || (projectService_ && projectService_->loading())) {
+  // loadingChanged/savingChanged can re-enter synchronously before the
+  // identity, history and dirty baseline have finished changing together.
+  return projectService_ && projectViewModel_ && editorViewModel_
+      && !changingProject_ && !m_hasPendingSaveBaseline && !projectService_->loadInFlight()
+      && !projectService_->isExportingProject3mf() && !projectService_->isExportingGcode3mf()
+      && canSave() && !guiBusyNow();
+}
+
+bool BackendContext::topbarNewProject()
+{
+  return resetWorkspaceForNewProject(true);
+}
+
+bool BackendContext::resetWorkspaceForNewProject(bool showEditor)
+{
+  if (pendingProjectTool_ || !projectCommandReady()) {
     postError(tr("请等待当前任务完成后再新建项目"), NotiWarning);
-    return;
+    return false;
   }
+  QScopedValueRollback<bool> changing(changingProject_, true);
   const qint64 start = m_latencyClock.elapsed();
   // clearWorkspace BEFORE newProject: clearProject() emits projectChanged and
   // the blanket markDirty() handler below would re-dirty the fresh empty
@@ -383,8 +405,10 @@ void BackendContext::topbarNewProject()
   }
   if (autoSaveService_)
     autoSaveService_->removeSession();
-  requestSelectTab(tp3DEditor());
+  if (showEditor)
+    requestSelectTab(tp3DEditor());
   pushLatencySample(QStringLiteral("topbar-new-project"), int(m_latencyClock.elapsed() - start), QString());
+  return true;
 }
 
 void BackendContext::applyStartupPagePreference()
@@ -412,7 +436,8 @@ QString BackendContext::triggerProjectBackup()
   // autoSave/autoSaveInterval preferences) — the setting label says exactly
   // that. Returns the backup path, or an empty string when there is no
   // project content to back up or the write failed.
-  if (!projectService_ || projectService_->modelCount() <= 0)
+  if (!projectService_ || (projectService_->modelCount() <= 0
+      && (!projectViewModel_ || !projectViewModel_->hasUnsavedChanges() || !projectViewModel_->modelDirty())))
     return QString();
   const QString backupDir = QStandardPaths::writableLocation(
                                 QStandardPaths::AppDataLocation)
@@ -500,12 +525,14 @@ void BackendContext::applyIsolatedDialogFolder(QObject *dialog) const
 bool BackendContext::requestDesktopFile(const QString &filePath)
 {
   const QString path = OWzx::urlToLocalPath(filePath);
-  if (!QFileInfo(path).isFile())
+  if (!QFileInfo(path).isFile() || pendingProjectTool_ || !projectCommandReady())
     return false;
   const bool gcode = path.endsWith(QStringLiteral(".gcode"), Qt::CaseInsensitive);
   if (!gcode && !ProjectService::hasProjectSettings(path))
-    return topbarImportModel(path);
+    return importGeometry(path);
   // The shell owns the unsaved-changes decision, including cancellation.
+  if (!isSignalConnected(QMetaMethod::fromSignal(&BackendContext::desktopDocumentRequested)))
+    return false;
   emit desktopDocumentRequested(path, gcode);
   return true;
 }
@@ -523,60 +550,214 @@ static bool isRecoverySnapshot(const AutoSaveService *service, const QString &pa
   return service->isRecoveryPath(path);
 }
 
+void BackendContext::newProject(ProjectDone done, OWzx::ToolCallGuard guard)
+{
+  requestProjectTool(QStringLiteral("new"), {}, std::move(done), std::move(guard));
+}
+
+void BackendContext::openProject(const QString &path, ProjectDone done, OWzx::ToolCallGuard guard)
+{
+  requestProjectTool(QStringLiteral("open"), path, std::move(done), std::move(guard));
+}
+
+void BackendContext::openGcodePreview(const QString &path, ProjectDone done, OWzx::ToolCallGuard guard)
+{
+  requestProjectTool(QStringLiteral("gcode"), path, std::move(done), std::move(guard));
+}
+
+void BackendContext::saveProject(const QString &path, ProjectDone done, OWzx::ToolCallGuard guard)
+{
+  requestProjectTool(QStringLiteral("save"), path, std::move(done), std::move(guard));
+}
+
+void BackendContext::requestProjectTool(const QString &action, const QString &path,
+                                        ProjectDone done, OWzx::ToolCallGuard guard)
+{
+  if (!done)
+    return;
+  if (!guard || !guard() || pendingProjectTool_ || !projectCommandReady()) {
+    done(false, {});
+    return;
+  }
+
+  const bool save = action == QStringLiteral("save");
+  const bool current = save && path.isEmpty();
+  const QString target = current ? projectViewModel_->currentProjectPath() : path;
+  const QFileInfo file(target);
+  const bool replace = save && file.exists();
+  const bool gcode = action == QStringLiteral("gcode");
+  const bool validType = gcode ? file.suffix().compare(QStringLiteral("gcode"), Qt::CaseInsensitive) == 0
+                               : OWzx::isProjectArchivePath(target);
+  if (action != QStringLiteral("new")
+      && (!file.isAbsolute() || !validType
+          || isRecoverySnapshot(autoSaveService_, target)
+          || (current && !projectViewModel_->hasWritableProjectPath())
+          || (!save && !file.isFile())
+          || (save && (file.isSymLink() || (replace && (!file.isFile() || !file.isWritable())))))) {
+    done(false, {});
+    return;
+  }
+
+  const QString source = projectViewModel_->currentProjectPath();
+  if (gcode || action == QStringLiteral("open")) {
+    // The input selected for opening must remain the same while the
+    // operator decides whether to save the current document.
+    const auto version = OWzx::ExportDestination::fileVersion(target);
+    guard = [this, guard = std::move(guard), source, target, version] {
+      return guard() && projectViewModel_->currentProjectPath() == source
+          && OWzx::ExportDestination::fileVersion(target) == version;
+    };
+  } else if (action == QStringLiteral("new")) {
+    guard = [this, guard = std::move(guard), source] {
+      return guard() && projectViewModel_->currentProjectPath() == source;
+    };
+  } else if (save) {
+    // Bind approval to this document and destination. A newly created
+    // destination is protected again at publication by publishNewFile.
+    const QString parent = file.absoluteDir().canonicalPath();
+    const auto version = OWzx::ExportDestination::fileVersion(target);
+    guard = [this, guard = std::move(guard), source, target, current, parent, version] {
+      return guard() && projectViewModel_->currentProjectPath() == source
+          && (!current || projectViewModel_->hasWritableProjectPath())
+          && QFileInfo(target).absoluteDir().canonicalPath() == parent
+          && OWzx::ExportDestination::fileVersion(target) == version;
+    };
+  }
+
+  const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  pendingProjectTool_ = std::make_unique<PendingProjectTool>(
+      PendingProjectTool{id, action, target, replace, std::move(done), std::move(guard), {}});
+  // The active shell must claim this request synchronously. A hidden or
+  // absent shell cannot bypass the unsaved-changes or overwrite dialog.
+  emit projectToolRequested(id, action, target, replace);
+  if (pendingProjectTool_ && pendingProjectTool_->id == id && !pendingProjectTool_->owner)
+    resolveProjectTool(id, false);
+}
+
+bool BackendContext::claimProjectTool(const QString &id, QObject *owner)
+{
+  if (!owner || !pendingProjectTool_ || pendingProjectTool_->id != id || pendingProjectTool_->owner)
+    return false;
+  pendingProjectTool_->owner = connect(owner, &QObject::destroyed, this, [this, id] {
+    resolveProjectTool(id, false);
+  });
+  return true;
+}
+
+bool BackendContext::projectToolAuthorized(const QString &id) const
+{
+  return pendingProjectTool_ && pendingProjectTool_->id == id && pendingProjectTool_->owner
+      && pendingProjectTool_->authorized() && projectCommandReady();
+}
+
+bool BackendContext::saveBeforeProjectTool(const QString &id, const QString &filePath)
+{
+  if (!projectToolAuthorized(id) || pendingProjectTool_->action == QStringLiteral("save"))
+    return false;
+  const bool current = filePath.isEmpty();
+  const QString target = current ? projectViewModel_->currentProjectPath() : OWzx::dialogOutputPath(filePath);
+  if ((pendingProjectTool_->action == QStringLiteral("open") || pendingProjectTool_->action == QStringLiteral("gcode"))
+      && QFileInfo(target) == QFileInfo(pendingProjectTool_->path))
+    return false; // Do not replace the requested input while saving the previous document.
+  if (current && !projectViewModel_->hasWritableProjectPath())
+    return false;
+  // Rejecting the parent dialog also withdraws its outstanding save. The
+  // writer itself owns the busy flag, so only check the live request here.
+  return dispatchProjectSave(target, QFileInfo::exists(target) ? SaveMode::Replace : SaveMode::Create,
+                             {}, [this, id] {
+    return pendingProjectTool_ && pendingProjectTool_->id == id && pendingProjectTool_->authorized();
+  });
+}
+
+void BackendContext::resolveProjectTool(const QString &id, bool approved)
+{
+  if (!pendingProjectTool_ || pendingProjectTool_->id != id)
+    return;
+  const bool proceed = approved && projectToolAuthorized(id);
+  auto request = std::move(pendingProjectTool_);
+  disconnect(request->owner);
+  if (proceed) {
+    if (request->action == QStringLiteral("new")) {
+      request->done(topbarNewProject(), {});
+      return;
+    }
+    if (request->action == QStringLiteral("gcode")) {
+      if (openGuardedGcode(request->path, request->authorized, request->done))
+        return;
+    } else if (request->action == QStringLiteral("open")) {
+      if (openProjectDocument(request->path, {}, request->done, request->authorized))
+        return;
+    } else if (dispatchProjectSave(request->path, request->replace ? SaveMode::Replace : SaveMode::Create,
+                                   request->done, request->authorized)) {
+      return;
+    }
+  }
+  request->done(false, {});
+}
+
 bool BackendContext::topbarOpenProject(const QString &filePath)
 {
   return openProjectDocument(filePath, {});
 }
 
 bool BackendContext::openProjectDocument(const QString &filePath,
-                                         const AutoSaveService::RestoreDone &recoveryDone)
+                                         const AutoSaveService::RestoreDone &recoveryDone,
+                                         ProjectDone done, OWzx::ToolCallGuard guard)
 {
   const qint64 start = m_latencyClock.elapsed();
-  const QString localPath = OWzx::urlToLocalPath(filePath);
-  if (localPath.isEmpty() || !projectService_ || projectService_->loading())
+  const QString path = OWzx::urlToLocalPath(filePath);
+  if (path.isEmpty() || pendingProjectTool_ || !projectCommandReady())
     return false;
+  const QString localPath = QFileInfo(path).absoluteFilePath();
+  const bool archive = OWzx::isProjectArchivePath(localPath);
+  if (!archive && !localPath.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive))
+    return !recoveryDone && !done && importGeometry(localPath);
 
-  // An in-flight save still owns the document identity.
-  if (projectService_->isSaving())
-  {
-    postError(tr("保存任务进行中，暂无法打开项目"), NotiWarning);
-    pushLatencySample(QStringLiteral("topbar-open-project"), int(m_latencyClock.elapsed() - start), localPath);
-    return false;
-  }
+  const bool recovered = recoveryDone || isRecoverySnapshot(autoSaveService_, localPath);
+  const auto finish = [this, localPath, recoveryDone, recovered, done](bool success) {
+    if (success) {
+      if (!recovered && autoSaveService_)
+        autoSaveService_->removeSession();
+      editorViewModel_->clearUndoStack();
+      if (recovered)
+        projectViewModel_->adoptRecoveredProject(localPath);
+      else
+        projectViewModel_->openProject(localPath);
+      requestSelectTab(tp3DEditor());
+    } else {
+      // Model changes are coalesced while loading. If an intervening edit
+      // invalidated this open, publish that edit against the old baseline.
+      projectViewModel_->markDirty();
+      projectViewModel_->refreshFileTree();
+    }
+    changingProject_ = false;
+    if (recoveryDone)
+      recoveryDone(success);
+    if (done)
+      done(success, success ? localPath : QString{});
+  };
 
-  // Importing a mesh through All Files must not adopt its source as
-  // the next Save destination or reset the open document's dirty state.
-  if (!OWzx::isProjectArchivePath(localPath)
-      && !localPath.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive))
-    return !recoveryDone && topbarImportModel(localPath);
-  const bool loaded = projectService_->loadProject(localPath);
-  if (loaded)
-  {
-    // A dispatch is not a document change. Commit the identity and dirty
-    // baseline only after model, embedded presets and edits have all landed.
-    const bool recovered = recoveryDone || isRecoverySnapshot(autoSaveService_, localPath);
-    const auto finish = [this, localPath, recoveryDone, recovered](bool success) {
-      if (success) {
-        if (!recovered && autoSaveService_)
-          autoSaveService_->removeSession();
-        if (editorViewModel_)
-          editorViewModel_->clearUndoStack();
-        if (projectViewModel_) {
-          if (recovered)
-            projectViewModel_->adoptRecoveredProject(localPath);
-          else
-            projectViewModel_->openProject(localPath);
-        }
-        requestSelectTab(tp3DEditor());
-      }
-      if (recoveryDone)
-        recoveryDone(success);
+  // An asynchronous read can finish after a new edit or a revoked tool
+  // approval. Check both at the service's last pre-adoption boundary.
+  changingProject_ = true;
+  bool loaded;
+  if (archive) {
+    const auto model = projectService_->projectStateFingerprint();
+    const auto presets = presetsFingerprintOf();
+    const auto version = OWzx::ExportDestination::fileVersion(localPath);
+    auto canCommit = [this, model, presets, localPath, version, guard = std::move(guard)] {
+      return (!guard || guard()) && !isSlicing()
+          && OWzx::ExportDestination::fileVersion(localPath) == version
+          && model == projectService_->projectStateFingerprint() && presets == presetsFingerprintOf();
     };
-    if (projectService_->loading())
-      connect(projectService_, &ProjectService::loadFinished, this, finish, Qt::SingleShotConnection);
-    else
+    loaded = projectService_->loadProjectGuarded(localPath, recovered, std::move(canCommit), finish);
+  } else {
+    loaded = projectService_->loadProject(localPath);
+    if (loaded)
       finish(true);
   }
+  if (!loaded)
+    changingProject_ = false;
   pushLatencySample(QStringLiteral("topbar-open-project"), int(m_latencyClock.elapsed() - start), localPath);
   return loaded;
 }
@@ -679,25 +860,32 @@ bool BackendContext::topbarImportConfigs(const QString &filePath)
 
 bool BackendContext::topbarImportModel(const QString &filePath)
 {
-  const qint64 start = m_latencyClock.elapsed();
-  const QString localPath = OWzx::urlToLocalPath(filePath);
-  if (localPath.isEmpty())
+  const QString path = OWzx::urlToLocalPath(filePath);
+  if (!QFileInfo(path).isFile() || pendingProjectTool_ || !projectCommandReady())
     return false;
-
-  const bool loaded = editorViewModel_ ? editorViewModel_->loadFile(localPath) : false;
-  if (loaded)
-  {
-    if (projectViewModel_)
-    {
-      projectViewModel_->importModel(QStringList{localPath});
-      // Phase 241 (PAGE-02): keep the ProjectPage resource tree in sync with
-      // the freshly imported objects (import marks dirty, tree re-reads the
-      // live service state).
-      projectViewModel_->refreshFileTree();
-    }
-    requestSelectTab(tp3DEditor());
+  // Plater::open_3mf_file, default ask_when_relevant. The project choice
+  // goes through the same document guard as desktop open, never loadFile.
+  if (projectService_->modelCount() > 0 && OWzx::isProjectArchivePath(path)
+      && path.endsWith(QStringLiteral(".3mf"), Qt::CaseInsensitive)) {
+    if (!isSignalConnected(QMetaMethod::fromSignal(&BackendContext::projectImportChoiceRequested)))
+      return false;
+    emit projectImportChoiceRequested(path);
+    return true;
   }
-  pushLatencySample(QStringLiteral("topbar-import-model"), int(m_latencyClock.elapsed() - start), localPath);
+  return requestDesktopFile(path);
+}
+
+bool BackendContext::importGeometry(const QString &filePath)
+{
+  if (filePath.isEmpty() || pendingProjectTool_ || !projectCommandReady())
+    return false;
+  const qint64 start = m_latencyClock.elapsed();
+  const bool loaded = editorViewModel_->loadFile(filePath);
+  // projectChanged and the import undo command publish the actual edit.
+  // A rejected or cancelled dispatch cannot dirty or rename the document.
+  if (loaded)
+    requestSelectTab(tp3DEditor());
+  pushLatencySample(QStringLiteral("topbar-import-model"), int(m_latencyClock.elapsed() - start), filePath);
   return loaded;
 }
 
@@ -711,46 +899,8 @@ void BackendContext::prepareProjectPresetSnapshot()
 
 bool BackendContext::topbarSaveProject()
 {
-  const qint64 start = m_latencyClock.elapsed();
-  if (!projectViewModel_)
-    return false;
-
-  // R-P1.I (CONTEXT safety, canSave()): U8 复核更新依据——保存不再在 GUI 线程
-  // 序列化 Model（写盘已移 save worker），但快照构建仍在 GUI 线程读取 live
-  // Model/盘列表，且交付会改工程记账，与切片 worker 的模型读仍然互斥，门
-  // 保留。The gate lives here (not per-QML-entry) so Ctrl+S and both File
-  // menus inherit it.
-  if (!canSave())
-  {
-    // Transient gate: the action is deferred, nothing failed/broken —
-    // warning grade, not the red error block (U1 severity sweep).
-    postError(tr("切片/任务进行中，暂无法保存项目"), NotiWarning);
-    return false;
-  }
-
-  if (!projectViewModel_->hasWritableProjectPath())
-    return false;
-
-  // U8: dispatch the write to the save worker instead of serializing the 3MF
-  // on this (GUI) thread — Ctrl+S no longer freezes for the duration of the
-  // archive write. The terminal outcome (success toast + ProjectViewModel
-  // bookkeeping + failure reason) lands via saveFinished.
-  const QString savePath = projectViewModel_->currentProjectPath();
-  // AU-dirty review: capture the baseline fingerprints in the same GUI turn
-  // as the snapshot dispatch; edits during the async write stay dirty.
-  m_pendingSaveModelFingerprint = projectService_ ? projectService_->projectStateFingerprint() : 0;
-  m_pendingSavePresetsFingerprint = presetsFingerprintOf();
-  m_hasPendingSaveBaseline = true;
-  const bool dispatched = projectService_ && projectService_->saveProjectAsync(savePath);
-  if (!dispatched)
-  {
-    m_hasPendingSaveBaseline = false;
-    return handleSaveDispatchRejected("topbar-save-project", start, QString());
-  }
-  // U8: the sample now measures GUI dispatch latency; the write completes on
-  // the worker and reports through saveFinished.
-  pushLatencySample(QStringLiteral("topbar-save-project"), int(m_latencyClock.elapsed() - start), QString());
-  return true;
+  return !pendingProjectTool_ && projectViewModel_
+      && dispatchProjectSave(projectViewModel_->currentProjectPath(), SaveMode::Current);
 }
 
 bool BackendContext::topbarExportModel(const QString &filePath)
@@ -772,64 +922,47 @@ bool BackendContext::topbarExportModel(const QString &filePath)
 
 bool BackendContext::topbarSaveProjectAs(const QString &filePath)
 {
-  const qint64 start = m_latencyClock.elapsed();
-  if (!projectViewModel_)
-    return false;
+  return !pendingProjectTool_ && dispatchProjectSave(OWzx::dialogOutputPath(filePath), SaveMode::SaveAs);
+}
 
-  // R-P1.I: same gate as topbarSaveProject (U8 复核依据：快照构建读 live
-  // Model、交付改工程记账，与切片 worker 互斥)。
-  if (!canSave())
-  {
-    // Transient gate: the action is deferred, nothing failed/broken —
-    // warning grade, not the red error block (U1 severity sweep).
+bool BackendContext::dispatchProjectSave(const QString &path, SaveMode mode, ProjectDone done,
+                                         OWzx::ToolCallGuard guard)
+{
+  if (!projectCommandReady()) {
     postError(tr("切片/任务进行中，暂无法保存项目"), NotiWarning);
     return false;
   }
-
-  const QString localPath = OWzx::dialogOutputPath(filePath);
-  if (localPath.isEmpty())
+  const bool current = mode == SaveMode::Current;
+  if (path.isEmpty() || (current && !projectViewModel_->hasWritableProjectPath()))
     return false;
-
-  if (isRecoverySnapshot(autoSaveService_, localPath)) {
+  if (isRecoverySnapshot(autoSaveService_, path)) {
     postError(tr("此文件用于自动恢复，请另选保存位置。"), NotiWarning);
     return false;
   }
 
-  // U8: same save-worker dispatch as topbarSaveProject; the SaveAs
-  // bookkeeping (current project identity + dirty clear + recent projects)
-  // and the success toast land via saveFinished.
-  m_pendingSaveModelFingerprint = projectService_ ? projectService_->projectStateFingerprint() : 0;
-  m_pendingSavePresetsFingerprint = presetsFingerprintOf();
+  const qint64 start = m_latencyClock.elapsed();
+  // Reserve both the dispatch-time baseline and the terminal callback
+  // before snapshot preparation can re-enter through a signal.
   m_hasPendingSaveBaseline = true;
-  const bool dispatched = projectService_
-                              && projectService_->saveProjectAsAsync(localPath);
-  if (!dispatched)
-  {
+  // Establish an undo merge boundary before dispatch. A later stroke on
+  // the same volume must never absorb the state being written. Only the
+  // committed fingerprint, not QUndoStack::isClean(), drives the guard.
+  if (auto *manager = editorViewModel_->undoRedoManager())
+    manager->stack()->setClean();
+  m_pendingSaveModelFingerprint = projectService_->projectStateFingerprint();
+  m_pendingSavePresetsFingerprint = presetsFingerprintOf();
+  pendingSaveDone_ = std::move(done);
+  const bool dispatched = current ? projectService_->saveProjectAsync(path)
+      : mode == SaveMode::SaveAs ? projectService_->saveProjectAsAsync(path)
+      : projectService_->saveProjectAsGuarded(path, mode == SaveMode::Replace, std::move(guard));
+  if (!dispatched) {
     m_hasPendingSaveBaseline = false;
-    return handleSaveDispatchRejected("topbar-save-project-as", start, localPath);
+    pendingSaveDone_ = {};
+    postError(projectService_->lastError(), NotiError);
   }
-  pushLatencySample(QStringLiteral("topbar-save-project-as"), int(m_latencyClock.elapsed() - start), localPath);
-  return true;
-}
-
-bool BackendContext::handleSaveDispatchRejected(const char *latencyName,
-                                                qint64 start,
-                                                const QString &detail)
-{
-  // U8 复核（中 3）: the shared rejection tail of topbarSaveProject /
-  // topbarSaveProjectAs (the two near-identical isSaving fallback blocks).
-  if (projectService_ && projectService_->isSaving())
-  {
-    // A save job is already writing: treat as accepted so the Ctrl+S
-    // fallback (main.qml opens Save-As on false) does not fire; the running
-    // job delivers the real result.
-    postError(tr("保存任务进行中，已忽略本次保存"), NotiWarning);
-    pushLatencySample(QLatin1String(latencyName), int(m_latencyClock.elapsed() - start), detail);
-    return true;
-  }
-  postError(projectService_ ? projectService_->lastError() : tr("项目保存失败"), NotiError);
-  pushLatencySample(QLatin1String(latencyName), int(m_latencyClock.elapsed() - start), detail);
-  return false;
+  pushLatencySample(current ? QStringLiteral("topbar-save-project") : QStringLiteral("topbar-save-project-as"),
+                    int(m_latencyClock.elapsed() - start), current ? QString{} : path);
+  return dispatched;
 }
 
 int BackendContext::beginLatency(const QString &operation, const QString &detail)

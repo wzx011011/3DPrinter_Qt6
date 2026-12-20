@@ -1,4 +1,4 @@
-name: Release (macOS Apple Silicon)
+name: macOS Apple Silicon (ad-hoc trial only)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-macos:
@@ -19,6 +19,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Compute artifact name
         shell: bash
@@ -35,13 +36,13 @@ jobs:
           # the bundle CFBundleVersion from OWZX_VERSION, so an injected tag
           # makes an installed release self-identify: the update check no
           # longer re-prompts on the same version. Only legal version tags
-          # (vX.Y.Z[-suffix][+metadata]) may publish; anything else fails the build
+          # (vX.Y.Z[-suffix][+metadata]) are accepted; anything else fails the build
           # loudly instead of shipping an unattributable binary. Non-tag
           # (workflow_dispatch) runs keep the in-tree dev default.
           case "$GITHUB_REF" in
             refs/tags/*)
               version="${TAG_NAME#v}"
-              if ! printf '%s' "$TAG_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9]+)?([+][A-Za-z0-9]+)?$'; then
+              if ! grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9]+)?([+][A-Za-z0-9]+)?$' <<< "$TAG_NAME"; then
                 echo "Refusing to release: tag '$TAG_NAME' is not a legal vX.Y.Z version tag" >&2
                 exit 1
               fi
@@ -85,6 +86,12 @@ jobs:
       - name: Build all targets
         run: cmake --build build --parallel
 
+      - name: Prepare Three.js for offline Vibe placement tests
+        shell: bash
+        run: |
+          bash scripts/cad/setup_threejs_sandbox.sh "$RUNNER_TEMP/owzx-threejs-sandbox"
+          echo "OWZX_THREEJS_NODE_MODULES=$RUNNER_TEMP/owzx-threejs-sandbox/node_modules" >> "$GITHUB_ENV"
+
       - name: Offscreen CTest
         shell: bash
         run: |
@@ -94,31 +101,15 @@ jobs:
       - name: Test arm64 deployment checks
         run: python3 -B tests/perf/test_mac_bundle.py
 
-      - name: Package self-contained .app + .dmg
+      # Hosted runners have no pre-provisioned Developer ID or notary profile.
+      # Even on tags this job only produces a trial. See docs/macos-release.md.
+      - name: Package and verify isolated ad-hoc trial
         shell: bash
-        run: bash scripts/package_mac_bundle.sh build
+        run: bash scripts/package_mac_bundle.sh --adhoc build
 
-      - name: Verify .dmg exists
-        shell: bash
-        run: |
-          test -f build/EmberSlice-macos-arm64.dmg
-          ls -lh build/EmberSlice-macos-arm64.dmg
-
-      - name: Upload macOS artifact
+      - name: Upload trial for testing only
         uses: actions/upload-artifact@v4
         with:
-          name: OWzxSlicer-${{ env.ARTIFACT_NAME }}-macos-arm64
-          path: build/EmberSlice-macos-arm64.dmg
+          name: OWzxSlicer-${{ env.ARTIFACT_NAME }}-macos-arm64-adhoc
+          path: build/EmberSlice-macos-arm64-adhoc.dmg
           if-no-files-found: error
-
-      - name: Attach .dmg to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        continue-on-error: true
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.TAG_NAME }}
-          name: Release ${{ env.TAG_NAME }}
-          fail_on_unmatched_files: false
-          overwrite_files: true
-          files: |
-            build/EmberSlice-macos-arm64.dmg

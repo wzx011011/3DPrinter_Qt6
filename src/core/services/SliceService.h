@@ -339,6 +339,7 @@ struct PersistentSlice
   /// Plate geometry fingerprint captured on the GUI thread when the slot was
   /// built (ProjectService::currentPlateGeometrySignature).
   quint64 geometrySignature = 0;
+  QByteArray cacheConfigDigest; // resolved config before process-time tool-map updates
   /// True when the slice that built this Print ran with calibration params
   /// (set_calib_params). A slot with calibration state is never reused
   /// (conservative: apply() does not model calib params).
@@ -486,7 +487,7 @@ public:
                               const OWzx::PaPatternPlan &patternPlan);
   Q_INVOKABLE void startSlicePlate(int plateIndex);
   /// Reuse valid results and slice pending plates with bounded concurrency.
-  Q_INVOKABLE void startSliceAllPlates(const QList<int> &plateIndices);
+  Q_INVOKABLE bool startSliceAllPlates(const QList<int> &plateIndices);
   quint64 sliceGeneration() const { return sliceGeneration_; }
   Q_INVOKABLE void cancelSlice();
   /// Phase 239 (ENGN-03): cancels an in-flight G-code export (the copy runs on
@@ -501,6 +502,10 @@ public:
   Q_INVOKABLE QString defaultExportGCodeFileName(int plateIndex = -1) const;
   Q_INVOKABLE bool exportGCodeToPath(const QString &targetPath);
   bool exportNewGCodeToPath(const QString &targetPath);
+  using ExportCompletion = std::function<void(bool, const QString &)>;
+  bool exportNewPlateGCodeToPath(int plateIndex, const QString &targetPath,
+                                 std::function<bool()> authorized = {}, ExportCompletion done = {});
+  QString exportBlockReason(int plateIndex) const;
   Q_INVOKABLE bool exportPlateGCodeToPath(int plateIndex, const QString &targetPath);
   Q_INVOKABLE bool exportAllPlateGCodeToDirectory(const QString &directoryPath, const QString &baseName = QString(),
       const QStringList &approvedPaths = QStringList());
@@ -635,10 +640,16 @@ signals:
   /// Exporting/Completed/Cancelled/Error). SliceProgress.qml binds this to
   /// render Cancelled/Error-specific UI.
   void sliceStateChanged();
+  /// Active preview only. Also emitted on dispatch and plate activation.
   void sliceResultCleared();
+  /// Explicit invalidation, even if a worker has not published a result yet.
+  /// A non-negative key identifies one plate. -1 resets all plates.
+  void sliceResultsInvalidated(int printIndex);
   void sliceFinished(const QString &estimatedTime);
   void plateSliceCompleted(int plateIndex, const QString &gcodePath);
-  void plateSliceFailed(int plateIndex, const QString &message);
+  /// One engine error per failed plate, for single and batch model slices.
+  /// Keep the stable key and request identity across direct slot re-entry.
+  void plateSliceFailed(int plateIndex, const QString &message, int printIndex, quint64 generation);
   void sliceAllCompleted(int succeededCount, int failedCount);
   /// Phase 100 (WTREAD-01): delivers the captured-by-value wipe-tower geometry
   /// to the GUI thread. Emitted on the success branch of the sliceFinished
@@ -702,6 +713,7 @@ private:
   std::shared_ptr<std::atomic_bool> activeExportCancelFlag_;
   bool exportActive_ = false;
   quint64 exportGeneration_ = 0;
+  QMap<QString, OWzx::SliceFileVersion> pendingBatchReplacements_;
   QFuture<void> exportAllFuture_;
   QFuture<void> exportCopyFuture_;
   /// P1 (preview direct hand-off): the last successful slice's structured
@@ -713,6 +725,9 @@ private:
   // Phase B: per-plate immutable preview render package LRU cache and
   // preferred off-thread pre-pack options synced from PreviewViewModel.
   OWzx::PlatePreviewCache previewCache_;
+  // Valid only during synchronous result delivery. A consumer can keep
+  // drawing a package too large for admission without pinning it here.
+  std::weak_ptr<const OWzx::PreviewRenderPackage> publishingPreview_;
   OWzx::PreviewPackOptions preferredPackOptions_ = OWzx::PreviewGeometryBuilder::defaultPrepackOptions();
   bool buildPreviewPackageEnabled_ = true;
 
@@ -768,7 +783,7 @@ private:
                                    bool calibrationMode) const;
   void beginSlice(const std::shared_ptr<SliceRequest> &request, const QString &label);
   void completePlate(const std::shared_ptr<SliceRequest> &request, OWzx::SlicePlateJobOutput &out);
-  void storePlateResult(int plateIndex, OWzx::SlicePlateJobOutput &out);
+  void storePlateResult(SliceRequest &request, int plateIndex, OWzx::SlicePlateJobOutput &out);
   void failSliceStart(const QString &message);
   void resetResults(bool preservePrints);
   void invalidatePlateKey(int resultKey);
@@ -792,7 +807,7 @@ private:
   /// BackgroundSlicingProcess running the export off the GUI thread).
   /// Returns true when the export STARTED; completion is reported through the
   /// exportFinished / exportFailed signals.
-  bool exportSourceToPath(const QString &sourcePath, const QString &targetPath, const QString &displayName,
-                          std::shared_ptr<const OWzx::PlateSliceExportInfo> sliceInfo = nullptr,
-                          bool replaceExisting = true);
+  bool exportSourceToPath(int plateIndex, const QString &targetPath, bool allowReplacement,
+                          std::function<bool()> authorized = {}, ExportCompletion done = {});
+  QString exportBusyReason() const;
 };

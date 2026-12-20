@@ -1,4 +1,5 @@
-// ProjectGcode3mfExport — ProjectService sliced-file (.gcode.3mf) export.
+// ProjectService exports share a cancellable writer for sliced archives and
+// shareable project copies. Neither export updates document identity.
 //
 // Split out of Project3mfPersistence.cpp (PHASE-E-SIZE, multi-nozzle batch A):
 // the sliced-file export domain (payload assembly + sync/async writer runs +
@@ -15,11 +16,13 @@
 #include "core/services/project/ProjectServiceInternal.h"
 #include "core/services/SliceArtifactExtractor.h"  // PlateSliceExportInfo fill
 #include "core/services/GCodePostProcessor.h"
+#include "core/services/project/ArchiveTarget.h"
+#include "core/util/LocalPath.h"
 
 #include <QFile>
 #include <QFileInfo>
 #include <QMap>
-#include <QMetaObject>
+#include <QFutureWatcher>
 #include <QPointer>
 #include <QStringList>
 #include <QtConcurrent/QtConcurrentRun>
@@ -29,6 +32,53 @@
 #include <utility>
 
 using namespace OWzx::ProjectInternal;
+
+bool ArchiveTarget::prepare(ProjectService *project, const QString &path, const QMap<int, QString> &sources,
+                            bool allowReplacement, QString &error)
+{
+  auto protectedPaths = OWzx::ExportDestination::protectedPaths(project);
+  for (const auto &source : sources) {
+    if (source.isEmpty())
+      continue;
+    protectedPaths.append(source);
+    inputs.insert(source, OWzx::ExportDestination::fileVersion(source));
+  }
+  return OWzx::ExportDestination::prepare(OWzx::urlToLocalPath(path), protectedPaths,
+                                          allowReplacement, destination, error);
+}
+
+bool ArchiveTarget::publish(ProjectSavePayload &payload, QString &error, const std::atomic_bool *cancel,
+                            const std::function<bool()> &authorized) const
+{
+  error.clear();
+  if (destination.parent.isEmpty() || (cancel && cancel->load())) {
+    error = ProjectService::tr("3MF 保存失败");
+    return false;
+  }
+  // Keep the archive writer's own .tmp and final rename private. Publish
+  // only a fully packed ZIP after rechecking every source and approval.
+  QTemporaryDir staging(QDir(destination.parent).filePath(QStringLiteral(".owzx-pack-XXXXXX")));
+  if (!staging.isValid()) {
+    error = staging.errorString();
+    return false;
+  }
+  const QString staged = staging.filePath(QFileInfo(destination.path).fileName());
+  payload.params.path = staged.toStdString();
+  if (!runStoreBbs3mf(payload, error, cancel))
+    return false;
+  for (auto it = inputs.cbegin(); it != inputs.cend(); ++it) {
+    if (!(OWzx::ExportDestination::fileVersion(it.key()) == it.value())) {
+      error = QObject::tr("G-code export verification failed");
+      return false;
+    }
+  }
+  if ((authorized && !authorized()) || (cancel && cancel->load()) || !destination.publish(staged)) {
+    error = inputs.isEmpty() ? ProjectService::tr("3MF 保存失败")
+                             : QObject::tr("Failed to finalize G-code export");
+    return false;
+  }
+  return true;
+}
 
 // Builds the export payload on the GUI thread: shared writer snapshot plus
 // the upstream sliced-file strategy (Silence|SplitModel|WithGcode|
@@ -58,47 +108,46 @@ bool ProjectService::prepareGcode3mfPayload(int plateIndex,
     error = tr("Export path is empty");
     return false;
   }
-  // Never publish a sliced archive over one of its cached inputs.
-  const QFileInfo destination(destPath);
-  for (const QString &source : gcodeByPlate) {
-    const QFileInfo input(source);
-    if (input.exists() && input == destination) {
-      error = QObject::tr("Choose a different G-code export path");
-      return false;
-    }
-  }
-  const auto plateReadyWithGcode = [&](int idx) {
-    const OWzx::PartPlate *plate = m_plateList ? m_plateList->plate(idx) : nullptr;
-    if (!plate || !plate->isSliceResultReadyForExport())
-      return false;
-    const QString src = gcodeByPlate.value(idx);
-    QFileInfo fi(src);
-    return !src.isEmpty() && fi.exists() && fi.size() > 0;
-  };
   QSet<int> exportedPlates;
-  if (plateIndex >= 0)
-  {
-    if (!plateReadyWithGcode(plateIndex))
-    {
-      error = tr("Plate %1 has no export-ready sliced result").arg(plateIndex + 1);
-      return false;
-    }
-    exportedPlates.insert(plateIndex);
+  const bool all = plateIndex == -2;
+  const int count = m_plateList ? m_plateList->plateCount() : 0;
+  if (!all && (plateIndex < 0 || plateIndex >= count)) {
+    error = tr("No export-ready sliced plate");
+    return false;
   }
-  else
-  {
-    const int count = m_plateList ? m_plateList->plateCount() : 0;
-    for (int i = 0; i < count; ++i)
-      if (plateReadyWithGcode(i))
-        exportedPlates.insert(i);
-    if (exportedPlates.isEmpty())
-    {
-      error = tr("No export-ready sliced plate");
+  for (int i = 0; i < count; ++i) {
+    if (!all && i != plateIndex)
+      continue;
+    const auto *plate = m_plateList->plate(i);
+    // Export All includes the remaining sliced subset after normal edits.
+    // Never silently omit a valid, diagnostic-only slice from that subset.
+    if (all && (!plate || !plate->sliceResultValid() || !plate->isPrintable()))
+      continue;
+    const auto *checks = plate ? plate->sliceOutputChecks() : nullptr;
+    const auto metadata = sliceInfoByPlate.constFind(i);
+    if (checks && checks->blocksPrint()) {
+      error = OWzx::SliceArtifactExtractor::exportBlockReason(*checks);
       return false;
     }
+    if (metadata != sliceInfoByPlate.cend() && metadata->blocksPrint()) {
+      error = OWzx::SliceArtifactExtractor::exportBlockReason(*metadata);
+      return false;
+    }
+    const QString source = gcodeByPlate.value(i);
+    const auto version = OWzx::ExportDestination::fileVersion(source);
+    if (!plate || !plate->isSliceResultReadyForExport() || source.isEmpty() || !plate->matchesSliceFile(version)
+        || (checks && metadata != sliceInfoByPlate.cend() && metadata->outputVersion.size >= 0
+            && !(metadata->outputVersion == checks->outputVersion))) {
+      error = tr("Plate %1 has no export-ready sliced result").arg(i + 1);
+      return false;
+    }
+    exportedPlates.insert(i);
+  }
+  if (exportedPlates.isEmpty()) {
+    error = tr("No export-ready sliced plate");
+    return false;
   }
 
-  out = std::make_shared<ProjectSavePayload>();
   if (!capture3mfPayload(destPath, *out, false))
   {
     error = tr("Unable to prepare the sliced-file archive");
@@ -129,6 +178,10 @@ bool ProjectService::prepareGcode3mfPayload(int plateIndex,
         continue;
       std::unique_ptr<Slic3r::ConfigOption> typed(def->create_default_option());
       Slic3r::ConfigOption *existing = out->overlayConfig.option(key);
+      if (!existing) {
+        out->overlayConfig.set_key_value(key, typed.release());
+        continue;
+      }
       // A ConfigOptionStrings source serializes ';'-separated
       // (escape_strings_cstyle) while numeric deserialization splits on ','
       // — rejoin the raw values with ',' so a QStringList overlay entry
@@ -146,7 +199,7 @@ bool ProjectService::prepareGcode3mfPayload(int plateIndex,
       }
       else
       {
-        raw = existing ? existing->serialize() : def->default_value->serialize();
+        raw = existing->serialize();
       }
       bool ok = false;
       try
@@ -260,6 +313,12 @@ bool ProjectService::prepareGcode3mfPayload(int plateIndex,
         fi.nozzle_volume_type = usage.nozzleVolumeType.toStdString();
         pd->slice_filaments_info.push_back(std::move(fi));
       }
+      // bbs_3mf.cpp adds one to physical IDs but writes mixed IDs verbatim.
+      pd->mixed_filaments_info.clear();
+      pd->mixed_filaments_info.reserve(size_t(info.usedMixedFilaments.size()));
+      for (auto it = info.usedMixedFilaments.cbegin(); it != info.usedMixedFilaments.cend(); ++it)
+        pd->mixed_filaments_info.push_back({it.key() + 1, it->type, it->color, it->components});
+
       // Multi-nozzle batch A: the layer-aware grouping result (upstream
       // parse_filament_info bbs_3mf.cpp:780-784) so the writer emits the
       // <nozzle/> tags + enable_filament_dynamic_map from the grouping
@@ -309,10 +368,14 @@ bool ProjectService::prepareGcode3mfPayload(int plateIndex,
 
 // The writer computes the checksum and reads each plate from gcode_file.
 // Keep scripted copies in the payload's private directory until packing ends.
-static bool storeGcode3mf(ProjectSavePayload &payload,
+static bool storeGcode3mf(ProjectSavePayload &payload, const ArchiveTarget &target,
                           const QMap<int, OWzx::PlateSliceExportInfo> &infos,
                           QString &error, const std::atomic_bool *cancel = nullptr)
 {
+  if (target.destination.parent.isEmpty()) {
+    error = ProjectService::tr("Unable to assemble the sliced-file archive");
+    return false;
+  }
   for (auto *plate : payload.plateData) {
     if (cancel && cancel->load())
       return false;
@@ -336,7 +399,7 @@ static bool storeGcode3mf(ProjectSavePayload &payload,
       return false;
     const auto outcome = OWzx::GCodePostProcessor::runScripts(
         info->postProcessScripts, copy, info->postProcessEnv,
-        QStringLiteral("File"), QFileInfo(source).fileName());
+        QStringLiteral("File"), QFileInfo(source).fileName(), cancel);
     if (!outcome.ok) {
       error = outcome.error;
       return false;
@@ -350,28 +413,36 @@ static bool storeGcode3mf(ProjectSavePayload &payload,
   }
   if (cancel && cancel->load())
     return false;
-  return runStoreBbs3mf(payload, error, cancel);
+  return target.publish(payload, error, cancel);
 }
 
 bool ProjectService::exportGcode3mf(int plateIndex, const QString &destPath,
                                     const QString &gcodeSourcePath,
                                     const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate)
 {
+  if (m_capturing3mf || m_exportingGcode3mf || m_exportingProject3mf || isSaving() || loadInFlight()) {
+    lastError_ = tr("3MF export already in progress");
+    return false;
+  }
   QMap<int, QString> byPlate;
   byPlate.insert(plateIndex, gcodeSourcePath);
   auto payload = std::make_shared<ProjectSavePayload>();
   QString error;
-  if (!prepareGcode3mfPayload(plateIndex, byPlate, destPath,
-                              nullptr, payload, error, sliceInfoByPlate))
+  ArchiveTarget target;
+  const QPointer<ProjectService> receiver(this);
+  if (!target.prepare(this, destPath, byPlate, false, error)
+      || !prepareGcode3mfPayload(plateIndex, byPlate, target.destination.path,
+                                 nullptr, payload, error, sliceInfoByPlate))
   {
-    lastError_ = error;
+    if (receiver)
+      lastError_ = error;
     return false;
   }
   QString errText;
   bool ok = false;
   try
   {
-    ok = storeGcode3mf(*payload, sliceInfoByPlate, errText);
+    ok = storeGcode3mf(*payload, target, sliceInfoByPlate, errText);
   }
   catch (const std::exception &ex)
   {
@@ -402,7 +473,7 @@ bool ProjectService::exportGcode3mfAsync(int plateIndex, const QString &destPath
                                          const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate,
                                          std::vector<std::shared_ptr<const OWzx::SliceOutput>> outputs)
 {
-  if (m_exportingGcode3mf || m_exportingProject3mf)
+  if (m_capturing3mf || m_exportingGcode3mf || m_exportingProject3mf || isSaving() || loadInFlight())
   {
     lastError_ = tr("3MF export already in progress");
     return false;
@@ -410,61 +481,132 @@ bool ProjectService::exportGcode3mfAsync(int plateIndex, const QString &destPath
   auto payload = std::make_shared<ProjectSavePayload>();
   auto cancel = std::make_shared<std::atomic_bool>(false);
   QString error;
-  if (!prepareGcode3mfPayload(plateIndex, gcodeByPlate, destPath,
-                              cancel, payload, error, sliceInfoByPlate))
+  ArchiveTarget target;
+  const QPointer<ProjectService> receiver(this);
+  if (!target.prepare(this, destPath, gcodeByPlate, true, error)
+      || !prepareGcode3mfPayload(plateIndex, gcodeByPlate, target.destination.path,
+                                 cancel, payload, error, sliceInfoByPlate))
   {
-    lastError_ = error;
+    if (receiver)
+      lastError_ = error;
     return false;
   }
-  m_gcode3mfCancel = cancel;
-  m_exportingGcode3mf = true;
-  emit gcode3mfExportingChanged();
-
-  const QPointer<ProjectService> receiver(this);
-  (void)QtConcurrent::run([receiver, payload, destPath, cancel, sliceInfoByPlate,
-                           outputs = std::move(outputs)]() mutable {
-    QString errText;
-    bool ok = false;
-    try
-    {
-      ok = storeGcode3mf(*payload, sliceInfoByPlate, errText, cancel.get());
-    }
-    catch (const std::exception &ex)
-    {
-      ok = false;
-      errText = ProjectService::tr("3MF 保存异常: %1").arg(QString::fromLatin1(ex.what()));
-    }
-    catch (...)
-    {
-      ok = false;
-      errText = ProjectService::tr("3MF 保存异常");
-    }
-    // The packer and any post-processing copies are finished with the inputs.
-    outputs.clear();
-    if (!ok && cancel->load())
-    {
-      errText = ProjectService::tr("Sliced-file export cancelled");
-    }
-    if (!receiver)
-      return;
-    QMetaObject::invokeMethod(receiver, [receiver, ok, destPath, errText]() {
-      if (!receiver)
-        return;
-      receiver->m_exportingGcode3mf = false;
-      receiver->m_gcode3mfCancel.reset();
-      emit receiver->gcode3mfExportingChanged();
-      if (!ok)
-        receiver->lastError_ = errText;
-      else
-        receiver->lastError_.clear();
-      emit receiver->gcode3mfExportFinished(ok, destPath, errText);
-    }, Qt::QueuedConnection);
-  });
-  return true;
+  return dispatchArchiveExport(ArchiveExportKind::SlicedFile, destPath, cancel,
+      [payload, target = std::move(target), cancel, sliceInfoByPlate,
+       outputs = std::move(outputs)](QString &error) mutable {
+        const bool ok = storeGcode3mf(*payload, target, sliceInfoByPlate, error, cancel.get());
+        // The packer and any post-processing copies are finished with the inputs.
+        outputs.clear();
+        return ok;
+      });
 }
 
 void ProjectService::cancelGcode3mfExport()
 {
   if (m_gcode3mfCancel)
     m_gcode3mfCancel->store(true);
+}
+
+// Plater::export_3mf_copy shares a model without local source paths. Only
+// the detached payload gets a design_info and the sharing strategy.
+bool ProjectService::exportProject3mfCopyAsync(const QString &destPath)
+{
+  const auto localPath = OWzx::urlToLocalPath(destPath);
+  if (!model_) {
+    lastError_ = tr("No model to export");
+    return false;
+  }
+  if (m_capturing3mf || m_exportingGcode3mf || m_exportingProject3mf || isSaving() || loadInFlight()) {
+    lastError_ = tr("3MF export already in progress");
+    return false;
+  }
+  ArchiveTarget target;
+  QString error;
+  if (!OWzx::isProjectArchivePath(localPath) || !target.prepare(this, localPath, {}, true, error)) {
+    lastError_ = tr("无法导出工程副本，请选择其他 3MF 文件名。");
+    return false;
+  }
+  auto payload = std::make_shared<ProjectSavePayload>();
+  if (!capture3mfPayload(target.destination.path, *payload))
+    return false;
+  payload->params.strategy = static_cast<Slic3r::SaveStrategy>(
+      static_cast<unsigned int>(Slic3r::SaveStrategy::Silence)
+      | static_cast<unsigned int>(Slic3r::SaveStrategy::SplitModel)
+      | static_cast<unsigned int>(Slic3r::SaveStrategy::ShareMesh));
+  if (payload->modelCopy && !payload->modelCopy->design_info)
+    payload->modelCopy->design_info = std::make_shared<Slic3r::ModelDesignInfo>();
+  auto cancel = std::make_shared<std::atomic_bool>(false);
+  payload->params.proFn = [cancel](int, int, int, bool &cbCancel) {
+    if (cancel->load())
+      cbCancel = true;
+  };
+  return dispatchArchiveExport(ArchiveExportKind::ProjectCopy, destPath, cancel,
+      [payload, target = std::move(target), cancel](QString &error) {
+        return target.publish(*payload, error, cancel.get());
+      });
+}
+
+void ProjectService::cancelProject3mfExport()
+{
+  if (m_project3mfCancel)
+    m_project3mfCancel->store(true);
+}
+
+bool ProjectService::dispatchArchiveExport(ArchiveExportKind kind, const QString &path,
+                                           const std::shared_ptr<std::atomic_bool> &cancel,
+                                           std::function<bool(QString &)> write)
+{
+  const bool sliced = kind == ArchiveExportKind::SlicedFile;
+  const QPointer<ProjectService> receiver(this);
+  struct Result { bool ok = false; QString error; };
+  auto *watcher = new QFutureWatcher<Result>(this);
+  connect(this, &QObject::destroyed, watcher, [cancel] { cancel->store(true); });
+  connect(watcher, &QFutureWatcherBase::finished, this, [receiver, watcher, path, sliced] {
+    // Return from the watcher's event before any direct listener can destroy it.
+    watcher->deleteLater();
+    const auto result = watcher->result();
+    receiver->lastError_ = result.error;
+    if (sliced) {
+      receiver->m_gcode3mfCancel.reset();
+      receiver->m_exportingGcode3mf = false;
+      emit receiver->gcode3mfExportingChanged();
+      if (receiver)
+        emit receiver->gcode3mfExportFinished(result.ok, path, result.error);
+    } else {
+      receiver->m_project3mfCancel.reset();
+      receiver->m_exportingProject3mf = false;
+      emit receiver->project3mfExportingChanged();
+      if (receiver)
+        emit receiver->project3mfExportFinished(result.ok, path, result.error);
+    }
+  }, Qt::QueuedConnection);
+  if (sliced) {
+    m_gcode3mfCancel = cancel;
+    m_exportingGcode3mf = true;
+    emit gcode3mfExportingChanged();
+  } else {
+    m_project3mfCancel = cancel;
+    m_exportingProject3mf = true;
+    emit project3mfExportingChanged();
+  }
+  if (!receiver)
+    return false;
+
+  // No QObject is borrowed by the writer. A cancellation after publication
+  // cannot turn a successfully committed file into a reported failure.
+  watcher->setFuture(QtConcurrent::run([write = std::move(write), cancel, sliced] {
+    Result result;
+    try {
+      result.ok = !cancel->load() && write(result.error);
+    } catch (const std::exception &ex) {
+      result.error = ProjectService::tr("3MF 保存异常: %1").arg(QString::fromLatin1(ex.what()));
+    } catch (...) {
+      result.error = ProjectService::tr("3MF 保存异常");
+    }
+    if (!result.ok && cancel->load())
+      result.error = sliced ? ProjectService::tr("Sliced-file export cancelled")
+                            : ProjectService::tr("Project 3MF export cancelled");
+    return result;
+  }));
+  return true;
 }

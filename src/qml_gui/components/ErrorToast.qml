@@ -1,5 +1,6 @@
 import QtQuick
 pragma ComponentBehavior: Bound
+import QtQuick.Controls
 import OWzx
 
 // Stacked notification toasts (Phase 240 NOTI-01, upstream NotificationManager
@@ -81,6 +82,8 @@ Item {
     // (Preview move bar + layer-rail badges, Assemble control bar / info box)
     // instead of floating over them. 0 = dock to the raw canvas corner
     // (upstream SLIDER_DEFAULT_RIGHT_MARGIN / BOTTOM_MARGIN = 10).
+    property real leftClearWidth: 0
+    property real topClearHeight: 88
     property real rightClearWidth: 0
     property real bottomClearHeight: 0
     // Docked bottom-right (upstream canvas bottom-right corner), 10px
@@ -90,8 +93,8 @@ Item {
     anchors.rightMargin: Theme.insetMD + rightClearWidth
     anchors.bottomMargin: Theme.insetMD + bottomClearHeight
     // Follow moving controls synchronously during page and sidebar changes.
-    width: Math.min(450, Math.max(0, parent.width - anchors.rightMargin - Theme.insetMD))
-    height: Math.min(toastColumn.implicitHeight, Math.max(0, parent.height - anchors.bottomMargin - 88))
+    width: Math.min(450, Math.max(0, parent.width - anchors.rightMargin - leftClearWidth - Theme.insetMD))
+    height: Math.min(toastColumn.implicitHeight, Math.max(0, parent.height - anchors.bottomMargin - topClearHeight))
     z: 200
 
     // U12: system-clipboard bridge for the copy-details buttons. QML exposes
@@ -173,8 +176,8 @@ Item {
         readonly property int leftIndentation: entry.isBlock ? 32 + entry.lineHeight : entry.lineHeight
         // m_window_width_offset (:495-497 regular, :492-493 block = 90).
         readonly property int windowWidthOffset: entry.isBlock ? 90 : entry.lineHeight * 4
-        readonly property int textAreaWidth: entry.windowWidth - entry.windowWidthOffset
-        readonly property int messageWidth: textAreaWidth - (repeatCount > 1 ? 32 : 0)
+        readonly property int textAreaWidth: Math.max(1, entry.windowWidth - entry.windowWidthOffset)
+        readonly property int messageWidth: Math.max(1, textAreaWidth - (repeatCount > 1 ? 32 : 0))
         // Keep preview warnings compact until explicitly expanded. Blocking
         // errors retain the full upstream presentation.
         property bool multiline: fullLineCount <= 6
@@ -356,7 +359,7 @@ Item {
                         elide: Text.ElideRight
                         width: entry.multiline
                                ? entry.messageWidth
-                               : entry.messageWidth - moreLink.width - 4
+                               : Math.max(1, entry.messageWidth - moreLink.width - 4)
                     }
 
                     // "More" expander: collapsed AND more than 2 lines
@@ -480,9 +483,9 @@ Item {
 
                 // Hint navigation buttons (aligns with upstream HintNotification next/prev arrows)
                 // X2: hand-drawn glyph chips are system CxButtons (Chip/Ghost).
-                Row {
+                Flow {
                     visible: entry.isHint
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width
                     spacing: 6
 
                     // Prev hint
@@ -496,7 +499,6 @@ Item {
                     // Hint index
                     Text {
                         id: hintCounter
-                        anchors.verticalCenter: parent.verticalCenter
                         text: Backend.dailyTipIndex >= 0
                               ? (Backend.dailyTipIndex + 1) + "/" + Backend.dailyTipCount : ""
                         color: entry.isBlock ? entry.textColor : Theme.textTertiary
@@ -522,7 +524,6 @@ Item {
 
                     // Don't show again
                     CxButton {
-                        anchors.verticalCenter: parent.verticalCenter
                         text: qsTr("不再提示")
                         compact: true
                         cxStyle: CxButton.Style.Ghost
@@ -535,9 +536,9 @@ Item {
 
                 // Slicing completion buttons (aligns with upstream SlicingProgressNotification export/preview)
                 // X2: hand-drawn chips are system CxButtons.
-                Row {
+                Flow {
                     visible: entry.isSlicingComplete
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width
                     spacing: 8
 
                     // Preview button
@@ -577,9 +578,9 @@ Item {
 
                 // Confirm/Cancel buttons (aligns with upstream notification_manager confirm dialog)
                 // X2: hand-drawn chips are system CxButtons.
-                Row {
+                Flow {
                     visible: entry.requiresConfirm
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width
                     spacing: 8
 
                     CxButton {
@@ -719,12 +720,14 @@ Item {
     }
 
     Flickable {
+        objectName: "toastScrollViewport"
         anchors.fill: parent
         contentWidth: width
         contentHeight: toastColumn.implicitHeight
         clip: true
         interactive: contentHeight > height
         boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar {}
 
         Column {
             id: toastColumn

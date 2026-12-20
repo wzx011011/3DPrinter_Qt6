@@ -37,12 +37,14 @@
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QMimeData>
+#include <QInputMethodEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QDir>
 #include <QFontDatabase>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QGuiApplication>
 #include <QImage>
 #include <QQmlApplicationEngine>
@@ -54,6 +56,9 @@
 #include <rhi/qshader.h>
 #include "IsolatedTestProfile.h"
 #include <QSettings>
+#include <QSemaphore>
+#include <QThreadPool>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QStyleHints>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
@@ -63,6 +68,7 @@
 #include <QWindow>
 #include <QShortcut>
 #include <QElapsedTimer>
+#include <QTimer>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QStandardPaths>
@@ -105,6 +111,7 @@
 #include "core/services/project/PrimitiveGeometry.h"
 #ifdef HAS_LIBSLIC3R
 #include <libslic3r/Model.hpp>
+#include "core/viewmodels/MixedFilamentEditor.h"
 #include <libslic3r/TriangleMesh.hpp>  // 5.2 B5: open-shell injection + its_num_open_edges
 #include <libslic3r/MeshBoolean.hpp>   // 5.2 B6: arch fixture CSG union
 #endif
@@ -295,6 +302,7 @@ private slots:
   void prepareKeyboardRouting();
   void previewVisibilityFilterLateBinding();
   void previewKeyboardRouting();
+  void previewSparseToolsFollowPlateAndPalette();
   void speedDialSpaceRouting();
   void objectLayerRangeEditing();
   void assemblyViewDragBehavior();
@@ -318,6 +326,14 @@ private slots:
   // drive the engine-backed preview, and OK commits a real mixed slot
   // (commitMixedFilamentSlot) whose metadata lands on the ConfigViewModel.
   void mixedFilamentDialogInteractiveFlow();
+  void mixedPointersGradientAndPaint();
+  void mixedStudyFlow();
+  void mixedPaletteIdentityAndArchive();
+  void mixedSearchRollsAndInvalidation();
+  void mixedRollBatchAndMaterialIdentity();
+  void mixedLegacyAndLimits();
+  void mixedObjDialogRoundTrip();
+  void mixedGermanDarkWindow();
   // Multi-nozzle batch B: the Plate Settings dialog exposes the multi-nozzle
   // mapping section on a 0.4+0.6mm printer, Auto Assign fills the plate maps,
   // a Manual-mode slot edit persists to PartPlate and is undoable, the
@@ -359,6 +375,8 @@ private slots:
   // a host-less preset routes openPrintDialog back to the device channel.
   void sendToHostDialogDispatchesAndUploadsSlicedPlate();
   void desktopDocumentsRespectUnsavedChanges();
+  void topbar3mfSeparatesOpenFromGeometry();
+  void projectToolUsesShellGuards();
   void metadataProjectGuardOffersSaveAs();
   void newProjectPresetGuardFlow();
   void saveAsBatchRollbackOnSecondTierFailure();
@@ -374,9 +392,17 @@ private slots:
   void navigationPreferencesDriveSharedViewport();
   void moveGizmoShiftDragSnapsTo1mmWithoutDrift();
   void moveGizmoMultiSelectTranslatesAllAndUndoesAsOne();
+  void assemblyUsesDisplayedParts();
+  void persistentPaintTracksCopies();
+  void previewShellsToggleSharedViewport();
   void homeQuickActionsRouteToShell();
+  void homeRecentCardGuardsAndReopensProject();
   void translatedWorkflowAndAiGuide();
   void translatedHintKeepsNotificationIdentity();
+  void vibePoseDepth_data();
+  void vibePoseDepth();
+  void vibePlacement_data();
+  void vibePlacement();
   void vibePartReplacement();
   void aiEntrySettingsAndKeyboardReturn();
   // 对话生命周期契约（docs/ai-control.md）：关闭 AI 即关闭并清除对话、
@@ -384,6 +410,7 @@ private slots:
   // SliceDoctorViewModel，不是对话行）。
   void sliceDoctorReportsIndependentOfAiLifecycle();
   void previewPlateSwitchRendersActiveResult();
+  void previewNinePlatePressure();
   // Launch Wave 2: the first-run ConfigWizard is a real modal in the shell;
   // selecting vendor/printer/filament and finishing it must apply presets,
   // then a primitive import and a real slice run with zero QML errors.
@@ -463,6 +490,7 @@ private slots:
   // bound and at 320, double-click resets to 360, and the floating prepare
   // toolbar stays clear of the widened overlay throughout; zero QML errors.
   void aiChatDrawerResizeHandleClampsAndKeepsToolbarClear();
+  void mcpApprovalRequiresAnExplicitAnswer();
   // AI live process experience (window level): a staged SSE turn drives the
   // bottom live activity bar (visible while busy, hidden when idle), the
   // thinking card streams then auto-collapses and toggles on click, and the
@@ -1279,6 +1307,220 @@ void QmlInteractiveUiTests::previewVisibilityFilterLateBinding()
   QVERIFY(warnings.isEmpty());
 }
 
+void QmlInteractiveUiTests::previewSparseToolsFollowPlateAndPalette()
+{
+  const ScopedTestProfile profile;
+  QVERIFY(profile.isValid());
+  QStringList errors;
+  QObject warningScope;
+  connect(engine_, &QQmlEngine::warnings, &warningScope, [&](const QList<QQmlError> &warnings) {
+    for (const auto &warning : warnings)
+      errors.append(warning.toString());
+  });
+
+  ProjectService project;
+  QVERIFY(project.addPlate());
+  PresetService presets;
+  ConfigViewModel config(&presets, &project);
+  config.setExtruderCount(3);
+  const QStringList colors{"#ca230b", "#19b864", "#262fad"};
+  for (int i = 0; i < colors.size(); ++i)
+    QVERIFY(config.setFilamentColourForSlot(i, colors.at(i)));
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  preview.setConfigViewModel(&config);
+  preview.setViewModeIndex(PreviewViewModel::VT_Filament);
+  preview.setTopLayerOnly(false);
+
+  QQuickWindow window;
+  window.resize(1300, 1040);
+  const auto mount = [&](const QString &name, const QRect &area) {
+    QQmlComponent component(engine_, QUrl("qrc:/qml/OWzx/components/" + name + ".qml"));
+    std::unique_ptr<QObject> object(component.createWithInitialProperties({
+        {"previewVm", QVariant::fromValue<QObject *>(&preview)}}));
+    if (auto *item = qobject_cast<QQuickItem *>(object.get())) {
+      item->setParentItem(window.contentItem());
+      item->setPosition(area.topLeft());
+      item->setSize(area.size());
+    } else {
+      errors.append(component.errorString());
+    }
+    return object;
+  };
+  auto stats = mount("StatsPanel", {0, 0, 420, 1020});
+  auto rail = mount("PreviewLayerRail", {1220, 10, 44, 900});
+  auto moves = mount("MoveSlider", {435, 620, 765, 48});
+  auto legend = mount("Legend", {435, 10, 400, 550});
+  QVERIFY2(stats && rail && moves && legend, qPrintable(errors.join("; ")));
+  window.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&window));
+  const auto item = [&](const QString &name) { return namedVisualChild(window.contentItem(), name); };
+  auto *toggle = item("previewStatsDetailsToggle");
+  QVERIFY(toggle && toggle->isEnabled() && toggle->width() > 0 && toggle->height() > 0);
+  QVERIFY(clickItemCenter(&window, toggle));
+  QTRY_VERIFY(stats->property("detailsExpanded").toBool());
+  QVERIFY(item("previewUsageHeading") && !item("previewUsageHeading")->isVisible());
+  auto *timeRow = item("previewCurrentLayerTime");
+  QVERIFY(timeRow && !timeRow->isVisible());
+
+  // Use an actual config block so GCodeProcessor can validate the T commands.
+  Slic3r::DynamicPrintConfig header;
+  header.apply(Slic3r::FullPrintConfig::defaults());
+  header.set_key_value("filament_diameter", new Slic3r::ConfigOptionFloats{1.75, 1.75, 1.75});
+  header.set_key_value("filament_density", new Slic3r::ConfigOptionFloats{1.24, 1.24, 1.24});
+  header.set_key_value("filament_colour", new Slic3r::ConfigOptionStrings{"#ca230b", "#19b864", "#262fad"});
+  header.set_key_value("filament_map", new Slic3r::ConfigOptionInts{1, 1, 1});
+  header.set_key_value("single_extruder_multi_material", new Slic3r::ConfigOptionBool(true));
+  QString prefix = "; generated by OrcaSlicer test fixture\n; CONFIG_BLOCK_START\n";
+  for (const auto &key : header.keys())
+    prefix += QString::fromStdString("; " + key + " = " + header.opt_serialize(key) + "\n");
+  prefix += "; CONFIG_BLOCK_END\nG90\nM83\nT0\n;LAYER_CHANGE\n;Z:0.2\n;HEIGHT:0.2\n"
+            "G1 X10 Y10 Z0.2 F1800\n;TYPE:Outer wall\n";
+  const auto loadPlate = [&](int plate, const QString &movesText) {
+    const auto path = tempDir_->filePath(QStringLiteral("preview-slots-%1.gcode").arg(plate));
+    QVERIFY(writeTextFile(path, prefix + movesText));
+    QVERIFY(project.setCurrentPlateIndex(plate));
+    QSignalSpy completed(&slice, &SliceService::sliceFinished);
+    QSignalSpy failed(&slice, &SliceService::sliceFailed);
+    QVERIFY(slice.loadGCodeFromPrevious(path));
+    QTRY_VERIFY_WITH_TIMEOUT(!completed.isEmpty() || !failed.isEmpty(), 30000);
+    QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
+    QCOMPARE(slice.resultPlateIndex(), plate);
+    QCOMPARE(preview.toolChangePositionCount(), 1);
+  };
+  const auto checkRow = [&](int id, const QString &color, const QString &length, const QString &weight) {
+    const QString key = QStringLiteral("previewUsageTool%1").arg(id);
+    QTRY_VERIFY(item(key) && item(key)->isVisible() && item(key)->height() > 0);
+    auto *row = item(key);
+    auto *swatch = namedVisualChild(row, "usageSwatch");
+    auto *label = namedVisualChild(row, "usageLabel");
+    auto *lengthCell = namedVisualChild(row, "usageLength");
+    auto *weightCell = namedVisualChild(row, "usageWeight");
+    QVERIFY(swatch && label && lengthCell && weightCell);
+    QCOMPARE(swatch->property("color").value<QColor>().name(), color);
+    QCOMPARE(label->property("text").toString(), QCoreApplication::translate("StatsPanel", "挤出机 %1").arg(id + 1));
+    QCOMPARE(lengthCell->property("text").toString(), length);
+    QCOMPARE(weightCell->property("text").toString(), weight);
+    QTRY_VERIFY(timeRow->isVisible());
+    const auto timeText = timeRow->property("value").toString();
+    QVERIFY(timeText.endsWith('s'));
+    QVERIFY(qAbs(timeText.chopped(1).toDouble() - preview.layerTimeAt(preview.currentLayerMax())) < 0.051);
+  };
+  const auto checkBands = [&](int id, const QString &color, const QString &base) {
+    QTRY_VERIFY(item("previewMoveBand0") && item("previewMoveBand0")->isVisible());
+    auto *band = item("previewMoveBand0");
+    QCOMPARE(band->property("startMove").toInt(), preview.toolChangePositionAt(0));
+    QCOMPARE(band->property("extruderId").toInt(), id);
+    QCOMPARE(band->property("color").value<QColor>().name(), color);
+    QTRY_VERIFY(item("previewLayerBand0"));
+    auto *layerBand = item("previewLayerBand0");
+    QCOMPARE(layerBand->property("color").value<QColor>().name(), base);
+    QTRY_VERIFY(band->width() > 3 && layerBand->height() > 3);
+    // Both strips used to be covered by the opaque selection at full range.
+    // Read the actual frame so checking a stale or hidden property cannot pass.
+    const QImage frame = window.grabWindow();
+    QVERIFY(!frame.isNull());
+    const auto centerColor = [&](QQuickItem *strip) {
+      const QPointF center = strip->mapToScene(QPointF(strip->width() / 2, strip->height() / 2));
+      const QPoint pixel(qRound(center.x() * frame.width() / window.width()),
+                         qRound(center.y() * frame.height() / window.height()));
+      return frame.rect().contains(pixel) ? frame.pixelColor(pixel).name() : QString{};
+    };
+    QCOMPARE(centerColor(band), color);
+    QCOMPARE(centerColor(layerBand), base);
+  };
+  const auto checkMenu = [&](const QString &name, int count, int lastId, const QString &color) {
+    auto *menu = rail->findChild<QObject *>(name);
+    QVERIFY(menu);
+    QTRY_COMPARE(menu->property("count").toInt(), count);
+    QQuickItem *entry = nullptr;
+    QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, entry), Q_ARG(int, count - 1)));
+    QVERIFY(entry);
+    QCOMPARE(entry->property("extruderId").toInt(), lastId);
+    auto *chip = namedVisualChild(entry, "filamentMenuSwatch");
+    QVERIFY(chip);
+    QCOMPARE(chip->property("color").value<QColor>().name(), color);
+  };
+  const QString first = "T1\nG1 X100 E20 F1200\nG1 X150 E20\n";
+  loadPlate(0, first);
+  QVERIFY(item("previewUsageHeading")->isVisible());
+  checkRow(1, colors[1], "0.04 m", "0.1 g");
+  QVERIFY(!item("previewUsageTool0"));
+  checkBands(1, colors[1], colors[1]);
+  const int firstPos = preview.toolChangePositionAt(0);
+  const QString firstTime = timeRow->property("value").toString();
+  checkMenu("previewAddFilamentMenu", 3, 2, colors[2]);
+  loadPlate(1, "G1 X80 E40 F420\nG1 X95 E40\nT2\nG1 X100 E60\nG1 X150 E60\n");
+  QVERIFY(preview.toolChangePositionAt(0) > firstPos);
+  const int secondPos = preview.toolChangePositionAt(0);
+  checkRow(0, colors[0], "0.08 m", "0.2 g");
+  checkRow(2, colors[2], "0.12 m", "0.4 g");
+  QVERIFY(timeRow->property("value").toString() != firstTime);
+  QVERIFY(!item("previewUsageTool1"));
+  checkBands(2, colors[2], colors[0]);
+
+  // Use a real legend checkbox. Hiding tool 2 must not affect T0 or its totals.
+  const auto findSwitch = [&](auto &&self, QQuickItem *parent) -> QQuickItem * {
+    for (auto *control : parent->childItems()) {
+      if (control->isVisible() && control->isEnabled() && control->property("checked").isValid()
+          && control->width() > 0 && control->height() > 0
+          && engine_->toScriptValue(parent->property("modelData")).property("extruderId").toInt() == 2)
+        return control;
+      if (auto *match = self(self, control))
+        return match;
+    }
+    return nullptr;
+  };
+  const auto toolSwitch = [&] { return findSwitch(findSwitch, qobject_cast<QQuickItem *>(legend.get())); };
+  QTRY_VERIFY(toolSwitch());
+  QVERIFY(clickItemCenter(&window, toolSwitch()));
+  QTRY_VERIFY(!preview.isExtruderVisible(2) && preview.isExtruderVisible(0));
+  checkRow(2, colors[2], "0.12 m", "0.4 g");
+  QVERIFY(project.setCurrentPlateIndex(0));
+  QVERIFY(slice.activatePlateResult(0));
+  QCOMPARE(preview.toolChangePositionAt(0), firstPos);
+  checkBands(1, colors[1], colors[1]);
+  checkRow(1, colors[1], "0.04 m", "0.1 g");
+  QCOMPARE(timeRow->property("value").toString(), firstTime);
+  QVERIFY(!item("previewUsageTool2"));
+  QVERIFY(project.setCurrentPlateIndex(1));
+  QVERIFY(slice.activatePlateResult(1));
+  QCOMPARE(preview.toolChangePositionAt(0), secondPos);
+  checkBands(2, colors[2], colors[0]);
+  QTRY_VERIFY(toolSwitch() && toolSwitch()->property("checked").toBool());
+
+  const QString newColor = "#ce8922";
+  QVERIFY(config.setFilamentColourForSlot(2, newColor));
+  checkMenu("previewAddFilamentMenu", 3, 2, newColor);
+  checkMenu("previewEditFilamentMenu", 3, 2, newColor);
+  checkRow(2, newColor, "0.12 m", "0.4 g");
+  checkBands(2, newColor, colors[0]);
+  const auto slotsBefore = config.filamentSlots();
+  auto restored = slotsBefore;
+  restored.mixedFlags = {"0", "1", "0"};
+  config.restoreFilamentSlots(restored);
+  checkMenu("previewAddFilamentMenu", 2, 2, newColor);
+  checkMenu("previewEditFilamentMenu", 2, 2, newColor);
+  restored.mixedFlags = {"0", "0", "1"};
+  config.restoreFilamentSlots(restored);
+  checkMenu("previewAddFilamentMenu", 2, 1, colors[1]);
+  checkMenu("previewEditFilamentMenu", 2, 1, colors[1]);
+  config.restoreFilamentSlots(slotsBefore);
+  checkMenu("previewAddFilamentMenu", 3, 2, newColor);
+
+  slice.clearPlateResults();
+  QTRY_VERIFY(!item("previewMoveBand0") && !item("previewLayerBand0"));
+  QVERIFY(!item("previewUsageHeading")->isVisible());
+  QVERIFY(!timeRow->isVisible());
+  QVERIFY(!item("previewUsageTool0") && !item("previewUsageTool2"));
+  checkMenu("previewEditFilamentMenu", 3, 2, newColor);
+  loadPlate(0, first);
+  checkRow(1, colors[1], "0.04 m", "0.1 g");
+  checkBands(1, colors[1], colors[1]);
+  window.close();
+  QVERIFY2(errors.isEmpty(), qPrintable(errors.join("; ")));
+}
+
 void QmlInteractiveUiTests::previewKeyboardRouting()
 {
   const ScopedTestProfile profile;
@@ -1446,13 +1688,19 @@ void QmlInteractiveUiTests::speedDialSpaceRouting()
   // drives their activated signal -- sequence registration, gate
   // bindings and the handler (incl. the live enable_speed_dial read)
   // are the product behavior under test; matching itself is framework.
+  const int previousRoots = engine_->rootObjects().size();
   engine_->loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
   QCoreApplication::processEvents();
   QTest::qWait(400);
   QCoreApplication::processEvents();
-  QVERIFY(!engine_->rootObjects().isEmpty());
-  auto *window = qobject_cast<QQuickWindow *>(engine_->rootObjects().constFirst());
+  QCOMPARE(engine_->rootObjects().size(), previousRoots + 1);
+  auto *window = qobject_cast<QQuickWindow *>(engine_->rootObjects().constLast());
   QVERIFY(window != nullptr);
+  const auto closeShortcutWindow = qScopeGuard([&] {
+    window->hide();
+    window->deleteLater();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  });
   window->show();
   QTest::qWaitForWindowExposed(window);
   QCoreApplication::processEvents();
@@ -1617,7 +1865,6 @@ void QmlInteractiveUiTests::speedDialSpaceRouting()
            "Space chord must stand down while a button/control holds focus");
   QVERIFY2(!paletteVisible(), "palette must stay closed under control focus");
 
-  window->hide();
 }
 
 
@@ -2677,8 +2924,8 @@ void QmlInteractiveUiTests::mixedFilamentDialogInteractiveFlow()
     QCoreApplication::processEvents();
     QTRY_VERIFY_WITH_TIMEOUT(dlg->property("opened").toBool(), 4000);
     QCoreApplication::processEvents();
-    for (const QString &m : capture.messages())
-      qWarning("[B4 capture] %s", m.toUtf8().constData());
+    QTRY_VERIFY_WITH_TIMEOUT(!config.mixedEditor()->property("preview").toMap()["loading"].toBool(), 4000);
+    QVERIFY2(capture.messages().isEmpty(), qPrintable(capture.messages().join(" | ")));
   }
   const QImage img = grabRenderedFrame(win, QStringLiteral("b4_mixed_dialog.png"));
   QVERIFY2(imageHasMultipleColors(img), "MixedFilamentDialog rendered blank");
@@ -2724,13 +2971,12 @@ void QmlInteractiveUiTests::mixedFilamentDialogInteractiveFlow()
   const QColor blended(preview->property("color").toString());
   QVERIFY2(blended.isValid(), "preview swatch must carry the blended colour");
 
-  // Interactive ratio edit: 30% -> the remainder row shows 70% and the
-  // preview re-blends (engine blend, not hand math). The value write rides
-  // the SpinBox user path: set the value, then emit valueModified the way a
-  // real step-button press does, so the dialog's onValueModified handler
-  // writes the draft.
-  ratioSpin0->setProperty("value", 30);
-  QVERIFY(QMetaObject::invokeMethod(ratioSpin0, "valueModified"));
+  // Enter the percentage through the editable spin box.
+  QVERIFY(clickItemCenter(win, ratioSpin0));
+  QTest::keyClick(win, Qt::Key_A, Qt::ControlModifier);
+  QTest::keyClick(win, Qt::Key_3);
+  QTest::keyClick(win, Qt::Key_0);
+  QTest::keyClick(win, Qt::Key_Return);
   QCoreApplication::processEvents();
   const QVariantList ratiosBefore =
       dlg->property("draftRatios").value<QVariantList>();
@@ -2777,9 +3023,777 @@ void QmlInteractiveUiTests::mixedFilamentDialogInteractiveFlow()
   const ConfigViewModel::FilamentSlots state = config.filamentSlots();
   QCOMPARE(state.mixedGradientFlags.value(2), QStringLiteral("1"));
   QCOMPARE(state.mixedGradientRange.value(2), QStringLiteral("0.9000,0.1000"));
+  QVERIFY(!config.mixedSublayerOverride().toBool());
 
   delete win;
 }
+
+namespace {
+struct MixWindow
+{
+  ScopedTestProfile profile;
+  PresetService presets;
+  ProjectService project;
+  SliceService slice{&project};
+  ConfigViewModel config{&presets, &project};
+  UndoRedoManager undo;
+  EditorViewModel editor{&project, &slice};
+  QQuickWindow window;
+  QmlScriptErrorCapture errors;
+
+  bool open(QQmlEngine *engine, const QStringList &colors)
+  {
+    if (!profile.isValid()
+        || !presets.createCustomPreset(PresetService::FilamentCat, "Mix PLA",
+               {{"filament_type", QStringList{"PLA"}}, {"default_filament_colour", colors.first()},
+                {"filament_density", 1.24}, {"filament_cost", 20.0}})
+        || !config.requestCurrentFilamentPreset("Mix PLA"))
+      return false;
+    config.setExtruderCount(int(colors.size()));
+    editor.setConfigViewModel(&config);
+    config.setEditorViewModel(&editor);
+    editor.setUndoRedoManager(&undo);
+    for (int i = 0; i < colors.size(); ++i)
+      if (!editor.setFilamentColourForSlot(i, colors[i]))
+        return false;
+    window.resize(1100, 720);
+    QQmlComponent component(engine);
+    component.setData(R"QML(
+      import QtQuick
+      import OWzx
+      Item {
+        id: harness
+        required property var configVm
+        required property var editorVm
+        anchors.fill: parent
+        LeftSidebar {
+          width: 380; height: parent.height
+          configVm: harness.configVm
+          editorVm: harness.editorVm
+        }
+        PreparePaintPanels {
+          anchors.fill: parent
+          anchors.leftMargin: 380
+          editorVm: harness.editorVm
+          configVm: harness.configVm
+          gizmoPanelTopOffset: 10
+          viewport3d: QtObject { property int gizmoMode: GLViewport.GizmoMmuSegmentation }
+        }
+        ObjColorDialog {
+          id: obj
+          editorVm: harness.editorVm
+          configVm: harness.configVm
+        }
+        Connections {
+          target: harness.editorVm
+          function onObjColorMappingRequested(name) { obj.targetObjectName = name; obj.open() }
+        }
+      }
+    )QML", QUrl("qrc:/qml/OWzx/panels/prepare/MixWindow.qml"));
+    auto *root = qobject_cast<QQuickItem *>(component.createWithInitialProperties({
+      {"editorVm", QVariant::fromValue<QObject *>(&editor)},
+      {"configVm", QVariant::fromValue<QObject *>(&config)}}));
+    if (!root) {
+      qWarning() << component.errorString();
+      return false;
+    }
+    root->setParent(&window);
+    root->setParentItem(window.contentItem());
+    window.show();
+    pumpWindow(&window);
+    return true;
+  }
+
+  QQuickItem *item(const QString &name) const
+  {
+    return namedVisualChild(window.contentItem(), name);
+  }
+
+  bool click(const QString &name)
+  {
+    auto *control = item(name);
+    if (!control || !control->isEnabled()) return false;
+    // Exercise the actual wheel path on short windows and long translations.
+    for (auto *parent = control->parentItem(); parent; parent = parent->parentItem()) {
+      if (parent->objectName() != "mixedScroll" && parent->objectName() != "filamentList")
+        continue;
+      for (int step = 0; step < 8; ++step) {
+        const auto center = control->mapToItem(parent, control->boundingRect().center());
+        if (parent->boundingRect().contains(center)) break;
+        const auto point = parent->mapToScene({4, parent->height() / 2}).toPoint();
+        QTest::wheelEvent(&window, point, QPoint(0, center.y() < 0 ? 120 : -120));
+        QTest::qWait(220);
+      }
+      if (!parent->boundingRect().contains(control->mapToItem(parent, control->boundingRect().center())))
+        return false;
+    }
+    return clickItemCenter(&window, control);
+  }
+
+  bool type(const QString &name, const QString &text)
+  {
+    if (!click(name))
+      return false;
+    QTest::keyClick(&window, Qt::Key_A, Qt::ControlModifier);
+    for (const auto ch : text)
+      QTest::keyClick(&window, Qt::Key(ch.unicode()));
+    QCoreApplication::processEvents();
+    return true;
+  }
+
+  bool drag(const QString &name, QPointF from, QPointF to)
+  {
+    auto *control = item(name);
+    if (!control || !control->isVisible() || !control->isEnabled()) return false;
+    const auto point = [&](QPointF uv) {
+      return control->mapToScene({control->width() * uv.x(), control->height() * uv.y()}).toPoint();
+    };
+    QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, point(from));
+    QTest::mouseMove(&window, point(to), 25);
+    QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, point(to));
+    QCoreApplication::processEvents();
+    return true;
+  }
+
+  QVariantMap map(const char *name) { return config.mixedEditor()->property(name).toMap(); }
+  QVariantList candidates() { return config.mixedEditor()->property("candidates").toList(); }
+  bool ready() { return item("mixedFilamentOkButton") && item("mixedFilamentOkButton")->isEnabled(); }
+  bool searchable() { return !map("search").value("busy").toBool() && !candidates().isEmpty(); }
+};
+
+QString writeMixObj(const QTemporaryDir &dir)
+{
+  QFile mtl(dir.filePath("paint palette.mtl"));
+  if (!mtl.open(QIODevice::WriteOnly)) return {};
+  mtl.write("newmtl red\nKd 1 0 0\nnewmtl green\nKd 0 1 0\nnewmtl blue\nKd 0 0 1\n");
+  mtl.close();
+  QFile obj(dir.filePath("palette.obj"));
+  if (!obj.open(QIODevice::WriteOnly)) return {};
+  obj.write("mtllib paint palette.mtl\no cube\n"
+            "v 20 20 0\nv 20 0 0\nv 0 0 0\nv 0 20 0\n"
+            "v 20 20 20\nv 0 20 20\nv 0 0 20\nv 20 0 20\n"
+            "f 1 2 3 4\nusemtl red\nf 5 6 7 8\nusemtl absent\nf 1 5 8 2\n"
+            "usemtl blue\nf 2 8 7 3\nusemtl green\nf 3 7 6 4\nusemtl red\nf 5 1 4 6\n");
+  obj.close();
+  return obj.fileName();
+}
+}
+
+void QmlInteractiveUiTests::mixedStudyFlow()
+{
+  MixWindow ui;
+  QVERIFY(ui.presets.createCustomPreset(PresetService::PrinterCat, "Study Machine",
+      {{"nozzle_diameter",QVariantList{.4}},{"single_extruder_multi_material",true}}));
+  ui.config.setCurrentPrinterPreset("Study Machine");
+  ui.config.setLayerHeight(.2);
+  QVERIFY(ui.open(engine_,{"#0086D6","#EC008C"}));
+  QVERIFY(ui.click("addMixedFilamentButton"));
+  QTRY_VERIFY(ui.ready());
+  QVERIFY(ui.click("mixedFilamentOkButton"));
+  QTRY_VERIFY(ui.item("mixedRowEditButton0"));
+  QVERIFY(ui.click("mixedRowEditButton0"));
+  QTRY_VERIFY(ui.ready());
+  QVERIFY(ui.click("mixedStudy"));
+  QTRY_VERIFY(ui.item("mixStudyChart"));
+  auto *stripes = ui.item("mixStudyStripes");
+  auto *prediction = ui.item("mixStudyPrediction");
+  QVERIFY(stripes && prediction);
+  QTRY_VERIFY(stripes->width()>200 && prediction->width()>200);
+  QVERIFY(stripes->x()+stripes->width()<=prediction->x());
+  QVERIFY(prediction->x()+prediction->width()<=prediction->parentItem()->width()+1);
+  QCOMPARE(prediction->property("color").value<QColor>(),QColor(ui.map("preview")["color"].toString()));
+  auto *vm = qobject_cast<MixedFilamentEditor *>(ui.config.mixedEditor());
+  QVERIFY(vm);
+  QSignalSpy done(vm,&MixedFilamentEditor::studyFinished);
+  QVERIFY(imageHasMultipleColors(grabRenderedFrame(&ui.window,"mix-study.png")));
+  // Press the actual sample controls with a separate, synthetic batch.
+  QVERIFY(ui.type("mixStudyBatch", "1/2"));
+  QVERIFY(ui.type("mixStudyTarget", "#808080"));
+  QVERIFY(ui.type("mixStudyActual", "#818181"));
+  QVERIFY(ui.type("mixStudySample", "11"));
+  QVERIFY(ui.click("mixStudyAction0"));
+  QTRY_VERIFY(ui.item("mixStudyAction2")->isEnabled());
+  QVERIFY(ui.type("mixStudySample", "12"));
+  QVERIFY(ui.click("mixStudyAction1"));
+  QCOMPARE(vm->studySample("1/2","XY+Z/0","","","",0)["rows"].toList().size(),2);
+  QVERIFY(ui.click("mixStudyAction2"));
+  QCOMPARE(vm->studySample("1/2","XY+Z/0","","","",0)["rows"].toList().size(),1);
+  const auto sample = [vm](QString batch,QString id,int action) {
+    return vm->studySample(batch,"XY+Z/1",id,"#808080","#818181",action);
+  };
+  const auto first=sample("A/B","one",1);
+  QVERIFY2(first.value("undo").toBool(),qPrintable(first.value("error").toString()));
+  QVERIFY(sample("A/B","one",3).contains("error"));
+  QVERIFY(sample("A/C","two",3).contains("error"));
+  const auto second=sample("A/B","two",3);
+  QCOMPARE(second.value("rows").toList().size(),2);
+  const auto held=second.value("rows").toList().last().toMap();
+  QCOMPARE(held.value("reference").toString(),QString("one"));
+  QCOMPARE(held.value("referenceError").toDouble(),0.);
+  QVERIFY(held.value("targetError").toDouble()>0.);
+  QVERIFY(held.value("predictionError").toDouble()>0.);
+  QVERIFY(ui.click("mixStudyChart"));
+  QTRY_COMPARE(done.size(),1);
+  QVERIFY2(done.first().at(0).toBool(),qPrintable(done.first().at(1).toString()));
+  QCOMPARE(ui.project.modelCount(),1);
+  const auto paint=[&]{return ui.project.capturePaintSnapshot(0,0,int(PaintKind::Mmu));};
+  const auto saved=paint();
+  QVERIFY(!ui.project.rawModel()->objects.at(0)->volumes.at(0)->mmu_segmentation_facets.empty());
+  ui.editor.undo();
+  QCOMPARE(ui.project.modelCount(),0);
+  // Close before the queued result is delivered. Neither the scene nor
+  // the redo stack may change even when geometry has already completed.
+  QVERIFY(ui.click("mixedRowEditButton0"));
+  QTRY_VERIFY(ui.ready());
+  QVERIFY(ui.click("mixedStudy"));
+  vm->startStudy(true,true);
+  QTest::keyClick(&ui.window, Qt::Key_Escape);
+  QTRY_VERIFY(vm->findChildren<QFutureWatcherBase *>().isEmpty());
+  QCOMPARE(done.size(),1);
+  QCOMPARE(ui.project.modelCount(),0);
+  ui.editor.redo();
+  QCOMPARE(ui.project.modelCount(),1);
+  QCOMPARE(paint(),saved);
+  ui.editor.undo();
+  QVERIFY(ui.project.addPrimitiveToPlate(0)>=0);
+  QVERIFY(ui.project.setVolumeExtruderId(0,0,3));
+  ui.editor.rebuildAndNotify();
+  ui.editor.selectObject(0);
+  const auto initial=paint();
+  QVERIFY(ui.click("mixedRowEditButton0"));
+  QTRY_VERIFY(ui.ready());
+  QVERIFY(ui.click("mixedStudy"));
+  QCOMPARE(sample("A/B","",0).value("rows").toList().size(),2);
+  QCOMPARE(sample("A/B","",2).value("rows").toList().size(),1);
+  QVERIFY(ui.click("mixStudyPaint"));
+  QTRY_COMPARE(done.size(),2);
+  QVERIFY2(done.last().at(0).toBool(),qPrintable(done.last().at(1).toString()));
+  const auto applied=paint();
+  QVERIFY(initial!=applied);
+  ui.editor.undo();
+  QCOMPARE(paint(),initial);
+  ui.editor.redo();
+  QCOMPARE(paint(),applied);
+  QVERIFY2(ui.errors.messages().isEmpty(),qPrintable(ui.errors.messages().join(" | ")));
+}
+
+void QmlInteractiveUiTests::mixedPointersGradientAndPaint()
+{
+  MixWindow ui;
+  QVERIFY(ui.open(engine_, {"#0086D6", "#EC008C", "#F4EE2A"}));
+  QVERIFY(ui.project.addPrimitiveToPlate(0) >= 0);
+  ui.editor.rebuildAndNotify();
+  QVERIFY(ui.click("addMixedFilamentButton"));
+  QTRY_VERIFY(ui.ready());
+  QVERIFY(ui.drag("mixedRatioBar", {.5, .5}, {1., .5}));
+  QCOMPARE(ui.map("draft")["ratiosPercent"].toList(), (QVariantList{10, 90}));
+  QTest::keyClick(&ui.window, Qt::Key_Left);
+  QTRY_COMPARE(ui.map("draft")["ratiosPercent"].toList(), (QVariantList{11, 89}));
+  QVERIFY(ui.click("mixedThree"));
+  QTRY_VERIFY(ui.item("mixedTriangle") && ui.item("mixedTriangle")->isVisible());
+  QVERIFY(ui.drag("mixedTriangle", {.5, .55}, {.5, .01}));
+  QCOMPARE(ui.map("draft")["ratiosPercent"].toList(), (QVariantList{80, 10, 10}));
+  QVERIFY(ui.drag("mixedTriangle", {.5, .01}, {.01, .99}));
+  QCOMPARE(ui.map("draft")["ratiosPercent"].toList(), (QVariantList{10, 80, 10}));
+  QTRY_VERIFY(ui.item("mixedSuggestion2"));
+  QVERIFY(ui.click("mixedSuggestion2"));
+  QCOMPARE(ui.map("draft")["ratiosPercent"].toList(), (QVariantList{25, 25, 50}));
+  QCOMPARE(ui.item("mixedFilamentRatioSpin1")->property("value").toInt(), 25);
+  QVERIFY(imageHasMultipleColors(grabRenderedFrame(&ui.window, "mix-triangle.png")));
+  QVERIFY(ui.click("mixedFilamentOkButton"));
+  QCOMPARE(ui.config.filamentSlots().mixedComponents.value(3), QString("1,2,3"));
+  QCOMPARE(ui.editor.mmuExtruderColors()[3], ui.config.filamentColourForSlot(3));
+  QVERIFY(ui.click("mmuFilament3"));
+  QCOMPARE(ui.editor.mmuSelectedExtruder(), 3);
+  QVERIFY(ui.click("paintEditMix"));
+  QTRY_VERIFY(ui.ready());
+  QCOMPARE(ui.map("pool")["slot"].toInt(), 3);
+  QVERIFY(ui.click("mixedTwo"));
+  QVERIFY(ui.click("mixedMode1"));
+  QVERIFY(ui.click("mixedFilamentGradientToggle"));
+  QTRY_VERIFY(ui.item("mixedGradientWarning")->isVisible());
+  QVERIFY(ui.click("mixedFilamentPerPartToggle"));
+  QVERIFY(ui.drag("mixedFilamentCurveEditor", {.4, .5}, {.6, .2}));
+  QCOMPARE(ui.map("draft")["curveAnchors"].toList().size(), 3);
+  QVERIFY(ui.click("mixedReverse"));
+  const auto anchors = ui.map("draft")["curveAnchors"].toList();
+  QCOMPARE(anchors.size(), 3);
+  QVERIFY(anchors.at(1).toMap().value("y").toDouble() < .4);
+  QVERIFY(ui.click("mixedEnableSublayers"));
+  QVERIFY(!ui.item("mixedGradientWarning")->isVisible());
+  QVERIFY(!ui.config.mixedSublayerOverride().toBool());
+  QVERIFY(!ui.map("preview")["effective"].toString().isEmpty());
+  QVERIFY(ui.click("mixedFilamentOkButton"));
+  QVERIFY(ui.config.mixedSublayerOverride().toBool());
+  const auto state = ui.config.filamentSlots();
+  QCOMPARE(state.mixedGradientFlags[3], QString("1"));
+  QCOMPARE(state.mixedGradientPerPart[3], QString("1"));
+  QCOMPARE(state.mixedGradientRange[3], QString("0.1000,0.9000"));
+  QCOMPARE(state.mixedSources[3], QString("CMYW/gradient"));
+  QVERIFY(!state.mixedGradientCurve[3].isEmpty());
+  ui.editor.undo();
+  QVERIFY(!ui.config.mixedSublayerOverride().toBool());
+  QCOMPARE(ui.config.filamentSlots().mixedComponents[3], QString("1,2,3"));
+  ui.editor.redo();
+  QVERIFY(ui.config.mixedSublayerOverride().toBool());
+  QCOMPARE(ui.config.filamentSlots().mixedGradientCurve, state.mixedGradientCurve);
+  QVERIFY(ui.click("paintEditMix"));
+  QTRY_VERIFY(ui.ready());
+  QCOMPARE(ui.map("search")["mode"].toInt(), 1);
+  QCOMPARE(ui.map("draft")["curveAnchors"].toList().size(), 3);
+  QVERIFY(ui.click("mixedCancel"));
+  QVERIFY(ui.click("paintAddMix"));
+  QTRY_VERIFY(ui.ready());
+  QVERIFY(ui.click("mixedFilamentOkButton"));
+  QCOMPARE(ui.editor.mmuSelectedExtruder(), 4);
+  QVERIFY(ui.item("mmuFilament4")->property("current").toBool());
+  QCOMPARE(ui.item("mmuFilament4")->property("swatch").value<QColor>(), QColor(ui.config.filamentColourForSlot(4)));
+  QVERIFY2(ui.errors.messages().isEmpty(), qPrintable(ui.errors.messages().join(" | ")));
+}
+
+void QmlInteractiveUiTests::mixedPaletteIdentityAndArchive()
+{
+  MixWindow ui;
+  QVERIFY(ui.open(engine_, {"#F4EE2A", "#FFFFFF"}));
+  QVERIFY(ui.project.addPrimitiveToPlate(0) >= 0);
+  ui.editor.rebuildAndNotify();
+  const QStringList colors{"#E5DC42", "#E1DA52"};
+  const QStringList modes{"CMYW", "RYBW"};
+  for (int i = 0; i < 2; ++i) {
+    QVERIFY(ui.click("addMixedFilamentButton"));
+    QTRY_VERIFY(ui.ready());
+    QVERIFY(ui.click("mixedMode" + QString::number(i + 1)));
+    QCOMPARE(ui.map("preview")["color"].toString(), colors[i]);
+    QVERIFY(ui.click("mixedFilamentOkButton"));
+    QCOMPARE(ui.config.filamentColourForSlot(i + 2), colors[i]);
+    QCOMPARE(ui.editor.mmuExtruderColors().value(i + 2), colors[i]);
+    QVERIFY(ui.config.filamentSlots().mixedSources.value(i + 2).startsWith(modes[i] + "/"));
+  }
+  const auto saved = ui.config.filamentSlots();
+  QCOMPARE(saved.mixedSublayerRatios[2], saved.mixedSublayerRatios[3]);
+  ui.editor.undo();
+  QCOMPARE(ui.config.filamentSlotCount(), 3);
+  ui.editor.redo();
+  QCOMPARE(ui.config.filamentSlots().mixedSources, saved.mixedSources);
+  QVERIFY(ui.editor.addFilamentSlot());
+  QCOMPARE(ui.config.filamentSlots().mixedSources.mid(3), saved.mixedSources.mid(2));
+  QCOMPARE(ui.editor.mmuExtruderColors().mid(3), colors);
+  QVERIFY(ui.editor.deleteFilamentSlot(2));
+  QCOMPARE(ui.config.filamentSlots().mixedSources, saved.mixedSources);
+  QCOMPARE(ui.editor.mmuExtruderColors().mid(2), colors);
+  QVERIFY(!ui.config.mixedFilamentConfigOverlay().contains("owzx_mixed_color_source"));
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("palettes.3mf");
+  ui.project.setProjectConfigOverlay(ui.config.projectPresetConfigOverlay());
+  QVERIFY2(ui.project.saveProject(path), qPrintable(ui.project.lastError()));
+  ProjectService reopened;
+  QSignalSpy loaded(&reopened, &ProjectService::loadFinished);
+  QVERIFY(reopened.loadFile(path));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  QVERIFY2(loaded.first().first().toBool(), qPrintable(reopened.lastError()));
+  const auto selection = reopened.takeProjectPresetSelection();
+  QCOMPARE(selection.value("owzx_mixed_color_source").toStringList(), saved.mixedSources);
+  ConfigViewModel fresh(&ui.presets, &reopened);
+  QHash<QString, QVariant> restored;
+  for (auto it = selection.cbegin(); it != selection.cend(); ++it)
+    restored.insert(it.key(), it.value());
+  fresh.applyProjectConfig(restored);
+  QCOMPARE(fresh.filamentSlots().mixedSources, saved.mixedSources);
+  QCOMPARE(fresh.slotFilamentColours().mid(2), colors);
+  for (int i = 0; i < 2; ++i) {
+    QCOMPARE(fresh.mixedFilamentComputedColour(i + 2), colors[i]);
+    QCOMPARE(fresh.mixedFilamentSlots()[i].toMap()["color"].toString(), colors[i]);
+    QCOMPARE(ui.item("mmuFilament" + QString::number(i + 2))->property("swatch").value<QColor>(), QColor(colors[i]));
+    QVERIFY(ui.click("mixedRowEditButton" + QString::number(i)));
+    QTRY_VERIFY(ui.ready());
+    QCOMPARE(ui.map("search")["mode"].toInt(), i + 1);
+    QCOMPARE(ui.map("preview")["color"].toString(), colors[i]);
+    QVERIFY(ui.click("mixedCancel"));
+  }
+  QVERIFY(!fresh.setFilamentColourForSlot(3, "#010101"));
+  QVERIFY(fresh.setFilamentColourForSlot(0, "#0086D6"));
+  QTRY_VERIFY(fresh.filamentSlots().mixedSources[3].endsWith("/invalid"));
+  QVERIFY(fresh.mixedFilamentSlotBroken(3));
+  QVERIFY(!fresh.mixedFilamentSlotBroken(2));
+  QVERIFY(fresh.setFilamentColourForSlot(0, "#F4EE2A"));
+  QCOMPARE(fresh.slotFilamentColours().mid(2), colors);
+  QCOMPARE(fresh.filamentSlots().mixedSources, saved.mixedSources);
+  restored.remove("owzx_mixed_color_source");
+  fresh.applyProjectConfig(restored);
+  QVERIFY(fresh.mixedFilamentSlots()[1].toMap()["source"].toString().isEmpty());
+  QCOMPARE(fresh.filamentColourForSlot(3), colors[1]);
+  QVERIFY(ui.editor.deleteFilamentSlot(0));
+  QVERIFY(ui.config.mixedFilamentSlotBroken(1));
+  QVERIFY(ui.config.mixedFilamentSlotBroken(2));
+  ui.editor.undo();
+  QCOMPARE(ui.config.filamentSlots().mixedSources, saved.mixedSources);
+  QCOMPARE(ui.editor.mmuExtruderColors().mid(2), colors);
+  QVERIFY2(ui.errors.messages().isEmpty(), qPrintable(ui.errors.messages().join(" | ")));
+}
+
+void QmlInteractiveUiTests::mixedSearchRollsAndInvalidation()
+{
+  MixWindow ui;
+  QVERIFY(ui.open(engine_, {"#EC008C", "#FFFFFF"}));
+  QVERIFY(ui.click("sidebarFilamentPresets0"));
+  QTest::keyClick(&ui.window, Qt::Key_End);
+  QTest::keyClick(&ui.window, Qt::Key_Return);
+  QTRY_COMPARE(ui.map("pool")["source"].toInt(), 0);
+  QTRY_VERIFY(ui.item("mixedTarget"));
+  QCOMPARE(ui.map("search")["target"].toString(), QString("#EC008C"));
+  QTRY_VERIFY(ui.searchable());
+  QCOMPARE(ui.candidates().first().toMap()["color"].toString(), QString("#FFFFFF"));
+  QVERIFY(ui.type("mixedTarget", "#FFFFFF"));
+  QTRY_VERIFY(ui.searchable());
+  QVERIFY(ui.click("mixedPriority1"));
+  const int priced = ui.map("search")["selected"].toInt();
+  QVERIFY(priced >= 0);
+  QCOMPARE(ui.candidates().at(priced).toMap()["cost"].toDouble(), .0248);
+  QVERIFY(ui.click("mixedPriority2"));
+  QVERIFY(ui.candidates().at(ui.map("search")["selected"].toInt()).toMap()["single"].toBool());
+  QVERIFY(ui.click("mixedPriority0"));
+  QVERIFY(ui.click("mixedCancel"));
+
+  QVERIFY(ui.click("addMixedFilamentButton"));
+  QTRY_VERIFY(ui.ready());
+  QVERIFY(ui.click("mixedMode1"));
+  QVERIFY(ui.type("mixedTarget", "#0086D6"));
+  QTRY_VERIFY(ui.searchable());
+  QCOMPARE(ui.candidates().size(), 3);
+  QVERIFY(!ui.candidates()[0].toMap()["ready"].toBool());
+  QCOMPARE(ui.candidates()[1].toMap()["color"].toString(), QString("#FFFFFF"));
+  QCOMPARE(ui.candidates()[2].toMap()["color"].toString(), QString("#D881B9"));
+  QVERIFY(ui.item("mixedMissingRolls")->property("text").toString().contains("#0086D6"));
+  QVERIFY(!ui.ready());
+  QCOMPARE(ui.config.filamentSlotCount(), 2);
+  QVERIFY(ui.click("mixedAvailableOnly"));
+  QTRY_VERIFY(ui.searchable());
+  for (const auto &result : ui.candidates())
+    QVERIFY(result.toMap()["ready"].toBool());
+  QVERIFY(ui.click("mixedAvailableOnly"));
+  QTRY_VERIFY(ui.searchable());
+  QVERIFY(ui.click("mixedConfirmRolls"));
+  QCOMPARE(ui.config.physicalFilamentSlotCount(), 3);
+  QCOMPARE(ui.config.filamentColourForSlot(2), QString("#0086D6"));
+  QTRY_VERIFY(ui.searchable());
+  QCOMPARE(ui.candidates().size(), 1);
+  QVERIFY(ui.map("preview")["single"].toBool());
+  QVERIFY(ui.click("mixedFilamentOkButton"));
+  QCOMPARE(ui.config.filamentSlotCount(), 3);
+  ui.editor.undo();
+  QCOMPARE(ui.config.filamentSlotCount(), 2);
+  ui.editor.redo();
+  QCOMPARE(ui.config.filamentColourForSlot(2), QString("#0086D6"));
+
+  QVERIFY(ui.click("addMixedFilamentButton"));
+  QTRY_VERIFY(ui.ready());
+  QVERIFY(ui.type("mixedTarget", "#12345Z"));
+  QVERIFY(!ui.ready() && !ui.map("search")["error"].toString().isEmpty());
+  QVERIFY(ui.type("mixedTarget", "#746BA8"));
+  QTRY_VERIFY(ui.searchable());
+  QVERIFY(ui.map("preview")["delta"].toString().contains("ΔE00"));
+  QVERIFY(ui.click("mixedFilamentOkButton"));
+  QCOMPARE(ui.config.mixedFilamentSlotIndices(), QList<int>{3});
+  QVERIFY(ui.click("addMixedFilamentButton"));
+  QTRY_VERIFY(ui.ready());
+  {
+    // Keep the first recommendation queued past the debounce interval.
+    // Changing the target must revoke its revision even after dispatch.
+    QSemaphore entered, release;
+    auto *pool = QThreadPool::globalInstance();
+    const int count = pool->maxThreadCount();
+    pool->setMaxThreadCount(1);
+    auto hold = QtConcurrent::run([&] { entered.release(); release.tryAcquire(1, 10000); });
+    const auto restore = qScopeGuard([&] {
+      release.release();
+      hold.waitForFinished();
+      pool->setMaxThreadCount(count);
+    });
+    QVERIFY(entered.tryAcquire(1, 3000));
+    QVERIFY(ui.type("mixedTarget", "#ACC123"));
+    QTest::qWait(230);
+    QVERIFY(ui.map("search")["busy"].toBool() && ui.candidates().isEmpty());
+    QVERIFY(ui.type("mixedTarget", "#FFFFFF"));
+    QTest::qWait(230);
+    QVERIFY(ui.map("search")["busy"].toBool() && ui.candidates().isEmpty());
+  }
+  QTRY_VERIFY(ui.searchable());
+  QCOMPARE(ui.candidates().front().toMap()["color"].toString(), QString("#FFFFFF"));
+  QVERIFY(ui.type("mixedTarget", "#7055CE"));
+  QVERIFY(ui.editor.deleteFilamentSlot(0));
+  QTRY_VERIFY(ui.config.mixedEditor()->property("stale").toBool());
+  QTest::qWait(300);
+  QVERIFY(ui.candidates().isEmpty() && !ui.ready());
+  QVERIFY(ui.click("mixedCancel"));
+  ui.editor.undo();
+  QVERIFY(ui.click("addMixedFilamentButton"));
+  QVERIFY(ui.type("mixedTarget", "#993366"));
+  ui.project.clearProject();
+  QTest::qWait(300);
+  QVERIFY(ui.candidates().isEmpty() && !ui.ready());
+  QVERIFY2(ui.errors.messages().isEmpty(), qPrintable(ui.errors.messages().join(" | ")));
+}
+
+void QmlInteractiveUiTests::mixedRollBatchAndMaterialIdentity()
+{
+  MixWindow ui;
+  QVERIFY(ui.open(engine_, {"#FFFFFF"}));
+  const auto choose = [&] {
+    return ui.click("addMixedFilamentButton") && ui.click("mixedMode1")
+        && ui.type("mixedTarget", "#9484BD");
+  };
+  const auto original = ui.config.filamentSlots();
+  auto bad = original;
+  bad.flushVolumes = QStringList{"15"};
+  ui.config.restoreFilamentSlots(bad);
+  QVERIFY(choose());
+  QTRY_VERIFY(ui.searchable());
+  QCOMPARE(ui.map("search")["missing"].toStringList().size(), 2);
+  QVERIFY(!ui.ready());
+  const int undoCount = ui.undo.stack()->count();
+  QSignalSpy confirmed(ui.item("mixedConfirmRolls"), SIGNAL(clicked()));
+  QVERIFY(confirmed.isValid());
+  QVERIFY(ui.click("mixedConfirmRolls"));
+  QCOMPARE(confirmed.size(), 1);
+  QVERIFY(!ui.map("preview")["error"].toString().isEmpty());
+  QCOMPARE(ui.config.filamentSlots().flushVolumes, bad.flushVolumes);
+  QCOMPARE(ui.config.filamentSlotCount(), 1);
+  QCOMPARE(ui.undo.stack()->count(), undoCount);
+  QVERIFY(ui.click("mixedCancel"));
+  ui.config.restoreFilamentSlots(original);
+  QVERIFY(choose());
+  QTRY_VERIFY(ui.searchable());
+  QSignalSpy retry(ui.item("mixedConfirmRolls"), SIGNAL(clicked()));
+  QVERIFY(retry.isValid());
+  QVERIFY(ui.click("mixedConfirmRolls"));
+  QCOMPARE(retry.size(), 1);
+  QTRY_VERIFY(ui.searchable());
+  QCOMPARE(ui.config.slotFilamentColours(), (QStringList{"#FFFFFF", "#0086D6", "#EC008C"}));
+  QCOMPARE(ui.config.physicalFilamentSlotCount(), 3);
+  QCOMPARE(ui.undo.stack()->count(), undoCount + 1);
+  QCOMPARE(ui.map("draft")["ratiosPercent"].toList(), (QVariantList{20, 25, 55}));
+  QVERIFY(ui.click("mixedFilamentOkButton"));
+  QCOMPARE(ui.config.filamentSlotCount(), 4);
+  ui.editor.undo();
+  QCOMPARE(ui.config.filamentSlotCount(), 3);
+  ui.editor.undo();
+  QCOMPARE(ui.config.filamentSlotCount(), 1);
+  ui.editor.redo();
+  QCOMPARE(ui.config.slotFilamentColours(), (QStringList{"#FFFFFF", "#0086D6", "#EC008C"}));
+
+  // A different PLA family containing the same RGB cannot fill a missing
+  // Hyper PLA roll. Adding the roll must use the chosen family's preset.
+  QVERIFY(ui.presets.createCustomPreset(PresetService::FilamentCat, "Creality Hyper PLA @K1",
+      {{"filament_type", QStringList{"PLA"}}, {"default_filament_colour", "#D8DBD7"}}));
+  QVERIFY(ui.config.requestFilamentPresetForSlot(1, "Creality Hyper PLA @K1"));
+  QVERIFY(ui.editor.setFilamentColourForSlot(0, "#007AC1"));
+  QVERIFY(ui.click("addMixedFilamentButton"));
+  QVERIFY(ui.click("mixedMode1"));
+  QVERIFY(ui.click("mixedMaterial"));
+  QTest::keyClick(&ui.window, Qt::Key_End);
+  QTest::keyClick(&ui.window, Qt::Key_Return);
+  QTRY_COMPARE(ui.map("search")["material"].toInt(), 1);
+  QVERIFY(ui.type("mixedTarget", "#007AC1"));
+  QTRY_VERIFY(ui.searchable());
+  QCOMPARE(ui.map("search")["missing"].toStringList().size(), 1);
+  QVERIFY(ui.click("mixedConfirmRolls"));
+  QTRY_VERIFY(ui.searchable());
+  QCOMPARE(ui.config.filamentPresetForSlot(3), QString("Creality Hyper PLA @K1"));
+  QCOMPARE(ui.config.filamentColourForSlot(3), QString("#007AC1"));
+  QCOMPARE(ui.map("draft")["components"].toList(), QVariantList{4});
+  QVERIFY(ui.click("mixedCancel"));
+  QVERIFY2(ui.errors.messages().isEmpty(), qPrintable(ui.errors.messages().join(" | ")));
+}
+
+void QmlInteractiveUiTests::mixedLegacyAndLimits()
+{
+  MixWindow ui;
+  QVERIFY(ui.open(engine_, {"#FF0000", "#0000FF", "#00FF00", "#FFFFFF"}));
+  const auto old = ui.editor.commitMixedFilamentSlot(-1, {{"components", QVariantList{1, 2, 3, 4}},
+                                                           {"ratiosPercent", QVariantList{1, 9, 30, 60}}});
+  QVERIFY(old["ok"].toBool());
+  auto original = ui.config.filamentSlots();
+  original.mixedSublayerRatios[4] = "0.010000,0.090000,0.300000,0.600000";
+  ui.config.restoreFilamentSlots(original);
+  QVERIFY(ui.click("mixedRowEditButton0"));
+  QTRY_VERIFY(ui.ready());
+  QCOMPARE(ui.map("draft")["ratiosPercent"].toList(), (QVariantList{1, 9, 30, 60}));
+  QVERIFY(ui.item("mixedCompatibility")->isVisible());
+  QCOMPARE(ui.item("mixedFilamentRatioSpin0")->property("from").toInt(), 1);
+  QVERIFY(ui.click("mixedFilamentOkButton"));
+  QCOMPARE(ui.config.filamentSlots().mixedSublayerRatios, original.mixedSublayerRatios);
+  QCOMPARE(ui.config.filamentSlots().mixedComponents, original.mixedComponents);
+  ui.editor.undo();
+  QCOMPARE(ui.config.filamentSlotCount(), 4);
+  ui.config.applyProjectConfig({{"filament_settings_id", ui.config.slotFilamentPresetNames()},
+      {"filament_colour", ui.config.slotFilamentColours()}, {"layer_height", .05},
+      {"enable_mixed_color_sublayer", true}, {"mixed_color_min_sublayer_height", .02}});
+  QVERIFY(ui.click("addMixedFilamentButton"));
+  QTRY_VERIFY(ui.ready());
+  QVERIFY(ui.drag("mixedRatioBar", {.5, .5}, {0., .5}));
+  QCOMPARE(ui.map("draft")["ratiosPercent"].toList(), (QVariantList{90, 10}));
+  QVERIFY(ui.map("preview")["effective"].toString().contains("40.0%"));
+  QVERIFY(ui.click("mixedThree"));
+  QVERIFY(!ui.ready());
+  QVERIFY(ui.item("mixedFilamentErrorBanner")->isVisible());
+  QVERIFY(ui.click("mixedTwo"));
+  QVERIFY(ui.ready());
+  QVERIFY(ui.click("mixedCancel"));
+  QCOMPARE(ui.config.filamentSlotCount(), 4);
+  QVERIFY2(ui.errors.messages().isEmpty(), qPrintable(ui.errors.messages().join(" | ")));
+}
+
+void QmlInteractiveUiTests::mixedObjDialogRoundTrip()
+{
+  MixWindow ui;
+  QVERIFY(ui.open(engine_, {"#EC008C", "#FFFFFF"}));
+  QTemporaryDir files;
+  const auto path = writeMixObj(files);
+  QVERIFY(!path.isEmpty());
+  QVERIFY(ui.editor.loadFile(path));
+  QTRY_VERIFY_WITH_TIMEOUT(ui.item("objColorLimit") && ui.item("objColorLimit")->isVisible(), 30000);
+  QCOMPARE(ui.editor.pendingObjColors().size(), 3);
+  QTRY_VERIFY(ui.item("objColorLimit")->hasActiveFocus());
+  QTest::keyClick(&ui.window, Qt::Key_Down);
+  QTRY_COMPARE(ui.editor.pendingObjColors().size(), 2);
+  QVERIFY(ui.click("objColorMatch"));
+  QCOMPARE(ui.editor.objColorMapping()["newCount"].toInt(), 0);
+  QVERIFY(ui.click("objColorReset"));
+  QCOMPARE(ui.editor.pendingObjColors().size(), 3);
+  QVERIFY(ui.click("objMix0"));
+  QTRY_VERIFY(ui.item("mixedTarget"));
+  QCOMPARE(ui.map("search")["target"].toString(), ui.editor.pendingObjColors()[0].toString());
+  QTest::keyClick(&ui.window, Qt::Key_Escape);
+  QTRY_VERIFY(ui.item("objColorCancel") && ui.item("objColorCancel")->isVisible());
+  QCOMPARE(ui.config.filamentSlotCount(), 2);
+  QVERIFY(ui.click("objColorCancel"));
+  QTRY_VERIFY(ui.editor.pendingObjColors().isEmpty());
+  QCOMPARE(ui.project.modelCount(), 1);
+
+  QVERIFY(ui.editor.loadFile(path));
+  QTRY_VERIFY_WITH_TIMEOUT(ui.item("objColorLimit") && ui.item("objColorLimit")->isVisible(), 30000);
+  const int object = ui.editor.pendingObjObjectIndex();
+  const auto before = ui.project.capturePaintSnapshot(object, 0, int(PaintKind::Mmu));
+  QTRY_VERIFY(ui.item("objColorLimit")->hasActiveFocus());
+  QTest::keyClick(&ui.window, Qt::Key_Down);
+  QTRY_COMPARE(ui.editor.pendingObjColors().size(), 2);
+  const auto assigned = [&](int row) {
+    const auto selected = ui.editor.objColorMapping()["selected"].toList().value(row).toInt();
+    return ui.editor.objColorChoices()["ids"].toList().value(selected).toInt();
+  };
+  QVERIFY(ui.click("objColorTarget1"));
+  QTRY_VERIFY(ui.item("objColorTarget1")->hasActiveFocus());
+  QTest::keyClick(&ui.window, Qt::Key_Home);
+  QTest::keyClick(&ui.window, Qt::Key_Return);
+  QTRY_COMPARE(assigned(1), 0);
+  QVERIFY(ui.click("objMix0"));
+  QTRY_VERIFY(ui.searchable());
+  QVERIFY(ui.click("mixedClearTarget"));
+  QTRY_VERIFY(ui.ready());
+  QVERIFY(ui.click("mixedFilamentOkButton"));
+  QTRY_COMPARE(ui.config.filamentSlotCount(), 3);
+  QCOMPARE(ui.editor.pendingObjColors().size(), 2);
+  QCOMPARE(assigned(0), 3);
+  QCOMPARE(assigned(1), 0);
+  QVERIFY(ui.click("objMix1"));
+  QVERIFY(ui.click("mixedMode1"));
+  QVERIFY(ui.type("mixedTarget", "#0086D6"));
+  QTRY_VERIFY(ui.searchable());
+  QVERIFY(ui.click("mixedConfirmRolls"));
+  QTRY_VERIFY(ui.searchable());
+  QCOMPARE(ui.config.mixedFilamentSlotIndices(), QList<int>{3});
+  QCOMPARE(assigned(0), 4);
+  QCOMPARE(assigned(1), 0);
+  QVERIFY(ui.click("mixedFilamentOkButton"));
+  QCOMPARE(assigned(1), 3);
+  QVERIFY(ui.click("objColorTarget1"));
+  QTRY_VERIFY(ui.item("objColorTarget1")->hasActiveFocus());
+  QTest::keyClick(&ui.window, Qt::Key_Home);
+  QTest::keyClick(&ui.window, Qt::Key_Down);
+  QTest::keyClick(&ui.window, Qt::Key_Return);
+  QTRY_COMPARE(assigned(1), -1);
+  QVERIFY(ui.click("objColorApply"));
+  QTRY_VERIFY_WITH_TIMEOUT(ui.editor.pendingObjColors().isEmpty(), 30000);
+  QCOMPARE(ui.config.mixedFilamentSlotIndices(), QList<int>{4});
+  const auto painted = ui.project.capturePaintSnapshot(object, 0, int(PaintKind::Mmu));
+  QVERIFY(painted != before);
+  ui.editor.undo();
+  QCOMPARE(ui.config.mixedFilamentSlotIndices(), QList<int>{3});
+  QCOMPARE(ui.project.capturePaintSnapshot(object, 0, int(PaintKind::Mmu)), before);
+  ui.editor.redo();
+  QCOMPARE(ui.project.capturePaintSnapshot(object, 0, int(PaintKind::Mmu)), painted);
+
+  QVERIFY(ui.editor.loadFile(path));
+  QTRY_VERIFY_WITH_TIMEOUT(ui.item("objMix0") && ui.item("objMix0")->isVisible(), 30000);
+  QVERIFY(ui.click("objMix0"));
+  const auto previousColor = ui.config.filamentColourForSlot(0);
+  QVERIFY(ui.editor.setFilamentColourForSlot(0, "#123456"));
+  QTRY_VERIFY(ui.config.mixedEditor()->property("stale").toBool());
+  QVERIFY(ui.editor.setFilamentColourForSlot(0, previousColor));
+  QVERIFY(!ui.ready());
+  QVERIFY(ui.click("mixedCancel"));
+  QVERIFY(ui.click("objColorApply"));
+  QTRY_VERIFY(!ui.editor.objColorMapping()["error"].toString().isEmpty());
+  QVERIFY(ui.item("objColorStatus")->isVisible());
+  QVERIFY(ui.click("objColorReset"));
+  QVERIFY(ui.editor.objColorMapping()["error"].toString().isEmpty());
+  QVERIFY(ui.click("objColorCancel"));
+  QVERIFY2(ui.errors.messages().isEmpty(), qPrintable(ui.errors.messages().join(" | ")));
+}
+
+void QmlInteractiveUiTests::mixedGermanDarkWindow()
+{
+  auto *settings = qobject_cast<SettingsViewModel *>(backend_->settingsViewModel());
+  QVERIFY(settings);
+  const int oldLanguage = settings->languageIndex(), oldTheme = settings->themeIndex();
+  const auto link = connect(backend_, &BackendContext::languageChanged, engine_, &QQmlApplicationEngine::retranslate);
+  const auto restore = qScopeGuard([&] {
+    settings->setLanguageIndex(oldLanguage);
+    settings->setThemeIndex(oldTheme);
+    disconnect(link);
+  });
+  settings->setLanguageIndex(4);
+  settings->setThemeIndex(0);
+  QTRY_COMPARE(settings->languageIndex(), 4);
+  QCOMPARE(settings->language(), QString("Deutsch"));
+  QTRY_COMPARE(backend_->qmlTheme(), QString("dark"));
+  MixWindow ui;
+  ui.config.setDisplayLanguage("de");
+  QVERIFY(ui.open(engine_, {"#0086D6", "#EC008C", "#FFFFFF"}));
+  QVERIFY(ui.click("addMixedFilamentButton"));
+  QTRY_VERIFY(ui.ready());
+  QCOMPARE(ui.window.width(), 1100);
+  QCOMPARE(ui.item("mixedCancel")->property("text").toString(), QString("Abbrechen"));
+  QVERIFY(ui.click("mixedThree"));
+  QVERIFY(ui.click("mixedMode1"));
+  QVERIFY(ui.type("mixedTarget", "#9484BD"));
+  QTRY_VERIFY(ui.searchable());
+  const auto candidates = ui.candidates();
+  QVERIFY(std::any_of(candidates.cbegin(), candidates.cend(), [](const QVariant &row) {
+    return row.toMap().value("description").toString().contains("Gelb");
+  }));
+  const auto capture = [&](const QString &file) {
+    const auto image = grabRenderedFrame(&ui.window, file);
+    return imageHasMultipleColors(image) && (shotsDir_.isEmpty()
+        || QFileInfo(QDir(shotsDir_).filePath(file)).size() > 0);
+  };
+  QVERIFY(ui.ready());
+  QVERIFY(ui.item("mixedTriangle")->isVisible());
+  QVERIFY(capture("mix-1100-de-dark-recipe.png"));
+  QVERIFY(ui.click("mixedClearTarget"));
+  QVERIFY(ui.click("mixedTwo"));
+  QVERIFY(ui.click("mixedFilamentGradientToggle"));
+  QVERIFY(ui.drag("mixedFilamentCurveEditor", {.4, .6}, {.5, .2}));
+  QVERIFY(capture("mix-1100-de-dark-gradient.png"));
+  for (const auto &key : {"mixedFilamentOkButton", "mixedCancel", "mixedGradientWarning", "mixedEnableSublayers"}) {
+    auto *item = ui.item(key);
+    QVERIFY(item && item->isVisible());
+    QVERIFY(QRectF(QPointF(), ui.window.size()).contains(item->mapRectToScene(item->boundingRect())));
+  }
+  QVERIFY2(ui.errors.messages().isEmpty(), qPrintable(ui.errors.messages().join(" | ")));
+}
+
 
 // Multi-nozzle batch B: the Plate Settings dialog on a 0.4+0.6mm two-extruder
 // printer exposes the multi-nozzle mapping section (capability chips, mode
@@ -6325,6 +7339,7 @@ void QmlInteractiveUiTests::cutNonManifoldDialogAcceptAndDecline()
     QCoreApplication::processEvents();
   }
   QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 30000);
+  QTRY_VERIFY_WITH_TIMEOUT(!editor->property("meshRepairBusy").toBool(), 30000);
   QCOMPARE(editor->property("pendingNonManifoldVolumeCount").toInt(), 0);
   QList<int> allAfterRepair;
   for (int i = 0; i < editor->projectService_->modelCount(); ++i)
@@ -6488,6 +7503,11 @@ void QmlInteractiveUiTests::cutByContourPanelGatingAndReset()
 
 int main(int argc, char *argv[])
 {
+  // The optional live case can run four sequential 15-minute requests. QtTest's
+  // normal 300s watchdog applies to the whole slot, including local modeling.
+  if (qEnvironmentVariable("OWZX_VIBE_LIVE_ASTRA") == QStringLiteral("1") &&
+      !qEnvironmentVariableIsSet("QTEST_FUNCTION_TIMEOUT"))
+    qputenv("QTEST_FUNCTION_TIMEOUT", "4000000");
   if (qEnvironmentVariableIntValue("OWZX_UI_NATIVE_METAL") == 1) {
     qputenv("OWZX_RHI_PREVIEW_PERF", "1");
     qputenv("QT_QPA_PLATFORM", "cocoa");
@@ -7123,6 +8143,20 @@ void QmlInteractiveUiTests::desktopDocumentsRespectUnsavedChanges()
   QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 30000);
   QVERIFY(saved.takeFirst().first().toBool());
   QVERIFY(ProjectService::hasProjectSettings(path));
+  // A profile alone must enter the real unsaved dialog, even before
+  // the coalesced dirty comparison runs. Escape must leave it undoable.
+  session.editor->selectObject(0);
+  QVERIFY(session.editor->applyAdaptiveVariableLayerHeight(0.5f));
+  QVERIFY(session.request());
+  QTRY_VERIFY(session.visible("projectGuardDialog"));
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY(!session.visible("projectGuardDialog"));
+  QVERIFY(session.editor->variableLayerHeightHasProfile());
+  QCOMPARE(session.project->currentProjectPath(), path);
+  QVERIFY(session.project->modelDirty());
+  session.editor->undo();
+  QTRY_VERIFY(!session.project->isDirty());
+  QVERIFY(!session.editor->variableLayerHeightHasProfile());
   QVERIFY(session.editor->addPrimitiveToPlate(0, {}, true));
   QTRY_VERIFY(session.project->isDirty());
   // A project dropped on the shell must not append its meshes or replace
@@ -7170,6 +8204,245 @@ void QmlInteractiveUiTests::desktopDocumentsRespectUnsavedChanges()
   QCOMPARE(session.project->currentProjectPath(), path);
   QVERIFY(session.editor->modelCount() > 1);
   QTRY_VERIFY(session.project->isDirty());
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
+}
+
+void QmlInteractiveUiTests::topbar3mfSeparatesOpenFromGeometry()
+{
+  QmlScriptErrorCapture errors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  NewProjectSession session(backend_, window);
+  QVERIFY(session.valid());
+  auto *project = backend_->findChild<ProjectService *>();
+  QVERIFY(project);
+  const auto a = session.dir.filePath("项目 A.3mf");
+  const auto b = session.dir.filePath("项目 B #2.3mf");
+  const auto hash = [](const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly)
+        ? QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256) : QByteArray{};
+  };
+  QSignalSpy saved(backend_, &BackendContext::projectSaveFinished);
+  QSignalSpy loaded(project, &ProjectService::loadFinished);
+  QVERIFY(session.editor->addPrimitiveToPlate(2, {}, true));
+  const int cylinder = project->objectTriangleCount(0);
+  QVERIFY(backend_->topbarSaveProjectAs(b));
+  QVERIFY(saved.wait(30000));
+  QVERIFY(saved.takeFirst().first().toBool());
+  backend_->topbarNewProject();
+  QVERIFY(session.editor->addPrimitiveToPlate(0, {}, true));
+  const int cube = project->objectTriangleCount(0);
+  QVERIFY(cylinder > cube);
+  QVERIFY(backend_->topbarSaveProjectAs(a));
+  QVERIFY(saved.wait(30000));
+  QVERIFY(saved.takeFirst().first().toBool());
+  const auto originalA = hash(a);
+  const auto originalB = hash(b);
+  QVERIFY(!originalA.isEmpty() && !originalB.isEmpty() && originalA != originalB);
+  QVERIFY(session.editor->addPrimitiveToPlate(3, {}, true));
+  QTRY_VERIFY(session.project->isDirty());
+  const auto unsaved = project->projectStateFingerprint();
+  const auto recent = session.project->recentProjects();
+
+  // Exercise the real File > Import > 3MF dialog. Only the file URL is
+  // injected. The confirmation, cancellation and shortcut are window events.
+  const QStringList menu{QStringLiteral("导入"), QStringLiteral("导入 3MF")};
+  QVERIFY(clickFileMenuPath(window, menu));
+  QObject *dialog = nullptr;
+  QTRY_VERIFY((dialog = window->findChild<QObject *>("openModelFileDialog")));
+  QTRY_VERIFY(dialog->property("visible").toBool());
+  QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+  QTRY_VERIFY(!dialog->property("visible").toBool());
+  const auto pickB = [&] {
+    const auto url = QUrl::fromLocalFile(b);
+    if (!presetPick(dialog, url) || !clickFileMenuPath(window, menu) || !acceptOpenDialog(dialog, url))
+      return false;
+    // As in topbarPresetImportConflicts, offscreen leaves the file
+    // picker's owner inactive. Key events require an active window.
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+      window->requestActivate();
+    return waitUntil([&] {
+      auto *button = session.item("importGeometryButton");
+      return window->isActive() && session.visible("projectImportChoiceDialog")
+          && button && button->hasActiveFocus();
+    }, 3000);
+  };
+  QVERIFY(pickB());
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY(!session.visible("projectImportChoiceDialog"));
+  QVERIFY(pickB());
+  QVERIFY(session.click("importOpenProjectButton"));
+  QTRY_VERIFY(session.visible("projectGuardDialog"));
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY(!session.visible("projectGuardDialog"));
+  QVERIFY(loaded.isEmpty());
+  QCOMPARE(project->projectStateFingerprint(), unsaved);
+  QCOMPARE(session.project->currentProjectPath(), a);
+  QCOMPARE(session.project->recentProjects(), recent);
+  QVERIFY(session.project->isDirty());
+  QVERIFY(session.editor->canUndo());
+  QCOMPARE(hash(a), originalA);
+  QCOMPARE(hash(b), originalB);
+
+  // A completed library download must also stop at the dirty guard.
+  QVERIFY(backend_->importDownloadedFile(b));
+  QTRY_VERIFY(session.visible("projectGuardDialog"));
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY(!session.visible("projectGuardDialog"));
+  QVERIFY(loaded.isEmpty());
+  QCOMPARE(project->projectStateFingerprint(), unsaved);
+  QVERIFY(pickB());
+  QVERIFY(session.click("importGeometryButton"));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+  QVERIFY(loaded.takeFirst().first().toBool());
+  QCOMPARE(project->modelCount(), 3);
+  QCOMPARE(project->objectTriangleCount(0), cube);
+  QCOMPARE(project->objectTriangleCount(2), cylinder);
+  QCOMPARE(session.project->currentProjectPath(), a);
+  QCOMPARE(project->currentProjectPath(), a);
+  QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+  QTRY_COMPARE(project->modelCount(), 2);
+  QCOMPARE(project->projectStateFingerprint(), unsaved);
+  QVERIFY(session.editor->canUndo() && session.editor->canRedo());
+
+  QVERIFY(pickB());
+  QVERIFY(session.click("importOpenProjectButton"));
+  QVERIFY(session.click("guardProjectDiscardButton"));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+  QVERIFY2(loaded.takeFirst().first().toBool(), qPrintable(project->lastError()));
+  QCOMPARE(session.project->currentProjectPath(), b);
+  QCOMPARE(project->currentProjectPath(), b);
+  QCOMPARE(window->title(), QFileInfo(b).completeBaseName());
+  QCOMPARE(project->modelCount(), 1);
+  QCOMPARE(project->objectTriangleCount(0), cylinder);
+  QVERIFY(!session.project->isDirty());
+  QVERIFY(!session.editor->canUndo() && !session.editor->canRedo());
+  QCOMPARE(hash(a), originalA);
+  QCOMPARE(hash(b), originalB);
+  QVERIFY(session.editor->addPrimitiveToPlate(0, {}, true));
+  QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+  QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 30000);
+  QVERIFY(saved.first().first().toBool());
+  QCOMPARE(saved.first().at(1).toString(), b);
+  QCOMPARE(hash(a), originalA);
+  QVERIFY(hash(b) != originalB);
+  ProjectService disk;
+  QSignalSpy read(&disk, &ProjectService::loadFinished);
+  QVERIFY(disk.loadProject(b));
+  QVERIFY(read.wait(30000));
+  QVERIFY(read.first().first().toBool());
+  QCOMPARE(disk.modelCount(), 2);
+  QCOMPARE(disk.objectTriangleCount(0), cylinder);
+  QCOMPARE(disk.objectTriangleCount(1), cube);
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
+}
+
+void QmlInteractiveUiTests::projectToolUsesShellGuards()
+{
+  QmlScriptErrorCapture errors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  NewProjectSession session(backend_, window);
+  QVERIFY(session.valid());
+  auto *project = backend_->findChild<ProjectService *>();
+  QVERIFY(project);
+  OWzx::AppToolRegistry tools(project, qobject_cast<SliceService *>(backend_->sliceService()),
+                              session.config, session.editor, backend_, nullptr, nullptr, nullptr, session.project);
+  const auto a = session.dir.filePath("A.3mf");
+  const auto b = session.dir.filePath("B.3mf");
+  ProjectService second;
+  QVERIFY(second.addPrimitiveToPlate(2) >= 0);
+  QVERIFY(second.saveProjectAs(b));
+  QSignalSpy saved(backend_, &BackendContext::projectSaveFinished);
+  QSignalSpy loaded(project, &ProjectService::loadFinished);
+  QVERIFY(session.editor->addPrimitiveToPlate(0, {}, true));
+  QVERIFY(backend_->topbarSaveProjectAs(a));
+  QVERIFY(saved.wait(30000));
+  QVERIFY(saved.takeFirst().first().toBool());
+  const auto bytes = [](const QString &path) {
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+  };
+  const auto originalA = bytes(a);
+  const auto originalB = bytes(b);
+  QVERIFY(!originalA.isEmpty() && !originalB.isEmpty());
+  QList<OWzx::AppToolResult> results;
+  const auto collect = [&](auto result) { results.append(result); };
+  // In the same turn as the edit, before the dirty comparison timer.
+  backend_->setDirtyProjectChoice(2);
+  QVERIFY(session.editor->addPrimitiveToPlate(3, {}, true));
+  tools.executeAsync("open_project", {{"path", b}}, collect);
+  QTRY_VERIFY(session.visible("projectGuardDialog"));
+  QVERIFY(results.isEmpty() && !project->loading());
+  tools.executeAsync("new_project", {}, collect);
+  QCOMPARE(results.size(), 1);
+  QVERIFY(!results.takeFirst().ok);
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_COMPARE(results.size(), 1);
+  QVERIFY(!results.takeFirst().ok);
+  QCOMPARE(session.project->currentProjectPath(), a);
+  QVERIFY(session.project->isDirty() && session.editor->canUndo());
+  QCOMPARE(project->modelCount(), 2);
+  QVERIFY(loaded.isEmpty());
+
+  for (const auto &args : {QJsonObject{{"path", b}}, QJsonObject{}}) {
+    tools.executeAsync("save_project", args, collect);
+    QTRY_VERIFY(session.visible("projectReplaceDialog"));
+    QVERIFY(results.isEmpty() && !project->isSaving());
+    QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+    QVERIFY(!session.visible("saveProjectAsFileDialog"));
+    QVERIFY(saved.isEmpty() && !project->isSaving());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(results.size(), 1);
+    QVERIFY(!results.takeFirst().ok);
+    QCOMPARE(bytes(a), originalA);
+    QCOMPARE(bytes(b), originalB);
+  }
+  tools.executeAsync("open_project", {{"path", b}}, collect);
+  QVERIFY(session.click("guardProjectSaveButton"));
+  QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 30000);
+  QVERIFY(results.takeFirst().ok);
+  QCOMPARE(saved.size(), 1);
+  QVERIFY(saved.first().first().toBool());
+  QCOMPARE(loaded.size(), 1);
+  QCOMPARE(session.project->currentProjectPath(), b);
+  QCOMPARE(project->objectTriangleCount(0), second.objectTriangleCount(0));
+  QVERIFY(!session.project->isDirty() && !session.editor->canUndo());
+  QVERIFY(bytes(a) != originalA);
+  QCOMPARE(bytes(b), originalB);
+
+  QVERIFY(session.editor->addPrimitiveToPlate(0, {}, true));
+  tools.executeAsync("save_project", {}, collect);
+  QVERIFY(session.click("confirmProjectReplaceButton"));
+  QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 30000);
+  QVERIFY(results.takeFirst().ok);
+  QVERIFY(bytes(b) != originalB);
+  QVERIFY(!session.project->isDirty());
+  // Manual preset-discard preferences do not authorize a tool request.
+  backend_->setPresetGuardChoice(2);
+  session.edit("layer_height", 0.47);
+  QVERIFY(backend_->presetsModified());
+  tools.executeAsync("new_project", {}, collect);
+  QVERIFY(session.click("guardProjectDiscardButton"));
+  QTRY_VERIFY(session.visible("presetGuardDialog"));
+  QVERIFY(results.isEmpty());
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_COMPARE(results.size(), 1);
+  QVERIFY(!results.takeFirst().ok);
+  QCOMPARE(session.project->currentProjectPath(), b);
+  QCOMPARE(project->modelCount(), 2);
+  QVERIFY(session.editor->canUndo() && session.project->isDirty());
+  tools.executeAsync("new_project", {}, collect);
+  QVERIFY(session.click("guardProjectDiscardButton"));
+  QVERIFY(session.click("presetDiscardButton"));
+  QTRY_COMPARE(results.size(), 1);
+  QVERIFY(results.first().ok);
+  QCOMPARE(project->modelCount(), 0);
+  QVERIFY(session.project->currentProjectPath().isEmpty());
+  QVERIFY(!session.editor->canUndo() && !session.editor->canRedo());
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
 }
 
@@ -9552,9 +10825,7 @@ void QmlInteractiveUiTests::measureViewportSignalChainRealWindow()
   backend_->setDirtyProjectChoice(2);
   backend_->topbarNewProject();
   QCoreApplication::processEvents();
-  // The 20mm cube fixture: deterministic geometry for the pick rays (the
-  // same world-frame math the VM-level measureShiftForcesPointSelection
-  // locks: centered mesh, chain translation (100, 0, -100)).
+  // Use the same 20 mm geometry as the service and view-model tests.
   const QString modelPath = QDir(tempDir_->path()).filePath(
       QStringLiteral("measure_chain.obj"));
   QVERIFY(QFile::copy(
@@ -9605,8 +10876,10 @@ void QmlInteractiveUiTests::measureViewportSignalChainRealWindow()
   // Click A through the REAL QML chain: PrepareViewportBridge forwards
   // measurePickRequested -> editorVm.pickMeasureFeatureAt (Shift held =>
   // PointSelection, the raw hit is the feature).
-  const QVector3D rayA(100.0f, 200.0f, -100.0f);
-  const QVector3D rayB(102.0f, 200.0f, -100.0f);
+  // Hit the face interior in render coordinates, including the local mesh offset.
+  const auto center = editor->projectService_->rawModel()->objects.at(0)->instance_bounding_box(0).center();
+  const QVector3D rayA(float(center.x()), 200.f, -float(center.y()));
+  const QVector3D rayB = rayA + QVector3D(2.f, 0.f, 0.f);
   const QVector3D down(0.0f, -1.0f, 0.0f);
   QVERIFY(QMetaObject::invokeMethod(viewport, "measurePickRequested",
                                     Q_ARG(QVector3D, rayA), Q_ARG(QVector3D, down),
@@ -9762,12 +11035,21 @@ void QmlInteractiveUiTests::aiChatDrawerResizeHandleClampsAndKeepsToolbarClear()
   auto *settings = backend_->settingsViewModel();
   QVERIFY(settings != nullptr);
   const auto prevEnabled = settings->property("aiEnabled");
+  const int previousWidth = backend_->sidebarWidth();
+  const bool previousCollapse = backend_->sidebarCollapsed();
   const auto cleanup = qScopeGuard([&] {
     settings->setProperty("aiEnabled", prevEnabled);
+    backend_->requestSetSidebarWidth(previousWidth);
+    backend_->requestSetSidebarCollapsed(previousCollapse);
   });
+  backend_->requestSetSidebarWidth(392);
+  backend_->requestSetSidebarCollapsed(false);
+  QSignalSpy widthChanges(backend_, &BackendContext::sidebarWidthChanged);
+  QSignalSpy collapseChanges(backend_, &BackendContext::sidebarCollapsedChanged);
 
   QQuickWindow *window = loadMainWindow();
   QVERIFY(window != nullptr);
+  const auto closeWindow = qScopeGuard([&] { releaseMainWindow(window); });
   // Enter Prepare so the floating viewport toolbar strip exists.
   backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
   QQuickItem *strip = nullptr;
@@ -9805,6 +11087,24 @@ void QmlInteractiveUiTests::aiChatDrawerResizeHandleClampsAndKeepsToolbarClear()
       5000);
   QVERIFY(handle && handle->isVisible());
 
+  auto *expand = window->findChild<QQuickItem *>(QStringLiteral("prepareExpandSidebar"));
+  auto *first = window->findChild<QQuickItem *>(QStringLiteral("prepareAddModelButton"));
+  auto *last = window->findChild<QQuickItem *>(QStringLiteral("prepareMeasureButton"));
+  QVERIFY(expand && first && last);
+  // Keep exact containment throughout the drag, including the change from
+  // a scrolling row to fractional fit when the settings dock retracts.
+  const auto checkContent = [&](const char *phase) {
+    auto *content = strip->parentItem();
+    const auto local = strip->mapRectToItem(content, strip->boundingRect());
+    QVERIFY2(barViewport->width() > 0 && local.width() > 0, phase);
+    QVERIFY2(strip->scale() >= 0.8 && strip->scale() <= 1, phase);
+    QVERIFY2(content->boundingRect().contains(local),
+             qPrintable(QStringLiteral("%1 drawer=%2 scale=%3 left=%4 right=%5 content=%6")
+                 .arg(phase).arg(loaderWidth()).arg(strip->scale(), 0, 'g', 17)
+                 .arg(local.left(), 0, 'g', 17).arg(local.right(), 0, 'g', 17)
+                 .arg(content->width(), 0, 'g', 17)));
+  };
+
   // Strip-vs-overlay intersection probe (same contract as
   // viewportToolbarClearsTopbarAndAiSidebar), evaluated at whatever the
   // drawer width currently is.
@@ -9815,9 +11115,15 @@ void QmlInteractiveUiTests::aiChatDrawerResizeHandleClampsAndKeepsToolbarClear()
     const QRectF stripWin =
         barViewport->mapRectToItem(window->contentItem(), barViewport->boundingRect());
     QVERIFY2(stripWin.width() > 0, phase);
-    QVERIFY2(strip->parentItem()->boundingRect().contains(
-                 strip->mapRectToItem(strip->parentItem(), strip->boundingRect())),
-             phase);
+    checkContent(phase);
+    const qreal end = barViewport->property("contentWidth").toReal() - barViewport->width();
+    QVERIFY2(end >= 0, phase);
+    QVERIFY(barViewport->setProperty("contentX", end));
+    QVERIFY2(barViewport->boundingRect().contains(
+                 last->mapRectToItem(barViewport, last->boundingRect())), phase);
+    QVERIFY(barViewport->setProperty("contentX", 0.0));
+    QVERIFY2(barViewport->boundingRect().contains(
+                 first->mapRectToItem(barViewport, first->boundingRect())), phase);
     const QRectF chatWin =
         chatPanel->mapRectToItem(window->contentItem(), chatPanel->boundingRect());
     QVERIFY2(chatWin.width() >= 320,
@@ -9845,7 +11151,9 @@ void QmlInteractiveUiTests::aiChatDrawerResizeHandleClampsAndKeepsToolbarClear()
       QTest::mouseMove(window,
                        QPointF(center.x() + dx * step / steps, center.y()).toPoint());
       QCoreApplication::processEvents();
+      checkContent("drag event");
       QTest::qWait(40);
+      checkContent("drag frame");
     }
     QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier,
                         QPointF(center.x() + dx, center.y()).toPoint());
@@ -9853,11 +11161,16 @@ void QmlInteractiveUiTests::aiChatDrawerResizeHandleClampsAndKeepsToolbarClear()
     QTest::qWait(60);
   };
 
+  assertToolbarClear("initial 360");
+  QVERIFY(!expand->isVisible());
   // Drag left 120 px in 6 steps: the drawer widens to exactly 480.
   dragHandle(-120, 6);
   QTRY_VERIFY_WITH_TIMEOUT(loaderWidth() > 400, 5000);
   QCOMPARE(loaderWidth(), 480.0);
   assertToolbarClear("widened 480");
+  QVERIFY(expand->isVisible());
+  QVERIFY(strip->scale() > 0.8 && strip->scale() < 1.0);
+  QVERIFY(!barViewport->property("interactive").toBool());
 
   // Drag far past the window bound: clamps at max(360, min(780, 55% width))
   // -- 780 on the 1440px harness viewport.
@@ -9866,12 +11179,14 @@ void QmlInteractiveUiTests::aiChatDrawerResizeHandleClampsAndKeepsToolbarClear()
   QCOMPARE(loaderWidth(),
            qreal(qMax(360, qMin(780, qRound(window->width() * 0.55)))));
   assertToolbarClear("max clamp");
+  QVERIFY(expand->isVisible() && barViewport->property("interactive").toBool());
 
   // Drag right well past the minimum: clamps at 320.
   dragHandle(1200, 6);
   QTRY_VERIFY_WITH_TIMEOUT(loaderWidth() < 400, 5000);
   QCOMPARE(loaderWidth(), 320.0);
   assertToolbarClear("min clamp");
+  QVERIFY(!expand->isVisible());
 
   // Double-click resets the drawer to 360.
   const QPointF center = handle->mapToScene(
@@ -9881,11 +11196,77 @@ void QmlInteractiveUiTests::aiChatDrawerResizeHandleClampsAndKeepsToolbarClear()
   QTest::qWait(80);
   QCOMPARE(loaderWidth(), 360.0);
   assertToolbarClear("reset 360");
+  QVERIFY(!expand->isVisible());
+  QCOMPARE(widthChanges.count(), 0);
+  QCOMPARE(collapseChanges.count(), 0);
 
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
-  releaseMainWindow(window);
+}
+
+void QmlInteractiveUiTests::mcpApprovalRequiresAnExplicitAnswer()
+{
+  QmlScriptErrorCapture errors;
+  auto *hidden = loadMainWindow();
+  QVERIFY(hidden);
+  const auto closeHidden = qScopeGuard([&] { releaseMainWindow(hidden); });
+  hidden->hide();
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  auto *gate = qobject_cast<OWzx::McpToolConfirmation *>(backend_->mcpConfirmation());
+  QVERIFY(gate);
+  const auto find = [&](const char *name) {
+    return namedVisualChild(window->contentItem(), QString::fromLatin1(name));
+  };
+  const QString details = "/test/folder/<b>literal</b>/" + QString(90, 'a') + ".3mf";
+  int count = 0;
+  bool granted = false;
+  const auto request = [&](QObject *owner) {
+    gate->request(owner, "Save", details, [&](bool answer) {
+      ++count;
+      granted = answer;
+    });
+  };
+  QObject requestOwner;
+  request(&requestOwner);
+  QTRY_VERIFY(find("mcpDeny") && find("mcpDeny")->hasActiveFocus());
+  QCOMPARE(count, 0);
+  QVERIFY(find("mcpApprovalDetails"));
+  QCOMPARE(find("mcpApprovalDetails")->property("text").toString(), details);
+  QCOMPARE(find("mcpApprovalDetails")->property("textFormat").toInt(), int(Qt::PlainText));
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_COMPARE(count, 1);
+  QVERIFY(!granted);
+  QTRY_VERIFY(!find("mcpDeny") || !find("mcpDeny")->isVisible());
+  request(&requestOwner);
+  QTRY_VERIFY(find("mcpDeny") && find("mcpDeny")->hasActiveFocus());
+  QTRY_VERIFY(find("mcpAllow") && find("mcpAllow")->isVisible());
+  QCOMPARE(count, 1);
+  QVERIFY(clickItemCenter(window, find("mcpAllow")));
+  QTRY_COMPARE(count, 2);
+  QVERIFY(granted);
+  QTRY_VERIFY(!find("mcpAllow") || !find("mcpAllow")->isVisible());
+  {
+    QObject disconnected;
+    request(&disconnected);
+    QTRY_VERIFY(find("mcpDeny") && find("mcpDeny")->hasActiveFocus());
+  }
+  QTRY_COMPARE(count, 3);
+  QVERIFY(!granted);
+  QTRY_VERIFY(!find("mcpAllow") || !find("mcpAllow")->isVisible());
+  request(&requestOwner);
+  QTRY_VERIFY(find("mcpDeny") && find("mcpDeny")->hasActiveFocus());
+  QCOMPARE(count, 3);
+  window->hide();
+  QTRY_COMPARE(count, 4);
+  QVERIFY(!granted);
+  // With both shells hidden, reject synchronously without queuing a dialog.
+  request(&requestOwner);
+  QCOMPARE(count, 5);
+  QVERIFY(!granted);
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join('\n')));
 }
 
 void QmlInteractiveUiTests::aiLiveActivityThinkingAndDraftCardsFlow()
@@ -11582,12 +12963,13 @@ void QmlInteractiveUiTests::moveGizmoMultiSelectTranslatesAllAndUndoesAsOne()
   QTest::qWait(50);
   QCoreApplication::processEvents();
 
-  const auto unionPivot = [&](const QList<int> &targetIndices) {
+  const auto unionPivot = [&](const QList<int> &targetIndices, const QList<int> &rows) {
     const auto snapshot = view->currentSceneSnapshot();
     QVector3D lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
     if (snapshot && !snapshot->isEmpty()) {
       for (const OWzx::SceneBatchSnapshot &batch : snapshot->batches) {
-        if (!targetIndices.contains(batch.sourceObjectIndex))
+        if (!targetIndices.contains(batch.sourceObjectIndex)
+            || (!rows.isEmpty() && !rows.contains(batch.instanceIndex)))
           continue;
         lo = QVector3D(qMin(lo.x(), batch.worldBounds.minX),
                        qMin(lo.y(), batch.worldBounds.minY),
@@ -11609,8 +12991,8 @@ void QmlInteractiveUiTests::moveGizmoMultiSelectTranslatesAllAndUndoesAsOne()
     QCoreApplication::processEvents();
   };
 
-  const auto dragPlusX = [&](const QList<int> &targetIndices, int steps, int stepPx) {
-    const auto [ok, pivot] = unionPivot(targetIndices);
+  const auto dragPlusX = [&](const QList<int> &targetIndices, int steps, int stepPx, QList<int> rows = {}) {
+    const auto [ok, pivot] = unionPivot(targetIndices, rows);
     QVERIFY2(ok, "selected objects must own pick-scene batches");
     const float gizmoScale =
         std::max((pivot - view->cameraEye()).length() * 0.15f, 5.0f);
@@ -11636,7 +13018,8 @@ void QmlInteractiveUiTests::moveGizmoMultiSelectTranslatesAllAndUndoesAsOne()
       grab += QPointF(stepPx, 0);
       sendMove(grab, Qt::LeftButton, Qt::ShiftModifier);
     }
-    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, view->mapToScene(grab).toPoint());
+    // Qt can deliver a final motion at release. Keep snap active until button-up.
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::ShiftModifier, view->mapToScene(grab).toPoint());
     QCoreApplication::processEvents();
     QTest::qWait(60);
     QCoreApplication::processEvents();
@@ -11696,6 +13079,681 @@ void QmlInteractiveUiTests::moveGizmoMultiSelectTranslatesAllAndUndoesAsOne()
   QCOMPARE(editor->projectService_->objectPosition(0), moved0);
   QCOMPARE(editor->projectService_->objectPosition(1), moved1);
   QCOMPARE(editor->projectService_->objectPosition(2), start2);
+
+  // Exercise the shared window, including the default row, not a standalone
+  // viewport or direct VM pick. Nonuniform spacing disambiguates all pivots.
+  backend_->topbarNewProject();
+  backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+  QTRY_COMPARE(editor->objectCount(), 0);
+  auto &project = *editor->projectService_;
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  // The raw cube starts at the origin. Center its volume on the instance pivot.
+  QVERIFY(project.setVolumePosition(0, 0, 0, 0, 0));
+  QVERIFY(project.setObjectInstanceCount(0, 3));
+  const QVector3D start[] = {{58, 10, -110}, {106, 10, -110}, {172, 10, -110}};
+  for (int row = 0; row < 3; ++row)
+    QVERIFY(project.setInstancePosition(0, row, start[row].x(), 10, -110));
+  editor->rebuildAndNotify();
+  editor->clearObjectSelection();
+  view->setOrthographicCamera(true);
+  view->selectView("top");
+  const auto scene = view->currentSceneSnapshot();
+  QVERIFY(scene && scene->batches.size() == 3);
+  const auto shift = scene->plateShift;
+  view->requestFitView(115 + shift.x(), 10 + shift.y(), -110 + shift.z(), 93);
+  QTRY_VERIFY(!view->cameraInteracting());
+  const auto screen = [&](QVector3D p) {
+    p += shift;
+    return view->mapToScene(view->projectWorldToScreen(p.x(), p.y(), p.z())).toPoint();
+  };
+  const auto face = [&](int row) { return screen(start[row] + QVector3D(-5, 10, 5)); };
+  for (int row = 0; row < 3; ++row) {
+    const auto p = view->mapFromScene(face(row));
+    QVERIFY(view->boundingRect().contains(p));
+    const auto hit = view->pickSurfaceAt(p.x(), p.y());
+    QVERIFY(hit.value("valid").toBool());
+    QCOMPARE(hit.value("instanceIndex", -1).toInt(), row);
+  }
+  const bool native = qEnvironmentVariableIntValue("OWZX_UI_NATIVE_METAL") == 1;
+  if (native)
+    QCOMPARE(window->rendererInterface()->graphicsApi(), QSGRendererInterface::Metal);
+  const QPoint park = screen({104, 20, -142});
+  auto shot = [&](const QString &name) {
+    QTest::mouseMove(window, park);
+    return native ? grabRenderedFrame(window, name + ".png") : QImage{};
+  };
+  const auto baseline = shot("instances-none");
+  QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, face(1));
+  QTRY_COMPARE(editor->selectedInstanceIndex(), 1);
+  QTRY_COMPARE(view->selectedInstanceIndex(), 1);
+  const auto selected = shot("instances-one");
+  if (native) {
+    for (int row = 0; row < 3; ++row) {
+      const auto before = patchColor(baseline, face(row));
+      const auto after = patchColor(selected, face(row));
+      QVERIFY(before.isValid() && after.isValid());
+      QCOMPARE(!samePatch(before, after), row == 1);
+    }
+  }
+
+  const int undoAtStart = undo->stack()->index();
+  const auto press = face(0);
+  const auto moveOnBed = [&](int x) {
+    sendMove(view->mapFromScene(press + QPoint(x, 0)), Qt::LeftButton, Qt::NoModifier);
+  };
+  QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, press);
+  moveOnBed(3);
+  QCOMPARE(editor->selectedInstanceIndex(), 1);
+  moveOnBed(9);
+  QCOMPARE(editor->selectedInstanceIndex(), 0);
+  QCOMPARE(view->selectedInstanceIndex(), 0);
+  moveOnBed(18);
+  const auto mid = project.instancePosition(0, 0);
+  QVERIFY(mid.x() > start[0].x());
+  moveOnBed(29);
+  QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, press + QPoint(29, 0));
+  const auto end = project.instancePosition(0, 0);
+  QVERIFY(end.x() > mid.x());
+  QCOMPARE(end.y(), start[0].y());
+  QCOMPARE(project.instancePosition(0, 1), start[1]);
+  QCOMPARE(project.instancePosition(0, 2), start[2]);
+  QCOMPARE(undo->stack()->index(), undoAtStart + 1);
+  view->forceActiveFocus();
+  QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+  QTRY_COMPARE(undo->stack()->index(), undoAtStart);
+  for (int row = 0; row < 3; ++row)
+    QCOMPARE(project.instancePosition(0, row), start[row]);
+
+  QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, face(0));
+  QTRY_COMPARE(editor->selectedInstanceIndex(), 0);
+  QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, face(1));
+  const QStringList pair{"0:0", "0:1"};
+  QTRY_COMPARE(view->selectedInstanceKeys(), pair);
+  const auto multi = shot("instances-two");
+  if (native) {
+    for (int row = 0; row < 3; ++row) {
+      QVERIFY(patchColor(multi, face(row)).isValid());
+      QCOMPARE(!samePatch(patchColor(baseline, face(row)), patchColor(multi, face(row))), row != 2);
+    }
+  }
+  dragPlusX({0}, 3, 11, {0, 1});
+  const auto delta = project.instancePosition(0, 0) - start[0];
+  QVERIFY(delta.x() > 0 && std::abs(delta.x() - std::round(delta.x())) < 1e-4f);
+  QVERIFY(std::abs(delta.y()) < 1e-4f && std::abs(delta.z()) < 1e-4f);
+  QVERIFY((project.instancePosition(0, 1) - start[1] - delta).length() < 1e-4f);
+  QCOMPARE(project.instancePosition(0, 2), start[2]);
+  QCOMPARE(undo->stack()->index(), undoAtStart + 1);
+  editor->undo();
+  QTRY_COMPARE(undo->stack()->index(), undoAtStart);
+  for (int row = 0; row < 3; ++row)
+    QCOMPARE(project.instancePosition(0, row), start[row]);
+
+  QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, face(1));
+  QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, face(0));
+  QTRY_COMPARE(view->selectedInstanceKeys(), pair);
+  QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, face(0));
+  QTRY_COMPARE(view->selectedInstanceIndex(), 1);
+  QTRY_COMPARE(view->selectedInstanceKeys(), QStringList{"0:1"});
+  view->forceActiveFocus();
+  QTest::keyClick(window, Qt::Key_Right, Qt::ShiftModifier);
+  QTRY_COMPARE(project.instancePosition(0, 1), start[1] + QVector3D(1, 0, 0));
+  QCOMPARE(project.instancePosition(0, 0), start[0]);
+  QCOMPARE(project.instancePosition(0, 2), start[2]);
+  editor->undo();
+  QCOMPARE(project.instancePosition(0, 1), start[1]);
+
+  // A foreign normal must never rotate the selected copy or enter history.
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QVERIFY(project.setVolumePosition(1, 0, 0, 0, 0));
+  QVERIFY(project.setInstancePosition(1, 0, 106, 10, -65));
+  editor->rebuildAndNotify();
+  view->requestFitView(115 + shift.x(), 10 + shift.y(), -96 + shift.z(), 93);
+  QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, face(1));
+  QTRY_COMPARE(editor->selectedInstanceIndex(), 1);
+  view->forceActiveFocus();
+  QTest::keyClick(window, Qt::Key_F);
+  QTRY_COMPARE(view->gizmoMode(), int(RhiViewport::GizmoFlatten));
+  const int beforeFlatten = undo->stack()->index();
+  const auto rot = project.objectInstanceRotation(0, 1);
+  const QPoint foreign = screen({101, 20, -60});
+  const auto local = view->mapFromScene(foreign);
+  QVERIFY(view->pickSurfaceAt(local.x(), local.y()).value("valid").toBool());
+  QTest::mouseMove(window, face(1));
+  QTRY_VERIFY(!editor->flattenHoverData().isEmpty());
+  QTest::mouseMove(window, foreign);
+  QTRY_VERIFY(editor->flattenHoverData().isEmpty());
+  QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, foreign);
+  QCOMPARE(undo->stack()->index(), beforeFlatten);
+  QCOMPARE(project.objectInstanceRotation(0, 1), rot);
+  QCOMPARE(project.objectInstanceRotation(1, 0), QVector3D());
+  QCOMPARE(editor->selectedSourceObjectIndex(), 0);
+  QCOMPARE(editor->selectedInstanceIndex(), 1);
+  QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, face(1));
+  QTRY_COMPARE(undo->stack()->index(), beforeFlatten + 1);
+  QVERIFY(project.objectInstanceRotation(0, 1) != rot);
+  QCOMPARE(project.objectInstanceRotation(0, 0), QVector3D());
+  QCOMPARE(project.objectInstanceRotation(0, 2), QVector3D());
+  editor->undo();
+  QCOMPARE(project.objectInstanceRotation(0, 1), rot);
+}
+
+// Check actual mapped bounds, including the drawer and the clipped toast viewport.
+static bool workspaceControlsFit(QQuickWindow *window, std::initializer_list<const char *> names)
+{
+  const QRectF bounds = window->contentItem()->boundingRect();
+  QList<QRectF> occupied;
+  for (const auto *name : names) {
+    auto *item = namedVisualChild(window->contentItem(), QString::fromLatin1(name));
+    if (!item || !item->isVisible())
+      return false;
+    const auto area = item->mapRectToScene(item->boundingRect());
+    if (area.isEmpty() || !bounds.contains(area))
+      return false;
+    for (const auto &other : occupied)
+      if (area.intersects(other))
+        return false;
+    occupied.append(area);
+  }
+  return true;
+}
+
+void QmlInteractiveUiTests::assemblyUsesDisplayedParts()
+{
+  dismissInheritedNotifications();
+  QmlScriptErrorCapture errors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->editorViewModel());
+  auto *config = qobject_cast<ConfigViewModel *>(backend_->configViewModel());
+  QVERIFY(editor && config && editor->projectService_);
+  const int slotsBefore = config->filamentSlotCount();
+  const int oldChoice = backend_->dirtyProjectChoice();
+  backend_->setDirtyProjectChoice(2);
+  const auto cleanup = qScopeGuard([&] {
+    editor->resetExplosionRatio();
+    backend_->requestChangeViewMode(0);
+    backend_->topbarNewProject();
+    config->setExtruderCount(slotsBefore);
+    backend_->setDirtyProjectChoice(oldChoice);
+    releaseMainWindow(window);
+  });
+  backend_->topbarNewProject();
+  backend_->requestSelectTab(backend_->tp3DEditor());
+  config->setExtruderCount(2);
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  auto &project = *editor->projectService_;
+  QVERIFY(project.addVolume(0, 0));
+  QVERIFY(project.setVolumePosition(0, 0, -20, 0, 0));
+  QVERIFY(project.setVolumePosition(0, 1, 20, 0, 0));
+  QVERIFY(project.setInstancePosition(0, 0, 55, 10, -110));
+  QVERIFY(project.setAssembleOffset(0, 115, 10, -110));
+  editor->rebuildAndNotify();
+  editor->selectSourceObject(0);
+  QCOMPARE(editor->selectedObjectCount(), 1);
+  auto *view = window->findChild<RhiViewport *>();
+  QVERIFY(view);
+  backend_->requestChangeViewMode(2);
+  QTRY_COMPARE(view->canvasType(), int(RhiViewport::CanvasAssembleView));
+  QTRY_VERIFY(view->isVisible() && view->width() > 300);
+  auto *measure = namedVisualChild(window->contentItem(), "assemblyMeasureButton");
+  auto *assembly = namedVisualChild(window->contentItem(), "assemblyToolButton");
+  auto *mmu = namedVisualChild(window->contentItem(), "assemblyMmuButton");
+  QVERIFY(measure && assembly && mmu);
+  QTRY_VERIFY(assembly->isEnabled() && measure->isEnabled() && mmu->isEnabled());
+  QVERIFY(clickItemCenter(window, measure));
+  QTRY_COMPARE(view->gizmoMode(), int(RhiViewport::GizmoMeasure));
+  QVERIFY(clickItemCenter(window, mmu));
+  QTRY_COMPARE(view->gizmoMode(), int(RhiViewport::GizmoMmuSegmentation));
+  QTRY_COMPARE(editor->activePaintKind(), 2);
+  QVERIFY(clickItemCenter(window, mmu));
+  QTRY_COMPARE(editor->activePaintKind(), -1);
+
+  auto scene = view->currentSceneSnapshot();
+  QVERIFY(scene && scene->batches.size() == 2);
+  const auto shift = scene->plateShift;
+  view->setOrthographicCamera(true);
+  view->selectView("top");
+  view->requestFitView(128 + shift.x(), 10 + shift.y(), -110 + shift.z(), 86);
+  const auto screen = [&](float x) {
+    const auto local = view->projectWorldToScreen(x + shift.x(), 20 + shift.y(), -106 + shift.z());
+    return view->mapToScene(local).toPoint();
+  };
+  const auto hit = [&](float x) {
+    const auto p = view->mapFromScene(screen(x));
+    return view->pickSurfaceAt(p.x(), p.y());
+  };
+  QTRY_COMPARE(hit(91).value("volumeIndex", -1).toInt(), 0);
+  QCOMPARE(hit(131).value("volumeIndex", -1).toInt(), 1);
+  QSignalSpy assemblyState(editor, &EditorViewModel::assemblyMeasureGizmoActiveChanged);
+  view->forceActiveFocus();
+  QTest::keyClick(window, Qt::Key_Y, Qt::ControlModifier);
+  QTRY_COMPARE(view->gizmoMode(), int(RhiViewport::GizmoAssemblyMeasure));
+  QCOMPARE(assemblyState.count(), 1);
+  QVERIFY(assembly->property("selected").toBool());
+  const bool native = qEnvironmentVariableIntValue("OWZX_UI_NATIVE_METAL") == 1;
+  if (native)
+    QCOMPARE(window->rendererInterface()->graphicsApi(), QSGRendererInterface::Metal);
+  const auto before = native ? grabRenderedFrame(window, "assembly-before.png") : QImage{};
+  QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, screen(91));
+  QTRY_COMPARE(editor->measureFeatureCount(), 1);
+  QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, screen(131));
+  QTRY_COMPARE(editor->measureFeatureCount(), 2);
+  QVERIFY(editor->assemblyMeasureGizmoActive());
+  QCOMPARE(editor->selectedObjectCount(), 1);
+  QVERIFY(!editor->assemblyMeasureDistanceText().isEmpty());
+  QVERIFY(std::abs(editor->measureDirectDistance() - 40.f) < 0.8f);
+  // The floating info card grows with the measured dimensions and font.
+  // Both controls must remain wholly visible above it, including their edges.
+  auto *infoCard = namedVisualChild(window->contentItem(), "assemblyInfoBox");
+  QVERIFY(infoCard);
+  QTRY_VERIFY(infoCard->isVisible() && infoCard->height() > 0);
+  for (const auto *name : {"assemblyMeasureHelp", "assemblyMeasureDone"}) {
+    auto *button = namedVisualChild(window->contentItem(), QString::fromLatin1(name));
+    QVERIFY(button);
+    QTRY_VERIFY(button->isVisible() && !button->boundingRect().isEmpty());
+    QTRY_VERIFY(button->mapRectToScene(button->boundingRect()).bottom()
+                < infoCard->mapRectToScene(infoCard->boundingRect()).top());
+  }
+  if (native) {
+    QTest::mouseMove(window, screen(66));
+    const auto after = grabRenderedFrame(window, "assembly-anchors.png");
+    for (const auto x : {91.f, 131.f}) {
+      QVERIFY(patchColor(before, screen(x)).isValid() && patchColor(after, screen(x)).isValid());
+      QVERIFY(!samePatch(patchColor(before, screen(x)), patchColor(after, screen(x))));
+    }
+  }
+
+  editor->setExplosionRatio(2.f);
+  QTRY_VERIFY(!measure->isEnabled() && !assembly->isEnabled() && mmu->isEnabled());
+  QVERIFY(!editor->assemblyMeasureGizmoActive());
+  QCOMPARE(assemblyState.count(), 2);
+  QCOMPARE(editor->measureFeatureCount(), 0);
+  QTRY_VERIFY(!assembly->property("selected").toBool());
+  QTRY_COMPARE(view->gizmoMode(), int(RhiViewport::GizmoMove));
+  QVERIFY(!hit(91).value("valid").toBool());
+  QCOMPARE(hit(71).value("volumeIndex", -1).toInt(), 0);
+  QCOMPARE(hit(151).value("volumeIndex", -1).toInt(), 1);
+  QSignalSpy activated(mmu, SIGNAL(clicked()));
+  QVERIFY(clickItemCenter(window, mmu));
+  QCOMPARE(activated.count(), 1);
+  QTRY_VERIFY(mmu->property("selected").toBool());
+  QTRY_COMPARE(view->gizmoMode(), int(RhiViewport::GizmoMmuSegmentation));
+  QTRY_COMPARE(editor->activePaintKind(), 2);
+  QTest::mouseMove(window, screen(71));
+  QTRY_COMPARE(view->paintHoverPoint().w(), 1.f);
+  QVERIFY(std::abs(view->paintHoverPoint().x() - 71.f - shift.x()) < 0.8f);
+  QTest::mouseMove(window, screen(91));
+  QTRY_COMPARE(view->paintHoverPoint().w(), 0.f);
+  QVERIFY(clickItemCenter(window, mmu));
+  QCOMPARE(activated.count(), 2);
+  QTRY_COMPARE(view->gizmoMode(), int(RhiViewport::GizmoMove));
+  QTRY_COMPARE(editor->activePaintKind(), -1);
+  QCOMPARE(assemblyState.count(), 2);
+  QTest::mouseClick(window, Qt::LeftButton, Qt::AltModifier, screen(151));
+  QTRY_COMPARE(editor->selectedVolumeIndex(), 1);
+  editor->resetExplosionRatio();
+  QTRY_VERIFY(measure->isEnabled() && !assembly->isEnabled());
+  QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, screen(91));
+  QTRY_VERIFY(assembly->isEnabled());
+  QCOMPARE(hit(91).value("volumeIndex", -1).toInt(), 0);
+  QVERIFY(!hit(71).value("valid").toBool());
+
+  // Re-enter the measure tool at minimum window size. Selection and
+  // measurement must survive a layout change without moving either part.
+  auto *settings = backend_->settingsViewModel();
+  const auto previousAi = settings->property("aiEnabled");
+  const auto previousCollapsed = backend_->sidebarCollapsed();
+  const auto restoreAi = qScopeGuard([&] {
+    settings->setProperty("aiEnabled", previousAi);
+    backend_->requestSetSidebarCollapsed(previousCollapsed);
+  });
+  backend_->requestSetSidebarCollapsed(false);
+  QVERIFY(settings->setProperty("aiEnabled", true));
+  window->resize(1100, 700);
+  QTRY_COMPARE(window->contentItem()->size(), QSizeF(1100, 700));
+  QVERIFY(clickItemCenter(window, assembly));
+  QTRY_VERIFY(editor->assemblyMeasureGizmoActive());
+  QVERIFY(window->setProperty("aiChatOpen", true));
+  for (int drawerWidth : {360, 605}) {
+    QVERIFY(window->setProperty("aiChatWidth", drawerWidth));
+    auto *drawer = namedVisualChild(window->contentItem(), "aiChatPanelLoader");
+    QVERIFY(drawer);
+    QTRY_COMPARE(drawer->width(), qreal(drawerWidth));
+    QTRY_VERIFY(workspaceControlsFit(window, {"assemblyToggleSidebar", "assemblyPlateBadge",
+        "assemblyGizmoStrip", "assemblyBottomBar", "assemblyInfoBox", "assemblyMeasurePanel",
+        "aiChatPanelLoader"}));
+    auto *panel = namedVisualChild(window->contentItem(), "assemblyMeasurePanel");
+    QVERIFY(panel);
+    auto *doneButton = namedVisualChild(window->contentItem(), "assemblyMeasureDone");
+    QVERIFY(doneButton);
+    QTRY_VERIFY(panel->boundingRect().contains(doneButton->mapRectToItem(panel, doneButton->boundingRect())));
+    QVERIFY(view->width() > 0 && view->height() > 0);
+    QVERIFY(editor->assemblyMeasureGizmoActive());
+  }
+  if (native)
+    QVERIFY(!grabRenderedFrame(window, "assembly-measure-ai-max.png").isNull());
+  QVERIFY(clickItemCenter(window, namedVisualChild(window->contentItem(), "assemblyMeasureDone")));
+  QTRY_VERIFY(!editor->assemblyMeasureGizmoActive());
+  editor->setExplosionRatio(2.f);
+  QTRY_VERIFY(workspaceControlsFit(window, {"assemblyBottomBar", "assemblyInfoBox",
+      "assemblyRatioHint", "aiChatPanelLoader"}));
+  QVERIFY(clickItemCenter(window, namedVisualChild(window->contentItem(), "assemblyResetRatio")));
+  QTRY_COMPARE(editor->explosionRatio(), 1.f);
+  QVERIFY(clickItemCenter(window, namedVisualChild(window->contentItem(), "assemblyToggleSidebar")));
+  QTRY_VERIFY(!window->property("aiChatOpen").toBool());
+  QVERIFY(!backend_->sidebarCollapsed());
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(" | ")));
+}
+
+void QmlInteractiveUiTests::persistentPaintTracksCopies()
+{
+  dismissInheritedNotifications();
+  QmlScriptErrorCapture errors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->editorViewModel());
+  auto *config = qobject_cast<ConfigViewModel *>(backend_->configViewModel());
+  QVERIFY(editor && config && editor->projectService_);
+  const auto previous = config->slotFilamentColours();
+  const int oldChoice = backend_->dirtyProjectChoice();
+  backend_->setDirtyProjectChoice(2);
+  const auto cleanup = qScopeGuard([&] {
+    backend_->topbarNewProject();
+    config->setExtruderCount(previous.size());
+    for (int i = 0; i < previous.size(); ++i)
+      editor->setFilamentColourForSlot(i, previous.at(i));
+    backend_->setDirtyProjectChoice(oldChoice);
+    releaseMainWindow(window);
+  });
+  backend_->topbarNewProject();
+  backend_->requestSelectTab(backend_->tp3DEditor());
+  config->setExtruderCount(2);
+  QVERIFY(editor->setFilamentColourForSlot(0, "#d84316"));
+  QVERIFY(editor->setFilamentColourForSlot(1, "#1432ed"));
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  auto &project = *editor->projectService_;
+  QVERIFY(project.setVolumePosition(0, 0, 0, 0, 0));
+  QCOMPARE(project.addObjectInstance(0), 1);
+  QVERIFY(project.setInstancePosition(0, 0, 139, 10, -110));
+  QVERIFY(project.setInstancePosition(0, 1, 81, 10, -110));
+  editor->rebuildAndNotify();
+  editor->selectInstanceBySource(0, 1);
+  auto *view = window->findChild<RhiViewport *>();
+  QVERIFY(view);
+  QTRY_VERIFY(view->isVisible() && view->width() > 300);
+  QTRY_COMPARE(view->selectedInstanceIndex(), 1);
+  const auto scene = view->currentSceneSnapshot();
+  QVERIFY(scene && scene->batches.size() == 2);
+  const auto shift = scene->plateShift;
+  view->setOrthographicCamera(true);
+  view->selectView("top");
+  view->requestFitView(110 + shift.x(), 10 + shift.y(), -110 + shift.z(), 80);
+  const auto face = [&](float x) {
+    const auto p = view->projectWorldToScreen(x - 4 + shift.x(), 20 + shift.y(), -105 + shift.z());
+    return view->mapToScene(p).toPoint();
+  };
+  const bool native = qEnvironmentVariableIntValue("OWZX_UI_NATIVE_METAL") == 1;
+  if (native)
+    QCOMPARE(window->rendererInterface()->graphicsApi(), QSGRendererInterface::Metal);
+  QFile shader(":/rhi_viewport/shaders/paint_instanced.vert.qsb");
+  QVERIFY(shader.open(QIODevice::ReadOnly));
+  QVERIFY(QShader::fromSerialized(shader.readAll()).isValid());
+  const auto before = native ? grabRenderedFrame(window, "copies-unpainted.png") : QImage{};
+  editor->setMmuSelectedExtruder(1);
+  editor->setMmuPaintTool(1);
+  editor->resetPaintClippingPlane();
+  view->setGizmoMode(RhiViewport::GizmoMmuSegmentation);
+  QTRY_COMPARE(editor->activePaintKind(), 2);
+  QTRY_COMPARE(view->activePaintInstanceIndex(), 1);
+  QTRY_COMPARE(view->paintState(), 2);
+  const auto click = view->mapFromScene(face(81));
+  QCOMPARE(view->pickSurfaceAt(click.x(), click.y()).value("instanceIndex", -1).toInt(), 1);
+  QSignalSpy bucket(view, &RhiViewport::bucketFillPickRequested);
+  QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, face(81));
+  QTRY_COMPARE(bucket.size(), 1);
+  QTRY_VERIFY(project.hasPaintOnModelVolume(0, 0, PaintKind::Mmu));
+  view->forceActiveFocus();
+  QTest::keyClick(window, Qt::Key_M);
+  QTRY_COMPARE(view->gizmoMode(), int(RhiViewport::GizmoMove));
+  QTRY_COMPARE(editor->activePaintKind(), -1);
+  editor->clearObjectSelection();
+  auto *store = editor->sceneRenderStore();
+  // M queues the persistent snapshot. The active brush can already have non-empty
+  // ranges, so wait for the queued publication before recording its identity.
+  QTRY_VERIFY(!editor->m_paintRefreshPending);
+  QTRY_VERIFY(store->paintOverlay() && !store->paintOverlay()->ranges.isEmpty());
+  const auto resident = store->paintOverlay();
+  QCOMPARE(resident->ranges.size(), 1);
+  QCOMPARE(resident->ranges.first().state, 2);
+  QCOMPARE(resident->ranges.first().source, 0);
+  QCOMPARE(resident->ranges.first().volume, 0);
+  QVERIFY(!resident->indices.isEmpty());
+  const auto blue = [](const QColor &c) { return c.isValid() && c.blue() > c.red() + 35; };
+  QTest::mouseMove(window, face(52));
+  const auto painted = native ? grabRenderedFrame(window, "copies-painted.png") : QImage{};
+  if (native) {
+    for (const float x : {81.f, 139.f}) {
+      QVERIFY(!blue(patchColor(before, face(x))));
+      QVERIFY(blue(patchColor(painted, face(x))));
+    }
+  }
+  QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, face(81));
+  QTRY_COMPARE(editor->selectedInstanceIndex(), 1);
+  view->forceActiveFocus();
+  for (int i = 0; i < 3; ++i)
+    QTest::keyClick(window, Qt::Key_Right);
+  QTRY_COMPARE(project.instancePosition(0, 1).x(), 111.f);
+  QCOMPARE(project.instancePosition(0, 0).x(), 139.f);
+  editor->clearObjectSelection();
+  QCoreApplication::processEvents();
+  const auto moved = view->currentSceneSnapshot();
+  QCOMPARE(moved->batches.at(1).chunk, scene->batches.at(1).chunk);
+  QVERIFY(std::abs(moved->batches.at(1).worldBounds.minX
+                   - scene->batches.at(1).worldBounds.minX - 30.f) < 1e-4f);
+  QCOMPARE(store->paintOverlay(), resident);
+  if (native) {
+    QTest::mouseMove(window, face(52));
+    const auto frame = grabRenderedFrame(window, "copies-moved.png");
+    QVERIFY(!blue(patchColor(frame, face(81))));
+    QVERIFY(blue(patchColor(frame, face(111))));
+    QVERIFY(blue(patchColor(frame, face(139))));
+    QVERIFY(samePatch(patchColor(painted, face(139)), patchColor(frame, face(139))));
+  }
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(" | ")));
+}
+
+void QmlInteractiveUiTests::previewShellsToggleSharedViewport()
+{
+  dismissInheritedNotifications();
+  QmlScriptErrorCapture errors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->editorViewModel());
+  auto *preview = qobject_cast<PreviewViewModel *>(backend_->previewViewModel());
+  QVERIFY(editor && preview);
+  const auto oldChoice = backend_->dirtyProjectChoice();
+  const auto oldShells = preview->showShells();
+  backend_->setDirtyProjectChoice(2);
+  const auto cleanup = qScopeGuard([&] {
+    preview->setShowShells(oldShells);
+    backend_->topbarNewProject();
+    backend_->setDirtyProjectChoice(oldChoice);
+    releaseMainWindow(window);
+  });
+  backend_->topbarNewProject();
+  backend_->requestSelectTab(backend_->tp3DEditor());
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QVERIFY(editor->projectService_->setVolumePosition(0, 0, 0, 0, 0));
+  QVERIFY(editor->projectService_->setInstancePosition(0, 0, 110, 10, -110));
+  editor->rebuildAndNotify();
+  auto *view = window->findChild<RhiViewport *>();
+  QVERIFY(view);
+  const QString path = tempDir_->filePath("preview-shells.gcode");
+  QVERIFY(writeTextFile(path, "T0\nG28\n;LAYER:0\n;TYPE:Outer wall\n"
+      "G1 X60 Y60 Z0.2 F3000\nG1 X160 Y60 E4 F1800\nG1 X160 Y160 E8\nG1 X60 Y160 E12\n"));
+  QVERIFY(preview->loadGCodeForPreview(path));
+  preview->setShowShells(false);
+  backend_->requestSelectTab(backend_->tpPreview());
+  QTRY_COMPARE(view->canvasType(), int(RhiViewport::CanvasPreview));
+  QTRY_VERIFY(view->isVisible() && view->currentPreviewSnapshot());
+  auto *toggle = namedVisualChild(window->contentItem(), "previewShellsSwitch");
+  QVERIFY(toggle);
+  // The preview tab becomes visible before Quick has laid out its legend.
+  // A visible switch can also be clipped by the analysis ScrollView.
+  QSignalSpy frame(window, &QQuickWindow::frameSwapped);
+  window->update();
+  QTRY_VERIFY(!frame.isEmpty());
+  QTRY_VERIFY(toggle->isVisible() && toggle->isEnabled()
+              && toggle->width() > 0 && toggle->height() > 0);
+  auto *scroll = toggle->parentItem();
+  while (scroll && !scroll->property("contentY").isValid())
+    scroll = scroll->parentItem();
+  QVERIFY(scroll);
+  QTRY_VERIFY(scroll->width() > 0 && scroll->height() > 0);
+  const auto switchRect = [&] { return toggle->mapRectToItem(scroll, toggle->boundingRect()); };
+  for (int tick = 0; tick < 12 && !scroll->boundingRect().contains(switchRect()); ++tick) {
+    const auto before = scroll->property("contentY").toReal();
+    const int step = switchRect().top() < 0 ? 120 : -120;
+    const auto pos = scroll->mapToScene(QPointF(4, scroll->height() / 2)).toPoint();
+    QTest::wheelEvent(window, pos, QPoint(0, step));
+    QTRY_VERIFY(scroll->property("contentY").toReal() != before);
+    QTRY_VERIFY(!scroll->property("moving").toBool());
+  }
+  QVERIFY(scroll->boundingRect().contains(switchRect()));
+  const auto clickable = [&] {
+    const auto center = toggle->mapToScene(toggle->boundingRect().center());
+    for (auto *parent = toggle->parentItem(); parent; parent = parent->parentItem())
+      if (parent->clip() && !parent->contains(parent->mapFromScene(center)))
+        return false;
+    return window->contentItem()->contains(center);
+  };
+  QTRY_VERIFY(clickable());
+  QCOMPARE(toggle->property("checked").toBool(), false);
+  QCOMPARE(view->showShells(), false);
+  const auto scene = view->currentSceneSnapshot();
+  QVERIFY(scene && scene->batches.size() == 1);
+  const auto shift = scene->plateShift;
+  view->setOrthographicCamera(true);
+  view->selectView("top");
+  view->requestFitView(110 + shift.x(), 10 + shift.y(), -110 + shift.z(), 82);
+  const auto screen = [&](float x) {
+    return view->mapToScene(view->projectWorldToScreen(x + shift.x(), 20 + shift.y(), -106 + shift.z())).toPoint();
+  };
+  const auto native = qEnvironmentVariableIntValue("OWZX_UI_NATIVE_METAL") == 1;
+  if (native)
+    QCOMPARE(window->rendererInterface()->graphicsApi(), QSGRendererInterface::Metal);
+  const auto off = native ? grabRenderedFrame(window, "shells-off.png") : QImage{};
+  QSignalSpy toggled(toggle, SIGNAL(toggled()));
+  QVERIFY(toggled.isValid());
+  QVERIFY(clickable());
+  QVERIFY(clickItemCenter(window, toggle));
+  QCOMPARE(toggled.count(), 1);
+  QTRY_VERIFY(toggle->property("checked").toBool());
+  QTRY_VERIFY(preview->showShells() && view->showShells());
+  const auto on = native ? grabRenderedFrame(window, "shells-on.png") : QImage{};
+  QVERIFY(clickable());
+  QVERIFY(clickItemCenter(window, toggle));
+  QCOMPARE(toggled.count(), 2);
+  QTRY_VERIFY(!toggle->property("checked").toBool());
+  QTRY_VERIFY(!preview->showShells() && !view->showShells());
+  if (native) {
+    const auto restored = grabRenderedFrame(window, "shells-restored.png");
+    const QPoint model = screen(106);
+    const QPoint outside = screen(135);
+    QVERIFY(patchColor(off, model).isValid() && patchColor(on, model).isValid());
+    QVERIFY(!samePatch(patchColor(off, model), patchColor(on, model)));
+    QVERIFY(samePatch(patchColor(off, model), patchColor(restored, model)));
+    QVERIFY(samePatch(patchColor(off, outside), patchColor(on, outside)));
+
+    // Isolate nozzle visibility on empty bed away from shells and toolpaths.
+    view->setMarkerX(135 + shift.x());
+    view->setMarkerY(106 - shift.z());
+    view->setMarkerZ(20 + shift.y());
+    // The translucent throat blends into the dark bed. Zoom in and sample
+    // the 5 x 4 mm heater block 0.5 mm inside a corner, clear of the throat.
+    const QVector3D tip(view->markerX(), view->markerZ(), -view->markerY());
+    view->requestFitView(tip.x(), tip.y(), tip.z(), 16);
+    view->setShowMarker(true);
+    const auto firstFrame = grabRenderedFrame(window, "nozzle-shown.png");
+    const auto project = [&](float dx, float dz) {
+      return view->mapToScene(view->projectWorldToScreen(
+          tip.x() + dx, tip.y() + 8.4f, tip.z() + dz)) * firstFrame.devicePixelRatio();
+    };
+    const QRect block = QRectF(project(-2.5f, -2.f), project(2.5f, 2.f)).normalized().toAlignedRect();
+    const QPoint corner = (project(2.f, 1.5f) / firstFrame.devicePixelRatio()).toPoint();
+    qInfo() << "Projected nozzle block" << block << "sample" << corner;
+    QVERIFY(firstFrame.rect().contains(block) && !block.isEmpty());
+    const auto shown = patchColor(firstFrame, corner);
+    view->setShowMarker(false);
+    const auto hidden = patchColor(grabRenderedFrame(window, "nozzle-hidden.png"), corner);
+    view->setShowMarker(true);
+    const auto lastFrame = grabRenderedFrame(window, "nozzle-restored.png");
+    const auto visibleAgain = patchColor(lastFrame, corner);
+    QVERIFY(shown.isValid() && hidden.isValid() && visibleAgain.isValid());
+    QVERIFY(!samePatch(shown, hidden));
+    QVERIFY(samePatch(shown, visibleAgain));
+    QCOMPARE(firstFrame.copy(block), lastFrame.copy(block));
+  }
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(" | ")));
+}
+
+void QmlInteractiveUiTests::homeRecentCardGuardsAndReopensProject()
+{
+  QmlScriptErrorCapture errors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  NewProjectSession session(backend_, window);
+  QVERIFY(session.valid());
+  auto *project = backend_->findChild<ProjectService *>();
+  QVERIFY(project);
+  window->resize(1440, 900);
+  const QString path = session.dir.filePath(QStringLiteral("最近工程 #1.3mf"));
+  QSignalSpy saved(backend_, &BackendContext::projectSaveFinished);
+  QSignalSpy loaded(project, &ProjectService::loadFinished);
+  QVERIFY(session.editor->addPrimitiveToPlate(2, {}, true));
+  const int triangles = project->objectTriangleCount(0);
+  QVERIFY(triangles > 0);
+  // Keep at least two recent cards even when running this test in isolation.
+  const QString older = session.dir.filePath(QStringLiteral("older.3mf"));
+  QVERIFY(backend_->topbarSaveProjectAs(older));
+  QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 30000);
+  QVERIFY(saved.takeFirst().first().toBool());
+  QVERIFY(backend_->topbarSaveProjectAs(path));
+  QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 30000);
+  QVERIFY(saved.takeFirst().first().toBool());
+  QVERIFY(backend_->topbarNewProject());
+  QVERIFY(session.editor->addPrimitiveToPlate(0, {}, true));
+  QTRY_VERIFY(session.project->isDirty());
+  const auto unsaved = project->projectStateFingerprint();
+  const auto cardsLaidOut = [&] {
+    auto *first = session.item("homeRecent_0");
+    auto *second = session.item("homeRecent_1");
+    return first && second && first->isVisible() && second->isVisible()
+           && !first->mapRectToScene(first->boundingRect()).intersects(
+               second->mapRectToScene(second->boundingRect()));
+  };
+  backend_->requestSelectTab(backend_->tpHome());
+  // The Flow creates all delegates at (0, 0) before its first polish.
+  // A visible delegate alone does not establish which card receives a click.
+  QTRY_COMPARE(session.project->recentProjects().value(0), path);
+  QTRY_COMPARE(session.project->recentProjects().value(1), older);
+  QTRY_VERIFY(cardsLaidOut());
+  QVERIFY(session.click("homeRecent_0"));
+  QTRY_VERIFY(session.visible("projectGuardDialog"));
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY(!session.visible("projectGuardDialog"));
+  QCOMPARE(loaded.size(), 0);
+  QCOMPARE(project->projectStateFingerprint(), unsaved);
+  QVERIFY(session.project->isDirty());
+  QVERIFY(backend_->topbarNewProject());
+  backend_->requestSelectTab(backend_->tpHome());
+  QTRY_VERIFY(cardsLaidOut());
+  QVERIFY(session.click("homeRecent_0"));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+  QTRY_COMPARE(session.project->currentProjectPath(), path);
+  QCOMPARE(project->objectTriangleCount(0), triangles);
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(" | ")));
 }
 
 void QmlInteractiveUiTests::homeQuickActionsRouteToShell()
@@ -11809,12 +13867,26 @@ void QmlInteractiveUiTests::translatedWorkflowAndAiGuide()
   const bool brass = nozzle.toStringList().value(0, nozzle.toString()) == "brass";
   // The Japanese setting and the daily tip use different translations.
   const QStringList layerLabels{"层高", "Layer height", "積層ピッチ", "레이어 높이", "Schichthöhe", "Hauteur de couche"};
+  const int minimum = options->indexOfKey("mixed_color_min_sublayer_height");
+  QVERIFY(minimum >= 0);
+  const auto minimumValue = options->optValue(minimum);
+  const QStringList minimumLabels{"混色子层最小厚度", "Minimum mixed sublayer thickness",
+      "混色サブレイヤーの最小厚さ", "혼색 하위 레이어 최소 두께",
+      "Mindestdicke der Farbteilschicht", "Épaisseur minimale des sous-couches de mélange"};
+  QSet<QString> minimumTooltips;
   const QStringList alignedLabels{"对齐", "Aligned", "整列", "정렬", "Ausgerichtet", "Alignée"};
   const QStringList brassLabels{"黄铜", "Brass", "真鍮", "황동", "Messing", "Laiton"};
   QSet<QString> suggestions;
   for (int index : {1, 2, 3, 4, 5, 0}) {
     QVERIFY(settings->setProperty("languageIndex", index));
     QCOMPARE(options->index(layer, 0).data(ConfigOptionModel::DisplayLabelRole).toString(), layerLabels[index]);
+    const auto minimumIndex = options->index(minimum, 0);
+    QCOMPARE(minimumIndex.data(ConfigOptionModel::DisplayLabelRole).toString(), minimumLabels[index]);
+    QCOMPARE(options->optValue(minimum), minimumValue);
+    const auto tooltip = minimumIndex.data(ConfigOptionModel::TooltipRole).toString();
+    QVERIFY(!tooltip.isEmpty());
+    QVERIFY(!minimumTooltips.contains(tooltip));
+    minimumTooltips.insert(tooltip);
     QVERIFY(options->matchesFilter(layer, layerLabels[index].toLower(), true));
     QCOMPARE(options->index(seam, 0).data(ConfigOptionModel::EnumLabelsRole).toStringList().value(aligned),
              alignedLabels[index]);
@@ -11853,6 +13925,34 @@ void QmlInteractiveUiTests::translatedWorkflowAndAiGuide()
       QVERIFY(inBounds(toggle));
       QVERIFY(clickItemCenter(window, toggle));
       QTRY_VERIFY(inBounds(find(QStringLiteral("aiOpenPreferencesButton"))));
+      auto *brand = find(QStringLiteral("homeBrandIcon"));
+      QVERIFY(brand);
+      QTRY_VERIFY(brand->property("paintedWidth").toReal() > 0);
+      QTRY_COMPARE(brand->property("paintedWidth").toReal(), brand->property("paintedHeight").toReal());
+      auto *drawer = find(QStringLiteral("aiChatPanelLoader"));
+      QVERIFY(drawer);
+      const auto homeClearOfDrawer = [&] {
+        const QRectF chat = drawer->mapRectToScene(drawer->boundingRect());
+        if (!drawer->isVisible() || chat.isEmpty())
+          return false;
+        for (const auto &action : {QStringLiteral("open"), QStringLiteral("new"), QStringLiteral("calibration")}) {
+          auto *card = find(QStringLiteral("homeQuick_") + action);
+          if (!card || !card->isVisible() || card->width() <= 0 || card->height() <= 0)
+            return false;
+          const auto rect = card->mapRectToScene(card->boundingRect());
+          if (rect.left() < 0 || rect.right() > chat.left())
+            return false;
+        }
+        return true;
+      };
+      QTRY_VERIFY(homeClearOfDrawer());
+      const auto previousWidth = window->property("aiChatWidth");
+      QVERIFY(window->setProperty("aiChatWidth", 780.0));
+      QTRY_VERIFY(drawer->width() > 360);
+      QTRY_VERIFY(homeClearOfDrawer());
+      QVERIFY(window->setProperty("aiChatWidth", previousWidth));
+      QTRY_COMPARE(drawer->width(), 360.0);
+      QTRY_VERIFY(homeClearOfDrawer());
       QTRY_VERIFY(find(QStringLiteral("aiSuggestion0")));
       const auto prompt = find(QStringLiteral("aiSuggestion0"))->property("text").toString();
       QVERIFY(!prompt.isEmpty());
@@ -11923,6 +14023,377 @@ void QmlInteractiveUiTests::translatedHintKeepsNotificationIdentity()
   QVERIFY(translated != archived && translated != backend_->currentHintText());
   QCOMPARE(backend_->unreadHistoryCount(), unread);
   backend_->removeHistoryById(hint);
+}
+
+void QmlInteractiveUiTests::previewNinePlatePressure()
+{
+  QmlScriptErrorCapture errors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->editorViewModel());
+  auto *slice = qobject_cast<SliceService *>(backend_->sliceService());
+  auto *preview = qobject_cast<PreviewViewModel *>(backend_->previewViewModel());
+  auto *store = qobject_cast<OWzx::SceneRenderStore *>(backend_->sceneRenderStore());
+  QVERIFY(editor && editor->projectService_ && slice && preview && store);
+  auto *project = editor->projectService_;
+  QVERIFY(backend_->topbarNewProject());
+  backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+  QTRY_COMPARE(editor->plateCount(), 1);
+  auto *view = window->findChild<RhiViewport *>();
+  QVERIFY(view);
+  const bool native = qEnvironmentVariableIntValue("OWZX_UI_NATIVE_METAL") == 1;
+  if (native)
+    QCOMPARE(window->rendererInterface()->graphicsApi(), QSGRendererInterface::Metal);
+  for (int i = 1; i < 9; ++i)
+    QVERIFY(editor->addPlate());
+  for (int i = 0; i < 9; ++i) {
+    if (editor->currentPlateIndex() != i)
+      QVERIFY(editor->setCurrentPlateIndex(i));
+    QVERIFY(editor->addPrimitiveToPlate(0));
+  }
+
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QByteArray prefix("G90\nM83\nT0\n;LAYER_CHANGE\n;Z:0.2\n;HEIGHT:0.2\n;WIDTH:0.4\n"
+                          "G1 X10 Y10 Z0.2 F1200\n;TYPE:Inner wall\n");
+  const QByteArray pair("G1 X20 E0.3\nG1 X10 E0.3\n");
+  const auto fixture = [&](int id, int pairs) {
+    QFile f(dir.filePath(QStringLiteral("preview-%1.gcode").arg(id)));
+    if (!f.open(QIODevice::WriteOnly) || f.write(prefix) != prefix.size())
+      return QString();
+    while (pairs > 0) {
+      const auto batch = pair.repeated(qMin(pairs, 4096));
+      if (f.write(batch) != batch.size())
+        return QString();
+      pairs -= 4096;
+    }
+    return f.flush() ? f.fileName() : QString();
+  };
+  for (int i = 0; i < 9; ++i) {
+    QVERIFY(editor->setCurrentPlateIndex(i));
+    QVERIFY(slice->loadGCodeFromPrevious(fixture(i, 512 + i)));
+    QTRY_VERIFY_WITH_TIMEOUT(!slice->slicing(), 30000);
+    QVERIFY2(slice->hasPlateResult(i), qPrintable(slice->statusLabel()));
+    QTRY_VERIFY_WITH_TIMEOUT(preview->gcodeLineCount() > 0, 30000);
+  }
+  backend_->requestSelectTab(backend_->property("tpPreview").toInt());
+  QTRY_COMPARE(view->canvasType(), int(RhiViewport::CanvasPreview));
+  QTRY_VERIFY(view->isVisible() && view->width() > 1 && view->height() > 1);
+  QCOMPARE(slice->previewCacheEntryCount(), 8);
+
+  // Use owner-thread timestamps, not the polling interval of QTRY_*.
+  const auto measure = [&](int plate, const QString &external) {
+    const int key = plate < 0 ? -1 : project->platePrintIndex(plate);
+    const quint64 id = plate < 0 ? 0 : slice->plateResultId(plate);
+    const auto parses = preview->gcodeTextParseCount();
+    QElapsedTimer clock;
+    qint64 readyUs = -1, drawUs = -1, lastUs = 0, gapUs = 0;
+    QTimer beat;
+    beat.setTimerType(Qt::PreciseTimer);
+    const auto sample = [&] {
+      const auto now = clock.nsecsElapsed() / 1000;
+      gapUs = qMax(gapUs, now - lastUs);
+      lastUs = now;
+    };
+    connect(&beat, &QTimer::timeout, &beat, sample);
+    connect(store, &OWzx::SceneRenderStore::previewSnapshotChanged, &beat, [&] {
+      const auto snap = store->previewSnapshot();
+      if (readyUs < 0 && snap && snap->package && snap->package->plateResultKey == key
+          && snap->package->resultId == id) {
+        readyUs = clock.nsecsElapsed() / 1000;
+        if (!native) {
+          sample();
+          beat.stop();
+        }
+      }
+    });
+    connect(view, &RhiViewport::previewToolpathFramePresented, &beat,
+            [&](quint64 scene, int drawnKey, quint64 drawnId) {
+      if (drawUs < 0 && readyUs >= 0 && scene == quint64(view->sceneGeneration())
+          && drawnKey == key && drawnId == id) {
+        drawUs = clock.nsecsElapsed() / 1000;
+        sample();
+        beat.stop();
+      }
+    });
+    clock.start();
+    beat.start(5);
+    if (plate >= 0)
+      QVERIFY(editor->setCurrentPlateIndex(plate));
+    else
+      QVERIFY(backend_->openExternalGcode(external));
+    const auto dispatchUs = clock.nsecsElapsed() / 1000;
+    QCOMPARE(readyUs, qint64(-1));
+    QTRY_VERIFY_WITH_TIMEOUT(readyUs >= 0, 120000);
+    QVERIFY(preview->previewReady());
+    QCOMPARE(preview->gcodeTextParseCount(), parses + 1);
+    QTRY_VERIFY(view->currentPreviewSnapshot() && store->previewSnapshot()
+                && view->currentPreviewSnapshot()->package
+                && view->currentPreviewSnapshot()->package == store->previewSnapshot()->package);
+    const auto package = view->currentPreviewSnapshot()->package;
+    QCOMPARE(package->plateResultKey, key);
+    QCOMPARE(package->resultId, id);
+    if (native)
+      QTRY_VERIFY_WITH_TIMEOUT(drawUs >= readyUs, 120000);
+    qInfo() << "preview-pressure" << "key" << key << "result" << id
+            << "dispatch_us" << dispatchUs << "snapshot_us" << readyUs
+            << "toolpath_draw_us" << drawUs << "max_heartbeat_gap_us" << gapUs
+            << "cache_bytes" << slice->previewCacheMemoryBytes()
+            << "package_bytes" << package->estimatedMemoryBytes();
+  };
+  for (int i = 0; i < 9; ++i) {
+    measure(i, {});
+    if (QTest::currentTestFailed())
+      return;
+    QCOMPARE(slice->previewCacheEntryCount(), 8);
+  }
+  if (!native) {
+    auto *alert = namedVisualChild(window->contentItem(), QStringLiteral("previewTargetError"));
+    QVERIFY(alert && !alert->isVisible());
+    const auto scene = view->sceneGeneration();
+    const auto geometry = view->currentPreviewSnapshot()->geometryRevision;
+    view->reportPreviewTarget(scene, geometry, true);
+    QTRY_VERIFY(alert->isVisible() && alert->width() > 0 && alert->height() > 0);
+    QVERIFY(!alert->property("text").toString().isEmpty());
+    view->reportPreviewTarget(scene, geometry, false);
+    QTRY_VERIFY(!alert->isVisible());
+  }
+  const int moves = qMax(8192, qEnvironmentVariableIntValue("OWZX_PREVIEW_STRESS_MOVES"));
+  QSignalSpy transitions(backend_, &BackendContext::tabSelectRequested);
+  const bool layered = native && moves == 3'000'000;
+  const bool speedScrub = layered && qEnvironmentVariableIntValue("OWZX_PREVIEW_SPEED_SCRUB") == 1;
+  QString external;
+  if (layered) {
+    // Alternate two raster directions. Reusing a single pair of overlapping
+    // moves misses the MSAA edge artifacts that occur on dense layers.
+    QByteArray raster[2];
+    for (int row = 0; row < 100; ++row) {
+      for (int step = 1; step <= 100; ++step) {
+        const auto x = QByteArray::number(20 + (row % 2 ? 100 - step : step) * 1.8, 'f', 1);
+        const auto y = QByteArray::number(20 + row * 1.8, 'f', 1);
+        const QByteArray tail = speedScrub && row == 0 && step == 1 ? " E0.06 F1200\n" : " E0.06\n";
+        raster[0] += "G1 X" + x + " Y" + y + tail;
+        raster[1] += "G1 X" + y + " Y" + x + tail;
+      }
+    }
+    external = dir.filePath(QStringLiteral("layered.gcode"));
+    QFile file(external);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const QByteArray start("G90\nM83\nT0\n");
+    QCOMPARE(file.write(start), start.size());
+    for (int layer = 0; layer < 300; ++layer) {
+      const auto z = QByteArray::number((layer + 1) * 0.2, 'f', 2);
+      const QByteArray header = ";LAYER_CHANGE\n;Z:" + z + "\n;HEIGHT:0.2\n;WIDTH:0.4\nG1 X20 Y20 Z"
+                              + z + (speedScrub ? " F3000\n" : " F1200\n") + ";TYPE:Inner wall\n";
+      QCOMPARE(file.write(header), header.size());
+      QCOMPARE(file.write(raster[layer % 2]), raster[layer % 2].size());
+    }
+    QVERIFY(file.flush());
+  } else {
+    external = fixture(9, moves / 2);
+  }
+  measure(-1, external);
+  for (const auto &change : transitions)
+    QVERIFY(change.first().toInt() != backend_->tp3DEditor());
+  if (QTest::currentTestFailed())
+    return;
+  QVERIFY(preview->externalGcodeReadOnly());
+  QCOMPARE(preview->moveCountOfKind(PreviewViewModel::KindExtrude), 2 * (moves / 2));
+  QCOMPARE(slice->previewCacheMemoryBytes(), size_t(0));
+  if (layered) {
+    dismissInheritedNotifications();
+    QCOMPARE(preview->layerCount(), 300);
+    QCOMPARE(view->sampleCount(), 4);
+    const auto original = view->currentPreviewSnapshot();
+    const auto a = view->projectWorldToScreen(20, 0, -20);
+    const auto b = view->projectWorldToScreen(190, 20, -120);
+    QImage previous, full, partial;
+    int step = 0;
+    for (int layers : {300, 1, 50, 83, 100, 125, 150, 175, 200, 225, 250, 275, 299, 300, 83, 300}) {
+      if (++step > 1)
+        preview->setLayerRange(0, layers - 1);
+      QTRY_COMPARE(preview->currentLayerMax(), layers - 1);
+      QTRY_COMPARE(view->layerMax(), layers - 1);
+      const bool revisit = layers == 83 || layers == 300;
+      for (int pass = 0; pass < (revisit ? 3 : 2); ++pass) {
+        if (pass != 1) {
+          QSignalSpy draw(window, &QQuickWindow::frameSwapped);
+          view->update();
+          QTRY_VERIFY_WITH_TIMEOUT(!draw.isEmpty(), 10000);
+        }
+        const auto frame = window->grabWindow();
+        QVERIFY(!frame.isNull());
+        const auto snapshot = view->currentPreviewSnapshot();
+        QVERIFY(snapshot && snapshot->package == original->package);
+        QCOMPARE(snapshot->geometryRevision, original->geometryRevision);
+        QCOMPARE(view->projectWorldToScreen(20, 0, -20), a);
+        QCOMPARE(view->projectWorldToScreen(190, 20, -120), b);
+        const QRect roi(520, 240, 560, 430);
+        QVERIFY(frame.rect().contains(roi));
+        const auto image = frame.copy(roi);
+        if (!shotsDir_.isEmpty())
+          QVERIFY(image.save(QDir(shotsDir_).filePath(QStringLiteral("layer-%1-%2.png").arg(step).arg(pass))));
+        if (pass == 0) {
+          QVERIFY(image != previous);
+          if (revisit) {
+            auto &reference = layers == 300 ? full : partial;
+            if (!reference.isNull())
+              QCOMPARE(image, reference);
+            reference = image;
+          }
+          previous = image;
+        } else {
+          QCOMPARE(image, previous);
+        }
+      }
+    }
+  }
+  // Keep swap timestamps separate from input delivery. Neither is a display timestamp.
+  const auto measureInteraction = [&](bool isPreview) {
+    QElapsedTimer clock;
+    clock.start();
+    const auto exercise = [&](const QString &name) {
+      const bool layer = name == "layer";
+      const bool wheel = name == "zoom";
+      const auto rect = view->previewCameraFrame();
+      const auto center = isPreview && rect.isValid() ? rect.center() : QPointF(wheel ? .5 : .26, wheel ? .5 : .28);
+      QPoint anchor = view->mapToScene({center.x() * view->width(), center.y() * view->height()}).toPoint();
+      int span = 0;
+      if (layer) {
+        auto *slider = namedVisualChild(window->contentItem(), "previewLayerRangeSlider");
+        auto *upper = namedVisualChild(window->contentItem(), "upperHandleHoverProxy");
+        QVERIFY(slider && slider->isVisible() && upper && upper->height() > 0);
+        anchor = upper->mapToScene(upper->boundingRect().center()).toPoint();
+        span = int((slider->height() - upper->height()) * .82);
+        QVERIFY(span > 30);
+      }
+      QVERIFY(QRect(QPoint(), window->size()).contains(anchor));
+      if (!wheel)
+        QTest::mousePress(window, Qt::LeftButton, {}, anchor);
+      QPoint point = anchor;
+      std::vector<double> events;
+      events.reserve(1024);
+      std::vector<std::pair<double, int>> layerSamples;
+      if (layer)
+        layerSamples.reserve(1024);
+      const auto eye = view->cameraEye();
+      const auto projected = view->projectWorldToScreen(20, 0, -20);
+      const int high = preview->currentLayerMax();
+      bool changed = false;
+      struct Samples {
+        QMutex lock;
+        QVector<qint64> times;
+        QElapsedTimer clock;
+      };
+      auto swaps = std::make_shared<Samples>();
+      swaps->clock.start();
+      const auto countSwap = connect(window, &QQuickWindow::frameSwapped, window,
+                                     [swaps] {
+        QMutexLocker guard(&swaps->lock);
+        swaps->times.append(swaps->clock.nsecsElapsed());
+      }, Qt::DirectConnection);
+      const double begin = clock.nsecsElapsed() * 1e-9;
+      QEventLoop loop;
+      QTimer timer;
+      timer.setTimerType(Qt::PreciseTimer);
+      connect(&timer, &QTimer::timeout, &loop, [&] {
+        const auto t = clock.nsecsElapsed() * 1e-9;
+        if (t - begin >= 6.0) {
+          timer.stop();
+          loop.quit();
+          return;
+        }
+        events.push_back(t);
+        const double phase = (t - begin) * 2.5;
+        if (wheel) {
+          QTest::wheelEvent(window, anchor, QPoint(0, (events.size() / 20) % 2 ? -24 : 24));
+          changed |= projected != view->projectWorldToScreen(20, 0, -20);
+        } else {
+          point = anchor + (layer ? QPoint(0, qRound(span * .5 * (1 - std::cos(phase))))
+                                 : QPoint(qRound(100 * std::sin(phase)), qRound(35 * std::sin(2 * phase))));
+          QTest::mouseMove(window, point);
+          if (layer)
+            layerSamples.emplace_back(t, preview->currentLayerMax());
+          changed |= layer ? preview->currentLayerMax() < high : view->cameraEye() != eye;
+        }
+      });
+      timer.start(8);
+      loop.exec();
+      const auto end = clock.nsecsElapsed() * 1e-9;
+      disconnect(countSwap);
+      {
+        QMutexLocker guard(&swaps->lock);
+        QVERIFY(swaps->times.size() > 1);
+        for (auto ns : swaps->times)
+          qInfo("PreviewInteraction swap %s %.9f", qPrintable(name), ns * 1e-9);
+      }
+      if (!wheel)
+        QTest::mouseRelease(window, Qt::LeftButton, {}, point);
+      qInfo("PreviewInteraction phase %s %.9f %.9f %zu %d", qPrintable(name), begin, end, events.size(), int(changed));
+      for (auto t : events)
+        qInfo("PreviewInteraction event %s %.9f", qPrintable(name), t);
+      for (auto [t, layerMax] : layerSamples)
+        qInfo("PreviewInteraction layer-state %.9f %d", t, layerMax);
+
+      QVERIFY(changed);
+    };
+    exercise("orbit");
+    if (QTest::currentTestFailed()) return;
+    exercise("zoom");
+    if (QTest::currentTestFailed()) return;
+    if (isPreview)
+      exercise("layer");
+  };
+  if (layered && qEnvironmentVariableIntValue("OWZX_PREVIEW_INTERACTION") == 1)
+    measureInteraction(true);
+  if (speedScrub) {
+    preview->setTopLayerOnly(true);
+    preview->setViewModeIndex(PreviewViewModel::VT_Speed);
+    preview->setShowTravelMoves(true);
+    const auto initial = store->previewSnapshot();
+    QVERIFY(initial && initial->viewState.showTravelMoves);
+    QCOMPARE(initial->viewState.minValue, 20.f);
+    QCOMPARE(initial->viewState.maxValue, 50.f);
+    // Measure the synchronous ViewModel cost separately from GPU execution.
+    // Repeated layer changes must preserve the print-wide speed range.
+    for (int i = 0; i < 30; ++i) {
+      const int top = 200 + i % 2;
+      QElapsedTimer timer;
+      timer.start();
+      preview->setLayerRange(0, top);
+      const auto ns = timer.nsecsElapsed();
+      const auto after = store->previewSnapshot();
+      QVERIFY(after);
+      QCOMPARE(after->viewState.currentTopLayer, top);
+      QCOMPARE(after->geometryRevision, initial->geometryRevision);
+      QCOMPARE(after->viewState.minValue, initial->viewState.minValue);
+      QCOMPARE(after->viewState.maxValue, initial->viewState.maxValue);
+      qInfo("PreviewSpeedScrub %lld ns", ns);
+    }
+    preview->setShowTravelMoves(false);
+    QCOMPARE(store->previewSnapshot()->viewState.maxValue, 20.f);
+    preview->setShowTravelMoves(true);
+    QCOMPARE(store->previewSnapshot()->viewState.maxValue, 50.f);
+    preview->setLayerRange(0, 299);
+    measureInteraction(true);
+  }
+  const std::weak_ptr<const OWzx::PreviewRenderPackage> closed = store->previewSnapshot()->package;
+  QVERIFY(backend_->topbarNewProject());
+  QVERIFY(!preview->previewReady());
+  QTRY_VERIFY_WITH_TIMEOUT(closed.expired(), 30000);
+  const auto meshPath = qEnvironmentVariable("OWZX_INTERACTION_MESH");
+  if (native && !meshPath.isEmpty() && !QTest::currentTestFailed()) {
+    backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+    QVERIFY(editor->loadFile(meshPath));
+    QTRY_COMPARE_WITH_TIMEOUT(editor->modelCount(), 1, 60000);
+    QTRY_COMPARE(view->canvasType(), int(RhiViewport::CanvasView3D));
+    QSignalSpy swapped(window, &QQuickWindow::frameSwapped);
+    view->update();
+    QTRY_VERIFY_WITH_TIMEOUT(!swapped.isEmpty(), 10000);
+    measureInteraction(false);
+  }
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join('\n')));
 }
 
 void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
@@ -12285,6 +14756,173 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
   if (QTest::currentTestFailed()) return;
   QVERIFY(editor->gcodeExportValidationError(currentExport).isEmpty());
 
+  // Keep both the real sliced plate and live notification stack. No fit
+  // command or fresh preview load may mask an invalid projection frame.
+  {
+    const auto oldSize = window->size();
+    const auto oldAi = settings->property("aiEnabled");
+    const auto oldWidth = backend_->sidebarWidth();
+    const auto oldCollapsed = backend_->sidebarCollapsed();
+    const auto oldDrawerWidth = window->property("aiChatWidth");
+    const auto restoreLayout = qScopeGuard([&] {
+      window->setProperty("aiChatOpen", false);
+      window->setProperty("aiChatWidth", oldDrawerWidth);
+      settings->setProperty("aiEnabled", oldAi);
+      backend_->requestSetSidebarWidth(oldWidth);
+      backend_->requestSetSidebarCollapsed(oldCollapsed);
+      window->resize(oldSize);
+    });
+    const auto find = [&](const char *name) {
+      return namedVisualChild(window->contentItem(), QString::fromLatin1(name));
+    };
+    auto *drawer = find("aiChatPanelLoader");
+    auto *sidebar = find("previewSidebar");
+    auto *expand = find("previewSidebarExpandHandle");
+    QVERIFY(drawer && sidebar && expand);
+    QVERIFY(settings->setProperty("aiEnabled", true));
+    backend_->requestSetSidebarWidth(392);
+    backend_->requestSetSidebarCollapsed(false);
+    QSignalSpy collapsedChanges(backend_, &BackendContext::sidebarCollapsedChanged);
+    QSignalSpy widthChanges(backend_, &BackendContext::sidebarWidthChanged);
+    window->resize(1100, 700);
+    QTRY_COMPARE(window->contentItem()->size(), QSizeF(1100, 700));
+    QTRY_COMPARE(sidebar->width(), 392.);
+    QVERIFY(clickItemCenter(window, find("topbarAiToggle")));
+    QTRY_VERIFY(drawer->isVisible() && expand->isVisible());
+    QTRY_COMPARE(drawer->width(), 360.);
+    const auto fitsWorkspace = [&] {
+      if (!workspaceControlsFit(window, {"previewSidebarExpandHandle", "previewLegend",
+          "previewPlateCards", "previewVerticalRail", "previewMoveBar", "notificationToasts",
+          "aiChatPanelLoader"}))
+        return false;
+      const auto normalized = view->previewCameraFrame();
+      const QRectF available(normalized.x() * view->width(), normalized.y() * view->height(),
+                             normalized.width() * view->width(), normalized.height() * view->height());
+      if (available.width() < 100 || available.height() < 100 || !first)
+        return false;
+      for (auto *name : {"previewPlateCards", "previewLegend", "previewVerticalRail", "previewMoveBar",
+                         "previewToolDock", "previewPlateNumberBadge", "notificationToasts", "aiChatPanelLoader"}) {
+        auto *item = find(name);
+        if (!item || (item->isVisible() && available.adjusted(1, 1, -1, -1).intersects(
+              item->mapRectToItem(view, item->boundingRect()))))
+          return false;
+      }
+      auto *bar = find("previewMoveBar");
+      for (auto *name : {"previewPrevMajorMoveButton", "previewPlayPauseButton", "previewMoveSlider",
+                         "previewSpeedCombo", "previewNextMajorMoveButton"}) {
+        auto *item = find(name);
+        if (!item || !item->isVisible() || item->width() < 1 ||
+            !bar->boundingRect().contains(item->mapRectToItem(bar, item->boundingRect())))
+          return false;
+      }
+      const auto center = view->projectWorldToScreen((first->sceneMinX + first->sceneMaxX) / 2,
+          (first->sceneMinY + first->sceneMaxY) / 2, (first->sceneMinZ + first->sceneMaxZ) / 2);
+      for (const auto x : {first->sceneMinX, first->sceneMaxX})
+        for (const auto y : {first->sceneMinY, first->sceneMaxY})
+          for (const auto z : {first->sceneMinZ, first->sceneMaxZ})
+            if (!available.contains(view->projectWorldToScreen(x, y, z)))
+              return false;
+      return QLineF(center, available.center()).length() < 2;
+    };
+    QTRY_VERIFY(fitsWorkspace());
+    if (native)
+      capture(QStringLiteral("preview-ai-default"));
+    auto *handle = find("aiChatResizeHandle");
+    QVERIFY(handle);
+    const auto start = handle->mapToScene(handle->boundingRect().center()).toPoint();
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start);
+    for (int dx = 50; dx <= 300; dx += 50) {
+      QTest::mouseMove(window, start - QPoint(dx, 0));
+      QCoreApplication::processEvents();
+    }
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, start - QPoint(300, 0));
+    QTRY_COMPARE(drawer->width(), 605.);
+    QTRY_VERIFY(fitsWorkspace());
+    auto *scroll = find("toastScrollViewport");
+    QVERIFY(scroll);
+    const auto exportVisible = [&] {
+      auto *button = find("sliceToastExport");
+      return button && button->isVisible()
+          && scroll->boundingRect().contains(button->mapRectToItem(scroll, button->boundingRect()));
+    };
+    for (int tick = 0; tick < 12 && !exportVisible(); ++tick) {
+      QTest::wheelEvent(window, scroll->mapToScene(scroll->boundingRect().center()).toPoint(), QPoint(0, -120));
+      QTest::qWait(50);
+    }
+    QTRY_VERIFY(!scroll->property("moving").toBool() && exportVisible());
+    if (native)
+      capture(QStringLiteral("preview-ai-max"));
+    const auto remembered = window->property("aiChatWidth");
+    backend_->requestSelectTab(prepare);
+    QTRY_COMPARE(view->canvasType(), int(RhiViewport::CanvasView3D));
+    QTRY_VERIFY(workspaceControlsFit(window, {"prepareExpandSidebar", "prepareToolbarViewport",
+                                             "aiChatPanelLoader"}));
+    QTRY_VERIFY(view->mapRectToScene(view->boundingRect()).right()
+                <= drawer->mapRectToScene(drawer->boundingRect()).left());
+    backend_->requestSelectTab(preview);
+    QTRY_COMPARE(view->canvasType(), int(RhiViewport::CanvasPreview));
+    QTRY_VERIFY(fitsWorkspace());
+    QVERIFY(view->currentPreviewSnapshot());
+    QCOMPARE(view->currentPreviewSnapshot()->package.get(), first.get());
+    window->resize(1720, 900);
+    QTRY_COMPARE(window->contentItem()->size(), QSizeF(1720, 900));
+    QTRY_COMPARE(sidebar->width(), 392.);
+    QTRY_VERIFY(!expand->isVisible() && drawer->isVisible());
+    QCOMPARE(window->property("aiChatWidth"), remembered);
+    window->resize(1100, 700);
+    QTRY_COMPARE(window->contentItem()->size(), QSizeF(1100, 700));
+    QTRY_VERIFY(fitsWorkspace());
+    QVERIFY(clickItemCenter(window, find("aiChatCloseButton")));
+    QTRY_COMPARE(sidebar->width(), 392.);
+    QVERIFY(clickItemCenter(window, find("topbarAiToggle")));
+    QTRY_VERIFY(expand->isVisible());
+    QVERIFY(clickItemCenter(window, expand));
+    QTRY_VERIFY(!drawer->isVisible() && sidebar->width() == 392);
+    QVERIFY(clickItemCenter(window, find("topbarAiToggle")));
+    QTRY_VERIFY(expand->isVisible() && drawer->isVisible());
+    view->forceActiveFocus();
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
+    QTRY_VERIFY(!drawer->isVisible() && sidebar->width() == 392);
+    QCOMPARE(collapsedChanges.count(), 0);
+    QCOMPARE(widthChanges.count(), 0);
+    QCOMPARE(window->property("aiChatWidth"), remembered);
+    backend_->requestSetSidebarCollapsed(true);
+    QVERIFY(window->setProperty("aiChatOpen", true));
+    QTRY_VERIFY(drawer->isVisible());
+    QVERIFY(clickItemCenter(window, find("aiChatCloseButton")));
+    QTRY_VERIFY(expand->isVisible() && backend_->sidebarCollapsed());
+    QVERIFY(window->setProperty("aiChatOpen", true));
+    QTRY_VERIFY(drawer->isVisible());
+    QVERIFY(clickItemCenter(window, expand));
+    QTRY_VERIFY(!drawer->isVisible() && !backend_->sidebarCollapsed());
+    QCOMPARE(collapsedChanges.count(), 2);
+
+    // A previously widened dock must reappear at full width in a large
+    // workspace, then return to compact mode without changing its preference.
+    const int maximum = backend_->sidebarMaxWidth();
+    backend_->requestSetSidebarWidth(maximum);
+    QTRY_COMPARE(sidebar->width(), qreal(maximum));
+    widthChanges.clear();
+    QVERIFY(window->setProperty("aiChatOpen", true));
+    QTRY_VERIFY(fitsWorkspace());
+    window->resize(1920, 900);
+    QTRY_COMPARE(window->contentItem()->size(), QSizeF(1920, 900));
+    QTRY_COMPARE(sidebar->width(), qreal(maximum));
+    QTRY_VERIFY(workspaceControlsFit(window, {"previewSidebar", "previewPlateCards", "previewLegend",
+        "previewVerticalRail", "previewMoveBar", "notificationToasts", "aiChatPanelLoader"}));
+    QTRY_VERIFY(view->previewCameraFrame().width() * view->width() >= 300);
+    QVERIFY(!expand->isVisible());
+    window->resize(1100, 700);
+    QTRY_COMPARE(window->contentItem()->size(), QSizeF(1100, 700));
+    QTRY_VERIFY(fitsWorkspace());
+    QVERIFY(clickItemCenter(window, find("aiChatCloseButton")));
+    QTRY_COMPARE(sidebar->width(), qreal(maximum));
+    QCOMPARE(widthChanges.count(), 0);
+    QCOMPARE(collapsedChanges.count(), 2);
+    QCOMPARE(window->property("aiChatWidth"), remembered);
+  }
+
   // Return from Prepare using the actual toast. The tab and the shared
   // canvas must switch together, just as for a top-bar navigation.
   backend_->requestSelectTab(prepare);
@@ -12443,6 +15081,65 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
 }
 
+void verifyVibePoseDepth(BackendContext *, QQuickWindow *, bool,
+                         const std::function<QQuickItem *(const char *)> &);
+
+void QmlInteractiveUiTests::vibePoseDepth_data()
+{
+  QTest::addColumn<bool>("manual");
+  QTest::newRow("manual-shared") << true;
+  QTest::newRow("suggested-independent") << false;
+}
+
+void QmlInteractiveUiTests::vibePoseDepth()
+{
+  QFETCH(bool, manual);
+  QmlScriptErrorCapture errors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  verifyVibePoseDepth(backend_, window, manual, [window](const char *name) {
+    return namedVisualChild(window->contentItem(), QString::fromLatin1(name));
+  });
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
+}
+
+void verifyVibePlacement(BackendContext *, QQuickWindow *, int, bool, bool,
+                         const std::function<QQuickItem *(const char *)> &);
+
+void QmlInteractiveUiTests::vibePlacement_data()
+{
+  QTest::addColumn<int>("fit");
+  QTest::addColumn<bool>("generated");
+  QTest::addColumn<bool>("segment");
+  QTest::newRow("stl-original") << 0 << false << false;
+  QTest::newRow("stl-center") << 1 << false << false;
+  QTest::newRow("stl-grip") << 2 << false << false;
+  QTest::newRow("stl-segment-original") << 0 << false << true;
+#ifdef Q_OS_MACOS
+  // Generated rows exercise the real Seatbelt-restricted Three.js runner.
+  QTest::newRow("generated-original") << 0 << true << false;
+  QTest::newRow("generated-center") << 1 << true << false;
+  QTest::newRow("generated-grip") << 2 << true << false;
+  QTest::newRow("generated-segment-original") << 0 << true << true;
+#endif
+}
+
+void QmlInteractiveUiTests::vibePlacement()
+{
+  QFETCH(int, fit);
+  QFETCH(bool, generated);
+  QFETCH(bool, segment);
+  QmlScriptErrorCapture errors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  verifyVibePlacement(backend_, window, fit, generated, segment, [window](const char *name) {
+    return namedVisualChild(window->contentItem(), QString::fromLatin1(name));
+  });
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
+}
+
 void QmlInteractiveUiTests::vibePartReplacement()
 {
   QmlScriptErrorCapture errors;
@@ -12470,6 +15167,225 @@ void QmlInteractiveUiTests::vibePartReplacement()
   const auto sample = qEnvironmentVariable("OWZX_VIBE_FIXTURE");
   const auto block = fixturePath(QStringLiteral("tests/test_models/Block20XY.stl"));
   QSignalSpy loaded(project, &ProjectService::loadFinished);
+  const auto guided = qEnvironmentVariable("OWZX_VIBE_GUIDED_CASE");
+  if (!guided.isEmpty()) {
+    const bool panda = guided.startsWith("panda-");
+    const bool fan = guided == "panda-fan";
+    const bool pose = guided == "pose" || guided == "panda-pose";
+    QVERIFY(pose || fan || guided == "segment" || guided == "panda-segment");
+    const bool live = qEnvironmentVariable("OWZX_VIBE_LIVE_ASTRA") == "1";
+    const bool replay = !live && !fan && qEnvironmentVariable("OWZX_VIBE_REPLAY") == "1";
+    QVERIFY(!panda || ((live || replay) && !sample.isEmpty()));
+    const auto path = panda ? sample + "/F-Panda.3mf" : qEnvironmentVariable("OWZX_VIBE_GUIDED_STL");
+    QFile input(path);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    QCOMPARE(QCryptographicHash::hash(input.readAll(),QCryptographicHash::Sha256).toHex(),
+             panda ? QByteArray("9c3b2f5bc5ecea03a5c995dd1d56159dbb744452a22f601038ecb4490d988feb") :
+             pose ? QByteArray("d0b1428383647f01030da0e458e675af71279aef958b7fe39c27faf04c51ebcc") : QByteArray("c2867b402ca57836b5b946fd5fb5777fdca11a4475da11add2d197726d003bed"));
+    input.close();
+    QVERIFY(panda ? project->loadProject(path) : editor->loadFile(path));
+    QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(),30000);
+    QCOMPARE(project->modelCount(),1);
+    QCOMPARE(project->objectVolumeCount(0),panda ? 2 : 1);
+    const int volume = panda && !pose ? 1 : 0;
+    if (panda) {
+      editor->rebuildAndNotify();
+      editor->selectVolumeBySource(0,volume);
+    } else editor->selectObject(0);
+    const auto sibling = panda ? project->volumeMeshTriangleMesh(0,1-volume) : nullptr;
+    const auto original = project->volumeMeshTriangleMesh(0,volume);
+    const auto clean = project->projectStateFingerprint();
+    settings->setAiEnabled(false);
+    settings->setAiProtocol(live ? "codex-cli" : "openai");
+    settings->setAiBaseUrl(live ? QString() : QStringLiteral("http://localhost:8080/v1"));
+    settings->setAiModel(live ? "gpt-6.3-astra" : "vibe-test");
+    settings->setAiEnabled(true);
+    if (live) QTRY_COMPARE(vibe->model(),QStringLiteral("gpt-6.3-astra · High"));
+    using Runtime = OWzx::NativeAiAgentRuntime;
+    auto *rt = vibe->findChild<Runtime *>();
+    QVERIFY(rt);
+    int requests = 0;
+    const auto reset = qScopeGuard([&]{ rt->setRequestSenderForTest({}); });
+    if (!live) rt->setRequestSenderForTest([&](const QUrl &, const auto &, const QByteArray &request,
+            Runtime::ChunkCallback chunk, Runtime::FinishedCallback done) -> Runtime::AbortCallback {
+      ++requests;
+      const QString reply = panda && pose ?
+        QStringLiteral(R"({"arms":[{"shoulder":[0.663,0.573],"elbow":[0.706,0.615],"wrist":[0.735,0.688],"target":[0.71,0.64],"depth":0.029}]})") :
+        panda ?
+        QStringLiteral(R"({"positive":[[0,0.222,0.80]],"negative":[[0,0.371,0.658]],"cuts":[[0,0.257,0.721,0.307,0.767]]})") :
+        pose ?
+        QStringLiteral(R"({"arms":[{"shoulder":[0.39922,0.39402],"elbow":[0.24805,0.39402],"wrist":[0.09687,0.39402],"target":[0.46641,0.45281],"depth":0.18477},{"shoulder":[0.60078,0.39402],"elbow":[0.75195,0.39402],"wrist":[0.90313,0.39402],"target":[0.53359,0.45281],"depth":0.18477}]})") :
+        QStringLiteral(R"({"positive":[[0,0.640,0.274]],"negative":[[0,0.308,0.555],[0,0.769,0.508]],"cuts":[[0,0.506,0.377,0.472,0.295]]})");
+      const QJsonObject delta{{"content",reply}};
+      const QJsonObject choice{{"delta",delta}};
+      chunk("data: " + QJsonDocument(QJsonObject{{"choices",QJsonArray{choice}}}).toJson(QJsonDocument::Compact) + "\n\n");
+      done(200,{});
+      return {};
+    });
+    QTRY_VERIFY(find("topbarAiToggle") && find("topbarAiToggle")->isVisible());
+    QVERIFY(clickItemCenter(window,find("topbarAiToggle")));
+    QTRY_VERIFY(find("vibeEntry") && find("vibeEntry")->isVisible());
+    QVERIFY(clickItemCenter(window,find("vibeEntry")));
+    QTRY_COMPARE_WITH_TIMEOUT(vibe->focusViews().size(),4,30000);
+    QCOMPARE(vibe->index(),volume);
+    QTest::qWait(250);
+    auto click = [&](const char *id) {
+      auto *panel=find("vibeTools"), *item=find(id);
+      if (!item || !panel || !item->isVisible() || !item->isEnabled()) return false;
+      const auto center = item->mapToItem(panel,QPointF(item->width()/2,item->height()/2));
+      if (center.y()<24 || center.y()>panel->height()-24) {
+        const auto top = panel->property("contentY").toReal()+center.y()-panel->height()/2;
+        panel->setProperty("contentY",qBound(0.,top,qMax(0.,panel->property("contentHeight").toReal()-panel->height())));
+        QTest::qWait(80);
+      }
+      return clickItemCenter(window,item);
+    };
+    auto capture = [&](QString suffix) {
+      QTest::qWait(150);
+      if (!shotsDir_.isEmpty()) QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath(guided+suffix+".png")));
+    };
+    if (panda) {
+      QVERIFY(vibe->repairedSurface());
+      QCOMPARE(project->projectStateFingerprint(),clean);
+    }
+    QVERIFY(click(pose ? "vibePoseMode" : "vibeReplaceMode"));
+    if (live && qEnvironmentVariable("OWZX_VIBE_MAX") == "1") {
+      QVERIFY(click("vibeMax"));
+      QTRY_COMPARE(vibe->model(),QStringLiteral("gpt-6.3-astra · Max"));
+      qInfo()<<"Vibe reasoning"<<vibe->model();
+    } else if (!live) {
+      QVERIFY(!vibe->supportsMax());
+      vibe->setMaxReasoning(true);
+      QVERIFY(!vibe->maxReasoning());
+    }
+    if (guided=="panda-segment") {
+      QVERIFY(click("vibePartial"));
+      QVERIFY(find("vibeTools")->property("segment").toBool());
+    }
+    if (panda && !fan)
+      QTRY_VERIFY(find("vibeSurfaceStatus") && find("vibeSurfaceStatus")->isVisible());
+    QVERIFY(click("vibePrompt"));
+    const bool compactFan = fan && qEnvironmentVariable("OWZX_VIBE_COMPACT_FAN")=="1";
+    const QString intent = compactFan ?
+      QStringLiteral("把剑换成一把斜向画面左上方的中式折扇，柄穿拳心，避开斗笠和身体。实体扇面加九根凸起扇骨和圆扇钉，保持简洁。用短小的 Three.js 脚本和循环建模，保证单体连接。") :
+      fan ?
+      QStringLiteral("把熊猫手中的剑换成一把精致的中式竹骨折扇。手和身体保持不变。扇柄穿过原握点，扇钉在拳头左下方，扇面朝画面左上方展开，避开手腕、身体、地面和斗笠。正面可见竹叶浮雕、扇骨、扇钉和起伏的折痕，所有细节连成一个可打印实体。") :
+      guided=="panda-pose" ?
+      QStringLiteral("只动正视图画面右边没拿剑的那条手臂。肩取肩甲下的上臂中心，肘取护腕上方，腕取空拳中心。把空拳向胸前抬起约 5 毫米，稍向镜头靠近约 3 毫米。保留披风、另一只手和剑。") :
+      guided=="panda-segment" ?
+      QStringLiteral("只识别这把剑的剑刃，保留圆形护手和全部剑柄。在护手靠近剑尖的一侧，沿剑刃根部横切。正点取剑刃中段，保护点取握柄。") :
+      pose ?
+      QStringLiteral("正面看，双臂平伸的人形双拳抱在胸前。每条手臂从躯干外侧根部标肩，中间稍粗处标肘，末端小球中心标腕。目标在胸口中线上左右各半个拳宽多一点，拳心间距约图宽的7%，向镜头前移约图宽的18%。") :
+      QStringLiteral("只识别正视图右上方机械臂末端粗大的方形夹爪，在细腕中间横切。保留左边机身和下方整条带剑的手臂。正负点及切线均取正视图。");
+    QInputMethodEvent text;
+    text.setCommitString(intent);
+    QCoreApplication::sendEvent(window,&text);
+    QTRY_COMPARE(find("vibePrompt")->property("text").toString(),intent);
+    const auto *action = pose || fan ? "vibeGenerate" : "vibeIdentify";
+    if (!fan) QVERIFY(!find(action)->isEnabled());
+    QVERIFY(click("vibeShareViews"));
+    QVERIFY(find("vibeShareViews")->property("checked").toBool());
+    capture("-input");
+    QVERIFY(click(action));
+    QTRY_VERIFY_WITH_TIMEOUT(!vibe->busy(),960000);
+    capture("-identified");
+    QVERIFY2(vibe->error().isEmpty(),qPrintable(vibe->error()));
+    QCOMPARE(project->projectStateFingerprint(),clean);
+    if (!live) QCOMPARE(requests,1);
+    if (!pose && !fan) {
+      QVERIFY(vibe->semanticSelected() && vibe->selectedFaces()>0);
+      QCOMPARE(vibe->maskView(),0);
+      const auto mask=QImage::fromData(QByteArray::fromBase64(vibe->overlay().section(',',1).toLatin1()));
+      QVERIFY(!mask.isNull());
+      const auto marked=[&](double x, double y) {
+        return qAlpha(mask.pixel(int(x*mask.width()),int(y*mask.height())))>0;
+      };
+      if (panda) {
+        // The blade midsection must be selected, with the pommel and
+        // guard preserved in this fixed camera and demonstration file.
+        QVERIFY(marked(.222,.80));
+        QVERIFY(!marked(.371,.658));
+        QVERIFY(!marked(.303,.725));
+        qInfo()<<"Sword selection"<<vibe->selectedFaces();
+        QVERIFY(clickItemCenter(window,find("vibeView1")));
+        QTRY_VERIFY(!vibe->semanticOverlay(1).isEmpty());
+        capture("-iso");
+        QCOMPARE(project->projectStateFingerprint(),clean);
+        return;
+      }
+      QVERIFY(marked(.64,.274));
+      QVERIFY(!marked(.308,.555));
+      QVERIFY(!marked(.769,.508));
+      QVERIFY(clickItemCenter(window,find("vibeView1")));
+      QVERIFY(vibe->semanticSelected() && !vibe->semanticOverlay(1).isEmpty());
+      QVERIFY(click("vibeClear"));
+      QVERIFY(!vibe->semanticSelected() && !vibe->selectedFaces());
+      return;
+    }
+    if (pose) {
+      qInfo()<<"Arm pins"<<vibe->posePins()<<vibe->poseDepth();
+      QCOMPARE(vibe->posePins().size(),panda ? 4 : 8);
+      QVERIFY(click("vibePosePreview"));
+      if (panda && replay) {
+        QVERIFY(vibe->busy());
+        QVERIFY(click("vibeCancel"));
+        QVERIFY(!vibe->busy() && !vibe->ready());
+        QVERIFY(!vibe->apply());
+        QCOMPARE(project->projectStateFingerprint(),clean);
+        QVERIFY(original == project->volumeMeshTriangleMesh(0,volume));
+        QVERIFY(click("vibePosePreview"));
+      }
+      QTRY_VERIFY_WITH_TIMEOUT(!vibe->busy(),60000);
+      QCOMPARE(vibe->history().size(),vibe->ready() ? 1 : 0);
+    }
+    capture("-result");
+    QVERIFY2(vibe->ready(),qPrintable(vibe->error()));
+    QCOMPARE(project->projectStateFingerprint(),clean);
+    if (live && qEnvironmentVariable("OWZX_VIBE_LIVE_REVIEW")=="1") {
+      QVERIFY(vibe->canReview());
+      QVERIFY(click(compactFan ? "vibeReview" : "vibeAutoReview"));
+      QTRY_VERIFY_WITH_TIMEOUT(!vibe->busy(),2880000);
+      capture("-review");
+      qInfo()<<"Review results"<<vibe->reviewNote()<<vibe->history();
+      QVERIFY2(vibe->error().isEmpty(),qPrintable(vibe->error()));
+      QVERIFY(!vibe->reviewNote().isEmpty());
+    }
+    const auto trianglesBefore = project->volumeMeshTriangleMesh(0,volume)->its.indices.size();
+    if (panda) {
+      for (int view=1;view<=3;++view) {
+        QVERIFY(clickItemCenter(window,find(qPrintable(QString("vibeView%1").arg(view)))));
+        capture(QString("-view%1").arg(view));
+      }
+    }
+    QVERIFY(clickItemCenter(window,find("vibeApply")));
+    const auto resultMesh = project->volumeMeshTriangleMesh(0,volume);
+    if (panda) QVERIFY(sibling == project->volumeMeshTriangleMesh(0,1-volume));
+    qInfo()<<"Triangle count"<<trianglesBefore<<resultMesh->its.indices.size();
+    QVERIFY(resultMesh->stats().manifold());
+    QVERIFY(!Slic3r::MeshBoolean::cgal::does_self_intersect(*resultMesh));
+    QTRY_VERIFY(project->projectStateFingerprint()!=clean);
+    const auto edited = project->projectStateFingerprint();
+    editor->undo();
+    QVERIFY(original == project->volumeMeshTriangleMesh(0,volume));
+    QCOMPARE(project->projectStateFingerprint(),clean);
+    editor->redo();
+    QCOMPARE(project->projectStateFingerprint(),edited);
+    QVERIFY(resultMesh == project->volumeMeshTriangleMesh(0,volume));
+    const auto output=qEnvironmentVariable("OWZX_VIBE_OUTPUT");
+    if (!output.isEmpty()) {
+      QVERIFY(!QFileInfo::exists(output));
+      QVERIFY(project->saveProject(output));
+      backend_->topbarNewProject();
+      loaded.clear();
+      QVERIFY(project->loadProject(output));
+      QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(),30000);
+      QCOMPARE(project->objectVolumeCount(0),panda ? 2 : 1);
+      const auto reopened = project->volumeMeshTriangleMesh(0,volume);
+      QCOMPARE(reopened->its.indices.size(),resultMesh->its.indices.size());
+      QVERIFY(!Slic3r::MeshBoolean::cgal::does_self_intersect(*reopened));
+    }
+    return;
+  }
   if (sample.isEmpty()) {
     QVERIFY(editor->loadFile(block));
     QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
@@ -12485,6 +15401,23 @@ void QmlInteractiveUiTests::vibePartReplacement()
     const auto point = [&](double x, double y) {
       return surface->mapToScene(QPointF(surface->width()*x, surface->height()*y)).toPoint();
     };
+    // Rotate through the real pointer path. Both the mask and depth must
+    // correspond to the last frame, never an in-flight intermediate camera.
+    const auto front = vibe->focusViews().front();
+    QTest::mousePress(window, Qt::RightButton, {}, point(.40,.5));
+    QTest::mouseMove(window, point(.45,.48));
+    QTest::mouseMove(window, point(.58,.54));
+    QTest::mouseRelease(window, Qt::RightButton, {}, point(.58,.54));
+    QTRY_COMPARE_WITH_TIMEOUT(vibe->focusViews().size(), 5, 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(!vibe->orbiting(), 15000);
+    QVERIFY(vibe->focusViews().last() != front);
+    QTest::mousePress(window, Qt::LeftButton, {}, point(.4,.4));
+    QTest::mouseMove(window, point(.6,.4));
+    QTest::mouseMove(window, point(.6,.6));
+    QTest::mouseRelease(window, Qt::LeftButton, {}, point(.4,.6));
+    QTRY_COMPARE(vibe->maskView(), 4);
+    QVERIFY(clickItemCenter(window, find("vibeView0")));
+    QTRY_COMPARE(vibe->selectedFaces(), 0);
     QTest::mousePress(window, Qt::LeftButton, {}, point(.32,.32));
     QTest::mouseMove(window, point(.68,.32));
     QTest::mouseMove(window, point(.68,.68));
@@ -12494,6 +15427,111 @@ void QmlInteractiveUiTests::vibePartReplacement()
     QVERIFY(!vibe->overlay().isEmpty());
     const auto clean = project->projectStateFingerprint();
     auto original = project->volumeMeshTriangleMesh(0,0);
+    {
+      // Simulated HTTP only. Exercise actual image encoding, response routing,
+      // localized geometry, one bounded self-review and a history branch.
+      using Runtime = OWzx::NativeAiAgentRuntime;
+      Runtime::Config cfg;
+      cfg.baseUrl = QStringLiteral("http://localhost:8080/v1");
+      auto *rt = vibe->findChild<Runtime *>();
+      QVERIFY(rt);
+      vibe->configure(cfg);
+      const auto reset = qScopeGuard([&] { rt->setRequestSenderForTest({}); vibe->configure({}); });
+      QList<QByteArray> requests;
+      Runtime::FinishedCallback late;
+      rt->setRequestSenderForTest([&](const QUrl &, const auto &, const QByteArray &request,
+                                      Runtime::ChunkCallback chunk, Runtime::FinishedCallback done) -> Runtime::AbortCallback {
+        requests.append(request);
+        if (requests.size() == 5) { late = done; return {}; }
+        const auto reply = requests.size() == 2
+            ? QStringLiteral(R"({"decision":"revise","reason":"Too shallow","prompt":"Raise 1.7 mm"})")
+            : QStringLiteral(R"({"operation":"raise","mm":%1})").arg(requests.size()==3 ? 1.7 : .6);
+        const QJsonObject delta{{"content",reply}};
+        const QJsonObject choice{{"delta",delta}};
+        chunk("data: " + QJsonDocument(QJsonObject{{"choices",QJsonArray{choice}}}).toJson(QJsonDocument::Compact) + "\n\n");
+        done(200,{});
+        return {};
+      });
+      vibe->generateWithContext("Surface request",1,true);
+      QTRY_VERIFY_WITH_TIMEOUT(!vibe->busy(), 15000);
+      QVERIFY2(vibe->ready(),qPrintable(vibe->error()));
+      QCOMPARE(requests.size(),1);
+      QVERIFY(requests.first().contains("relative depth"));
+      QVERIFY(!requests.first().contains("Block20XY"));
+      const auto first = vibe->image(0,true);
+      vibe->reviewAndRevise(false);
+      QCOMPARE(requests.size(),1);
+      vibe->reviewAndRevise(true);
+      QTRY_VERIFY_WITH_TIMEOUT(!vibe->busy(), 15000);
+      QCOMPARE(requests.size(),3);
+      QVERIFY(requests[1].contains("Candidate") && requests[1].contains("volume"));
+      QVERIFY(requests[2].contains("Raise 1.7 mm"));
+      QCOMPARE(vibe->history().size(),2);
+      QCOMPARE(vibe->reviewNote(),OWzx::Vibe3DViewModel::tr("新版本尚未评审。"));
+      QCOMPARE(vibe->historyIndex(),1);
+      vibe->recall(0);
+      QCOMPARE(vibe->reviewNote(),QStringLiteral("Too shallow"));
+      QCOMPARE(vibe->image(0,true),first);
+      vibe->generateWithContext("Different branch",1,false);
+      QTRY_VERIFY_WITH_TIMEOUT(!vibe->busy(), 15000);
+      QCOMPARE(requests.size(),4);
+      QVERIFY(requests.last().contains("Surface request") && !requests.last().contains("Raise 1.7 mm"));
+      QVERIFY(!requests.last().contains("base64"));
+      QCOMPARE(vibe->history().size(),3);
+      vibe->generateWithContext("Cancel",1,false);
+      QVERIFY(vibe->busy() && !vibe->apply() && late);
+      vibe->cancel();
+      late(500,"cancelled");
+      QCoreApplication::processEvents();
+      QVERIFY(!vibe->ready() && !vibe->busy() && vibe->error().isEmpty());
+      QCOMPARE(project->projectStateFingerprint(),clean);
+      // A lower scored revision must be kept for comparison, while the
+      // previous higher quality draft stays selected and the project is clean.
+      vibe->recall(0);
+      const auto best = vibe->candidateSerial();
+      int turns = 0;
+      rt->setRequestSenderForTest([&](const QUrl &, const auto &, const QByteArray &request,
+                      Runtime::ChunkCallback chunk, Runtime::FinishedCallback done) -> Runtime::AbortCallback {
+        ++turns;
+        const auto text = turns==1
+          ? QStringLiteral(R"({"decision":"revise","reason":"Too small","score":78,"issues":["Depth"],"prompt":"Raise more"})")
+          : turns==2 ? QStringLiteral(R"({"operation":"raise","mm":2.3})")
+          : QStringLiteral(R"({"decision":"revise","reason":"Too high","score":46,"issues":["Height"],"prompt":"Raise less"})");
+        const QJsonObject choice{{"delta",QJsonObject{{"content",text}}}};
+        chunk("data: " + QJsonDocument(QJsonObject{{"choices",QJsonArray{choice}}}).toJson(QJsonDocument::Compact) + "\n\n");
+        done(200,{});
+        return {};
+      });
+      vibe->autoReview(false);
+      QCOMPARE(turns,0);
+      vibe->autoReview(true);
+      QVERIFY(vibe->busy() && !vibe->apply());
+      QTRY_VERIFY_WITH_TIMEOUT(!vibe->busy(),30000);
+      QCOMPARE(turns,3);
+      QCOMPARE(vibe->history().size(),4);
+      QCOMPARE(vibe->candidateSerial(),best);
+      QCOMPARE(vibe->image(0,true),first);
+      QVERIFY(vibe->reviewNote().contains("78/100"));
+      vibe->recall(3);
+      QVERIFY(vibe->reviewNote().contains("46/100") && vibe->reviewNote().contains("Too high"));
+      QVERIFY(!vibe->reviewNote().contains("78/100"));
+      vibe->recall(0);
+      QCOMPARE(vibe->candidateSerial(),best);
+      QVERIFY(!vibe->reviewNote().contains("46/100"));
+      QCOMPARE(project->projectStateFingerprint(),clean);
+      vibe->autoReview(true);
+      vibe->cancel();
+      QTest::qWait(150);
+      QCOMPARE(turns,3);
+      QCOMPARE(vibe->candidateSerial(),best);
+      QVERIFY(!vibe->busy());
+      QCOMPARE(project->projectStateFingerprint(),clean);
+      vibe->select(0);
+      QVERIFY(vibe->history().isEmpty());
+      QTRY_COMPARE_WITH_TIMEOUT(vibe->focusViews().size(),4,15000);
+      vibe->lasso(0,{QPointF(.32,.32),QPointF(.68,.32),QPointF(.68,.68),QPointF(.32,.68)});
+      QVERIFY(vibe->selectedFaces()>0);
+    }
     if (qEnvironmentVariableIsSet("OWZX_VIBE_MATRIX")) {
       const int lang = settings->languageIndex(), theme = settings->themeIndex();
       const auto size = window->size();
@@ -12657,6 +15695,92 @@ void QmlInteractiveUiTests::vibePartReplacement()
     QCOMPARE(project->projectStateFingerprint(), revision);
     vibe->configure({});
   }
+  // Strictly opt in: the host gate never contacts an online model. Restrict
+  // this experiment to the exact public-facing demonstration mesh.
+  if (qEnvironmentVariable("OWZX_VIBE_LIVE_ASTRA") == QStringLiteral("1")) {
+    QFile fixture(sample + "/F-Panda.3mf");
+    QVERIFY(!sample.isEmpty() && fixture.open(QIODevice::ReadOnly));
+    QCOMPARE(QCryptographicHash::hash(fixture.readAll(), QCryptographicHash::Sha256).toHex(),
+             QByteArray("9c3b2f5bc5ecea03a5c995dd1d56159dbb744452a22f601038ecb4490d988feb"));
+    QVERIFY(!qEnvironmentVariableIsSet("OWZX_VIBE_TEST_SANDBOX"));
+    OWzx::NativeAiAgentRuntime::Config cfg;
+    cfg.protocol = OWzx::AiApiProtocol::CliCodex;
+    cfg.baseUrl.clear();
+    cfg.model = QStringLiteral("gpt-6.3-astra");
+    vibe->configure(cfg);
+    QCOMPARE(vibe->model(),QStringLiteral("gpt-6.3-astra · High"));
+    QVERIFY(vibe->hasContact());
+    const auto output = qEnvironmentVariable("OWZX_VIBE_OUTPUT");
+    QVERIFY(!output.isEmpty() && !QFileInfo::exists(output));
+    const bool refine = qEnvironmentVariable("OWZX_VIBE_REFINE_FAN") == QStringLiteral("1");
+    if (refine) {
+      QFile fan(sample + "/Bamboo Fan.stl");
+      QVERIFY(fan.open(QIODevice::ReadOnly));
+      QCOMPARE(QCryptographicHash::hash(fan.readAll(), QCryptographicHash::Sha256).toHex(),
+               QByteArray("73fa5b03224a8854a1e12cf09079f0fbba857d83e0a6bc24847a4263fd56455c"));
+      vibe->load(QUrl::fromLocalFile(fan.fileName()), 2);
+      QTRY_VERIFY_WITH_TIMEOUT(!vibe->busy(), 30000);
+      QVERIFY2(vibe->ready(), qPrintable(vibe->error()));
+    }
+    auto intent = QStringLiteral(
+        "把熊猫手中的剑换成一把精致的中式竹骨折扇。保持手和全身不变，扇面完全展开，"
+        "有清晰的扇骨、扇钉、边饰和竹叶浮雕。握柄放在原握点，扇面向画面左上方展开，"
+        "避开身体和地面，正面可见。所有细节连成一个可打印的实体。");
+    if (refine)
+      intent += QStringLiteral("请基于后四张图的第一版改进。扇柄应穿过拳心，避免插在袖口。"
+          "扇钉向左下方移动些，扇面整体向画面左侧倾斜，扇缘与斗笠之间清楚留白。"
+          "保留竹叶浮雕、折痕和包边，优先可靠连接。");
+    vibe->generateWithContext(intent,2,true);
+    QTRY_VERIFY_WITH_TIMEOUT(!vibe->busy(), 960000);
+    QVERIFY2(vibe->ready(), qPrintable(vibe->error()));
+    QCOMPARE(project->projectStateFingerprint(),revision);
+    auto capture = [&](const QString &file) {
+      QTest::qWait(200);
+      if (!shotsDir_.isEmpty()) QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath(file)));
+    };
+    QCOMPARE(vibe->history().size(), refine ? 2 : 1);
+    capture(refine ? QStringLiteral("astra-refined.png") : QStringLiteral("astra-first.png"));
+    if (qEnvironmentVariable("OWZX_VIBE_LIVE_REVIEW") == QStringLiteral("1")) {
+      vibe->reviewAndRevise(true);
+      QTRY_VERIFY_WITH_TIMEOUT(!vibe->busy(), 1920000);
+      QVERIFY2(vibe->ready() && vibe->error().isEmpty(), qPrintable(vibe->error()));
+      QVERIFY(!vibe->reviewNote().isEmpty());
+      qInfo() << "Astra review" << vibe->reviewNote() << "drafts" << vibe->history().size();
+      capture(QStringLiteral("astra-reviewed.png"));
+    }
+    QVERIFY(clickItemCenter(window,apply));
+    QTRY_VERIFY(original != project->volumeMeshTriangleMesh(0,1));
+    QVERIFY(sibling == project->volumeMeshTriangleMesh(0,0));
+    const auto newMesh = project->volumeMeshTriangleMesh(0,1);
+    qInfo() << "Astra generated triangles" << newMesh->its.indices.size();
+    QVERIFY(newMesh->stats().manifold());
+    editor->undo();
+    QCOMPARE(project->projectStateFingerprint(),revision);
+    editor->redo();
+    QVERIFY(newMesh == project->volumeMeshTriangleMesh(0,1));
+    QVERIFY(project->saveProject(output));
+    backend_->topbarNewProject();
+    loaded.clear();
+    QVERIFY(project->loadProject(output));
+    QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(),30000);
+    QCOMPARE(project->objectVolumeCount(0),2);
+    QCOMPARE(project->volumeMeshTriangleMesh(0,1)->its.indices.size(),newMesh->its.indices.size());
+    return;
+  }
+  const auto reference = qEnvironmentVariable("OWZX_VIBE_RECONSTRUCT_IMAGE");
+  if (!reference.isEmpty()) {
+    QVERIFY(vibe->reconstructionAvailable());
+    vibe->reconstruct(QUrl::fromLocalFile(reference), 1, false);
+    QTRY_VERIFY_WITH_TIMEOUT(!vibe->busy(), 120000);
+    QVERIFY2(vibe->ready(),qPrintable(vibe->error()));
+    QVERIFY(!vibe->image(0,true).isEmpty());
+    if (!shotsDir_.isEmpty()) {
+      QTest::qWait(160);
+      QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath("reconstructed.png")));
+    }
+    QCOMPARE(project->projectStateFingerprint(),revision);
+    vibe->cancel();
+  }
   const auto url = QUrl::fromLocalFile(sample.isEmpty() ? block : sample + "/Bamboo Fan.stl");
   vibe->load(QUrl::fromLocalFile(QStringLiteral("/not-an-stl.txt")), false);
   QVERIFY(!vibe->error().isEmpty() && !vibe->apply());
@@ -12699,6 +15823,30 @@ void QmlInteractiveUiTests::vibePartReplacement()
   QCOMPARE(project->projectStateFingerprint(), updated);
   QVERIFY(sibling == project->volumeMeshTriangleMesh(0, 0));
 
+  if (sample.isEmpty()) {
+    // The default synthetic scene exercises the actual Apply click above.
+    // Delete its host, unwind both actions, then replay both consecutively.
+    const auto host = project->undoObjectId(0);
+    editor->deleteObject(0);
+    QCOMPARE(project->modelCount(), 0);
+    editor->undo();
+    QCOMPARE(project->modelCount(), 1);
+    QCOMPARE(project->undoObjectId(0), host);
+    QCOMPARE(project->projectStateFingerprint(), updated);
+    editor->undo();
+    QCOMPARE(project->projectStateFingerprint(), revision);
+    QVERIFY(project->volumeMeshTriangleMesh(0, 1) == original);
+    QVERIFY(project->volumeMeshTriangleMesh(0, 0) == sibling);
+    editor->redo();
+    QCOMPARE(project->projectStateFingerprint(), updated);
+    QVERIFY(project->volumeMeshTriangleMesh(0, 1) == replacement);
+    QVERIFY(project->volumeMeshTriangleMesh(0, 0) == sibling);
+    editor->redo();
+    QCOMPARE(project->modelCount(), 0);
+    editor->undo();
+    QCOMPARE(project->projectStateFingerprint(), updated);
+  }
+
   QTemporaryDir tmp;
   QVERIFY(tmp.isValid());
   const auto path = tmp.filePath("Vibe.3mf");
@@ -12721,6 +15869,49 @@ void QmlInteractiveUiTests::vibePartReplacement()
   backend_->topbarNewProject();
   QTRY_VERIFY(!vibe->busy());
   QVERIFY(!vibe->ready() && !vibe->apply());
+  if (sample.isEmpty()) {
+    // Interpenetrating closed shells cannot be repaired by a local flip.
+    // Local tools must stay unavailable, but replacing the whole volume
+    // with a valid accessory must still work and undo to the exact source.
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(!find("vibeCancel") || !find("vibeCancel")->isVisible());
+    const auto invalid = tmp.filePath("intersecting.stl");
+    auto mesh = Slic3r::make_cube(20,20,20);
+    auto other = mesh;
+    other.translate(5,5,5);
+    mesh.merge(other);
+    QVERIFY(mesh.write_binary(invalid.toStdString().c_str()));
+    loaded.clear();
+    QVERIFY(editor->loadFile(invalid));
+    QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(),30000);
+    QVERIFY(project->addPrimitive(0,1,0));
+    editor->rebuildAndNotify();
+    editor->selectVolumeBySource(0,0);
+    const auto broken = project->volumeMeshTriangleMesh(0,0);
+    const auto before = project->projectStateFingerprint();
+    vibe->open();
+    QTRY_COMPARE_WITH_TIMEOUT(vibe->focusViews().size(),4,15000);
+    QVERIFY(!vibe->surfaceReady() && !vibe->repairedSurface() && vibe->canReplace());
+    QVERIFY(clickItemCenter(window,find("vibeBrushMode")));
+    QTRY_VERIFY(find("vibeSurfaceStatus")->isVisible());
+    const auto warning = OWzx::Vibe3DViewModel::tr("此网格无法安全地局部编辑，请先修复模型。");
+    QCOMPARE(find("vibeSurfaceStatus")->property("text").toString(),warning);
+    QVERIFY(!find("vibeSculpt")->isEnabled());
+    vibe->lasso(0,{QPointF(.3,.3),QPointF(.7,.3),QPointF(.7,.7),QPointF(.3,.7)});
+    QCOMPARE(vibe->selectedFaces(),0);
+    QCOMPARE(vibe->error(),warning);
+    QVERIFY(clickItemCenter(window,find("vibeReplaceMode")));
+    QTRY_VERIFY(find("vibeLoad")->isEnabled());
+    vibe->load(QUrl::fromLocalFile(block),1);
+    QTRY_VERIFY_WITH_TIMEOUT(!vibe->busy(),15000);
+    QVERIFY2(vibe->ready(),qPrintable(vibe->error()));
+    QCOMPARE(project->projectStateFingerprint(),before);
+    QVERIFY(clickItemCenter(window,find("vibeApply")));
+    QTRY_VERIFY(project->volumeMeshTriangleMesh(0,0)!=broken);
+    editor->undo();
+    QVERIFY(project->volumeMeshTriangleMesh(0,0)==broken);
+    QCOMPARE(project->projectStateFingerprint(),before);
+  }
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join('\n')));
 }
 

@@ -10,6 +10,7 @@
 
 #include "core/services/ProjectService.h"
 #include "core/services/project/ProjectServiceInternal.h"
+#include "core/services/project/MeshRepairTransaction.h"
 #include "core/services/project/CutContourSelection.h" // 5.2 B6: contour part selection
 #include "core/services/project/CutGrooveProfile.h"    // has_valid_groove geometry gate
 #include "core/rendering/SceneRenderStore.h"
@@ -78,7 +79,6 @@
 #include <libslic3r/MeshBoolean.hpp>
 #include <libslic3r/Geometry.hpp>
 #include <libslic3r/CutUtils.hpp>
-#include <libslic3r/MeshRepair.hpp>  // 5.2 B5: MeshRepairStats for ModelVolume::repair
 #include <libslic3r/Semver.hpp>
 #include <libslic3r/SLA/Hollowing.hpp>   // Phase HOLLOW: sla::DrainHole for hollow gizmo
 #include <libslic3r/miniz_extension.hpp>  // Phase 97: open_zip_reader/close_zip_reader for thumbnail extraction
@@ -202,7 +202,7 @@ Slic3r::ModelObjectCutAttributes planeCutAttributes(int keepMode,
 }
 // Offset of the instance bounding-box centre from the instance origin, the
 // frame every cut plane position is expressed in (upstream get_cut_matrix
-// subtracts the same centre, GLGizmoCut.cpp:3234-3253). Without it a plane
+// subtracts the same centre, GLGizmoCut.cpp:3537-3553). Without it a plane
 // through "0" grazes the bottom face of objects whose volumes carry an
 // offset instead of passing through the middle.
 Slic3r::Vec3d cutCenterRel(const Slic3r::ModelObject *obj)
@@ -212,26 +212,20 @@ Slic3r::Vec3d cutCenterRel(const Slic3r::ModelObject *obj)
 // Shared cut-plane frame for every cut path (plain, rotated, groove,
 // connectors): rotation aligns the cut axis with +Z, cut_matrix =
 // translation(centerRel + position along the axis) * rotation. Upstream
-// composes the same product in get_cut_matrix (GLGizmoCut.cpp:3234-3253).
+// composes the same product in get_cut_matrix (GLGizmoCut.cpp:3537-3553).
 void buildCutPlaneFrame(int axis, double position, const Slic3r::Vec3d &centerRel,
                         Slic3r::Transform3d &rotation_m, Slic3r::Transform3d &cut_matrix)
 {
   rotation_m = Slic3r::Transform3d::Identity();
-  Slic3r::Vec3d cut_translation = Slic3r::Vec3d::Zero();
+  // GLGizmoCut3D::get_cut_matrix retains all three components of
+  // plane_center - instance_offset. Dropping the in-plane displacement
+  // moves the groove array and the pivot of a tilted cut on offset parts.
+  Slic3r::Vec3d cut_translation = centerRel;
+  cut_translation[axis == 0 || axis == 1 ? axis : 2] += position;
   if (axis == 0)
-  {
     rotation_m = Eigen::AngleAxisd(-M_PI / 2.0, Slic3r::Vec3d::UnitY()) * Slic3r::Transform3d::Identity();
-    cut_translation = Slic3r::Vec3d(centerRel.x() + position, 0.0, 0.0);
-  }
   else if (axis == 1)
-  {
     rotation_m = Eigen::AngleAxisd(M_PI / 2.0, Slic3r::Vec3d::UnitX()) * Slic3r::Transform3d::Identity();
-    cut_translation = Slic3r::Vec3d(0.0, centerRel.y() + position, 0.0);
-  }
-  else
-  {
-    cut_translation = Slic3r::Vec3d(0.0, 0.0, centerRel.z() + position);
-  }
   cut_matrix = Eigen::Translation3d(cut_translation) * rotation_m;
 }
 
@@ -382,7 +376,7 @@ int ProjectService::cutObjectWithGroove(int objectIndex, int axis, double positi
 
     // Shared cut-plane frame: the groove plane rides the same centerRel +
     // position semantics as the plane/rotated/connector paths (upstream
-    // get_cut_matrix, GLGizmoCut.cpp:3234-3253); rotation_m is also the
+    // get_cut_matrix, GLGizmoCut.cpp:3537-3553); rotation_m is also the
     // rotation argument of perform_with_groove.
     Slic3r::Transform3d rotation_m;
     Slic3r::Transform3d cut_matrix;
@@ -509,29 +503,14 @@ bool ProjectService::hasValidGroove(int objectIndex, int axis, double position,
   Slic3r::Transform3d cut_matrix;
   const Slic3r::Vec3d centerRel = cutCenterRel(obj);
   buildCutPlaneFrame(axis, position, centerRel, rotation_m, cut_matrix);
-  // The groove profile anchors at the FULL plane center -- upstream
-  // cp_matrix = translation(m_plane_center) * m_rotation_m (GLGizmoCut.cpp
-  // :3485), m_plane_center being the complete bbox-center offset. The
-  // engine's axis-projected cut origin drops the perpendicular x/y (an
-  // infinite plane does not need them), but the slot layout DOES.
-  Slic3r::Vec3d planeCenter = centerRel;
-  if (axis == 0)
-    planeCenter.x() += position;
-  else if (axis == 1)
-    planeCenter.y() += position;
-  else
-    planeCenter.z() += position;
-  const Slic3r::Transform3d cp_matrix =
-      Slic3r::Transform3d(Eigen::Translation3d(planeCenter)) * rotation_m;
-
   const std::vector<Slic3r::Vec3d> segmentVerts =
       OWzx::CutGroove::validitySegmentVertices(params);
   const Slic3r::Transform3d instNoOffset =
       obj->instances.front()->get_matrix_no_offset();
   for (size_t id = 0; id + 1 < segmentVerts.size(); id += 2)
   {
-    const Slic3r::Vec3d begFrame = cp_matrix * segmentVerts[id];
-    const Slic3r::Vec3d endFrame = cp_matrix * segmentVerts[id + 1];
+    const Slic3r::Vec3d begFrame = cut_matrix * segmentVerts[id];
+    const Slic3r::Vec3d endFrame = cut_matrix * segmentVerts[id + 1];
     bool intersection = false;
     for (const Slic3r::ModelVolume *vol : obj->volumes)
     {
@@ -1108,39 +1087,11 @@ void ProjectService::syncTransformsFromModel()
 
 bool ProjectService::fixMesh(int objectIndex)
 {
-  if (objectIndex < 0 || objectIndex >= objectNames_.size())
-  {
-    lastError_ = tr("修复失败：对象索引无效");
-    return false;
-  }
-
-  if (!model_ || size_t(objectIndex) >= model_->objects.size())
-  {
-    lastError_ = tr("修复失败：模型对象无效");
-    return false;
-  }
-  auto *obj = model_->objects[size_t(objectIndex)];
-  if (!obj)
-  {
-    lastError_ = tr("修复失败：模型对象无效");
-    return false;
-  }
-  for (auto *vol : obj->volumes)
-  {
-    if (vol)
-    {
-      // Phase 129 (POLISH-03): real mesh repair via admesh-layer its_* functions
-      // (TriangleMesh.hpp:209 its_merge_vertices + :212 its_remove_degenerate_faces).
-      // The former code was a no-op copy (set_mesh(move(copy))) that did not repair.
-      Slic3r::TriangleMesh m = vol->mesh();
-      Slic3r::its_merge_vertices(m.its);
-      Slic3r::its_remove_degenerate_faces(m.its);
-      vol->set_mesh(std::move(m));
-    }
-  }
-  lastError_.clear();
-  emit projectChanged();
-  return true;
+  OWzx::MeshRepairTransaction::Targets targets;
+  const int count = objectVolumeCount(objectIndex);
+  for (int i = 0; i < count; ++i)
+    targets.append({objectIndex, i});
+  return repairObjectVolumesWithCgal(targets, true);
 }
 
 bool ProjectService::subdivideObject(int objectIndex, int volumeIndex)
@@ -1413,64 +1364,28 @@ QList<QPair<int, int>> ProjectService::findOpenEdgeVolumes(const QList<int> &obj
   return openVolumes;
 }
 
-// 5.2 batch B5 (D3 = engine parity): the REAL upstream CGAL repair --
-// ModelVolume::repair(keep_painting, &stats, &error, progress) is exactly
-// what FixModelByCgal.cpp:83-84 calls per volume; the wx wrapper only adds
-// progress plumbing the Qt dialog handles itself. Bounding boxes are
-// invalidated once at the end (FixModelByCgal.cpp:94).
 bool ProjectService::repairObjectVolumesWithCgal(
     const QList<QPair<int, int>> &objectVolumePairs, bool keepPainting,
     QString *errorOut)
 {
-  if (!model_) {
-    if (errorOut)
-      *errorOut = tr("No project model");
-    return false;
-  }
-  QString errors;
-  bool anyFailed = false;
-  for (const QPair<int, int> &pair : objectVolumePairs) {
-    const int objectIndex = pair.first;
-    const int volumeIndex = pair.second;
-    if (objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
-        || !model_->objects[size_t(objectIndex)])
-      continue;
-    Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
-    if (volumeIndex < 0 || size_t(volumeIndex) >= obj->volumes.size()
-        || !obj->volumes[size_t(volumeIndex)])
-      continue;
-    Slic3r::ModelVolume *vol = obj->volumes[size_t(volumeIndex)];
-    Slic3r::MeshRepairStats stats;
-    std::string error;
-    // No per-volume progress callback: the Qt prompt shows one busy state
-    // for the whole batch (the wx wrapper's ProgressDialog is GUI plumbing,
-    // not engine behavior).
-    if (!vol->repair(keepPainting, &stats, &error, {})) {
-      anyFailed = true;
-      if (!error.empty()) {
-        if (!errors.isEmpty())
-          errors += QLatin1Char('\n');
-        errors += QString::fromStdString(error);
-      }
-    }
-  }
-  // Repair writes new meshes in place: refresh every derived geometry cache
-  // (same tail FixModelByCgal runs after its worker thread joins).
-  for (const QPair<int, int> &pair : objectVolumePairs) {
-    if (pair.first < 0 || size_t(pair.first) >= model_->objects.size())
-      continue;
-    if (Slic3r::ModelObject *obj = model_->objects[size_t(pair.first)])
-      obj->invalidate_bounding_box();
-  }
-  if (anyFailed) {
-    lastError_ = errors.isEmpty() ? tr("Repair failed") : errors;
-    if (errorOut)
-      *errorOut = lastError_;
-    return false;
-  }
-  lastError_.clear();
+  OWzx::MeshRepairTransaction repair(*this, objectVolumePairs, keepPainting);
+  repair.compute();
+  const bool ok = applyMeshRepair(repair);
   if (errorOut)
-    errorOut->clear();
+    *errorOut = lastError_;
+  return ok;
+}
+
+bool ProjectService::applyMeshRepair(OWzx::MeshRepairTransaction &repair)
+{
+  QList<int> plates;
+  if (!repair.exchange(*this, plates, lastError_))
+    return false;
+  if (repair.modified()) {
+    syncTransformsFromModel();
+    emit meshRepairCommitted(plates);
+    emit projectChanged();
+  }
   return true;
 }
 
@@ -1637,7 +1552,7 @@ int ProjectService::cutObjectWithConnectors(int objectIndex, int axis, double po
 }
 
 // Phase 240 (GIZ-04): plane cut with an interactively rotated cut plane.
-// Upstream GLGizmoCut3D::get_cut_matrix (GLGizmoCut.cpp:3234-3253) composes
+// Upstream GLGizmoCut3D::get_cut_matrix (GLGizmoCut.cpp:3537-3553) composes
 // translation(cut_center_offset) * m_rotation_m, where m_rotation_m is the
 // user-rotated plane rotation. This port keeps the existing base axis
 // alignment (axis -> +Z plane normal) and pre-multiplies the Euler XYZ tilt

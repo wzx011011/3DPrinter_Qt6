@@ -1,0 +1,380 @@
+diff --git a/src/libslic3r/MultiMaterialSegmentation.hpp b/src/libslic3r/MultiMaterialSegmentation.hpp
+--- a/src/libslic3r/MultiMaterialSegmentation.hpp
++++ b/src/libslic3r/MultiMaterialSegmentation.hpp
+@@ -33,6 +33,10 @@
+ };
+
+ using ColoredLines = std::vector<ColoredLine>;
++
++// Segment one coloured outer ring and its holes before applying top/bottom paint.
++// Every ring must be closed. Reversing a ring preserves the colour of each edge.
++std::vector<ExPolygons> segment_painted_island(std::vector<ColoredLines> contours, size_t num_facets_states);
+
+ enum class IncludeTopAndBottomLayers {
+     Yes,
+diff --git a/src/libslic3r/MultiMaterialSegmentation.cpp b/src/libslic3r/MultiMaterialSegmentation.cpp
+--- a/src/libslic3r/MultiMaterialSegmentation.cpp
++++ b/src/libslic3r/MultiMaterialSegmentation.cpp
+@@ -3,6 +3,8 @@
+ #include "ClipperUtils.hpp"
+ #include "Config.hpp"
+ #include "EdgeGrid.hpp"
++#include "Exception.hpp"
++#include "I18N.hpp"
+ #include "Geometry/VoronoiOffset.hpp"
+ #include "Geometry/Voronoi.hpp"
+ #include "Flow.hpp"
+@@ -441,7 +443,13 @@
+     return poly_out;
+ }
+
+-static std::vector<ExPolygons> extract_colored_segments(const MMU_Graph& graph, const size_t num_facets_states)
++[[noreturn]] static void reject_paint_boundary(const std::string &detail)
++{
++    BOOST_LOG_TRIVIAL(error) << detail;
++    throw SlicingError(I18N::translate("Cannot separate painted regions. Check the model and repaint the affected areas."));
++}
++
++static std::vector<ExPolygons> extract_colored_segments(const MMU_Graph &graph, size_t num_facets_states, bool require_closed_faces)
+ {
+     std::vector<bool> used_arcs(graph.arcs.size(), false);
+
+@@ -490,9 +498,14 @@
+
+             } while (graph.nodes[p_arc->to_idx].point != start_p || !all_arc_used(graph.nodes[p_arc->to_idx]));
+
++            if (require_closed_faces && arc_id_to_face_lines.back().second.b != start_p)
++                reject_paint_boundary("Open face in painted contour.");
+             if (Polygon poly = to_polygon(arc_id_to_face_lines); poly.is_counter_clockwise() && poly.is_valid()) {
+                 expolygons_segments[arc.color].emplace_back(std::move(poly));
+             } else {
++                // A synthetic closing line could cut through a colour band.
++                if (require_closed_faces)
++                    reject_paint_boundary("Invalid face in painted contour.");
+                 while (arc_id_to_face_lines.size() > 1) {
+                     auto id_to_line             = arc_id_to_face_lines.back();
+                     used_arcs[id_to_line.first] = false;
+@@ -1635,7 +1648,7 @@
+
+ static inline bool has_same_color(const ColoredLine &cl1, const ColoredLine &cl2) { return cl1.color == cl2.color; }
+
+-static MMU_Graph build_graph(size_t layer_idx, const std::vector<std::vector<ColoredLine>> &color_poly)
++static MMU_Graph build_graph(const std::vector<ColoredLines> &color_poly)
+ {
+     const Polygons color_poly_tmp = colored_points_to_polygon(color_poly);
+     const Points   points         = to_points(color_poly_tmp);
+@@ -1659,12 +1672,12 @@
+         force_edge_adding[&c_poly - &color_poly.front()] = force_edge;
+     }
+
+-    ColoredLines       lines_colored = to_lines(color_poly);
+-    const ColoredLines colored_lines = lines_colored;
+-
++    ColoredLines lines_colored = to_lines(color_poly);
+     Voronoi::VD vd;
+-    vd.construct_voronoi(colored_lines.begin(), colored_lines.end());
+-    // boost::polygon::construct_voronoi(lines_colored.begin(), lines_colored.end(), &vd);
++    vd.construct_voronoi(lines_colored.cbegin(), lines_colored.cend());
++    if (!vd.is_valid() || vd.get_issue_type() != Voronoi::VD::IssueType::NO_ISSUE_DETECTED)
++        reject_paint_boundary("Invalid Voronoi diagram for painted contour (issue " + std::to_string(int(vd.get_issue_type())) + ").");
++
+     MMU_Graph graph;
+     graph.nodes.reserve(points.size() + vd.vertices().size());
+     for (const Point &point : points) graph.nodes.push_back({Vec2d(double(point.x()), double(point.y()))});
+@@ -1934,6 +1947,59 @@
+ }
+
+
++std::vector<ExPolygons> segment_painted_island(std::vector<ColoredLines> contours, size_t num_facets_states)
++{
++    if (contours.empty())
++        reject_paint_boundary("Paint segmentation requires an outer boundary.");
++    for (ColoredLines &ring : contours) {
++        if (ring.size() < 3)
++            reject_paint_boundary("Paint segmentation requires a closed boundary.");
++        const Point origin = ring.front().line.a;
++        double signed_area = 0.;
++        Point last = ring.back().line.b;
++        for (const ColoredLine &edge : ring) {
++            if (edge.line.a != last || edge.line.a == edge.line.b)
++                reject_paint_boundary("Invalid paint boundary.");
++            if (size_t(edge.color) >= num_facets_states)
++                throw SlicingError(I18N::translate("A painted region has an invalid setting. Select a valid setting and repaint the region."));
++            signed_area += cross2((edge.line.a - origin).cast<double>(), (edge.line.b - origin).cast<double>());
++            last = edge.line.b;
++        }
++        if (signed_area == 0.)
++            reject_paint_boundary("Degenerate paint boundary.");
++        if ((signed_area > 0.) != (&ring == &contours.front())) {
++            std::reverse(ring.begin(), ring.end());
++            for (ColoredLine &edge : ring)
++                edge.line.reverse();
++        }
++    }
++
++    MMU_Graph graph = build_graph(contours);
++    remove_multiple_edges_in_vertices(graph, contours);
++    graph.remove_nodes_with_one_arc();
++    // Merging near-coincident graph nodes must not erase a colour change.
++    bool straight_split = false;
++    for (size_t i = 0; i < contours.size(); ++i) {
++        const auto &ring = contours[i];
++        for (size_t j = 0; j < ring.size(); ++j) {
++            const auto &prev = ring[j ? j - 1 : ring.size() - 1];
++            const auto &curr = ring[j];
++            if (prev.color != curr.color && int128::orient(prev.line.a, curr.line.a, curr.line.b) == 0) {
++                straight_split = true;
++                if (graph.nodes[graph.get_global_index(i, j)].arc_idxs.size() != 2)
++                    reject_paint_boundary("Missing or ambiguous boundary between painted segments.");
++            }
++        }
++    }
++    auto regions = extract_colored_segments(graph, num_facets_states, straight_split);
++    // Keep many-hole islands as separate faces to avoid quadratic downstream clipping.
++    if (contours.size() <= 64)
++        for (ExPolygons &faces : regions)
++            if (faces.size() > 1)
++                faces = union_ex(faces);
++    return regions;
++}
++
+ namespace {
+ // Finds the islands (layer ExPolygons) a region piece overlaps. A top or bottom region is projected from the neighbouring
+ // layers and may reach past the island it belongs to, or over several islands.
+@@ -2407,24 +2473,13 @@
+                     const auto [first, last] = island_contours[island_idx];
+                     if (first == last)
+                         return;
+-                    const std::vector<ColoredLines> island_poly(color_poly.begin() + first, color_poly.begin() + last);
++                    std::vector<ColoredLines> island_poly(color_poly.begin() + first, color_poly.begin() + last);
+                     std::vector<ExPolygons>        &regions = island_regions[island_idx];
+                     if (has_layer_only_one_color(island_poly)) {
+                         regions.assign(num_facets_states, ExPolygons());
+                         regions[size_t(island_poly.front().front().color)].emplace_back(islands[island_idx]);
+                     } else {
+-                        MMU_Graph graph = build_graph(layer_idx, island_poly);
+-                        remove_multiple_edges_in_vertices(graph, island_poly);
+-                        graph.remove_nodes_with_one_arc();
+-                        regions = extract_colored_segments(graph, num_facets_states);
+-                        // The faces of one colour tile it without overlapping; merged here, where an island is small,
+-                        // every later boolean gets a few regions instead of thousands of faces sharing their edges. An
+-                        // island with many holes keeps its faces: merged, each colour would be one region with thousands
+-                        // of holes, and subtracting from that is far slower than from the faces one at a time.
+-                        if (island_poly.size() <= 64)
+-                            for (ExPolygons &faces : regions)
+-                                if (faces.size() > 1)
+-                                    faces = union_ex(faces);
++                        regions = segment_painted_island(std::move(island_poly), num_facets_states);
+                     }
+                 });
+                 for (std::vector<ExPolygons> &regions : island_regions)
+diff --git a/src/libslic3r/Geometry/Voronoi.cpp b/src/libslic3r/Geometry/Voronoi.cpp
+--- a/src/libslic3r/Geometry/Voronoi.cpp
++++ b/src/libslic3r/Geometry/Voronoi.cpp
+@@ -5,6 +5,7 @@
+ #include <vector>
+ #include <iterator>
+ #include <cstddef>
++#include <type_traits>
+
+ #include "libslic3r/Point.hpp"
+ #include "libslic3r/libslic3r.h"
+@@ -24,6 +25,7 @@
+ // Explicit template instantiation.
+ template void VoronoiDiagram::construct_voronoi(LinesIt, LinesIt, bool);
+ template void VoronoiDiagram::construct_voronoi(ColoredLinesConstIt, ColoredLinesConstIt, bool);
++template VD::IssueType VoronoiDiagram::detect_known_issues(const VD &, ColoredLinesConstIt, ColoredLinesConstIt);
+ template void VoronoiDiagram::construct_voronoi(PolygonsSegmentIndexConstIt, PolygonsSegmentIndexConstIt, bool);
+
+ template<typename SegmentIterator>
+@@ -35,6 +37,12 @@
+     boost::polygon::construct_voronoi(segment_begin, segment_end, &m_voronoi_diagram);
+     if (try_to_repair_if_needed) {
+         if (m_issue_type = detect_known_issues(*this, segment_begin, segment_end); m_issue_type != IssueType::NO_ISSUE_DETECTED) {
++            if constexpr (std::is_same_v<SegmentIterator, ColoredLinesConstIt>) {
++                // Integer rotation can turn an exact join into a kink. Never
++                // substitute that different boundary for a failed paint graph.
++                m_state = State::REPAIR_UNSUCCESSFUL;
++                return;
++            }
+             if (m_issue_type == IssueType::MISSING_VORONOI_VERTEX) {
+                 BOOST_LOG_TRIVIAL(warning) << "Detected missing Voronoi vertex, input polygons will be rotated back and forth.";
+             } else if (m_issue_type == IssueType::NON_PLANAR_VORONOI_DIAGRAM) {
+@@ -171,6 +179,30 @@
+     VoronoiDiagram::IssueType>::type
+ VoronoiDiagram::detect_known_issues(const VoronoiDiagram &voronoi_diagram, SegmentIterator segment_begin, SegmentIterator segment_end)
+ {
++    if constexpr (std::is_same_v<SegmentIterator, ColoredLinesConstIt>) {
++        // Reject an incomplete diagram before walking cells, indexing contour
++        // arcs or rounding a vertex to grid coordinates.
++        const size_t count = size_t(segment_end - segment_begin);
++        size_t sites = 0;
++        for (const auto &cell : voronoi_diagram.cells()) {
++            if (cell.source_index() >= count || (cell.contains_segment() && cell.is_degenerate()))
++                return IssueType::MISSING_VORONOI_VERTEX;
++            sites += cell.contains_segment();
++        }
++        if (sites != count || voronoi_diagram.vertices().empty())
++            return IssueType::MISSING_VORONOI_VERTEX;
++        for (const auto &v : voronoi_diagram.vertices()) {
++            if (!v.incident_edge() || v.incident_edge()->vertex0() != &v)
++                return IssueType::MISSING_VORONOI_VERTEX;
++            if (!VoronoiUtils::is_in_range<coord_t>(v))
++                return IssueType::FINITE_EDGE_WITH_NON_FINITE_VERTEX;
++        }
++        for (const auto &e : voronoi_diagram.edges())
++            if (!e.cell() || !e.twin() || e.twin()->twin() != &e || !e.next() || !e.prev() ||
++                e.next()->prev() != &e || e.prev()->next() != &e || e.next()->cell() != e.cell() ||
++                e.vertex1() != e.next()->vertex0() || (!e.vertex0() && !e.vertex1()))
++                return IssueType::MISSING_VORONOI_VERTEX;
++    }
+     if (const IssueType edge_issue_type = detect_known_voronoi_edge_issues(voronoi_diagram); edge_issue_type != IssueType::NO_ISSUE_DETECTED) {
+         return edge_issue_type;
+     } else if (const IssueType cell_issue_type = detect_known_voronoi_cell_issues(voronoi_diagram, segment_begin, segment_end); cell_issue_type != IssueType::NO_ISSUE_DETECTED) {
+@@ -183,6 +215,19 @@
+     return IssueType::NO_ISSUE_DETECTED;
+ }
+
++static void complete_paint_range(const VD::cell_type &cell, ColoredLinesConstIt first, ColoredLinesConstIt last,
++                                 SegmentCellRange<Point> &range)
++{
++    const VD::edge_type *edge = cell.incident_edge();
++    do {
++        const auto joint = VoronoiUtils::paint_join(*edge, first, last);
++        if (joint == VoronoiUtils::PaintJoin::End && !range.edge_begin)
++            range.edge_begin = edge;
++        if (joint == VoronoiUtils::PaintJoin::Start && !range.edge_end)
++            range.edge_end = edge;
++    } while ((edge = edge->next()) != cell.incident_edge());
++}
++
+ template<typename SegmentIterator>
+ typename boost::polygon::enable_if<
+     typename boost::polygon::gtl_if<typename boost::polygon::is_segment_concept<
+@@ -200,7 +245,15 @@
+         if (cell.is_degenerate() || !cell.contains_segment())
+             continue; // Skip degenerated cell that has no spoon. Also, skip a cell that doesn't contain a segment.
+
+-        if (const SegmentCellRange cell_range = VoronoiUtils::compute_segment_cell_range(cell, segment_begin, segment_end); cell_range.is_valid()) {
++        SegmentCellRange cell_range = VoronoiUtils::compute_segment_cell_range(cell, segment_begin, segment_end);
++        bool clipped_start = false;
++        if constexpr (std::is_same_v<SegmentIterator, ColoredLinesConstIt>) {
++            if (!cell_range.is_valid()) {
++                clipped_start = !cell_range.edge_begin;
++                complete_paint_range(cell, segment_begin, segment_end, cell_range);
++            }
++        }
++        if (cell_range.is_valid()) {
+             // Detection if Voronoi edge is intersecting input segment.
+             // It detects this type of issue at least in GH issues #8446, #8474 and #8514.
+
+@@ -211,7 +264,7 @@
+
+             // All Voronoi vertices must be on the left side of the source segment, otherwise the Voronoi diagram is invalid.
+             for (const VD::edge_type *edge = cell_range.edge_begin; edge != cell_range.edge_end; edge = edge->next()) {
+-                if (edge->is_infinite()) {
++                if (edge->is_infinite() && !(clipped_start && edge == cell_range.edge_begin)) {
+                     // When there is a missing Voronoi vertex, we may encounter an infinite Voronoi edge.
+                     // This happens, for example, in GH issue #8846.
+                     return IssueType::MISSING_VORONOI_VERTEX;
+diff --git a/src/libslic3r/Geometry/VoronoiUtils.hpp b/src/libslic3r/Geometry/VoronoiUtils.hpp
+--- a/src/libslic3r/Geometry/VoronoiUtils.hpp
++++ b/src/libslic3r/Geometry/VoronoiUtils.hpp
+@@ -44,6 +44,10 @@
+ class VoronoiUtils
+ {
+ public:
++    enum class PaintJoin { Invalid, Start, End };
++    template<typename SegmentIterator>
++    static PaintJoin paint_join(const VoronoiDiagram::edge_type &edge, SegmentIterator first, SegmentIterator last);
++
+     static Vec2i64 to_point(const VoronoiDiagram::vertex_type *vertex);
+
+     static Vec2i64 to_point(const VoronoiDiagram::vertex_type &vertex);
+diff --git a/src/libslic3r/Geometry/VoronoiUtils.cpp b/src/libslic3r/Geometry/VoronoiUtils.cpp
+--- a/src/libslic3r/Geometry/VoronoiUtils.cpp
++++ b/src/libslic3r/Geometry/VoronoiUtils.cpp
+@@ -315,6 +315,49 @@
+     return cell_range;
+ }
+
++// A straight paint boundary can have an endpoint in the middle of a side.
++// Boost may encode its zero-width point cell as two coincident secondary
++// edges with no vertex at the endpoint. Verify the source and the geometry
++// before using this representation for clipping or for the CCW test.
++template<typename SegmentIterator>
++VoronoiUtils::PaintJoin VoronoiUtils::paint_join(const VD::edge_type &edge, SegmentIterator first, SegmentIterator last)
++{
++    const auto *point_edge = edge.twin();
++    if (!edge.is_secondary() || !edge.is_linear() || !edge.cell()->contains_segment() ||
++        !point_edge->cell()->contains_point() || point_edge->next() != point_edge->prev())
++        return PaintJoin::Invalid;
++    const auto *mate = point_edge->next()->twin();
++    const size_t count = size_t(last - first);
++    if (!mate->is_secondary() || !mate->is_linear() || !mate->cell()->contains_segment() || mate->cell() == edge.cell() ||
++        edge.vertex0() != mate->vertex1() || edge.vertex1() != mate->vertex0() ||
++        edge.cell()->source_index() >= count || mate->cell()->source_index() >= count || point_edge->cell()->source_index() >= count)
++        return PaintJoin::Invalid;
++
++    const Line &line  = first[edge.cell()->source_index()].line;
++    const Line &other = first[mate->cell()->source_index()].line;
++    const Point joint = get_source_point(*point_edge->cell(), first, last);
++    const bool at_end = joint == line.b && joint == other.a;
++    if (!at_end && !(joint == line.a && joint == other.b))
++        return PaintJoin::Invalid;
++    const Vec2d tangent = (line.b.cast<double>() - line.a.cast<double>()).normalized();
++    if (int128::orient(line.a, line.b, at_end ? other.b : other.a) != 0 ||
++        tangent.dot(other.b.cast<double>() - other.a.cast<double>()) <= 0.)
++        return PaintJoin::Invalid;
++
++    // Only the exterior end of the common perpendicular may be infinite.
++    const auto on_normal = [&](const VD::vertex_type *v, double side) {
++        const Vec2d delta = Vec2d(v->x(), v->y()) - joint.cast<double>();
++        return std::abs(delta.dot(tangent)) < 0.5 && side * cross2(tangent, delta) > 0.;
++    };
++    const auto *inside  = at_end ? edge.vertex1() : edge.vertex0();
++    const auto *outside = at_end ? edge.vertex0() : edge.vertex1();
++    if (!inside || !on_normal(inside, 1.) || (outside && !on_normal(outside, -1.)))
++        return PaintJoin::Invalid;
++    return at_end ? PaintJoin::End : PaintJoin::Start;
++}
++
++template VoronoiUtils::PaintJoin VoronoiUtils::paint_join(const VD::edge_type &, ColoredLinesConstIt, ColoredLinesConstIt);
++
+ Vec2i64 VoronoiUtils::to_point(const VD::vertex_type *vertex)
+ {
+     assert(vertex != nullptr);
+diff --git a/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp b/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp
+--- a/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp
++++ b/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp
+@@ -13,6 +13,7 @@
+ #include <CGAL/Surface_sweep_2_algorithms.h>
+ #include <boost/variant/get.hpp>
+ #include <iterator>
++#include <type_traits>
+ #include <vector>
+ #include <cassert>
+
+@@ -318,8 +319,20 @@
+         const VD::edge_type               *edge = vertex.incident_edge();
+
+         do {
+-            if (edge->is_finite() && edge->vertex0() != nullptr && edge->vertex1() != nullptr && VoronoiUtils::is_finite(*edge->vertex0()) && VoronoiUtils::is_finite(*edge->vertex1()))
+-                edges.emplace_back(edge);
++            if (edge->is_finite() && edge->vertex0() != nullptr && edge->vertex1() != nullptr && VoronoiUtils::is_finite(*edge->vertex0()) && VoronoiUtils::is_finite(*edge->vertex1())) {
++                bool duplicate_direction = false;
++                if constexpr (std::is_same_v<SegmentIterator, ColoredLinesConstIt>) {
++                    // At a zero-width paint point, rot_next() is the other
++                    // segment's half-edge with exactly the same endpoints.
++                    // Count the segment-side direction once, including when
++                    // the pair straddles the beginning of the rotation.
++                    duplicate_direction = edge->is_secondary() && edge->cell()->contains_point() &&
++                        edge->vertex1() == edge->rot_next()->vertex1() &&
++                        VoronoiUtils::paint_join(*edge->twin(), segment_begin, segment_end) != VoronoiUtils::PaintJoin::Invalid;
++                }
++                if (!duplicate_direction)
++                    edges.emplace_back(edge);
++            }
+
+             edge = edge->rot_next();
+         } while (edge != vertex.incident_edge());

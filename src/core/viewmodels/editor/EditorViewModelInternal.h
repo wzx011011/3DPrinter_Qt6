@@ -334,11 +334,27 @@ struct VolumeChainSource
 };
 
 inline VolumeChainSource loadVolumeChainSource(ProjectService *service,
-                                               bool matchInstance = false)
+                                               bool matchInstance = false,
+                                               const EditorViewModel *editor = nullptr)
 {
   VolumeChainSource src;
   if (!service)
     return src;
+  if (editor && editor->activeCanvasType() == 2) {
+    const auto *store = editor->sceneRenderStore();
+    const auto snapshot = store ? store->sceneSnapshot() : nullptr;
+    if (!snapshot)
+      return src;
+    for (const auto &batch : snapshot->batches) {
+      src.channel.append(batch.worldTransform);
+      src.objects.append(batch.sourceObjectIndex);
+      src.volumes.append(batch.volumeIndex);
+      src.instances.append(batch.instanceIndex);
+      src.volumeTypes.append(batch.volumeType);
+    }
+    src.valid = true;
+    return src;
+  }
   auto tables = service->meshBatchRenderTables();
   src.channel = std::move(tables.instanceTransforms);
   src.objects = std::move(tables.sourceObjectIndices);
@@ -411,7 +427,8 @@ inline VolumeRaycastResult raycastObjectVolumes(
     int pickedSourceIndex,
     const QVector3D &rayOrigin, const QVector3D &rayDir,
     int candidateObjectIndex = -1, int onlyVolumeIndex = -1,
-    const OWzx::PaintClippingState *clipping = nullptr, int instanceIndex = -1)
+    const OWzx::PaintClippingState *clipping = nullptr, int instanceIndex = -1,
+    const EditorViewModel *editor = nullptr)
 {
   VolumeRaycastResult out;
   if (!service || pickedSourceIndex < 0)
@@ -425,7 +442,7 @@ inline VolumeRaycastResult raycastObjectVolumes(
         });
   }
 
-  const VolumeChainSource chain = loadVolumeChainSource(service, instanceIndex >= 0);
+  const VolumeChainSource chain = loadVolumeChainSource(service, instanceIndex >= 0, editor);
   const int reportObjectIndex =
       (candidateObjectIndex >= 0) ? candidateObjectIndex : pickedSourceIndex;
 

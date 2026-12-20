@@ -109,6 +109,9 @@ quint64 ProjectService::plateGeometrySignature(int plateIndex) const
     }
     fnvMix(h, quint64(obj->printable ? 1 : 0));
     fnvMix(h, quint64(obj->config.ModelConfig::timestamp()));
+    // PrintApply.cpp compares this revision independently of config and
+    // ranges. A hit skips cloning, so it must see set(), clear() and undo.
+    fnvMix(h, quint64(obj->layer_height_profile.timestamp()));
     fnvMix(h, quint64(obj->layer_config_ranges.size()));
     for (const auto &range : obj->layer_config_ranges)
     {
@@ -176,14 +179,12 @@ std::unique_ptr<Slic3r::Model> ProjectService::clonePlateModel(int plateIndex) c
     return {};
 
   const OWzx::PartPlate *plate = m_plateList->plate(plateIndex);
-  const QList<int> plateObjectIndices = this->plateObjectIndices(plateIndex);
+  // The object-level visibility mirror describes instance zero, which can
+  // be disabled or reside on another bed. Check the actual plate members.
   QSet<int> allowedObjectIndices;
-  allowedObjectIndices.reserve(plateObjectIndices.size());
-  for (int objectIndex : plateObjectIndices)
-  {
-    if (objectIndex >= 0 && objectIndex < objectPrintableStates_.size() && objectPrintableStates_[objectIndex])
-      allowedObjectIndices.insert(objectIndex);
-  }
+  for (const auto &[oi, ii] : plate->objToInstanceSet())
+    if (instancePrintable(oi, ii))
+      allowedObjectIndices.insert(oi);
 
   // Record source object indices in cloned order so we can apply per-instance
   // plate membership filtering without erasing instances or disturbing ObjectIDs
