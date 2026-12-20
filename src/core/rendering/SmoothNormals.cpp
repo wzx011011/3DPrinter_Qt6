@@ -148,8 +148,8 @@ qsizetype SmoothNormals::computeCreaseAwareNormals(std::vector<float> &positions
   // 3. Emit in triangle order. Most vertices belong to just one patch.
   // Keep that case contiguous and hash only the additional crease splits.
   constexpr quint32 unused = std::numeric_limits<quint32>::max();
-  struct Split { quint32 root = unused, vertex = 0; };
-  std::vector<Split> primary(vertexCount);
+  struct Split { quint32 root, vertex; };
+  std::vector<Split> primary(vertexCount, Split{unused, 0});
   QHash<quint64, quint32> extra;
   std::vector<float> outPositions;
   outPositions.reserve(positions.size());
