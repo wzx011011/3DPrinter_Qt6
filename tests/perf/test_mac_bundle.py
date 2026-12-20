@@ -260,6 +260,31 @@ class MacReleaseTest(unittest.TestCase):
         self.assertNotIn(PROFILE, str(error.exception))
         self.assertEqual(run.call_args.args[0][:3], ["xcrun", "notarytool", "history"])
 
+    def test_bundle_under_aliased_parent_checks_resolved_targets(self):
+        with TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            (parent / "real").mkdir()
+            (parent / "alias").symlink_to("real", target_is_directory=True)
+            contents = parent / "alias/Example.app/Contents"
+            cli = contents / "MacOS/owzx-cli"
+            cli.parent.mkdir(parents=True)
+            lib = contents / "Frameworks/lib.dylib"
+            lib.parent.mkdir()
+            lib.write_bytes(b"\xcf\xfa\xed\xfe")
+            link = lib.with_name("current.dylib")
+            link.symlink_to(lib.name)
+            load = "cmd LC_LOAD_DYLIB\n cmdsize 64\n name @loader_path/../Frameworks/current.dylib (offset 24)"
+            self.assertEqual(list(bundle.binaries(contents, exhaustive=True)), [lib])
+            bundle.audit(contents, cli, False, load)
+            link.unlink()
+            outside = parent / "external.dylib"
+            outside.write_bytes(lib.read_bytes())
+            link.symlink_to(outside)
+            with self.assertRaisesRegex(ValueError, "external symlink"):
+                list(bundle.binaries(contents, exhaustive=True))
+            with self.assertRaisesRegex(ValueError, "Unresolved dependency"):
+                bundle.audit(contents, cli, False, load)
+
     def test_signs_inside_out_without_following_aliases(self):
         with TemporaryDirectory() as tmp:
             app = Path(tmp) / "Example.app"

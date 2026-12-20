@@ -69,9 +69,12 @@ def deployment_target(output):
 
 def binaries(contents, *, exhaustive=False):
     magic = {b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"}
+    # macOS may expose the staging parent through /var -> /private/var.
+    # Keep the caller's paths for signing, canonicalize both sides for containment.
+    root = contents.resolve(strict=True)
     for file in contents.rglob("*"):
         if file.is_symlink():
-            if not file.resolve().is_relative_to(contents) or not file.exists():
+            if not file.resolve().is_relative_to(root) or not file.exists():
                 raise ValueError(f"Broken or external symlink: {file}")
             continue
         if not file.is_file():
@@ -113,6 +116,7 @@ def populate(contents, library_dir):
 
 
 def audit(contents, file, repair, output):
+    root = contents.resolve(strict=True)
     frameworks = contents / "Frameworks"
     edits = []
     for kind, ref in load_commands(output):
@@ -139,7 +143,7 @@ def audit(contents, file, repair, output):
             target = frameworks / re.search(r"([^/]+\.framework/.*)$", ref).group(1)
         else:
             target = frameworks / Path(ref).name
-        if not target.is_file() or not target.resolve().is_relative_to(contents):
+        if not target.is_file() or not target.resolve().is_relative_to(root):
             raise ValueError(f"Unresolved dependency in {file}: {ref}")
         # Resolve @rpath explicitly, including for the CLI and QML plug-ins
         # where the host application may have a different search path.

@@ -20,7 +20,7 @@
 #include <QPainter>
 #include <QSet>
 #include <QSignalSpy>
-#include <QStandardPaths>
+#include <QCoreApplication>
 #include <QMutex>
 #include <QSemaphore>
 #include <QTemporaryDir>
@@ -3871,28 +3871,41 @@ void AppToolTests::cliNdjsonParserCodexClaudeAgy_proxyEnvHelpers() {
   QProcessEnvironment base;
   base.insert(QStringLiteral("HTTP_PROXY"), QStringLiteral("http://shell-http:1"));
   base.insert(QStringLiteral("HTTPS_PROXY"), QStringLiteral("http://shell-https:2"));
+  const auto upper = OWzx::aiBuildCliProcessEnvironment(base);
+  QCOMPARE(upper.value(QStringLiteral("HTTP_PROXY")), QStringLiteral("http://shell-http:1"));
+  QCOMPARE(upper.value(QStringLiteral("HTTPS_PROXY")), QStringLiteral("http://shell-https:2"));
+  QVERIFY(upper == base);
   base.insert(QStringLiteral("http_proxy"), QStringLiteral("http://shell-lower:3"));
   base.insert(QStringLiteral("https_proxy"), QStringLiteral("http://shell-lower-https:4"));
   base.insert(QStringLiteral("ALL_PROXY"), QStringLiteral("socks5://shell-all:5"));
   base.insert(QStringLiteral("PATH"), QStringLiteral("/usr/bin:/bin"));
   const QProcessEnvironment preserved = OWzx::aiBuildCliProcessEnvironment(base);
+  QVERIFY(preserved == base);
+#ifdef Q_OS_WIN
+  // Windows aliases the two spellings. The last insertion wins for both.
+  QCOMPARE(preserved.value(QStringLiteral("HTTP_PROXY")), QStringLiteral("http://shell-lower:3"));
+  QCOMPARE(preserved.value(QStringLiteral("HTTPS_PROXY")), QStringLiteral("http://shell-lower-https:4"));
+  QCOMPARE(preserved.value(QStringLiteral("all_proxy")), QStringLiteral("socks5://shell-all:5"));
+#else
   QCOMPARE(preserved.value(QStringLiteral("HTTP_PROXY")), QStringLiteral("http://shell-http:1"));
   QCOMPARE(preserved.value(QStringLiteral("HTTPS_PROXY")), QStringLiteral("http://shell-https:2"));
+  QVERIFY(!preserved.contains(QStringLiteral("all_proxy")));
+#endif
   QCOMPARE(preserved.value(QStringLiteral("http_proxy")), QStringLiteral("http://shell-lower:3"));
   QCOMPARE(preserved.value(QStringLiteral("https_proxy")),
            QStringLiteral("http://shell-lower-https:4"));
   QCOMPARE(preserved.value(QStringLiteral("ALL_PROXY")), QStringLiteral("socks5://shell-all:5"));
   QCOMPARE(preserved.value(QStringLiteral("PATH")), QStringLiteral("/usr/bin:/bin"));
-  QVERIFY(!preserved.contains(QStringLiteral("all_proxy")));
 }
 
 void AppToolTests::cliBackendMultiTurnToolExecutionAndCancel() {
   OWzx::NativeAiAgentRuntime runtime(registry_.get());
-  const QString echoBin = QStandardPaths::findExecutable(QStringLiteral("echo"));
-  QVERIFY(!echoBin.isEmpty());
+  // Resolve a real executable on every platform. Only the transport is injected.
+  const QString program = QCoreApplication::applicationFilePath();
+  QVERIFY(QFileInfo(program).isExecutable());
   OWzx::NativeAiAgentRuntime::Config cfg;
   cfg.protocol = OWzx::AiApiProtocol::CliClaude;
-  cfg.baseUrl = echoBin;  // Config.baseUrl doubles as the CLI path override.
+  cfg.baseUrl = program;
   runtime.configure(cfg);
   QVERIFY(runtime.configured());
   QVERIFY(runtime.start());
@@ -3937,8 +3950,7 @@ void AppToolTests::cliBackendMultiTurnToolExecutionAndCancel() {
                    &runtime, [&](const QString &delta) { streamed += delta; });
 
   QVERIFY(runtime.sendMessage(QStringLiteral("查看当前场景")));
-  QVERIFY2(!programs.isEmpty() && programs.values().first().contains(QStringLiteral("echo")),
-           "the runner must receive the resolved CLI program path");
+  QCOMPARE(programs, QSet<QString>{program});
   QCOMPARE(invocations, 2);
   QCOMPARE(done.size(), 1);
   QVERIFY(!done.takeFirst().first().toBool());
@@ -3973,11 +3985,14 @@ void AppToolTests::cliBackendMultiTurnToolExecutionAndCancel() {
           -> OWzx::NativeAiAgentRuntime::AbortCallback {
         ++invocations;
         prompts.append(inv.stdinPayload);
+        programs.insert(inv.program);
         // No onFinished: the turn stalls until cancelTurn() aborts it.
         return [&aborted]() { aborted = true; };
       });
   QSignalSpy doneSpy(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
   QVERIFY(runtime.sendMessage(QStringLiteral("再来一轮")));
+  QCOMPARE(invocations, 3);
+  QCOMPARE(programs, QSet<QString>{program});
   QVERIFY(runtime.busy());
   runtime.cancelTurn();
   QVERIFY(aborted);
@@ -3989,11 +4004,10 @@ void AppToolTests::cliBackendMultiTurnToolExecutionAndCancel() {
 
 void AppToolTests::cliProtocolConfiguredWithoutApiKey() {
   OWzx::NativeAiAgentRuntime runtime(registry_.get());
-  const QString echoBin = QStandardPaths::findExecutable(QStringLiteral("echo"));
-  QVERIFY(!echoBin.isEmpty());
   OWzx::NativeAiAgentRuntime::Config cfg;
   cfg.protocol = OWzx::AiApiProtocol::CliCodex;
-  cfg.baseUrl = echoBin;
+  cfg.baseUrl = QCoreApplication::applicationFilePath();
+  QVERIFY(QFileInfo(cfg.baseUrl).isExecutable());
   cfg.model = QStringLiteral("gpt-6.3-astra");
   QVERIFY(cfg.apiKey.isEmpty());
   runtime.configure(cfg);
@@ -4003,7 +4017,9 @@ void AppToolTests::cliProtocolConfiguredWithoutApiKey() {
 
   // A missing binary is honestly not configured and reports a diagnostic.
   QSignalSpy errors(&runtime, &OWzx::NativeAiAgentRuntime::chatError);
-  cfg.baseUrl = QStringLiteral("/nonexistent/codex-binary");
+  QTemporaryDir emptyDir;
+  QVERIFY(emptyDir.isValid());
+  cfg.baseUrl = emptyDir.filePath(QStringLiteral("missing-codex.exe"));
   runtime.configure(cfg);
   QVERIFY(!runtime.configured());
   QVERIFY(!runtime.start());

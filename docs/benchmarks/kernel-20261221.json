@@ -1,0 +1,291 @@
+{
+  "host": "Apple M6, 16 GiB, macOS 27.0, Apple Clang 21, arm64 Release -O3, TBB cap 12",
+  "upstream": "40c05129f566f3aef354ef4f9a6b3761fc678365",
+  "source_commit": "cf3086322f173cc9985e5dc04e25d10d429cd338",
+  "patch_series_sha256": "ef84056153b5534aa6b57c5bb152e927fe9adfe7812c0c98bb8f21e0869139ff",
+  "patched_diff_sha256": "f3e2021cf00bdeb6525b8f5f35734115e433162dd6edc510c92037e54d68161f",
+  "harness_sha256": "f9f4d99263ef37c01f5862257a3b24b22bd3def026a4eb98e1a4010a266541bb",
+  "order": [
+    "AC",
+    "AC",
+    "CA",
+    "AC",
+    "CA",
+    "AC",
+    "CA"
+  ],
+  "warmup_pair": 0,
+  "unit": "milliseconds",
+  "A": "upstream, Boost enum compatibility for utils.cpp",
+  "C": "integrated slicer libraries with 33 patches",
+  "cases": {
+    "sphere": {
+      "executable_lines": 597764,
+      "commands_sha256": "1bd083774951ed81f5f0d49725c1bd0f62fc5ed03bf5d5386fcdc45855342e7d",
+      "layers": 500,
+      "normalized_sha256": "6c5f6a19617013504f083557e4a066a1578be2a6ad89d00355e1c3ed930e3ef9",
+      "all_14_match": true,
+      "A": {
+        "binary_sha256": "c55afa1ea68348a99ae2b8c4fd6ee7a7551aaea638671ed454ed52ec31d6acfa",
+        "gcode_sha256": [
+          "1f167da38d77187b8572bca2d3253f9b9408af53f0af16b5e41b89967e445c58",
+          "0b7fe39d0f1d180056549e76e0d81b22a453036083187fd43590b825e8fb2374",
+          "d11ea47b21bd703c81cba372edb82ca8d3dec15052589b34ec5a4a5ba286f953",
+          "edbb7779699d84e9763cb656ee42c5d3ab524432888d9662bbc4b85c52842781",
+          "38188c96f412162034f056b45b569880df37d1f6ad4a7f7e8e73a321bc49540d",
+          "c0d1535acb366c6bc2179a8df44084f31b68cb209de489e040b57250215301cb",
+          "a0e57906861bf5709352f7a16083feef7474e590293e625d5297a4872f2291b9"
+        ],
+        "process_ms": [
+          448.467417,
+          447.265083,
+          438.925125,
+          463.119125,
+          442.343542,
+          447.060291,
+          429.04375
+        ],
+        "export_ms": [
+          322.855625,
+          318.472375,
+          320.524042,
+          344.751875,
+          329.552792,
+          342.93525,
+          321.836958
+        ]
+      },
+      "C": {
+        "binary_sha256": "1872ae969ae8ed8885ea74d10ffdc6a0ac2babc1752f9d38a2435beb4a69cf64",
+        "gcode_sha256": [
+          "ec1c34ea3c1c0d33888b9709e7c67987f1325d935d11749d8953197205b5a921",
+          "2fd6f3888e1607ca74acd06c9130860926b7b79e0251dec6c66f74d1a1341a53",
+          "014493e67fc015c7520e9774b417dc597793643dabe49cb539d017969ac4f354",
+          "d149ed61a151535adc8e52a01ee8b19801863b9ff4429a48a5b4b4aeef7b6dc7",
+          "ea88f860fabe3956717b9e3b28ec0f13faf059edaf4f97db07c76797cfd6740b",
+          "4cab7b976d16e4219ea95f9a196c7f744d4c4b066bce58e77261b62795f265e5",
+          "78cf8ad61f1008c927a932b6b1c278c11c6173cf58c3a81259edd98027396585"
+        ],
+        "process_ms": [
+          424.68625,
+          473.532083,
+          436.246625,
+          431.691875,
+          430.614459,
+          438.639334,
+          432.547667
+        ],
+        "export_ms": [
+          237.221333,
+          263.184791,
+          239.632084,
+          240.175459,
+          241.569166,
+          265.629042,
+          243.353125
+        ]
+      }
+    },
+    "tower": {
+      "executable_lines": 806646,
+      "commands_sha256": "5bd969826ecdc660c25a6d9b40f21c2d62172d6571d522ddf99b3ec42c6a90ce",
+      "layers": 697,
+      "normalized_sha256": "a97ba83e73bf6caa9f5e79bf53faf481f32ba8802fb69dc8086468e42df7c40c",
+      "all_14_match": true,
+      "A": {
+        "binary_sha256": "c55afa1ea68348a99ae2b8c4fd6ee7a7551aaea638671ed454ed52ec31d6acfa",
+        "gcode_sha256": [
+          "1cf981ffe9ba5af37fd6ac105a9239c04b6550845c79115f3aa0e96e0e16dd59",
+          "5584e301e2a8909b589e3deb2d2308c9b8140e939ef2fe40eaeddb18f83af19c",
+          "e4acb0f5bbd608938d0a10561d6477a99437ce6581752b36b36dd9542370cdeb",
+          "6892fd51ad44f4200959876dacad2388b50401f594cdfa13cae50fcde15fe2c8",
+          "cb5be409585e95d62c16b59fe1ce2e88513e708032107f63d7d63877494674cf",
+          "78f5f32f1aedc52d9d575719d97095bce0caeaa25f71c531f123ed8587500e8f",
+          "a9f880c51e47e9b1f43bc267fbc2ea31b7c6ab50f3153aae5079d4c21f459c67"
+        ],
+        "process_ms": [
+          293.412708,
+          292.299291,
+          294.7105,
+          293.530042,
+          292.2425,
+          295.526209,
+          294.190875
+        ],
+        "export_ms": [
+          989.5005,
+          1086.888208,
+          982.871541,
+          1024.343292,
+          1028.608916,
+          999.311416,
+          1008.837833
+        ]
+      },
+      "C": {
+        "binary_sha256": "1872ae969ae8ed8885ea74d10ffdc6a0ac2babc1752f9d38a2435beb4a69cf64",
+        "gcode_sha256": [
+          "2fd89e456ea7082d70c22ad102b264ce9a28103ec5f3b39a4af434d7cf0728b7",
+          "1ac3bbb366c2e462d32f3346542cf35bac2c8874ed0f311fd23e2fb3ea29fe40",
+          "3452db4d580709d6bf1b813455bc52a9f010c3c26e82173a065351d40ad0dee3",
+          "16a4dbab8912543e12c824467094e1bfd6f628a01b0736718e13fecb6c40233a",
+          "e6d94d8404f879ebcd4a9190a6e910f1813b96c7c15f7219601a607efbede06f",
+          "15bda96ce315ff97dfb1b3a1ca70058f9f34ad3ac8e580e37f96adbf4fe7a6af",
+          "15bda96ce315ff97dfb1b3a1ca70058f9f34ad3ac8e580e37f96adbf4fe7a6af"
+        ],
+        "process_ms": [
+          158.295125,
+          181.022084,
+          160.586292,
+          161.505916,
+          160.357792,
+          158.502,
+          158.043875
+        ],
+        "export_ms": [
+          249.26275,
+          258.568292,
+          246.278041,
+          256.946958,
+          245.784625,
+          245.594542,
+          245.442208
+        ]
+      }
+    },
+    "grid": {
+      "executable_lines": 1536675,
+      "commands_sha256": "93dc3547a18a675e41dae3165e7108999b9a2cd7992dbeeb2cb0da7af1f593a9",
+      "layers": 180,
+      "normalized_sha256": "cca8e83acabe9e74667fbf29acf9faf34f59eb8bbcd08a771253f5c4d627fbf1",
+      "all_14_match": true,
+      "A": {
+        "binary_sha256": "c55afa1ea68348a99ae2b8c4fd6ee7a7551aaea638671ed454ed52ec31d6acfa",
+        "gcode_sha256": [
+          "0d1084293459e572e5b1e6b61650477cb6adfb5cb9c89370f35351125a1b9f3f",
+          "394d688f02a51b39a99f7302a036250b96cc0b9dc76dbacb31eac0ba3e860226",
+          "e631bdaa88b6481f7d3a00d9420fb2f98446dcc92a6f086c22d5291c2ad4aeb4",
+          "a27590b408b0bbc8f4c8603edb7eecfdd36bbb1c42f92f6c89c8f55984e3a027",
+          "c2409e53c845177d10a0b5748bbb709516e6b5b7ebc604c4ac57c81afcd55294",
+          "1d355fdf9c13492f79c416028188cf88a7a5dcb8df5d348e5c27514aa5aec82e",
+          "d525e639b30036e10ffe140d9d1024575275a6f963dc6713c89ffb0bf608c82e"
+        ],
+        "process_ms": [
+          1920.288625,
+          1960.235333,
+          2010.574625,
+          1951.582625,
+          1967.834333,
+          1971.926875,
+          1947.502042
+        ],
+        "export_ms": [
+          1767.845584,
+          1766.959584,
+          1797.165292,
+          1777.492625,
+          1793.214875,
+          1797.756208,
+          1808.614
+        ]
+      },
+      "C": {
+        "binary_sha256": "1872ae969ae8ed8885ea74d10ffdc6a0ac2babc1752f9d38a2435beb4a69cf64",
+        "gcode_sha256": [
+          "89731480325d45143777ff9e8ac6b436635b6fd721f949a65c5181c7d9570ac9",
+          "3457f5d26d70b69779b3275d23bae2defa2685a79f9b17767a1500db86ef4678",
+          "b62ea1296167b63ed07d7e4e3f7db6397289c5a60b362121270ecfed02163abe",
+          "41d655a9aeb9947e935b2a5ad44dc2a4454b9d7061c874fda54904aae446da6d",
+          "58504a6b2ca15500b932f6049e3bd90b65766958c2bbee82308704139cc76bc5",
+          "22d62b436bdcf48e449bbc341bddb51f394709977c566c79a3d0613dfa5f8d75",
+          "437a5e32dd86cf39de8c0c212098fe602fa28bd67937cc8721e4d752229c8d8c"
+        ],
+        "process_ms": [
+          1715.00125,
+          1652.550417,
+          1689.946959,
+          1675.50775,
+          1624.696125,
+          1654.784917,
+          1658.899125
+        ],
+        "export_ms": [
+          1198.549375,
+          1180.06,
+          1186.723416,
+          1195.925084,
+          1197.369167,
+          1189.528625,
+          1212.611084
+        ]
+      }
+    },
+    "panda": {
+      "executable_lines": 859635,
+      "commands_sha256": "d528f1b5a8cec85d3b16b7269ed41fcaf463ee0b87b2b4aeeb18c4f45054bbd3",
+      "layers": 448,
+      "normalized_sha256": "acd9d8d0009b1bbc16e8cbdcf02549f52530ca985aae7def778cfe07ad7c48b0",
+      "all_14_match": true,
+      "A": {
+        "binary_sha256": "c55afa1ea68348a99ae2b8c4fd6ee7a7551aaea638671ed454ed52ec31d6acfa",
+        "gcode_sha256": [
+          "8937e3b788f99a81372c0658c9be3c79a286e65fb9a7529097e462887c42f609",
+          "60c3ae0f366164c2551dc5bb0cd5ab65c8b7b9b196c63606a06ca8d24ac463a9",
+          "2c64a6633904951f4a140a41ab004e39cb765b5baa0e0f6a368b05b9fa6e561a",
+          "80a6402541421357b91d1d6d8694fb8f019de9940da674902bf5f766dca01848",
+          "b79c9506d1e5ad531f77954de1c2f6186952a4dfbbe327c58bc31a79563b7f9d",
+          "e8a69da2a94b77b1d72466b5c6d4bcfbbcc944b550385f9d7a31a5130e344558",
+          "fd0097c890419be9ba4d3a8c509bd1f7bc8548c28a7450ae35e6117254bd1fbb"
+        ],
+        "process_ms": [
+          2880.5035,
+          2822.964834,
+          2830.604791,
+          2799.636334,
+          2816.963375,
+          2793.035083,
+          2789.5015
+        ],
+        "export_ms": [
+          1066.014833,
+          966.581792,
+          967.799792,
+          962.459292,
+          965.356834,
+          963.149167,
+          961.963333
+        ]
+      },
+      "C": {
+        "binary_sha256": "1872ae969ae8ed8885ea74d10ffdc6a0ac2babc1752f9d38a2435beb4a69cf64",
+        "gcode_sha256": [
+          "e5fb196656f5d152c16f4daae5555f1d4b87bc1d7b7629b1a27635b6eddb905b",
+          "3cda60c20740fbb4fc781c250f960b8fb06b57899063d60ed0a6cff37f1f9c2b",
+          "ec5d798b46977be33d22eef9aa0d593ef55ca75afd0f9d8ae7573aa5570db330",
+          "8baccb3d00125619c3b059a49d125bc28f7a8f347a7f8ecb309619f5d74602f1",
+          "af293e89e7ce6bb7dee0f96c6bfb8c5c0719fdb3f14a98b97c8553a1d7972930",
+          "f7d38cf5db8678f171148dd0c2ba90b2c133ec5ef53d7392b2d62f7bda63943c",
+          "e6fd3eb73f1ec939cf7cf328bc138e2d716078bbb6214821fe4e158d6416d2bf"
+        ],
+        "process_ms": [
+          2265.541458,
+          2281.310959,
+          2274.74675,
+          2311.642625,
+          2316.436667,
+          2260.721875,
+          2266.619417
+        ],
+        "export_ms": [
+          616.647292,
+          616.0505,
+          621.269209,
+          626.4605,
+          620.961958,
+          616.444583,
+          617.23275
+        ]
+      }
+    }
+  }
+}

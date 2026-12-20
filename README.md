@@ -35,7 +35,7 @@ Every number in this README is traceable to a measurement recorded in the reposi
 
 ### Native speed & zero-stall 3D viewport
 
-Pure C++ / Qt 6.12 / QML / **QRhi** — no WebEngine, no scene-graph shims. On macOS it renders on native **Metal**; the QRhi layer targets **D3D11** on Windows.
+The viewport uses Qt 6.12 / QML / **QRhi** with **Metal** on macOS and a **D3D11** backend on Windows. Optional Creality Cloud panels use Qt WebEngine.
 
 - **Hardware-instanced G-code preview**: an `mmap` toolpath parser streams directly into **32 B/segment** GPU instance buffers, with O(1) color-mode switching via a single UBO LUT update — zero VBO rebuilds.
 - **Chunked GPU mesh cache** with frustum/backface culling, spatial LOD and Studio PBR + soft ground-contact shadows.
@@ -85,10 +85,16 @@ Real captures from the Release build on QRhi **Metal** (Apple Silicon), in the E
 |---|---|
 | One prompt → OpenCASCADE B-Rep gear (watertight STL + exact STEP), rebuilt live from the sidebar sliders (teeth, module, bore…); the in-chat timeline HUD replays every modeling step (step 4/4 shown). | Every modeling step renders a deterministic 4-view offscreen image set that the vision model reviews before the step is accepted. |
 | ![AI parametric headphone hook on Metal](docs/assets/showcase/emberslice_ai_cad_hook_metal.png)<br>**AI parametric hook · follow-up build (v2)** | ![Prepare workspace with the in-process AI assistant on Metal](docs/assets/showcase/emberslice_prepare_ai_metal.png)<br>**Prepare workspace · in-process AI assistant** |
-| A follow-up prompt adds a desktop headphone hook; dragging the exposed slider schema (desk thickness, hook width, wall, arm) rebuilds it in real time. | Native QML workspace on the textured K1C PEI plate — the assistant proposes one-click slicing prompts backed by 125 WYSIWYG in-process tools (no sidecar, no WebEngine). |
+| A follow-up prompt adds a desktop headphone hook; dragging the exposed slider schema (desk thickness, hook width, wall, arm) rebuilds it in real time. | Native QML workspace on the textured K1C PEI plate — the assistant proposes one-click slicing prompts backed by 125 WYSIWYG in-process tools. |
 
 <a id="verified-performance"></a>
 ## Verified Performance
+
+### Slicing engine · December 21, 2026
+
+On one Apple M6, median `Print::process()` time fell by **45.39%** on a grid-supported tower, **15.64%** on 20 objects and **18.88%** on a folding fan versus upstream v2.5.3. Each was faster in all six alternating pairs after warm-up. The sphere took 2.32% less time at the median and was faster in four pairs. Executable instructions matched for all four models. Timing excludes import and export. See the [method](docs/performance-comparison.md) and [per-run data](docs/benchmarks/kernel-20261221.json).
+
+### Historical CLI results · December 17, 2026
 
 Same-machine dual-CLI comparison against **official OrcaSlicer 2.5.3** — three alternating serial rounds, no warm-up, both sides slicing the identical fixed-plate 3MF on the same machine (Apple M6, macOS 27.0, 16 GiB, Release builds, 2026-12-17, after engine patches `0028`/`0029`). Timings include process startup through export and exit. Raw JSON is archived locally.
 
@@ -192,9 +198,9 @@ powershell -ExecutionPolicy Bypass -File scripts/auto_verify_with_vcvars.ps1
 ./build/OWzxSlicer.exe
 ```
 
-Note: Windows host verification is currently a **deferred** item — see [Status](#honest-status--roadmap).
+[Windows candidate checks](docs/windows-release.md) run separately. Host validation remains open.
 
-### Optional: AI CAD sandbox setup
+### Optional macOS CAD sandbox setup
 
 Engine B (Three.js + Manifold3D) runs in an isolated Node sandbox; Engine A needs `build123d` importable by the interpreter that launches the sandbox runner:
 

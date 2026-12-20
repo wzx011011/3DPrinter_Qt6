@@ -1479,39 +1479,50 @@ void PrintHostServiceTests::uploadQueueStatesAndRemoveSource()
 // loopback needed).
 void PrintHostServiceTests::applyPrintHostCaFileLoadsCertificate()
 {
-  const QStringList bundleCandidates{
-      QStringLiteral("/etc/ssl/cert.pem"),
-      QStringLiteral("/etc/ssl/certs/ca-certificates.crt"),
-      QStringLiteral("/etc/pki/tls/certs/ca-bundle.crt")};
-  QList<QSslCertificate> systemCerts;
-  QString bundlePath;
-  for (const QString &candidate : bundleCandidates) {
-    if (QFileInfo::exists(candidate)) {
-      systemCerts = QSslCertificate::fromPath(candidate);
-      if (!systemCerts.isEmpty()) {
-        bundlePath = candidate;
-        break;
-      }
-    }
-  }
-  if (systemCerts.isEmpty())
-    QSKIP("No system CA bundle available on this host");
+  // Self-signed test CA. The private key was discarded at generation.
+  const QByteArray pem = QByteArrayLiteral(
+      "-----BEGIN CERTIFICATE-----\n"
+      "MIIBfTCCASSgAwIBAgIUBAbzXbzDgcvIx9s+KY667DRxoZswCgYIKoZIzj0EAwIw\n"
+      "KzEpMCcGA1UEAwwgT1d6eCBQcmludEhvc3QgdGVzdCBvbmx5LmludmFsaWQwHhcN\n"
+      "MjYxMjIwMTc0MzQ3WhcNMzYxMjE3MTc0MzQ3WjArMSkwJwYDVQQDDCBPV3p4IFBy\n"
+      "aW50SG9zdCB0ZXN0IG9ubHkuaW52YWxpZDBZMBMGByqGSM49AgEGCCqGSM49AwEH\n"
+      "A0IABK/6cX/rjGwwP8qrTmEcsF6D/+igRLSESpMSUdBOWXFid1VC5Uf8xeRnz1mA\n"
+      "0J2WH7tboRiTenI4jtQocKwiLlSjJjAkMBIGA1UdEwEB/wQIMAYBAf8CAQAwDgYD\n"
+      "VR0PAQH/BAQDAgEGMAoGCCqGSM49BAMCA0cAMEQCIDGSrr4X+0UJz0fYMEA2I5qF\n"
+      "2kKhKWnkhxRpm1y+R/oXAiAIbfNotedaRg/BwkGWs8Ty2r2ht+pTpajX0F47I8Xp\n"
+      "+A==\n"
+      "-----END CERTIFICATE-----\n");
+  const QSslCertificate expected(pem, QSsl::Pem);
+  QVERIFY(!expected.isNull());
 
   QTemporaryDir tempDir;
   QVERIFY(tempDir.isValid());
   const QString pemPath = tempDir.filePath(QStringLiteral("host-ca.pem"));
   QFile pemFile(pemPath);
   QVERIFY(pemFile.open(QIODevice::WriteOnly));
-  pemFile.write(systemCerts.first().toPem());
+  QCOMPARE(pemFile.write(pem), pem.size());
   pemFile.close();
 
   QNetworkRequest request(QUrl(QStringLiteral("https://printer.local")));
+  auto ssl = QSslConfiguration::defaultConfiguration();
+  ssl.setCaCertificates({});
+  request.setSslConfiguration(ssl);
   QString caError;
   QVERIFY2(applyPrintHostCaFile(&request, pemPath, &caError),
            qPrintable(caError));
-  QVERIFY2(!request.sslConfiguration().caCertificates().isEmpty(),
-           "the CA certificate must ride the request SSL configuration");
+  const auto attached = request.sslConfiguration().caCertificates();
+  QCOMPARE(attached.size(), 1);
+  QCOMPARE(attached.first().toDer(), expected.toDer());
   QVERIFY(caError.isEmpty());
+
+  // A readable file with invalid PEM must also fail, leaving the request intact.
+  QVERIFY(pemFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+  const auto invalid = QByteArrayLiteral("not a certificate\n");
+  QCOMPARE(pemFile.write(invalid), invalid.size());
+  pemFile.close();
+  QVERIFY(!applyPrintHostCaFile(&request, pemPath, &caError));
+  QVERIFY(!caError.isEmpty());
+  QCOMPARE(request.sslConfiguration().caCertificates(), attached);
 
   // A missing file is an error, never a silent pass-through.
   QNetworkRequest plain(QUrl(QStringLiteral("https://printer.local")));

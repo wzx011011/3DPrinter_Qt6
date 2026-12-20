@@ -35,7 +35,7 @@ EmberSlice（烬切）以久经验证的 **OrcaSlicer `v2.5.3`（`libslic3r`）*
 
 ### 原生速度与零卡顿 3D 视口
 
-纯 C++ / Qt 6.12 / QML / **QRhi**——没有 WebEngine，没有场景图垫片。macOS 上以原生 **Metal** 渲染；QRhi 层在 Windows 上对接 **D3D11**。
+视口使用 Qt 6.12 / QML / **QRhi**，macOS 上使用 **Metal**，Windows 上对接 **D3D11**。可选的创想云面板使用 Qt WebEngine。
 
 - **硬件实例化刀路预览**：`mmap` 刀路解析器直接写入 **32 字节/段** 的 GPU 实例缓冲，换色只需一次 UBO LUT 更新（O(1)）——零 VBO 重建。
 - **分块 GPU 网格缓存**，配合视锥/背面剔除、空间 LOD、Studio PBR 与柔和地面接触阴影。
@@ -85,12 +85,18 @@ Release 构建在 QRhi **Metal**（Apple Silicon）上的真实画面，烬切�
 |---|---|
 | 一句提示 → OpenCASCADE B-Rep 正齿轮（水密 STL + 精确 STEP），在侧栏拖滑块（齿数、模数、轴孔……）即时重建；聊天内时间轴 HUD 可逐步回放每道工序（图为第 4/4 步）。 | 每步建模都渲染成确定性的四视图离屏图像集，先经视觉模型复核再采纳。 |
 | ![AI 参数化耳机挂钩（Metal）](docs/assets/showcase/emberslice_ai_cad_hook_metal.png)<br>**AI 参数化挂钩 · 追问续建（v2）** | ![准备工作台与进程内 AI 助手（Metal）](docs/assets/showcase/emberslice_prepare_ai_metal.png)<br>**准备工作台 · 进程内 AI 助手** |
-| 一句追问追加桌面耳机挂钩；拖动暴露出的滑块模式（桌面厚度、挂钩宽度、壁厚、托臂）实时重建。 | 原生 QML 工作台铺在纹理 K1C PEI 板上——助手提供一键切片提示词，背后是 125 个所见即所得的进程内工具（无附属进程、无 WebEngine）。 |
+| 一句追问追加桌面耳机挂钩；拖动暴露出的滑块模式（桌面厚度、挂钩宽度、壁厚、托臂）实时重建。 | 原生 QML 工作台铺在纹理 K1C PEI 板上——助手提供一键切片提示词，背后是 125 个所见即所得的进程内工具。 |
 
 <a id="实测性能"></a>
 ## 实测性能
 
-与**官方 OrcaSlicer 2.5.3** 的同机双端 CLI 对标——三轮交替串行、无预热，两端切片同一份固定摆放的单盘 3MF（Apple M6、macOS 27.0、16 GiB、Release 构建，2026-12-17，引擎补丁 `0028`/`0029` 合入后）。 计时从进程启动到导出退出。原始 JSON 保存在本机。
+### 2026-12-21 纯切片内核
+
+同一台 Apple M6 上，每组预热后交替测六对。与上游 v2.5.3 相比，集成版 `Print::process()` 中位耗时在网格支撑悬挑塔降低 **45.39%**、20 对象降低 **15.64%**、Panda 折扇降低 **18.88%**，三组各六对均更快。球体降低 2.32%，六对中四对更快。四组可执行指令均与原版一致。计时排除导入和导出。详见[方法和边界](docs/performance-comparison.md)及[分轮数据](docs/benchmarks/kernel-20261221.json)。
+
+### 2026-12-17 历史 CLI 测量
+
+与**官方 OrcaSlicer 2.5.3** 的同机双端 CLI 对标——三轮交替串行、无预热，两端切片同一份固定摆放的单盘 3MF（Apple M6、macOS 27.0、16 GiB、Release 构建，2026-12-17，引擎补丁 `0028`/`0029` 合入后）。计时从进程启动到导出退出。原始 JSON 保存在本机。
 
 | 场景 | EmberSlice CLI | OrcaSlicer 2.5.3 CLI | 提速 | 刀路等效性 | 峰值内存（Ember / Orca） |
 |---|---:|---:|---:|---|---|
@@ -192,9 +198,9 @@ powershell -ExecutionPolicy Bypass -File scripts/auto_verify_with_vcvars.ps1
 ./build/OWzxSlicer.exe
 ```
 
-说明：Windows 宿主验证目前属于**暂缓**项——见[当前状态与路线图](#诚实状态与路线图)。
+[Windows 候选验证](docs/windows-release.md)独立进行。当前版本仍待宿主验收。
 
-### 可选：AI 建模沙箱安装
+### 可选的 macOS 建模沙箱安装
 
 引擎 B（Three.js + Manifold3D）运行在隔离 Node 沙箱中；引擎 A 需要启动沙箱运行器的解释器能导入 `build123d`：
 
