@@ -24,9 +24,19 @@ CxDialog {
     // from the same expression as its declaration (a bare "" would both
     // break its binding and hide the default port).
     onOpened: {
+        if (manualAddMode) {
+            ipField.clear()
+            root.mqttPort = 0
+        }
         nameField.text = ""
         accessCodeField.text = ""
         portField.text = (root.mqttPort > 0 ? root.mqttPort : root.defaultPort).toString()
+        if (root.manualAddMode)
+            nameField.forceActiveFocus()
+        else if (ipField.text.trim().length === 0)
+            ipField.forceActiveFocus()
+        else
+            accessCodeField.forceActiveFocus()
     }
     property string accessCode: ""      // 用户输入的 access code（结果）
     property int mqttPort: 0            // 连接端口（0 = 未选择，展示 defaultPort）
@@ -38,8 +48,28 @@ CxDialog {
     // 端口默认 7125（Moonraker API），访问码降为可选 API Key。
     readonly property bool lanManualAdd: manualAddMode
                                           && Backend.deviceBackendKind === "moonraker"
-    readonly property int defaultPort: Backend.deviceBackendKind === "moonraker"
-                                           ? 7125 : 8883
+    readonly property int defaultPort: lanManualAdd ? 7125 : 8883
+    // 多品牌：LAN 手动添加访问码可选（Moonraker 默认无鉴权）；
+    // Bambu/mock 路径仍要求访问码。
+    readonly property bool canSubmit: ipField.text.trim().length > 0 &&
+                                      (root.lanManualAdd ||
+                                       accessCodeField.text.trim().length > 0) &&
+                                      (!root.manualAddMode || nameField.text.trim().length > 0)
+
+    function submit() {
+        if (!canSubmit)
+            return
+        root.accessCode = accessCodeField.text.trim()
+        root.mqttPort = parseInt(portField.text) || root.defaultPort
+        root.accepted_ = true
+        if (root.manualAddMode) {
+            root.manualAddRequested(nameField.text.trim(), ipField.text.trim(),
+                                    root.accessCode, root.mqttPort)
+        } else {
+            root.connectRequested(ipField.text.trim(), root.accessCode, root.mqttPort)
+        }
+        root.accept()
+    }
 
     signal connectRequested(string ip, string accessCode, int port)
     signal manualAddRequested(string name, string ip, string accessCode, int port)
@@ -93,6 +123,7 @@ CxDialog {
                 placeholderText: root.lanManualAdd ? qsTr("如 Voron 2.4 / K1C")
                                                    : qsTr("例如：工作室 X1C")
                 selectByMouse: true
+                onAccepted: root.submit()
             }
         }
 
@@ -108,12 +139,14 @@ CxDialog {
             CxTextField {
                 id: ipField
                 Layout.fillWidth: true
+                readOnly: !root.manualAddMode && root.deviceIp.length > 0
                 text: root.deviceIp
                 // 多品牌：LAN 手动添加接受 host:port 与完整 URL（服务端解析）
                 placeholderText: root.lanManualAdd
                                      ? qsTr("如 192.168.1.50 或 192.168.1.50:7125")
                                      : "192.168.1.100"
                 selectByMouse: true
+                onAccepted: root.submit()
             }
         }
 
@@ -144,6 +177,7 @@ CxDialog {
                                            ? /[A-Za-z0-9\-_ ]{0,64}/
                                            : /[A-Za-z0-9 ]{0,10}/
                 }
+                onAccepted: root.submit()
             }
             // 上游常驻两行提示（ConnectPrinter.cpp:53-59 “Settings > Network >
             // Access code” 两行 StaticText）；路径分隔用「→」规避 &gt; 转义链
@@ -174,6 +208,7 @@ CxDialog {
                 text: (root.mqttPort > 0 ? root.mqttPort : root.defaultPort).toString()
                 selectByMouse: true
                 validator: IntValidator { bottom: 1; top: 65535 }
+                onAccepted: root.submit()
             }
             Item { Layout.fillWidth: true }
         }
@@ -204,24 +239,10 @@ CxDialog {
             CxButton {
                 text: root.manualAddMode ? qsTr("添加") : qsTr("连接")
                 cxStyle: CxButton.Style.Primary
-                // 多品牌：LAN 手动添加访问码可选（Moonraker 默认无鉴权）；
-                // Bambu/mock 路径仍要求访问码。
-                enabled: ipField.text.trim().length > 0 &&
-                         (root.lanManualAdd ||
-                          accessCodeField.text.trim().length > 0) &&
-                         (!root.manualAddMode || nameField.text.trim().length > 0)
-                onClicked: {
-                    root.accessCode = accessCodeField.text.trim();
-                    root.mqttPort = parseInt(portField.text) || root.defaultPort;
-                    root.accepted_ = true;
-                    if (root.manualAddMode) {
-                        root.manualAddRequested(nameField.text.trim(), ipField.text.trim(),
-                                                root.accessCode, root.mqttPort);
-                    } else {
-                        root.connectRequested(ipField.text.trim(), root.accessCode, root.mqttPort);
-                    }
-                    root.accept();
-                }
+                enabled: root.canSubmit
+                onClicked: root.submit()
+                Keys.onReturnPressed: root.submit()
+                Keys.onEnterPressed: root.submit()
             }
         }
     }

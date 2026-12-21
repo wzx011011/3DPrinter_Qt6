@@ -124,19 +124,21 @@ Item {
 
     // Filament family token for the top-center plate badge. Upstream shows the
     // active plate chip with its filament material
-    // (_render_imgui_select_plate_toolbar, GLCanvas3D.cpp:8909). Qt6 reads the
-    // selected filament preset (PresetService::FilamentCat = 1) and
-    // extracts the material family; empty when no preset service/family is
-    // available (the badge then shows the plate number only).
-    function plateFilamentAbbrev() {
-        const service = (typeof Backend !== "undefined") ? Backend.presetService : null
-        if (!service)
+    // (_render_imgui_select_plate_toolbar, GLCanvas3D.cpp:8909). Pure helper
+    // fed by the NOTIFY-backed configVm.currentFilamentPreset property.
+    function filamentFamilyAbbrev(name) {
+        if (!name)
             return ""
-        const name = String(service.selectedPresetForCategory(1))
-        const tokens = name.toUpperCase().split(/[^A-Z]+/)
-        const families = ["PLA", "PETG", "PET", "ABS", "ASA", "TPU", "TPC",
-                          "PVA", "HIPS", "PA", "PC", "PP", "PEEK", "PEI",
-                          "PCTG", "PS", "PVB"]
+        const tokens = String(name).toUpperCase().split(/[^A-Z]+/)
+        const families = ["PLA", "PETG", "PCTG", "PEEK", "HIPS", "PET", "ABS",
+                          "ASA", "TPU", "TPC", "PVA", "PEI", "PVB", "PA", "PC",
+                          "PP", "PS"]
+        for (let i = 0; i < tokens.length; ++i) {
+            for (let j = 0; j < families.length; ++j) {
+                if (tokens[i] === families[j])
+                    return families[j]
+            }
+        }
         for (let i = 0; i < tokens.length; ++i) {
             for (let j = 0; j < families.length; ++j) {
                 if (tokens[i].indexOf(families[j]) === 0)
@@ -221,6 +223,10 @@ Item {
         configVm: root.configVm
         viewportRef: root.assembleViewport
         processCategory: root.processCategory
+        onObjectListMenuRequested: function(family, menuX, menuY) {
+            if (family >= 7)
+                assembleContextMenus.openResolved(family, menuX, menuY)
+        }
     }
 
     // ── 5.2 batch 3: assemble context menus + delete confirm ──
@@ -395,8 +401,11 @@ Item {
             var family = root.editorVm.synchronizeViewportContext(
                         targetKind, sourceObjectIndex, volumeIndex,
                         instanceIndex, plateIndex)
-            if (family >= 7)
-                assembleContextMenus.openResolved(family, popupX, popupY)
+            if (family >= 7) {
+                const src = root.assembleViewport || assembleViewportHost
+                const scene = src.mapToItem(null, popupX, popupY)
+                assembleContextMenus.openResolved(family, scene.x, scene.y)
+            }
         }
         function onGizmoDragBegin() {
             if (root.editorVm && root.assembleViewport) {
@@ -515,12 +524,8 @@ Item {
         height: 48
         radius: Theme.radiusSM
         color: root.badgeGreen
-        // Re-evaluates on stateChanged (objectCount carries the NOTIFY), so a
-        // preset switch that changes the family refreshes the badge text.
-        readonly property string filamentText: {
-            const _oc = root.editorVm ? root.editorVm.objectCount : -1
-            return root.plateFilamentAbbrev()
-        }
+        readonly property string filamentText:
+            root.filamentFamilyAbbrev(root.configVm ? root.configVm.currentFilamentPreset : "")
         Column {
             anchors.centerIn: parent
             spacing: 0
@@ -532,6 +537,7 @@ Item {
                 font.bold: true
             }
             Text {
+                objectName: "assemblyPlateBadgeFilament"
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: plateBadge.filamentText
                 visible: plateBadge.filamentText.length > 0

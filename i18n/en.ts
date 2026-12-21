@@ -29032,5 +29032,109 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
             <translation>Could not allocate graphics resources for the toolpath preview. Try a smaller window or fewer visible layers.</translation>
         </message>
     </context>
+<context>
+    <name>AMSSettingsDialog</name>
+    <message>
+        <source>挤出机 %1</source>
+        <translation>Extruder %1</translation>
+    </message>
+    <message>
+        <source>槽位 %1:</source>
+        <translation>Slot %1:</translation>
+    </message>
+</context>
+<context>
+    <name>BackendContext</name>
+    <message>
+        <source>DNS 解析超时</source>
+        <translation>DNS lookup timed out</translation>
+    </message>
+</context>
+<context>
+    <name>BedShapeDialog</name>
+    <message>
+        <source>无法读取热床轮廓。</source>
+        <translation>Could not read the bed outline.</translation>
+    </message>
+</context>
+<context>
+    <name>CaliHistoryDialog</name>
+    <message>
+        <source>删除校准记录</source>
+        <translation>Delete calibration record</translation>
+    </message>
+    <message>
+        <source>确定要删除校准记录“%1”吗？此操作不可撤销。</source>
+        <translation>Delete calibration record "%1"? This action cannot be undone.</translation>
+    </message>
+</context>
+<context>
+    <name>CalibrationPage</name>
+    <message>
+        <source>增大</source>
+        <translation>Increase</translation>
+    </message>
+</context>
+<context>
+    <name>ChatSidebar</name>
+    <message>
+        <source>Vibe 3D</source>
+        <translation>Vibe 3D</translation>
+    </message>
+</context>
+<context>
+    <name>MonitorPage</name>
+    <message>
+        <source>设备离线，无法读取文件</source>
+        <translation>Device offline — cannot read files</translation>
+    </message>
+    <message>
+        <source>打印机当前不在线或尚未连接。设备重新在线后，点击「刷新文件列表」读取。</source>
+        <translation>The printer is currently offline or disconnected. Click "Refresh file list" once it is back online.</translation>
+    </message>
+</context>
+<context>
+    <name>PrepareContextMenus</name>
+    <message>
+        <source>Vibe 3D</source>
+        <translation>Vibe 3D</translation>
+    </message>
+</context>
+<context>
+    <name>TextureUvEditorDialog</name>
+    <message>
+        <source>取消</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>确定</source>
+        <translation>OK</translation>
+    </message>
+</context>
+<context>
+    <name>Vibe3DDialog</name>
+    <message>
+        <source>Vibe 3D</source>
+        <translation>Vibe 3D</translation>
+    </message>
+</context>
+<context>
+    <name>DeviceServiceMock</name>
+    <message>
+        <source>添加设备失败：设备名称不能为空。</source>
+        <translation>Failed to add device: device name cannot be empty.</translation>
+    </message>
+</context>
+<context>
+    <name>MoonrakerDeviceService</name>
+    <message>
+        <source>添加设备失败：IP 地址不能为空。</source>
+        <translation>Failed to add device: IP address cannot be empty.</translation>
+    </message>
+    <message>
+        <source>添加设备失败：IP %1 已存在。</source>
+        <translation>Failed to add device: IP %1 already exists.</translation>
+    </message>
+</context>
 </TS>
 

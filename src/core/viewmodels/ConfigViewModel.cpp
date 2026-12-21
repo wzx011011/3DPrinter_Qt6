@@ -2882,6 +2882,16 @@ QString ConfigViewModel::filamentPresetForSlot(int slot) const
   return currentFilamentPreset_;
 }
 
+QStringList ConfigViewModel::filamentSlotPresetNames() const
+{
+  const int n = filamentSlotCount();
+  QStringList out;
+  out.reserve(n);
+  for (int i = 0; i < n; ++i)
+    out.append(filamentPresetForSlot(i));
+  return out;
+}
+
 bool ConfigViewModel::requestFilamentPresetForSlot(int slot, const QString &name)
 {
   if (slot >= int(MAXIMUM_EXTRUDER_NUMBER) || isMixedFilamentSlot(slot))

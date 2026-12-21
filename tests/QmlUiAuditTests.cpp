@@ -3519,9 +3519,11 @@ void QmlUiAuditTests::shellActionsBindToBackendContextGates()
   QVERIFY2(topbar.contains(QStringLiteral("enabled: Backend.canSave")),
            "Save toolbar button must bind enabled to Backend.canSave");
 
-  // Slice side-tool button gated on canSlice.
-  QVERIFY2(topbar.contains(QStringLiteral("enabled: Backend.canSlice")),
-           "Slice side-tool button must bind enabled to Backend.canSlice");
+  // Slice pill & split menu gated on editorViewModel.canRequestSlice / canSlice
+  // (the hidden sideTools container that held the duplicate Backend.canSlice icon was removed).
+  QVERIFY2(topbar.contains(QStringLiteral("Backend.editorViewModel.canRequestSlice"))
+               && topbar.contains(QStringLiteral("Backend.editorViewModel.canSlice")),
+           "Slice pill and split menu must bind enabled to editorViewModel.canRequestSlice / canSlice");
 
   // Keyboard routing and accessible labels are exercised on the loaded
   // workflow controls in QmlInteractiveUiTests::workflowAndTreeKeyboardAccess.
@@ -9494,6 +9496,7 @@ void QmlUiAuditTests::v52DialogConsistencyRepaired()
     QStringLiteral("src/qml_gui/dialogs/PresetDiffDialog.qml"),
     QStringLiteral("src/qml_gui/dialogs/SavePresetDialog.qml"),
     QStringLiteral("src/qml_gui/dialogs/SelectMachineDialog.qml"),
+    QStringLiteral("src/qml_gui/dialogs/TextureUvEditorDialog.qml"),
     QStringLiteral("src/qml_gui/dialogs/TroubleshootDialog.qml"),
     QStringLiteral("src/qml_gui/dialogs/UnsavedChangesDialog.qml"),
   };
@@ -9502,12 +9505,39 @@ void QmlUiAuditTests::v52DialogConsistencyRepaired()
     QVERIFY2(!src.isEmpty(), QString("Unable to read %1").arg(path).toUtf8().constData());
     QVERIFY2(src.contains(QStringLiteral("dialogTitle:")),
              QString("Dlg-01: %1 must use dialogTitle: (was title: -- rendered empty header)").arg(path).toUtf8().constData());
+    QVERIFY2(!src.contains(QStringLiteral("standardButtons:")),
+             QString("Dlg-01: %1 must not use Basic standardButtons: on CxDialog").arg(path).toUtf8().constData());
   }
 
   // SavePresetDialog was EN-source; Phase 166 also swept it to ZH.
   const QString savePreset = readSource(QStringLiteral("src/qml_gui/dialogs/SavePresetDialog.qml"));
   QVERIFY2(savePreset.contains(QStringLiteral("qsTr(\"保存预设\")")),
            "Dlg-02: SavePresetDialog title must be ZH source (was \"Save Preset\")");
+
+  // UI audit regression guards:
+  // (a) No bare `Dialog {` declarations remain outside CxDialog.qml.
+  // (b) No QML caller passes a bare integer severity literal to Backend.postError / postNotification.
+  // (c) ErrorBanner gates on Backend.notiWarning rather than bare severity 1.
+  const QRegularExpression bareDialogRe(QStringLiteral(R"((?:^|[^A-Za-z0-9_])Dialog\s*\{)"),
+                                        QRegularExpression::MultilineOption);
+  const QRegularExpression bareSeverityRe(
+      QStringLiteral(R"(Backend\.(?:postError|postNotification)\s*\([^;{}]*,\s*[0-9]\s*\))"));
+  QDirIterator qmlIt(QStringLiteral(QT_TESTCASE_SOURCEDIR "/src/qml_gui"),
+                     {QStringLiteral("*.qml")}, QDir::Files, QDirIterator::Subdirectories);
+  while (qmlIt.hasNext()) {
+    const QString absPath = qmlIt.next();
+    const QString relPath = QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)).relativeFilePath(absPath);
+    const QString src = normalizedSource(readSource(relPath));
+    if (relPath != QStringLiteral("src/qml_gui/controls/CxDialog.qml")) {
+      QVERIFY2(!bareDialogRe.match(src).hasMatch(),
+               qPrintable(QStringLiteral("Bare Dialog {} found in %1 — migrate to CxDialog").arg(relPath)));
+    }
+    QVERIFY2(!bareSeverityRe.match(src).hasMatch(),
+             qPrintable(QStringLiteral("Bare integer severity literal in %1 — use Backend.noti* alias").arg(relPath)));
+  }
+  const QString errorBanner = readSource(QStringLiteral("src/qml_gui/components/ErrorBanner.qml"));
+  QVERIFY2(errorBanner.contains(QStringLiteral("Backend.notiWarning")),
+           "ErrorBanner must gate visibility on Backend.notiWarning");
 }
 
 // Phase 167 (Cmp-01/02/03): component coherence gate.
@@ -9716,9 +9746,11 @@ void QmlUiAuditTests::v53DestructiveConfirmSweep()
 
   QVERIFY2(!caliHistory.isEmpty(), "Unable to read CaliHistoryDialog.qml");
 
-  // CaliHistoryDialog: 清空 now routes through ConfirmDialog.
+  // CaliHistoryDialog: 清空 and per-row 删除 both route through ConfirmDialog.
   QVERIFY2(caliHistory.contains(QStringLiteral("clearConfirm")),
            "CL-01: CaliHistoryDialog must route clearHistory through clearConfirm (was firing immediately)");
+  QVERIFY2(caliHistory.contains(QStringLiteral("deleteConfirm")),
+           "CL-01: CaliHistoryDialog must route per-row deleteHistoryEntry through deleteConfirm");
 
   // HomePage: cloudUnbindDevice now routes through ConfirmDialog.
   QVERIFY2(homePage.contains(QStringLiteral("unbindConfirm")),

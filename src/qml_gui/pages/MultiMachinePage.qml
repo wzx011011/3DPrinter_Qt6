@@ -1465,15 +1465,22 @@ Item {
     // ══════════════════════════════════════════════════════
     // Dialog: Send Task to Device (aligns with upstream MultiMachinePickPage)
     // ══════════════════════════════════════════════════════
-    Dialog {
+    CxDialog {
         id: sendToDeviceDialog
-        title: qsTr("Select Device to Send")
-        modal: true
-        anchors.centerIn: parent
+        objectName: "sendToDeviceDialog"
+        dialogTitle: qsTr("Select Device to Send")
+        focus: true
         width: 360
-        height: Math.min(400, root.height * 0.6)
+        height: Math.min(440, Math.max(300, (Overlay.overlay ? Overlay.overlay.height : root.height) * 0.6))
 
         property int selectedDeviceIndex: -1
+
+        function commitSend() {
+            if (taskSelector.currentIndex >= 0 && sendToDeviceDialog.selectedDeviceIndex >= 0) {
+                root.multiMachineVm.sendTaskToDevice(taskSelector.currentIndex, sendToDeviceDialog.selectedDeviceIndex)
+                sendToDeviceDialog.close()
+            }
+        }
 
         ColumnLayout {
             anchors.fill: parent
@@ -1563,15 +1570,19 @@ Item {
                 // Text+MouseArea pseudo-button to CxButton (Secondary style,
                 // compact). Gains press-scale, focus border, ToolTip.
                 CxButton {
+                    id: cancelButton
                     text: qsTr("Cancel")
                     compact: true
                     cxStyle: CxButton.Style.Secondary
                     onClicked: sendToDeviceDialog.close()
+                    Keys.onReturnPressed: sendToDeviceDialog.close()
+                    Keys.onEnterPressed: sendToDeviceDialog.close()
                 }
                 // Phase 173 (CL-03): Send button migrated from Rectangle+
                 // Text+MouseArea pseudo-button to CxButton (Primary style,
                 // compact). Gains press-scale, focus border, ToolTip.
                 CxButton {
+                    id: sendTaskButton
                     text: qsTr("Send")
                     compact: true
                     cxStyle: CxButton.Style.Primary
@@ -1579,13 +1590,16 @@ Item {
                     // with no selection and silently no-op on click; gate it
                     // on both selections instead.
                     enabled: taskSelector.currentIndex >= 0 && sendToDeviceDialog.selectedDeviceIndex >= 0
-                    onClicked: {
-                        root.multiMachineVm.sendTaskToDevice(taskSelector.currentIndex, sendToDeviceDialog.selectedDeviceIndex)
-                        sendToDeviceDialog.close()
-                    }
+                    onClicked: sendToDeviceDialog.commitSend()
+                    Keys.onReturnPressed: if (enabled) sendToDeviceDialog.commitSend()
+                    Keys.onEnterPressed: if (enabled) sendToDeviceDialog.commitSend()
                 }
             }
         }
-        onOpened: { selectedDeviceIndex = -1; taskSelector.currentIndex = 0 }
+        onOpened: {
+            selectedDeviceIndex = -1
+            taskSelector.currentIndex = 0
+            taskSelector.forceActiveFocus()
+        }
     }
 }

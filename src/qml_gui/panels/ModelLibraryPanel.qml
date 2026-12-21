@@ -102,7 +102,7 @@ Rectangle {
                 if (Backend)
                     Backend.postNotification(
                         qsTr("模型库页面加载失败（%1），可检查网络后重试。").arg(loadRequest.errorString),
-                        qsTr("模型库"), 1)
+                        qsTr("模型库"), Backend.notiWarning)
             } else {
                 root.pageLoading = false
             }
@@ -201,7 +201,7 @@ Rectangle {
                          && Backend)
                     Backend.postNotification(
                         qsTr("模型下载失败：%1").arg(download.interruptReasonString),
-                        qsTr("模型库"), 1)
+                        qsTr("模型库"), Backend.notiError)
             })
         }
     }
@@ -221,7 +221,7 @@ Rectangle {
             // why the page suddenly shows a logged-out state.
             if (Backend)
                 Backend.postNotification(
-                    qsTr("创想云登录已过期，请重新登录。"), qsTr("模型库"), 1)
+                    qsTr("创想云登录已过期，请重新登录。"), qsTr("模型库"), Backend.notiWarning)
         }
     }
 

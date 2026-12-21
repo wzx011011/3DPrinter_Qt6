@@ -22240,5 +22240,26 @@ EmberSlice将自动限制加速度，以确保不超过打印机的速度限制�
             <translation>无法分配刀路预览所需的图形资源。请缩小窗口或减少显示层数后重试。</translation>
         </message>
     </context>
+<context>
+    <name>ChatSidebar</name>
+    <message>
+        <source>Vibe 3D</source>
+        <translation>Vibe 3D</translation>
+    </message>
+</context>
+<context>
+    <name>PrepareContextMenus</name>
+    <message>
+        <source>Vibe 3D</source>
+        <translation>Vibe 3D</translation>
+    </message>
+</context>
+<context>
+    <name>Vibe3DDialog</name>
+    <message>
+        <source>Vibe 3D</source>
+        <translation>Vibe 3D</translation>
+    </message>
+</context>
 </TS>
 

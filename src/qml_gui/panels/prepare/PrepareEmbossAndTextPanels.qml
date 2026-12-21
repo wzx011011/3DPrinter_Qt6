@@ -190,7 +190,7 @@ Item {
                         if (Backend) Backend.postNotification(qsTr("浮雕完成：") + volumeName)
                     }
                     function onEmbossVolumeFailed(reason) {
-                        if (Backend) Backend.postError(qsTr("浮雕失败：") + reason, 2)
+                        if (Backend) Backend.postError(qsTr("浮雕失败：") + reason, Backend.notiWarning)
                     }
                 }
             }

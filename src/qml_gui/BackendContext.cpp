@@ -695,8 +695,8 @@ BackendContext::BackendContext(QObject *parent)
                 projectViewModel_->saveProject();
               if (autoSaveService_ && !projectViewModel_->isDirty())
                 autoSaveService_->removeSession();
-              postError(tr("项目已保存到: %1").arg(QFileInfo(filePath).fileName()),
-                        NotiSuccess);
+              postNotification(tr("项目已保存到: %1").arg(QFileInfo(filePath).fileName()),
+                               tr("项目已保存"), NotiSuccess);
             }
             else
             {
@@ -1382,19 +1382,18 @@ void BackendContext::setCurrentPage(int page)
 
 void BackendContext::requestSelectTab(int position)
 {
-  // 越界拒绝（对齐 Pitfall A3 — 防止 StackLayout currentIndex 越界破坏绑定）
-  // Use the final semantic tab value instead of a numeric bound.
   constexpr int kLastTab = static_cast<int>(TabPosition::tpPreferences);
   if (position < 0 || position > kLastTab) {
     qWarning("[Backend] requestSelectTab: invalid position %d (valid 0..%d)", position, kLastTab);
     return;
   }
-  // 先广播信号（对齐上游 wxQueueEvent 语义：消费者在 tab 实际切换前看到事件）
+  if (position == static_cast<int>(TabPosition::tpMultiDevice)
+      && !OWzx::uiSettings().value(QStringLiteral("enable_multi_machine"), false).toBool()) {
+    qWarning("[Backend] requestSelectTab: multi-device tab disabled by preference");
+    return;
+  }
   emit tabSelectRequested(position);
-  // 再切换页面（setCurrentPage 已含去重 + emit currentPageChanged）
   setCurrentPage(position);
-  // Phase 3: tab 联动 viewMode（对齐上游 Plater 在 Notebook 切 tab 时自动切 view3D/preview）
-  // tp3DEditor → View3D；tpPreview → Preview；其他 tab 不改 viewMode（切回 Plater 时维持上次视图）
   if (position == static_cast<int>(TabPosition::tp3DEditor))
     setCurrentViewMode(static_cast<int>(ViewMode::View3D));
   else if (position == static_cast<int>(TabPosition::tpPreview))

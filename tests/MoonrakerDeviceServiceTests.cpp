@@ -1,3 +1,4 @@
+#include "GenericKlipperStub.h"
 #include "core/services/LanErrorCodes.h"
 #include "core/services/MoonrakerDeviceService.h"
 
@@ -96,156 +97,6 @@ private:
     static int splitPos(const QByteArray &b) { return b.indexOf("\r\n\r\n"); }
     QTcpServer server_;
     QByteArray buffer_;
-};
-
-/// 通用 Klipper/Moonraker 打印机 stub（多品牌回退探测链路）：
-/// - GET  /info → 404（非创想机器，无该端点——触发 /server/info 回退）
-/// - GET  /server/info → klippy_state/hostname/moonraker_version
-/// - GET  /printer/objects/query → 打印中状态（温度/进度/层）
-/// - GET  /server/webcams/list → 两个摄像头（首个明确禁用——必须跳过）
-/// - GET  /server/files/list → gcodes 文件表
-/// - POST /server/files/upload → {"result":"ok"}；POST /printer/print/start
-///   及 pause/resume/cancel → {"result":"ok"}；均计数供端点断言。
-class GenericKlipperStub : public QObject
-{
-  Q_OBJECT
-public:
-    int serverInfoHits = 0;
-    int queryHits = 0;
-    int webcamsHits = 0;
-    int filesListHits = 0;
-    int uploadHits = 0;
-    int startHits = 0;
-    int pauseHits = 0;
-    int resumeHits = 0;
-    int cancelHits = 0;
-
-    bool start()
-    {
-        if (!server_.listen(QHostAddress::LocalHost))
-            return false;
-        connect(&server_, &QTcpServer::newConnection, this, [this]() {
-            QTcpSocket *socket = server_.nextPendingConnection();
-            // Keep partial requests with their connection. The server can
-            // disconnect pending sockets while destroying its children.
-            connect(socket, &QTcpSocket::readyRead, socket, [this, socket, buffer = QByteArray{}]() mutable {
-                buffer += socket->readAll();
-                const int split = buffer.indexOf("\r\n\r\n");
-                if (split == -1)
-                    return;
-                const QByteArray head = buffer.left(split + 4);
-                int contentLength = 0;
-                for (const QByteArray &line : head.split('\n')) {
-                    if (line.toLower().startsWith("content-length:"))
-                        contentLength = line.mid(15).trimmed().toInt();
-                }
-                const QByteArray body = buffer.mid(split + 4);
-                if (body.size() < contentLength)
-                    return; // 等剩余分片
-                const QString requestLine = QString::fromLatin1(
-                    buffer.left(buffer.indexOf("\r\n")));
-                const QString path = requestLine.section(' ', 1, 1);
-                buffer.clear();
-                Q_UNUSED(body); // multipart body 逐请求丢弃（端点命中计数为准）
-                handleRequest(socket, path);
-            });
-            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
-        });
-        return true;
-    }
-    int port() const { return server_.serverPort(); }
-
-private:
-    void respond(QTcpSocket *socket, const QByteArray &payload, int status = 200)
-    {
-        const QByteArray statusLine = status == 200
-            ? QByteArrayLiteral("HTTP/1.1 200 OK\r\n")
-            : QByteArrayLiteral("HTTP/1.1 404 Not Found\r\n");
-        socket->write(statusLine
-                      + QByteArrayLiteral("Content-Type: application/json\r\nContent-Length: ")
-                      + QByteArray::number(static_cast<qlonglong>(payload.size()))
-                      + QByteArrayLiteral("\r\nConnection: close\r\n\r\n")
-                      + payload);
-        socket->disconnectFromHost();
-    }
-
-    void handleRequest(QTcpSocket *socket, const QString &path)
-    {
-        if (path.startsWith(QStringLiteral("/info"))) {
-            // 非创想机器：404 → 服务端必须走 /server/info 回退
-            respond(socket, "{\"error\":\"not found\"}", 404);
-            return;
-        }
-        if (path.startsWith(QStringLiteral("/server/info"))) {
-            ++serverInfoHits;
-            respond(socket,
-                    "{\"result\":{\"klippy_state\":\"ready\","
-                    "\"hostname\":\"voron24\",\"moonraker_version\":\"v0.9.3\"}}");
-            return;
-        }
-        if (path.startsWith(QStringLiteral("/printer/objects/query"))) {
-            ++queryHits;
-            respond(socket,
-                    "{\"result\":{\"status\":{"
-                    "\"extruder\":{\"temperature\":205.3,\"target\":210.0},"
-                    // 60.0 exactly: MoonrakerDeviceService stores temperatures
-                    // with the long-standing int() truncation (70a2cb4f), so a
-                    // fractional bed value here would read back 59, not 60.
-                    // The fractional-input contract is covered by the nozzle
-                    // channel above (205.3 -> 205).
-                    "\"heater_bed\":{\"temperature\":60.0,\"target\":60.0},"
-                    "\"print_stats\":{\"filename\":\"benchy.gcode\","
-                    "\"state\":\"printing\",\"layer\":42,\"total_layer\":130},"
-                    "\"display_status\":{\"progress\":0.42}}}}");
-            return;
-        }
-        if (path.startsWith(QStringLiteral("/server/webcams/list"))) {
-            ++webcamsHits;
-            // 首个摄像头明确禁用 → 必须跳过，取第二个 enabled 条目。
-            respond(socket,
-                    "{\"result\":{\"webcams\":["
-                    "{\"name\":\"cam-off\",\"enabled\":false,"
-                    "\"stream_url\":\"/disabled?action=stream\"},"
-                    "{\"name\":\"cam-on\",\"enabled\":true,"
-                    "\"stream_url\":\"/webcam/?action=stream\"}]}}");
-            return;
-        }
-        if (path.startsWith(QStringLiteral("/server/files/list"))) {
-            ++filesListHits;
-            respond(socket,
-                    "{\"result\":{\"files\":[{\"name\":\"benchy.gcode\","
-                    "\"size\":2048,\"path\":\"gcodes/benchy.gcode\"}]}}");
-            return;
-        }
-        if (path.startsWith(QStringLiteral("/server/files/upload"))) {
-            ++uploadHits;
-            respond(socket, "{\"result\":\"ok\"}");
-            return;
-        }
-        if (path.startsWith(QStringLiteral("/printer/print/start"))) {
-            ++startHits;
-            respond(socket, "{\"result\":\"ok\"}");
-            return;
-        }
-        if (path.startsWith(QStringLiteral("/printer/print/pause"))) {
-            ++pauseHits;
-            respond(socket, "{\"result\":\"ok\"}");
-            return;
-        }
-        if (path.startsWith(QStringLiteral("/printer/print/resume"))) {
-            ++resumeHits;
-            respond(socket, "{\"result\":\"ok\"}");
-            return;
-        }
-        if (path.startsWith(QStringLiteral("/printer/print/cancel"))) {
-            ++cancelHits;
-            respond(socket, "{\"result\":\"ok\"}");
-            return;
-        }
-        respond(socket, "{\"result\":\"ok\"}");
-    }
-
-    QTcpServer server_;
 };
 
 class MoonrakerDeviceServiceTests : public QObject
@@ -667,6 +518,163 @@ private slots:
     QCOMPARE(svc.selectedDeviceAccessCode(), QString());
     QCOMPARE(svc.selectedDeviceMqttPort(), 0);
     QVERIFY(!svc.applyMqttReportPayload(report, 1));
+  }
+
+  void removedProbeCannotReplaceOrResurrectDevice()
+  {
+    GenericKlipperStub stub;
+    QVERIFY(stub.start());
+    MoonrakerDeviceService svc;
+    QVERIFY(svc.addManualDevice("Old", "127.0.0.1", {}, stub.port()));
+    svc.removeDevice(0);
+    QVERIFY(svc.addManualDevice("Replacement", "127.0.0.1", "12345678", 8883));
+    QTRY_COMPARE(stub.serverInfoHits, 1);
+    QTest::qWait(100);
+    QCOMPARE(svc.deviceCount(), 1);
+    QVERIFY(!svc.deviceAt(0).value("isMoonraker").toBool());
+    QVERIFY(!svc.deviceAt(0).value("online").toBool());
+  }
+
+  void selectedRowFollowsFilter()
+  {
+    MoonrakerDeviceService svc;
+    QVERIFY(svc.addManualDevice("A", "127.0.0.1", "12345678", 8883));
+    QVERIFY(svc.addManualDevice("B", "127.0.0.2", "12345678", 8883));
+    svc.selectDevice(1);
+    svc.setSearchText("127.0.0.2");
+    QCOMPARE(svc.selectedFilteredIndex(), 0);
+    QCOMPARE(QJsonDocument::fromJson(svc.deviceListJson().toUtf8()).array().size(), 2);
+    svc.renameDevice(svc.selectedFilteredIndex(), "Lab");
+    svc.setSearchText("127.0.0.1");
+    QCOMPARE(svc.selectedFilteredIndex(), -1);
+    svc.setSearchText({});
+    QCOMPARE(svc.selectedFilteredIndex(), 1);
+    QCOMPARE(svc.selectedDeviceName(), QString("Lab"));
+    QCOMPARE(svc.deviceAt(0).value("name").toString(), QString("A"));
+  }
+
+  void fileListFollowsSelection()
+  {
+    GenericKlipperStub stub;
+    stub.arrayFiles = true;
+    QVERIFY(stub.start());
+    MoonrakerDeviceService svc;
+    QVERIFY(svc.addManualDevice("Lab", "127.0.0.1", {}, stub.port()));
+    QVERIFY(svc.addManualDevice("Other", "127.0.0.2", "12345678", 8883));
+    svc.selectDevice(0);
+    QTRY_COMPARE(svc.selectedDeviceStatus(), QString("printing"));
+    QSignalSpy files(&svc, &MoonrakerDeviceService::deviceFilesReady);
+    svc.requestDeviceFiles();
+    svc.selectDevice(1);
+    QTRY_COMPARE(stub.filesListHits, 1);
+    svc.selectDevice(0);
+    svc.requestDeviceFiles();
+    QTRY_COMPARE(stub.filesListHits, 2);
+    QTRY_COMPARE(files.count(), 1);
+    const QVariantList rows = files.first().first().toList();
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows.first().toMap().value("name").toString(), QString("jobs/part.gcode"));
+  }
+
+  void statusOwnsConnectivity()
+  {
+    GenericKlipperStub stub;
+    QVERIFY(stub.start());
+    stub.holdWebcam = true;
+    MoonrakerDeviceService svc;
+    QVERIFY(svc.addManualDevice("Lab", "127.0.0.1", {}, stub.port()));
+    svc.selectDevice(0);
+    QTRY_COMPARE(svc.selectedDeviceStatus(), QString("printing"));
+    QTRY_VERIFY(stub.webcam);
+    stub.failWebcam();
+    QTest::qWait(80);
+    QTRY_VERIFY(!stub.webcam);
+    QCoreApplication::processEvents();
+    QVERIFY(svc.selectedDeviceOnline());
+    QCOMPARE(svc.selectedDeviceStatus(), QString("printing"));
+    stub.invalidStatus = true;
+    svc.refresh();
+    svc.refresh();
+    QTRY_COMPARE(svc.selectedDeviceStatus(), QString("offline"));
+    QCOMPARE(stub.queryHits, 2);
+    stub.invalidStatus = false;
+    svc.refresh();
+    QTRY_COMPARE(svc.selectedDeviceStatus(), QString("printing"));
+    svc.refresh();
+    svc.disconnectDevice(0);
+    svc.refresh();
+    QTRY_COMPARE(stub.queryHits, 4);
+    QTest::qWait(100);
+    QVERIFY(!svc.selectedDeviceOnline());
+    svc.connectDevice(0);
+    QTRY_COMPARE(svc.selectedDeviceStatus(), QString("printing"));
+  }
+
+  /// Honest manual-add error reasons + offline transition on failed probe/poll.
+  void manualAddErrorReasonsAndOfflineDrop()
+  {
+    MoonrakerDeviceService svc;
+    svc.setProbeHttpsDisabled(true);
+
+    // 1) Empty IP reports an IP error (not a hardcoded "empty name" error).
+    QVERIFY(!svc.addManualDevice(QStringLiteral("Voron"), QString(), QString(), 7125));
+    QVERIFY(svc.lastAddDeviceError().contains(QStringLiteral("IP")));
+
+    // 2) Live Moonraker stub comes online via /server/info + poll, then drops
+    //    honestly to offline once the stub stops responding.
+    QTcpServer stub;
+    QVERIFY(stub.listen(QHostAddress::LocalHost, 0));
+    connect(&stub, &QTcpServer::newConnection, &stub, [&stub]() {
+      while (QTcpSocket *sock = stub.nextPendingConnection()) {
+        connect(sock, &QTcpSocket::readyRead, sock, [sock]() {
+          const QByteArray req = sock->readAll();
+          QByteArray body;
+          if (req.contains("/server/info")) {
+            body = R"({"result":{"klippy_state":"ready","moonraker_version":"v0.9.0","hostname":"voron-test"}})";
+          } else {
+            body = R"({"result":{"status":{"print_stats":{"state":"standby","filename":""},"extruder":{"temperature":24,"target":0},"heater_bed":{"temperature":23,"target":0},"display_status":{"progress":0}}}})";
+          }
+          const QByteArray resp =
+              "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+              + QByteArray::number(body.size())
+              + "\r\nConnection: close\r\n\r\n" + body;
+          sock->write(resp);
+          sock->flush();
+          sock->disconnectFromHost();
+        });
+        connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+      }
+    });
+
+    QVERIFY(svc.addManualDevice(QStringLiteral("Voron"), QStringLiteral("127.0.0.1"),
+                                QString(), int(stub.serverPort())));
+    QCOMPARE(svc.lastAddDeviceError(), QString());
+
+    // Duplicate IP returns false and includes the duplicate IP in lastAddDeviceError.
+    QVERIFY(!svc.addManualDevice(QStringLiteral("Voron 2"), QStringLiteral("127.0.0.1"),
+                                 QString(), int(stub.serverPort())));
+    QVERIFY(svc.lastAddDeviceError().contains(QStringLiteral("127.0.0.1")));
+
+    svc.selectDevice(0);
+    QTRY_COMPARE_WITH_TIMEOUT(svc.selectedDeviceOnline(), true, 4000);
+    QCOMPARE(svc.selectedDeviceStatus(), QStringLiteral("idle"));
+
+    // Close the stub and refresh -> poll failure must honestly flip online=false / status=offline.
+    stub.close();
+    svc.refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(svc.selectedDeviceOnline(), false, 4000);
+    QCOMPARE(svc.selectedDeviceStatus(), QStringLiteral("offline"));
+
+    // Unreachable port manual-add transitions cleanly from "connecting" to "offline".
+    QTcpServer closedPort;
+    QVERIFY(closedPort.listen(QHostAddress::LocalHost, 0));
+    const int deadPort = int(closedPort.serverPort());
+    closedPort.close();
+    QVERIFY(svc.addManualDevice(QStringLiteral("OfflineBox"), QStringLiteral("127.0.0.2"),
+                                QString(), deadPort));
+    svc.selectDevice(1);
+    QTRY_COMPARE_WITH_TIMEOUT(svc.selectedDeviceStatus(), QStringLiteral("offline"), 4000);
+    QCOMPARE(svc.selectedDeviceOnline(), false);
   }
 };
 

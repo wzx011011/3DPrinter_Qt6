@@ -112,6 +112,7 @@ class ConfigViewModel final : public QObject
   // stateChanged instead of pinning the Q_INVOKABLE call result.
   Q_PROPERTY(QObject *mixedEditor READ mixedEditor CONSTANT)
   Q_PROPERTY(QVariantList mixedFilamentSlotList READ mixedFilamentSlots NOTIFY stateChanged)
+  Q_PROPERTY(QStringList filamentSlotPresetNames READ filamentSlotPresetNames NOTIFY stateChanged)
   Q_PROPERTY(int filamentSlotTotal READ filamentSlotCount NOTIFY stateChanged)
   Q_PROPERTY(int physicalFilamentSlotCount READ physicalFilamentSlotCount NOTIFY stateChanged)
   // Settings visibility mode, app-wide like upstream app_config "user_mode"
@@ -299,6 +300,7 @@ public:
   /// Change Filament menu model must follow (filaments_count semantics).
   Q_INVOKABLE int filamentSlotCount() const;
   Q_INVOKABLE QString filamentPresetForSlot(int slot) const;
+  QStringList filamentSlotPresetNames() const;
   Q_INVOKABLE bool requestFilamentPresetForSlot(int slot, const QString &name);
   struct FilamentSlots {
     QString primaryPreset;

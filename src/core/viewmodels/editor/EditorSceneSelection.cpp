@@ -1,4 +1,5 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
+#include "core/services/VibePartEdit.h"
 
 using namespace OWzx::EditorInternal;
 
@@ -499,6 +500,15 @@ int EditorViewModel::synchronizeViewportContext(int targetKind,
     m_contextMenuFamily = ContextMenuPlate;
     refreshMeshCacheAndFitHint();
   } else if (target == ViewportContextTarget::Empty) {
+    // Upstream GLCanvas3D.cpp:5579-5583 calls deselect_all() on empty right-click
+    // ONLY in CanvasView3D before posting EVT_GLCANVAS_RIGHT_CLICK, so
+    // Plater::on_right_click (Plater.cpp:14218-14223) clears selection and shows
+    // default_menu on Prepare, while assemble_view preserves non-empty selection
+    // and suppresses the menu.
+    if (m_activeCanvasType == 2 && !m_selectedSourceIndices.isEmpty()) {
+      emit stateChanged();
+      return int(ContextMenuNone);
+    }
     m_selectedSourceIndices.clear();
     m_selectedInstanceKeysSet.clear();
     m_primaryInstanceIndex = -1;
@@ -568,6 +578,19 @@ bool EditorViewModel::contextActionAvailable(const QString &action) const
     return m_contextMenuFamily == ContextMenuText;
   if (normalized == QStringLiteral("svgEdit"))
     return m_contextMenuFamily == ContextMenuSvg;
+  if (normalized == QStringLiteral("vibe3D")) {
+    if (!hasObject || !projectService_)
+      return false;
+    const int obj = m_contextSourceObjectIndex;
+    if (hasPart)
+      return OWzx::editablePart(projectService_, obj, m_contextVolumeIndex);
+    const int volCount = projectService_->objectVolumeCount(obj);
+    for (int v = 0; v < volCount; ++v) {
+      if (OWzx::editablePart(projectService_, obj, v))
+        return true;
+    }
+    return false;
+  }
   if (normalized == QStringLiteral("addPrimitive"))
     return projectService_->currentPlateIndex() >= 0;
   // P16.3: menu wiring for the existing two-object boolean backend; the

@@ -643,7 +643,8 @@ CxDialog {
         property var printers: []
         modal: true
         dim: true
-        anchors.centerIn: parent
+        parent: Overlay.overlay
+        anchors.centerIn: Overlay.overlay
         width: 320
         height: Math.min(320, discoveryBody.implicitHeight + 2 * Theme.spacingXL)
         padding: Theme.spacingXL
@@ -725,7 +726,8 @@ CxDialog {
         property string message: ""
         modal: true
         dim: true
-        anchors.centerIn: parent
+        parent: Overlay.overlay
+        anchors.centerIn: Overlay.overlay
         width: 320
         padding: Theme.spacingXL
         background: Rectangle {
@@ -791,7 +793,8 @@ CxDialog {
         id: logoutConfirm
         modal: true
         dim: true
-        anchors.centerIn: parent
+        parent: Overlay.overlay
+        anchors.centerIn: Overlay.overlay
         width: 320
         padding: Theme.spacingXL
         background: Rectangle {

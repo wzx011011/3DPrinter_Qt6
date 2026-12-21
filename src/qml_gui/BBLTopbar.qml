@@ -115,8 +115,9 @@ Item {
     // Upstream gates the Multi-device tab on app_config
     // enable_multi_machine (default OFF, MainFrame.cpp:1330 — the default
     // experience shows the Device tab only; our screenshot reference agrees).
-    // Toggle: PreferencesDialog 通用 page. The page itself stays reachable
-    // (deep link --open-page multi-device), mirroring upstream.
+    // Toggle: PreferencesDialog 通用 page. When disabled,
+    // BackendContext::requestSelectTab rejects tpMultiDevice and Ctrl+Tab /
+    // CommandPalette omit it (single source of truth).
     // (raw QVariant bool/string compare: QML unwraps QVariant to JS
     // primitives, which have no .toBool(); the Connections handler below
     // re-reads on settingChanged so the strip updates without a restart)
@@ -176,16 +177,45 @@ Item {
             root.activeViewport.selectView(direction)
     }
 
+    readonly property bool viewMenuEnabled: Backend.currentPage === Backend.tp3DEditor
+                                            || Backend.currentPage === Backend.tpPreview
+
+    // MD6: single canonical calibration model shared by calibMenuPopup,
+    // macOS MenuBar, and topMenu Calibration submenu.
+    readonly property var calibEntries: [
+        { label: qsTr("温度塔 (Temperature)"), calibId: "temp_tower", separatorBefore: false },
+        { label: qsTr("最大流量 (Max flowrate)"), calibId: "max_volumetric_speed", separatorBefore: false },
+        { label: qsTr("压力前进 (Pressure advance)"), calibId: "pa_tower", separatorBefore: false },
+        { label: qsTr("流量比 (Flow ratio)"), calibId: "flow_rate", separatorBefore: false },
+        { label: qsTr("回抽 (Retraction)"), calibId: "retraction_tune", separatorBefore: false },
+        { label: qsTr("转角 (Cornering)"), calibId: "cornering", separatorBefore: false },
+        { label: qsTr("输入整形频率 (Input Shaping Frequency)"), calibId: "input_shaping_freq", separatorBefore: false },
+        { label: qsTr("输入整形阻尼 (Input Shaping Damping)"), calibId: "input_shaping_damp", separatorBefore: false },
+        { label: qsTr("VFA"), calibId: "vfa_tower", separatorBefore: false },
+        { label: qsTr("校准指南 (Calibration Guide)"), calibId: "", separatorBefore: false },
+        // 我们的超集条目（上游菜单没有，校准中心有）
+        { label: qsTr("流道动力学 (Flow Dynamics)"), calibId: "flow_dynamics", separatorBefore: true },
+        { label: qsTr("PA 图样 (PA Pattern)"), calibId: "pa_pattern", separatorBefore: false },
+        { label: qsTr("床网校准 (Bed Leveling)"), calibId: "bed_leveling", separatorBefore: false }
+    ]
+
+    function openCalibrationEntry(calibId) {
+        if (calibId !== "" && Backend.calibrationViewModel)
+            Backend.calibrationViewModel.selectItemById(calibId)
+        root.calibrationRequested()
+    }
+
     implicitHeight: 70
 
     // macOS 系统菜单栏（TOPBAR-07）：仅 macOS 激活，Windows/Linux 保持 inactive。
-    // UI-review-helium P1: the menu tree used to stop at a trimmed
-    // File/Edit/Help set with no view/calibration/tools/preferences entries —
-    // far below the in-window menus' capability. It now mirrors the same
-    // signal surface the CxMenu tree dispatches to.
+    // MD5: keep visible: true (Qt 6.12 requires isVisible() for the native
+    // macOS menu bar) while disabling pointer input on the hidden in-window
+    // MenuBarItems via enabled: false.
     Loader {
         id: macOSMenuBarLoader
+        objectName: "macOSMenuBarLoader"
         active: Qt.platform.os === "osx"
+        enabled: false
         anchors.fill: parent
         sourceComponent: MenuBar {
             Menu {
@@ -193,19 +223,24 @@ Item {
                 MenuItem { text: qsTr("新建项目"); onTriggered: root.newProjectRequested() }
                 MenuItem { text: qsTr("打开项目..."); onTriggered: root.openProjectRequested("") }
                 Menu {
-                    title: qsTr("导入")
-                    MenuItem { enabled: Backend.canImport; text: qsTr("导入 STL"); onTriggered: root.importModelRequested(qsTr("STL 文件 (*.stl)")) }
-                    MenuItem { enabled: Backend.canImport; text: qsTr("导入 3MF"); onTriggered: root.importModelRequested(qsTr("3MF 文件 (*.3mf)")) }
-                    MenuItem { enabled: Backend.canImport; text: qsTr("导入 STEP"); onTriggered: root.importModelRequested(qsTr("STEP 文件 (*.step *.stp)")) }
-                    MenuItem { enabled: Backend.canImport; text: qsTr("导入压缩包..."); onTriggered: root.importZipRequested() }
-                    MenuItem { text: qsTr("导入配置..."); onTriggered: root.importConfigsRequested() }
-                }
-                Menu {
-                    title: qsTr("导出")
-                    MenuItem { enabled: Backend.canExport; text: qsTr("导出 G-code"); onTriggered: root.exportGcodeRequested() }
-                    MenuItem { enabled: Backend.editorViewModel && Backend.editorViewModel.canExportGCode; text: qsTr("导出切片文件..."); onTriggered: root.exportSlicedFileRequested() }
-                    MenuItem { enabled: Backend.canExport; text: qsTr("导出项目 (.3mf)..."); onTriggered: root.exportProjectRequested() }
-                    MenuItem { enabled: Backend.canSave && !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0; text: qsTr("导出模型"); onTriggered: root.exportModelRequested() }
+                    id: macRecentMenu
+                    title: qsTr("最近文件")
+                    Instantiator {
+                        model: Backend.projectViewModel ? Backend.projectViewModel.recentProjects : []
+                        delegate: MenuItem {
+                            required property string modelData
+                            text: modelData
+                            onTriggered: root.openProjectRequested(modelData)
+                        }
+                        onObjectAdded: (index, object) => macRecentMenu.insertItem(index, object)
+                        onObjectRemoved: (index, object) => macRecentMenu.removeItem(object)
+                    }
+                    MenuSeparator {}
+                    MenuItem {
+                        text: qsTr("清空最近文件")
+                        enabled: Backend.projectViewModel && Backend.projectViewModel.recentProjects.length > 0
+                        onTriggered: Backend.projectViewModel && Backend.projectViewModel.clearRecentProjects()
+                    }
                 }
                 MenuSeparator {}
                 MenuItem {
@@ -216,6 +251,39 @@ Item {
                     onTriggered: if (Backend.canSave && !Backend.topbarSaveProject()) root.saveAsRequested()
                 }
                 MenuItem { text: qsTr("项目另存为..."); onTriggered: root.saveAsRequested() }
+                MenuSeparator {}
+                Menu {
+                    title: qsTr("导入")
+                    MenuItem { enabled: Backend.canImport; text: qsTr("导入 3MF"); onTriggered: root.importModelRequested(qsTr("3MF 文件 (*.3mf)")) }
+                    MenuItem { enabled: Backend.canImport; text: qsTr("导入 STL"); onTriggered: root.importModelRequested(qsTr("STL 文件 (*.stl)")) }
+                    MenuItem { enabled: Backend.canImport; text: qsTr("导入 OBJ"); onTriggered: root.importModelRequested(qsTr("OBJ 文件 (*.obj)")) }
+                    MenuItem { enabled: Backend.canImport; text: qsTr("导入 STEP"); onTriggered: root.importModelRequested(qsTr("STEP 文件 (*.step *.stp)")) }
+                    MenuItem { enabled: Backend.canImport; text: qsTr("导入 AMF"); onTriggered: root.importModelRequested(qsTr("AMF 文件 (*.amf)")) }
+                    MenuItem { enabled: Backend.canImport; text: qsTr("导入压缩包..."); onTriggered: root.importZipRequested() }
+                    MenuItem { text: qsTr("导入配置..."); onTriggered: root.importConfigsRequested() }
+                }
+                Menu {
+                    title: qsTr("导出")
+                    MenuItem { enabled: Backend.canExport; text: qsTr("导出 G-code"); onTriggered: root.exportGcodeRequested() }
+                    MenuItem { enabled: Backend.editorViewModel && Backend.editorViewModel.canExportGCode; text: qsTr("导出切片文件..."); onTriggered: root.exportSlicedFileRequested() }
+                    MenuItem { enabled: Backend.canExport; text: qsTr("导出各盘 G-code 到文件夹"); onTriggered: root.exportAllGcodeRequested() }
+                    MenuItem { enabled: Backend.canExport; text: qsTr("导出全部盘切片文件 (.gcode.3mf)"); onTriggered: root.exportAllGcode3mfRequested() }
+                    MenuItem { enabled: Backend.canSave && !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0; text: qsTr("导出项目 3MF..."); onTriggered: root.exportProject3mfRequested() }
+                    MenuItem { enabled: Backend.canSave && !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0; text: qsTr("导出模型"); onTriggered: root.exportModelRequested() }
+                    MenuItem { enabled: !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0; text: qsTr("全部对象导出为 STL..."); onTriggered: root.exportStlsRequested() }
+                    MenuItem { enabled: !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0; text: qsTr("全部对象导出为单个 DRC..."); onTriggered: root.exportOneDrcRequested() }
+                    MenuItem { enabled: !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0; text: qsTr("全部对象导出为多个 DRC..."); onTriggered: root.exportDrcsRequested() }
+                    MenuItem {
+                        enabled: Backend.currentViewMode === Backend.vmPreview
+                                 && !!Backend.previewViewModel
+                                 && Backend.previewViewModel.canExportToolpathsObj
+                                 && !Backend.previewViewModel.toolpathsExportRunning
+                        text: qsTr("导出轨迹 OBJ...")
+                        onTriggered: root.exportToolpathsObjRequested()
+                    }
+                    MenuSeparator {}
+                    MenuItem { text: qsTr("导出预设包..."); onTriggered: Backend.showExportPresetBundleDialog() }
+                }
                 MenuSeparator {}
                 MenuItem { text: qsTr("偏好设置..."); onTriggered: root.preferencesRequested() }
                 MenuSeparator {}
@@ -235,38 +303,48 @@ Item {
                 }
                 MenuSeparator {}
                 // MENU-EDIT-EXPAND (upstream MainFrame.cpp:2400-2467).
-                MenuItem { text: qsTr("剪切"); onTriggered: root.editCutRequested() }
-                MenuItem { text: qsTr("复制"); onTriggered: root.editCopyRequested() }
-                MenuItem { text: qsTr("粘贴"); onTriggered: root.editPasteRequested() }
-                MenuItem { text: qsTr("删除选中"); onTriggered: root.editDeleteRequested() }
-                MenuItem { text: qsTr("删除全部"); onTriggered: root.deleteAllRequested() }
-                MenuItem { text: qsTr("克隆选中"); onTriggered: root.editCloneRequested() }
-                MenuItem { text: qsTr("克隆当前平板"); onTriggered: root.editDuplicatePlateRequested() }
+                MenuItem { text: qsTr("剪切"); enabled: Backend.editorViewModel && Backend.editorViewModel.hasSelection; onTriggered: root.editCutRequested() }
+                MenuItem { text: qsTr("复制"); enabled: Backend.editorViewModel && Backend.editorViewModel.hasSelection; onTriggered: root.editCopyRequested() }
+                MenuItem { text: qsTr("粘贴"); enabled: Backend.editorViewModel && Backend.editorViewModel.hasClipboardContent; onTriggered: root.editPasteRequested() }
+                MenuItem { text: qsTr("克隆选中"); enabled: Backend.editorViewModel && Backend.editorViewModel.hasSelection; onTriggered: root.editCloneRequested() }
+                MenuItem { text: qsTr("克隆当前平板"); enabled: Backend.editorViewModel && Backend.editorViewModel.modelCount > 0; onTriggered: root.editDuplicatePlateRequested() }
+                MenuSeparator {}
+                MenuItem { text: qsTr("删除选中"); enabled: Backend.editorViewModel && Backend.editorViewModel.hasSelection; onTriggered: root.editDeleteRequested() }
+                MenuItem { text: qsTr("全部删除"); enabled: Backend.editorViewModel && Backend.editorViewModel.modelCount > 0; onTriggered: root.deleteAllRequested() }
+                MenuItem { text: qsTr("全选"); onTriggered: if (Backend.editorViewModel) Backend.editorViewModel.selectAllVisibleObjects() }
+                MenuItem { text: qsTr("取消选择"); onTriggered: if (Backend.editorViewModel) Backend.editorViewModel.clearObjectSelection() }
             }
             // Phase 237 (VIEW-01) parity: the same camera presets / projection
             // / toggles the in-window View menu carries (MainFrame.cpp:2213-
             // 2235 + :2601-2638), routed through the shared active-viewport
-            // helper.
+            // helper and gates.
             Menu {
                 title: qsTr("视图")
-                MenuItem { text: qsTr("默认视图"); onTriggered: root.selectViewOnActiveViewport("default") }
-                MenuItem { text: qsTr("平板视图"); onTriggered: root.selectViewOnActiveViewport("plate") }
-                MenuItem { text: qsTr("顶部视图"); onTriggered: root.selectViewOnActiveViewport("top") }
-                MenuItem { text: qsTr("底部视图"); onTriggered: root.selectViewOnActiveViewport("bottom") }
-                MenuItem { text: qsTr("前部视图"); onTriggered: root.selectViewOnActiveViewport("front") }
-                MenuItem { text: qsTr("后部视图"); onTriggered: root.selectViewOnActiveViewport("rear") }
-                MenuItem { text: qsTr("左侧视图"); onTriggered: root.selectViewOnActiveViewport("left") }
-                MenuItem { text: qsTr("右侧视图"); onTriggered: root.selectViewOnActiveViewport("right") }
+                MenuItem { text: qsTr("默认视图"); enabled: root.viewMenuEnabled && root.activeViewport !== null; onTriggered: root.selectViewOnActiveViewport("default") }
+                MenuItem { text: qsTr("平板视图"); enabled: root.viewMenuEnabled && root.activeViewport !== null; onTriggered: root.selectViewOnActiveViewport("plate") }
+                MenuItem { text: qsTr("顶部视图"); enabled: root.viewMenuEnabled && root.activeViewport !== null; onTriggered: root.selectViewOnActiveViewport("top") }
+                MenuItem { text: qsTr("底部视图"); enabled: root.viewMenuEnabled && root.activeViewport !== null; onTriggered: root.selectViewOnActiveViewport("bottom") }
+                MenuItem { text: qsTr("前部视图"); enabled: root.viewMenuEnabled && root.activeViewport !== null; onTriggered: root.selectViewOnActiveViewport("front") }
+                MenuItem { text: qsTr("后部视图"); enabled: root.viewMenuEnabled && root.activeViewport !== null; onTriggered: root.selectViewOnActiveViewport("rear") }
+                MenuItem { text: qsTr("左侧视图"); enabled: root.viewMenuEnabled && root.activeViewport !== null; onTriggered: root.selectViewOnActiveViewport("left") }
+                MenuItem { text: qsTr("右侧视图"); enabled: root.viewMenuEnabled && root.activeViewport !== null; onTriggered: root.selectViewOnActiveViewport("right") }
                 MenuSeparator {}
-                MenuItem { text: qsTr("重置视图"); onTriggered: if (root.preparePageRef) root.preparePageRef.applyFitHintIfReady() }
-                MenuItem { text: qsTr("重置窗口布局"); onTriggered: Backend.resetWindowLayout() }
+                MenuItem { text: qsTr("重置视图"); enabled: root.preparePageRef !== null; onTriggered: if (root.preparePageRef) root.preparePageRef.applyFitHintIfReady() }
+                MenuItem { text: qsTr("重置窗口布局"); enabled: root.viewMenuEnabled; onTriggered: Backend.resetWindowLayout() }
+                MenuItem {
+                    text: (root.activeViewport && root.activeViewport.showSelectedOutline ? "✓ " : "") + qsTr("显示选中对象轮廓")
+                    enabled: root.viewMenuEnabled && root.activeViewport !== null
+                    onTriggered: if (root.activeViewport) root.activeViewport.showSelectedOutline = !root.activeViewport.showSelectedOutline
+                }
                 MenuSeparator {}
                 MenuItem {
                     text: qsTr("使用透视投影")
+                    enabled: root.viewMenuEnabled && root.activeViewport !== null
                     onTriggered: if (root.activeViewport) root.activeViewport.orthographicCamera = false
                 }
                 MenuItem {
                     text: qsTr("使用正交投影")
+                    enabled: root.viewMenuEnabled && root.activeViewport !== null
                     onTriggered: if (root.activeViewport) root.activeViewport.orthographicCamera = true
                 }
                 MenuSeparator {}
@@ -279,7 +357,7 @@ Item {
                 }
                 MenuItem {
                     text: qsTr("显示 3D 导航器")
-                    enabled: Backend.settingsViewModel !== null
+                    enabled: root.viewMenuEnabled && Backend.settingsViewModel !== null
                     onTriggered: if (Backend.settingsViewModel)
                         Backend.settingsViewModel.setShow3DNavigator(!Backend.settingsViewModel.show3DNavigator)
                 }
@@ -290,17 +368,22 @@ Item {
                     onTriggered: Backend.requestChangeViewMode(Backend.vmAssembleView)
                 }
             }
-            // Same calibration surface as the topbar calib popup (upstream
-            // BBLTopbar::GetCalibMenu entries).
+            // MD6: unified calibration entries shared with calibMenuPopup & topMenu.
             Menu {
+                id: macCalibMenu
                 title: qsTr("校准")
                 MenuItem { text: qsTr("校准中心"); onTriggered: root.calibrationRequested() }
                 MenuSeparator {}
-                MenuItem { text: qsTr("温度塔 (Temperature)"); onTriggered: { Backend.calibrationViewModel.selectItemById("temp_tower"); root.calibrationRequested() } }
-                MenuItem { text: qsTr("最大流量 (Max flowrate)"); onTriggered: { Backend.calibrationViewModel.selectItemById("max_volumetric_speed"); root.calibrationRequested() } }
-                MenuItem { text: qsTr("压力前进 (Pressure advance)"); onTriggered: { Backend.calibrationViewModel.selectItemById("pa_tower"); root.calibrationRequested() } }
-                MenuItem { text: qsTr("流量比 (Flow ratio)"); onTriggered: { Backend.calibrationViewModel.selectItemById("flow_rate"); root.calibrationRequested() } }
-                MenuItem { text: qsTr("回抽 (Retraction)"); onTriggered: { Backend.calibrationViewModel.selectItemById("retraction_tune"); root.calibrationRequested() } }
+                Instantiator {
+                    model: root.calibEntries
+                    delegate: MenuItem {
+                        required property var modelData
+                        text: modelData.label
+                        onTriggered: root.openCalibrationEntry(modelData.calibId)
+                    }
+                    onObjectAdded: (index, object) => macCalibMenu.insertItem(2 + index, object)
+                    onObjectRemoved: (index, object) => macCalibMenu.removeItem(object)
+                }
             }
             // Phase 236 tool dialogs (same entries as the in-window 工具 menu).
             Menu {
@@ -356,7 +439,6 @@ Item {
             onPressed: (mouse) => {
                 if (mouse.button === Qt.LeftButton)
                     root.titleBarDragStarted()
-                mouse.accepted = false
             }
             onDoubleClicked: root.titleBarDoubleClicked()
         }
@@ -638,25 +720,27 @@ Item {
                         width: parent.width
                         spacing: 2
 
-                        CalibMenuRow { label: qsTr("温度塔 (Temperature)") ; calibId: "temp_tower" }
-                        CalibMenuRow { label: qsTr("最大流量 (Max flowrate)") ; calibId: "max_volumetric_speed" }
-                        CalibMenuRow { label: qsTr("压力前进 (Pressure advance)") ; calibId: "pa_tower" }
-                        CalibMenuRow { label: qsTr("流量比 (Flow ratio)") ; calibId: "flow_rate" }
-                        CalibMenuRow { label: qsTr("回抽 (Retraction)") ; calibId: "retraction_tune" }
-                        // Upstream menu (MainWindow.cpp:3712-3729): the Cornering
-                        // entry plus an Input Shaping submenu (Frequency /
-                        // Damping-zeta factor). This popup is a flat list and
-                        // stays flat.
-                        CalibMenuRow { label: qsTr("转角 (Cornering)") ; calibId: "cornering" }
-                        CalibMenuRow { label: qsTr("输入整形频率 (Input Shaping Frequency)") ; calibId: "input_shaping_freq" }
-                        CalibMenuRow { label: qsTr("输入整形阻尼 (Input Shaping Damping)") ; calibId: "input_shaping_damp" }
-                        CalibMenuRow { label: qsTr("VFA") ; calibId: "vfa_tower" }
-                        CalibMenuRow { label: qsTr("校准指南 (Calibration Guide)") ; calibId: "" }
-                        Rectangle { width: parent.width - 2 * Theme.spacingSM; height: 1; anchors.horizontalCenter: parent.horizontalCenter; color: Theme.borderSubtle }
-                        // 我们的超集条目（上游菜单没有，校准中心有）
-                        CalibMenuRow { label: qsTr("流道动力学 (Flow Dynamics)") ; calibId: "flow_dynamics" }
-                        CalibMenuRow { label: qsTr("PA 图样 (PA Pattern)") ; calibId: "pa_pattern" }
-                        CalibMenuRow { label: qsTr("床网校准 (Bed Leveling)") ; calibId: "bed_leveling" }
+                        Repeater {
+                            model: root.calibEntries
+                            delegate: Column {
+                                required property var modelData
+                                width: parent ? parent.width : 0
+                                spacing: 2
+
+                                Rectangle {
+                                    visible: modelData.separatorBefore
+                                    width: parent.width - 2 * Theme.spacingSM
+                                    height: 1
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    color: Theme.borderSubtle
+                                }
+
+                                CalibMenuRow {
+                                    label: modelData.label
+                                    calibId: modelData.calibId
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -690,64 +774,7 @@ Item {
             // Stretch spacer
             Item { Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumWidth: 20 }
 
-            // ── RIGHT GROUP: side_tools + CenteredTitle + Bell + 窗口控制 ──
-
-            // side_tools 容器 (ARCH-04 — 对齐上游 Notebook.cpp:45-55)
-            RowLayout {
-                id: sideTools
-                Layout.alignment: Qt.AlignVCenter
-                visible: false
-                spacing: Theme.spacingXXS
-
-                // Slice 下拉 (复用 main.qml sliceTopMenu 语义) — Phase 51 SHELL-03: canSlice gate
-                CxIconButton {
-                    cxStyle: CxIconButton.Style.Chrome
-                    buttonSize: 30
-                    iconSize: 16
-                    iconSource: "qrc:/qml/assets/icons/layers.svg"
-                    toolTipText: qsTr("切片")
-                    enabled: Backend.canSlice
-                    onClicked: root.sliceRequested()
-                }
-
-                // Print 下拉
-                CxIconButton {
-                    cxStyle: CxIconButton.Style.Chrome
-                    buttonSize: 30
-                    iconSize: 16
-                    iconSource: "qrc:/qml/assets/icons/printer.svg"
-                    toolTipText: qsTr("打印")
-                    onClicked: root.printRequested()
-                }
-
-                // Phase 110 (FMAP-03): FilamentGroupPopup trigger. Opens the
-                // CxPopup-based 3-mode selector (AutoForFlush / AutoForMatch /
-                // Manual). fmmDefault is the per-plate inherit-sentinel and is
-                // NOT surfaced as a 4th radio (anti-feature per FEATURES.md).
-                // U02: gated on multiNozzleConfigured like the upstream
-                // should_pop_up() hover gate (FilamentGroupPopup.cpp:16-23 /
-                // :270 — single-nozzle printers never pop the group popup).
-                CxIconButton {
-                    id: filamentGroupButton
-                    cxStyle: CxIconButton.Style.Chrome
-                    buttonSize: 30
-                    iconSize: 16
-                    iconSource: "qrc:/qml/assets/icons/box.svg"
-                    toolTipText: qsTr("Filament Group")
-                    enabled: Backend.editorViewModel != null
-                             && Backend.editorViewModel.multiNozzleConfigured
-                    onClicked: {
-                        // U02: anchor the popup to this trigger button
-                        // (upstream MainFrame.cpp:1969-1973 positions the
-                        // popup off the slice button): x ≈ button x - 228,
-                        // y = button bottom edge + 8.
-                        const p = filamentGroupButton.mapToItem(Overlay.overlay, 0, 0)
-                        filamentGroupPopup.x = Math.max(8, p.x - 228)
-                        filamentGroupPopup.y = p.y + filamentGroupButton.height + 8
-                        filamentGroupPopup.openForCurrentPlate()
-                    }
-                }
-            }
+            // ── RIGHT GROUP: CenteredTitle + Bell + 窗口控制 ──
 
             // Symmetric right-side spacer balances the left spacer so
             // projectTitleLabel centers cleanly in the title bar instead of
@@ -994,6 +1021,7 @@ Item {
                     objectName: "prepareSliceButton"
                     Layout.minimumWidth: Math.ceil(implicitWidth)
                     property string toolTipText: Backend.editorViewModel ? Backend.editorViewModel.sliceActionHint : qsTr("后端不可用")
+                    readonly property bool multiNozzle: Boolean(Backend.editorViewModel && Backend.editorViewModel.multiNozzleConfigured)
                     Layout.alignment: Qt.AlignVCenter
                     implicitWidth: sliceGroupRow.implicitWidth
                     implicitHeight: 24
@@ -1003,9 +1031,32 @@ Item {
                     // Theme.surfaceDeep flipped WHITE in light mode — white
                     // boxes on the dark bar (2026-10-26 user catch).
                     color: root.groupBackingColor
-                    ToolTip.visible: slicePill.hovered && prepareSliceButton.toolTipText.length > 0
+                    // PP2-4: suppress tooltip while multiNozzleConfigured so it
+                    // does not collide with the hover FilamentGroupPopup.
+                    ToolTip.visible: slicePill.hovered && !prepareSliceButton.multiNozzle && prepareSliceButton.toolTipText.length > 0
                     ToolTip.text: prepareSliceButton.toolTipText
                     ToolTip.delay: 400
+
+                    // PP2-4: hover trigger for FilamentGroupPopup matching upstream
+                    // MainFrame.cpp:2382-2389 (only on multi-nozzle printers when
+                    // the slice split menu is closed).
+                    HoverHandler {
+                        id: sliceGroupHover
+                        onHoveredChanged: {
+                            if (hovered) {
+                                filamentGroupPopup.cancelAutoClose()
+                                if (prepareSliceButton.multiNozzle && !sliceSplitMenu.visible) {
+                                    const p = prepareSliceButton.mapToItem(Overlay.overlay, 0, 0)
+                                    filamentGroupPopup.x = Math.max(8, p.x - 228)
+                                    filamentGroupPopup.y = p.y + prepareSliceButton.height + 8
+                                    if (!filamentGroupPopup.visible)
+                                        filamentGroupPopup.openForCurrentPlate()
+                                }
+                            } else if (filamentGroupPopup.visible) {
+                                filamentGroupPopup.armAutoClose()
+                            }
+                        }
+                    }
 
                     Row {
                         id: sliceGroupRow
@@ -1254,8 +1305,10 @@ Item {
     // auto-recommended map preview and write the selected mode back.
     FilamentGroupPopup {
         id: filamentGroupPopup
+        objectName: "filamentGroupPopup"
         parent: Overlay.overlay
         editorVm: Backend.editorViewModel
+        autoCloseDelay: 300
     }
 
     // ── TitleBarDivider 复用组件 ────────────────────────────────────────
@@ -1599,12 +1652,6 @@ Item {
                 text: qsTr("取消选择")
                 onTriggered: if (Backend.editorViewModel) Backend.editorViewModel.clearObjectSelection()
             }
-            MenuSeparator {}
-            CxMenuItem {
-                text: qsTr("反向选择")
-                enabled: false
-                visible: false
-            }
         }
 
         // View submenu -- Phase 237 (VIEW-01). Mirrors the upstream View
@@ -1800,37 +1847,24 @@ Item {
         MenuSeparator {}
 
         // Calibration submenu aligned with upstream BBLTopbar::GetCalibMenu.
-        // UI-review-helium P1: the labels were the lone English submenu in the
-        // Chinese menu tree, and the disabled "Hardware calibration pending"
-        // placeholder contradicted the live CalibrationPage + the topbar's
-        // own calib popup -- removed with the labels unified.
+        // MD6: unified with calibMenuPopup and macOS MenuBar via root.calibEntries.
         CxMenu {
+            id: topCalibMenu
             title: qsTr("校准")
             CxMenuItem {
                 text: qsTr("校准中心")
                 onTriggered: root.calibrationRequested()
             }
             MenuSeparator {}
-            CxMenuItem {
-                text: qsTr("流道动力学")
-                onTriggered: {
-                    Backend.calibrationViewModel.selectItemById("flow_dynamics")
-                    root.calibrationRequested()
+            Instantiator {
+                model: root.calibEntries
+                delegate: CxMenuItem {
+                    required property var modelData
+                    text: modelData.label
+                    onTriggered: root.openCalibrationEntry(modelData.calibId)
                 }
-            }
-            CxMenuItem {
-                text: qsTr("流量比")
-                onTriggered: {
-                    Backend.calibrationViewModel.selectItemById("flow_rate")
-                    root.calibrationRequested()
-                }
-            }
-            CxMenuItem {
-                text: qsTr("温度塔")
-                onTriggered: {
-                    Backend.calibrationViewModel.selectItemById("temp_tower")
-                    root.calibrationRequested()
-                }
+                onObjectAdded: (index, object) => topCalibMenu.insertItem(2 + index, object)
+                onObjectRemoved: (index, object) => topCalibMenu.removeItem(object)
             }
         }
 
@@ -1873,6 +1907,10 @@ Item {
                 onTriggered: Backend.showSysInfoDialog()
             }
             CxMenuItem { text: qsTr("关于 EmberSlice"); onTriggered: root.aboutRequested() }
+            CxMenuItem {
+                text: qsTr("导出诊断日志...")
+                onTriggered: exportDiagnosticLogsDialog.open()
+            }
         }
     }
 

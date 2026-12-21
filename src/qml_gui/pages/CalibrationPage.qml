@@ -830,7 +830,7 @@ Item {
                                             Rectangle {
                                                 width: 24; height: 24
                                                 radius: Theme.radiusSM
-                                                color: kFineDec.containsMouse ? Theme.bgHover : Theme.bgPanel
+                                                color: kFineDec.hovered ? Theme.bgHover : Theme.bgPanel
                                                 border.color: Theme.borderSubtle
                                                 border.width: 1
                                                 // UI-review fix (2026-12-19): the
@@ -853,10 +853,12 @@ Item {
                                                 width: 24; height: 24
                                                 radius: Theme.radiusSM
                                                 objectName: "calibration_increment"
-                                                color: kFineInc.containsMouse ? Theme.bgHover : Theme.bgPanel
+                                                color: kFineInc.hovered ? Theme.bgHover : Theme.bgPanel
                                                 border.color: Theme.borderSubtle
                                                 border.width: 1
                                                 Text { anchors.centerIn: parent; text: "+"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD }
+                                                Accessible.name: qsTr("增大")
+                                                Accessible.role: Accessible.Button
                                                 HoverHandler { id: kFineInc }
                                                 TapHandler { onTapped: root.adjustPrimaryValue(0.001) }
                                             }
@@ -904,7 +906,7 @@ Item {
                                             Rectangle {
                                                 width: 24; height: 24
                                                 radius: Theme.radiusSM
-                                                color: nFineDec.containsMouse ? Theme.bgHover : Theme.bgPanel
+                                                color: nFineDec.hovered ? Theme.bgHover : Theme.bgPanel
                                                 border.color: Theme.borderSubtle
                                                 border.width: 1
                                                 // UI-review fix (2026-12-19): "--" → "−"
@@ -923,10 +925,12 @@ Item {
                                             Rectangle {
                                                 width: 24; height: 24
                                                 radius: Theme.radiusSM
-                                                color: nFineInc.containsMouse ? Theme.bgHover : Theme.bgPanel
+                                                color: nFineInc.hovered ? Theme.bgHover : Theme.bgPanel
                                                 border.color: Theme.borderSubtle
                                                 border.width: 1
                                                 Text { anchors.centerIn: parent; text: "+"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD }
+                                                Accessible.name: qsTr("增大")
+                                                Accessible.role: Accessible.Button
                                                 HoverHandler { id: nFineInc }
                                                 TapHandler { onTapped: root.adjustNozzleDiameter(0.01) }
                                             }
@@ -1028,7 +1032,7 @@ Item {
                                                             if (ok)
                                                                 enableSavedPa.checked = false
                                                             if (!ok)
-                                                                Backend.postError(qsTr("写入预设失败：预设可能为只读或不支持该模式的保存"), 1)
+                                                                Backend.postError(qsTr("写入预设失败：预设可能为只读或不支持该模式的保存"), Backend.notiError)
                                                         }
                                                     }
 
@@ -1039,7 +1043,7 @@ Item {
                                                         enabled: root.resultReady
                                                         onClicked: {
                                                             if (!root.calibrationVm.saveCalibrationResult())
-                                                                Backend.postError(historyDlg.writeError, 1)
+                                                                Backend.postError(historyDlg.writeError, Backend.notiError)
                                                         }
                                                     }
                                                 }
@@ -1141,7 +1145,7 @@ Item {
                                                 onClicked: {
                                                     var result = root.calibrationVm.applyPrinterResultToPreset()
                                                     if (!result.ok)
-                                                        Backend.postError(result.message || qsTr("写入打印机预设失败"), 1)
+                                                        Backend.postError(result.message || qsTr("写入打印机预设失败"), Backend.notiError)
                                                 }
                                             }
 
@@ -1162,7 +1166,7 @@ Item {
                                                 cxStyle: CxButton.Style.Primary
                                                 onClicked: {
                                                     if (!root.calibrationVm.savePrinterPreset())
-                                                        Backend.postError(qsTr("保存打印机预设失败"), 1)
+                                                        Backend.postError(qsTr("保存打印机预设失败"), Backend.notiError)
                                                 }
                                             }
 

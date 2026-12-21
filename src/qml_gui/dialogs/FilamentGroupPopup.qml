@@ -8,11 +8,11 @@ import OWzx
 // surfaces the 3 selectable filament-map modes (AutoForFlush / AutoForMatch /
 // Manual) and the Phase 108 auto-recommended map preview. Upstream alignment:
 // third_party/OrcaSlicer/src/slic3r/GUI/FilamentGroupPopup.hpp:52 mode_list is
-// {fmmAutoForFlush, fmmAutoForMatch, fmmManual} only. The 4th enum value
-// (per-plate "inherit from global" sentinel, value 3, resolved by
-// PartPlate::get_real_filament_map_mode) is NOT exposed as a selectable radio
-// button (anti-feature per FEATURES.md). This file deliberately avoids the
-// sentinel's symbolic name so a source audit can assert no 4th-radio leak.
+// {fmmAutoForFlush, fmmAutoForMatch, fmmManual} only. The inherit-from-global
+// sentinel (value 4, resolved by PartPlate::get_real_filament_map_mode) is NOT
+// exposed as a selectable radio button (anti-feature per FEATURES.md). This
+// file deliberately avoids the sentinel's symbolic name so a source audit can
+// assert no 4th-radio leak.
 //
 // U02 alignment (upstream FilamentGroupPopup.cpp):
 //   - Geometry: width 372 (upstream 33*em ≈ 528 was measured to the fork
@@ -54,10 +54,6 @@ CxPopup {
     // FilamentGroupPopup.cpp:296).
     popupRadius: 16
 
-    // U02: modeless popup (modal: false) -- drop CxPopup's dim overlay so the
-    // plater stays live while the popup is open (upstream PopupWindow).
-    Overlay.modeless: Item {}
-
     x: 0
     y: 0
     width: 372
@@ -74,18 +70,47 @@ CxPopup {
 
     // Selected mode is driven by the radio group. Bound to the current plate's
     // resolved mode on open, then written back through setPlateFilamentMapMode
-    // when the user picks a mode. The inherit-sentinel is never offered, so the
-    // selected value is always one of the 3 concrete modes.
+    // when the user picks a mode. The inherit-sentinel (value 4) is never
+    // offered; fmmNozzleManual (value 3) leaves no radio checked (-1).
     property int selectedMode: root.fmmAutoForFlush
 
-    function openForCurrentPlate() {
+    // PP2-4: optional hover auto-close delay (ms) used when opened from the
+    // slice-button HoverHandler. 0 disables auto-close.
+    property int autoCloseDelay: 0
+
+    function armAutoClose() {
+        if (root.autoCloseDelay > 0 && !popupHover.hovered)
+            autoCloseTimer.restart()
+    }
+
+    function cancelAutoClose() {
+        autoCloseTimer.stop()
+    }
+
+    Timer {
+        id: autoCloseTimer
+        interval: Math.max(1, root.autoCloseDelay)
+        repeat: false
+        onTriggered: {
+            if (!popupHover.hovered)
+                root.close()
+        }
+    }
+
+    function seedFromCurrentPlate() {
         if (!root.editorVm) return
         // U02: seed from the RESOLVED mode (PartPlate.cpp:337-349) instead of
-        // the raw plate value, so the inherit-sentinel (value 3) surfaces as
+        // the raw plate value, so the inherit-sentinel (value 4) surfaces as
         // the real global filament_map_mode rather than collapsing to 0.
+        // Per upstream FilamentGroupPopup.cpp:428-438, fmmNozzleManual (3)
+        // leaves no radio checked (selectedMode = -1).
         let stored = root.fmmAutoForFlush
         if (root.editorVm.resolvedFilamentMapMode) {
             const resolved = root.editorVm.resolvedFilamentMapMode()
+            if (resolved === 3) {
+                root.selectedMode = -1
+                return
+            }
             stored = (resolved >= root.fmmAutoForFlush && resolved <= root.fmmManual)
                 ? resolved : root.fmmAutoForFlush
         }
@@ -98,10 +123,18 @@ CxPopup {
         } else {
             root.selectedMode = stored
         }
+    }
+
+    function openForCurrentPlate() {
+        if (!root.editorVm) return
         root.open()
     }
 
-    onOpened: openForCurrentPlate()
+    onOpened: {
+        autoCloseTimer.stop()
+        seedFromCurrentPlate()
+    }
+    onClosed: autoCloseTimer.stop()
 
     contentItem: ColumnLayout {
         id: contentCol
@@ -114,6 +147,16 @@ CxPopup {
         anchors.topMargin: Theme.insetLG    // upstream vertical_margin, .cpp:106
         anchors.bottomMargin: Theme.insetLG
         spacing: Theme.spacingSM
+
+        HoverHandler {
+            id: popupHover
+            onHoveredChanged: {
+                if (hovered)
+                    root.cancelAutoClose()
+                else
+                    root.armAutoClose()
+            }
+        }
 
         Text {
             text: qsTr("耗材分组")

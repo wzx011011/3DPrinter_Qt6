@@ -2,6 +2,7 @@
 
 #include "BambuLanClient.h"
 
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QHttpMultiPart>
@@ -88,6 +89,28 @@ const MoonrakerDeviceService::Device *MoonrakerDeviceService::selected() const
     return &devices_.at(selectedIndex_);
 }
 
+bool MoonrakerDeviceService::matchesFilter(const Device &dev) const
+{
+    return searchText_.isEmpty() || dev.name.contains(searchText_, Qt::CaseInsensitive)
+        || dev.model.contains(searchText_, Qt::CaseInsensitive) || dev.ip.contains(searchText_);
+}
+
+int MoonrakerDeviceService::selectedFilteredIndex() const
+{
+    if (!selected() || !matchesFilter(*selected()))
+        return -1;
+    int row = 0;
+    for (int i = 0; i < selectedIndex_; ++i)
+        if (matchesFilter(devices_.at(i)))
+            ++row;
+    return row;
+}
+
+bool MoonrakerDeviceService::selectedDeviceRequiresAccessCode() const
+{
+    return selected() && selected()->isBambu;
+}
+
 int MoonrakerDeviceService::filteredToReal(int filteredIndex) const
 {
     if (filteredIndex < 0)
@@ -95,10 +118,7 @@ int MoonrakerDeviceService::filteredToReal(int filteredIndex) const
     int seen = -1;
     for (int i = 0; i < devices_.size(); ++i) {
         const Device &dev = devices_.at(i);
-        if (!searchText_.isEmpty()
-            && !(dev.name.contains(searchText_, Qt::CaseInsensitive)
-                 || dev.model.contains(searchText_, Qt::CaseInsensitive)
-                 || dev.ip.contains(searchText_)))
+        if (!matchesFilter(dev))
             continue;
         ++seen;
         if (seen == filteredIndex)
@@ -310,17 +330,46 @@ void MoonrakerDeviceService::probeMoonrakerDevice(int realIndex,
     if (targetIp.isEmpty())
         return;
 
+    if (knownIndex >= 0) {
+        Device &dev = devices_[knownIndex];
+        if (dev.disconnected || dev.isBambu || dev.probeReply)
+            return;
+        dev.lastProbeMs = QDateTime::currentMSecsSinceEpoch();
+    }
+
     QNetworkRequest request{
         QUrl(QStringLiteral("http://%1:%2/server/info").arg(targetIp).arg(targetPort))};
     request.setTransferTimeout(2500);
     QNetworkReply *reply = manager_->get(request);
+    if (knownIndex >= 0)
+        devices_[knownIndex].probeReply = reply;
     connect(reply, &QNetworkReply::finished, this,
-            [this, reply, knownIndex, targetIp, targetPort, nameHint]() {
+            [this, reply, discovery = knownIndex < 0, targetIp, targetPort, nameHint]() {
                 reply->deleteLater();
-                // 非 200 / 网络错误：非 Moonraker 或不可达——诚实不改状态、
-                // 不收录（发现列表只保留活设备）。
-                if (reply->error() != QNetworkReply::NoError)
+                int devIndex = matchingIndexByIp(targetIp);
+                if (discovery) {
+                    if (devIndex >= 0)
+                        return; // A different path already registered this address.
+                } else {
+                    if (devIndex < 0 || devices_.at(devIndex).probeReply != reply)
+                        return;
+                    devices_[devIndex].probeReply.clear();
+                    if (devices_.at(devIndex).isBambu)
+                        return;
+                }
+                auto markConnectingOffline = [&]() {
+                    if (devIndex >= 0 && devices_.at(devIndex).status == QLatin1String("connecting")) {
+                        devices_[devIndex].online = false;
+                        devices_[devIndex].status = QStringLiteral("offline");
+                        touch();
+                    }
+                };
+                // 非 200 / 网络错误：非 Moonraker 或不可达——诚实落回离线、
+                // 不收录新发现条目（发现列表只保留活设备）。
+                if (reply->error() != QNetworkReply::NoError) {
+                    markConnectingOffline();
                     return;
+                }
                 const QJsonObject result = QJsonDocument::fromJson(reply->readAll())
                                                .object()
                                                .value(QStringLiteral("result"))
@@ -330,14 +379,13 @@ void MoonrakerDeviceService::probeMoonrakerDevice(int realIndex,
                 const bool looksMoonraker =
                     result.contains(QStringLiteral("klippy_state"))
                     || result.contains(QStringLiteral("moonraker_version"));
-                if (!looksMoonraker)
+                if (!looksMoonraker) {
+                    markConnectingOffline();
                     return;
+                }
                 const QString hostname =
                     result.value(QStringLiteral("hostname")).toString();
 
-                int devIndex = knownIndex;
-                if (devIndex < 0 || devIndex >= devices_.size())
-                    devIndex = matchingIndexByIp(targetIp);
                 if (devIndex == -1) {
                     // 发现路径收录：/server/info 存活 → 入表并直接在线。
                     Device dev;
@@ -366,13 +414,13 @@ void MoonrakerDeviceService::probeMoonrakerDevice(int realIndex,
                                         : hostname;
                 }
                 persist();
-                touch();
                 // 立即接通状态通道：选中设备启动轮询；无论选中与否先拉一轮
                 // /printer/objects/query + 摄像头发现。
                 if (devIndex == selectedIndex_)
                     moonrakerPoller_->start();
                 pollMoonrakerStatusForDevice(devIndex);
                 discoverMoonrakerWebcam(devIndex);
+                touch();
             });
 }
 
@@ -380,18 +428,22 @@ void MoonrakerDeviceService::discoverMoonrakerWebcam(int realIndex)
 {
     if (realIndex < 0 || realIndex >= devices_.size())
         return;
-    const Device target = devices_.at(realIndex);
-    if (target.ip.isEmpty() || target.moonrakerPort <= 0)
+    Device &target = devices_[realIndex];
+    if (target.ip.isEmpty() || target.moonrakerPort <= 0 || target.webcamReply || target.disconnected)
         return;
-    const QString devIp = target.ip;
     QNetworkRequest request{
         QUrl(moonrakerBase(target) + QStringLiteral("/server/webcams/list"))};
     request.setTransferTimeout(2500);
     QNetworkReply *reply = manager_->get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, devIp]() {
+    target.webcamReply = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, devIp = target.ip]() {
         reply->deleteLater();
         const int idx = matchingIndexByIp(devIp);
-        if (idx == -1 || reply->error() != QNetworkReply::NoError)
+        if (idx < 0 || devices_.at(idx).webcamReply != reply)
+            return;
+        devices_[idx].webcamReply.clear();
+        // Webcams are optional. Only the printer status channel owns liveness.
+        if (reply->error() != QNetworkReply::NoError || devices_.at(idx).isBambu)
             return;
         // {"result": {"webcams": [{name, enabled, stream_url, ...}]}}
         const QJsonArray webcams = QJsonDocument::fromJson(reply->readAll())
@@ -590,9 +642,7 @@ int MoonrakerDeviceService::deviceCount() const
         return devices_.size();
     int n = 0;
     for (const Device &dev : devices_) {
-        if (dev.name.contains(searchText_, Qt::CaseInsensitive)
-            || dev.model.contains(searchText_, Qt::CaseInsensitive)
-            || dev.ip.contains(searchText_))
+        if (matchesFilter(dev))
             ++n;
     }
     return n;
@@ -600,11 +650,13 @@ int MoonrakerDeviceService::deviceCount() const
 
 QVariantMap MoonrakerDeviceService::deviceAt(int filteredIndex) const
 {
-    QVariantMap map;
     const int real = filteredToReal(filteredIndex);
-    if (real == -1)
-        return map;
-    const Device &dev = devices_.at(real);
+    return real == -1 ? QVariantMap{} : displayData(devices_.at(real));
+}
+
+QVariantMap MoonrakerDeviceService::displayData(const Device &dev)
+{
+    QVariantMap map;
     map.insert(QStringLiteral("name"), dev.name);
     map.insert(QStringLiteral("model"), dev.model);
     map.insert(QStringLiteral("ip"), dev.ip);
@@ -621,6 +673,9 @@ QVariantMap MoonrakerDeviceService::deviceAt(int filteredIndex) const
     map.insert(QStringLiteral("cameraUrl"), dev.cameraUrl);
     // Bambu LAN-Only 族标记（凭据不进 deviceAt 列表面）
     map.insert(QStringLiteral("isBambu"), dev.isBambu);
+    map.insert(QStringLiteral("transport"), dev.isBambu ? QStringLiteral("MQTT")
+               : dev.isMoonraker ? QStringLiteral("HTTP") : QStringLiteral("WebSocket"));
+    map.insert(QStringLiteral("supportsLegacyControls"), !dev.isBambu && !dev.isMoonraker);
     return map;
 }
 
@@ -629,6 +684,11 @@ void MoonrakerDeviceService::selectDevice(int filteredIndex)
     const int real = filteredToReal(filteredIndex);
     if (real == -1 || real == selectedIndex_)
         return;
+    filesReply_.clear();
+    if (ws_ || moonrakerPoller_->isActive())
+        closeStatusChannel();
+    if (selected() && selected()->isBambu && bambuClient_)
+        bambuClient_->disconnectFromDevice();
     selectedIndex_ = real;
     QSettings settings;
     settings.setValue(QLatin1String(kSettingsLastIp), devices_.at(real).ip);
@@ -638,12 +698,15 @@ void MoonrakerDeviceService::selectDevice(int filteredIndex)
 bool MoonrakerDeviceService::addManualDevice(const QString &name, const QString &ip,
                                              const QString &accessCode, int port)
 {
+    lastAddDeviceError_.clear();
     // 多品牌灵活解析：接受 `http(s)://host:port`、`host:port` 或裸 IP。
     // 旧调用方（Bambu 表单默认 8883）与 <=0 端口统一回退 Moonraker 缺省
     // 7125；显式端口（如 7125 / 17125 / 表单输入）优先。
     QString host = ip.trimmed();
-    if (host.isEmpty())
+    if (host.isEmpty()) {
+        lastAddDeviceError_ = tr("添加设备失败：IP 地址不能为空。");
         return false;
+    }
     int effectivePort = port;
     if (host.startsWith(QLatin1String("http://"), Qt::CaseInsensitive))
         host.remove(0, 7);
@@ -664,6 +727,10 @@ bool MoonrakerDeviceService::addManualDevice(const QString &name, const QString 
             host.truncate(colon);
         }
     }
+    if (host.isEmpty()) {
+        lastAddDeviceError_ = tr("添加设备失败：IP 地址不能为空。");
+        return false;
+    }
     // Bambu LAN-Only：非空 access code（8 位 LAN 访问码，或显式 8883 端口
     // 携带任意非空码）→ Bambu 设备；mqttPort = port>0 ? port : 8883。
     // 凭据后续可经 setSelectedDeviceAccessCode 修正。
@@ -671,8 +738,10 @@ bool MoonrakerDeviceService::addManualDevice(const QString &name, const QString 
     const bool isBambuDevice =
         accessGiven && (accessCode.size() == 8 || port == 8883);
     if (isBambuDevice) {
-        if (host.isEmpty() || matchingIndexByIp(host) != -1)
+        if (matchingIndexByIp(host) != -1) {
+            lastAddDeviceError_ = tr("添加设备失败：IP %1 已存在。").arg(host);
             return false;
+        }
         Device dev;
         dev.name = name.isEmpty() ? host : name;
         dev.ip = host;
@@ -687,8 +756,10 @@ bool MoonrakerDeviceService::addManualDevice(const QString &name, const QString 
     }
     if (effectivePort <= 0 || effectivePort == 8883)
         effectivePort = kMoonrakerDefaultPort; // 8883 = Bambu 旧默认，不是 Moonraker
-    if (host.isEmpty() || matchingIndexByIp(host) != -1)
+    if (matchingIndexByIp(host) != -1) {
+        lastAddDeviceError_ = tr("添加设备失败：IP %1 已存在。").arg(host);
         return false;
+    }
     Device dev;
     dev.name = name.isEmpty() ? host : name;
     dev.ip = host;
@@ -707,8 +778,9 @@ bool MoonrakerDeviceService::addManualDevice(const QString &name, const QString 
 QString MoonrakerDeviceService::deviceListJson() const
 {
     QJsonArray arr;
-    for (int i = 0; i < devices_.size(); ++i)
-        arr.append(QJsonValue::fromVariant(deviceAt(i)));
+    // Discovery is independent of the Monitor search filter.
+    for (const Device &dev : devices_)
+        arr.append(QJsonValue::fromVariant(displayData(dev)));
     return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
 }
 
@@ -721,6 +793,7 @@ void MoonrakerDeviceService::setSearchText(const QString &text)
     if (searchText_ == text)
         return;
     searchText_ = text;
+    emit searchTextChanged();
     touch();
 }
 
@@ -728,9 +801,19 @@ void MoonrakerDeviceService::setSearchText(const QString &text)
 
 void MoonrakerDeviceService::refresh()
 {
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     for (int i = 0; i < devices_.size(); ++i) {
-        if (devices_.at(i).isMoonraker && !devices_.at(i).ip.isEmpty())
+        const Device &dev = devices_.at(i);
+        if (dev.ip.isEmpty() || dev.isBambu || dev.disconnected)
+            continue;
+        if (dev.isMoonraker) {
             pollMoonrakerStatusForDevice(i);
+        } else if (!dev.online && dev.moonrakerPort > 0
+                   && (nowMs - dev.lastProbeMs) >= 5000) {
+            // Manually added device whose initial /server/info probe failed:
+            // re-probe periodically without prematurely setting isMoonraker.
+            probeMoonrakerDevice(i, dev.name);
+        }
     }
 }
 
@@ -773,10 +856,13 @@ void MoonrakerDeviceService::ensureWebSocket()
 
 void MoonrakerDeviceService::connectDevice(int filteredIndex)
 {
+    if (filteredToReal(filteredIndex) < 0)
+        return;
     selectDevice(filteredIndex);
     Device *dev = selected();
     if (!dev)
         return;
+    dev->disconnected = false;
     if (dev->isBambu) {
         // Bambu LAN-Only：serial（SSDP 发现补全）+ 8 位 access code 齐备才建连
         // （BambuLanClient 同款校验；缺凭据诚实保持离线，等凭据录入）
@@ -807,8 +893,14 @@ void MoonrakerDeviceService::disconnectDevice(int filteredIndex)
     // 拆通道；其余仅翻记录状态（共享通道仍属于选中设备）
     if (real == selectedIndex_ && devices_.at(real).isBambu && bambuClient_)
         bambuClient_->disconnectFromDevice();
-    if (real == selectedIndex_)
+    if (real == selectedIndex_) {
+        filesReply_.clear();
         closeStatusChannel();
+    }
+    devices_[real].disconnected = true;
+    devices_[real].probeReply.clear();
+    devices_[real].statusReply.clear();
+    devices_[real].webcamReply.clear();
     devices_[real].online = false;
     devices_[real].status = QStringLiteral("offline");
     touch();
@@ -831,6 +923,10 @@ void MoonrakerDeviceService::openStatusChannel()
         discoverMoonrakerWebcam(selectedIndex_);
         return;
     }
+    if (dev->moonrakerPort > 0 && !dev->oldPrinter) {
+        probeMoonrakerDevice(selectedIndex_, dev->name);
+        return;
+    }
     ensureWebSocket();
     const int port = portsOverrideWs_ > 0
                          ? portsOverrideWs_
@@ -843,8 +939,12 @@ void MoonrakerDeviceService::openStatusChannel()
 void MoonrakerDeviceService::closeStatusChannel()
 {
     moonrakerPoller_->stop();
-    if (ws_)
+    if (ws_) {
+        ws_->disconnect(this);
         ws_->close();
+        ws_->deleteLater();
+        ws_ = nullptr;
+    }
 }
 
 void MoonrakerDeviceService::pollMoonrakerStatus()
@@ -857,8 +957,9 @@ void MoonrakerDeviceService::pollMoonrakerStatusForDevice(int realIndex)
 {
     if (realIndex < 0 || realIndex >= devices_.size())
         return;
-    const Device &target = devices_.at(realIndex);
-    if (!target.isMoonraker || target.ip.isEmpty())
+    Device &target = devices_[realIndex];
+    if (!target.isMoonraker || target.ip.isEmpty() || target.disconnected
+        || target.isBambu || target.statusReply)
         return;
     const QString devIp = target.ip;
     QNetworkRequest request{
@@ -869,19 +970,31 @@ void MoonrakerDeviceService::pollMoonrakerStatusForDevice(int realIndex)
                               "total_layer&display_status=progress"))};
     request.setTransferTimeout(2500);
     QNetworkReply *reply = manager_->get(request);
+    target.statusReply = reply;
     connect(reply, &QNetworkReply::finished, this, [this, reply, devIp]() {
         reply->deleteLater();
         const int idx = matchingIndexByIp(devIp);
-        if (idx == -1 || reply->error() != QNetworkReply::NoError)
+        if (idx < 0 || devices_.at(idx).statusReply != reply)
             return;
-        const QJsonObject status =
-            QJsonDocument::fromJson(reply->readAll())
-                .object()
-                .value(QStringLiteral("result"))
-                .toObject()
-                .value(QStringLiteral("status"))
-                .toObject();
         Device &dev = devices_[idx];
+        dev.statusReply.clear();
+        if (dev.isBambu)
+            return;
+        const QJsonObject status = reply->error() == QNetworkReply::NoError
+            ? QJsonDocument::fromJson(reply->readAll()).object()
+                  .value(QStringLiteral("result")).toObject()
+                  .value(QStringLiteral("status")).toObject()
+            : QJsonObject{};
+        const QJsonObject stats = status.value(QStringLiteral("print_stats")).toObject();
+        const QString state = stats.value(QStringLiteral("state")).toString();
+        if (state.isEmpty()) {
+            if (dev.online || dev.status == QLatin1String("connecting")) {
+                dev.online = false;
+                dev.status = QStringLiteral("offline");
+                touch();
+            }
+            return;
+        }
         dev.online = true;
         const QJsonObject extruder = status.value(QStringLiteral("extruder")).toObject();
         dev.nozzleTemp = int(extruder.value(QStringLiteral("temperature")).toDouble());
@@ -889,9 +1002,7 @@ void MoonrakerDeviceService::pollMoonrakerStatusForDevice(int realIndex)
         const QJsonObject bed = status.value(QStringLiteral("heater_bed")).toObject();
         dev.bedTemp = int(bed.value(QStringLiteral("temperature")).toDouble());
         dev.bedTarget = int(bed.value(QStringLiteral("target")).toDouble());
-        const QJsonObject stats = status.value(QStringLiteral("print_stats")).toObject();
         dev.taskName = stats.value(QStringLiteral("filename")).toString();
-        const QString state = stats.value(QStringLiteral("state")).toString();
         dev.status = (state == QLatin1String("printing")) ? QStringLiteral("printing")
                     : (state == QLatin1String("paused"))  ? QStringLiteral("paused")
                                                           : QStringLiteral("idle");
@@ -902,10 +1013,8 @@ void MoonrakerDeviceService::pollMoonrakerStatusForDevice(int realIndex)
                            * 100);
         // 多品牌：layer/total_layer 为部分 Moonraker 分支（创想 K1 族等）
         // 提供的可选字段——存在才读，通用 Moonraker 缺失时诚实保持 0。
-        if (stats.contains(QStringLiteral("layer")))
-            dev.currentLayer = stats.value(QStringLiteral("layer")).toInt();
-        if (stats.contains(QStringLiteral("total_layer")))
-            dev.totalLayer = stats.value(QStringLiteral("total_layer")).toInt();
+        dev.currentLayer = stats.value(QStringLiteral("layer")).toInt();
+        dev.totalLayer = stats.value(QStringLiteral("total_layer")).toInt();
         touch();
     });
 }
@@ -1409,21 +1518,28 @@ void MoonrakerDeviceService::requestDeviceFiles()
             QUrl(moonrakerBase(*dev) + QStringLiteral("/server/files/list?root=gcodes"))};
         req.setTransferTimeout(3000);
         QNetworkReply *reply = manager_->get(req);
+        filesReply_ = reply;
         connect(reply, &QNetworkReply::finished, this, [this, reply]() {
             reply->deleteLater();
+            if (filesReply_ != reply)
+                return;
+            filesReply_.clear();
             if (reply->error() != QNetworkReply::NoError)
                 return;
             QVariantList files;
-            const QJsonArray items = QJsonDocument::fromJson(reply->readAll())
-                                         .object()
-                                         .value(QStringLiteral("result"))
-                                         .toObject()
-                                         .value(QStringLiteral("files"))
-                                         .toArray();
+            const auto result = QJsonDocument::fromJson(reply->readAll()).object()
+                                    .value(QStringLiteral("result"));
+            const QJsonArray items = result.isArray() ? result.toArray()
+                : result.toObject().value(QStringLiteral("files")).toArray();
             for (const QJsonValue &v : items) {
                 const QJsonObject f = v.toObject();
+                const QString path = f.value(QStringLiteral("path")).toString();
+                const QString name = f.value(QStringLiteral("name")).toString();
+                const QString target = result.isArray() ? path : (name.isEmpty() ? path : name);
+                if (target.isEmpty())
+                    continue;
                 QVariantMap row;
-                row.insert(QStringLiteral("name"), f.value(QStringLiteral("name")).toString());
+                row.insert(QStringLiteral("name"), target);
                 row.insert(QStringLiteral("size"), f.value(QStringLiteral("size")).toVariant());
                 row.insert(QStringLiteral("path"), f.value(QStringLiteral("path")).toString());
                 files.append(row);
@@ -1544,6 +1660,7 @@ void MoonrakerDeviceService::removeDevice(int filteredIndex)
         if (devices_.at(real).isBambu && bambuClient_)
             bambuClient_->disconnectFromDevice();
         closeStatusChannel();
+        filesReply_.clear();
         selectedIndex_ = -1;
         QSettings settings;
         settings.remove(QStringLiteral("Devices/LanLastIp"));

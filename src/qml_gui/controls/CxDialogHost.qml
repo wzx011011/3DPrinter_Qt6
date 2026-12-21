@@ -2,21 +2,18 @@ import QtQuick
 pragma ComponentBehavior: Bound
 import OWzx
 
-// CxDialogHost — deferred construction host for the shell's dialogs.
+// CxDialogHost — on-demand lazy construction host for the shell's dialogs.
 //
-// STARTUP-DEFER stage 2 (2026-10-19): the ~30 eagerly instantiated dialogs
-// cost ~490ms of engine->load (measured 2043ms -> 1556ms). The host keeps the
-// dialog's id and API surface: `dlg.open()` synchronously forces construction
-// (inline sourceComponent Loaders build synchronously) and then opens, so
-// every existing call site — including early deep links and the first-run
-// ConfigWizard — keeps working before the deferred gate flips. After the
-// first paint the shell sets dialogsReady and the rest of the dialogs build
-// off the critical path.
+// STARTUP-DEFER stage 2: the ~30 shell dialogs stay unconstructed until their
+// first open()/invoke() call (~490ms saved on engine->load). The host keeps
+// the dialog's id and API surface: `dlg.open()` synchronously sets `active =
+// true` (inline sourceComponent Loaders build synchronously) and opens, so
+// every call site — including deep links and ConfigWizard — works on demand.
 Loader {
     id: root
 
-    /// Flips true shortly after the first paint; open()/invoke() do not wait
-    /// for it (they force construction on demand).
+    /// Optional preload gate (defaults to false in main.qml for pure on-demand
+    /// construction; open()/invoke() force synchronous instantiation directly).
     required property bool deferredGate
 
     active: root.deferredGate

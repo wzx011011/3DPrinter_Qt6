@@ -26,6 +26,8 @@
 // rendered grabWindow() PNGs for human visual inspection without touching any
 // committed baseline files.
 
+#include "GenericKlipperStub.h"
+#include "core/viewmodels/MonitorViewModel.h"
 #include <QtTest>
 #include <QtTest/qtestwheel.h>
 #include <QAccessible>
@@ -518,6 +520,7 @@ private slots:
   void comboBoxOpticalVerticalAlignment();
   void topbarAccessibilityAndActionTriggering();
   void errorToastTitleContrastLightAndDark();
+  void uiAuditFixesBehavioralRegressions();
 
 private:
   QQuickWindow *loadMainWindow();
@@ -3829,6 +3832,7 @@ void QmlInteractiveUiTests::multiNozzlePlateMappingDialogFlow()
             configVm: root.configVm
         }
         function openPlateSettings() { dialogs.openSettings(root, 0) }
+        function openSecondPlateSettings() { dialogs.openSettings(root, 1) }
     }
   )QML";
 
@@ -4021,9 +4025,11 @@ void QmlInteractiveUiTests::multiNozzlePlateMappingDialogFlow()
   QCoreApplication::processEvents();
   QVERIFY2((editor.plateFilamentMaps(0) == QList<int>{1, 1}),
            "the manual slot edit must undo back to the auto-assigned map");
+  QTRY_COMPARE(extruderSelector1Refreshed->property("currentIndex").toInt(), 0);
   undo.redo();
   QCoreApplication::processEvents();
   QVERIFY((editor.plateFilamentMaps(0) == QList<int>{1, 2}));
+  QTRY_COMPARE(extruderSelector1Refreshed->property("currentIndex").toInt(), 1);
   undo.undo();
   QCoreApplication::processEvents();
   QVERIFY((editor.plateFilamentMaps(0) == QList<int>{1, 1}));
@@ -4075,6 +4081,31 @@ void QmlInteractiveUiTests::multiNozzlePlateMappingDialogFlow()
   editor.setPlateImexMode(0, QStringLiteral("primary"));
   QCoreApplication::processEvents();
   QTRY_VERIFY_WITH_TIMEOUT(editor.imexParallelZones().isEmpty(), 4000);
+
+  QTest::keyClick(win, Qt::Key_Escape);
+  pumpWindow(win);
+  QVERIFY(project.addPlate());
+  if (editor.currentPlateIndex() != 0)
+    QVERIFY(project.setCurrentPlateIndex(0));
+  QVERIFY(editor.setPlateFilamentMapMode(1, 3));
+  QVERIFY(editor.setPlateImexMode(1, QStringLiteral("Mirror")));
+  QCOMPARE(editor.currentPlateIndex(), 0);
+  QVERIFY(QMetaObject::invokeMethod(page, "openSecondPlateSettings"));
+  pumpWindow(win);
+  auto *secondMap = findByObjectName(dialogRoot, "plateMapModeCombo");
+  auto *secondMode = findByObjectName(dialogRoot, "plateImexModeCombo");
+  QVERIFY(secondMap && secondMode);
+  auto *secondSlot = findByObjectName(dialogRoot, "plateExtruderSelector1");
+  QVERIFY(secondSlot);
+  QTRY_COMPARE(secondSlot->property("currentIndex").toInt(), 1);
+  QVERIFY(editor.plateFilamentMaps(1).isEmpty());
+  QTRY_COMPARE(secondMap->property("currentIndex").toInt(), 3);
+  QTRY_COMPARE(secondMode->property("currentIndex").toInt(), 2);
+  if (!shotsDir_.isEmpty())
+    QVERIFY(win->grabWindow().save(QDir(shotsDir_).filePath("plate-second-idex.png")));
+  pickComboIndex(win, secondMode, 1);
+  QTRY_COMPARE(editor.plateImexMode(1), QStringLiteral("Copy"));
+  QCOMPARE(editor.plateImexMode(0), QStringLiteral("primary"));
 
   win->hide();
   win->deleteLater();
@@ -10362,9 +10393,9 @@ void QmlInteractiveUiTests::shellShortcutContextRouting()
   QObject *queueHost = window->findChild<QObject *>(QStringLiteral("printHostQueueDialogHost"));
   QVERIFY2(queueHost != nullptr, "printHostQueueDialogHost must exist");
   const auto hostDialogVisible = [&](QObject *host) {
-    // CxDialogHost is a Loader (the dialog is `item`); the queue dialog is a
-    // direct Popup child of the window (the host IS the dialog).
-    QObject *item = host == prefsHost ? host->property("item").value<QObject *>() : host;
+    // Both preferencesDialogHost and printHostQueueDialogHost are CxDialogHost
+    // Loaders whose instantiated Popup lives on `item`.
+    QObject *item = host ? host->property("item").value<QObject *>() : nullptr;
     return item && item->property("visible").toBool();
   };
 
@@ -18378,6 +18409,14 @@ void QmlInteractiveUiTests::runVisualAcceptanceMatrix(QQuickWindow *window)
   };
 
   // 1) Sub-pages: light/dark at 1440x900
+  // Enable multi-device preference for the visual matrix rows that visit
+  // tpMultiDevice (requestSelectTab enforces enable_multi_machine).
+  if (QObject *appSettings = engine_->singletonInstance<QObject *>("OWzx", "AppSettings")) {
+    QMetaObject::invokeMethod(appSettings, "setValue",
+                              Q_ARG(QString, QStringLiteral("enable_multi_machine")),
+                              Q_ARG(QVariant, QVariant(true)));
+    QMetaObject::invokeMethod(appSettings, "sync");
+  }
   settings->setProperty("aiEnabled", true);
   window->setProperty("aiChatOpen", false);
   switchLanguageVerified(0);
@@ -19250,6 +19289,372 @@ void QmlInteractiveUiTests::errorToastTitleContrastLightAndDark()
                             .arg(linkRatio, 0, 'f', 2)));
   }
 
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+}
+
+void QmlInteractiveUiTests::uiAuditFixesBehavioralRegressions()
+{
+  QmlScriptErrorCapture scriptErrors;
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  window->resize(1440, 900);
+  QTest::qWait(80);
+  QCoreApplication::processEvents();
+
+  auto *editor = qobject_cast<EditorViewModel *>(
+      backend_->property("editorViewModel").value<QObject *>());
+  auto *config = qobject_cast<ConfigViewModel *>(
+      backend_->property("configViewModel").value<QObject *>());
+  QVERIFY(editor && config);
+  QObject *appSettings = engine_->singletonInstance<QObject *>("OWzx", "AppSettings");
+  QVERIFY(appSettings != nullptr);
+
+  // 1) D1: Backend.noti* aliases & ErrorBanner gates strictly on NotiWarning (2).
+  QCOMPARE(backend_->property("notiInfo").toInt(), 0);
+  QCOMPARE(backend_->property("notiSuccess").toInt(), 1);
+  QCOMPARE(backend_->property("notiWarning").toInt(), 2);
+  QCOMPARE(backend_->property("notiError").toInt(), 3);
+  auto *errorBanner = window->findChild<QQuickItem *>(QStringLiteral("errorBanner"));
+  QVERIFY2(errorBanner != nullptr, "ErrorBanner must expose objectName errorBanner");
+  backend_->postNotification(QStringLiteral("saved ok"), QStringLiteral("ok"),
+                             backend_->property("notiSuccess").toInt());
+  QTRY_VERIFY(!errorBanner->isVisible());
+  backend_->postError(QStringLiteral("warning banner check"),
+                      backend_->property("notiWarning").toInt());
+  QTRY_VERIFY(errorBanner->isVisible());
+  backend_->postError(QStringLiteral("hard error check"),
+                      backend_->property("notiError").toInt());
+  QTRY_VERIFY(!errorBanner->isVisible());
+  dismissInheritedNotifications();
+
+  // 2) MD5: macOSMenuBarLoader is inert (enabled == false) on macOS.
+#ifdef Q_OS_MACOS
+  auto *menuBarLoader = window->findChild<QQuickItem *>(QStringLiteral("macOSMenuBarLoader"));
+  QVERIFY2(menuBarLoader != nullptr, "macOSMenuBarLoader must exist on macOS");
+  QVERIFY2(!menuBarLoader->isEnabled(), "macOSMenuBarLoader must stay disabled so it cannot be hit in-window");
+#endif
+
+  // 3) PP2-2: CommandPalette commands filter page-multi reactively via enable_multi_machine.
+  QObject *palette = window->findChild<QObject *>(QStringLiteral("commandPalette"));
+  QVERIFY(palette != nullptr);
+  auto hasPageMulti = [&]() {
+    const QVariantList cmds = palette->property("commands").toList();
+    for (const QVariant &v : cmds) {
+      if (v.toMap().value(QStringLiteral("id")).toString() == QStringLiteral("page-multi"))
+        return true;
+    }
+    return false;
+  };
+  QMetaObject::invokeMethod(appSettings, "setValue",
+                            Q_ARG(QString, QStringLiteral("enable_multi_machine")),
+                            Q_ARG(QVariant, QVariant(false)));
+  QMetaObject::invokeMethod(appSettings, "sync");
+  QTRY_VERIFY(!hasPageMulti());
+  QMetaObject::invokeMethod(appSettings, "setValue",
+                            Q_ARG(QString, QStringLiteral("enable_multi_machine")),
+                            Q_ARG(QVariant, QVariant(true)));
+  QMetaObject::invokeMethod(appSettings, "sync");
+  QTRY_VERIFY(hasPageMulti());
+  QMetaObject::invokeMethod(appSettings, "setValue",
+                            Q_ARG(QString, QStringLiteral("enable_multi_machine")),
+                            Q_ARG(QVariant, QVariant(false)));
+  QMetaObject::invokeMethod(appSettings, "sync");
+  QTRY_VERIFY(!hasPageMulti());
+
+  // 4) D4: dailyTipDialog centers in Overlay.overlay with full non-collapsed height.
+  QObject *tipHost = window->findChild<QObject *>(QStringLiteral("dailyTipDialogHost"));
+  QVERIFY2(tipHost != nullptr, "dailyTipDialogHost must exist");
+  QMetaObject::invokeMethod(tipHost, "open");
+  QObject *tipDlg = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (tipDlg = tipHost->property("item").value<QObject *>()) != nullptr
+          && tipDlg->property("visible").toBool(),
+      3000);
+  auto *tipPopupItem = tipDlg->property("background").value<QQuickItem *>();
+  QVERIFY(tipPopupItem != nullptr);
+  const QRectF tipRect = tipPopupItem->mapRectToScene(tipPopupItem->boundingRect());
+  QVERIFY2(tipRect.x() > 100.0 && tipRect.y() > 100.0,
+           qPrintable(QStringLiteral("dailyTipDialog stuck near origin: (%1,%2)").arg(tipRect.x()).arg(tipRect.y())));
+  QVERIFY2(tipRect.height() >= 140.0,
+           qPrintable(QStringLiteral("dailyTipDialog height collapsed: %1").arg(tipRect.height())));
+  QMetaObject::invokeMethod(tipDlg, "close");
+  QTRY_VERIFY(!tipDlg->property("visible").toBool());
+
+  // 5) PreparePage: PP2-1 viewportRef, MD1 openResolved window-scene mapping, D4b arrangeSettingsPopup, MD2 live gates.
+  backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+  QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentPage").toInt(),
+                            backend_->property("tp3DEditor").toInt(), 5000);
+  QTest::qWait(100);
+  QCoreApplication::processEvents();
+
+  auto *objTree = window->findChild<QObject *>(QStringLiteral("prepareObjectTree"));
+  QVERIFY(objTree != nullptr);
+  // Walk up from prepareObjectTree to ObjectListPanel and verify viewportRef is non-null.
+  QObject *objPanel = objTree;
+  while (objPanel && objPanel->metaObject()->indexOfProperty("viewportRef") < 0)
+    objPanel = objPanel->parent();
+  QVERIFY2(objPanel != nullptr, "ObjectListPanel ancestor must exist");
+  QVERIFY2(objPanel->property("viewportRef").value<QObject *>() != nullptr,
+           "PP2-1: LeftSidebar must forward non-null viewportRef to ObjectListPanel");
+
+  auto *arrangePopup = window->findChild<QObject *>(QStringLiteral("arrangeSettingsPopup"));
+  QVERIFY2(arrangePopup != nullptr, "arrangeSettingsPopup must exist");
+  QMetaObject::invokeMethod(arrangePopup, "open");
+  QTRY_VERIFY(arrangePopup->property("visible").toBool());
+  auto *arrangeItem = arrangePopup->property("background").value<QQuickItem *>();
+  QVERIFY(arrangeItem != nullptr);
+  const QRectF arrangeRect = arrangeItem->mapRectToScene(arrangeItem->boundingRect());
+  QVERIFY2(arrangeRect.x() > 100.0 && arrangeRect.y() > 50.0,
+           qPrintable(QStringLiteral("D4b: arrangeSettingsPopup off-screen at (%1,%2)")
+                          .arg(arrangeRect.x()).arg(arrangeRect.y())));
+  QMetaObject::invokeMethod(arrangePopup, "close");
+  QTRY_VERIFY(!arrangePopup->property("visible").toBool());
+
+  // MD1 + MD2: locate PrepareContextMenus under PreparePage.
+  QObject *prepMenus = nullptr;
+  for (QObject *o : window->findChildren<QObject *>()) {
+    if (o->metaObject()->indexOfMethod("openResolved(QVariant,QVariant,QVariant)") >= 0
+        && std::strstr(o->metaObject()->className(), "PrepareContextMenus") != nullptr) {
+      prepMenus = o;
+      break;
+    }
+  }
+  QVERIFY2(prepMenus != nullptr, "PrepareContextMenus instance must exist");
+
+  // Window-scene (800, 320) must land within 2px of scene (800, 320) (no -392px or +70px drift).
+  QMetaObject::invokeMethod(prepMenus, "openResolved",
+                            Q_ARG(QVariant, 0), Q_ARG(QVariant, 800.0), Q_ARG(QVariant, 320.0));
+  QObject *openedMenu = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+    for (QObject *c : prepMenus->findChildren<QObject *>()) {
+      if (c->property("visible").toBool() && c->metaObject()->indexOfProperty("background") >= 0
+          && std::strstr(c->metaObject()->className(), "Menu") != nullptr) {
+        openedMenu = c;
+        return true;
+      }
+    }
+    return false;
+  })(), 3000);
+  auto *menuItem = openedMenu->property("background").value<QQuickItem *>();
+  QVERIFY(menuItem != nullptr);
+  const QPointF menuSceneTopLeft = menuItem->mapToScene(QPointF(0, 0));
+  QVERIFY2(qAbs(menuSceneTopLeft.x() - 800.0) <= 3.0 && qAbs(menuSceneTopLeft.y() - 320.0) <= 3.0,
+           qPrintable(QStringLiteral("MD1: menu landed at (%1,%2) instead of scene (800,320)")
+                          .arg(menuSceneTopLeft.x()).arg(menuSceneTopLeft.y())));
+  QMetaObject::invokeMethod(openedMenu, "close");
+  QTRY_VERIFY(!openedMenu->property("visible").toBool());
+
+  // MD2: live align/distribute gates follow selection & instance additions.
+  backend_->topbarNewProject();
+  QTRY_COMPARE(editor->objectCount(), 0);
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QTRY_COMPARE(editor->objectCount(), 1);
+  editor->selectObject(0);
+  QObject *alignAction = prepMenus->findChild<QObject *>(QStringLiteral("alignXMinAction"));
+  QObject *alignParentAction = prepMenus->findChild<QObject *>(QStringLiteral("alignToParentXAction"));
+  QObject *distAction = prepMenus->findChild<QObject *>(QStringLiteral("distributeXAction"));
+  QVERIFY(alignAction && alignParentAction && distAction);
+  QTRY_COMPARE(alignAction->property("enabled").toBool(), false);
+  QTRY_COMPARE(alignParentAction->property("enabled").toBool(), true);
+  QTRY_COMPARE(distAction->property("enabled").toBool(), false);
+  QVERIFY(editor->addSelectedInstance());
+  QTRY_COMPARE(alignAction->property("enabled").toBool(), true);
+  QVERIFY(editor->addSelectedInstance());
+  QTRY_COMPARE(distAction->property("enabled").toBool(), true);
+
+  // 6) PP2-6: AssemblePage badge filamentText updates reactively on preset switch.
+  auto *presetSvc = qobject_cast<PresetService *>(
+      backend_->property("presetService").value<QObject *>());
+  QVERIFY(presetSvc != nullptr);
+  const QString customPetg = QStringLiteral("AuditTest PETG");
+  presetSvc->createCustomPreset(PresetService::FilamentCat, customPetg,
+                                {{QStringLiteral("filament_type"), QVariantList{QStringLiteral("PETG")}}});
+  backend_->requestChangeViewMode(backend_->property("vmAssembleView").toInt());
+  QObject *badgeFilament = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (badgeFilament = window->findChild<QObject *>(QStringLiteral("assemblyPlateBadgeFilament"))) != nullptr,
+      5000);
+  QVERIFY(config->requestFilamentPresetForSlot(0, customPetg));
+  QTRY_COMPARE(badgeFilament->property("text").toString(), QStringLiteral("PETG"));
+  backend_->requestChangeViewMode(backend_->property("vmView3D").toInt());
+
+  // 7) D5b + D7 + PreparePage.qml:150 bonus fix: context-menu requestRenamePlate
+  //    opens CxDialog plateRenameDialog without ReferenceError, and Enter commits trimmed rename.
+  QCOMPARE(editor->synchronizeViewportContext(2, -1, -1, -1, 0), 4);
+  QMetaObject::invokeMethod(prepMenus, "requestRenamePlate");
+  QObject *plateRenameDlg = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (plateRenameDlg = window->findChild<QObject *>(QStringLiteral("plateRenameDialog"))) != nullptr
+          && plateRenameDlg->property("visible").toBool(),
+      3000);
+  auto *plateRenameField = plateRenameDlg->findChild<QQuickItem *>(QStringLiteral("plateRenameField"));
+  QVERIFY(plateRenameField != nullptr);
+  plateRenameField->setProperty("text", QStringLiteral("  Plate Enter Test  "));
+  QTest::keyClick(window, Qt::Key_Return);
+  QTRY_VERIFY_WITH_TIMEOUT(editor->plateName(0) == QStringLiteral("Plate Enter Test"), 3000);
+
+  // 8) PP2-5 + D1 manual-add duplicate IP reason + D5 lanRenameDialog draft reset on MonitorPage.
+  backend_->requestSelectTab(backend_->property("tpDevice").toInt());
+  QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentPage").toInt(),
+                            backend_->property("tpDevice").toInt(), 5000);
+  QObject *manualAddDlg = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (manualAddDlg = window->findChild<QObject *>(QStringLiteral("monitorManualAddDialog"))) != nullptr,
+      5000);
+  QMetaObject::invokeMethod(manualAddDlg, "manualAddRequested",
+                            Q_ARG(QString, QStringLiteral("Lab Printer")),
+                            Q_ARG(QString, QStringLiteral("127.0.0.99")),
+                            Q_ARG(QString, QString()),
+                            Q_ARG(int, 1));
+  QCoreApplication::processEvents();
+  // Second add with the same IP must fail with NotiWarning and mention the duplicate IP.
+  QMetaObject::invokeMethod(manualAddDlg, "manualAddRequested",
+                            Q_ARG(QString, QStringLiteral("Dup Printer")),
+                            Q_ARG(QString, QStringLiteral("127.0.0.99")),
+                            Q_ARG(QString, QString()),
+                            Q_ARG(int, 1));
+  QTRY_COMPARE(backend_->lastErrorSeverity(), backend_->property("notiWarning").toInt());
+  QVERIFY2(backend_->lastErrorMessage().contains(QStringLiteral("127.0.0.99")),
+           qPrintable(QStringLiteral("Expected duplicate IP reason, got: %1").arg(backend_->lastErrorMessage())));
+  dismissInheritedNotifications();
+
+  // SD card tab on offline Moonraker device shows sdOfflineCard exclusively.
+  auto *detailTabBar = window->findChild<QObject *>(QStringLiteral("monitorDetailTabBar"));
+  QVERIFY(detailTabBar != nullptr);
+  detailTabBar->setProperty("currentIndex", 1);
+  auto *sdOfflineCard = window->findChild<QQuickItem *>(QStringLiteral("sdOfflineCard"));
+  auto *sdLanFilesPanel = window->findChild<QQuickItem *>(QStringLiteral("sdLanFilesPanel"));
+  auto *sdFallbackCard = window->findChild<QQuickItem *>(QStringLiteral("sdFallbackCard"));
+  QVERIFY(sdOfflineCard && sdLanFilesPanel && sdFallbackCard);
+  QTRY_VERIFY(sdOfflineCard->isVisible());
+  QVERIFY(!sdLanFilesPanel->isVisible());
+  QVERIFY(!sdFallbackCard->isVisible());
+
+  // D5: lanRenameDialog resets stale draft after Cancel and reopening.
+  QObject *monitorVm = backend_->property("monitorViewModel").value<QObject *>();
+  QVERIFY(monitorVm != nullptr);
+  QMetaObject::invokeMethod(monitorVm, "selectDevice", Q_ARG(int, 0));
+  QTRY_COMPARE(monitorVm->property("selectedDeviceName").toString(), QStringLiteral("Lab Printer"));
+  QObject *lanRenameDlg = window->findChild<QObject *>(QStringLiteral("lanRenameDialog"));
+  QVERIFY(lanRenameDlg != nullptr);
+  QMetaObject::invokeMethod(lanRenameDlg, "open");
+  QTRY_VERIFY(lanRenameDlg->property("visible").toBool());
+  auto *lanRenameInput = lanRenameDlg->findChild<QQuickItem *>(QStringLiteral("lanRenameInput"));
+  QVERIFY(lanRenameInput != nullptr);
+  QCOMPARE(lanRenameInput->property("text").toString(), QStringLiteral("Lab Printer"));
+  lanRenameInput->setProperty("text", QStringLiteral("Unsaved Stale Draft"));
+  QMetaObject::invokeMethod(lanRenameDlg, "reject");
+  QTRY_VERIFY(!lanRenameDlg->property("visible").toBool());
+  QMetaObject::invokeMethod(lanRenameDlg, "open");
+  QTRY_VERIFY(lanRenameDlg->property("visible").toBool());
+  QCOMPARE(lanRenameInput->property("text").toString(), QStringLiteral("Lab Printer"));
+  QMetaObject::invokeMethod(lanRenameDlg, "reject");
+  QTRY_VERIFY(!lanRenameDlg->property("visible").toBool());
+  // Control the second printer through the actual window. The first one is
+  // offline. No command may fall back to row zero or follow a changed selection.
+  auto *monitor = qobject_cast<MonitorViewModel *>(monitorVm);
+  QVERIFY(monitor);
+  GenericKlipperStub printer;
+  QVERIFY(printer.start());
+  QVERIFY(monitor->addManualDevice("Second", "127.0.0.1", {}, printer.port()));
+  monitor->selectDevice(1);
+  QTRY_COMPARE(monitor->selectedDeviceStatus(), QStringLiteral("printing"));
+  detailTabBar->setProperty("currentIndex", 0);
+  auto *pausePrint = window->findChild<QQuickItem *>("monitorPausePrint");
+  auto *stopPrint = window->findChild<QQuickItem *>("monitorStopPrint");
+  auto *stopConfirm = window->findChild<QObject *>("monitorStopConfirm");
+  QVERIFY(pausePrint && stopPrint && stopConfirm);
+  pumpWindow(window);
+  if (!shotsDir_.isEmpty())
+    QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath("monitor-online.png")));
+  // Repeater delegates are visual children of the layout.
+  QList<QQuickItem *> monitorItems;
+  collectItems(window->contentItem(), monitorItems);
+  QQuickItem *statusTab = nullptr;
+  for (auto *item : monitorItems)
+    if (item->objectName() == QStringLiteral("monitorDetailTab0"))
+      statusTab = item;
+  auto *transport = window->findChild<QQuickItem *>("monitorTransport");
+  auto *legacy = window->findChild<QQuickItem *>("monitorLegacyControls");
+  QVERIFY(statusTab);
+  QVERIFY2(statusTab->height() >= 30, qPrintable(QString::number(statusTab->height())));
+  QVERIFY(transport && transport->isVisible());
+  QCOMPARE(transport->property("text").toString(), QStringLiteral("HTTP"));
+  QVERIFY(legacy && !legacy->isVisible());
+  QVERIFY(clickItemCenter(window, pausePrint));
+  QTRY_COMPARE(printer.pauseHits, 1);
+  QVERIFY(clickItemCenter(window, stopPrint));
+  QTRY_VERIFY(stopConfirm->property("visible").toBool());
+  monitor->selectDevice(0);
+  QTRY_VERIFY(!stopConfirm->property("visible").toBool());
+  QCOMPARE(printer.cancelHits, 0);
+  monitor->selectDevice(1);
+  monitor->setSearchText("Second");
+  QTRY_COMPARE(monitor->selectedDeviceIndex(), 0);
+  pumpWindow(window);
+  QVERIFY(clickItemCenter(window, stopPrint));
+  QTRY_VERIFY(stopConfirm->property("visible").toBool());
+  QTest::keyClick(window, Qt::Key_Return);
+  QTRY_COMPARE(printer.cancelHits, 1);
+  auto *send = window->findChild<QObject *>("printDialogHarness");
+  QVERIFY(send);
+  QVERIFY(QMetaObject::invokeMethod(send, "rebuildPrinterModel"));
+  QTRY_VERIFY(send->property("printerSelected").toBool());
+  QVERIFY(!send->property("devicePrintable").toBool());
+  monitor->setSearchText({});
+  QTRY_COMPARE(monitor->selectedDeviceIndex(), 1);
+  QVERIFY(send->property("printerSelected").toBool());
+  monitor->setSearchText("Second");
+  monitor->removeLanDevice(0);
+  QTRY_VERIFY(!send->property("printerSelected").toBool());
+  monitor->setSearchText({});
+  QCOMPARE(monitor->deviceAt(0).value("name").toString(), QStringLiteral("Lab Printer"));
+  QMetaObject::invokeMethod(monitorVm, "removeLanDevice", Q_ARG(int, 0));
+
+  // 9) P3-lang-buttons + D11: importGroupingDialog sizes fluidly in English without clipping.
+  auto *settings = backend_->property("settingsViewModel").value<QObject *>();
+  QVERIFY(settings != nullptr);
+  const int prevLang = settings->property("languageIndex").toInt();
+  settings->setProperty("languageIndex", 1); // English
+  QMetaObject::invokeMethod(window, "maybeGroupImport",
+                            Q_ARG(QVariant, QVariant(QStringList{QStringLiteral("/tmp/a.stl"),
+                                                                 QStringLiteral("/tmp/b.stl")})));
+  QObject *groupDlg = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (groupDlg = window->findChild<QObject *>(QStringLiteral("importGroupingDialog"))) != nullptr
+          && groupDlg->property("visible").toBool(),
+      3000);
+  auto *multiBtn = groupDlg->findChild<QQuickItem *>(QStringLiteral("importGroupingMultiButton"));
+  auto *singleBtn = groupDlg->findChild<QQuickItem *>(QStringLiteral("importGroupingSingleButton"));
+  QVERIFY(multiBtn && singleBtn);
+  QVERIFY2(multiBtn->width() >= multiBtn->implicitWidth() - 1.0,
+           qPrintable(QStringLiteral("Multi button clipped: w=%1 iw=%2").arg(multiBtn->width()).arg(multiBtn->implicitWidth())));
+  QVERIFY2(singleBtn->width() >= singleBtn->implicitWidth() - 1.0,
+           qPrintable(QStringLiteral("Single button clipped: w=%1 iw=%2").arg(singleBtn->width()).arg(singleBtn->implicitWidth())));
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY(!groupDlg->property("visible").toBool());
+  settings->setProperty("languageIndex", prevLang);
+
+  // 10) OBS-badge / P3-1: NotificationCenter unread badge uses high-contrast tokens (>= 4.5:1).
+  auto *notifCenter = window->findChild<QObject *>(QStringLiteral("notificationCenter"));
+  if (notifCenter) {
+    auto *badgeText = notifCenter->findChild<QQuickItem *>(QStringLiteral("unreadBadgeText"));
+    if (badgeText && badgeText->parentItem()) {
+      const QColor fg = badgeText->property("color").value<QColor>();
+      const QColor bg = badgeText->parentItem()->property("color").value<QColor>();
+      auto relLum = [](const QColor &c) {
+        auto ch = [](double v) { return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+        return 0.2126 * ch(c.redF()) + 0.7152 * ch(c.greenF()) + 0.0722 * ch(c.blueF());
+      };
+      const double l1 = relLum(fg), l2 = relLum(bg);
+      const double ratio = (qMax(l1, l2) + 0.05) / (qMin(l1, l2) + 0.05);
+      QVERIFY2(ratio >= 4.5, qPrintable(QStringLiteral("Unread badge contrast < 4.5:1 (%1)").arg(ratio)));
+    }
+  }
+
+  releaseMainWindow(window);
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));

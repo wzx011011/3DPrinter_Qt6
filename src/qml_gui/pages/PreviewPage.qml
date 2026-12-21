@@ -58,7 +58,7 @@ Item {
         + rightPanel.anchors.rightMargin + rightPanel.width
     readonly property real sideBySideWidth: Math.max(cardsRight + plateCardCluster.width + legendInset,
         playback.singleRowWidth + playback.anchors.leftMargin + playback.anchors.rightMargin
-        + 2 * moveSliderBar.anchors.bottomMargin)
+        + 2 * moveSliderBar.horizontalMargin)
     readonly property real canvasLeft: plateCardCluster.width > 0 ? cardsRight : 0
     readonly property bool stackedLegend: hasPreviewData && rightPanel.x - canvasLeft < Theme.rightPanelWidth
     readonly property real bannerBottom: toolpathsExportPill.visible ? toolpathsExportPill.y + toolpathsExportPill.height
@@ -1179,11 +1179,12 @@ Item {
             Rectangle {
                 id: moveSliderBar
                 objectName: "previewMoveBar"
+                readonly property real horizontalMargin: Theme.insetMD
                 visible: root.hasPreviewData
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 10
-                width: Math.max(0, Math.min(760, parent.width - 2 * anchors.bottomMargin,
+                width: Math.max(0, Math.min(760, parent.width - 2 * horizontalMargin,
                             Math.max(parent.width - 140, playback.singleRowWidth + 24)))
                 height: Math.max(root.targetPreviewMoveBarHeight, playback.implicitHeight + 12)
                 radius: Theme.radiusLG

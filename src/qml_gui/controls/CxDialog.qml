@@ -22,6 +22,11 @@ Dialog {
     // U01: upstream centers dialogs on the parent overlay (CenterOnParent,
     // ObjColorDialog.cpp:175) -- fixes instances opening stuck at (0,0).
     anchors.centerIn: Overlay.overlay
+    // Explicit themed overlays: modal dialogs use Theme.overlayDim instead of
+    // Basic style's system palette.shadow; non-modal CxDialogs stay clear
+    // (matching upstream Show() without Basic's 12% shadow backdrop).
+    Overlay.modal: Rectangle { color: Theme.overlayDim }
+    Overlay.modeless: null
 
     background: Rectangle {
         color: Theme.bgElevated
@@ -31,7 +36,8 @@ Dialog {
     }
 
     header: Rectangle {
-        height: 44
+        implicitHeight: Theme.dialogHeaderHeight
+        height: implicitHeight
         color: Theme.bgSurface
         radius: Theme.radiusLG
 

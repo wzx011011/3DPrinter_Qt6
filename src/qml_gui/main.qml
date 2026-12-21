@@ -29,7 +29,17 @@ ApplicationWindow {
     readonly property int resizeMargin: 6
     // AI 助手聊天侧栏开关（OWzx-only，docs/ai-control.md）
     property bool aiChatOpen: false
-    Vibe3DDialog { }
+    CxDialogHost {
+        id: vibe3DDialog
+        deferredGate: root.dialogsReady
+        sourceComponent: Vibe3DDialog { }
+    }
+    Connections {
+        target: Backend.vibe3D
+        function onRequested() {
+            vibe3DDialog.open()
+        }
+    }
     // 聊天侧栏宽度（左缘手柄可拖拽调节，双击复位 360）。钳制下限 320，
     // 上限 max(360, min(780, 55% 窗宽))——窗口变窄时自动收窄。aiChatPanelLoader
     // 的 width 绑定做最终钳制，rightOverlayWidth（GLToolbars/CadBuildTimelineBar
@@ -178,9 +188,8 @@ ApplicationWindow {
     // below) — or immediately when the user actually enters the prepare/
     // preview pages, whichever comes first.
     property bool deferredUiReady: false
-    // STARTUP-DEFER stage 2: the ~30 shell dialogs build after Plater, off
-    // the critical path (~490ms measured). CxDialogHost.open()/invoke() still
-    // force synchronous on-demand builds, so early opens keep working.
+    // STARTUP-DEFER stage 2: shell dialogs stay unconstructed on startup
+    // (~490ms saved) and instantiate synchronously on first open()/invoke().
     property bool dialogsReady: false
 
     // Null-safe access to the (possibly not-yet-loaded) Plater's prepare
@@ -470,18 +479,23 @@ ApplicationWindow {
     // Plater.cpp:10096-10124): single-object-with-parts choice + Auto-Drop.
     CxDialog {
         id: importGroupingDialog
+        objectName: "importGroupingDialog"
+        focus: true
+        onOpened: importGroupingSingleButton.forceActiveFocus()
         onClosed: {
             root.pendingImportPaths = []
             if (archivePrompts.waiting)
                 archivePrompts.settled()
         }
         dialogTitle: qsTr("多文件导入")
-        width: 420
-        height: 190
         padding: Theme.spacingXL
+        width: Math.min(Math.max(420, importGroupButtons.implicitWidth + 2 * padding),
+                        Overlay.overlay ? Overlay.overlay.width - 2 * Theme.spacingXL : 720)
+        height: Math.max(190, importGroupCol.implicitHeight + Theme.dialogHeaderHeight + 2 * padding)
 
         Column {
-            anchors.fill: parent
+            id: importGroupCol
+            width: parent.width
             spacing: Theme.spacingLG
             Text {
                 text: qsTr("要将这些文件作为一个多部件对象导入吗？")
@@ -496,28 +510,56 @@ ApplicationWindow {
                 text: qsTr("Auto-Drop（自动落底）")
             }
             Row {
+                id: importGroupButtons
                 anchors.right: parent.right
                 spacing: Theme.spacingMD
                 CxButton {
                     cxStyle: CxButton.Style.Secondary
-                    width: 80
                     text: qsTr("取消")
                     onClicked: {
                         root.pendingImportPaths = []
                         importGroupingDialog.close()
                     }
+                    Keys.onReturnPressed: (event) => {
+                        root.pendingImportPaths = []
+                        importGroupingDialog.close()
+                        event.accepted = true
+                    }
+                    Keys.onEnterPressed: (event) => {
+                        root.pendingImportPaths = []
+                        importGroupingDialog.close()
+                        event.accepted = true
+                    }
                 }
                 CxButton {
+                    id: importGroupingMultiButton
+                    objectName: "importGroupingMultiButton"
                     cxStyle: CxButton.Style.Secondary
-                    width: 130
                     text: qsTr("作为多个对象导入")
                     onClicked: root.proceedGroupedImport(false)
+                    Keys.onReturnPressed: (event) => {
+                        root.proceedGroupedImport(false)
+                        event.accepted = true
+                    }
+                    Keys.onEnterPressed: (event) => {
+                        root.proceedGroupedImport(false)
+                        event.accepted = true
+                    }
                 }
                 CxButton {
+                    id: importGroupingSingleButton
+                    objectName: "importGroupingSingleButton"
                     cxStyle: CxButton.Style.Primary
-                    width: 150
                     text: qsTr("作为多部件对象导入")
                     onClicked: root.proceedGroupedImport(true)
+                    Keys.onReturnPressed: (event) => {
+                        root.proceedGroupedImport(true)
+                        event.accepted = true
+                    }
+                    Keys.onEnterPressed: (event) => {
+                        root.proceedGroupedImport(true)
+                        event.accepted = true
+                    }
                 }
             }
         }
@@ -1073,7 +1115,7 @@ ApplicationWindow {
             if (!Backend.monitorViewModel
                 || !Backend.monitorViewModel.selectDeviceByIdentity(ip, name)) {
                 Backend.postNotification(qsTr("Device is no longer available in Monitor."),
-                                         qsTr("Device"), 2)
+                                         qsTr("Device"), Backend.notiWarning)
                 return
             }
             Backend.requestSelectTab(Backend.tpDevice)
@@ -1215,7 +1257,7 @@ ApplicationWindow {
             if (ignoredCount > 0)
                 Backend.postNotification(
                             qsTr("已忽略 %1 个不支持导入的拖入文件").arg(ignoredCount),
-                            qsTr("拖放导入"), 2)
+                            qsTr("拖放导入"), Backend.notiWarning)
             if (!paths.length)
                 return
             drop.accept(Qt.CopyAction)
@@ -1237,7 +1279,7 @@ ApplicationWindow {
             if (paths.length !== gcode.length || gcode.length > 1) {
                 Backend.postNotification(paths.length !== gcode.length
                     ? qsTr("G-code 文件与模型不能同时加载") : qsTr("一次只能打开一个 G-code 文件"),
-                    qsTr("G-code 加载"), 2)
+                    qsTr("G-code 加载"), Backend.notiWarning)
                 return
             }
             if (dropped)
@@ -1280,7 +1322,7 @@ ApplicationWindow {
             if (waiting || archives.length || loose.length || importGroupingDialog.visible
                     || (fileArchiveDialog.item && fileArchiveDialog.item.visible)) {
                 Backend.postNotification(qsTranslate("EditorViewModel", "压缩包导入正在进行中"),
-                                         qsTr("拖放导入"), 2)
+                                         qsTr("拖放导入"), Backend.notiWarning)
                 return
             }
             archives = paths.filter(p => p.toLowerCase().endsWith(".zip"))
@@ -1489,8 +1531,7 @@ ApplicationWindow {
                          Backend.tpCalibration]
             // Multi-device follows the upstream enable_multi_machine gate
             // (hidden tab must not be reachable through the cycle either).
-            var mmEnabled = AppSettings.value("enable_multi_machine", false)
-            if (!(mmEnabled === true || mmEnabled === "true"))
+            if (!bblTopbar.multiMachineEnabled)
                 order = order.filter(function (p) { return p !== Backend.tpMultiDevice })
             var cur = order.indexOf(Backend.currentPage)
             var next = order[(cur + 1 + order.length) % order.length]
@@ -1506,8 +1547,7 @@ ApplicationWindow {
             var order = [Backend.tpHome, Backend.tp3DEditor, Backend.tpPreview,
                          Backend.tpDevice, Backend.tpMultiDevice, Backend.tpProject,
                          Backend.tpCalibration]
-            var mmEnabled = AppSettings.value("enable_multi_machine", false)
-            if (!(mmEnabled === true || mmEnabled === "true"))
+            if (!bblTopbar.multiMachineEnabled)
                 order = order.filter(function (p) { return p !== Backend.tpMultiDevice })
             var cur = order.indexOf(Backend.currentPage)
             var prev = order[(cur - 1 + order.length) % order.length]
@@ -1966,7 +2006,7 @@ ApplicationWindow {
                 }
             }
 
-            // Warning-level error banner (severity=1)
+            // Warning-level error banner (severity=2, NotiWarning)
             ErrorBanner { }
 
             StackLayout {
@@ -2421,9 +2461,11 @@ ApplicationWindow {
     // PrintHostQueueDialog) reachable from any page via Ctrl+J. The dialog
     // is pure presentation: rows render Backend.printHostJobs and the
     // cancel buttons call Backend.cancelPrintHostJob.
-    PrintHostQueueDialog {
+    CxDialogHost {
         id: printHostQueueDialog
         objectName: "printHostQueueDialogHost"
+        deferredGate: root.dialogsReady
+        sourceComponent: PrintHostQueueDialog { }
     }
 
     // D5: the global Ctrl+J accelerator (upstream Shortcuts.cpp
@@ -2440,59 +2482,69 @@ ApplicationWindow {
     // hints.json database the HomePage Daily Tips card reads.
     CxDialogHost {
         id: dailyTipDialog
+        objectName: "dailyTipDialogHost"
         deferredGate: root.dialogsReady
         sourceComponent: CxDialog {
-        modal: true
-        dialogTitle: qsTr("每日提示")
-        anchors.centerIn: parent
-        width: 420
-        padding: Theme.spacingLG
+            objectName: "dailyTipDialog"
+            modal: true
+            dialogTitle: qsTr("每日提示")
+            width: 420
+            height: Math.max(160, dailyTipBody.implicitHeight + Theme.dialogHeaderHeight + 2 * Theme.spacingLG)
 
-        contentItem: ColumnLayout {
-            spacing: Theme.spacingMD
+            contentItem: Item {
+                implicitHeight: dailyTipBody.implicitHeight + 2 * Theme.spacingLG
 
-            Text {
-                Layout.fillWidth: true
-                objectName: "helpTipText"
-                text: Backend.dailyTipText.replace("\n", "<br>")
-                textFormat: Text.StyledText
-                color: Theme.textPrimary
-                font.pixelSize: Theme.fontSizeMD
-                wrapMode: Text.WordWrap
-            }
+                ColumnLayout {
+                    id: dailyTipBody
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: Theme.spacingLG
+                    spacing: Theme.spacingMD
 
-            Text {
-                Layout.fillWidth: true
-                visible: Backend.dailyTipFollowText !== ""
-                text: Backend.dailyTipFollowText
-                color: Theme.textSecondary
-                font.pixelSize: Theme.fontSizeSM
-                wrapMode: Text.WordWrap
-            }
+                    Text {
+                        Layout.fillWidth: true
+                        objectName: "helpTipText"
+                        text: Backend.dailyTipText.replace("\n", "<br>")
+                        textFormat: Text.StyledText
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeMD
+                        wrapMode: Text.WordWrap
+                    }
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.spacingSM
+                    Text {
+                        Layout.fillWidth: true
+                        visible: Backend.dailyTipFollowText !== ""
+                        text: Backend.dailyTipFollowText
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSizeSM
+                        wrapMode: Text.WordWrap
+                    }
 
-                CxButton {
-                    text: qsTr("上一条")
-                    compact: true
-                    onClicked: Backend.prevHint()
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spacingSM
+
+                        CxButton {
+                            text: qsTr("上一条")
+                            compact: true
+                            onClicked: Backend.prevHint()
+                        }
+                        CxButton {
+                            text: qsTr("下一条")
+                            compact: true
+                            onClicked: Backend.nextHint()
+                        }
+                        Item { Layout.fillWidth: true }
+                        CxButton {
+                            text: qsTr("关闭")
+                            cxStyle: CxButton.Style.Primary
+                            compact: true
+                            onClicked: dailyTipDialog.close()
+                        }
+                    }
                 }
-                CxButton {
-                    text: qsTr("下一条")
-                    compact: true
-                    onClicked: Backend.nextHint()
-                }
-                Item { Layout.fillWidth: true }
-                CxButton {
-                    text: qsTr("关闭")
-                    cxStyle: CxButton.Style.Primary
-                    compact: true
-                    onClicked: dailyTipDialog.close()
-                }
             }
-        }
         }
     }
 
@@ -2651,21 +2703,27 @@ ApplicationWindow {
     CommandPalette {
         id: commandPalette
         objectName: "commandPalette"
-        commands: [
-            { id: "page-home",        label: qsTr("转到：首页"),       hint: "" },
-            { id: "page-prepare",     label: qsTr("转到：准备"),       hint: "" },
-            { id: "page-preview",     label: qsTr("转到：预览"),       hint: "" },
-            { id: "page-device",      label: qsTr("转到：设备"),       hint: "" },
-            { id: "page-multi",       label: qsTr("转到：多设备"),     hint: "" },
-            { id: "page-project",     label: qsTr("转到：项目"),       hint: "" },
-            { id: "page-calibration", label: qsTr("转到：校准"),       hint: "" },
-            { id: "page-preferences", label: qsTr("打开：偏好设置"),   hint: "" },
-            { id: "theme-toggle",     label: Theme.isDark ? qsTr("切换到浅色主题") : qsTr("切换到深色主题"), hint: "" },
-            { id: "density-toggle",   label: Theme.compactMode ? qsTr("密度：舒适") : qsTr("密度：紧凑"), hint: "" },
-            { id: "scale-100",        label: qsTr("界面缩放：100%（重启后生效）"), hint: "" },
-            { id: "scale-125",        label: qsTr("界面缩放：125%（重启后生效）"), hint: "" },
-            { id: "scale-150",        label: qsTr("界面缩放：150%（重启后生效）"), hint: "" }
-        ]
+        commands: {
+            var list = [
+                { id: "page-home",        label: qsTr("转到：首页"),       hint: "" },
+                { id: "page-prepare",     label: qsTr("转到：准备"),       hint: "" },
+                { id: "page-preview",     label: qsTr("转到：预览"),       hint: "" },
+                { id: "page-device",      label: qsTr("转到：设备"),       hint: "" }
+            ]
+            if (bblTopbar.multiMachineEnabled)
+                list.push({ id: "page-multi", label: qsTr("转到：多设备"), hint: "" })
+            list.push(
+                { id: "page-project",     label: qsTr("转到：项目"),       hint: "" },
+                { id: "page-calibration", label: qsTr("转到：校准"),       hint: "" },
+                { id: "page-preferences", label: qsTr("打开：偏好设置"),   hint: "" },
+                { id: "theme-toggle",     label: Theme.isDark ? qsTr("切换到浅色主题") : qsTr("切换到深色主题"), hint: "" },
+                { id: "density-toggle",   label: Theme.compactMode ? qsTr("密度：舒适") : qsTr("密度：紧凑"), hint: "" },
+                { id: "scale-100",        label: qsTr("界面缩放：100%（重启后生效）"), hint: "" },
+                { id: "scale-125",        label: qsTr("界面缩放：125%（重启后生效）"), hint: "" },
+                { id: "scale-150",        label: qsTr("界面缩放：150%（重启后生效）"), hint: "" }
+            )
+            return list
+        }
         onCommandTriggered: (id) => {
             const pageMap = {}
             pageMap["page-home"] = Backend.tpHome

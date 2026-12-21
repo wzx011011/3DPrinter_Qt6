@@ -96,13 +96,14 @@ Item {
                     width: unreadBadge.implicitWidth + 12
                     height: 20
                     radius: Theme.radiusXL
-                    color: Theme.statusError
+                    color: Theme.statusErrorDark
 
                     Text {
                         id: unreadBadge
+                        objectName: "unreadBadgeText"
                         anchors.centerIn: parent
                         text: Backend.unreadHistoryCount > 99 ? "99+" : Backend.unreadHistoryCount.toString()
-                        color: Theme.accentDark
+                        color: Theme.textOnAccent
                         font.pixelSize: Theme.fontSizeXS
                         font.bold: true
                     }

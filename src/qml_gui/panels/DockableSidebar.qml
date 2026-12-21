@@ -178,8 +178,8 @@ Item {
                 // dockArea=Right 时反向（拖右减小宽度）—— 由外部传入 isRightDocked
                 const newW = root._isRightDocked ? (_startWidth - delta) : (_startWidth + delta)
                 // 实时更新（clamp 在 Backend）
-                if (root.widthChanged)
-                    root.widthChanged(newW)
+                if (root.widthChangeRequested)
+                    root.widthChangeRequested(newW)
             }
             onReleased: {
                 root._dragging = false
@@ -190,7 +190,7 @@ Item {
     // dockArea=Right 标志（外部传入，决定拖拽方向）
     property bool _isRightDocked: false
     // 宽度变更回调（外部注入，转发到 Backend.requestSetSidebarWidth）
-    property var widthChanged: null
+    property var widthChangeRequested: null
     // 折叠/展开回调（外部注入，转发到 Backend.requestToggleSidebar）
     property var toggleRequested: null
 }

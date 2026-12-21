@@ -15,7 +15,8 @@ Popup {
         radius: root.popupRadius
     }
 
-    Overlay.modeless: Rectangle {
+    Overlay.modal: Rectangle {
         color: Theme.overlayDim
     }
+    Overlay.modeless: null
 }

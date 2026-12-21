@@ -449,10 +449,16 @@ Item {
         }
 
         Rectangle {
-            Layout.fillWidth: true; height: 28; color: Theme.bgPanel; radius: Theme.radiusXL; border.width: 1; border.color: Theme.borderSubtle
-            Text { anchors.verticalCenter: parent.verticalCenter; anchors.left: parent.left; anchors.leftMargin: 12
-                   text: root.projectVm.currentProjectPath !== "" ? root.projectVm.currentProjectPath : qsTr("无项目")
-                   color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS }
+            Layout.fillWidth: true; height: 28; clip: true; color: Theme.bgPanel; radius: Theme.radiusXL; border.width: 1; border.color: Theme.borderSubtle
+            Text {
+                objectName: "projectBottomPathText"
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.left: parent.left; anchors.leftMargin: Theme.spacingLG
+                anchors.right: parent.right; anchors.rightMargin: Theme.spacingLG
+                elide: Text.ElideMiddle
+                text: root.projectVm.currentProjectPath !== "" ? root.projectVm.currentProjectPath : qsTr("无项目")
+                color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS
+            }
         }
     }
 }

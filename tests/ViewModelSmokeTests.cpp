@@ -356,6 +356,8 @@ private slots:
   void testTabPositionEnumValues();
   void testRequestSelectTabSignal();
   void testRequestSelectTabOutOfRange();
+  void testRequestSelectTabRejectsHiddenMultiDevice();
+  void alignPropertiesAndEmptyRightClickAndVibeGate();
   // Phase 03-01: ViewMode enum + requestChangeViewMode + tab 联动
   void testViewModeEnumValues();
   void testCurrentViewModeDefault();
@@ -6216,6 +6218,77 @@ void ViewModelSmokeTests::testRequestSelectTabOutOfRange()
 
   QCOMPARE(spy.count(), 0);
   QCOMPARE(ctx.currentPage(), before);
+}
+
+void ViewModelSmokeTests::testRequestSelectTabRejectsHiddenMultiDevice()
+{
+  BackendContext ctx;
+  QSignalSpy spy(&ctx, &BackendContext::tabSelectRequested);
+  QVERIFY(spy.isValid());
+
+  auto uiSettings = OWzx::uiSettings();
+  const QVariant prev = uiSettings.value(QStringLiteral("enable_multi_machine"));
+  uiSettings.setValue(QStringLiteral("enable_multi_machine"), false);
+  uiSettings.sync();
+
+  const int tpMulti = static_cast<int>(BackendContext::TabPosition::tpMultiDevice);
+  const int before = ctx.currentPage();
+  ctx.requestSelectTab(tpMulti);
+  QCOMPARE(spy.count(), 0);
+  QCOMPARE(ctx.currentPage(), before);
+
+  uiSettings.setValue(QStringLiteral("enable_multi_machine"), true);
+  uiSettings.sync();
+  ctx.requestSelectTab(tpMulti);
+  QCOMPARE(spy.count(), 1);
+  QCOMPARE(ctx.currentPage(), tpMulti);
+
+  if (prev.isValid())
+    uiSettings.setValue(QStringLiteral("enable_multi_machine"), prev);
+  else
+    uiSettings.remove(QStringLiteral("enable_multi_machine"));
+  uiSettings.sync();
+}
+
+void ViewModelSmokeTests::alignPropertiesAndEmptyRightClickAndVibeGate()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+
+  QCOMPARE(editor.canAlignSelection(), false);
+  QCOMPARE(editor.canAlignSelectionToParent(), false);
+  QCOMPARE(editor.canDistributeSelection(), false);
+
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+  // Single object with 1 instance: cannot align with itself, can align to plate, cannot distribute.
+  QCOMPARE(editor.canAlignSelection(), false);
+  QCOMPARE(editor.canAlignSelectionToParent(), true);
+  QCOMPARE(editor.canDistributeSelection(), false);
+
+  // Adding 2 more instances -> 3 movable instances unlocks both align & distribute.
+  QVERIFY(editor.addSelectedInstance());
+  QCOMPARE(editor.canAlignSelection(), true);
+  QCOMPARE(editor.canDistributeSelection(), false);
+  QVERIFY(editor.addSelectedInstance());
+  QCOMPARE(editor.canDistributeSelection(), true);
+
+  // Sync context onto object 0 -> vibe3D gate is true for editable mesh volume.
+  QCOMPARE(editor.synchronizeViewportContext(0, 0, -1, 0, 0), 1);
+  QCOMPARE(editor.contextActionAvailable(QStringLiteral("vibe3D")), true);
+
+  // Prepare canvas empty right-click clears selection & returns default menu (0), matching upstream.
+  editor.setActiveCanvasType(0);
+  QCOMPARE(editor.synchronizeViewportContext(3, -1, -1, -1, -1), 0);
+  QCOMPARE(editor.selectedObjectCount(), 0);
+
+  // Assemble canvas empty right-click preserves non-empty selection & suppresses menu (-1).
+  editor.selectObject(0);
+  editor.setActiveCanvasType(2);
+  QCOMPARE(editor.synchronizeViewportContext(3, -1, -1, -1, -1), -1);
+  QCOMPARE(editor.selectedObjectCount(), 1);
 }
 
 // -- Phase 03-01: ViewMode enum + requestChangeViewMode unit tests --

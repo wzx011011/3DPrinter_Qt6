@@ -23,6 +23,7 @@ class MonitorViewModel final : public QObject
   Q_PROPERTY(QString searchText READ searchText WRITE setSearchText NOTIFY searchTextChanged)
 
   // ── Selected device detail ──────────────────────────────────
+  Q_PROPERTY(bool selectedDeviceRequiresAccessCode READ selectedDeviceRequiresAccessCode NOTIFY selectedDeviceChanged)
   Q_PROPERTY(int selectedDeviceIndex READ selectedDeviceIndex NOTIFY selectedDeviceChanged)
   Q_PROPERTY(QString selectedDeviceName READ selectedDeviceName NOTIFY selectedDeviceChanged)
   Q_PROPERTY(QString selectedDeviceModel READ selectedDeviceModel NOTIFY selectedDeviceChanged)
@@ -70,6 +71,7 @@ public:
   QString searchText() const;
   void setSearchText(const QString &text);
 
+  bool selectedDeviceRequiresAccessCode() const;
   int selectedDeviceIndex() const;
   QString selectedDeviceName() const;
   QString selectedDeviceModel() const;
@@ -127,6 +129,7 @@ public:
   /// when the name is empty.
   Q_INVOKABLE bool addManualDevice(const QString &name, const QString &ip,
                                    const QString &accessCode, int port = 8883);
+  Q_INVOKABLE QString lastAddDeviceError() const;
   Q_INVOKABLE void connectDevice(int filteredIndex);
   Q_INVOKABLE void disconnectDevice(int filteredIndex);
   Q_INVOKABLE void startPrint(int filteredIndex, const QString &gcodePath);

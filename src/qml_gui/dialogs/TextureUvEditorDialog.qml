@@ -18,8 +18,10 @@ CxDialog {
     required property var editorVm
     required property var viewport3d
 
-    title: qsTr("纹理 UV 编辑器")
-    standardButtons: CxDialog.Ok | CxDialog.Cancel
+    dialogTitle: qsTr("纹理 UV 编辑器")
+    width: 744
+    height: Math.max(540, uvBody.implicitHeight + Theme.dialogHeaderHeight + Theme.dialogFooterHeight + 2 * Theme.spacingLG)
+    padding: Theme.spacingLG
 
     // The unwrap summaries live per (object, volume); re-read when the layer
     // stack moves.
@@ -62,7 +64,7 @@ CxDialog {
     }
 
     contentItem: ColumnLayout {
-        width: 720
+        id: uvBody
         spacing: Theme.spacingSM
 
         // ── The unwrap canvas ──
@@ -196,6 +198,38 @@ CxDialog {
             font.pixelSize: Theme.fontSizeXS
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
+        }
+    }
+
+    footer: Rectangle {
+        width: parent.width
+        height: Theme.dialogFooterHeight
+        color: Theme.bgSurface
+        radius: Theme.radiusLG
+        Rectangle {
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: 12
+            color: parent.color
+        }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.rightMargin: Theme.spacingXL
+            spacing: Theme.spacingMD
+            Item { Layout.fillWidth: true }
+
+            CxButton {
+                text: qsTr("取消")
+                cxStyle: CxButton.Style.Secondary
+                onClicked: root.reject()
+            }
+            CxButton {
+                text: qsTr("确定")
+                cxStyle: CxButton.Style.Primary
+                onClicked: root.accept()
+            }
         }
     }
 

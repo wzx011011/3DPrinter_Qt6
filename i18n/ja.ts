@@ -9399,60 +9399,60 @@ Deleting それ します break those components と mark  混合 rows として
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="105" />
             <source>New Group1</source>
-            <translation>新規 Group1</translation>
+            <translation>新規グループ1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="124" />
             <source>分组编辑暂未提供</source>
-            <translation>Group editing ではありません 利用可能 まだ</translation>
+            <translation>グループの編集にはまだ対応していません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="146" />
             <source>设备名称</source>
-            <translation>デバイス 名前</translation>
+            <translation>デバイス名</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="174" />
             <source>设备状态</source>
-            <translation>デバイス ステータス</translation>
+            <translation>デバイスの状態</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="234" />
             <source>设备 %1 已添加，正在连接局域网打印机…</source>
-            <translation>デバイス %1 added; connecting へ  LAN プリンター…</translation>
+            <translation>%1 を追加しました。LAN プリンターに接続中…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="235" />
             <source>设备 %1 已添加（演示模式：设备数据为本地模拟，下次扫描后上线）。</source>
-            <translation>デバイス %1 added (デモ モード: デバイス データ です ローカルで シミュレーション と します appear 後  next スキャン).</translation>
+            <translation>%1 を追加しました。デモ用のデータは次のスキャン時に表示されます。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="236" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="240" />
             <source>手动添加</source>
-            <translation>追加 Manually</translation>
+            <translation>手動で追加</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="239" />
             <source>添加设备失败：设备名称不能为空。</source>
-            <translation>追加 デバイス 失敗: デバイス 名前 できません です empty.</translation>
+            <translation>デバイス名を入力してください。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="264" />
             <source>断开设备</source>
-            <translation>Disconnect デバイス</translation>
+            <translation>デバイスを切断</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="265" />
             <source>确定要断开与该设备的连接吗？断开后可通过设备列表重新连接。</source>
-            <translation>Disconnect から この デバイス? あなた できます reconnect から  デバイス list.</translation>
+            <translation>このデバイスを切断しますか？デバイス一覧から再接続できます。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="266" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1603" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="2335" />
             <source>断开</source>
-            <translation>Disconnect</translation>
+            <translation>切断</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="267" />
@@ -9463,37 +9463,37 @@ Deleting それ します break those components と mark  混合 rows として
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="296" />
             <source>返回主页</source>
-            <translation>Back へ ホーム</translation>
+            <translation>ホームに戻る</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="307" />
             <source>管理分组</source>
-            <translation>Manage Groups</translation>
+            <translation>グループ管理</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="312" />
             <source>分组管理暂未提供</source>
-            <translation>Group management ではありません 利用可能 まだ</translation>
+            <translation>グループ管理にはまだ対応していません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="316" />
             <source>查看任务</source>
-            <translation>表示 Tasks</translation>
+            <translation>ジョブを表示</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="321" />
             <source>任务列表暂未提供</source>
-            <translation>タスク リスト ではありません 利用可能 まだ</translation>
+            <translation>ジョブ一覧にはまだ対応していません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="335" />
             <source>网格视图</source>
-            <translation>メッシュ 表示</translation>
+            <translation>グリッド表示</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="345" />
             <source>列表视图</source>
-            <translation>リスト 表示</translation>
+            <translation>リスト表示</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="388" />
@@ -9503,42 +9503,42 @@ Deleting それ します break those components と mark  混合 rows として
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="405" />
             <source>刷新设备列表</source>
-            <translation>更新 デバイス リスト</translation>
+            <translation>デバイス一覧を更新</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="425" />
             <source>+ 扫描添加</source>
-            <translation>+ スキャン へ 追加</translation>
+            <translation>+ 検索</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="429" />
             <source>扫描并添加新设备</source>
-            <translation>スキャン と 追加 新規 デバイス</translation>
+            <translation>新しいデバイスを検索して追加</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="434" />
             <source>+ 手动添加</source>
-            <translation>+ 追加 Manually</translation>
+            <translation>+ 手動追加</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="438" />
             <source>手动输入名称 / IP / 访问码添加设备</source>
-            <translation>追加 デバイス by entering 名前 / IP / アクセス コード manually</translation>
+            <translation>名前、IP アドレス、アクセスコードを入力して追加</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="460" />
             <source>演示模式：设备/连接/摄像头/打印控制均为本地模拟数据（真实设备推送依赖 MQTT，当前为外部阻塞项）。</source>
-            <translation>デモ モード: デバイス, 接続, camera と 印刷 control です すべて ローカル シミュレーション データ (実際 デバイス push depends オン MQTT, 現在  外部 ブロッカー).</translation>
+            <translation>デモモードではデバイス、接続、カメラ、印刷操作をローカルでシミュレートします。MQTT による実機接続は利用できません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="506" />
             <source>搜索设备...</source>
-            <translation>検索 devices...</translation>
+            <translation>デバイスを検索…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="537" />
             <source>%1 台设备</source>
-            <translation>%1 デバイス</translation>
+            <translation>%1 台のデバイス</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="676" />
@@ -9553,7 +9553,7 @@ Deleting それ します break those components と mark  混合 rows として
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="720" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1308" />
             <source>空闲</source>
-            <translation>Idle</translation>
+            <translation>待機中</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="678" />
@@ -9561,85 +9561,85 @@ Deleting それ します break those components と mark  混合 rows として
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1141" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1309" />
             <source>离线</source>
-            <translation>Offline</translation>
+            <translation>オフライン</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="679" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="722" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1310" />
             <source>连接中</source>
-            <translation>Connecting</translation>
+            <translation>接続中</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="782" />
             <source>未找到匹配的设备</source>
-            <translation>なし matching デバイス 見つかりました</translation>
+            <translation>一致するデバイスがありません</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="819" />
             <source>网络已连接</source>
-            <translation>ネットワーク connected</translation>
+            <translation>ネットワーク接続済み</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="820" />
             <source>网络未连接</source>
-            <translation>ネットワーク ではありません connected</translation>
+            <translation>ネットワーク未接続</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="829" />
             <source>%1ms</source>
-            <translation>%1ms</translation>
+            <translation>%1 ミリ秒</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="916" />
             <source>No Data</source>
-            <translation>なし データ</translation>
+            <translation>データなし</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="929" />
             <source>扫描设备</source>
-            <translation>スキャン デバイス</translation>
+            <translation>デバイスを検索</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="936" />
             <source>点击扫描并添加打印机</source>
-            <translation>クリック へ スキャン と 追加 プリンター</translation>
+            <translation>クリックしてプリンターを検索、追加します</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="978" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="2247" />
             <source>正在连接...</source>
-            <translation>Connecting...</translation>
+            <translation>接続中…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="987" />
             <source>正在与打印机建立连接，请稍候</source>
-            <translation>Establishing  接続 と  プリンター, お願いします wait</translation>
+            <translation>プリンターに接続しています。しばらくお待ちください。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1011" />
             <source>连接已断开</source>
-            <translation>Disconnected</translation>
+            <translation>接続が切れました</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1020" />
             <source>打印机连接已断开，请重试或检查网络</source>
-            <translation>プリンター 接続 lost. お願いします retry または 確認  ネットワーク</translation>
+            <translation>プリンターとの接続が切れました。再試行するか、ネットワークを確認してください。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1032" />
             <source>↻ 重新连接</source>
-            <translation>↻ Reconnect</translation>
+            <translation>↻ 再接続</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1073" />
             <source>未选择设备</source>
-            <translation>なし デバイス 選択済み</translation>
+            <translation>未選択</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1082" />
             <source>重命名</source>
-            <translation>名前の変更</translation>
+            <translation>名前を変更</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1092" />
@@ -9649,23 +9649,23 @@ Deleting それ します break those components と mark  混合 rows として
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1141" />
             <source>在线</source>
-            <translation>Online</translation>
+            <translation>オンライン</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1174" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1300" />
             <source>状态</source>
-            <translation>ステータス</translation>
+            <translation>状態</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1175" />
             <source>SD 卡</source>
-            <translation>SD Card</translation>
+            <translation>SD カード</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1176" />
             <source>视频</source>
-            <translation>Video</translation>
+            <translation>ビデオ</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1177" />
@@ -9680,96 +9680,96 @@ Deleting それ します break those components と mark  混合 rows として
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1270" />
             <source>请从左侧选择一台设备</source>
-            <translation>お願いします 選択  デバイス から  左</translation>
+            <translation>左側の一覧からデバイスを選択してください。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1337" />
             <source>喷头温度</source>
-            <translation>ツール 温度</translation>
+            <translation>ノズル温度</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1363" />
             <source>IP 地址</source>
-            <translation>IP Address</translation>
+            <translation>IP アドレス</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1380" />
             <source>↻ 刷新状态</source>
-            <translation>↻ 更新 ステータス</translation>
+            <translation>↻ 状態を更新</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1407" />
             <source>当前任务</source>
-            <translation>現在 タスク</translation>
+            <translation>現在のジョブ</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1423" />
             <source>未知任务</source>
-            <translation>不明 タスク</translation>
+            <translation>不明なジョブ</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1467" />
             <source>舱室灯</source>
-            <translation>Chamber Light</translation>
+            <translation>庫内灯</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1488" />
             <source>工作灯</source>
-            <translation>Work Light</translation>
+            <translation>作業灯</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1512" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="2353" />
             <source>录像</source>
-            <translation>Recording</translation>
+            <translation>録画</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1533" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="2314" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="2364" />
             <source>延时摄影</source>
-            <translation>Timelapse</translation>
+            <translation>タイムラプス</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1566" />
             <source>加热中...</source>
-            <translation>Heating...</translation>
+            <translation>加熱中…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1567" />
             <source>首层打印中</source>
-            <translation>印刷中 最初 レイヤー</translation>
+            <translation>第1層を印刷中</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1568" />
             <source>冷却中...</source>
-            <translation>Cooling...</translation>
+            <translation>冷却中…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1580" />
             <source>剩余 %1</source>
-            <translation>Remaining %1</translation>
+            <translation>残り %1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1589" />
             <source>层 %1</source>
-            <translation>レイヤー %1</translation>
+            <translation>第 %1 層</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1615" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="2096" />
             <source>打印</source>
-            <translation>プリント</translation>
+            <translation>印刷</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1624" />
             <source>暂停</source>
-            <translation>Pause</translation>
+            <translation>一時停止</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1633" />
             <source>继续</source>
-            <translation>Resume</translation>
+            <translation>再開</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1642" />
@@ -10221,7 +10221,7 @@ Deleting それ します break those components と mark  混合 rows として
         </message>
         <message>
             <source>确定要停止当前打印任务吗？打印将被中止。</source>
-            <translation>現在の印刷タスクを停止しますか？印刷は中止されます。</translation>
+            <translation>現在の印刷を停止しますか？実行中のジョブは中断されます。</translation>
         </message>
         <message>
             <source>删除文件</source>
@@ -10229,7 +10229,7 @@ Deleting それ します break those components と mark  混合 rows として
         </message>
         <message>
             <source>确定要从打印机的 SD 卡删除 %1 吗？此操作不可恢复。</source>
-            <translation>プリンターの SD カードから %1 を削除しますか？この操作は元に戻せません。</translation>
+            <translation>プリンターの SD カードから %1 を削除しますか？この操作は取り消せません。</translation>
         </message>
         <message>
             <source>移除设备</source>
@@ -10237,7 +10237,7 @@ Deleting それ します break those components と mark  混合 rows として
         </message>
         <message>
             <source>确定要从设备列表移除 %1 吗？此操作不会影响打印机本身。</source>
-            <translation>デバイス リストから %1 を削除しますか？プリンター本体には影響しません。</translation>
+            <translation>一覧から %1 を削除しますか？プリンター自体には影響しません。</translation>
         </message>
         <message>
             <source>热床温度</source>
@@ -10318,12 +10318,12 @@ Deleting それ します break those components と mark  混合 rows として
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="30" />
             <source>移除设备</source>
-            <translation>削除 デバイス</translation>
+            <translation>デバイスを削除</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="31" />
             <source>确定要从列表中移除该设备吗？此操作不会影响设备本身。</source>
-            <translation>削除 この デバイス から  リスト? この  ではありません affect  デバイス itself.</translation>
+            <translation>このデバイスを一覧から削除しますか？デバイス自体には影響しません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="32" />
@@ -10340,12 +10340,12 @@ Deleting それ します break those components と mark  混合 rows として
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="44" />
             <source>停止本地任务</source>
-            <translation>停止 ローカル Tasks</translation>
+            <translation>ローカルジョブを停止</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="45" />
             <source>确定要停止所有本地打印任务吗？进行中的任务将被中止。</source>
-            <translation>停止 すべて ローカル 印刷 tasks? In-progress jobs します です aborted.</translation>
+            <translation>すべてのローカル印刷ジョブを停止しますか？実行中のジョブは中断されます。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="46" />
@@ -10356,17 +10356,17 @@ Deleting それ します break those components と mark  混合 rows として
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="53" />
             <source>停止云任务</source>
-            <translation>停止 クラウド タスク</translation>
+            <translation>クラウドジョブを停止</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="54" />
             <source>确定要停止所有云端打印任务吗？进行中的任务将被中止。</source>
-            <translation>停止 すべて クラウド 印刷 tasks? In-progress jobs します です aborted.</translation>
+            <translation>すべてのクラウド印刷ジョブを停止しますか？実行中のジョブは中断されます。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="76" />
             <source>演示模式：多设备列表与任务发送为本地模拟数据，不会连接真实设备（真实设备推送依赖 MQTT，当前为外部阻塞项）。</source>
-            <translation>デモ モード:  multi-device リスト と タスク sending です ローカル シミュレーション データ と do ではありません 接続 へ 実際 デバイス (実際 デバイス push depends オン MQTT, 現在  外部 ブロッカー).</translation>
+            <translation>デモモードではデバイス一覧とジョブ送信をローカルでシミュレートします。MQTT による実機接続は利用できません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="104" />
@@ -10376,44 +10376,44 @@ Deleting それ します break those components と mark  混合 rows として
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="105" />
             <source>Task Sending</source>
-            <translation>タスク Sending</translation>
+            <translation>送信中</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="106" />
             <source>Task Sent</source>
-            <translation>タスク Sent</translation>
+            <translation>送信済み</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="223" />
             <source>Edit Printers</source>
-            <translation>編集 プリンター</translation>
+            <translation>プリンターを編集</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="254" />
             <source>Device Name</source>
-            <translation>デバイス 名前</translation>
+            <translation>デバイス名</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="269" />
             <source>Task Name</source>
-            <translation>タスク 名前</translation>
+            <translation>ジョブ名</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="276" />
             <source>Device Status</source>
-            <translation>デバイス ステータス</translation>
+            <translation>デバイスの状態</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="291" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="752" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1015" />
             <source>Actions</source>
-            <translation>Actions</translation>
+            <translation>操作</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="329" />
             <source>Please select the devices you would like to manage here (up to 6 devices)</source>
-            <translation>お願いします 選択  デバイス あなた would like へ manage here (up へ 6 デバイス)</translation>
+            <translation>ここで管理するデバイスを最大6台まで選択してください。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="347" />
@@ -10424,17 +10424,17 @@ Deleting それ します break those components と mark  混合 rows として
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="427" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1138" />
             <source>Go</source>
-            <translation>移動</translation>
+            <translation>開く</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="508" />
             <source>Offline</source>
-            <translation>Offline</translation>
+            <translation>オフライン</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="543" />
             <source>No task</source>
-            <translation>なし タスク</translation>
+            <translation>ジョブなし</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="612" />
@@ -10445,28 +10445,28 @@ Deleting それ します break those components と mark  混合 rows として
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="676" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1158" />
             <source>%1 selected</source>
-            <translation>%1 選択済み</translation>
+            <translation>%1 件選択中</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="690" />
             <source>Send All</source>
-            <translation>送信 すべて</translation>
+            <translation>すべて送信</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="707" />
             <source>Send to Device</source>
-            <translation>送信 へ デバイス</translation>
+            <translation>デバイスに送信</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="722" />
             <source>Stop All</source>
-            <translation>停止 すべて</translation>
+            <translation>すべて停止</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="746" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1009" />
             <source>Project Name</source>
-            <translation>プロジェクト 名前</translation>
+            <translation>プロジェクト名</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="747" />
@@ -10478,19 +10478,19 @@ Deleting それ します break those components と mark  混合 rows として
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="748" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1011" />
             <source>Status</source>
-            <translation>ステータス</translation>
+            <translation>状態</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="749" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1012" />
             <source>Send Time</source>
-            <translation>送信 時間</translation>
+            <translation>送信時刻</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="750" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1013" />
             <source>Remaining</source>
-            <translation>Remaining</translation>
+            <translation>残り時間</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="751" />
@@ -10501,7 +10501,7 @@ Deleting それ します break those components と mark  混合 rows として
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="788" />
             <source>没有要发送的任务！</source>
-            <translation>なし tasks へ 送信!</translation>
+            <translation>送信するジョブはありません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="957" />
@@ -10512,19 +10512,19 @@ Deleting それ します break those components と mark  混合 rows として
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1051" />
             <source>没有历史任务！</source>
-            <translation>なし タスク 履歴!</translation>
+            <translation>ジョブ履歴はありません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1175" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1409" />
             <source>Pause</source>
-            <translation>Pause</translation>
+            <translation>一時停止</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1192" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1425" />
             <source>Resume</source>
-            <translation>Resume</translation>
+            <translation>再開</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1209" />
@@ -10535,27 +10535,27 @@ Deleting それ します break those components と mark  混合 rows として
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1323" />
             <source>Paused</source>
-            <translation>Paused</translation>
+            <translation>一時停止中</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1459" />
             <source>Select Device to Send</source>
-            <translation>選択 デバイス へ 送信</translation>
+            <translation>送信先デバイスを選択</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1472" />
             <source>Task:</source>
-            <translation>タスク:</translation>
+            <translation>ジョブ：</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1490" />
             <source>Select task...</source>
-            <translation>選択 task...</translation>
+            <translation>ジョブを選択…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1494" />
             <source>Online Devices:</source>
-            <translation>Online デバイス:</translation>
+            <translation>オンラインのデバイス：</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1554" />
@@ -10573,92 +10573,92 @@ Deleting それ します break those components と mark  混合 rows として
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="199" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="200" />
             <source>No task</source>
-            <translation>なし タスク</translation>
+            <translation>ジョブなし</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="423" />
             <source>Edit Printers dialog (mock)</source>
-            <translation>編集 プリンター ダイアログ (mock)</translation>
+            <translation>プリンターの編集（デモ）</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="430" />
             <source>Maximum 6 printers allowed</source>
-            <translation>Maximum 6 プリンター allowed</translation>
+            <translation>追加できるプリンターは最大6台です。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="448" />
             <source>Device added (mock)</source>
-            <translation>デバイス added (mock)</translation>
+            <translation>デバイスを追加しました（デモ）</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="459" />
             <source>Device removed: %1</source>
-            <translation>デバイス removed: %1</translation>
+            <translation>デバイスを削除しました：%1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="493" />
             <source>Task cancelled: %1</source>
-            <translation>タスク cancelled: %1</translation>
+            <translation>ジョブをキャンセルしました：%1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="542" />
             <source>All selected tasks cancelled</source>
-            <translation>すべて 選択済み tasks cancelled</translation>
+            <translation>選択したジョブをすべてキャンセルしました。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="566" />
             <source>Cloud task paused: %1</source>
-            <translation>クラウド タスク paused: %1</translation>
+            <translation>クラウドジョブを一時停止しました：%1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="578" />
             <source>Cloud task resumed: %1</source>
-            <translation>クラウド タスク resumed: %1</translation>
+            <translation>クラウドジョブを再開しました：%1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="591" />
             <source>Cloud task stopped: %1</source>
-            <translation>クラウド タスク stopped: %1</translation>
+            <translation>クラウドジョブを停止しました：%1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="605" />
             <source>All selected cloud tasks paused</source>
-            <translation>すべて 選択済み クラウド tasks paused</translation>
+            <translation>選択したクラウドジョブをすべて一時停止しました。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="617" />
             <source>All selected cloud tasks resumed</source>
-            <translation>すべて 選択済み クラウド tasks resumed</translation>
+            <translation>選択したクラウドジョブをすべて再開しました。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="630" />
             <source>All selected cloud tasks stopped</source>
-            <translation>すべて 選択済み クラウド tasks stopped</translation>
+            <translation>選択したクラウドジョブをすべて停止しました。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="642" />
             <source>No online devices available</source>
-            <translation>なし online デバイス 利用可能</translation>
+            <translation>オンラインのデバイスはありません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="669" />
             <source>Sending %1 tasks to %2...</source>
-            <translation>Sending %1 tasks へ %2...</translation>
+            <translation>%2 に %1 件のジョブを送信中…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="680" />
             <source>Retry queued: %1</source>
-            <translation>Retry queued: %1</translation>
+            <translation>再試行を予約しました：%1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="692" />
             <source>Device renamed to: %1</source>
-            <translation>デバイス renamed へ: %1</translation>
+            <translation>デバイス名を %1 に変更しました</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="714" />
             <source>Connection status refreshed</source>
-            <translation>接続 ステータス refreshed</translation>
+            <translation>接続状態を更新しました</translation>
         </message>
         <message>
         <source>多机任务发送暂未接入</source>
@@ -16524,7 +16524,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="48" />
             <source>重命名平板</source>
-            <translation>プレートの名前を変更</translation>
+            <translation>プレート名を変更</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="73" />
@@ -16537,7 +16537,7 @@ This permanently removes the plugin folder.</source>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="688" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="754" />
             <source>确定</source>
-            <translation>OK</translation>
+            <translation>確定</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="106" />
@@ -16552,7 +16552,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="147" />
             <source>热床类型</source>
-            <translation>熱床の種類</translation>
+            <translation>ベッドの種類</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="168" />
@@ -16563,17 +16563,17 @@ This permanently removes the plugin folder.</source>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="176" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="197" />
             <source>跟随全局</source>
-            <translation>グローバルに従う</translation>
+            <translation>全体設定に従う</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="176" />
             <source>按层打印</source>
-            <translation>層ごとにプリント</translation>
+            <translation>レイヤーごと</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="176" />
             <source>按对象打印</source>
-            <translation>オブジェクトごとにプリント</translation>
+            <translation>オブジェクトごと</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="189" />
@@ -16583,17 +16583,17 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="197" />
             <source>开启</source>
-            <translation>有効化</translation>
+            <translation>オン</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="197" />
             <source>关闭</source>
-            <translation>閉じる</translation>
+            <translation>オフ</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="233" />
             <source>首层耗材顺序</source>
-            <translation>最初の層のフィラメント順序</translation>
+            <translation>第1層のフィラメント順序</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="243" />
@@ -16615,7 +16615,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="260" />
             <source>挤出机顺序（拖拽调整）</source>
-            <translation>エクストルーダー順序（ドラッグで調整）</translation>
+            <translation>ドラッグして押出機の順序を変更</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="340" />
@@ -16631,7 +16631,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="443" />
             <source>层范围序列（从第 2 层起，自动排序）</source>
-            <translation>層範囲シーケンス（第2層から、自動ソート）</translation>
+            <translation>第2層以降のレイヤー範囲（自動整列）</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="473" />
@@ -16646,37 +16646,37 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="526" />
             <source>删除此范围</source>
-            <translation>削除 この 範囲</translation>
+            <translation>範囲を削除</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="662" />
             <source>+ 添加层范围</source>
-            <translation>+ 層範囲を追加</translation>
+            <translation>+ レイヤー範囲を追加</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="722" />
             <source>阵列复制</source>
-            <translation>Grid array コピー</translation>
+            <translation>配列コピー</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="730" />
             <source>行数</source>
-            <translation>Rows</translation>
+            <translation>行数</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="735" />
             <source>列数</source>
-            <translation>Columns</translation>
+            <translation>列数</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="740" />
             <source>X 间距 (mm)</source>
-            <translation>X spacing (mm)</translation>
+            <translation>X 間隔 (mm)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="745" />
             <source>Y 间距 (mm)</source>
-            <translation>Y spacing (mm)</translation>
+            <translation>Y 間隔 (mm)</translation>
         </message>
         <message>
             <source>并行打印模式</source>
@@ -18491,62 +18491,62 @@ Note: 後 closing この ダイアログ,  newly 変更済み プリセット �
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="36" />
             <source>发送到打印机存储</source>
-            <translation>送信 へ プリンター Storage</translation>
+            <translation>プリンターのストレージに送信</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="110" />
             <source>未知设备</source>
-            <translation>不明 デバイス</translation>
+            <translation>不明なデバイス</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="111" />
             <source>（演示）</source>
-            <translation>(デモ)</translation>
+            <translation>（デモ）</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="175" />
             <source>连接失败，点击刷新图标重试。</source>
-            <translation>接続 失敗; クリック  更新 icon へ retry.</translation>
+            <translation>接続に失敗しました。更新アイコンをクリックして再試行してください。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="185" />
             <source>文件名不能为空。</source>
-            <translation>ファイル 名前 できません です empty.</translation>
+            <translation>ファイル名を入力してください。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="187" />
             <source>文件名不能以空格开头。</source>
-            <translation>ファイル 名前 できません 開始 と  space.</translation>
+            <translation>ファイル名の先頭に空白は使えません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="189" />
             <source>文件名不能以空格结尾。</source>
-            <translation>ファイル 名前 できません 終了 と  space.</translation>
+            <translation>ファイル名の末尾に空白は使えません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="191" />
             <source>文件名长度超出限制。</source>
-            <translation>ファイル 名前 です too long.</translation>
+            <translation>ファイル名が長すぎます。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="248" />
             <source>正在切片，完成后即可发送…</source>
-            <translation>スライス中; あなた できます 送信 とき 完了…</translation>
+            <translation>スライス中です。完了後に送信できます…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="254" />
             <source>打印机正在执行任务，无法接收新打印。</source>
-            <translation> プリンター です busy と できません accept  新規 print.</translation>
+            <translation>プリンターはジョブを実行中のため、新しい印刷を受け付けられません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="255" />
             <source>所选打印机离线，无法发送。</source>
-            <translation>選択済み プリンター です offline; できません send.</translation>
+            <translation>選択したプリンターはオフラインのため送信できません。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="314" />
             <source>未命名</source>
-            <translation>Untitled</translation>
+            <translation>無題</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="479" />
@@ -18561,27 +18561,27 @@ Note: 後 closing この ダイアログ,  newly 変更済み プリセット �
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="626" />
             <source>内部存储</source>
-            <translation>Internal Storage</translation>
+            <translation>内部ストレージ</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="626" />
             <source>外部存储</source>
-            <translation>外部 Storage</translation>
+            <translation>外部ストレージ</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="661" />
             <source>连接失败，点击图标重试</source>
-            <translation>接続 失敗; クリック  icon へ retry</translation>
+            <translation>接続に失敗しました。アイコンをクリックして再試行してください。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="661" />
             <source>尝试连接</source>
-            <translation>Try へ 接続</translation>
+            <translation>接続を試行</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="707" />
             <source>打印前校准（发送后打印机先执行自检再开始打印）</source>
-            <translation>Pre-print キャリブレーション (プリンター runs self-check 後 sending, then starts 印刷中)</translation>
+            <translation>印刷前に校正（送信後にセルフテストを実行）</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="761" />
@@ -18596,7 +18596,7 @@ Note: 後 closing この ダイアログ,  newly 変更済み プリセット �
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="788" />
             <source>正在发送打印任务…</source>
-            <translation>Sending 印刷 タスク…</translation>
+            <translation>印刷ジョブを送信中…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="828" />
@@ -18606,37 +18606,37 @@ Note: 後 closing この ダイアログ,  newly 変更済み プリセット �
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="860" />
             <source>发送完成</source>
-            <translation>送信 完了</translation>
+            <translation>送信完了</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="887" />
             <source>检查当前系统服务状态</source>
-            <translation>確認 現在 システム service ステータス</translation>
+            <translation>システムサービスの状態を確認</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="897" />
             <source>网络在线，延迟 %1 ms</source>
-            <translation>Online, latency %1 ms</translation>
+            <translation>オンライン、遅延 %1 ms</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="898" />
             <source>网络离线</source>
-            <translation>ネットワーク Offline</translation>
+            <translation>オフライン</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="904" />
             <source>错误代码</source>
-            <translation>エラー コード</translation>
+            <translation>エラーコード</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="909" />
             <source>错误描述</source>
-            <translation>エラー Description</translation>
+            <translation>エラーの説明</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="914" />
             <source>附加信息</source>
-            <translation>Additional 情報</translation>
+            <translation>追加情報</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="929" />
@@ -24458,12 +24458,12 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="542" />
             <source>作为多个对象导入</source>
-            <translation>インポート として multiple オブジェクト</translation>
+            <translation>複数のオブジェクトとしてインポート</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="548" />
             <source>作为多部件对象导入</source>
-            <translation>インポート として multi-part オブジェクト</translation>
+            <translation>複数パーツのオブジェクトとしてインポート</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="560" />
@@ -29125,5 +29125,109 @@ EmberSliceはプリンターの能力を超えないよう、移動加速度を�
             <translation>ツールパスのプレビューに必要なグラフィックスリソースを確保できません。ウィンドウを小さくするか、表示するレイヤー数を減らしてください。</translation>
         </message>
     </context>
+<context>
+    <name>AMSSettingsDialog</name>
+    <message>
+        <source>挤出机 %1</source>
+        <translation>エクストルーダー %1</translation>
+    </message>
+    <message>
+        <source>槽位 %1:</source>
+        <translation>スロット %1:</translation>
+    </message>
+</context>
+<context>
+    <name>BackendContext</name>
+    <message>
+        <source>DNS 解析超时</source>
+        <translation>DNS 名前解決がタイムアウトしました</translation>
+    </message>
+</context>
+<context>
+    <name>BedShapeDialog</name>
+    <message>
+        <source>无法读取热床轮廓。</source>
+        <translation>ベッドの輪郭を読み込めませんでした。</translation>
+    </message>
+</context>
+<context>
+    <name>CaliHistoryDialog</name>
+    <message>
+        <source>删除校准记录</source>
+        <translation>キャリブレーション記録を削除</translation>
+    </message>
+    <message>
+        <source>确定要删除校准记录“%1”吗？此操作不可撤销。</source>
+        <translation>キャリブレーション記録「%1」を削除しますか？この操作は元に戻せません。</translation>
+    </message>
+</context>
+<context>
+    <name>CalibrationPage</name>
+    <message>
+        <source>增大</source>
+        <translation>増やす</translation>
+    </message>
+</context>
+<context>
+    <name>ChatSidebar</name>
+    <message>
+        <source>Vibe 3D</source>
+        <translation>Vibe 3D</translation>
+    </message>
+</context>
+<context>
+    <name>MonitorPage</name>
+    <message>
+        <source>设备离线，无法读取文件</source>
+        <translation>デバイスがオフラインのためファイルを読み込めません</translation>
+    </message>
+    <message>
+        <source>打印机当前不在线或尚未连接。设备重新在线后，点击「刷新文件列表」读取。</source>
+        <translation>プリンターは現在オフラインまたは未接続です。オンライン復帰後に「ファイル一覧を更新」をクリックして読み込んでください。</translation>
+    </message>
+</context>
+<context>
+    <name>PrepareContextMenus</name>
+    <message>
+        <source>Vibe 3D</source>
+        <translation>Vibe 3D</translation>
+    </message>
+</context>
+<context>
+    <name>TextureUvEditorDialog</name>
+    <message>
+        <source>取消</source>
+        <translation>キャンセル</translation>
+    </message>
+    <message>
+        <source>确定</source>
+        <translation>OK</translation>
+    </message>
+</context>
+<context>
+    <name>Vibe3DDialog</name>
+    <message>
+        <source>Vibe 3D</source>
+        <translation>Vibe 3D</translation>
+    </message>
+</context>
+<context>
+    <name>DeviceServiceMock</name>
+    <message>
+        <source>添加设备失败：设备名称不能为空。</source>
+        <translation>デバイスの追加に失敗しました：デバイス名を入力してください。</translation>
+    </message>
+</context>
+<context>
+    <name>MoonrakerDeviceService</name>
+    <message>
+        <source>添加设备失败：IP 地址不能为空。</source>
+        <translation>デバイスの追加に失敗しました：IP アドレスを入力してください。</translation>
+    </message>
+    <message>
+        <source>添加设备失败：IP %1 已存在。</source>
+        <translation>デバイスの追加に失敗しました：IP %1 は既に登録されています。</translation>
+    </message>
+</context>
 </TS>
 

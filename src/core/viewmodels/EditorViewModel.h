@@ -210,6 +210,9 @@ class EditorViewModel final : public QObject, public OWzx::ICadStagingHost
   Q_PROPERTY(bool selectionAutoDrop READ selectionAutoDrop NOTIFY selectionChanged)
   Q_PROPERTY(bool canSetSelectionPrintable READ canSetSelectionPrintable NOTIFY selectionChanged)
   Q_PROPERTY(bool canTransformSelection READ canTransformSelection NOTIFY selectionChanged)
+  Q_PROPERTY(bool canAlignSelection READ canAlignSelection NOTIFY selectionChanged)
+  Q_PROPERTY(bool canAlignSelectionToParent READ canAlignSelectionToParent NOTIFY selectionChanged)
+  Q_PROPERTY(bool canDistributeSelection READ canDistributeSelection NOTIFY selectionChanged)
   Q_PROPERTY(bool canArrangeObjects READ canArrangeObjects NOTIFY sceneTopologyChanged)
   Q_PROPERTY(int availableGizmoMask READ availableGizmoMask NOTIFY selectionChanged)
   Q_PROPERTY(QString settingsTargetType READ settingsTargetType NOTIFY selectionChanged)
@@ -998,6 +1001,9 @@ public:
   Q_INVOKABLE bool distributeSelected(int axis);
   Q_INVOKABLE bool canAlignSelected(int kind, bool alignParent) const;
   Q_INVOKABLE bool canDistributeSelected() const;
+  bool canAlignSelection() const { return canAlignSelected(0, false); }
+  bool canAlignSelectionToParent() const { return canAlignSelected(1, true); }
+  bool canDistributeSelection() const { return canDistributeSelected(); }
   /// Phase 240 (GIZ-06): upstream GLGizmoSimplify three-stage flow (start /
   /// preview / apply + cancel, GLGizmoSimplify.cpp process / close / apply).
   /// simplifyPreviewStart runs the decimation on a mesh COPY off the model
@@ -2070,6 +2076,7 @@ public:
   /// Per-filament extruder assignment read (1-based, ProjectService::plateFilamentMaps).
   /// Empty when no plate carries an explicit map.
   Q_INVOKABLE QList<int> plateFilamentMaps(int plateIndex) const;
+  Q_INVOKABLE QList<int> resolvedPlateExtruders(int plateIndex) const;
   /// Single-slot extruder write (mapping-table row edit): rewrites the plate's
   /// whole filament map with only `slotIndex` changed to `extruderId`, keeping
   /// the plate's current mode (ProjectService::setPlateFilamentMap plumbing =
@@ -2099,6 +2106,8 @@ public:
   /// carries no key (PrintConfig.cpp:2509). The popup's radio seeding uses
   /// this instead of the raw plate mode so the sentinel never leaks as "0".
   Q_INVOKABLE int resolvedFilamentMapMode() const;
+  Q_INVOKABLE int resolvedPlateFilamentMapMode(int plateIndex) const;
+  Q_INVOKABLE QString effectivePlateImexMode(int plateIndex) const;
   /// Upstream FilamentGroupPopup m_connected analog (see the Q_PROPERTY
   /// comment); writable so the composition root can push real sync state.
   bool machineSyncReady() const;
@@ -2414,6 +2423,7 @@ public:
   // than one entry. The merged preset config (ConfigViewModel::
   // mergedConfigValues) is the fork's preset_bundle->full_config analog.
   Q_PROPERTY(bool multiNozzleConfigured READ multiNozzleConfigured NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(bool multiNozzleProfileActive READ multiNozzleProfileActive NOTIFY sliceReadinessChanged)
   Q_PROPERTY(int extruderCount READ extruderCount NOTIFY sliceReadinessChanged)
   Q_PROPERTY(bool hasSliceResult READ hasSliceResult NOTIFY sliceReadinessChanged)
   /// Phase 52 PREPSB-05: staleness exposed to QML so Preview/Export can show a

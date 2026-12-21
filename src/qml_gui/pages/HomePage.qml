@@ -591,7 +591,7 @@ Item {
                     // Logout button
                     Rectangle {
                         Layout.preferredWidth: 28; Layout.preferredHeight: 28; radius: Theme.radiusLG
-                        color: logoutMA.containsMouse ? Theme.textOnAccent : "transparent"
+                        color: logoutMA.containsMouse ? Theme.bgErrorSubtle : "transparent"
 
                         Text {
                             anchors.centerIn: parent

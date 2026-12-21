@@ -45,10 +45,10 @@ CxDialog {
         const path = pendingPath
         pendingPath = ""
         if (count <= 0) {
-            Backend.postNotification(qsTr("导出失败。请使用新文件名或选择其他文件夹重试。"), dialogTitle, 2)
+            Backend.postNotification(qsTr("导出失败。请使用新文件名或选择其他文件夹重试。"), dialogTitle, Backend.notiWarning)
             return
         }
-        Backend.postNotification(qsTr("已导出 %1 个预设到 %2").arg(count).arg(path), dialogTitle, 0)
+        Backend.postNotification(qsTr("已导出 %1 个预设到 %2").arg(count).arg(path), dialogTitle, Backend.notiInfo)
         accept()
     }
 
@@ -458,11 +458,11 @@ CxDialog {
             const count = root.configVm && path.length > 0
                 ? root.configVm.exportBundleIni(path, selected) : 0
             if (count <= 0) {
-                Backend.postNotification(qsTr("导出失败。请选择空文件夹重试。"), qsTr("导出预设包"), 2)
+                Backend.postNotification(qsTr("导出失败。请选择空文件夹重试。"), qsTr("导出预设包"), Backend.notiWarning)
                 return
             }
             Backend.postNotification(qsTr("已导出 %1 个预设到 %2。选择 index.json 可重新导入。").arg(count).arg(path),
-                                     qsTr("导出预设包"), 0)
+                                     qsTr("导出预设包"), Backend.notiInfo)
             root.accept()
         }
     }

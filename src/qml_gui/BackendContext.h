@@ -325,6 +325,15 @@ class BackendContext : public QObject, public OWzx::AppToolUiProvider
   Q_PROPERTY(int sdaLeft READ sdaLeft CONSTANT)
   Q_PROPERTY(int sdaRight READ sdaRight CONSTANT)
 
+  // D1: NotificationLevel enum values mirrored as integer properties for QML
+  // (same pattern as TabPosition/ViewMode above; QML passes Backend.noti*,
+  // never bare integers).
+  Q_PROPERTY(int notiInfo READ notiInfo CONSTANT)
+  Q_PROPERTY(int notiSuccess READ notiSuccess CONSTANT)
+  Q_PROPERTY(int notiWarning READ notiWarning CONSTANT)
+  Q_PROPERTY(int notiError READ notiError CONSTANT)
+  Q_PROPERTY(int notiSeriousWarning READ notiSeriousWarning CONSTANT)
+
 public:
   /// TabPosition mirrors upstream MainFrame tab ids.
   /// OWzx renames monitor and reserves auxiliary/debug pages as placeholders.
@@ -581,11 +590,13 @@ public:
   /// Restore the default window/sidebar layout used by a fresh application.
   Q_INVOKABLE void resetWindowLayout();
   /// U1 severity contract: severity is a NotificationLevel (see the enum
-  /// above). Failure paths MUST NOT pass NotiSuccess(1) — severity 1 renders
-  /// a green success toast (ErrorToast.qml) and lights the amber ErrorBanner
-  /// (ErrorBanner.qml gates on lastErrorSeverity === 1), so a failure posted
-  /// as 1 contradicts itself on screen. Hard failures post NotiError;
-  /// retryable/transient blocks post NotiWarning; successes NotiSuccess.
+  /// above). QML callers MUST pass the Backend.noti* aliases (notiInfo,
+  /// notiSuccess, notiWarning, notiError, notiSeriousWarning), never bare
+  /// integers. Failure paths MUST NOT pass NotiSuccess(1) — severity 1 renders
+  /// a green success toast (ErrorToast.qml); ErrorBanner.qml gates on
+  /// NotiWarning(2) (lastErrorSeverity === Backend.notiWarning). Hard failures
+  /// post NotiError; retryable/transient blocks post NotiWarning; successes
+  /// post NotiSuccess.
   Q_INVOKABLE void postError(const QString &message, int severity = NotiInfo);
   Q_INVOKABLE void postNotification(const QString &message, const QString &title = {}, int severity = NotiInfo);
   /// U11: 中止在途的 send-print FTP 上传（PrintDialog 发送页取消按钮）。
@@ -841,6 +852,11 @@ public:
   QString lastErrorMessage() const;
   int lastErrorSeverity() const;
   QString lastErrorTitle() const;
+  int notiInfo() const;
+  int notiSuccess() const;
+  int notiWarning() const;
+  int notiError() const;
+  int notiSeriousWarning() const;
   int pendingNotificationCount() const;
   int currentNotificationProgress() const;
   bool currentNotificationHasProgress() const;
@@ -1047,6 +1063,7 @@ private:
   /// check runs through OWzx::UpdateCheckService with its own manager).
   QNetworkAccessManager *probeNam_ = nullptr;
   QNetworkAccessManager *probeNam();
+  int networkTestGen_ = 0;
   /// The single real release query shared by the startup probe, Help menu,
   /// Preferences "check now" and the AI tools (owned).
   OWzx::UpdateCheckService *updateCheckService_ = nullptr;

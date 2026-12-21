@@ -52,7 +52,7 @@ import OWzx
 CxDialog {
     id: root
 
-    closePolicy: Popup.NoAutoClose
+    focus: true
     // Upstream opens the plugin manager as a NON-modal top-level window
     // (m_plugins_dlg->Show(); Raise(); GUI_App.cpp:8294-8295) -- the app
     // stays usable while it is open.
@@ -409,6 +409,21 @@ CxDialog {
         return acts
     }
 
+    function placePopupInContent(popup, anchorX, anchorY, menuW, menuH, flipOnOverflow) {
+        const maxW = root.contentItem ? root.contentItem.width : root.availableWidth
+        const maxH = root.contentItem ? root.contentItem.height : root.availableHeight
+        let x = anchorX
+        let y = anchorY
+        if (flipOnOverflow) {
+            if (x + menuW > maxW - 4)
+                x = anchorX - menuW
+            if (y + menuH > maxH - 4)
+                y = anchorY - menuH
+        }
+        popup.x = Math.max(4, Math.min(x, Math.max(4, maxW - menuW - 4)))
+        popup.y = Math.max(4, Math.min(y, Math.max(4, maxH - menuH - 4)))
+    }
+
     function openContextMenu(row, fromItem, mx, my) {
         _selectedName = row.name
         const acts = contextActionsFor(row)
@@ -417,8 +432,9 @@ CxDialog {
         _ctxActions = acts
         _ctxIdx = row.idx
         const p = fromItem.mapToItem(root.contentItem, mx, my)
-        ctxMenu.x = Math.max(4, p.x)
-        ctxMenu.y = Math.max(4, p.y)
+        const expectedH = acts.length * 32 + Math.max(0, acts.length - 1) * Theme.spacingXXS + 8
+        const expectedW = Math.max(190, ctxMenu.width)
+        placePopupInContent(ctxMenu, p.x, p.y, expectedW, expectedH, true)
         ctxMenu.open()
     }
 
@@ -972,14 +988,22 @@ CxDialog {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
+                                if (exploreMenu.opened) {
+                                    exploreMenu.close()
+                                    return
+                                }
                                 const p = installGroup.mapToItem(
                                             root.contentItem, 22, 34)
-                                exploreMenu.x = p.x
-                                exploreMenu.y = p.y
-                                if (exploreMenu.opened)
-                                    exploreMenu.close()
-                                else
-                                    exploreMenu.open()
+                                const menuW = exploreMenu.width
+                                const menuH = root._installActionLabels.length * 32 + 8
+                                const maxH = root.contentItem ? root.contentItem.height : root.availableHeight
+                                let anchorY = p.y
+                                if (p.y + menuH > maxH - 4) {
+                                    const topP = installGroup.mapToItem(root.contentItem, 22, 0)
+                                    anchorY = topP.y - menuH - 2
+                                }
+                                root.placePopupInContent(exploreMenu, p.x, anchorY, menuW, menuH, false)
+                                exploreMenu.open()
                             }
                         }
                     }
@@ -2633,7 +2657,8 @@ CxDialog {
         // focus returns to the dialog.
         focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        width: Math.max(190, ctxCol.implicitWidth + 8)
+        width: Math.min(Math.max(190, ctxCol.implicitWidth + 8),
+                        Math.max(190, (root.contentItem ? root.contentItem.width : root.availableWidth) - 8))
         height: ctxCol.implicitHeight + 8
         padding: 4
         background: Rectangle {
@@ -2651,6 +2676,7 @@ CxDialog {
                     id: ctxItem
                     required property var modelData
                     required property int index
+                    implicitWidth: ctxLabel.implicitWidth + 2 * Theme.insetMD
                     width: ctxCol.width
                     height: 32
                     Rectangle {
@@ -2661,6 +2687,7 @@ CxDialog {
                         visible: ctxItem.modelData.enabled !== false
                     }
                     Text {
+                        id: ctxLabel
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left
                         anchors.leftMargin: Theme.insetMD
@@ -2702,6 +2729,7 @@ CxDialog {
     Popup {
         id: exploreMenu
         parent: root.contentItem
+        focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         width: 140
         height: exploreCol.implicitHeight + 8

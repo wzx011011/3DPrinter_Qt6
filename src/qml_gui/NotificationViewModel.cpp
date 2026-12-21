@@ -1013,6 +1013,11 @@ bool BackendContext::openHintDocumentation() const
 QString BackendContext::lastErrorMessage() const { return lastErrorMessage_; }
 int BackendContext::lastErrorSeverity() const { return lastErrorSeverity_; }
 QString BackendContext::lastErrorTitle() const { return lastErrorTitle_; }
+int BackendContext::notiInfo() const { return static_cast<int>(NotiInfo); }
+int BackendContext::notiSuccess() const { return static_cast<int>(NotiSuccess); }
+int BackendContext::notiWarning() const { return static_cast<int>(NotiWarning); }
+int BackendContext::notiError() const { return static_cast<int>(NotiError); }
+int BackendContext::notiSeriousWarning() const { return static_cast<int>(NotiSeriousWarning); }
 
 // ------- 通知中心实现（对齐上游 notification_manager） -------
 

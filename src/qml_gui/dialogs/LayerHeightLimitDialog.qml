@@ -16,6 +16,7 @@ CxDialog {
     padding: Theme.spacingXL
     showCloseButton: !decision.mandatory
     closePolicy: decision.mandatory ? Popup.NoAutoClose : Popup.CloseOnEscape
+    onOpened: adjustButton.forceActiveFocus()
     onAccepted: if (configVm) configVm.resolveLayerHeightEdit(decision.token, true)
     onRejected: if (configVm) configVm.resolveLayerHeightEdit(decision.token, false)
     onClosed: destroy()
@@ -38,17 +39,23 @@ CxDialog {
             Layout.alignment: Qt.AlignRight
             spacing: Theme.spacingMD
             CxButton {
+                id: ignoreButton
                 objectName: "layerHeightIgnoreButton"
                 visible: !root.decision.mandatory
                 text: qsTr("忽略")
                 cxStyle: CxButton.Style.Secondary
                 onClicked: root.reject()
+                Keys.onReturnPressed: root.reject()
+                Keys.onEnterPressed: root.reject()
             }
             CxButton {
+                id: adjustButton
                 objectName: "layerHeightAdjustButton"
                 text: root.decision.mandatory ? qsTr("确定") : qsTr("调整")
                 cxStyle: CxButton.Style.Primary
                 onClicked: root.accept()
+                Keys.onReturnPressed: root.accept()
+                Keys.onEnterPressed: root.accept()
             }
         }
     }

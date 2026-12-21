@@ -51,7 +51,9 @@ Item {
 
     CxPopup {
         id: arrangeSettingsPopup
-        anchors.centerIn: parent
+        objectName: "arrangeSettingsPopup"
+        parent: Overlay.overlay
+        anchors.centerIn: Overlay.overlay
         width: 320
         padding: Theme.spacingXL
         modal: true

@@ -196,10 +196,10 @@ CxDialog {
         function onCalibrationParamsChanged() { root.reloadParams() }
         function onCalibrationStartRejected(message) {
             root.reloadParams()
-            Backend.postError(message, 1)
+            Backend.postError(message, Backend.notiWarning)
         }
         function onCalibrationStartWarning(message) {
-            Backend.postError(message, 1)
+            Backend.postError(message, Backend.notiWarning)
         }
         function onStepChanged() { root.reloadSteps() }
         function onRunningChanged() { root.reloadSteps() }

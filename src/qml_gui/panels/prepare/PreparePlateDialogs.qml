@@ -41,79 +41,98 @@ Item {
 
     Component {
         id: plateRenameDialog
-        Dialog {
+        CxDialog {
             id: dlg
+            objectName: "plateRenameDialog"
             required property int plateIndex
             required property string currentName
-            title: qsTr("重命名平板")
-            modal: true
-            anchors.centerIn: parent
-            width: 320
+            dialogTitle: qsTr("重命名平板")
+            width: 340
+            height: Math.max(164, renameCol.implicitHeight + Theme.dialogHeaderHeight + 2 * Theme.spacingLG)
+
+            function commitRename() {
+                var trimmed = nameField.text.trim()
+                if (trimmed.length === 0)
+                    return
+                if (root.editorVm)
+                    root.editorVm.renamePlate(dlg.plateIndex, trimmed)
+                dlg.accept()
+            }
 
             ColumnLayout {
+                id: renameCol
                 anchors.fill: parent
                 spacing: 12
 
                 CxTextField {
                     id: nameField
+                    objectName: "plateRenameField"
                     Layout.fillWidth: true
                     text: dlg.currentName
                     font.pixelSize: Theme.fontSize13
-                    onAccepted: dlg.accept()
+                    onAccepted: dlg.commitRename()
                 }
 
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
-
                     Item { Layout.fillWidth: true }
-
-                    // X2: hand-drawn buttons joined the Cx* system.
                     CxButton {
                         text: qsTr("取消")
                         compact: true
                         cxStyle: CxButton.Style.Secondary
-                        onClicked: dlg.close()
+                        onClicked: dlg.reject()
                     }
                     CxButton {
+                        objectName: "plateRenameConfirm"
                         text: qsTr("确定")
                         compact: true
                         cxStyle: CxButton.Style.Primary
-                        onClicked: {
-                            if (root.editorVm && nameField.text.length > 0)
-                                root.editorVm.renamePlate(dlg.plateIndex, nameField.text)
-                            dlg.close()
-                        }
+                        enabled: nameField.text.trim().length > 0
+                        onClicked: dlg.commitRename()
                     }
                 }
             }
 
-            onOpened: nameField.forceActiveFocus()
+            onOpened: { nameField.forceActiveFocus(); nameField.selectAll() }
             onClosed: destroy()
         }
     }
 
     // 平板设置对话框（对齐上游 PlateSettingsDialog）
-    // Plate settings dialog: the canvas plate gear and the sidebar plate
-
     Component {
         id: plateSettingsDialogComp
-        Dialog {
+        CxDialog {
             id: settingsDlg
+            objectName: "plateSettingsDialog"
             required property int plateIndex
             property string plateName: ""
             property int extruderCount: root.editorVm ? root.editorVm.plateExtruderCount(settingsDlg.plateIndex) : 1
-            title: qsTr("平板设置") + " — " + settingsDlg.plateName
-            modal: true
-            anchors.centerIn: parent
+            dialogTitle: settingsDlg.plateName.length > 0
+                ? qsTr("平板设置") + " — " + settingsDlg.plateName : qsTr("平板设置")
             width: 420
+            height: Math.min(
+                settingsCol.implicitHeight + Theme.dialogHeaderHeight
+                + settingsDlg.topPadding + settingsDlg.bottomPadding + settingsDlg.spacing + 4,
+                Overlay.overlay ? Overlay.overlay.height - 48 : 760)
 
             // 挤出机颜色数组（对齐上游 DragCanvas extruder colors）
             property var extruderColors: [Theme.statusError, Theme.accentDark, Theme.extruderPalette[0], Theme.statusWarning]
 
-            ColumnLayout {
+            CxScrollView {
+                id: settingsScroll
                 anchors.fill: parent
-                spacing: 12
+                clip: true
+                contentWidth: availableWidth
+                contentHeight: settingsCol.implicitHeight
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                ScrollBar.vertical.policy: settingsCol.implicitHeight > availableHeight + 1
+                    ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+
+                ColumnLayout {
+                    id: settingsCol
+                    width: settingsScroll.availableWidth - (settingsScroll.ScrollBar.vertical.visible ? 12 : 0)
+                    spacing: 12
 
                 // 平板名称
                 RowLayout {
@@ -697,6 +716,7 @@ Item {
                         }
                     }
                 }
+                }
             }
 
             onOpened: {
@@ -706,8 +726,6 @@ Item {
                     spiralCombo.currentIndex = root.editorVm.plateSpiralMode(settingsDlg.plateIndex)
                     firstLayerSeqChoiceCombo.currentIndex = root.editorVm.plateFirstLayerSeqChoice(settingsDlg.plateIndex)
                     otherLayersSeqChoiceCombo.currentIndex = root.editorVm.plateOtherLayersSeqChoice(settingsDlg.plateIndex)
-                    // 多喷头批次 B: seed the mapping section from the viewmodel.
-                    mappingSection.refresh()
                 }
                 psNameField.forceActiveFocus()
             }

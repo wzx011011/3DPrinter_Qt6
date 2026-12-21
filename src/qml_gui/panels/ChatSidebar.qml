@@ -133,7 +133,7 @@ Rectangle {
 
                 CxButton {
                     objectName: "vibeEntry"
-                    text: "Vibe 3D"
+                    text: qsTr("Vibe 3D")
                     compact: true
                     cxStyle: CxButton.Style.Chip
                     enabled: !root.isBusy

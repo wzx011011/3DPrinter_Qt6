@@ -426,29 +426,33 @@ Item {
         }
     }
 
+    // Canonical coordinate contract: (x, y) are window-scene coordinates
+    // (mapped via mapToItem(null, ...) by viewport/tree callers). Map once
+    // into root-local (= menu.parent-local) space before calling popup(px, py).
     function openResolved(family, x, y) {
+        const p = root.mapFromItem(null, x, y)
         if (family === 0)
-            defaultMenu.popup(x, y)
+            defaultMenu.popup(p.x, p.y)
         else if (family === 1)
-            objectMenu.popup(x, y)
+            objectMenu.popup(p.x, p.y)
         else if (family === 2)
-            partMenu.popup(x, y)
+            partMenu.popup(p.x, p.y)
         else if (family === 3)
-            multiMenu.popup(x, y)
+            multiMenu.popup(p.x, p.y)
         else if (family === 4)
-            plateMenu.popup(x, y)
+            plateMenu.popup(p.x, p.y)
         else if (family === 5)
-            textMenu.popup(x, y)
+            textMenu.popup(p.x, p.y)
         else if (family === 6)
-            svgMenu.popup(x, y)
+            svgMenu.popup(p.x, p.y)
         // 5.2 batch 3: the three CanvasAssembleView families (upstream
         // Plater.cpp:14245-14256 routes by current_panel == assemble_view).
         else if (family === 7)
-            assembleObjectMenu.popup(x, y)
+            assembleObjectMenu.popup(p.x, p.y)
         else if (family === 8)
-            assemblePartMenu.popup(x, y)
+            assemblePartMenu.popup(p.x, p.y)
         else if (family === 9)
-            assembleMultiMenu.popup(x, y)
+            assembleMultiMenu.popup(p.x, p.y)
     }
 
     CxMenu {
@@ -572,68 +576,71 @@ Item {
             onTriggered: root.requestObjectGridSelected()
         }
         CxMenuItem {
+            objectName: "alignXMinAction"
             text: qsTr("对齐 X 左")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelected(0, false)
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
             onTriggered: root.editorVm.alignSelected(0, 0, false)
         }
         CxMenuItem {
             text: qsTr("对齐 X 中心")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelected(1, false)
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
             onTriggered: root.editorVm.alignSelected(0, 1, false)
         }
         CxMenuItem {
             text: qsTr("对齐 X 右")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelected(2, false)
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
             onTriggered: root.editorVm.alignSelected(0, 2, false)
         }
         CxMenuItem {
             text: qsTr("对齐 Y 前")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelected(0, false)
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
             onTriggered: root.editorVm.alignSelected(1, 0, false)
         }
         CxMenuItem {
             text: qsTr("对齐 Y 中心")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelected(1, false)
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
             onTriggered: root.editorVm.alignSelected(1, 1, false)
         }
         CxMenuItem {
             text: qsTr("对齐 Y 后")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelected(2, false)
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
             onTriggered: root.editorVm.alignSelected(1, 2, false)
         }
         CxMenuItem {
             text: qsTr("对齐 Z 底")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelected(0, false)
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
             onTriggered: root.editorVm.alignSelected(2, 0, false)
         }
         CxMenuItem {
             text: qsTr("对齐 Z 中心")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelected(1, false)
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
             onTriggered: root.editorVm.alignSelected(2, 1, false)
         }
         CxMenuItem {
             text: qsTr("对齐 Z 顶")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelected(2, false)
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
             onTriggered: root.editorVm.alignSelected(2, 2, false)
         }
         CxMenuItem {
+            objectName: "alignToParentXAction"
             text: qsTr("对齐到父件/平板 X 中心")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelected(1, true)
+            enabled: !!root.editorVm && root.editorVm.canAlignSelectionToParent
             onTriggered: root.editorVm.alignSelected(0, 1, true)
         }
         CxMenuItem {
+            objectName: "distributeXAction"
             text: qsTr("沿 X 等距分布")
-            enabled: !!root.editorVm && root.editorVm.canDistributeSelected()
+            enabled: !!root.editorVm && root.editorVm.canDistributeSelection
             onTriggered: root.editorVm.distributeSelected(0)
         }
         CxMenuItem {
             text: qsTr("沿 Y 等距分布")
-            enabled: !!root.editorVm && root.editorVm.canDistributeSelected()
+            enabled: !!root.editorVm && root.editorVm.canDistributeSelection
             onTriggered: root.editorVm.distributeSelected(1)
         }
         CxMenuItem {
             text: qsTr("沿 Z 等距分布")
-            enabled: !!root.editorVm && root.editorVm.canDistributeSelected()
+            enabled: !!root.editorVm && root.editorVm.canDistributeSelection
             onTriggered: root.editorVm.distributeSelected(2)
         }
         // R1C-03: scale the selection to fit the print volume (upstream
@@ -812,11 +819,12 @@ Item {
             enabled: root.ctxAvail("reload")
             onTriggered: root.editorVm.reloadSelectedFromDisk()
         }
-        // Replace 3D file... / Replace all with 3D files... (:1527-1528).
         CxMenuItem {
-            text: "Vibe 3D"
+            text: qsTr("Vibe 3D")
+            enabled: root.ctxAvail("vibe3D")
             onTriggered: Backend.vibe3D.open()
         }
+        // Replace 3D file... / Replace all with 3D files... (:1527-1528).
         CxMenuItem {
             text: qsTr("Replace 3D file...")
             enabled: root.ctxAvail("replaceWithStl")
@@ -986,12 +994,13 @@ Item {
             enabled: root.ctxAvail("reload")
             onTriggered: root.editorVm.reloadSelectedFromDisk()
         }
-        // Upstream label "Replace 3D file..." (append_menu_item_replace_with_stl,
-        // :1019-1024, called :1641), same as the object menu.
         CxMenuItem {
-            text: "Vibe 3D"
+            text: qsTr("Vibe 3D")
+            enabled: root.ctxAvail("vibe3D")
             onTriggered: Backend.vibe3D.open()
         }
+        // Upstream label "Replace 3D file..." (append_menu_item_replace_with_stl,
+        // :1019-1024, called :1641), same as the object menu.
         CxMenuItem {
             text: qsTr("Replace 3D file...")
             enabled: root.ctxAvail("replacePart")
@@ -1176,6 +1185,21 @@ Item {
             enabled: root.ctxAvail("drop")
             onTriggered: root.editorVm.dropSelectedObjectsToBed()
         }
+        // Upstream multi_selection_menu includes align/distribute items
+        // (GUI_Factories.cpp:2245, :2271).
+        CxMenuItem { text: qsTr("对齐 X 左"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(0, 0, false) }
+        CxMenuItem { text: qsTr("对齐 X 中心"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(0, 1, false) }
+        CxMenuItem { text: qsTr("对齐 X 右"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(0, 2, false) }
+        CxMenuItem { text: qsTr("对齐 Y 前"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(1, 0, false) }
+        CxMenuItem { text: qsTr("对齐 Y 中心"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(1, 1, false) }
+        CxMenuItem { text: qsTr("对齐 Y 后"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(1, 2, false) }
+        CxMenuItem { text: qsTr("对齐 Z 底"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(2, 0, false) }
+        CxMenuItem { text: qsTr("对齐 Z 中心"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(2, 1, false) }
+        CxMenuItem { text: qsTr("对齐 Z 顶"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(2, 2, false) }
+        CxMenuItem { text: qsTr("对齐到父件/平板 X 中心"); enabled: !!root.editorVm && root.editorVm.canAlignSelectionToParent; onTriggered: root.editorVm.alignSelected(0, 1, true) }
+        CxMenuItem { text: qsTr("沿 X 等距分布"); enabled: !!root.editorVm && root.editorVm.canDistributeSelection; onTriggered: root.editorVm.distributeSelected(0) }
+        CxMenuItem { text: qsTr("沿 Y 等距分布"); enabled: !!root.editorVm && root.editorVm.canDistributeSelection; onTriggered: root.editorVm.distributeSelected(1) }
+        CxMenuItem { text: qsTr("沿 Z 等距分布"); enabled: !!root.editorVm && root.editorVm.canDistributeSelection; onTriggered: root.editorVm.distributeSelected(2) }
         RepairAction { }
         CxMenuItem {
             text: qsTr("Delete") + "\t" + qsTr("Del")

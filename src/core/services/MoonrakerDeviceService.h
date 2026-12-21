@@ -7,6 +7,7 @@
 
 #include <QJsonObject>
 #include <QList>
+#include <QPointer>
 #include <QTimer>
 #include <QWebSocket>
 
@@ -75,13 +76,16 @@ public:
   Q_INVOKABLE bool addManualDevice(const QString &name, const QString &ip,
                                    const QString &accessCode,
                                    int port = 8883) override;
+  QString lastAddDeviceError() const override { return lastAddDeviceError_; }
   Q_INVOKABLE bool isDemoDevice(int) const override { return false; }
   QString deviceListJson() const override;
   int filteredDeviceCount() const override;
   QString searchText() const override;
   void setSearchText(const QString &text) override;
   int selectedDeviceIndex() const override { return selectedIndex_; }
-  int selectedFilteredIndex() const override { return selectedIndex_; }
+  int selectedFilteredIndex() const override;
+  bool managesDeviceConnection() const override { return true; }
+  bool selectedDeviceRequiresAccessCode() const override;
 
   // ── 生命周期（发现/持久化/连接）──
   Q_INVOKABLE void scanDevices() override;
@@ -203,6 +207,10 @@ private:
     QString accessCode;  ///< LAN 访问码（MQTTS/FTPS 共用，username=bblp）
     int mqttPort = 8883;
     QString serial;      ///< SSDP 发现的序列号（MQTT topic 构成，手动添加先为空）
+    // Transient ownership. Removing a row or disconnecting invalidates its requests.
+    QPointer<QNetworkReply> probeReply, statusReply, webcamReply;
+    bool disconnected = false;
+    qint64 lastProbeMs = 0; ///< 最近一次 /server/info 探测时间戳（节流重试）
   };
 
   // ── 发现 ──
@@ -254,6 +262,8 @@ private:
   int resolveTargetRealIndex(int filteredIndex) const;
   Device *selected();
   const Device *selected() const;
+  static QVariantMap displayData(const Device &dev);
+  bool matchesFilter(const Device &dev) const;
   int filteredToReal(int filteredIndex) const;
   void loadPersisted();
   void persist() const;
@@ -269,12 +279,14 @@ private:
   QStringList seenInstances_;
   int selectedIndex_ = -1;
   QString searchText_;
+  QString lastAddDeviceError_;
   bool scanning_ = false;
   bool uploadInFlight_ = false;
   int portsOverrideWs_ = 0;
   int portsOverrideHttp_ = 0;
   bool probeHttpsDisabled_ = false;
   bool enableSelfTest_ = false;
+  QPointer<QNetworkReply> filesReply_;
   QNetworkReply *uploadReply_ = nullptr; // 收尾#3：取消句柄
   /// mDNS 先行信息（ip → {isMoonraker, moonrakerPort}）：探测完成时合并
   /// （mDNS 服务名编码了 Moonraker 标记与端口，/info 不含）。

@@ -24,7 +24,7 @@ import OWzx
 CxDialog {
     id: root
 
-    closePolicy: Popup.NoAutoClose
+    focus: true
 
     // Public API -- set before opening
     property string initialGCode: ""
@@ -821,5 +821,6 @@ CxDialog {
         loadPlaceholderGroups()
         rebuildTree()
         rebuildDisplayRows()
+        gcodeEditor.forceActiveFocus()
     }
 }

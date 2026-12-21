@@ -18,6 +18,7 @@ import OWzx
 CxDialog {
     id: root
     modal: true
+    focus: true
     dialogTitle: qsTr("检测到多零件对象")
     width: 520
     padding: 20
@@ -29,6 +30,13 @@ CxDialog {
 
     property bool answered: false
 
+    function answer(yes) {
+        root.answered = true
+        if (root.prompt) root.prompt.finish(yes)
+        root.close()
+    }
+
+    onOpened: yesButton.forceActiveFocus()
     onAboutToHide: if (!answered && prompt) prompt.finish(false)
 
     ColumnLayout {
@@ -56,22 +64,20 @@ CxDialog {
             spacing: 10
             Item { Layout.fillWidth: true }
             CxButton {
+                id: yesButton
                 text: qsTr("是")
                 cxStyle: CxButton.Style.Primary
-                onClicked: {
-                    root.answered = true
-                    if (root.prompt) root.prompt.finish(true)
-                    root.close()
-                }
+                onClicked: root.answer(true)
+                Keys.onReturnPressed: root.answer(true)
+                Keys.onEnterPressed: root.answer(true)
             }
             CxButton {
+                id: noButton
                 text: qsTr("否")
                 cxStyle: CxButton.Style.Secondary
-                onClicked: {
-                    root.answered = true
-                    if (root.prompt) root.prompt.finish(false)
-                    root.close()
-                }
+                onClicked: root.answer(false)
+                Keys.onReturnPressed: root.answer(false)
+                Keys.onEnterPressed: root.answer(false)
             }
         }
     }

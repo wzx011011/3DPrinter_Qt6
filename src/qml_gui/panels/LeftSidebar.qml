@@ -10,7 +10,7 @@ Rectangle {
     required property var editorVm
     required property var configVm
     // X6 补全: viewport reference for the object-list volume double-click fit
-    // (PreparePage passes its viewport3dRef alias).
+    // (forwarded from PreparePage.viewport3dRef via DockableSidebar.viewportRef).
     property var viewportRef: null
     // G-07 (v5.17): filament compatibility now comes from the NOTIFY-ful
     // configVm.filamentSlotCompatibility list property (item i =
@@ -737,8 +737,8 @@ Rectangle {
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
                                     names: root.configVm ? root.configVm.decoratedFilamentPresetNames : []
-                                    selectedPreset: root.configVm && filamentPixelRow.index < root.configVm.filamentSlotTotal
-                                        ? root.configVm.filamentPresetForSlot(filamentPixelRow.index) : ""
+                                    selectedPreset: root.configVm && filamentPixelRow.index < root.configVm.filamentSlotPresetNames.length
+                                        ? root.configVm.filamentSlotPresetNames[filamentPixelRow.index] : ""
                                     model: names.slice().concat([qsTr("添加或移除耗材"), qsTr("拆解颜色…")])
                                     onActivated: (i) => {
                                         if (!root.configVm) return
@@ -1078,7 +1078,7 @@ Rectangle {
             Layout.maximumHeight: root.objectsMode ? root.effectiveObjectListHeight : 0
             editorVm: root.editorVm
             // X6 补全: volume double-click fit — viewport ref passthrough.
-            viewportRef: root.viewport3dRef
+            viewportRef: root.viewportRef
             // 盘与对象统一在对象按钮下：选中树的盘节点 → 盘参数设置，
             // 选中模型节点 → 对象页集（用户对照 Orca 2026-10-29）。
             onTreeRowActivated: function(nodeType, plateIndex, sourceObjectIndex) {
@@ -1885,7 +1885,8 @@ Rectangle {
                     text: {
                         if (isSourceRow || !root.configVm)
                             return ""
-                        const preset = root.configVm.filamentPresetForSlot(index)
+                        const names = root.configVm.filamentSlotPresetNames
+                        const preset = (names && index < names.length) ? names[index] : ""
                         return preset && preset.length > 0
                             ? qsTr("%1: %2").arg(index + 1).arg(preset)
                             : qsTr("耗材 %1").arg(index + 1)
@@ -1934,7 +1935,7 @@ Rectangle {
                     return
                 if (!root.configVm.canDeletePreset(root.presetEditName)) {
                     Backend.postError(root.configVm.presetActionBlocker(
-                        root.presetEditCategory, root.presetEditName, "delete"), 1)
+                        root.presetEditCategory, root.presetEditName, "delete"), Backend.notiWarning)
                     return
                 }
                 deleteConfirmInUse.visible = root.configVm.isPresetInUse(root.presetEditName)
@@ -2367,27 +2368,12 @@ Rectangle {
     }
 // CP 工艺行"参数清单"弹窗（收尾）：按当前过滤结果列出全部参数名与当前值，
 // 只读浏览——编辑仍在左侧参数页内进行（与 CP 的清单语义一致：快速核对）。
-Dialog {
+CxDialog {
     id: paramsListDialog
-    anchors.centerIn: parent
-    modal: true
+    objectName: "paramsListDialog"
     width: 420
     height: 560
-    title: qsTr("参数清单")
-
-    background: Rectangle {
-        radius: Theme.radiusLG
-        color: Theme.bgPanel
-        border.color: Theme.borderSubtle
-    }
-
-    header: Label {
-        text: qsTr("参数清单")
-        color: Theme.textPrimary
-        font.bold: true
-        font.pixelSize: Theme.fontSizeLG
-        padding: 12
-    }
+    dialogTitle: qsTr("参数清单")
 
     ColumnLayout {
         anchors.fill: parent

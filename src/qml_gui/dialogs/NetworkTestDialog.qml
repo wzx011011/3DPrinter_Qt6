@@ -53,6 +53,10 @@ CxDialog {
     }
 
     function startTest() {
+        if (!Backend) {
+            testRunning = false
+            return
+        }
         testRunning = true
         var rows = testRows
         for (var i = 0; i < rows.length; ++i)

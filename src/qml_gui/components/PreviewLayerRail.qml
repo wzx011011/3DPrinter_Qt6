@@ -1067,7 +1067,6 @@ Item {
     CustomGcodeDialog {
         id: customGcodeAddDialog
         previewVm: root.previewVm
-        anchors.centerIn: parent.parent ? parent.parent : parent
     }
 
     // Custom G-code edit dialog.
@@ -1076,7 +1075,6 @@ Item {
         previewVm: root.previewVm
         dialogTitle: qsTr("Edit Custom G-code")
         isEditMode: true
-        anchors.centerIn: parent.parent ? parent.parent : parent
     }
 
     // Phase 238 (PREV-04): color-change picker replacing the hardcoded

@@ -145,18 +145,59 @@ bool EditorViewModel::canAlignSelected(int kind, bool alignParent) const
   {
     if (projectService_->objectIsCut(m_selectedVolumeObjectSourceIndex))
       return false;
-    return true;
+    return alignParent || int(m_selectedVolumeIndices.size()) >= 2;
   }
-  if (alignParent && selectedVolumeIndex() >= 0) return true;
-  return int(m_selectedSourceIndices.size()) >= 2 || selectedSourceObjectIndex() >= 0;
+  if (alignParent && selectedVolumeIndex() >= 0)
+  {
+    const int oi = selectedSourceObjectIndex();
+    return oi >= 0 && !projectService_->objectIsCut(oi);
+  }
+  int count = 0;
+  if (!m_selectedInstanceKeysSet.isEmpty())
+  {
+    for (const QString &k : m_selectedInstanceKeysSet)
+    {
+      const int oi = k.section(QLatin1Char(':'), 0, 0).toInt();
+      if (projectService_->objectIsCut(oi)) return false;
+      ++count;
+    }
+  }
+  else
+  {
+    for (int oi : m_selectedSourceIndices)
+    {
+      if (projectService_->objectIsCut(oi)) return false;
+      count += qMax(1, projectService_->objectInstanceCount(oi));
+    }
+  }
+  return count >= (alignParent ? 1 : 2);
 }
 
 bool EditorViewModel::canDistributeSelected() const
 {
   if (!projectService_) return false;
   if (m_selectedVolumeObjectSourceIndex >= 0 && !m_selectedVolumeIndices.isEmpty())
-    return int(m_selectedVolumeIndices.size()) >= 3 && !projectService_->objectIsCut(m_selectedVolumeObjectSourceIndex);
-  return int(m_selectedSourceIndices.size()) >= 3;
+    return int(m_selectedVolumeIndices.size()) >= 3
+        && !projectService_->objectIsCut(m_selectedVolumeObjectSourceIndex);
+  int count = 0;
+  if (!m_selectedInstanceKeysSet.isEmpty())
+  {
+    for (const QString &k : m_selectedInstanceKeysSet)
+    {
+      const int oi = k.section(QLatin1Char(':'), 0, 0).toInt();
+      if (projectService_->objectIsCut(oi)) return false;
+      ++count;
+    }
+  }
+  else
+  {
+    for (int oi : m_selectedSourceIndices)
+    {
+      if (projectService_->objectIsCut(oi)) return false;
+      count += qMax(1, projectService_->objectInstanceCount(oi));
+    }
+  }
+  return count >= 3;
 }
 
 namespace {
@@ -268,7 +309,7 @@ bool EditorViewModel::alignSelected(int axis, int kind, bool alignParent)
       const int n = projectService_->objectInstanceCount(oi);
       for (int ii = 0; ii < qMax(1, n); ++ii)
       {
-        if (m_selectedSourceIndices.size() == 1 && ctxInst >= 0 && ii != ctxInst)
+        if (alignParent && m_selectedSourceIndices.size() == 1 && ctxInst >= 0 && ii != ctxInst)
           continue;
         const QVariantMap box = projectService_->instanceWorldBoundingBox(oi, ii, -1);
         if (!box.isEmpty())

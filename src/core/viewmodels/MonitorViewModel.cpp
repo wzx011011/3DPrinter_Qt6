@@ -104,9 +104,14 @@ void MonitorViewModel::setSearchText(const QString &text)
 
 // ── Selected device ───────────────────────────────────────────
 
+bool MonitorViewModel::selectedDeviceRequiresAccessCode() const
+{
+  return deviceService_ && deviceService_->selectedDeviceRequiresAccessCode();
+}
+
 int MonitorViewModel::selectedDeviceIndex() const
 {
-  return deviceService_ ? deviceService_->selectedDeviceIndex() : -1;
+  return deviceService_ ? deviceService_->selectedFilteredIndex() : -1;
 }
 
 QString MonitorViewModel::selectedDeviceName() const
@@ -321,16 +326,22 @@ bool MonitorViewModel::addManualDevice(const QString &name, const QString &ip,
              : false;
 }
 
+QString MonitorViewModel::lastAddDeviceError() const
+{
+  return deviceService_ != nullptr ? deviceService_->lastAddDeviceError() : QString();
+}
+
 void MonitorViewModel::connectDevice(int filteredIndex)
 {
+  if (!deviceService_ || filteredIndex < 0 || filteredIndex >= filteredDeviceCount())
+    return;
+  if (deviceService_->managesDeviceConnection()) {
+    deviceService_->connectDevice(filteredIndex);
+    return;
+  }
   // v2.7 P2-A: 真实 MQTT 连接（当设备有 access code + IP）+ mock fallback。
   // 对齐上游 DeviceManager connect 逻辑：先设 Connecting，真实连接异步回调决定最终状态。
   setMonitorStateValue(Connecting);
-
-  if (!deviceService_) {
-    setMonitorStateValue(Disconnected);
-    return;
-  }
 
   // 检查设备是否有 MQTT 连接参数（access code + IP）
   deviceService_->selectDevice(filteredIndex);

@@ -685,7 +685,7 @@ Item {
         implicitWidth: Math.max(36, contentItem.implicitWidth + leftPadding + rightPadding)
         compact: true
         opacity: enabled ? 1.0 : 0.55
-        enabled: !!root.editorVm && root.editorVm.canAlignSelected(mode, false)
+        enabled: !!root.editorVm && root.editorVm.canAlignSelection
         onClicked: if (root.editorVm) root.editorVm.alignSelected(axis, mode, false)
     }
     component DistributeChip: CxButton {
@@ -693,7 +693,7 @@ Item {
         implicitWidth: Math.max(36, contentItem.implicitWidth + leftPadding + rightPadding)
         compact: true
         opacity: enabled ? 1.0 : 0.55
-        enabled: !!root.editorVm && root.editorVm.canDistributeSelected()
+        enabled: !!root.editorVm && root.editorVm.canDistributeSelection
         onClicked: if (root.editorVm) root.editorVm.distributeSelected(axis)
     }
 

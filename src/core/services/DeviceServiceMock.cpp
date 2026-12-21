@@ -488,8 +488,11 @@ void DeviceServiceMock::scanDevices()
 bool DeviceServiceMock::addManualDevice(const QString &name, const QString &ip,
                                         const QString &accessCode, int port)
 {
-  if (name.trimmed().isEmpty())
+  lastAddDeviceError_.clear();
+  if (name.trimmed().isEmpty()) {
+    lastAddDeviceError_ = tr("添加设备失败：设备名称不能为空。");
     return false;
+  }
   MockDevice d;
   d.name = name.trimmed();
   d.model = QStringLiteral("Custom");

@@ -50,6 +50,7 @@
 #include <QGuiApplication>
 #include <QFont>
 #include <iterator>
+#include <memory>
 #include <type_traits>
 #include <utility>
 #include <QUrl>
@@ -302,45 +303,67 @@ void BackendContext::runNetworkTest()
 {
   // Upstream NetworkTestDialog connectivity probe: DNS resolve followed by an
   // HTTPS GET whose round-trip time is reported as the latency.
+  const int gen = ++networkTestGen_;
   QElapsedTimer dnsTimer;
   dnsTimer.start();
-  QHostInfo::lookupHost(QStringLiteral("api.github.com"), this,
-                        [this](const QHostInfo &dns) {
-    const bool dnsOk = dns.error() == QHostInfo::NoError && !dns.addresses().isEmpty();
-    // U04: the resolved address feeds the dialog log's ip event (upstream
-    // Http::on_ip_resolve, NetworkTestDialog.cpp:285-288).
-    const QString resolvedIp = dnsOk ? dns.addresses().first().toString() : QString();
-    if (!dnsOk) {
-      emit networkTestFinished(false, false, -1, tr("DNS 解析失败：%1").arg(dns.errorString()));
+  auto settled = std::make_shared<bool>(false);
+  auto *timeoutTimer = new QTimer(this);
+  timeoutTimer->setSingleShot(true);
+  const int lookupId = QHostInfo::lookupHost(
+      QStringLiteral("api.github.com"), this,
+      [this, gen, dnsTimer, settled, timeoutTimer](const QHostInfo &dns) {
+        timeoutTimer->stop();
+        timeoutTimer->deleteLater();
+        if (*settled || gen != networkTestGen_)
+          return;
+        *settled = true;
+        const bool dnsOk = dns.error() == QHostInfo::NoError && !dns.addresses().isEmpty();
+        // U04: the resolved address feeds the dialog log's ip event (upstream
+        // Http::on_ip_resolve, NetworkTestDialog.cpp:285-288).
+        const QString resolvedIp = dnsOk ? dns.addresses().first().toString() : QString();
+        if (!dnsOk) {
+          emit networkTestFinished(false, false, -1, tr("DNS 解析失败：%1").arg(dns.errorString()));
+          return;
+        }
+        QNetworkRequest request(QUrl(QStringLiteral("https://api.github.com")));
+        request.setRawHeader("User-Agent", "OWzxSlicer");
+        // U04 / D12: 10 s total budget matching upstream http.timeout_max(10)
+        // (NetworkTestDialog.cpp:270), subtracting DNS resolution time.
+        const int remainingMs = qMax(1000, 10000 - static_cast<int>(dnsTimer.elapsed()));
+        request.setTransferTimeout(remainingMs);
+        QElapsedTimer latencyTimer;
+        latencyTimer.start();
+        QNetworkReply *reply = probeNam()->get(request);
+        connect(reply, &QNetworkReply::finished, this, [this, gen, reply, latencyTimer, resolvedIp] {
+          reply->deleteLater();
+          if (gen != networkTestGen_)
+            return;
+          // U04: only HTTP 200 counts as online, matching upstream
+          // `if (status == 200) result = 0;` (NetworkTestDialog.cpp:275-277).
+          // The previous `status.isValid()` check treated HTTP 500 as online.
+          const QVariant httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
+          const bool online = httpStatus.isValid() && httpStatus.toInt() == 200;
+          const int latencyMs = static_cast<int>(latencyTimer.elapsed());
+          QString detail;
+          if (online)
+            detail = tr("HTTPS 连接正常（ip %1，HTTP 200）").arg(resolvedIp);
+          else if (httpStatus.isValid())
+            detail = tr("HTTPS 连接失败：HTTP %1").arg(httpStatus.toInt());
+          else
+            detail = tr("HTTPS 连接失败：%1").arg(reply->errorString());
+          emit networkTestFinished(true, online, latencyMs, detail);
+        });
+      });
+  connect(timeoutTimer, &QTimer::timeout, this, [this, gen, lookupId, settled, timeoutTimer] {
+    timeoutTimer->deleteLater();
+    if (*settled || gen != networkTestGen_)
       return;
-    }
-    QNetworkRequest request(QUrl(QStringLiteral("https://api.github.com")));
-    request.setRawHeader("User-Agent", "OWzxSlicer");
-    // U04: 10 s to match upstream http.timeout_max(10)
-    // (NetworkTestDialog.cpp:270).
-    request.setTransferTimeout(10000);
-    QElapsedTimer latencyTimer;
-    latencyTimer.start();
-    QNetworkReply *reply = probeNam()->get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, latencyTimer, resolvedIp] {
-      reply->deleteLater();
-      // U04: only HTTP 200 counts as online, matching upstream
-      // `if (status == 200) result = 0;` (NetworkTestDialog.cpp:275-277).
-      // The previous `status.isValid()` check treated HTTP 500 as online.
-      const QVariant httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
-      const bool online = httpStatus.isValid() && httpStatus.toInt() == 200;
-      const int latencyMs = static_cast<int>(latencyTimer.elapsed());
-      QString detail;
-      if (online)
-        detail = tr("HTTPS 连接正常（ip %1，HTTP 200）").arg(resolvedIp);
-      else if (httpStatus.isValid())
-        detail = tr("HTTPS 连接失败：HTTP %1").arg(httpStatus.toInt());
-      else
-        detail = tr("HTTPS 连接失败：%1").arg(reply->errorString());
-      emit networkTestFinished(true, online, latencyMs, detail);
-    });
+    *settled = true;
+    QHostInfo::abortHostLookup(lookupId);
+    emit networkTestFinished(false, false, -1, tr("DNS 解析超时"));
   });
-  Q_UNUSED(dnsTimer);
+  if (!*settled)
+    timeoutTimer->start(10000);
 }
 
 namespace

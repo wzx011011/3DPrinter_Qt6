@@ -61,6 +61,58 @@ CxDialog {
         }
     }
 
+    property int _pendingDeleteSrcIndex: -1
+    property string _pendingDeleteName: ""
+    property var _pendingDeleteIdentity: null
+
+    function _resetPendingDelete() {
+        root._pendingDeleteSrcIndex = -1
+        root._pendingDeleteName = ""
+        root._pendingDeleteIdentity = null
+    }
+
+    function openDeleteConfirm(srcIndex) {
+        var item = root._allItems[srcIndex]
+        if (!item) return
+        root._pendingDeleteSrcIndex = srcIndex
+        root._pendingDeleteName = item.name
+        root._pendingDeleteIdentity = { filamentId: item.filamentId, name: item.name, k: item.kValue }
+        deleteConfirm.open()
+    }
+
+    function findByIdentity(identity) {
+        if (!identity)
+            return -1
+        for (var i = 0; i < root._allItems.length; ++i) {
+            var it = root._allItems[i]
+            if (it.filamentId === identity.filamentId
+                    && it.name === identity.name
+                    && Math.abs(it.kValue - identity.k) < 1e-9) {
+                return i
+            }
+        }
+        return -1
+    }
+
+    ConfirmDialog {
+        id: deleteConfirm
+        objectName: "historyDeleteConfirm"
+        dialogTitle: qsTr("删除校准记录")
+        message: qsTr("确定要删除校准记录“%1”吗？此操作不可撤销。").arg(root._pendingDeleteName)
+        confirmText: qsTr("删除")
+        cancelText: qsTr("取消")
+        destructive: true
+        onAccepted: {
+            var idx = root._pendingDeleteSrcIndex
+            root._resetPendingDelete()
+            if (idx >= 0 && root.calibrationVm)
+                root.writeFailed = !root.calibrationVm.deleteHistoryEntry(idx)
+        }
+        onRejected: {
+            root._resetPendingDelete()
+        }
+    }
+
     // ---- U03: manual record sub-dialog (New button) ----
     // Mirrors upstream NewCalibrationHistoryDialog (CaliHistoryDialog.cpp:736-1003):
     // Name / Filament / Nozzle Diameter / Factor K, 250x24 inputs, validation
@@ -378,18 +430,7 @@ CxDialog {
             // K) — and close only when that record really no longer exists.
             // In-progress edits in the name/K fields are preserved.
             if (editEntryDialog.visible) {
-                var found = -1
-                if (root._editIdentity) {
-                    for (var i = 0; i < root._allItems.length; ++i) {
-                        var it = root._allItems[i]
-                        if (it.filamentId === root._editIdentity.filamentId
-                                && it.name === root._editIdentity.name
-                                && Math.abs(it.kValue - root._editIdentity.k) < 1e-9) {
-                            found = i
-                            break
-                        }
-                    }
-                }
+                var found = root.findByIdentity(root._editIdentity)
                 if (found >= 0 && root._allItems[found].canEditK) {
                     root._editSrcIndex = found
                     editFilamentText.text = root.calibrationVm
@@ -397,6 +438,16 @@ CxDialog {
                                             : root._allItems[found].filamentId
                 } else {
                     editEntryDialog.close()
+                }
+            }
+            if (deleteConfirm.opened) {
+                var delFound = root.findByIdentity(root._pendingDeleteIdentity)
+                if (delFound >= 0) {
+                    root._pendingDeleteSrcIndex = delFound
+                    root._pendingDeleteName = root._allItems[delFound].name
+                } else {
+                    root._resetPendingDelete()
+                    deleteConfirm.close()
                 }
             }
         }
@@ -658,7 +709,7 @@ CxDialog {
                             height: 24
                             onClicked: {
                                 var index = modelData.srcIndex
-                                root.writeFailed = !root.calibrationVm.deleteHistoryEntry(index)
+                                root.openDeleteConfirm(index)
                             }
                         }
                         CxButton {

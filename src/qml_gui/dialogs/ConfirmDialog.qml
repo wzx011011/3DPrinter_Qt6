@@ -36,7 +36,10 @@ CxDialog {
     modal: true
     dialogTitle: ""
     width: 420
-    height: 200
+    height: Math.min(
+        Math.max(168, confirmLayout.implicitHeight + Theme.dialogHeaderHeight + 2 * Theme.spacingXL),
+        Math.min(Overlay.overlay ? Overlay.overlay.height - 2 * Theme.spacingXL : 480, 420)
+    )
     padding: 0
 
     // Dialog contents
@@ -76,18 +79,30 @@ CxDialog {
     onAboutToShow: confirmButton.forceActiveFocus()
 
     ColumnLayout {
+        id: confirmLayout
         anchors.fill: parent
         anchors.margins: Theme.spacingXL
         spacing: Theme.spacingLG
 
-        Text {
+        CxScrollView {
+            id: messageScroll
             Layout.fillWidth: true
             Layout.fillHeight: true
-            text: root.message
-            color: Theme.textPrimary
-            font.pixelSize: Theme.fontSizeMD
-            wrapMode: Text.WordWrap
-            verticalAlignment: Text.AlignVCenter
+            clip: true
+            contentWidth: availableWidth
+            implicitHeight: messageText.implicitHeight
+
+            Text {
+                id: messageText
+                objectName: "confirmMessage"
+                width: messageScroll.availableWidth
+                text: root.message
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontSizeMD
+                wrapMode: Text.WordWrap
+                textFormat: Text.AutoText
+                verticalAlignment: Text.AlignVCenter
+            }
         }
 
         RowLayout {

@@ -19,9 +19,12 @@ CxDialog {
 
     dialogTitle: qsTr("下载云模型")
     width: 420
-    closePolicy: Popup.NoAutoClose
+    focus: true
+    showCloseButton: !busy
+    closePolicy: busy ? Popup.NoAutoClose : Popup.CloseOnEscape
 
     readonly property QtObject downloads: Backend ? Backend.modelDownloadService : null
+    readonly property bool busy: root.downloads ? root.downloads.busy : false
     // UI-review fix (2026-12-19): the dialog used to flash "下载完成" for a
     // failed OR cancelled download and auto-close 400ms later. Track the
     // terminal state from the service signals instead: success auto-closes,
@@ -33,6 +36,8 @@ CxDialog {
         lastError = ""
         lastCanceled = false
     }
+
+    onRejected: root.dismissed()
 
     Connections {
         target: root.downloads

@@ -9399,60 +9399,60 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="105" />
             <source>New Group1</source>
-            <translation>Neu Group1</translation>
+            <translation>Neue Gruppe 1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="124" />
             <source>分组编辑暂未提供</source>
-            <translation>Group editing nicht verfügbar noch</translation>
+            <translation>Gruppen lassen sich noch nicht bearbeiten.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="146" />
             <source>设备名称</source>
-            <translation>Gerät Name</translation>
+            <translation>Gerätename</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="174" />
             <source>设备状态</source>
-            <translation>Gerät Status</translation>
+            <translation>Gerätestatus</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="234" />
             <source>设备 %1 已添加，正在连接局域网打印机…</source>
-            <translation>Gerät %1 added; connecting zu der LAN Drucker…</translation>
+            <translation>%1 hinzugefügt. Verbindung zum LAN-Drucker wird hergestellt…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="235" />
             <source>设备 %1 已添加（演示模式：设备数据为本地模拟，下次扫描后上线）。</source>
-            <translation>Gerät %1 added (Demo Modus: Gerät Daten ist lokal simuliert und wird appear nach der next scannen).</translation>
+            <translation>%1 hinzugefügt. Im Demomodus werden Gerätedaten lokal simuliert und beim nächsten Scan angezeigt.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="236" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="240" />
             <source>手动添加</source>
-            <translation>Hinzufügen Manually</translation>
+            <translation>Manuell hinzufügen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="239" />
             <source>添加设备失败：设备名称不能为空。</source>
-            <translation>Hinzufügen Gerät fehlgeschlagen: Gerät Name kann nicht sein empty.</translation>
+            <translation>Gerät konnte nicht hinzugefügt werden. Geben Sie einen Namen ein.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="264" />
             <source>断开设备</source>
-            <translation>Disconnect Gerät</translation>
+            <translation>Gerät trennen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="265" />
             <source>确定要断开与该设备的连接吗？断开后可通过设备列表重新连接。</source>
-            <translation>Disconnect von dies Gerät? Sie können reconnect von der Gerät list.</translation>
+            <translation>Verbindung trennen? Sie können sie über die Geräteliste wiederherstellen.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="266" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1603" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="2335" />
             <source>断开</source>
-            <translation>Disconnect</translation>
+            <translation>Trennen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="267" />
@@ -9463,82 +9463,82 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="296" />
             <source>返回主页</source>
-            <translation>Back zu Startseite</translation>
+            <translation>Zur Startseite</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="307" />
             <source>管理分组</source>
-            <translation>Manage Groups</translation>
+            <translation>Gruppen verwalten</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="312" />
             <source>分组管理暂未提供</source>
-            <translation>Group management nicht verfügbar noch</translation>
+            <translation>Gruppenverwaltung ist noch nicht verfügbar.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="316" />
             <source>查看任务</source>
-            <translation>Ansicht Tasks</translation>
+            <translation>Aufträge anzeigen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="321" />
             <source>任务列表暂未提供</source>
-            <translation>Aufgabe Liste nicht verfügbar noch</translation>
+            <translation>Auftragsliste ist noch nicht verfügbar.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="335" />
             <source>网格视图</source>
-            <translation>Mesh Ansicht</translation>
+            <translation>Rasteransicht</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="345" />
             <source>列表视图</source>
-            <translation>Liste Ansicht</translation>
+            <translation>Listenansicht</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="388" />
             <source>设备</source>
-            <translation>Gerät</translation>
+            <translation>Geräte</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="405" />
             <source>刷新设备列表</source>
-            <translation>Aktualisieren Gerät Liste</translation>
+            <translation>Geräteliste aktualisieren</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="425" />
             <source>+ 扫描添加</source>
-            <translation>+ Scannen zu Hinzufügen</translation>
+            <translation>+ Suchen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="429" />
             <source>扫描并添加新设备</source>
-            <translation>Scannen und Hinzufügen Neu Geräte</translation>
+            <translation>Neue Geräte suchen und hinzufügen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="434" />
             <source>+ 手动添加</source>
-            <translation>+ Hinzufügen Manually</translation>
+            <translation>+ Manuell</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="438" />
             <source>手动输入名称 / IP / 访问码添加设备</source>
-            <translation>Hinzufügen Gerät von entering Name / IP / Zugriff Code manually</translation>
+            <translation>Gerät mit Name, IP-Adresse und Zugangscode hinzufügen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="460" />
             <source>演示模式：设备/连接/摄像头/打印控制均为本地模拟数据（真实设备推送依赖 MQTT，当前为外部阻塞项）。</source>
-            <translation>Demo Modus: Geräte, Verbindung, camera und drucken control sind alle lokal simuliert Daten (echt Gerät push depends auf MQTT, derzeit ein extern Blocker).</translation>
+            <translation>Demomodus: Geräte, Verbindungen, Kamera und Drucksteuerung werden lokal simuliert. Die MQTT-Verbindung zu echten Geräten ist nicht verfügbar.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="506" />
             <source>搜索设备...</source>
-            <translation>Suchen devices...</translation>
+            <translation>Geräte suchen…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="537" />
             <source>%1 台设备</source>
-            <translation>%1 Geräte</translation>
+            <translation>Geräte: %1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="676" />
@@ -9546,14 +9546,14 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1307" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1569" />
             <source>打印中</source>
-            <translation>Drucken</translation>
+            <translation>Druckt</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="677" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="720" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1308" />
             <source>空闲</source>
-            <translation>Idle</translation>
+            <translation>Bereit</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="678" />
@@ -9568,68 +9568,68 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="722" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1310" />
             <source>连接中</source>
-            <translation>Connecting</translation>
+            <translation>Verbindungsaufbau</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="782" />
             <source>未找到匹配的设备</source>
-            <translation>Kein matching Geräte gefunden</translation>
+            <translation>Keine passenden Geräte gefunden</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="819" />
             <source>网络已连接</source>
-            <translation>Netzwerk connected</translation>
+            <translation>Netzwerk verbunden</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="820" />
             <source>网络未连接</source>
-            <translation>Netzwerk nicht connected</translation>
+            <translation>Kein Netzwerk</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="829" />
             <source>%1ms</source>
-            <translation>%1ms</translation>
+            <translation>%1 ms</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="916" />
             <source>No Data</source>
-            <translation>Kein Daten</translation>
+            <translation>Keine Daten</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="929" />
             <source>扫描设备</source>
-            <translation>Scannen Geräte</translation>
+            <translation>Geräte suchen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="936" />
             <source>点击扫描并添加打印机</source>
-            <translation>Klicken zu scannen und hinzufügen Drucker</translation>
+            <translation>Klicken, um Drucker zu suchen und hinzuzufügen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="978" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="2247" />
             <source>正在连接...</source>
-            <translation>Connecting...</translation>
+            <translation>Verbindung wird hergestellt…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="987" />
             <source>正在与打印机建立连接，请稍候</source>
-            <translation>Establishing ein Verbindung mit der Drucker, bitte wait</translation>
+            <translation>Verbindung zum Drucker wird hergestellt. Bitte warten.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1011" />
             <source>连接已断开</source>
-            <translation>Disconnected</translation>
+            <translation>Verbindung getrennt</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1020" />
             <source>打印机连接已断开，请重试或检查网络</source>
-            <translation>Drucker Verbindung lost. Bitte retry oder prüfen der Netzwerk</translation>
+            <translation>Verbindung zum Drucker getrennt. Erneut versuchen oder Netzwerk prüfen.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1032" />
             <source>↻ 重新连接</source>
-            <translation>↻ Reconnect</translation>
+            <translation>↻ Erneut verbinden</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1073" />
@@ -9660,7 +9660,7 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1175" />
             <source>SD 卡</source>
-            <translation>SD Card</translation>
+            <translation>SD-Karte</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1176" />
@@ -9670,7 +9670,7 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1177" />
             <source>更新</source>
-            <translation>Aktualisieren</translation>
+            <translation>Update</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1178" />
@@ -9680,75 +9680,75 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1270" />
             <source>请从左侧选择一台设备</source>
-            <translation>Bitte auswählen ein Gerät von der links</translation>
+            <translation>Wählen Sie links ein Gerät aus.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1337" />
             <source>喷头温度</source>
-            <translation>Werkzeug Temperatur</translation>
+            <translation>Düsentemperatur</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1363" />
             <source>IP 地址</source>
-            <translation>IP Address</translation>
+            <translation>IP-Adresse</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1380" />
             <source>↻ 刷新状态</source>
-            <translation>↻ Aktualisieren Status</translation>
+            <translation>↻ Aktualisieren</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1407" />
             <source>当前任务</source>
-            <translation>Aktuell Aufgabe</translation>
+            <translation>Aktueller Auftrag</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1423" />
             <source>未知任务</source>
-            <translation>Unbekannt Aufgabe</translation>
+            <translation>Unbekannter Auftrag</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1467" />
             <source>舱室灯</source>
-            <translation>Chamber Light</translation>
+            <translation>Kammerlicht</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1488" />
             <source>工作灯</source>
-            <translation>Work Light</translation>
+            <translation>Arbeitslicht</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1512" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="2353" />
             <source>录像</source>
-            <translation>Recording</translation>
+            <translation>Aufnahme</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1533" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="2314" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="2364" />
             <source>延时摄影</source>
-            <translation>Timelapse</translation>
+            <translation>Zeitraffer</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1566" />
             <source>加热中...</source>
-            <translation>Heating...</translation>
+            <translation>Aufheizen…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1567" />
             <source>首层打印中</source>
-            <translation>Drucken Erste Schicht</translation>
+            <translation>Erste Schicht wird gedruckt</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1568" />
             <source>冷却中...</source>
-            <translation>Cooling...</translation>
+            <translation>Abkühlen…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1580" />
             <source>剩余 %1</source>
-            <translation>Remaining %1</translation>
+            <translation>Verbleibend: %1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1589" />
@@ -9769,7 +9769,7 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1633" />
             <source>继续</source>
-            <translation>Resume</translation>
+            <translation>Fortsetzen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MonitorPage.qml" line="1642" />
@@ -10221,7 +10221,7 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         </message>
         <message>
             <source>确定要停止当前打印任务吗？打印将被中止。</source>
-            <translation>Aktuellen Druckauftrag stoppen? Der Druck wird abgebrochen.</translation>
+            <translation>Aktuellen Druck stoppen? Der laufende Auftrag wird abgebrochen.</translation>
         </message>
         <message>
             <source>删除文件</source>
@@ -10237,7 +10237,7 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         </message>
         <message>
             <source>确定要从设备列表移除 %1 吗？此操作不会影响打印机本身。</source>
-            <translation>%1 aus der Geräteliste entfernen? Der Drucker selbst bleibt unbeeinflusst.</translation>
+            <translation>%1 aus der Liste entfernen? Der Drucker selbst bleibt unverändert.</translation>
         </message>
         <message>
             <source>热床温度</source>
@@ -10318,12 +10318,12 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="30" />
             <source>移除设备</source>
-            <translation>Entfernen Gerät</translation>
+            <translation>Gerät entfernen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="31" />
             <source>确定要从列表中移除该设备吗？此操作不会影响设备本身。</source>
-            <translation>Entfernen dies Gerät von der Liste? Dies tat nicht affect der Gerät itself.</translation>
+            <translation>Dieses Gerät aus der Liste entfernen? Das Gerät selbst bleibt unverändert.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="32" />
@@ -10340,12 +10340,12 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="44" />
             <source>停止本地任务</source>
-            <translation>Stoppen Lokal Tasks</translation>
+            <translation>Lokale Aufträge stoppen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="45" />
             <source>确定要停止所有本地打印任务吗？进行中的任务将被中止。</source>
-            <translation>Stoppen alle lokal drucken tasks? In-progress jobs wird sein aborted.</translation>
+            <translation>Alle lokalen Druckaufträge stoppen? Laufende Aufträge werden abgebrochen.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="46" />
@@ -10356,64 +10356,64 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="53" />
             <source>停止云任务</source>
-            <translation>Stoppen Cloud Aufgabe</translation>
+            <translation>Cloud-Aufträge stoppen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="54" />
             <source>确定要停止所有云端打印任务吗？进行中的任务将被中止。</source>
-            <translation>Stoppen alle Cloud drucken tasks? In-progress jobs wird sein aborted.</translation>
+            <translation>Alle Cloud-Druckaufträge stoppen? Laufende Aufträge werden abgebrochen.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="76" />
             <source>演示模式：多设备列表与任务发送为本地模拟数据，不会连接真实设备（真实设备推送依赖 MQTT，当前为外部阻塞项）。</source>
-            <translation>Demo Modus: der multi-device Liste und Aufgabe sending sind lokal simuliert Daten und do nicht verbinden zu echt Geräte (echt Gerät push depends auf MQTT, derzeit ein extern Blocker).</translation>
+            <translation>Demomodus: Geräteliste und Versand werden lokal simuliert. Die MQTT-Verbindung zu echten Geräten ist nicht verfügbar.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="104" />
             <source>Device</source>
-            <translation>Gerät</translation>
+            <translation>Geräte</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="105" />
             <source>Task Sending</source>
-            <translation>Aufgabe Sending</translation>
+            <translation>Versand</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="106" />
             <source>Task Sent</source>
-            <translation>Aufgabe Sent</translation>
+            <translation>Gesendet</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="223" />
             <source>Edit Printers</source>
-            <translation>Bearbeiten Drucker</translation>
+            <translation>Drucker bearbeiten</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="254" />
             <source>Device Name</source>
-            <translation>Gerät Name</translation>
+            <translation>Gerätename</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="269" />
             <source>Task Name</source>
-            <translation>Aufgabe Name</translation>
+            <translation>Auftragsname</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="276" />
             <source>Device Status</source>
-            <translation>Gerät Status</translation>
+            <translation>Gerätestatus</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="291" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="752" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1015" />
             <source>Actions</source>
-            <translation>Actions</translation>
+            <translation>Aktionen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="329" />
             <source>Please select the devices you would like to manage here (up to 6 devices)</source>
-            <translation>Bitte auswählen der Geräte Sie would like zu manage here (up zu 6 Geräte)</translation>
+            <translation>Wählen Sie bis zu 6 Geräte aus, die Sie hier verwalten möchten.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="347" />
@@ -10424,7 +10424,7 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="427" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1138" />
             <source>Go</source>
-            <translation>Gehen</translation>
+            <translation>Öffnen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="508" />
@@ -10434,12 +10434,12 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="543" />
             <source>No task</source>
-            <translation>Kein Aufgabe</translation>
+            <translation>Kein Auftrag</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="612" />
             <source>View</source>
-            <translation>Ansicht</translation>
+            <translation>Anzeigen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="676" />
@@ -10450,23 +10450,23 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="690" />
             <source>Send All</source>
-            <translation>Senden Alle</translation>
+            <translation>Alle senden</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="707" />
             <source>Send to Device</source>
-            <translation>Senden zu Gerät</translation>
+            <translation>An Gerät senden</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="722" />
             <source>Stop All</source>
-            <translation>Stoppen Alle</translation>
+            <translation>Alle stoppen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="746" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1009" />
             <source>Project Name</source>
-            <translation>Projekt Name</translation>
+            <translation>Projektname</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="747" />
@@ -10484,13 +10484,13 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="749" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1012" />
             <source>Send Time</source>
-            <translation>Senden Zeit</translation>
+            <translation>Sendezeit</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="750" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1013" />
             <source>Remaining</source>
-            <translation>Remaining</translation>
+            <translation>Restzeit</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="751" />
@@ -10501,7 +10501,7 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="788" />
             <source>没有要发送的任务！</source>
-            <translation>Kein tasks zu senden!</translation>
+            <translation>Keine Aufträge zum Senden.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="957" />
@@ -10512,7 +10512,7 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1051" />
             <source>没有历史任务！</source>
-            <translation>Kein Aufgabe Verlauf!</translation>
+            <translation>Kein Auftragsverlauf.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1175" />
@@ -10524,7 +10524,7 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1192" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1425" />
             <source>Resume</source>
-            <translation>Resume</translation>
+            <translation>Fortsetzen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1209" />
@@ -10535,27 +10535,27 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1323" />
             <source>Paused</source>
-            <translation>Paused</translation>
+            <translation>Pausiert</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1459" />
             <source>Select Device to Send</source>
-            <translation>Auswählen Gerät zu Senden</translation>
+            <translation>Zielgerät auswählen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1472" />
             <source>Task:</source>
-            <translation>Aufgabe:</translation>
+            <translation>Auftrag:</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1490" />
             <source>Select task...</source>
-            <translation>Auswählen task...</translation>
+            <translation>Auftrag auswählen…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1494" />
             <source>Online Devices:</source>
-            <translation>Online Geräte:</translation>
+            <translation>Online-Geräte:</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/pages/MultiMachinePage.qml" line="1554" />
@@ -10573,92 +10573,92 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="199" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="200" />
             <source>No task</source>
-            <translation>Kein Aufgabe</translation>
+            <translation>Kein Auftrag</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="423" />
             <source>Edit Printers dialog (mock)</source>
-            <translation>Bearbeiten Drucker Dialog (mock)</translation>
+            <translation>Drucker bearbeiten (Demo)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="430" />
             <source>Maximum 6 printers allowed</source>
-            <translation>Maximum 6 Drucker allowed</translation>
+            <translation>Maximal 6 Drucker sind zulässig.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="448" />
             <source>Device added (mock)</source>
-            <translation>Gerät added (mock)</translation>
+            <translation>Gerät hinzugefügt (Demo)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="459" />
             <source>Device removed: %1</source>
-            <translation>Gerät removed: %1</translation>
+            <translation>Gerät entfernt: %1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="493" />
             <source>Task cancelled: %1</source>
-            <translation>Aufgabe cancelled: %1</translation>
+            <translation>Auftrag abgebrochen: %1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="542" />
             <source>All selected tasks cancelled</source>
-            <translation>Alle ausgewählt tasks cancelled</translation>
+            <translation>Alle ausgewählten Aufträge abgebrochen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="566" />
             <source>Cloud task paused: %1</source>
-            <translation>Cloud Aufgabe paused: %1</translation>
+            <translation>Cloud-Auftrag pausiert: %1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="578" />
             <source>Cloud task resumed: %1</source>
-            <translation>Cloud Aufgabe resumed: %1</translation>
+            <translation>Cloud-Auftrag fortgesetzt: %1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="591" />
             <source>Cloud task stopped: %1</source>
-            <translation>Cloud Aufgabe stopped: %1</translation>
+            <translation>Cloud-Auftrag gestoppt: %1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="605" />
             <source>All selected cloud tasks paused</source>
-            <translation>Alle ausgewählt Cloud tasks paused</translation>
+            <translation>Alle ausgewählten Cloud-Aufträge pausiert</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="617" />
             <source>All selected cloud tasks resumed</source>
-            <translation>Alle ausgewählt Cloud tasks resumed</translation>
+            <translation>Alle ausgewählten Cloud-Aufträge fortgesetzt</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="630" />
             <source>All selected cloud tasks stopped</source>
-            <translation>Alle ausgewählt Cloud tasks stopped</translation>
+            <translation>Alle ausgewählten Cloud-Aufträge gestoppt</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="642" />
             <source>No online devices available</source>
-            <translation>Kein online Geräte verfügbar</translation>
+            <translation>Keine Geräte online</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="669" />
             <source>Sending %1 tasks to %2...</source>
-            <translation>Sending %1 tasks zu %2...</translation>
+            <translation>%1 Aufträge werden an %2 gesendet…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="680" />
             <source>Retry queued: %1</source>
-            <translation>Retry queued: %1</translation>
+            <translation>Neuer Versuch eingeplant: %1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="692" />
             <source>Device renamed to: %1</source>
-            <translation>Gerät renamed zu: %1</translation>
+            <translation>Neuer Gerätename: %1</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/MultiMachineViewModel.cpp" line="714" />
             <source>Connection status refreshed</source>
-            <translation>Verbindung Status refreshed</translation>
+            <translation>Verbindungsstatus aktualisiert</translation>
         </message>
         <message>
         <source>多机任务发送暂未接入</source>
@@ -16599,7 +16599,7 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="48" />
             <source>重命名平板</source>
-            <translation>Druckplatte umbenennen</translation>
+            <translation>Platte umbenennen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="73" />
@@ -16617,17 +16617,17 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="106" />
             <source>平板设置</source>
-            <translation>Druckplatten-Einstellungen</translation>
+            <translation>Platteneinstellungen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="123" />
             <source>平板名称</source>
-            <translation>Druckplattenname</translation>
+            <translation>Plattenname</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="147" />
             <source>热床类型</source>
-            <translation>Druckbetttyp</translation>
+            <translation>Betttyp</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="168" />
@@ -16638,17 +16638,17 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="176" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="197" />
             <source>跟随全局</source>
-            <translation>Global folgen</translation>
+            <translation>Global</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="176" />
             <source>按层打印</source>
-            <translation>Nach Schicht drucken</translation>
+            <translation>Nach Schicht</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="176" />
             <source>按对象打印</source>
-            <translation>Nach Objekt drucken</translation>
+            <translation>Nach Objekt</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="189" />
@@ -16658,17 +16658,17 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="197" />
             <source>开启</source>
-            <translation>Aktivieren</translation>
+            <translation>Ein</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="197" />
             <source>关闭</source>
-            <translation>Schließen</translation>
+            <translation>Aus</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="233" />
             <source>首层耗材顺序</source>
-            <translation>Filamentreihenfolge erste Schicht</translation>
+            <translation>Filamentfolge der ersten Schicht</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="243" />
@@ -16679,7 +16679,7 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="251" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="428" />
             <source>自动</source>
-            <translation>Auto</translation>
+            <translation>Automatisch</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="251" />
@@ -16690,7 +16690,7 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="260" />
             <source>挤出机顺序（拖拽调整）</source>
-            <translation>Extruderreihenfolge (per Drag anpassen)</translation>
+            <translation>Extruderreihenfolge durch Ziehen ändern</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="340" />
@@ -16701,57 +16701,57 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="419" />
             <source>其他层耗材顺序</source>
-            <translation>Filamentreihenfolge andere Schichten</translation>
+            <translation>Filamentfolge weiterer Schichten</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="443" />
             <source>层范围序列（从第 2 层起，自动排序）</source>
-            <translation>Schichtbereichs-Sequenz (ab Schicht 2, automatisch sortiert)</translation>
+            <translation>Schichtbereiche ab Schicht 2, automatisch sortiert</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="473" />
             <source>起始层</source>
-            <translation>Startschicht</translation>
+            <translation>Erste Schicht</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="497" />
             <source>结束层</source>
-            <translation>Endschicht</translation>
+            <translation>Letzte Schicht</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="526" />
             <source>删除此范围</source>
-            <translation>Löschen dies Bereich</translation>
+            <translation>Bereich löschen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="662" />
             <source>+ 添加层范围</source>
-            <translation>+ Schichtbereich hinzufügen</translation>
+            <translation>+ Schichtbereich</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="722" />
             <source>阵列复制</source>
-            <translation>Grid array kopieren</translation>
+            <translation>Rasterkopie</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="730" />
             <source>行数</source>
-            <translation>Rows</translation>
+            <translation>Zeilen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="735" />
             <source>列数</source>
-            <translation>Columns</translation>
+            <translation>Spalten</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="740" />
             <source>X 间距 (mm)</source>
-            <translation>X spacing (mm)</translation>
+            <translation>X-Abstand (mm)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/prepare/PreparePlateDialogs.qml" line="745" />
             <source>Y 间距 (mm)</source>
-            <translation>Y spacing (mm)</translation>
+            <translation>Y-Abstand (mm)</translation>
         </message>
         <message>
             <source>并行打印模式</source>
@@ -18566,12 +18566,12 @@ Note: nach closing dies Dialog, der newly geändert Profil wird sein ausgewählt
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="36" />
             <source>发送到打印机存储</source>
-            <translation>Senden zu Drucker Storage</translation>
+            <translation>An Druckerspeicher senden</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="110" />
             <source>未知设备</source>
-            <translation>Unbekannt Gerät</translation>
+            <translation>Unbekanntes Gerät</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="111" />
@@ -18581,47 +18581,47 @@ Note: nach closing dies Dialog, der newly geändert Profil wird sein ausgewählt
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="175" />
             <source>连接失败，点击刷新图标重试。</source>
-            <translation>Verbindung fehlgeschlagen; klicken der aktualisieren icon zu retry.</translation>
+            <translation>Verbindung fehlgeschlagen. Zum Wiederholen auf Aktualisieren klicken.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="185" />
             <source>文件名不能为空。</source>
-            <translation>Datei Name kann nicht sein empty.</translation>
+            <translation>Geben Sie einen Dateinamen ein.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="187" />
             <source>文件名不能以空格开头。</source>
-            <translation>Datei Name kann nicht Start mit ein space.</translation>
+            <translation>Der Dateiname darf nicht mit einem Leerzeichen beginnen.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="189" />
             <source>文件名不能以空格结尾。</source>
-            <translation>Datei Name kann nicht Ende mit ein space.</translation>
+            <translation>Der Dateiname darf nicht mit einem Leerzeichen enden.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="191" />
             <source>文件名长度超出限制。</source>
-            <translation>Datei Name ist too long.</translation>
+            <translation>Der Dateiname ist zu lang.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="248" />
             <source>正在切片，完成后即可发送…</source>
-            <translation>Schneiden; Sie können senden wenn abschließen…</translation>
+            <translation>Slicen läuft. Danach können Sie senden…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="254" />
             <source>打印机正在执行任务，无法接收新打印。</source>
-            <translation>Der Drucker ist busy und kann nicht accept ein neu print.</translation>
+            <translation>Der Drucker ist mit einem anderen Auftrag beschäftigt.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="255" />
             <source>所选打印机离线，无法发送。</source>
-            <translation>Ausgewählt Drucker ist offline; kann nicht send.</translation>
+            <translation>Der gewählte Drucker ist offline. Senden nicht möglich.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="314" />
             <source>未命名</source>
-            <translation>Untitled</translation>
+            <translation>Unbenannt</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="479" />
@@ -18636,32 +18636,32 @@ Note: nach closing dies Dialog, der newly geändert Profil wird sein ausgewählt
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="626" />
             <source>内部存储</source>
-            <translation>Internal Storage</translation>
+            <translation>Interner Speicher</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="626" />
             <source>外部存储</source>
-            <translation>Extern Storage</translation>
+            <translation>Externer Speicher</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="661" />
             <source>连接失败，点击图标重试</source>
-            <translation>Verbindung fehlgeschlagen; klicken der icon zu retry</translation>
+            <translation>Verbindung fehlgeschlagen. Zum Wiederholen auf das Symbol klicken.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="661" />
             <source>尝试连接</source>
-            <translation>Try zu Verbinden</translation>
+            <translation>Verbinden</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="707" />
             <source>打印前校准（发送后打印机先执行自检再开始打印）</source>
-            <translation>Pre-print Kalibrierung (Drucker runs self-check nach sending, then starts Drucken)</translation>
+            <translation>Vor dem Druck kalibrieren (Selbsttest nach dem Senden)</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="761" />
             <source>切片中…</source>
-            <translation>Schneiden…</translation>
+            <translation>Slicen…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="761" />
@@ -18671,7 +18671,7 @@ Note: nach closing dies Dialog, der newly geändert Profil wird sein ausgewählt
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="788" />
             <source>正在发送打印任务…</source>
-            <translation>Sending drucken Aufgabe…</translation>
+            <translation>Druckauftrag wird gesendet…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="828" />
@@ -18681,37 +18681,37 @@ Note: nach closing dies Dialog, der newly geändert Profil wird sein ausgewählt
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="860" />
             <source>发送完成</source>
-            <translation>Senden Abschließen</translation>
+            <translation>Gesendet</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="887" />
             <source>检查当前系统服务状态</source>
-            <translation>Prüfen aktuell System service Status</translation>
+            <translation>Systemdienste prüfen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="897" />
             <source>网络在线，延迟 %1 ms</source>
-            <translation>Online, latency %1 ms</translation>
+            <translation>Online, Latenz %1 ms</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="898" />
             <source>网络离线</source>
-            <translation>Netzwerk Offline</translation>
+            <translation>Offline</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="904" />
             <source>错误代码</source>
-            <translation>Fehler Code</translation>
+            <translation>Fehlercode</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="909" />
             <source>错误描述</source>
-            <translation>Fehler Description</translation>
+            <translation>Fehlerbeschreibung</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="914" />
             <source>附加信息</source>
-            <translation>Additional Info</translation>
+            <translation>Weitere Informationen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PrintDialog.qml" line="929" />
@@ -24533,12 +24533,12 @@ Sie können behalten der modifications für ein neu Projekt, verwerfen sie, oder
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="542" />
             <source>作为多个对象导入</source>
-            <translation>Importieren als multiple Objekte</translation>
+            <translation>Als mehrere Objekte importieren</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="548" />
             <source>作为多部件对象导入</source>
-            <translation>Importieren als multi-part Objekt</translation>
+            <translation>Als mehrteiliges Objekt importieren</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/main.qml" line="560" />
@@ -29125,5 +29125,109 @@ Sie können den Wert von machine_max_acceleration_travel in der Konfiguration Ih
             <translation>Für die Werkzeugwegvorschau konnten keine Grafikressourcen reserviert werden. Verkleinern Sie das Fenster oder zeigen Sie weniger Schichten an.</translation>
         </message>
     </context>
+<context>
+    <name>AMSSettingsDialog</name>
+    <message>
+        <source>挤出机 %1</source>
+        <translation>Extruder %1</translation>
+    </message>
+    <message>
+        <source>槽位 %1:</source>
+        <translation>Slot %1:</translation>
+    </message>
+</context>
+<context>
+    <name>BackendContext</name>
+    <message>
+        <source>DNS 解析超时</source>
+        <translation>DNS-Auflösung abgelaufen</translation>
+    </message>
+</context>
+<context>
+    <name>BedShapeDialog</name>
+    <message>
+        <source>无法读取热床轮廓。</source>
+        <translation>Die Druckbettkontur konnte nicht gelesen werden.</translation>
+    </message>
+</context>
+<context>
+    <name>CaliHistoryDialog</name>
+    <message>
+        <source>删除校准记录</source>
+        <translation>Kalibrierdaten löschen</translation>
+    </message>
+    <message>
+        <source>确定要删除校准记录“%1”吗？此操作不可撤销。</source>
+        <translation>Kalibrierdaten „%1“ wirklich löschen? Dieser Vorgang kann nicht rückgängig gemacht werden.</translation>
+    </message>
+</context>
+<context>
+    <name>CalibrationPage</name>
+    <message>
+        <source>增大</source>
+        <translation>Erhöhen</translation>
+    </message>
+</context>
+<context>
+    <name>ChatSidebar</name>
+    <message>
+        <source>Vibe 3D</source>
+        <translation>Vibe 3D</translation>
+    </message>
+</context>
+<context>
+    <name>MonitorPage</name>
+    <message>
+        <source>设备离线，无法读取文件</source>
+        <translation>Gerät offline – Dateien können nicht gelesen werden</translation>
+    </message>
+    <message>
+        <source>打印机当前不在线或尚未连接。设备重新在线后，点击「刷新文件列表」读取。</source>
+        <translation>Der Drucker ist derzeit offline oder nicht verbunden. Klicken Sie auf „Dateiliste aktualisieren“, sobald er wieder online ist.</translation>
+    </message>
+</context>
+<context>
+    <name>PrepareContextMenus</name>
+    <message>
+        <source>Vibe 3D</source>
+        <translation>Vibe 3D</translation>
+    </message>
+</context>
+<context>
+    <name>TextureUvEditorDialog</name>
+    <message>
+        <source>取消</source>
+        <translation>Abbrechen</translation>
+    </message>
+    <message>
+        <source>确定</source>
+        <translation>OK</translation>
+    </message>
+</context>
+<context>
+    <name>Vibe3DDialog</name>
+    <message>
+        <source>Vibe 3D</source>
+        <translation>Vibe 3D</translation>
+    </message>
+</context>
+<context>
+    <name>DeviceServiceMock</name>
+    <message>
+        <source>添加设备失败：设备名称不能为空。</source>
+        <translation>Gerät konnte nicht hinzugefügt werden: Der Gerätename darf nicht leer sein.</translation>
+    </message>
+</context>
+<context>
+    <name>MoonrakerDeviceService</name>
+    <message>
+        <source>添加设备失败：IP 地址不能为空。</source>
+        <translation>Gerät konnte nicht hinzugefügt werden: Die IP-Adresse darf nicht leer sein.</translation>
+    </message>
+    <message>
+        <source>添加设备失败：IP %1 已存在。</source>
+        <translation>Gerät konnte nicht hinzugefügt werden: IP %1 ist bereits vorhanden.</translation>
+    </message>
+</context>
 </TS>
 

@@ -144,14 +144,8 @@ Item {
         onRequestRenameSelected: leftSidebar.beginObjectListRename()
         onRequestRenamePlate: {
             if (!root.editorVm || root.editorVm.contextPlateIndex < 0) return
-            // plateIndex / currentName are `required property` on the dialog:
-            // Qt 6 only accepts them as createObject() initial properties
-            // (assigning afterwards fails creation and returns null).
-            var dialog = plateRenameDialog.createObject(root, {
-                plateIndex: root.editorVm.contextPlateIndex,
-                currentName: root.editorVm.plateName(root.editorVm.contextPlateIndex)
-            })
-            dialog.open()
+            plateDialogs.openRename(root, root.editorVm.contextPlateIndex,
+                                    root.editorVm.plateName(root.editorVm.contextPlateIndex))
         }
         onRequestExport: function(separateFiles, drcFormat) {
             fileDialogs.openContextExport(separateFiles, drcFormat)
@@ -409,7 +403,7 @@ Item {
                 viewportRef: viewport3dRef
                 _isRightDocked: root.sidebarDockArea === 1   // sdaRight
                 toggleRequested: root.sidebarToggleRequested
-                widthChanged: root.sidebarWidthChanged
+                widthChangeRequested: root.sidebarWidthChanged
                 onExportRequested: root.openExportDialog()
                 // X6: the object-list panel already resolved the menu family
                 // against the shared VM context (same surface the canvas
@@ -648,10 +642,12 @@ Item {
             anchors.fill: parent; viewportTopInset: 8 + glToolbars.viewportToolbarHeight + Theme.insetMD; rightOverlayWidth: root.rightOverlayWidth }        // ── 视口告警覆盖层（对齐上游 EWarning / Plater::_set_warning_notification）──
         Rectangle {
             objectName: "viewportWarningBanner"
+            readonly property real maxBannerWidth: Math.max(0, parent.width - root.rightOverlayWidth - 2 * Theme.insetMD)
             anchors.bottom: parent.bottom
             anchors.horizontalCenter: parent.horizontalCenter
+            anchors.horizontalCenterOffset: -root.rightOverlayWidth / 2
             anchors.bottomMargin: Theme.insetMD
-            width: warningContent.implicitWidth + 28
+            width: Math.min(maxBannerWidth, warningIcon.implicitWidth + warningContent.spacing + warningMeasureText.implicitWidth + 28)
             height: warningContent.implicitHeight + 16
             radius: Theme.radiusLG
             color: root.editorVm && root.editorVm.viewportWarning === 2 ? Theme.bgErrorSubtle : Theme.bgWarningSubtle
@@ -661,18 +657,26 @@ Item {
             opacity: visible ? 1.0 : 0.0
             Behavior on opacity { NumberAnimation { duration: Theme.motionNormal } }
 
+            Text {
+                id: warningMeasureText
+                visible: false
+                text: root.editorVm ? root.editorVm.viewportWarningMessage : ""
+                font.pixelSize: Theme.fontSizeSM
+            }
             RowLayout {
                 id: warningContent
-                anchors.centerIn: parent
+                anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: 14; anchors.rightMargin: 14
                 spacing: 8
-
                 Text {
+                    id: warningIcon
+                    Layout.alignment: Qt.AlignTop
                     text: root.editorVm && root.editorVm.viewportWarning === 2 ? "⚠" : "⚡"
                     font.pixelSize: Theme.fontSizeLG
                     color: root.editorVm && root.editorVm.viewportWarning === 2 ? Theme.statusError : Theme.statusWarning
                 }
-
                 Text {
+                    objectName: "viewportWarningText"
                     text: root.editorVm ? root.editorVm.viewportWarningMessage : ""
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontSizeSM

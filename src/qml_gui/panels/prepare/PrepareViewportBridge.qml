@@ -35,12 +35,12 @@ Item {
                         if (hit && hit.valid) {
                             if (!root.editorVm.placeSvgOnSurface(path, hit.sourceObjectIndex, hit.instanceIndex,
                                                                  hit.position, hit.normal))
-                                Backend.postNotification(root.editorVm.statusText, "SVG", 2)
+                                Backend.postNotification(root.editorVm.statusText, "SVG", Backend.notiWarning)
                             return
                         }
                         const bed = root.viewport3d.screenToBedPoint(point.x, point.y)
                         if (root.editorVm.placeSvgAtBedPoint(path, bed.x, bed.y) < 0)
-                            Backend.postNotification(root.editorVm.statusText, "SVG", 2)
+                            Backend.postNotification(root.editorVm.statusText, "SVG", Backend.notiWarning)
                     }
                     anchors.fill: parent
                     z: 0
@@ -256,8 +256,11 @@ Item {
                         var family = root.editorVm.synchronizeViewportContext(
                                     targetKind, sourceObjectIndex, volumeIndex,
                                     instanceIndex, plateIndex)
-                        if (family >= 0)
-                            root.contextMenuResolved(family, popupX, popupY)
+                        if (family >= 0) {
+                            const src = root.viewport3d || root
+                            const scene = src.mapToItem(null, popupX, popupY)
+                            root.contextMenuResolved(family, scene.x, scene.y)
+                        }
                     }
                     function onGizmoDragBegin() {
                         if (root.editorVm && root.viewport3d) {

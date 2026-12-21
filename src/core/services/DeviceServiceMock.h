@@ -101,6 +101,7 @@ public:
   /// 手动添加设备（真实目标：用户录入的 IP + access code）
   virtual bool addManualDevice(const QString &name, const QString &ip,
                                const QString &accessCode, int port = 8883) = 0;
+  virtual QString lastAddDeviceError() const { return {}; }
   /// X1 演示披露：种子假设备条目（编造的 192.168.1.x 等）返回 true。
   /// 真发送链路以本旗标拒绝把假设备当 FTP/MQTT 目标 host。
   virtual bool isDemoDevice(int filteredIndex) const = 0;
@@ -147,6 +148,8 @@ public:
   // 生命周期
   virtual void scanDevices() {}
   virtual void refresh() {}
+  virtual bool managesDeviceConnection() const { return false; }
+  virtual bool selectedDeviceRequiresAccessCode() const { return true; }
   virtual void connectDevice(int) {}
   virtual void disconnectDevice(int) {}
   // 打印控制
@@ -312,6 +315,7 @@ public:
   Q_INVOKABLE void selectDevice(int filteredIndex) override;
   Q_INVOKABLE bool addManualDevice(const QString &name, const QString &ip,
                                    const QString &accessCode, int port = 8883) override;
+  QString lastAddDeviceError() const override { return lastAddDeviceError_; }
   Q_INVOKABLE bool isDemoDevice(int filteredIndex) const override;
 
   // ── IDeviceDataPlane：凭据 ──
@@ -498,6 +502,7 @@ private:
   // v2.8 P2-C: FTP 上传服务（发送打印任务时用于上传 .gcode）
   FtpUploader *ftpUploader_ = nullptr;
   QString lastPrintRemotePath_;  ///< 最后一次上传的 FTP 远程路径（供测试）
+  QString lastAddDeviceError_;
   // U11: send-print 在途/取消标记。ftpSendInProgress_ 覆盖 uploadStarted →
   // uploadFinished 窗口，startPrint 以它防重入（此前在途期间二次点击会
   // fall-through 到 mock 任务，造成双重 printing 状态）。

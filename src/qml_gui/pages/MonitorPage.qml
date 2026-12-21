@@ -97,26 +97,31 @@ Item {
     }
     readonly property bool webUiUrlValid: root.webUiUrl !== ""
 
+    readonly property string sdTabState: {
+        if (Backend.deviceBackendKind === "moonraker")
+            return root.monitorVm && root.monitorVm.selectedDeviceOnline ? "lanFiles" : "lanOffline"
+        return root.monitorVm && root.monitorVm.selectedDeviceFilesystemSupported ? "lanFiles" : "unsupported"
+    }
+
     Connections {
         target: root.monitorVm
         // Device switch resets the console to the new device's default URL.
         function onSelectedDeviceChanged() { root.webUiAddressDraft = "" }
     }
 
-    // monitor-7: filtered indices reordered locally by the column headers.
-    // Re-evaluates when the filtered count changes; per-device refreshes do
-    // not re-sort, so rows do not jump while a print progresses.
-    readonly property var sortedDeviceIndices: {
+    // Sort lightweight display rows once per update. Keep delegate instances
+    // stable on telemetry ticks and preserve each command's filtered index.
+    readonly property var sortedDevices: {
         var vm = root.monitorVm
         var n = vm ? vm.filteredDeviceCount : 0
         var arr = new Array(n)
         for (var i = 0; i < n; i++)
-            arr[i] = i
+            arr[i] = { row: i, data: vm.deviceAt(i) }
         var col = root.deviceSortColumn
         var asc = root.deviceSortAscending
         arr.sort(function(a, b) {
-            var da = vm.deviceAt(a)
-            var db = vm.deviceAt(b)
+            var da = a.data
+            var db = b.data
             var r = 0
             if (col === 0) {
                 r = String(da.name || "").localeCompare(String(db.name || ""))
@@ -278,17 +283,27 @@ Item {
         }
     }
 
-    // v2.7 P2-A: connect helper. Check access code; if missing, open input dialog.
-    // After input, setSelectedDeviceAccessCode + re-trigger connectDevice (real MQTT path).
+    // Row numbers change under filtering. Invalidate all pending interactions
+    // when their target disappears, without dismissing on telemetry updates.
+    readonly property int selectedRow: root.monitorVm ? root.monitorVm.selectedDeviceIndex : -1
+    readonly property var selectedData: root.sortedDevices.find(e => e.row === root.selectedRow)?.data ?? ({})
+    readonly property string targetIp: selectedRow >= 0 ? root.monitorVm.selectedDeviceIp : ""
+    onTargetIpChanged: {
+        if (lanFilesModel) lanFilesModel.clear()
+        for (const dialog of [accessCodeDialog, disconnectConfirm, stopPrintConfirm,
+                              deleteDeviceFileConfirm, removeLanDeviceConfirm, lanRenameDialog])
+            if (dialog && dialog.visible) dialog.reject()
+    }
+
     function connectWithAccessCode() {
-        if (!root.monitorVm) return;
-        if (root.monitorVm.selectedDeviceAccessCode === ""
-            || root.monitorVm.selectedDeviceAccessCode.length === 0) {
-            accessCodeDialog.deviceIp = root.monitorVm.selectedDeviceIp || "";
-            accessCodeDialog.deviceName = root.monitorVm.selectedDeviceName || "";
-            accessCodeDialog.open();
+        if (root.selectedRow < 0) return
+        if (root.monitorVm.selectedDeviceRequiresAccessCode && !root.monitorVm.selectedDeviceAccessCode) {
+            accessCodeDialog.mqttPort = root.monitorVm.selectedDeviceMqttPort
+            accessCodeDialog.deviceIp = root.targetIp
+            accessCodeDialog.deviceName = root.monitorVm.selectedDeviceName
+            accessCodeDialog.open()
         } else {
-            root.monitorVm.connectDevice(0);
+            root.monitorVm.connectDevice(root.selectedRow)
         }
     }
 
@@ -297,8 +312,9 @@ Item {
     AccessCodeInputDialog {
         id: accessCodeDialog
         onConnectRequested: function(ip, code, port) {
+            if (root.selectedRow < 0 || ip !== root.targetIp) return
             root.monitorVm.setSelectedDeviceAccessCode(code, port);
-            root.monitorVm.connectDevice(0);
+            root.monitorVm.connectDevice(root.selectedRow);
         }
     }
 
@@ -309,6 +325,7 @@ Item {
     // like the seeded discovery flow and comes online at the next scan.
     AccessCodeInputDialog {
         id: manualAddDialog
+        objectName: "monitorManualAddDialog"
         manualAddMode: true
         onManualAddRequested: function(name, ip, code, port) {
             if (root.monitorVm.addManualDevice(name, ip, code, port)) {
@@ -316,11 +333,12 @@ Item {
                     Backend.deviceBackendKind === "moonraker"
                         ? qsTr("设备 %1 已添加，正在连接局域网打印机…").arg(name)
                         : qsTr("设备 %1 已添加（演示模式：设备数据为本地模拟，下次扫描后上线）。").arg(name),
-                    qsTr("手动添加"), 0)
+                    qsTr("手动添加"), Backend.notiSuccess)
             } else {
+                const reason = root.monitorVm ? root.monitorVm.lastAddDeviceError() : ""
                 Backend.postNotification(
-                    qsTr("添加设备失败：设备名称不能为空。"),
-                    qsTr("手动添加"), 1)
+                    reason && reason.length > 0 ? reason : qsTr("添加设备失败：设备名称不能为空。"),
+                    qsTr("手动添加"), Backend.notiWarning)
             }
         }
     }
@@ -350,8 +368,8 @@ Item {
         cancelText: qsTr("取消")
         destructive: true
         onAccepted: {
-            if (root.monitorVm)
-                root.monitorVm.disconnectDevice(0)
+            if (root.selectedRow >= 0)
+                root.monitorVm.disconnectDevice(root.selectedRow)
         }
     }
 
@@ -360,14 +378,15 @@ Item {
     // disconnect.
     ConfirmDialog {
         id: stopPrintConfirm
+        objectName: "monitorStopConfirm"
         dialogTitle: qsTr("停止打印")
         message: qsTr("确定要停止当前打印任务吗？打印将被中止。")
         confirmText: qsTr("停止")
         cancelText: qsTr("取消")
         destructive: true
         onAccepted: {
-            if (root.monitorVm)
-                root.monitorVm.stopPrint(0)
+            if (root.selectedRow >= 0)
+                root.monitorVm.stopPrint(root.selectedRow)
         }
     }
 
@@ -617,7 +636,7 @@ Item {
                                 settingsVm.applyPreferences()
                                 Backend.postNotification(
                                     qsTr("已切换到真实局域网模式（Klipper / Moonraker / Creality LAN），重启应用后生效。"),
-                                    qsTr("设备后端"), 0)
+                                    qsTr("设备后端"), Backend.notiInfo)
                             }
                         }
                     }
@@ -735,16 +754,15 @@ Item {
                             width: deviceListScroll.availableWidth - 4
                             spacing: Theme.spacingXXS
 
-                            // monitor-7: Repeater walks the locally sorted
-                            // filtered indices; modelData stays the filtered
-                            // index used by deviceAt/selectDevice.
                             Repeater {
-                                model: root.sortedDeviceIndices
+                                model: root.sortedDevices.length
 
                                 delegate: Rectangle {
                                     id: deviceDelegate
-                                    required property var modelData
                                     required property int index
+                                    readonly property var entry: root.sortedDevices[index]
+                                    readonly property int deviceRow: entry ? entry.row : -1
+                                    readonly property var devData: entry ? entry.data : ({})
                                     width: deviceListColumn.width
                                     // monitor-2: grid mode keeps the 78px card,
                                     // list mode compacts to a 36px row.
@@ -758,12 +776,11 @@ Item {
                                     border.width: isSelected ? 1 : 0
                                     border.color: Theme.accent
 
-                                    readonly property bool isSelected: root.monitorVm.selectedDeviceIndex === modelData
-                                    property var devData: root.monitorVm.deviceAt(modelData)
+                                    readonly property bool isSelected: deviceRow >= 0 && root.selectedRow === deviceRow
 
                                     HoverHandler { id: delegateHover }
                                     TapHandler {
-                                        onTapped: root.monitorVm.selectDevice(modelData)
+                                        onTapped: if (deviceDelegate.deviceRow >= 0) root.monitorVm.selectDevice(deviceDelegate.deviceRow)
                                     }
 
                                     RowLayout {
@@ -849,20 +866,20 @@ Item {
                                                 }
 
                                                 // Signal strength indicator
-                                                Row {
+                                                RowLayout {
                                                     spacing: Theme.spacingXXS
                                                     visible: devData.online
                                                     Repeater {
                                                         model: 4
                                                         Rectangle {
                                                             required property int index
-                                                            width: 3
-                                                            height: 4 + index * 2
+                                                            Layout.preferredWidth: 3
+                                                            Layout.preferredHeight: 4 + index * 2
+                                                            Layout.alignment: Qt.AlignBottom
                                                             radius: Theme.radiusXS
                                                             color: index < (devData.signalStrength || 0)
                                                                    ? Theme.statusSuccess
                                                                    : Theme.borderSubtle
-                                                            anchors.bottom: parent.bottom
                                                         }
                                                     }
                                                 }
@@ -1264,6 +1281,8 @@ Item {
                             RowLayout {
                                 spacing: 6
                                 Text {
+                                    Layout.maximumWidth: Math.max(80, Math.min(320, root.width * 0.20))
+                                    elide: Text.ElideRight
                                     text: root.monitorVm.selectedDeviceName || qsTr("未选择设备")
                                     color: Theme.textPrimary
                                     font.pixelSize: Theme.fontSizeXXL
@@ -1272,7 +1291,7 @@ Item {
                                 // 收尾#7：重命名/移除（moonraker 后端）
                                 CxButton {
                                     visible: Backend.deviceBackendKind === "moonraker"
-                                             && root.monitorVm.selectedDeviceName !== ""
+                                             && root.selectedRow >= 0
                                     text: qsTr("重命名")
                                     compact: true
                                     Layout.preferredHeight: 24
@@ -1282,7 +1301,7 @@ Item {
                                 }
                                 CxButton {
                                     visible: Backend.deviceBackendKind === "moonraker"
-                                             && root.monitorVm.selectedDeviceName !== ""
+                                             && root.selectedRow >= 0
                                     text: qsTr("移除")
                                     compact: true
                                     cxStyle: CxButton.Style.Danger
@@ -1390,8 +1409,10 @@ Item {
                                 id: detailTabCell
                                 required property var modelData
                                 required property int index
-                                width: tabText.implicitWidth + 24 + (index === 4 && root.monitorVm.selectedUnreadHmsCount > 0 ? 12 : 0)
-                                height: parent.height
+                                objectName: "monitorDetailTab" + index
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                Layout.minimumWidth: tabText.implicitWidth + 24 + (index === 4 && root.monitorVm.selectedUnreadHmsCount > 0 ? 12 : 0)
                                 color: tabBar.currentIndex === index ? Theme.bgBase : "transparent"
                                 activeFocusOnTab: true
                                 border.width: activeFocus ? 1 : 0
@@ -1460,6 +1481,8 @@ Item {
                     // Invisible tab state holder
                     Item {
                         id: tabBar
+                        visible: false
+                        objectName: "monitorDetailTabBar"
                         property int currentIndex: 0
                     }
                 }
@@ -1634,6 +1657,14 @@ Item {
 
                                     Item { Layout.fillWidth: true }
 
+                                    CxButton {
+                                        text: qsTr("连接")
+                                        compact: true
+                                        cxStyle: CxButton.Style.Info
+                                        visible: root.selectedRow >= 0 && !root.monitorVm.selectedDeviceOnline
+                                                 && root.monitorVm.selectedDeviceStatus === "offline"
+                                        onClicked: root.connectWithAccessCode()
+                                    }
                                     // Refresh button (X2: hand-drawn → CxButton;
                                     // Phase 168 migrated the header refresh to
                                     // CxIconButton, this row-level one to CxButton)
@@ -1711,7 +1742,7 @@ Item {
                                 radius: Theme.radiusXL
                                 color: Theme.bgPanel
                                 border.width: 1; border.color: Theme.borderSubtle
-                                visible: root.monitorVm.selectedDeviceOnline
+                                visible: root.monitorVm.selectedDeviceOnline && Backend.deviceBackendKind !== "moonraker"
 
                                 RowLayout {
                                     anchors.fill: parent
@@ -1892,16 +1923,26 @@ Item {
                                             compact: true
                                             cxStyle: CxButton.Style.Primary
                                             visible: root.monitorVm.selectedDeviceOnline && root.monitorVm.selectedDeviceStatus === "idle"
-                                            onClicked: root.monitorVm.startPrint(0, "")
+                                            enabled: root.selectedRow >= 0
+                                            onClicked: {
+                                                if (Backend.deviceBackendKind === "moonraker") {
+                                                    tabBar.currentIndex = 1
+                                                    root.monitorVm.requestDeviceFiles()
+                                                } else {
+                                                    root.monitorVm.startPrint(root.selectedRow, "")
+                                                }
+                                            }
                                         }
 
                                         // Pause button
                                         CxButton {
+                                            objectName: "monitorPausePrint"
                                             text: qsTr("暂停")
                                             compact: true
                                             cxStyle: CxButton.Style.Warning
                                             visible: root.monitorVm.selectedDeviceStatus === "printing"
-                                            onClicked: root.monitorVm.pausePrint(0)
+                                            enabled: root.selectedRow >= 0
+                                            onClicked: root.monitorVm.pausePrint(root.selectedRow)
                                         }
 
                                         // Resume button
@@ -1910,7 +1951,8 @@ Item {
                                             compact: true
                                             cxStyle: CxButton.Style.Primary
                                             visible: root.monitorVm.selectedDeviceStatus === "paused"
-                                            onClicked: root.monitorVm.resumePrint(0)
+                                            enabled: root.selectedRow >= 0
+                                            onClicked: root.monitorVm.resumePrint(root.selectedRow)
                                         }
 
                                         // Stop button.
@@ -1918,6 +1960,7 @@ Item {
                                         // stop used to fire immediately; same
                                         // confirm pattern as 断开.
                                         CxButton {
+                                            objectName: "monitorStopPrint"
                                             text: qsTr("停止")
                                             compact: true
                                             cxStyle: CxButton.Style.Danger
@@ -1925,18 +1968,6 @@ Item {
                                             onClicked: stopPrintConfirm.open()
                                         }
 
-                                        // Connect offline device button.
-                                        // (Pre-existing quirk, kept: this card is
-                                        // hidden while the device is offline, so
-                                        // this button's own offline-visibility
-                                        // gate never shows it.)
-                                        CxButton {
-                                            text: qsTr("连接")
-                                            compact: true
-                                            cxStyle: CxButton.Style.Info
-                                            visible: !root.monitorVm.selectedDeviceOnline && root.monitorVm.selectedDeviceStatus === "offline"
-                                            onClicked: root.connectWithAccessCode()
-                                        }
                                     }
 
                                     // LAN 收尾#1：设备错误横幅（ws err 呈现）。
@@ -1963,7 +1994,8 @@ Item {
                                     RowLayout {
                                         Layout.fillWidth: true
                                         spacing: 6
-                                        visible: Backend.deviceBackendKind === "moonraker"
+                                        objectName: "monitorLegacyControls"
+                                        visible: root.selectedData.supportsLegacyControls === true
                                                  && root.monitorVm.selectedDeviceOnline
 
                                         Label {
@@ -2060,9 +2092,10 @@ Item {
                                         // report the actual transport per backend
                                         // kind instead.
                                         Text {
+                                            objectName: "monitorTransport"
                                             text: Backend.deviceBackendKind === "moonraker"
                                                   ? (root.monitorVm.selectedDeviceOnline
-                                                     ? qsTr("WebSocket")
+                                                     ? (root.selectedData.transport || qsTr("不可用"))
                                                      : qsTr("不可用"))
                                                   : (root.monitorVm.mqttConnected
                                                      ? qsTr("MQTT") : qsTr("不可用"))
@@ -2074,7 +2107,7 @@ Item {
                                         Text {
                                             text: Backend.deviceBackendKind === "moonraker"
                                                   ? (root.monitorVm.selectedDeviceOnline
-                                                     ? qsTr("Moonraker 局域网连接（HTTP/WebSocket）")
+                                                     ? (root.selectedData.isBambu ? qsTr("局域网 MQTT 连接") : qsTr("局域网直连"))
                                                      : qsTr("尚未连接"))
                                                   : (root.monitorVm.mqttConnected
                                                      ? qsTr("局域网 MQTT 连接")
@@ -2331,10 +2364,10 @@ Item {
                         // LAN 收尾#4：设备文件管理（moonraker 后端 + 在线时：
                         // 列表/打印/删除；协议 = ws pFileList / Moonraker files API）
                         ColumnLayout {
+                            objectName: "sdLanFilesPanel"
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            visible: Backend.deviceBackendKind === "moonraker"
-                                     && root.monitorVm.selectedDeviceOnline
+                            visible: root.sdTabState === "lanFiles"
                             spacing: 8
 
                             RowLayout {
@@ -2438,10 +2471,10 @@ Item {
                         // fallback item on the same condition as its content so
                         // the online list gets the full tab height.
                         Item {
+                            objectName: "sdFallbackCard"
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            visible: Backend.deviceBackendKind !== "moonraker"
-                                     && !root.monitorVm.selectedDeviceFilesystemSupported
+                            visible: root.sdTabState === "unsupported"
 
                             Column {
                                 anchors.centerIn: parent
@@ -2466,6 +2499,15 @@ Item {
                                     wrapMode: Text.WordWrap
                                 }
                             }
+                        }
+
+                        CxEmptyState {
+                            objectName: "sdOfflineCard"
+                            visible: root.sdTabState === "lanOffline"
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            title: qsTr("设备离线，无法读取文件")
+                            message: qsTr("打印机当前不在线或尚未连接。设备重新在线后，点击「刷新文件列表」读取。")
                         }
                     }
 
@@ -3263,22 +3305,26 @@ Item {
 // the draft is reset from the current name on every open.
 CxDialog {
     id: lanRenameDialog
+    objectName: "lanRenameDialog"
     modal: true
     dialogTitle: qsTr("重命名设备")
+
+    function commitRename() {
+        var trimmed = lanRenameInput.text.trim()
+        if (trimmed.length === 0 || !root.monitorVm)
+            return
+        root.monitorVm.renameLanDevice(root.monitorVm.selectedDeviceIndex, trimmed)
+        lanRenameDialog.accept()
+    }
 
     ColumnLayout {
         spacing: 8
         CxTextField {
             id: lanRenameInput
+            objectName: "lanRenameInput"
             Layout.preferredWidth: 260
-            text: root.monitorVm.selectedDeviceName
             placeholderText: qsTr("输入新名称")
-            onAccepted: {
-                if (text.trim().length > 0) {
-                    root.monitorVm.renameLanDevice(root.monitorVm.selectedDeviceIndex, text)
-                    lanRenameDialog.close()
-                }
-            }
+            onAccepted: lanRenameDialog.commitRename()
         }
         RowLayout {
             Layout.alignment: Qt.AlignRight
@@ -3289,17 +3335,18 @@ CxDialog {
                 onClicked: lanRenameDialog.close()
             }
             CxButton {
+                objectName: "lanRenameConfirm"
                 text: qsTr("确定")
                 cxStyle: CxButton.Style.Primary
                 enabled: lanRenameInput.text.trim().length > 0
-                onClicked: {
-                    root.monitorVm.renameLanDevice(
-                        root.monitorVm.selectedDeviceIndex, lanRenameInput.text.trim())
-                    lanRenameDialog.close()
-                }
+                onClicked: lanRenameDialog.commitRename()
             }
         }
     }
-    onOpened: lanRenameInput.forceActiveFocus()
+    onOpened: {
+        lanRenameInput.text = root.monitorVm ? root.monitorVm.selectedDeviceName : ""
+        lanRenameInput.forceActiveFocus()
+        lanRenameInput.selectAll()
+    }
 }
 }

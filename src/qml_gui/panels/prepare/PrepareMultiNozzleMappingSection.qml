@@ -12,7 +12,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import OWzx
 
-// 状态与动作全部由 C++ ViewModel 承载；refresh() 由宿主在打开/动作后调用。
+// 按对话框目标盘读取，当前选中盘只负责视口。
 Rectangle {
     id: root
 
@@ -28,43 +28,46 @@ Rectangle {
     color: Theme.bgSurface
     border.color: Theme.borderSubtle
     border.width: 1
-    visible: root.editorVm ? root.editorVm.multiNozzleProfileActive() : false
+    visible: root.editorVm ? root.editorVm.multiNozzleProfileActive : false
 
-    // Host-side refresh entry (invokable-based state needs an explicit pull).
-    function refresh() { multiNozzleCol.refresh() }
+    // Read a single presentation snapshot after each edit, including undo.
+    // Qt.callLater coalesces notifications from the same project mutation.
+    function refresh() {
+        const vm = root.editorVm
+        const plate = root.plateIndex
+        if (!root.visible || !vm || plate < 0) return
+        multiNozzleCol.mapping = {
+            capabilities: vm.multiNozzleExtruderCapabilities(),
+            mapMode: vm.resolvedPlateFilamentMapMode(plate),
+            imexMode: vm.effectivePlateImexMode(plate),
+            extruderMaps: vm.resolvedPlateExtruders(plate),
+            nozzleMaps: vm.plateFilamentNozzleMap(plate),
+            volumeMaps: vm.plateFilamentVolumeMap(plate),
+            badges: vm.plateFilamentNozzleBadges(plate),
+            validationWarnings: vm.validatePlateFilamentAssignment(plate),
+            nozzleSelector: vm.plateNozzleSelectorModel()
+        }
+    }
+    Component.onCompleted: refresh()
+    onVisibleChanged: if (visible) Qt.callLater(root.refresh)
+    onPlateIndexChanged: Qt.callLater(root.refresh)
+    Connections {
+        target: root.editorVm
+        function onPlateChanged() { Qt.callLater(root.refresh) }
+        function onImexZonesChanged() { Qt.callLater(root.refresh) }
+        function onBedShapeChanged() { Qt.callLater(root.refresh) }
+    }
 
     ColumnLayout {
         id: multiNozzleCol
         anchors.fill: parent
         anchors.margins: 8
         spacing: 8
-
-        property var capabilities: []
-        property int mapMode: 0
-        property var extruderMaps: []
-        property var nozzleMaps: []
-        property var volumeMaps: []
-        property var badges: []
-        property var validationWarnings: []
-        // 喷头组/流量类型选择器描述（C++ 生成：mode = volume |
-        // group | none，options 预译标签）。
-        property var nozzleSelector: ({ mode: "none", options: [] })
-
-        // 每次打开/动作后从 ViewModel 重读（invokable 不自带 NOTIFY；
-        // 对话框内动作即时刷新）。
-        function refresh() {
-            const vm = root.editorVm
-            if (!vm) return
-            multiNozzleCol.capabilities = vm.multiNozzleExtruderCapabilities()
-            multiNozzleCol.mapMode = vm.resolvedFilamentMapMode()
-            multiNozzleCol.extruderMaps = vm.plateFilamentMaps(root.plateIndex)
-            multiNozzleCol.nozzleMaps = vm.plateFilamentNozzleMap(root.plateIndex)
-            multiNozzleCol.volumeMaps = vm.plateFilamentVolumeMap(root.plateIndex)
-            multiNozzleCol.badges = vm.plateFilamentNozzleBadges(root.plateIndex)
-            multiNozzleCol.validationWarnings =
-                vm.validatePlateFilamentAssignment(root.plateIndex)
-            multiNozzleCol.nozzleSelector = vm.plateNozzleSelectorModel()
-        }
+        property var mapping: ({
+            capabilities: [], mapMode: 0, imexMode: "", extruderMaps: [],
+            nozzleMaps: [], volumeMaps: [], badges: [], validationWarnings: [],
+            nozzleSelector: { mode: "none", options: [] }
+        })
 
         // ── IDEX/IQEX 并行打印模式（多喷头批次 B；对齐上游
         //    PartPlate::set_imex_mode 模式切换）──只在打印机开启 IDEX/IQEX
@@ -101,7 +104,7 @@ Rectangle {
                 currentIndex: {
                     const vm = root.editorVm
                     if (!vm) return 0
-                    const current = vm.imexParallelMode
+                    const current = multiNozzleCol.mapping.imexMode
                     for (let i = 0; i < imexModeCombo.model.length; i++)
                         if (imexModeCombo.model[i].value === current) return i
                     return 0
@@ -127,7 +130,7 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 6
             Repeater {
-                model: multiNozzleCol.capabilities
+                model: multiNozzleCol.mapping.capabilities
                 delegate: Rectangle {
                     required property var modelData
                     width: capRow.implicitWidth + 14
@@ -175,12 +178,11 @@ Rectangle {
                 Layout.fillWidth: true
                 model: [qsTr("自动（最少冲洗）"), qsTr("自动（匹配耗材）"),
                         qsTr("手动（挤出机）"), qsTr("手动（喷头）")]
-                currentIndex: multiNozzleCol.mapMode >= 0 && multiNozzleCol.mapMode <= 3
-                              ? multiNozzleCol.mapMode : 0
+                currentIndex: multiNozzleCol.mapping.mapMode >= 0 && multiNozzleCol.mapping.mapMode <= 3
+                              ? multiNozzleCol.mapping.mapMode : 0
                 onActivated: function(index) {
                     if (root.editorVm) {
                         root.editorVm.setPlateFilamentMapMode(root.plateIndex, index)
-                        multiNozzleCol.refresh()
                     }
                 }
             }
@@ -188,13 +190,13 @@ Rectangle {
 
         // 逐耗材槽映射表（Manual 模式可编辑；Auto 模式只读预览）
         Repeater {
-            model: multiNozzleCol.badges.length
+            model: multiNozzleCol.mapping.badges.length
             delegate: RowLayout {
                 required property int index
                 Layout.fillWidth: true
                 spacing: 6
                 readonly property bool manualMode:
-                    multiNozzleCol.mapMode === 2 || multiNozzleCol.mapMode === 3
+                    multiNozzleCol.mapping.mapMode === 2 || multiNozzleCol.mapping.mapMode === 3
 
                 Rectangle {
                     Layout.preferredWidth: 18
@@ -226,29 +228,28 @@ Rectangle {
                     objectName: "plateExtruderSelector" + index
                     Layout.preferredWidth: 72
                     font.pixelSize: Theme.fontSizeXS
-                    enabled: multiNozzleCol.mapMode === 2
+                    enabled: multiNozzleCol.mapping.mapMode === 2
                     model: {
                         const entries = []
-                        for (let i = 0; i < multiNozzleCol.capabilities.length; i++)
-                            entries.push("E" + multiNozzleCol.capabilities[i].extruderId)
+                        for (let i = 0; i < multiNozzleCol.mapping.capabilities.length; i++)
+                            entries.push("E" + multiNozzleCol.mapping.capabilities[i].extruderId)
                         return entries
                     }
                     currentIndex: {
-                        const maps = multiNozzleCol.extruderMaps
+                        const maps = multiNozzleCol.mapping.extruderMaps
                         if (index < maps.length) {
                             const id = maps[index]
-                            for (let i = 0; i < multiNozzleCol.capabilities.length; i++)
-                                if (multiNozzleCol.capabilities[i].extruderId === id) return i
+                            for (let i = 0; i < multiNozzleCol.mapping.capabilities.length; i++)
+                                if (multiNozzleCol.mapping.capabilities[i].extruderId === id) return i
                         }
                         return 0
                     }
                     onActivated: function(sel) {
                         if (!root.editorVm) return
-                        const cap = multiNozzleCol.capabilities[sel]
+                        const cap = multiNozzleCol.mapping.capabilities[sel]
                         if (!cap) return
                         root.editorVm.setPlateFilamentExtruderForSlot(
                             root.plateIndex, index, cap.extruderId)
-                        multiNozzleCol.refresh()
                     }
                 }
                 // 喷头组/流量类型选择器（C++ 描述符决定模式与选项：
@@ -257,7 +258,7 @@ Rectangle {
                 CxComboBox {
                     Layout.preferredWidth: 78
                     font.pixelSize: Theme.fontSizeXS
-                    readonly property var descriptor: multiNozzleCol.nozzleSelector
+                    readonly property var descriptor: multiNozzleCol.mapping.nozzleSelector
                     visible: descriptor.mode !== "none"
                              && descriptor.options.length > 0
                     enabled: manualMode
@@ -271,8 +272,8 @@ Rectangle {
                     currentIndex: {
                         const options = descriptor.options
                         const maps = descriptor.mode === "volume"
-                                     ? multiNozzleCol.volumeMaps
-                                     : multiNozzleCol.nozzleMaps
+                                     ? multiNozzleCol.mapping.volumeMaps
+                                     : multiNozzleCol.mapping.nozzleMaps
                         if (index < maps.length && maps[index] !== undefined
                             && maps[index] !== null) {
                             for (let i = 0; i < options.length; i++)
@@ -283,21 +284,20 @@ Rectangle {
                     }
                     onActivated: function(sel) {
                         if (!root.editorVm || sel < 0) return
-                        const option = multiNozzleCol.nozzleSelector.options[sel]
+                        const option = multiNozzleCol.mapping.nozzleSelector.options[sel]
                         if (!option) return
-                        if (multiNozzleCol.nozzleSelector.mode === "volume")
+                        if (multiNozzleCol.mapping.nozzleSelector.mode === "volume")
                             root.editorVm.setPlateFilamentVolumeForSlot(
                                 root.plateIndex, index, option.value)
                         else
                             root.editorVm.setPlateFilamentNozzleForSlot(
                                 root.plateIndex, index, option.value)
-                        multiNozzleCol.refresh()
                     }
                 }
                 // 当前解析出的喷头徽标（E1 · 0.4 等）
                 Text {
-                    text: index < multiNozzleCol.badges.length
-                          ? multiNozzleCol.badges[index] : ""
+                    text: index < multiNozzleCol.mapping.badges.length
+                          ? multiNozzleCol.mapping.badges[index] : ""
                     color: Theme.textMuted
                     font.pixelSize: Theme.fontSizeXS
                     Layout.fillWidth: true
@@ -318,7 +318,6 @@ Rectangle {
                 onClicked: {
                     if (!root.editorVm) return
                     root.editorVm.autoAssignPlateFilaments(root.plateIndex)
-                    multiNozzleCol.refresh()
                 }
             }
             Item { Layout.fillWidth: true }
@@ -328,9 +327,9 @@ Rectangle {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 4
-            visible: multiNozzleCol.validationWarnings.length > 0
+            visible: multiNozzleCol.mapping.validationWarnings.length > 0
             Repeater {
-                model: multiNozzleCol.validationWarnings
+                model: multiNozzleCol.mapping.validationWarnings
                 delegate: Rectangle {
                     required property string modelData
                     Layout.fillWidth: true

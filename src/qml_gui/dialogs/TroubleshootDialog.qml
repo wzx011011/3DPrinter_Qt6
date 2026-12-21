@@ -233,7 +233,7 @@ CxDialog {
             return
         }
         if (projectPath === "")
-            notify(qsTr("当前会话没有项目文件，压缩包将仅包含日志。"), qsTr("打包"), 1)
+            notify(qsTr("当前会话没有项目文件，压缩包将仅包含日志。"), qsTr("打包"), Backend.notiInfo)
         _packPaths = collectPackPaths(projectPath)
         _packBaseName = "OWzx_PackedDebugInfo_" + exportTimestamp()
         packDestDialog.open()
@@ -265,7 +265,7 @@ CxDialog {
         notify(zipPath !== ""
                    ? qsTr("已导出到 %1").arg(zipPath)
                    : qsTr("导出失败\n请检查写入权限或文件是否被占用"),
-               qsTr("导出"), zipPath !== "" ? 0 : 2)
+               qsTr("导出"), zipPath !== "" ? Backend.notiSuccess : Backend.notiError)
     }
 
     function clearLogs() {
@@ -717,7 +717,7 @@ CxDialog {
                             ? Backend.topbarSaveProject() : false
                         saveDirtyDialog.accept()
                         if (!saved) {
-                            root.notify(qsTr("项目保存失败，已取消打包。"), qsTr("打包"), 2)
+                            root.notify(qsTr("项目保存失败，已取消打包。"), qsTr("打包"), Backend.notiError)
                             return
                         }
                         var proj = (typeof Backend !== "undefined" && Backend && Backend.projectViewModel)
@@ -777,13 +777,13 @@ CxDialog {
                                                  : { existed: false, removed: false }
                         if (!res.existed)
                             root.notify(qsTr("系统预设缓存目录不存在（EmberSlice 系统预设为只读内置资源），无需清理。"),
-                                        qsTr("清理系统预设缓存"), 1)
+                                        qsTr("清理系统预设缓存"), Backend.notiInfo)
                         else if (res.removed)
                             root.notify(qsTr("系统预设缓存已删除，重启应用后生效。"),
-                                        qsTr("清理系统预设缓存"), 0)
+                                        qsTr("清理系统预设缓存"), Backend.notiSuccess)
                         else
                             root.notify(qsTr("系统预设缓存删除失败，请检查文件是否被占用。"),
-                                        qsTr("清理系统预设缓存"), 2)
+                                        qsTr("清理系统预设缓存"), Backend.notiError)
                     }
                 }
             }
@@ -826,7 +826,7 @@ CxDialog {
                      && root.monitorVm.writeTextFile(path, root.buildOverviewJson())
             root.notify(ok ? qsTr("导出成功")
                            : qsTr("导出失败\n请检查写入权限或文件是否被占用"),
-                        qsTr("导出"), ok ? 0 : 2)
+                        qsTr("导出"), ok ? Backend.notiSuccess : Backend.notiError)
         }
     }
 }

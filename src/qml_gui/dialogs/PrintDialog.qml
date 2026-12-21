@@ -101,6 +101,7 @@ CxDialog {
     }
 
     function rebuildPrinterModel() {
+      const selectedIp = root.monitorVm ? root.monitorVm.selectedDeviceIp : ""
       const entries = []
       if (root.monitorVm) {
         const n = root.monitorVm.filteredDeviceCount
@@ -108,7 +109,7 @@ CxDialog {
           const dev = root.monitorVm.deviceAt(i)
           if (dev && dev.online === true)
             entries.push({
-              filteredIndex: i,
+              filteredIndex: i, ip: dev.ip || "",
               // X1 演示披露: 种子假设备条目（编造 IP）在名称上显式标注，
               // 且绝不进入真实 FTP/MQTT 发送链路（服务侧同样拒绝）。
               name: (dev.name || dev.model || qsTr("未知设备"))
@@ -123,8 +124,8 @@ CxDialog {
         names.push(entries[j].name)
       printerEntries = entries
       printerNames = names
-      if (printerCombo.currentIndex >= entries.length)
-        printerCombo.currentIndex = -1
+      // An offline row disappearing must never select its successor.
+      printerCombo.currentIndex = selectedIp ? entries.findIndex(e => e.ip === selectedIp) : -1
     }
 
     function rebuildStorages() {
@@ -216,8 +217,11 @@ CxDialog {
     // Send gating mirrors upstream show_status / Enable_Send_Button: disabled
     // while connecting/sending and when the target is not printable.
     readonly property bool devicePrintable: root.monitorVm !== null
+        && printerSelected
+        && printerEntries[printerCombo.currentIndex].ip === root.monitorVm.selectedDeviceIp
+        && printerEntries[printerCombo.currentIndex].filteredIndex === root.monitorVm.selectedDeviceIndex
         && root.monitorVm.selectedDeviceOnline
-        && root.monitorVm.selectedDeviceStatus !== "printing"
+        && root.monitorVm.selectedDeviceStatus === "idle"
     readonly property bool canSend: root.editorVm !== null
         && root.monitorVm !== null
         && sendState === 0
@@ -254,7 +258,7 @@ CxDialog {
         return
       }
       if (!devicePrintable) {
-        showStatus(root.monitorVm.selectedDeviceStatus === "printing"
+        showStatus(root.monitorVm.selectedDeviceStatus === "printing" || root.monitorVm.selectedDeviceStatus === "paused"
                    ? qsTr("打印机正在执行任务，无法接收新打印。")
                    : qsTr("所选打印机离线，无法发送。"), true)
         return

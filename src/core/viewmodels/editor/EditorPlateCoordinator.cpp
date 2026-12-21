@@ -384,7 +384,7 @@ QStringList EditorViewModel::validatePlateFilamentAssignment(int plateIndex) con
   if (!projectService_ || !configViewModel_)
     return {};
   const OWzx::MultiNozzleProfile profile = multiNozzleProfileFromConfig();
-  const QList<int> extruderMap = projectService_->plateFilamentMaps(plateIndex);
+  const QList<int> extruderMap = resolvedPlateExtruders(plateIndex);
   const QList<int> nozzleMap = projectService_->plateFilamentNozzleMap(plateIndex);
   const QList<int> volumeMap = projectService_->plateFilamentVolumeMap(plateIndex);
   return OWzx::MultiNozzleService::validateAssignment(
@@ -399,13 +399,18 @@ QStringList EditorViewModel::validatePlateFilamentAssignment(int plateIndex) con
 
 int EditorViewModel::resolvedFilamentMapMode() const
 {
-  // PartPlate::get_real_filament_map_mode (PartPlate.cpp:337-349): a concrete
-  // per-plate mode returns as-is; the per-plate inherit sentinel (value 3)
+  return resolvedPlateFilamentMapMode(currentPlateIndex());
+}
+
+int EditorViewModel::resolvedPlateFilamentMapMode(int plateIndex) const
+{
+  // PartPlate::get_real_filament_map_mode: a concrete
+  // per-plate mode returns as-is; the per-plate inherit sentinel (value 4)
   // resolves against the global filament_map_mode. The merged preset config
   // (ConfigViewModel::mergedConfigValues) is the fork's preset_bundle
   // full_config analog; when it carries no key the upstream default
   // AutoForFlush is returned (PrintConfig.cpp:2509).
-  const int plateMode = plateFilamentMapMode(currentPlateIndex());
+  const int plateMode = plateFilamentMapMode(plateIndex);
   if (plateMode != int(OWzx::FilamentMapMode::fmmDefault))
     return plateMode;
   if (configViewModel_) {

@@ -52,6 +52,7 @@ CxDialog {
     // m_loaded_shape, filled by load_stl).
     property var customOutline: []
     property string customOutlineName: ""
+    property string stlError: ""
 
     function textureName(p) {
         if (p === "") return qsTr("无")
@@ -64,13 +65,14 @@ CxDialog {
         // they are seeded assets, not missing files.
         return p !== "" && root.editorVm && !root.editorVm.bedAssetExists(kind || "texture", p)
     }
-    function textureTip(p) {
+    function textureTip(p, kind) {
         if (p === "") return ""
-        return (textureMissing(p) ? qsTr("未找到：") + " " : "") + p
+        return (textureMissing(p, kind) ? qsTr("未找到：") + " " : "") + p
     }
 
     function rollback() {
         // U02: extracted from the Cancel button so onRejected shares it.
+        root.stlError = ""
         if (!root._snapshot || !root.editorVm)
             return
         var s = root._snapshot
@@ -285,6 +287,15 @@ CxDialog {
                     font.pixelSize: Theme.fontSizeSM
                 }
             }
+            Text {
+                objectName: "bedShapeStlError"
+                visible: root.editorVm && root.editorVm.bedShapeType === 2 && root.stlError.length > 0
+                text: root.stlError
+                color: Theme.statusError
+                font.pixelSize: Theme.fontSizeXS
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
 
             // Texture group (upstream init_texture_panel, :260-320)
             Text {
@@ -298,6 +309,7 @@ CxDialog {
                 spacing: Theme.spacingSM
                 Text {
                     id: textureLabel
+                    objectName: "bedShapeTextureLabel"
                     Layout.fillWidth: true
                     elide: Text.ElideMiddle
                     text: root.textureName(root.customTexture)
@@ -335,14 +347,14 @@ CxDialog {
                 spacing: Theme.spacingSM
                 Text {
                     id: modelLabel
+                    objectName: "bedShapeModelLabel"
                     Layout.fillWidth: true
                     elide: Text.ElideMiddle
                     text: root.textureName(root.customModel)
                     color: root.textureMissing(root.customModel, "model") ? Theme.statusError : Theme.textSecondary
-                        ? Theme.statusError : Theme.textSecondary
                     font.pixelSize: Theme.fontSizeSM
                     ToolTip.visible: root.customModel !== "" && mdlTipHover.hovered
-                    ToolTip.text: root.textureTip(root.customModel)
+                    ToolTip.text: root.textureTip(root.customModel, "model")
                     HoverHandler { id: mdlTipHover }
                 }
                 CxButton {
@@ -575,8 +587,10 @@ CxDialog {
             if (outline.length === 0) {
                 // Upstream error branch (BedShapeDialog.cpp:577-585): empty /
                 // unreadable geometry never replaces the loaded outline.
+                root.stlError = qsTr("无法读取热床轮廓。")
                 return
             }
+            root.stlError = ""
             root.customOutline = outline
             root.customOutlineName = selectedFile.toString().split("/").pop()
         }
@@ -653,6 +667,7 @@ CxDialog {
     }
 
     onOpened: {
+        root.stlError = ""
         // Sync text fields with current editorVm values
         if (editorVm) {
             // R-P1.J3: capture the opened state for the Cancel rollback.

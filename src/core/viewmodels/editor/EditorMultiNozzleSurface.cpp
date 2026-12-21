@@ -55,6 +55,21 @@ QList<int> EditorViewModel::plateFilamentMaps(int plateIndex) const
                          : QList<int>();
 }
 
+QList<int> EditorViewModel::resolvedPlateExtruders(int plateIndex) const
+{
+  // Fill only missing slots. Preserve explicit invalid entries for validation.
+  QList<int> maps = plateFilamentMaps(plateIndex);
+  const int slotsCount = configViewModel_ ? configViewModel_->filamentSlotCount() : 0;
+  if (maps.size() < slotsCount) {
+    const auto defaults = OWzx::MultiNozzleService::clampExtruderMap(
+        multiNozzleProfileFromConfig(), {}, slotsCount);
+    maps.reserve(slotsCount);
+    for (int i = int(maps.size()); i < slotsCount; ++i)
+      maps.append(defaults[size_t(i)]);
+  }
+  return maps;
+}
+
 bool EditorViewModel::setPlateFilamentExtruderForSlot(int plateIndex, int slotIndex,
                                                       int extruderId)
 {
@@ -67,17 +82,7 @@ bool EditorViewModel::setPlateFilamentExtruderForSlot(int plateIndex, int slotIn
   // The clamp keeps the 1-based id inside the physical extruder count.
   const OWzx::MultiNozzleProfile profile = multiNozzleProfileFromConfig();
   const int extruderCount = std::max(1, int(profile.extruders.size()));
-  QList<int> maps = projectService_->plateFilamentMaps(plateIndex);
-  const int filamentCount = configViewModel_ ? configViewModel_->filamentSlotCount() : 0;
-  if (maps.isEmpty() && filamentCount > 0)
-  {
-    // Upstream PartPlate default when no explicit map exists: slot i ->
-    // extruder min(i+1, extruderCount) (MultiNozzleService::clampExtruderMap
-    // default seeding, PrintConfig.cpp semantics).
-    maps.reserve(filamentCount);
-    for (int i = 0; i < filamentCount; ++i)
-      maps.append(std::min(i + 1, extruderCount));
-  }
+  QList<int> maps = resolvedPlateExtruders(plateIndex);
   if (slotIndex >= maps.size())
     return false;
   maps[slotIndex] = std::clamp(extruderId, 1, extruderCount);
@@ -167,16 +172,8 @@ QStringList EditorViewModel::plateFilamentNozzleBadges(int plateIndex) const
 
   // Resolve each slot's physical extruder: the explicit plate map when set,
   // else the upstream default seeding (slot i -> extruder min(i+1, N)).
-  QList<int> extruderMap = projectService_->plateFilamentMaps(plateIndex);
+  const QList<int> extruderMap = resolvedPlateExtruders(plateIndex);
   const int extruderCount = std::max(1, int(profile.extruders.size()));
-  if (int(extruderMap.size()) < filamentCount)
-  {
-    QList<int> seeded = extruderMap;
-    seeded.reserve(filamentCount);
-    for (int i = int(extruderMap.size()); i < filamentCount; ++i)
-      seeded.append(std::min(i + 1, extruderCount));
-    extruderMap = seeded;
-  }
 
   // Per-extruder nozzle summary: diameter + volume-type suffix. The Hybrid
   // marker (nvtHybrid) has no single per-filament flow — print as plain
@@ -279,6 +276,17 @@ bool EditorViewModel::setPlateImexHeadFilamentMap(int plateIndex, const QString 
   return ok;
 }
 
+QString EditorViewModel::effectivePlateImexMode(int plateIndex) const
+{
+  // PartPlate::get_effective_imex_mode: primary inherits the process preset.
+  const QString mode = plateImexMode(plateIndex);
+  if (!mode.isEmpty() && mode != QStringLiteral("primary"))
+    return mode;
+  const QString preset = configViewModel_ ? configViewModel_->mergedConfigValues()
+      .value(QStringLiteral("imex_parallel_mode")).toString() : QString();
+  return preset.isEmpty() ? QStringLiteral("primary") : preset;
+}
+
 void EditorViewModel::refreshImexParallelZones()
 {
   QVariantList zones;
@@ -327,22 +335,7 @@ void EditorViewModel::refreshImexParallelZones()
       // them, so one refresh publishes the whole multi-nozzle surface.
       badges = plateFilamentNozzleBadges(plateIndex);
 
-      // Effective plate mode (PartPlate::get_effective_imex_mode,
-      // PartPlate.cpp:469-483): the plate's own mode wins unless primary,
-      // else the process preset's imex_parallel_mode, else primary.
-      QString plateMode = QStringLiteral("primary");
-      if (projectService_)
-        plateMode = projectService_->plateImexMode(plateIndex);
-      if (plateMode != QStringLiteral("primary") && !plateMode.isEmpty())
-      {
-        effectiveMode = plateMode;
-      }
-      else if (const QVariant presetMode =
-                   configViewModel_->mergedConfigValues().value(QStringLiteral("imex_parallel_mode"));
-               !presetMode.toString().isEmpty())
-      {
-        effectiveMode = presetMode.toString();
-      }
+      effectiveMode = effectivePlateImexMode(plateIndex);
 
       // Zone layout: the engine computation upstream PartPlate::update_imex_zones
       // (PartPlate.cpp:685-706) runs for every plate; zones are bed-local rects
@@ -365,7 +358,7 @@ void EditorViewModel::refreshImexParallelZones()
                 .toString()
                 .toStdString();
         const Slic3r::ImexZoneLayout layout = Slic3r::compute_imex_zone_layout(
-            resolved, plateMode.toStdString(), processMode, bedExtents);
+            resolved, plateImexMode(plateIndex).toStdString(), processMode, bedExtents);
         auto appendRect = [&zones](const Slic3r::BoundingBoxf &box, const char *kind) {
           QVariantMap entry;
           entry.insert(QStringLiteral("x0"), box.min.x());

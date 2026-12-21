@@ -143,8 +143,8 @@ Rectangle {
     // Object rows AND volume rows (X6 补全, 2026-11-11: moveVolume 服务面
     // 已落地；体拖拽规则 = 单选 + 同对象 + 仅 MODEL_PART，service 层强制)。
     // Drop semantics: object = swap-walk; volume = service swap.
-    // X6 补全: viewport reference for the volume double-click fit (set by
-    // PreparePage from its viewport3dRef alias).
+    // X6 补全: viewport reference for the volume double-click fit (forwarded
+    // from PreparePage.viewport3dRef through DockableSidebar → LeftSidebar.viewportRef).
     property var viewportRef: null
     property int dragSourceIndex: -1
     property int dragPlateIndex: -1

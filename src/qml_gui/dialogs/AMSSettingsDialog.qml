@@ -831,7 +831,7 @@ CxDialog {
                             anchors.rightMargin: Theme.spacingMD
                             spacing: Theme.spacingMD
                             Text {
-                                text: qsTr("Slot %1").arg(modelData.slot)
+                                text: qsTr("槽位 %1").arg(modelData.slot)
                                 color: Theme.textPrimary
                                 font.pixelSize: Theme.fontSizeSM
                                 font.bold: true
@@ -844,7 +844,7 @@ CxDialog {
                             }
 
                             Text {
-                                text: qsTr("Extruder %1").arg(modelData.extruder)
+                                text: qsTr("挤出机 %1").arg(modelData.extruder)
                                 color: Theme.textSecondary
                                 font.pixelSize: Theme.fontSizeSM
                             }
@@ -892,7 +892,7 @@ CxDialog {
                     }
 
                     Text {
-                        text: qsTr("Slot %1:").arg(index + 1)
+                        text: qsTr("槽位 %1:").arg(index + 1)
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeSM
                         Layout.preferredWidth: 50

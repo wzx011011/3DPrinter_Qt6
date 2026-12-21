@@ -8,7 +8,7 @@ CxDialog {
     id: root
     objectName: "vibeDialog"
     readonly property var vm: Backend.vibe3D
-    dialogTitle: "Vibe 3D"
+    dialogTitle: qsTr("Vibe 3D")
     width: Overlay.overlay.width
     height: Overlay.overlay.height
     padding: 0
@@ -16,13 +16,9 @@ CxDialog {
     header: null
     background: Rectangle { color: Theme.bgSurface }
 
-    Connections {
-        target: root.vm
-        function onRequested() {
-            stage.reset()
-            tools.reset()
-            root.open()
-        }
+    onAboutToShow: {
+        stage.reset()
+        tools.reset()
     }
     onClosed: vm.close()
 

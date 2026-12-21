@@ -3,7 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick.Layouts
 import OWzx
 
-// Warning-level (severity=1) banner - spans full width below title bar.
+// Warning-level (severity=2, NotiWarning) banner - spans full width below title bar.
 // Geometry and element structure mirror the upstream bbl-theme warning
 // PopNotification (third_party/OrcaSlicer/src/slic3r/GUI/
 // NotificationManager.cpp): window rounding + border (:221,:244,:247),
@@ -26,9 +26,10 @@ import OWzx
 // the upstream折叠提取 semantics instead of three divergent ones.
 Rectangle {
     id: root
+    objectName: "errorBanner"
 
     Layout.fillWidth: true
-    visible: Backend.lastErrorSeverity === 1 && Backend.lastErrorMessage !== ""
+    visible: Backend.lastErrorSeverity === Backend.notiWarning && Backend.lastErrorMessage !== ""
     clip:    true
     color:   Theme.bgBase
 
