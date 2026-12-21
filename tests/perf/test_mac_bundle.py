@@ -149,6 +149,44 @@ class MacBundleTest(unittest.TestCase):
                 self.assertCountEqual([call.args[0][-1] for call in calls.call_args_list], files)
             metadata.assert_called_once_with(contents, repair, "13.9")
 
+    def test_license_inventory_tracks_runtime_and_cad_files(self):
+        notices = bundle.mac_notices
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            contents = root / "EmberSlice.app/Contents"
+            lib = contents / "Frameworks/renamed.dylib"
+            lib.parent.mkdir(parents=True)
+            lib.write_bytes(b"fixture")
+            resources = contents / "Resources"
+            for package in ("three", "manifold-3d"):
+                folder = resources / notices.CAD / package
+                folder.mkdir(parents=True)
+                (folder / "LICENSE").write_text("original notice")
+                (folder / "package.json").write_text(json.dumps(
+                    {"name": package, "version": "1", "license": "MIT"}))
+            keg = root / "Cellar/example/1"
+            keg.mkdir(parents=True)
+            (keg / "LICENSE").write_text("test license")
+            (keg / "sbom.spdx.json").write_text(json.dumps({"packages": [{
+                "name": "example", "versionInfo": "1", "licenseConcluded": "MIT",
+                "downloadLocation": "https://example.invalid", "checksums": []}]}))
+            with patch.object(notices, "HEADER_PACKAGES", ()), \
+                    patch.object(notices.subprocess, "check_output", return_value=str(root / "Cellar")), \
+                    patch.object(notices, "arm64_ids", side_effect=lambda paths: {p: "UUID1" for p in paths}) as ids:
+                notices.collect(contents, [lib], {lib: "example/1"}, {"example/1": "abc"})
+                notices.verify(contents, [lib])
+                ids.side_effect = None
+                ids.return_value = {lib: "UUID2"}
+                with self.assertRaisesRegex(ValueError, "runtime license mapping"):
+                    notices.verify(contents, [lib])
+                ids.return_value = {lib: "UUID1"}
+                (folder / "LICENSE").write_text("changed")
+                with self.assertRaisesRegex(ValueError, "manifold-3d"):
+                    notices.verify(contents, [lib])
+                (resources / "Notices/Homebrew/example/1/LICENSE").unlink()
+                with self.assertRaisesRegex(ValueError, "third-party license"):
+                    notices.verify(contents, [lib])
+
     def test_final_collects_all_failures(self):
         with self.assertRaises(ValueError) as error:
             self.verify(self.staged_contents())

@@ -62,11 +62,9 @@ jobs:
       - name: Install build dependencies
         shell: bash
         run: |
-          # Some formulae may already be present on the runner; keep this
-          # resilient rather than failing the whole release on a re-install.
-          for pkg in boost gmp mpfr eigen nlohmann-json libomp opencv openvdb; do
-            brew install "$pkg" || true
-          done
+          brew install boost gmp mpfr eigen nlohmann-json libomp opencv openvdb \
+            cereal cgal nlopt assimp draco opencascade tbb libpaho-mqtt ffmpeg node
+          bash scripts/prepare_mac_libnoise.sh
           # Export the Homebrew Qt tools path for cmake and lrelease.
           echo "QT_BIN=$(brew --prefix qt@6)/bin" >> "$GITHUB_ENV"
           echo "CMAKE_PREFIX_PATH=$(brew --prefix qt@6)" >> "$GITHUB_ENV"
@@ -81,7 +79,9 @@ jobs:
             -DOWZX_QML_HOT_RELOAD=OFF \
             -DBUILD_CLI=ON \
             ${OWZX_RELEASE_VERSION:+-DOWZX_VERSION=$OWZX_RELEASE_VERSION} \
-            -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH"
+            -DDEPS_PREFIX="$(brew --prefix)" \
+            -DVCPKG_INSTALLED_DIR="$PWD/build/mac-libnoise" \
+            -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH;$(brew --prefix);$PWD/build/mac-libnoise"
 
       - name: Build all targets
         run: cmake --build build --parallel

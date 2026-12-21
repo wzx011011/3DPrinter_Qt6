@@ -159,12 +159,15 @@ The upstream pin (`OrcaSlicer v2.5.3` @ `40c05129`) is applied automatically fro
 git clone --recursive https://github.com/wzx011011/3DPrinter_Qt6.git
 cd 3DPrinter_Qt6
 
-brew install cmake ninja qt@6 boost gmp mpfr eigen nlohmann-json libomp opencv openvdb
+brew install cmake ninja qt@6 boost gmp mpfr eigen nlohmann-json libomp opencv openvdb \
+  cereal cgal nlopt assimp draco opencascade tbb libpaho-mqtt ffmpeg node
+bash scripts/prepare_mac_libnoise.sh
 
 cmake -S . -B build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_LIBSLIC3R=ON -DLIBSLIC3R_FROM_SOURCE=ON -DBUILD_CLI=ON \
-  -DCMAKE_PREFIX_PATH="$(brew --prefix qt@6)"
+  -DDEPS_PREFIX="$(brew --prefix)" -DVCPKG_INSTALLED_DIR="$PWD/build/mac-libnoise" \
+  -DCMAKE_PREFIX_PATH="$(brew --prefix qt@6);$(brew --prefix);$PWD/build/mac-libnoise"
 cmake --build build --parallel
 
 ./build/OWzxSlicer.app/Contents/MacOS/OWzxSlicer   # internal target names stay compatible

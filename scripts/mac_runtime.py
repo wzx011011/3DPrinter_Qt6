@@ -53,6 +53,7 @@ def exports(path):
 
 def stage_compatible(frameworks, cache, minimum, inspect, target):
     """Only replace libraries that exceed the app minimum and match a known build."""
+    replacements = {}
     pending = {}
     for path in frameworks.glob("*.dylib"):
         if path.is_symlink():
@@ -61,7 +62,7 @@ def stage_compatible(frameworks, cache, minimum, inspect, target):
         if target(commands) > minimum:
             pending[path.name] = uuid(commands)
     if not pending:
-        return
+        return replacements
     cellar = Path(subprocess.check_output(["brew", "--cellar"], text=True).strip())
     for keg in BOTTLES:
         names = [name for name, original in pending.items()
@@ -81,6 +82,8 @@ def stage_compatible(frameworks, cache, minimum, inspect, target):
                     raise ValueError(f"Incompatible arm64 runtime for {name} from {keg}")
                 print(f"Deploy {keg} arm64_tahoe {name}")
                 candidate.replace(staged)
+                replacements[staged] = keg
                 del pending[name]
     if pending:
         raise ValueError(f"No matching compatible bottles for {sorted(pending)}")
+    return replacements

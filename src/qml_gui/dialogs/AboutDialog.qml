@@ -194,6 +194,16 @@ CxDialog {
                 color: Theme.accent; font.pixelSize: Theme.fontSizeSM
             }
 
+            Text {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.maximumWidth: Math.max(0, aboutScroll.availableWidth - Theme.spacingLG)
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                text: "HarmonyOS Sans Fonts © 2021 Huawei Device Co., Ltd."
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontSizeSM
+            }
+
             // Build commit — upstream "Build %s" (AboutDialog.cpp:249); the
             // U04 contract injects the key, empty/absent hides the row.
             Text {

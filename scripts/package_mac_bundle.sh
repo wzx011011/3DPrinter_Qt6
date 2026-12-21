@@ -62,7 +62,7 @@ find_threejs_node_modules() {
   return 1
 }
 
-for tool in xcrun macdeployqt qmake otool install_name_tool codesign hdiutil ditto python3 node; do
+for tool in xcrun macdeployqt qmake otool dwarfdump brew install_name_tool codesign hdiutil ditto python3 node; do
   command -v "$tool" >/dev/null || fail "$tool not found"
 done
 grep -q '^OWZX_QML_HOT_RELOAD:BOOL=OFF$' "$BUILD/CMakeCache.txt" || fail "Configure with OWZX_QML_HOT_RELOAD=OFF"
@@ -139,13 +139,14 @@ log "bundling lean three + manifold-3d from $CAD_NM_SRC"
 rm -rf "$CAD_NM_DST"
 mkdir -p "$CAD_NM_DST/three/build" "$CAD_NM_DST/manifold-3d"
 cp "$CAD_NM_SRC/three/package.json" "$CAD_NM_DST/three/"
+cp "$CAD_NM_SRC/three/LICENSE" "$CAD_NM_DST/three/"
 cp "$CAD_NM_SRC/three/build/three.module.js" "$CAD_NM_DST/three/build/"
 # three.module.js imports ./three.core.js by relative path; keep both when the
 # upstream layout splits the runtime across the two files.
 if [ -f "$CAD_NM_SRC/three/build/three.core.js" ]; then
   cp "$CAD_NM_SRC/three/build/three.core.js" "$CAD_NM_DST/three/build/"
 fi
-for file in package.json manifold.js manifold.wasm; do
+for file in package.json LICENSE manifold.js manifold.wasm; do
   [ -f "$CAD_NM_SRC/manifold-3d/$file" ] ||
     fail "Missing manifold-3d runtime file: $CAD_NM_SRC/manifold-3d/$file"
   cp "$CAD_NM_SRC/manifold-3d/$file" "$CAD_NM_DST/manifold-3d/"

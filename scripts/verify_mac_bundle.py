@@ -13,10 +13,12 @@ import sys
 import uuid
 
 try:
-    from mac_runtime import stage_compatible
+    import mac_notices
+    from mac_runtime import BOTTLES, stage_compatible
     from verify_installed_gcode import verify_installed_gcode_dir
 except ImportError:
-    from scripts.mac_runtime import stage_compatible
+    from scripts import mac_notices
+    from scripts.mac_runtime import BOTTLES, stage_compatible
     from scripts.verify_installed_gcode import verify_installed_gcode_dir
 
 
@@ -232,8 +234,8 @@ def verify_bundle(contents, repair=False, qt_libs=None, runtime_cache=None):
         def minimum_version(commands):
             return version_tuple(deployment_target(commands))
 
-        stage_compatible(contents / "Frameworks", runtime_cache,
-                         minimum_version(read_macho(main)), read_macho, minimum_version)
+        replacements = stage_compatible(contents / "Frameworks", runtime_cache,
+                                        minimum_version(read_macho(main)), read_macho, minimum_version)
     files = sorted(binaries(contents, exhaustive=not repair))
     if main not in files or contents / "MacOS/owzx-cli" not in files:
         raise ValueError("Missing main Mach-O or bundled libraries")
@@ -270,6 +272,10 @@ def verify_bundle(contents, repair=False, qt_libs=None, runtime_cache=None):
     verify_metadata(contents, repair, minimum)
     verify_cad_scripts(contents)
     verify_color_data(contents)
+    if repair and runtime_cache:
+        mac_notices.collect(contents, files, replacements, BOTTLES)
+    if not repair or runtime_cache:
+        mac_notices.verify(contents, files)
     print(f"Verified {len(files)} arm64 Mach-O files in {contents.parent}")
     return files
 

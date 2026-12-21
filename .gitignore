@@ -146,3 +146,6 @@ AGENTS.md
 orca.yaml
 shotScreen/
 Testing/
+
+!docs/macos-source.md
+!docs/release-2.4.0-mac.md

@@ -82,3 +82,17 @@ python3 -B tests/perf/test_mac_bundle.py -v
 ```
 
 测试替代 Apple 工具响应以覆盖拒绝路径。通过仅能说明本地流程控制符合测试预期，真实凭据、签名、网络公证、安装与运行须单列证据。
+
+## 2.4.0 对应源码与随包声明
+
+[候选说明](release-2.4.0-mac.md) · [源码恢复与构建](macos-source.md)
+
+打包时在签名前生成 `Contents/Resources/Notices/`。按 arm64 Mach-O UUID 对照 Homebrew 安装文件。对已校验的兼容库记录替换来源和瓶装包 SHA-256。原始许可、Qt SPDX、字体声明和运行库清单随应用保留。另在 CAD 模块旁附两份 npm 许可。安装复验重新核对 UUID、许可清单和文件摘要。Homebrew 的许可字段是包级元数据，仍应以各组件的许可原文为准。
+
+从与构建相同的本地提交生成对应源码。第二个参数为固定版本 Orca-deps-libnoise 1.0 的原始 ZIP，摘要与引擎依赖定义一致。输出目录需已存在且路径未占用。
+
+```sh
+bash scripts/package_mac_sources.sh "$work/EmberSlice-2.4.0-source.tar.gz" "$noise_zip"
+```
+
+对外提供二进制时，将与镜像一一对应的源码、校验清单和许可说明放在同一下载页。发布前需在最终签名镜像复核安装与启动。
