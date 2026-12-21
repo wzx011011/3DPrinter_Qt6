@@ -32,9 +32,9 @@ dest="$work/install"
 mkdir -p "$dest"/{include/libnoise/{model,module},lib}
 # Same three source sets as Orca-deps-libnoise 1.0 CMakeLists.txt on macOS.
 cd "$work"
-xcrun clang++ -std=c++17 -O3 -DNDEBUG -arch arm64 -I"$src" -c \
+xcrun clang++ -std=c++17 -O2 -DNDEBUG -arch arm64 -I"$src" -c \
     "$src"/*.cpp "$src"/model/*.cpp "$src"/module/*.cpp
-xcrun libtool -static -o "$dest/lib/libnoise.a" ./*.o
+ZERO_AR_DATE=1 xcrun libtool -static -o "$dest/lib/libnoise.a" ./*.o
 cp "$src"/*.h "$dest/include/libnoise/"
 for folder in model module; do
     cp "$src/$folder"/*.h "$dest/include/libnoise/$folder/"
