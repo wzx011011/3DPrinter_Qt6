@@ -86,7 +86,6 @@ struct ProjectSavePayload
   Slic3r::DynamicPrintConfig overlayConfig;
   std::vector<Slic3r::Preset *> projectPresets;
   Slic3r::Model *modelCopy = nullptr;
-  QTemporaryDir embedDir;
   QByteArray sidecarBytes;
   QByteArray parametricCadBytes;
 

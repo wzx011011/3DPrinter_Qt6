@@ -115,6 +115,7 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 - `projectExportUsesLivePresetsAndWaitsForCompletion` 在手动保存前导出 3MF，重开核对项目内工艺与 0.17 mm 层高，再检查工程页另存和失败回报。`AppToolTests::modelExportReportsDispatchAndActualResult` 区分工具请求已受理与实际写入完成。
 - `ViewModelSmokeTests::loadFailureAndCancelAllowReimport` 在两盘工程中导入损坏文件和主动取消，核对原工程的模型、盘、选中项、文档路径与状态指纹。另存后新建工程应清空保存目标，随后导出副本不改变当前工程。
 - `ViewModelSmokeTests::projectOnlyPresetsFollowProjectLifetime` 覆盖定时恢复快照中的预设、喷头和体积映射。`projectArchiveFailurePreservesExistingDestination` 在派发时取消，逐字节比较原件并核对临时文件清理。Windows 另测目标文件被锁定时的行为。
+- TMPROOT（实机回归 2026-12-21）：进程临时根在启动后被外界删除时，另存为曾报「3MF 保存失败」，补建旧 TMPDIR 才恢复。根因是写侧依赖进程临时目录：payload 默认 `QTemporaryDir` 与上游 `Model::get_backup_path()` 的空绑定回退。现 `runStoreBbs3mf` 在既有 staging 校验后把模型副本的 backup path 绑到该 staging（含无预设保存），qScopeGuard 在保存结束或异常时 `set_backup_path("detach")`，副本析构不再派发 `remove_backup` 重建目录；G-code 后处理副本由 `storeGcode3mf` 在目标父目录按需建独立暂存，生命周期覆盖 publish。`projectSaveAsSurvivesVanishedTempRoot` 在 TMPDIR 指向未创建目录时验证另存成功并重开、内嵌预设不丢、无 `.owzx` 残留、旧临时根不被重建、只读目标目录失败时原件逐字节保留；`projectAsyncSaveAndSnapshotSurviveVanishedTempRoot` 覆盖异步另存（ArchiveTarget publish）与异步恢复快照；`gcode3mfPackingSurvivesVanishedTempRoot` 覆盖共享 G-code 3MF 路径的后处理副本与失败保护。窗口内只重定向环境值并按原始字节恢复，不删除宿主真实临时目录。
 
 ### Windows 验收和跨进程隔离
 

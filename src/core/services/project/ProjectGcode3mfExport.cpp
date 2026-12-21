@@ -21,13 +21,16 @@
 
 #include <QFile>
 #include <QFileInfo>
+#include <QDir>
 #include <QMap>
 #include <QFutureWatcher>
 #include <QPointer>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -376,6 +379,14 @@ static bool storeGcode3mf(ProjectSavePayload &payload, const ArchiveTarget &targ
     error = ProjectService::tr("Unable to assemble the sliced-file archive");
     return false;
   }
+  // TMPROOT (实机回归 2026-12-21): post-processed plate copies are staged in
+  // a destination-anchored directory created on first use — never under the
+  // process temp root, which an external cleaner can delete mid-session (the
+  // old payload-constructed QTemporaryDir bound this stage to TMPDIR and
+  // failed the export). Unique dir + unique names, so the copies cannot
+  // collide with the archive staging or the source files. Lifetime covers
+  // publish: the writer reads plate->gcode_file from here while packing.
+  std::optional<QTemporaryDir> postProcessStage;
   for (auto *plate : payload.plateData) {
     if (cancel && cancel->load())
       return false;
@@ -384,12 +395,16 @@ static bool storeGcode3mf(ProjectSavePayload &payload, const ArchiveTarget &targ
     const auto info = infos.constFind(plate->plate_index);
     if (info == infos.cend() || !info->valid || info->postProcessScripts.isEmpty())
       continue;
-    if (!payload.embedDir.isValid()) {
-      error = payload.embedDir.errorString();
-      return false;
+    if (!postProcessStage) {
+      postProcessStage.emplace(
+          QDir(target.destination.parent).filePath(QStringLiteral(".owzx-gcode-XXXXXX")));
+      if (!postProcessStage->isValid()) {
+        error = postProcessStage->errorString();
+        return false;
+      }
     }
     QFile source(QString::fromStdString(plate->gcode_file));
-    const QString copy = payload.embedDir.filePath(
+    const QString copy = postProcessStage->filePath(
         QStringLiteral("plate_%1.gcode").arg(plate->plate_index + 1));
     if (!source.copy(copy)) {
       error = source.errorString();

@@ -951,10 +951,10 @@ namespace OWzx::ProjectInternal {
 // cannot drift.
 
 // U8: builds the entire store_bbs_3mf input set on the calling (GUI) thread
-// without writing the target archive (the G-13 preset staging dir aside —
-// the same transient QTemporaryDir the pre-U8 body created per call).
-// Returns false when there is nothing to store (no Model); the caller maps
-// that to its own error contract. Never mutates live state.
+// without writing anything to disk (TMPROOT: the backup files ride
+// runStoreBbs3mf's staging dir). Returns false when there is nothing to
+// store (no Model); the caller maps that to its own error contract. Never
+// mutates live state.
 bool buildProjectSavePayload(const Slic3r::Model *liveModel,
                                     const OWzx::PartPlateList *plateList,
                                     const QVariantMap &configOverlay,
@@ -1001,15 +1001,10 @@ bool buildProjectSavePayload(const Slic3r::Model *liveModel,
   // Metadata/{process,filament,machine}_settings_N.config; the reader names
   // the preset from the *_settings_id key, which is forced to the preset
   // name here. Same push-before-save pattern as setProjectConfigOverlay
-  // (PSET2-06).
-  // (U8: the backup path goes on the payload's Model COPY — the pre-U8 body
-  // set it on the live model_ and reset it after the store within the same
-  // synchronous block, so no observer could ever see it; the copy-only
-  // variant is observably identical while keeping the live model untouched
-  // while the worker runs.)
-  QTemporaryDir &embedDir = out.embedDir;
-  if (!embeddedPresets.isEmpty() && !embedDir.isValid())
-    return false;
+  // (PSET2-06). (U8 + TMPROOT: only the payload's Model COPY ever carries a
+  // backup path — runStoreBbs3mf binds it to the staging dir for the store
+  // window — so capturing the payload needs no directory and the live model
+  // is never touched.)
   if (!embeddedPresets.isEmpty())
   {
     const std::map<int, Slic3r::Preset::Type> tierTypes = {
@@ -1082,12 +1077,8 @@ bool buildProjectSavePayload(const Slic3r::Model *liveModel,
         preset->config.set_key_value("inherits", new Slic3r::ConfigOptionString(parent.toStdString()));
       out.projectPresets.push_back(preset);
     }
-    if (!out.projectPresets.empty()) {
-      const QString embedPath = embedDir.path();
-      QDir().mkpath(embedPath);
-      out.modelCopy->set_backup_path(QDir::toNativeSeparators(embedPath).toStdString());
+    if (!out.projectPresets.empty())
       out.params.project_presets = out.projectPresets;
-    }
   }
   // Phase 107-01 diagnostic: StoreParams::config (bbs_3mf.hpp:234) is declared
   // WITHOUT a default member initializer and the empty StoreParams() {}
@@ -1334,6 +1325,28 @@ bool runStoreBbs3mf(ProjectSavePayload &payload, QString &errText, const std::at
     errText = staging.errorString();
     return false;
   }
+  // TMPROOT (实机回归 2026-12-21, 9d92e833): bind the COPY's backup path to
+  // this staging dir for the store window — always, presets or not. The
+  // bbs_3mf writer serializes the overlay config
+  // (_add_project_config_file_to_archive, runs whenever params.config is
+  // non-null, which the plate-list bed geometry guarantees for real saves)
+  // and the embedded presets through Model::get_backup_path(); an empty
+  // binding makes upstream GENERATE that path under the process temp root
+  // (Model.cpp get_backup_path fallback) and recreate its directory tree
+  // there, so a save died once an external cleaner deleted the root after
+  // startup. The staging dir is created here on the writer thread like the
+  // archive itself, so the GUI thread gains no I/O. Only the payload's model
+  // copy is bound — the live model stays untouched. "detach" at scope end
+  // (any return or a thrown writer) only clears the binding: ~Model() then
+  // never dispatches remove_backup against the already-removed staging dir
+  // (whose get_backup_path() side effect would recreate the tree).
+  if (payload.modelCopy)
+    payload.modelCopy->set_backup_path(
+        QDir::toNativeSeparators(staging.path()).toStdString());
+  const auto detachBackupPath = qScopeGuard([&payload] {
+    if (payload.modelCopy)
+      payload.modelCopy->set_backup_path("detach");
+  });
   const QString staged = staging.filePath(info.fileName());
   payload.params.path = staged.toStdString();
   if (!storeArchive(payload, errText))

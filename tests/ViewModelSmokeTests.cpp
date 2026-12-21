@@ -255,6 +255,90 @@ namespace
 
     std::unique_ptr<QTemporaryDir> temp;
   };
+
+  // TMPROOT (实机回归 2026-12-21): 临时根消失窗口。Redirects the process
+  // temp root at a never-created directory inside sandboxDir — the
+  // reproducible form of "an external cleaner deleted the temp root after
+  // startup". TMPDIR on Unix; TMP and TEMP on Windows (GetTempPath order).
+  // Restores the raw qgetenv bytes on every exit path, distinguishing
+  // originally-unset from set-to-empty. The host's real temp path is never
+  // touched.
+  class VanishedTempRoot
+  {
+  public:
+    explicit VanishedTempRoot(const QString &sandboxDir)
+        : deadRoot(QDir(sandboxDir).filePath(QStringLiteral("vanished-temp-root")))
+    {
+#ifdef Q_OS_WIN
+      keeps = {{qgetenv("TMP"), "TMP"}, {qgetenv("TEMP"), "TEMP"}};
+#else
+      keeps = {{qgetenv("TMPDIR"), "TMPDIR"}};
+#endif
+      for (const auto &keep : keeps)
+        qputenv(keep.name, deadRoot.toUtf8());
+    }
+
+    ~VanishedTempRoot()
+    {
+      for (const auto &keep : keeps) {
+        if (keep.value.isNull())
+          qunsetenv(keep.name);
+        else
+          qputenv(keep.name, keep.value);
+      }
+    }
+    VanishedTempRoot(const VanishedTempRoot &) = delete;
+    VanishedTempRoot &operator=(const VanishedTempRoot &) = delete;
+
+    // Armed means the platform resolved QDir::tempPath() to the dead root —
+    // only then are the save-under-dead-root assertions meaningful. Not
+    // armed is a platform limitation, not a failure: the caller skips (the
+    // save is then allowed to keep using the real temp root).
+    bool isArmed() const
+    {
+      return QDir::cleanPath(QDir::tempPath()) == QDir::cleanPath(deadRoot);
+    }
+    QString root() const { return deadRoot; }
+
+  private:
+    struct Keep { QByteArray value; const char *name; };
+    QString deadRoot;
+    QList<Keep> keeps;
+  };
+
+  // G-13 embed payload for the vanished-temp-root save tests: three real
+  // on-disk presets (print/filament/printer) mirrored into the
+  // ConfigViewModel push shape. Empty on failure; the caller asserts size.
+  QVariantList vanishedTempRootEmbedEntries(PresetService &presets, const QString &prefix)
+  {
+    const QStringList suffixes = {QStringLiteral("Print"), QStringLiteral("Filament"),
+                                  QStringLiteral("Printer")};
+    const QList<int> categories = {PresetService::PrintCat, PresetService::FilamentCat,
+                                   PresetService::PrinterCat};
+    const QList<QHash<QString, QVariant>> seeds = {
+        {{QStringLiteral("layer_height"), 0.3}},
+        {{QStringLiteral("filament_type"), QStringLiteral("PLA")}},
+        {{QStringLiteral("bed_shape"), QStringLiteral("0,0,200,0,200,200,0,200")}}};
+    QVariantList embed;
+    for (int i = 0; i < categories.size(); ++i) {
+      const QString name = prefix + suffixes.at(i);
+      if (!presets.createCustomPreset(categories.at(i), name, seeds.at(i))) {
+        qWarning("[TMPROOT] preset %s could not be created", qUtf8Printable(name));
+        return {};
+      }
+      presets.setSelectedPresetForCategory(categories.at(i), name);
+      QVariantMap entry;
+      entry.insert(QStringLiteral("category"), categories.at(i));
+      entry.insert(QStringLiteral("name"), name);
+      QVariantMap values;
+      const auto presetValues = presets.presetValues(name);
+      for (auto value = presetValues.constBegin(); value != presetValues.constEnd(); ++value)
+        values.insert(value.key(), value.value());
+      entry.insert(QStringLiteral("values"), values);
+      embed.append(entry);
+    }
+    return embed;
+  }
 }
 
 class ViewModelSmokeTests final : public QObject
@@ -368,6 +452,14 @@ private slots:
   void detachFlattensInheritedUserPreset();
   // G-13: save embeds the tier selections; loading reads them back.
   void projectEmbedsAndReloadsSelectedPresets();
+  // TMPROOT (实机回归): 保存/另存为 must survive a vanished process temp root
+  // — the writer payload (embedded presets + the model copy's backup path +
+  // post-processed gcode copies) is staged next to the destination, never in
+  // TMPDIR; a failed save leaves the destination directory untouched and no
+  // temp root is rebuilt.
+  void projectSaveAsSurvivesVanishedTempRoot();
+  void projectAsyncSaveAndSnapshotSurviveVanishedTempRoot();
+  void gcode3mfPackingSurvivesVanishedTempRoot();
   void firstModelImportEnablesAutoSave_data();
   void firstModelImportEnablesAutoSave();
   void projectOnlyPresetsFollowProjectLifetime();
@@ -8862,6 +8954,326 @@ void ViewModelSmokeTests::projectEmbedsAndReloadsSelectedPresets()
 void ViewModelSmokeTests::projectEmbedsAndReloadsSelectedPresets()
 {
   QSKIP("G-13 embedded presets require HAS_LIBSLIC3R");
+}
+#endif
+
+#ifdef HAS_LIBSLIC3R
+void ViewModelSmokeTests::projectSaveAsSurvivesVanishedTempRoot()
+{
+  // TMPROOT (实机回归 2026-12-21, 9d92e833): 另存为 of a cube with embedded
+  // presets failed with "3MF 保存失败" once the process temp root was deleted
+  // after startup, and only recovered when the old TMPDIR was recreated. The
+  // writer must instead stage beside the destination (runStoreBbs3mf binds
+  // the model copy's backup path to its staging dir), leave no residue,
+  // never rebuild the dead root, and keep the target original untouched on
+  // failure.
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("TempRootSave"));
+  QTemporaryDir presetDir;
+  QVERIFY(presetDir.isValid());
+  PresetService presets;
+  presets.setUserPresetDir(presetDir.path());
+  const QVariantList embed = vanishedTempRootEmbedEntries(presets, QStringLiteral("TR"));
+  QCOMPARE(embed.size(), 3);
+
+  QTemporaryDir sandbox;
+  QVERIFY(sandbox.isValid());
+  const auto entriesOf = [](const QString &dir) {
+    return QDir(dir).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot,
+                               QDir::Name);
+  };
+  ProjectService project;
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  project.setProjectEmbeddedPresets(embed);
+
+  VanishedTempRoot vanished(sandbox.path());
+  if (!vanished.isArmed())
+    QSKIP("temp-root redirection is not honored on this platform");
+
+  // Failure protection on the real target original: the newer content below
+  // would replace this archive; an unwritable directory cannot host the
+  // writer staging, so the save must fail and leave it byte-identical.
+  const QString lockedDir = sandbox.filePath(QStringLiteral("locked"));
+  QVERIFY(QDir().mkpath(lockedDir));
+  const QString original = QDir(lockedDir).filePath(QStringLiteral("original.3mf"));
+  {
+    ProjectService filler;
+    QVERIFY(filler.addPrimitiveToPlate(0) >= 0);
+    QVERIFY2(filler.saveProject(original), qPrintable(filler.lastError()));
+  }
+  QFile originalFile(original);
+  QVERIFY(originalFile.open(QIODevice::ReadOnly));
+  const QByteArray originalBytes = originalFile.readAll();
+  originalFile.close();
+  QVERIFY(!originalBytes.isEmpty());
+  QVERIFY(project.addPrimitiveToPlate(0) >= 1);
+
+  QFile::setPermissions(lockedDir, QFile::ReadOwner | QFile::ExeOwner);
+  const auto restoreBits = qScopeGuard([&lockedDir] {
+    QFile::setPermissions(lockedDir,
+                          QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+  });
+  if (!QFileInfo(lockedDir).isWritable()) {
+    QVERIFY(!project.saveProjectAs(original));
+    QVERIFY(!project.lastError().isEmpty());
+    QVERIFY(originalFile.open(QIODevice::ReadOnly));
+    QCOMPARE(originalFile.readAll(), originalBytes);
+    originalFile.close();
+    QCOMPARE(entriesOf(lockedDir), QStringList{QFileInfo(original).fileName()});
+  } else {
+    qInfo("running with superuser rights: the read-only destination scenario is skipped");
+  }
+
+  // The regression: 另存为 must succeed while the process temp root is gone.
+  const QString path = sandbox.filePath(QStringLiteral("vanished.3mf"));
+  QVERIFY2(project.saveProjectAs(path), qPrintable(project.lastError()));
+  QVERIFY(project.lastError().isEmpty());
+  QVERIFY2(!QFileInfo(vanished.root()).exists(),
+           "a save must never rebuild the vanished process temp root");
+  QCOMPARE(entriesOf(sandbox.path()),
+           (QStringList{QStringLiteral("locked"), QStringLiteral("vanished.3mf")}));
+
+  // Reopen inside the same window: loading must not need the temp root
+  // either, and the embedded presets survive.
+  ProjectService reload;
+  QSignalSpy loadSpy(&reload, &ProjectService::loadFinished);
+  QVERIFY(reload.loadFile(path));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY(loadSpy.takeFirst().at(0).toBool());
+  const QVariantList payload = reload.takeProjectEmbeddedPresets();
+  QCOMPARE(payload.size(), 3);
+  for (const QVariant &entryVar : payload) {
+    const QVariantMap entry = entryVar.toMap();
+    const QString name = entry.value(QStringLiteral("name")).toString();
+    QVERIFY2(name == QStringLiteral("TRPrint") || name == QStringLiteral("TRFilament")
+                 || name == QStringLiteral("TRPrinter"),
+             qPrintable(QStringLiteral("unexpected embedded preset %1").arg(name)));
+    QVERIFY(!entry.value(QStringLiteral("values")).toMap().isEmpty());
+    if (name == QStringLiteral("TRPrint"))
+      QCOMPARE(entry.value(QStringLiteral("values")).toMap()
+                   .value(QStringLiteral("layer_height")).toDouble(), 0.3);
+  }
+}
+#else
+void ViewModelSmokeTests::projectSaveAsSurvivesVanishedTempRoot()
+{
+  QSKIP("vanished-temp-root saves require HAS_LIBSLIC3R");
+}
+#endif
+
+#ifdef HAS_LIBSLIC3R
+void ViewModelSmokeTests::projectAsyncSaveAndSnapshotSurviveVanishedTempRoot()
+{
+  // TMPROOT companion over the ASYNC writer paths: the payload must survive
+  // the GUI→worker handoff, the ArchiveTarget publish path stages beside the
+  // destination, and the auto-recovery snapshot primitive (AutoSaveService's
+  // writer) behaves the same — all with embedded presets while the process
+  // temp root is gone.
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("TempRootAsync"));
+  QTemporaryDir presetDir;
+  QVERIFY(presetDir.isValid());
+  PresetService presets;
+  presets.setUserPresetDir(presetDir.path());
+  const QVariantList embed = vanishedTempRootEmbedEntries(presets, QStringLiteral("TA"));
+  QCOMPARE(embed.size(), 3);
+
+  QTemporaryDir sandbox;
+  QVERIFY(sandbox.isValid());
+  ProjectService project;
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  project.setProjectEmbeddedPresets(embed);
+
+  VanishedTempRoot vanished(sandbox.path());
+  if (!vanished.isArmed())
+    QSKIP("temp-root redirection is not honored on this platform");
+
+  // Async 另存为: the payload rides the QtConcurrent worker and publishes
+  // through ArchiveTarget.
+  const QString saved = sandbox.filePath(QStringLiteral("async.3mf"));
+  QSignalSpy savedSpy(&project, &ProjectService::saveFinished);
+  QVERIFY(project.saveProjectAsAsync(saved));
+  QVERIFY(project.isSaving());
+  QTRY_VERIFY_WITH_TIMEOUT(savedSpy.count() > 0, 30000);
+  QVERIFY2(savedSpy.first().at(0).toBool(), qPrintable(savedSpy.first().at(2).toString()));
+  QCOMPARE(project.currentProjectPath(), saved);
+  QVERIFY(!project.isSaving());
+
+  // Async 自动恢复快照: the same writer, snapshot bookkeeping only (the
+  // snapshot must not hijack the current project path).
+  const QString snapshot = sandbox.filePath(QStringLiteral("snapshot.3mf"));
+  QSignalSpy snapshotSpy(&project, &ProjectService::snapshotFinished);
+  QVERIFY(project.writeProjectSnapshotAsync(snapshot));
+  QTRY_VERIFY_WITH_TIMEOUT(snapshotSpy.count() > 0, 30000);
+  QVERIFY2(snapshotSpy.first().at(0).toBool(),
+           qPrintable(snapshotSpy.first().at(2).toString()));
+  QCOMPARE(project.currentProjectPath(), saved);
+
+  QVERIFY2(!QFileInfo(vanished.root()).exists(),
+           "a save must never rebuild the vanished process temp root");
+  QCOMPARE(QDir(sandbox.path())
+               .entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot,
+                          QDir::Name),
+           (QStringList{QStringLiteral("async.3mf"), QStringLiteral("snapshot.3mf")}));
+
+  for (const QString &archive : {saved, snapshot}) {
+    ProjectService reload;
+    QSignalSpy loadSpy(&reload, &ProjectService::loadFinished);
+    QVERIFY(reload.loadFile(archive));
+    QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+    QVERIFY2(loadSpy.takeFirst().at(0).toBool(), qPrintable(reload.lastError()));
+    QCOMPARE(reload.takeProjectEmbeddedPresets().size(), 3);
+  }
+}
+#else
+void ViewModelSmokeTests::projectAsyncSaveAndSnapshotSurviveVanishedTempRoot()
+{
+  QSKIP("vanished-temp-root async saves require HAS_LIBSLIC3R");
+}
+#endif
+
+#ifdef HAS_LIBSLIC3R
+void ViewModelSmokeTests::gcode3mfPackingSurvivesVanishedTempRoot()
+{
+  // TMPROOT on the shared G-code 3MF path: storeGcode3mf stages post-process
+  // copies of the plate gcode in a destination-anchored directory before
+  // packing; the old payload-constructed QTemporaryDir bound that stage to
+  // the vanished process temp root and failed the export. The gcode source
+  // must stay untouched, and a failing post-process must preserve the
+  // already-packed original and leave no residue.
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  ProjectService project;
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  const auto writeScript = [](const QString &path, const char *contents, bool executable) {
+    QFile script(path);
+    if (!script.open(QIODevice::WriteOnly | QIODevice::Truncate)
+        || script.write(contents) < 0)
+      return false;
+    script.close();
+    return !executable
+        || QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                            | QFileDevice::ExeOwner
+                                            | QFileDevice::ReadGroup
+                                            | QFileDevice::ExeGroup
+                                            | QFileDevice::ReadOther
+                                            | QFileDevice::ExeOther);
+  };
+#ifdef Q_OS_WIN
+  const QString markerScript = tempDir.filePath(QStringLiteral("append_marker.cmd"));
+  QVERIFY(writeScript(markerScript,
+                      "@echo off\r\necho ; VANISHED_TEMP_ROOT_MARKER>> \"%~1\"\r\n", false));
+  const QString markerScriptCmd =
+      QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(markerScript));
+  const QString failingScript = tempDir.filePath(QStringLiteral("failing.cmd"));
+  QVERIFY(writeScript(failingScript,
+                      "@echo off\r\necho post-process boom 1>&2\r\nexit /b 3\r\n", false));
+  const QString failingScriptCmd =
+      QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(failingScript));
+#else
+  const QString markerScript = tempDir.filePath(QStringLiteral("append_marker.sh"));
+  QVERIFY(writeScript(markerScript,
+                      "#!/bin/sh\nprintf '; VANISHED_TEMP_ROOT_MARKER\\n' >> \"$1\"\n",
+                      true));
+  const QString markerScriptCmd = markerScript;
+  const QString failingScript = tempDir.filePath(QStringLiteral("failing.sh"));
+  QVERIFY(writeScript(failingScript, "#!/bin/sh\necho post-process boom >&2\nexit 3\n",
+                      true));
+  const QString failingScriptCmd = failingScript;
+#endif
+
+  const QString gcodePath = tempDir.filePath(QStringLiteral("plate1.gcode"));
+  {
+    QFile gcode(gcodePath);
+    QVERIFY(gcode.open(QIODevice::WriteOnly));
+    gcode.write("; source gcode\nG28\n");
+  }
+  QFile source(gcodePath);
+  QVERIFY(source.open(QIODevice::ReadOnly));
+  const QByteArray sourceBytes = source.readAll();
+  source.close();
+
+  OWzx::PlateSliceExportInfo info;
+  info.valid = true;
+  info.predictionSeconds = 120.0;
+  info.weightGrams = 4.0;
+  info.firstLayerTimeSeconds = 20.0;
+  info.printerModelId = QStringLiteral("OWzx-TempRoot");
+  info.postProcessScripts = QStringList{markerScriptCmd};
+  const QMap<int, OWzx::PlateSliceExportInfo> infoByPlate{{0, info}};
+  project.setPlateSliceResultValid(0, true);
+
+  VanishedTempRoot vanished(tempDir.path());
+  if (!vanished.isArmed())
+    QSKIP("temp-root redirection is not honored on this platform");
+
+  const QString destPath = tempDir.filePath(QStringLiteral("packed.gcode.3mf"));
+  QVERIFY2(project.exportGcode3mf(0, destPath, gcodePath, infoByPlate),
+           qPrintable(project.lastError()));
+
+  // The staged COPY was post-processed; the source was not.
+  QVERIFY(source.open(QIODevice::ReadOnly));
+  QCOMPARE(source.readAll(), sourceBytes);
+  source.close();
+  mz_zip_archive archive;
+  mz_zip_zero_struct(&archive);
+  QVERIFY2(Slic3r::open_zip_reader(&archive, QDir::toNativeSeparators(destPath).toStdString()),
+           "the packed .gcode.3mf must be a readable zip archive");
+  const int plateIndex =
+      mz_zip_reader_locate_file(&archive, "Metadata/plate_1.gcode", nullptr, 0);
+  QVERIFY2(plateIndex >= 0, "the archive must carry the plate gcode");
+  mz_zip_archive_file_stat stat;
+  QVERIFY(mz_zip_reader_file_stat(&archive, static_cast<mz_uint>(plateIndex), &stat));
+  QByteArray packed(static_cast<int>(stat.m_uncomp_size), Qt::Uninitialized);
+  QVERIFY(mz_zip_reader_extract_to_mem(&archive, static_cast<mz_uint>(plateIndex),
+                                       packed.data(), packed.size(), 0));
+  Slic3r::close_zip_reader(&archive);
+  QVERIFY2(packed.contains("; VANISHED_TEMP_ROOT_MARKER"),
+           "the post-process script must run on the staged plate copy");
+
+  // No staging residue, and the vanished root was never rebuilt.
+  QVERIFY2(!QFileInfo(vanished.root()).exists(),
+           "an export must never rebuild the vanished process temp root");
+  const QStringList packedEntries =
+      QDir(tempDir.path())
+          .entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot, QDir::Name);
+  QCOMPARE(packedEntries.size(), 4);  // two scripts + source gcode + archive
+  for (const QString &entry : packedEntries)
+    QVERIFY2(!entry.startsWith(QLatin1Char('.')),
+             qPrintable(QStringLiteral("staging residue: %1").arg(entry)));
+
+  // A failing post-process script must fail the replacement export (async,
+  // replace approved) and preserve the already-packed original byte for byte.
+  QMap<int, OWzx::PlateSliceExportInfo> failingInfos = infoByPlate;
+  failingInfos[0].postProcessScripts.prepend(failingScriptCmd);
+  QFile packedFile(destPath);
+  QVERIFY(packedFile.open(QIODevice::ReadOnly));
+  const QByteArray packedArchive = packedFile.readAll();
+  packedFile.close();
+  QVERIFY(!packedArchive.isEmpty());
+  QSignalSpy packedSpy(&project, &ProjectService::gcode3mfExportFinished);
+  QVERIFY(project.exportGcode3mfAsync(0, destPath, {{0, gcodePath}}, failingInfos));
+  QTRY_COMPARE_WITH_TIMEOUT(packedSpy.count(), 1, 30000);
+  QVERIFY(!packedSpy.first().at(0).toBool());
+  QVERIFY2(packedSpy.first().at(2).toString().contains(QStringLiteral("post-process boom")),
+           qPrintable(packedSpy.first().at(2).toString()));
+  QVERIFY(source.open(QIODevice::ReadOnly));
+  QCOMPARE(source.readAll(), sourceBytes);
+  source.close();
+  QVERIFY(packedFile.open(QIODevice::ReadOnly));
+  QCOMPARE(packedFile.readAll(), packedArchive);
+  packedFile.close();
+  QVERIFY2(!QFileInfo(vanished.root()).exists(),
+           "a failed export must never rebuild the vanished process temp root");
+  QCOMPARE(QDir(tempDir.path())
+               .entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot,
+                          QDir::Name),
+           packedEntries);
+}
+#else
+void ViewModelSmokeTests::gcode3mfPackingSurvivesVanishedTempRoot()
+{
+  QSKIP("vanished-temp-root gcode packing requires HAS_LIBSLIC3R");
 }
 #endif
 
