@@ -3,6 +3,7 @@
 #include <QTemporaryDir>
 #include <QFileInfo>
 #include <QDir>
+#include <QDirIterator>
 #include <QTemporaryFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -26,9 +27,17 @@ class CliTests : public QObject
         return QCoreApplication::applicationDirPath() + QStringLiteral("/owzx-cli");
     }
 
-    static CliResult runCli(const QStringList &args, int timeoutMs = 30000)
+    static CliResult runCli(const QStringList &args, int timeoutMs = 30000,
+                            const QString &tempRoot = {})
     {
         QProcess proc;
+        if (!tempRoot.isEmpty()) {
+            auto env = QProcessEnvironment::systemEnvironment();
+            env.insert("TMPDIR", tempRoot);
+            env.insert("TEMP", tempRoot);
+            env.insert("TMP", tempRoot);
+            proc.setProcessEnvironment(env);
+        }
         proc.start(cliExe(), args);
         const bool started = proc.waitForStarted(qMin(timeoutMs, 10000));
         const bool finished = started && proc.waitForFinished(timeoutMs);
@@ -769,6 +778,64 @@ private slots:
         }, 120000);
         QCOMPARE(r.exitCode, 0);
         QVERIFY(r.stdout_.contains(QLatin1String("Repaired")));
+    }
+
+    void test3mfTemporaryFiles_data()
+    {
+        QTest::addColumn<bool>("failAfterLoad");
+        QTest::newRow("slice") << false;
+        QTest::newRow("settings-error") << true;
+    }
+
+    void test3mfTemporaryFiles()
+    {
+        QFETCH(bool, failAfterLoad);
+        QTemporaryDir work;
+        QVERIFY(work.isValid());
+        const auto project = work.filePath("cube.3mf");
+        const auto created = runCli({"--load", testModelPath("Block20XY.stl"),
+                                     "--export-3mf", project, "--output-dir", work.path()});
+        QVERIFY2(created.exitCode == 0 && QFileInfo::exists(project), qPrintable(created.stderr_));
+
+        const QDir temp(work.filePath("shared temp"));
+        QVERIFY(temp.mkpath("orcaslicer_model/peer"));
+        QFile peer(temp.filePath("orcaslicer_model/peer/lock.txt"));
+        const auto peerPid = QByteArray::number(QCoreApplication::applicationPid());
+        QVERIFY(peer.open(QIODevice::WriteOnly));
+        QCOMPARE(peer.write(peerPid), peerPid.size());
+        peer.close();
+        const auto entries = [&] {
+            QStringList paths;
+            QDirIterator it(temp.path(), QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden,
+                            QDirIterator::Subdirectories);
+            while (it.hasNext())
+                paths.append(temp.relativeFilePath(it.next()));
+            paths.sort();
+            return paths;
+        };
+        const auto before = entries();
+        for (int i = 0; i < 2; ++i) {
+            QTemporaryDir output;
+            QVERIFY(output.isValid());
+            QStringList args{"--load", project, "--slice", "--output-dir", output.path()};
+            if (failAfterLoad)
+                args << "--load-settings" << work.filePath("missing.json");
+            const auto result = runCli(args, 60000, temp.path());
+            QVERIFY(result.finished);
+            QCOMPARE(result.exitStatus, QProcess::NormalExit);
+            if (failAfterLoad) {
+                QVERIFY(result.exitCode != 0);
+                QVERIFY2(result.stderr_.contains("--load-settings"), qPrintable(result.stderr_));
+                QVERIFY(findGcodeInDir(output.path()).isEmpty());
+            } else {
+                QVERIFY2(result.exitCode == 0, qPrintable(result.stderr_));
+                QVERIFY(validateGcode(findGcodeInDir(output.path())));
+            }
+            QCOMPARE(entries(), before);
+            QVERIFY(peer.open(QIODevice::ReadOnly));
+            QCOMPARE(peer.readAll(), peerPid);
+            peer.close();
+        }
     }
 
     void testExport3mf()

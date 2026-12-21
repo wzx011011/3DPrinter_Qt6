@@ -8,7 +8,9 @@ namespace OWzx
 {
 // Call on the application thread after setting the application identity,
 // before a project or stand-alone G-code processor can launch workers.
-void initializeEnginePaths();
+// The first caller selects the process-wide scratch directory. A private
+// directory must outlive the engine's background workers.
+void initializeEnginePaths(const QString &temporaryDir = {});
 
 // Resolve engine data and bundled example models from the same deployment.
 // Never use the caller's working directory to locate bundled content.

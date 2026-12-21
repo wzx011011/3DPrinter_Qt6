@@ -257,6 +257,12 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 
 共用切片服务还需在 `Print::apply` 前执行上游 `DynamicPrintConfig::validate`。设置负层高时旧版在应用参数阶段超过 8 秒仍未退出。`E2EWorkflowTests::invalidHeightsFailBeforePrintApply` 用真实模型检查负层高和首层零高度均只报告一次错误，包含参数名且不产出 G-code。双喷头测试明确指定桥接宽度 0.4 mm，满足 `PrintConfig.cpp` 对 0.4 和 0.6 mm 混合喷嘴的检查。按 100% 计算时取最大直径，允许上限取最小直径。
 
+### CLI-05 3MF 导入后的临时目录
+
+`CliTests::test3mfTemporaryFiles` 用随仓方块生成 3MF，再让多个 CLI 进程依次复用同一临时目录。两组分别验证正常切片和加载工程后读取设置失败。每次退出后，目录树须与开始前一致，预先放置的另一进程的 `lock.txt` 内容也须保持不变。
+
+旧版每次导入留下一个 `orcaslicer_model` 备份目录。上游将最终删除安排在 GUI 回调中。命令行现在为每次启动创建独立的引擎临时目录，在备份线程退出后回收。测试覆盖正常退出和返回错误码，强制终止进程不在此保证内。
+
 ### PRESET-09 耗材回抽
 
 在 20 mm 方块上将机器的 `retraction_length` 设为 0.8 mm、`retraction_speed` 设为 40 mm/s。用 `--load-settings` 对照出厂耗材、两个耗材覆盖均为 `["nil"]`、分别为 `["1.3"]` 与 `["37"]` 三种情况。检查首条纯回抽 `G1 E… F…` 的实际负挤出与进给速度（mm/min）。修复前三者均为 `G1 E-.8 F2400`。同一 400k 球体 3MF 对照的第 42 行，官方 OrcaSlicer 2.5.3 按 Generic PLA 覆盖值输出 `G1 E-1 F2700`。该差异会改变实际指令，双端基准须重测。

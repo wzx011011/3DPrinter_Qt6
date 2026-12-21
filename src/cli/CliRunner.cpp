@@ -8,12 +8,14 @@
 #include "core/services/PresetService.h"
 #include "core/util/PrintableArea.h" // owzx::flatPointCoordsString (XxY preset points)
 #include "core/util/ProjectConfigOverlay.h"
+#include "core/util/RuntimeResources.h"
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QTextStream>
 #include <QFileInfo>
 #include <QEventLoop>
 #include <QDir>
+#include <QTemporaryDir>
 #include <algorithm>
 #include <cmath>
 #include <initializer_list>
@@ -414,7 +416,17 @@ int CliRunner::run()
         return CLI_INVALID_PARAMS;
     }
 
-    // Instantiate services
+    // libslic3r finishes removing 3MF recovery files in a GUI callback that
+    // the CLI never runs. Construct our private root before the engine's
+    // function-static backup manager so its thread joins before cleanup.
+    static QTemporaryDir engineTemp(QDir::temp().absoluteFilePath("owzx-cli-XXXXXX"));
+    if (!engineTemp.isValid()) {
+        QTextStream(stderr) << "Error: cannot create engine temporary directory: "
+                            << engineTemp.errorString() << '\n';
+        return CLI_DATA_FILE_ERROR;
+    }
+    OWzx::initializeEnginePaths(engineTemp.path());
+
     projectService_ = new ProjectService(this);
     sliceService_ = new SliceService(projectService_, this);
     // Headless CLI does not render a GUI preview; skip off-thread preview
