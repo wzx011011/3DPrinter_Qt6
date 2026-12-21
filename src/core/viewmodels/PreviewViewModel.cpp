@@ -2146,12 +2146,10 @@ QVariantList PreviewViewModel::roleVisibilities() const
   const float density = activePackage_ ? activePackage_->filamentDensity : PreviewStyle::kDefaultFilamentDensity;
   const double area = double(PreviewStyle::filamentCrossAreaMm2(diameter));
 
+  const QHash<int, double> roleTimes = activeRoleTimeByIndex();
   double roleTimeTotal = 0.0;
-  if (activePackage_)
-  {
-    for (auto it = activePackage_->roleTimeByIndex.cbegin(); it != activePackage_->roleTimeByIndex.cend(); ++it)
-      roleTimeTotal += it.value();
-  }
+  for (auto it = roleTimes.cbegin(); it != roleTimes.cend(); ++it)
+    roleTimeTotal += it.value();
 
   for (int role = 1; role < PreviewStyle::kRoleCount; ++role)
   {
@@ -2172,7 +2170,7 @@ QVariantList PreviewViewModel::roleVisibilities() const
     row.insert(QStringLiteral("label"), moveRoleToString(role));
     row.insert(QStringLiteral("color"), color);
     row.insert(QStringLiteral("visible"), m_roleVisibility[size_t(role)]);
-    const double secs = activePackage_ ? activePackage_->roleTimeByIndex.value(role, 0.0) : 0.0;
+    const double secs = roleTimes.value(role, 0.0);
     row.insert(QStringLiteral("time"), secs > 0.0 ? formatTime(float(secs)) : QString());
     row.insert(QStringLiteral("percent"),
                roleTimeTotal > 0.0
@@ -2771,7 +2769,12 @@ quint64 PreviewViewModel::legendCacheKey(int mode, float minV, float maxV) const
   key ^= bits(minV) + (key << 6) + (key >> 2);
   key ^= bits(maxV) + (key << 6) + (key >> 2);
   key ^= quint64(mode) + 0x9E3779B9ULL + (key << 6) + (key >> 2);
-  if (mode == VT_LineType || mode == VT_Filament || mode == VT_Tool)
+  if (mode == VT_LineType)
+  {
+    key ^= quint64(stealthMode_ ? 1 : 0) * 0xBF58476D1CE4E5B9ULL;
+    key ^= quint64(activePackage_ ? quintptr(activePackage_.get()) : 0);
+  }
+  else if (mode == VT_Filament || mode == VT_Tool)
     key ^= quint64(activePackage_ ? quintptr(activePackage_.get()) : 0);
   else if (mode == VT_Summary)
   {
@@ -2890,10 +2893,11 @@ void PreviewViewModel::buildLegendItems(int mode, float minV, float maxV)
   if (mode == VT_LineType)
   {
     m_legendRoleColumns.clear();
+    const auto &roles = activeRoleTimes();
     double roleTimeTotal = 0.0;
-    for (const auto &entry : m_roleTimes)
+    for (const auto &entry : roles)
       roleTimeTotal += entry.timeSecs;
-    for (const auto &entry : m_roleTimes)
+    for (const auto &entry : roles)
     {
       const int roleIdx = entry.roleIndex;
       QString colorHex = QStringLiteral("#53D890");

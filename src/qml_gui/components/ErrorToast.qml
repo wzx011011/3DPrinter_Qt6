@@ -205,7 +205,14 @@ Item {
                                              : sev === 5 || sev === 8 || sev === 9 ? Theme.statusInfo
                                              : sev === 6 || sev === 7 ? Theme.textTertiary
                                              : Theme.accent
-        readonly property color bgColor: entry.isBlock ? entry.currentColor
+        // Block notifications (sev=3 error / sev=4 serious warning) carry
+        // white text (Theme.textOnAccent); darken their solid fill onto the
+        // existing Theme palette so text meets >= 4.5:1 in both themes (the
+        // dark-mode amber #e8a23a previously dropped to 2.17:1 with white text).
+        readonly property color blockBgColor: sev === 3
+                                             ? Theme.statusErrorDark
+                                             : Theme.blend(entry.currentColor, Theme.chromeSurface, Theme.isDark ? 0.45 : 0.25)
+        readonly property color bgColor: entry.isBlock ? entry.blockBgColor
                                         : sev === 2 ? Theme.bgWarningSubtle
                                         : sev === 8 || sev === 9 ? Theme.bgTooltip
                                         // UI-review-helium P0: the floating surface keeps its
@@ -219,6 +226,16 @@ Item {
         // invisible on the pale hint/warning toasts in light mode
         // (2026-10-27 user catch on the 你知道吗 tips card).
         readonly property color textColor: entry.isBlock ? Theme.textOnAccent : Theme.textPrimary
+        // Blend non-block semantic title and link colors toward textPrimary so
+        // warm terracotta/amber/info titles keep their semantic tint while
+        // exceeding WCAG AA (>= 4.5:1) on both light (#faf8f5/#fbf1df) and
+        // dark (#282623/#3d301d) toast surfaces.
+        readonly property color titleColor: entry.isBlock
+                                           ? entry.textColor
+                                           : Theme.blend(entry.currentColor, Theme.textPrimary, 0.45)
+        readonly property color linkColor: entry.isBlock
+                                          ? entry.textColor
+                                          : Theme.blend(Theme.accent, Theme.textPrimary, 0.45)
         // Auto-dismiss uses user preference (in seconds)
         readonly property int autoDismissMs: Backend.autoDismissSec * 1000
 
@@ -273,6 +290,7 @@ Item {
         // borders with its own fill color (invisible, as upstream :408-418).
         Rectangle {
             id: body
+            objectName: "toastBody"
             anchors.fill: parent
             radius: Theme.radiusSM
             color: entry.bgColor
@@ -323,10 +341,12 @@ Item {
 
                 // Optional title
                 Text {
+                    id: titleLabel
+                    objectName: "toastTitle"
                     visible: modelData.title !== undefined && modelData.title !== ""
                     text: modelData.title !== undefined ? modelData.title : ""
-                    color: entry.isBlock ? entry.textColor : entry.currentColor
-                    font.pixelSize: Theme.fontSizeXS
+                    color: entry.titleColor
+                    font.pixelSize: Theme.fontSizeSM
                     font.bold: true
                     elide: Text.ElideRight
                     width: parent.width
@@ -345,6 +365,7 @@ Item {
 
                     Text {
                         id: messageLabel
+                        objectName: "toastMessage"
                         text: modelData.message !== undefined ? modelData.message : ""
                         color: entry.textColor
                         font.pixelSize: Theme.fontSizeMD
@@ -374,7 +395,7 @@ Item {
                         height: entry.lineHeight
                         verticalAlignment: Text.AlignVCenter
                         text: qsTr("更多")
-                        color: Theme.accent
+                        color: entry.linkColor
                         font.pixelSize: Theme.fontSizeMD
                         font.bold: true
                         MouseArea {
@@ -396,7 +417,7 @@ Item {
                         height: entry.lineHeight
                         verticalAlignment: Text.AlignVCenter
                         text: entry.hypertext
-                        color: Theme.accent
+                        color: entry.linkColor
                         font.pixelSize: Theme.fontSizeMD
                         elide: Text.ElideRight
                         width: parent.width

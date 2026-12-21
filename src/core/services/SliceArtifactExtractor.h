@@ -200,8 +200,7 @@ public:
       const Slic3r::Print &print,
       const Slic3r::GCodeProcessorResult &processorResult);
 
-  /// Batch 4A (gcode thumbnails): the single QImage -> ThumbnailData RGBA8
-  /// conversion (same byte layout the project 3MF writer uses). `source`
+  /// Convert a top-down QImage to bottom-up RGBA8 for 3MF and G-code. `source`
   /// must be Format_RGBA8888-convertible; null/empty source yields an
   /// invalid (empty) ThumbnailData the engine's writer skips.
   static Slic3r::ThumbnailData thumbnailDataFromImage(const QImage &source);

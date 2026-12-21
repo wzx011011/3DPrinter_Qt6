@@ -3,6 +3,7 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <QtGlobal>
 #include <functional>
 #include <optional>
 
@@ -52,14 +53,53 @@ UpdateSemver parseUpdateSemver(const QString &tag);
 // prerelease and below a final release (semver.c:224-231).
 bool updateSemverLessThan(const UpdateSemver &a, const UpdateSemver &b);
 
-// One release entry of the update feed. The field set is what upstream
-// consider_release reads (tag_name / prerelease / html_url / body,
-// GUI_App.cpp:6676-6695).
+// Target OS and CPU architecture used to verify that a GitHub release carries
+// at least one uploaded installable package for this build. Upstream sends
+// os/arch query parameters to its redirector; because OWzx queries the raw
+// GitHub Releases feed directly, platform filtering happens client-side.
+enum class UpdateTargetOs
+{
+  Unknown = 0,
+  Windows,
+  MacOS,
+  Linux,
+};
+
+enum class UpdateTargetArch
+{
+  Unknown = 0,
+  X64,
+  Arm64,
+};
+
+struct UpdateTargetPlatform
+{
+  UpdateTargetOs os = UpdateTargetOs::Unknown;
+  UpdateTargetArch arch = UpdateTargetArch::Unknown;
+};
+
+// Target platform compiled into the running binary.
+UpdateTargetPlatform currentUpdateTarget();
+
+// One downloadable asset attached to a GitHub release entry.
+struct UpdateAssetInfo
+{
+  QString name;
+  QString state;
+  qint64 size = 0;
+};
+
+// One release entry of the update feed. In addition to the upstream fields
+// (tag_name / prerelease / html_url / body, GUI_App.cpp:6676-6695), OWzx
+// parses draft and assets so unpublished drafts and releases without an
+// applicable package for the target platform are never announced.
 struct UpdateReleaseInfo
 {
   QString tag;        // tag_name with one leading 'v' stripped
   QString url;        // html_url
   QString notes;      // release body
+  QList<UpdateAssetInfo> assets;
+  bool draft = false;       // the feed's own "draft" flag
   bool prerelease = false;  // the feed's own "prerelease" flag
   bool valid = false;       // tag parsed as a comparable semver
 };
@@ -69,16 +109,29 @@ struct UpdateReleaseInfo
 // Semver::invalid()).
 UpdateReleaseInfo parseReleaseEntry(const QJsonObject &entry);
 
-// Feed selection ported from GUI_App.cpp:6728-6748: the stable channel only
-// ever considers the newest full release; the beta/dev channels consider the
-// newest prerelease unless a newer full release exists (best_pre <
-// best_release folds the choice back onto the full release), and a feed
-// without any comparable prerelease folds beta/dev onto the newest full
-// release too (upstream prefer_release = check_stable_only ||
-// !best_pre_valid, GUI_App.cpp:6736-6737). Returns nullopt only when the
-// feed holds no comparable release for the channel at all.
-std::optional<UpdateReleaseInfo> chooseChannelRelease(const QList<UpdateReleaseInfo> &feed,
-                                                      UpdateChannel channel);
+// Returns true when |asset| is an uploaded, non-empty installable package
+// whose OS and architecture tokens match |target|.
+bool assetMatchesTarget(const UpdateAssetInfo &asset,
+                        const UpdateTargetPlatform &target);
+
+// Returns true when |release| carries at least one asset matching |target|.
+bool releaseHasApplicableAsset(const UpdateReleaseInfo &release,
+                               const UpdateTargetPlatform &target);
+
+// Feed selection ported from GUI_App.cpp:6728-6748, plus draft exclusion and
+// target-platform asset filtering: draft releases and releases with no
+// applicable package for |target| are skipped for every channel. Among
+// remaining releases, the stable channel only considers the newest full
+// release; the beta/dev channels consider the newest prerelease unless a
+// newer full release exists (best_pre < best_release folds the choice back
+// onto the full release), and a feed without any applicable prerelease folds
+// beta/dev onto the newest applicable full release too (upstream
+// prefer_release = check_stable_only || !best_pre_valid,
+// GUI_App.cpp:6736-6737). Returns nullopt when no comparable, applicable
+// release exists for the channel.
+std::optional<UpdateReleaseInfo> chooseChannelRelease(
+    const QList<UpdateReleaseInfo> &feed, UpdateChannel channel,
+    const UpdateTargetPlatform &target = currentUpdateTarget());
 
 // The real release query shared by the startup probe and every manual entry
 // point (Help > Check for Updates, Preferences "check now", AI tools):
@@ -111,6 +164,11 @@ public:
   // Tests override it to stay independent of the build tree's version.
   void setLocalVersion(const QString &version) { localVersion_ = version; }
   QString localVersion() const { return localVersion_; }
+  // Target platform used to filter release assets. Defaults to
+  // currentUpdateTarget(); tests override it to cover every platform on any
+  // host.
+  void setTargetPlatform(const UpdateTargetPlatform &target) { targetPlatform_ = target; }
+  UpdateTargetPlatform targetPlatform() const { return targetPlatform_; }
 
   // Shared entry: startup probe uses byUser=false, manual entries use
   // byUser=true (upstream check_new_version_sf(show_tips, by_user)).
@@ -138,9 +196,12 @@ private:
   ChannelProvider channelProvider_;
   QString requestUrl_;
   QString localVersion_;
+  UpdateTargetPlatform targetPlatform_;
   bool running_ = false;
   bool pendingByUser_ = false;
   UpdateChannel pendingChannel_ = UpdateChannel::Stable;
+  UpdateTargetPlatform pendingTarget_;
+  QString pendingLocalVersion_;
 };
 
 }  // namespace OWzx

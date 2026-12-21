@@ -516,6 +516,8 @@ private slots:
   void cadModelingTimelineAndProviderPresets();
   void multiModelLeftClickSelectionAndCheckboxAlignment();
   void comboBoxOpticalVerticalAlignment();
+  void topbarAccessibilityAndActionTriggering();
+  void errorToastTitleContrastLightAndDark();
 
 private:
   QQuickWindow *loadMainWindow();
@@ -18842,6 +18844,415 @@ void QmlInteractiveUiTests::textureDisplacementBrushInput()
     QVERIFY2(scriptErrors.messages().isEmpty(),
              qPrintable(QStringLiteral("QML script errors: %1")
                             .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+}
+
+void QmlInteractiveUiTests::topbarAccessibilityAndActionTriggering()
+{
+  QmlScriptErrorCapture scriptErrors;
+  dismissInheritedNotifications();
+
+  auto *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->editorViewModel());
+  auto *settings = qobject_cast<SettingsViewModel *>(backend_->settingsViewModel());
+  QVERIFY(editor != nullptr && settings != nullptr);
+
+  const int previousLang = settings->languageIndex();
+  const auto translationLink = connect(backend_, &BackendContext::languageChanged,
+                                       engine_, &QQmlApplicationEngine::retranslate);
+  const auto cleanup = qScopeGuard([&] {
+    disconnect(translationLink);
+    if (settings->languageIndex() != previousLang) {
+      settings->setLanguageIndex(previousLang);
+      QCoreApplication::processEvents();
+    }
+    backend_->setDirtyProjectChoice(2);
+    backend_->topbarNewProject();
+    dismissInheritedNotifications();
+    releaseMainWindow(window);
+  });
+
+  if (settings->languageIndex() != 0) {
+    settings->setLanguageIndex(0);
+    QTRY_COMPARE_WITH_TIMEOUT(settings->languageIndex(), 0, 3000);
+  }
+
+  const int home = backend_->property("tpHome").toInt();
+  const int prepare = backend_->property("tp3DEditor").toInt();
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  backend_->requestSelectTab(prepare);
+  QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentPage").toInt(), prepare, 3000);
+
+  const auto find = [&](const char *name) {
+    return namedVisualChild(window->contentItem(), QString::fromLatin1(name));
+  };
+
+  auto *saveBtn = find("topbarSaveButton");
+  auto *undoBtn = find("topbarUndoButton");
+  auto *redoBtn = find("topbarRedoButton");
+  auto *logoBtn = find("topbarLogoButton");
+  auto *fileMenuBtn = find("topbarFileMenuButton");
+  auto *moreMenuBtn = find("topbarMoreMenuButton");
+  auto *calibBtn = find("topbarCalibrationButton");
+  auto *bellBtn = find("topbarBellButton");
+  auto *themeBtn = find("topbarThemeToggleButton");
+  auto *minBtn = find("topbarMinimizeButton");
+  auto *maxBtn = find("topbarMaximizeButton");
+  auto *closeBtn = find("topbarCloseButton");
+  auto *sliceActionBtn = find("prepareSliceActionButton");
+  auto *sliceMenuBtn = find("prepareSliceMenuButton");
+  auto *exportActionBtn = find("prepareExportActionButton");
+  auto *exportMenuBtn = find("prepareExportMenuButton");
+
+  const QList<QQuickItem *> allTopbarButtons = {
+      saveBtn, undoBtn, redoBtn, logoBtn, fileMenuBtn, moreMenuBtn,
+      calibBtn, bellBtn, themeBtn, minBtn, maxBtn, closeBtn,
+      sliceActionBtn, sliceMenuBtn, exportActionBtn, exportMenuBtn};
+  for (QQuickItem *btn : allTopbarButtons) {
+    QVERIFY2(btn != nullptr && btn->isVisible(),
+             qPrintable(btn ? btn->objectName() : QStringLiteral("missing topbar button")));
+    auto *iface = QAccessible::queryAccessibleInterface(btn);
+    QVERIFY2(iface != nullptr, qPrintable(btn->objectName()));
+    QCOMPARE(iface->role(), QAccessible::Button);
+    QVERIFY2(!iface->text(QAccessible::Name).trimmed().isEmpty(), qPrintable(btn->objectName()));
+    auto *action = iface->actionInterface();
+    QVERIFY2(action != nullptr, qPrintable(btn->objectName()));
+    QVERIFY2(action->actionNames().contains(QAccessibleActionInterface::pressAction()),
+             qPrintable(btn->objectName()));
+  }
+
+  auto verifyTranslatedNames = [&]() {
+    const auto expectName = [](QQuickItem *item, const char *sourceText) {
+      auto *iface = QAccessible::queryAccessibleInterface(item);
+      QVERIFY(iface != nullptr);
+      const QString expected = QCoreApplication::translate("BBLTopbar", sourceText);
+      QTRY_COMPARE_WITH_TIMEOUT(iface->text(QAccessible::Name), expected, 3000);
+    };
+    expectName(saveBtn, "保存项目");
+    expectName(undoBtn, "撤销");
+    expectName(redoBtn, "重做");
+    expectName(fileMenuBtn, "文件");
+    expectName(calibBtn, "校准");
+    expectName(sliceActionBtn, "切片单盘");
+    expectName(sliceMenuBtn, "切片");
+    expectName(exportActionBtn, "导出G-code文件");
+    expectName(exportMenuBtn, "导出");
+  };
+  verifyTranslatedNames();
+
+  // Locale switch must update accessible names through the existing translation catalog.
+  settings->setLanguageIndex(1);
+  QTRY_COMPARE_WITH_TIMEOUT(settings->languageIndex(), 1, 3000);
+  verifyTranslatedNames();
+  settings->setLanguageIndex(0);
+  QTRY_COMPARE_WITH_TIMEOUT(settings->languageIndex(), 0, 3000);
+  verifyTranslatedNames();
+
+  auto *saveIface = QAccessible::queryAccessibleInterface(saveBtn);
+  auto *undoIface = QAccessible::queryAccessibleInterface(undoBtn);
+  auto *redoIface = QAccessible::queryAccessibleInterface(redoBtn);
+  auto *sliceIface = QAccessible::queryAccessibleInterface(sliceActionBtn);
+  auto *sliceMenuIface = QAccessible::queryAccessibleInterface(sliceMenuBtn);
+  auto *exportIface = QAccessible::queryAccessibleInterface(exportActionBtn);
+  auto *exportMenuIface = QAccessible::queryAccessibleInterface(exportMenuBtn);
+  QVERIFY(saveIface && undoIface && redoIface && sliceIface
+          && sliceMenuIface && exportIface && exportMenuIface);
+
+  // Empty clean plate: save & split chevrons enabled; undo/redo/slice/export disabled.
+  QVERIFY(!saveIface->state().disabled);
+  QVERIFY(undoIface->state().disabled);
+  QVERIFY(redoIface->state().disabled);
+  QVERIFY(sliceIface->state().disabled);
+  QVERIFY(!sliceMenuIface->state().disabled);
+  QVERIFY(exportIface->state().disabled);
+  QVERIFY(!exportMenuIface->state().disabled);
+
+  // Triggering disabled actions through accessibility must remain a safe no-op.
+  undoIface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+  redoIface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+  sliceIface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+  exportIface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->modelCount(), 0);
+  QVERIFY(!editor->canExportGCode());
+
+  // Menu buttons open their real popups through accessibility pressAction.
+  for (const auto &menuPair : {
+           QPair<QQuickItem *, const char *>{fileMenuBtn, "topbarFileMenu"},
+           QPair<QQuickItem *, const char *>{calibBtn, "calibMenuPopup"},
+           QPair<QQuickItem *, const char *>{sliceMenuBtn, "topbarSliceSplitMenu"},
+           QPair<QQuickItem *, const char *>{exportMenuBtn, "topbarExportSplitMenu"}}) {
+    auto *iface = QAccessible::queryAccessibleInterface(menuPair.first);
+    QVERIFY(iface && iface->actionInterface());
+    iface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+    QObject *popup = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT(
+        (popup = window->findChild<QObject *>(QString::fromLatin1(menuPair.second))) != nullptr
+            && popup->property("visible").toBool(),
+        3000);
+    QVERIFY(QMetaObject::invokeMethod(popup, "close"));
+    QTRY_VERIFY_WITH_TIMEOUT(!popup->property("visible").toBool(), 3000);
+  }
+
+  // Load a real model: undo and slice become enabled, redo and export stay disabled.
+  QVERIFY(editor->loadFile(fixturePath(QStringLiteral("tests/test_models/Block20XY.stl"))));
+  QTRY_COMPARE_WITH_TIMEOUT(editor->modelCount(), 1, 30000);
+  QTRY_VERIFY_WITH_TIMEOUT(!undoIface->state().disabled, 5000);
+  QVERIFY(redoIface->state().disabled);
+  QTRY_VERIFY_WITH_TIMEOUT(!sliceIface->state().disabled, 5000);
+  QVERIFY(exportIface->state().disabled);
+
+  // Trigger undo and redo via QAccessibleActionInterface::pressAction().
+  undoIface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+  QTRY_COMPARE_WITH_TIMEOUT(editor->modelCount(), 0, 5000);
+  QTRY_VERIFY_WITH_TIMEOUT(undoIface->state().disabled, 3000);
+  QTRY_VERIFY_WITH_TIMEOUT(!redoIface->state().disabled, 3000);
+
+  redoIface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+  QTRY_COMPARE_WITH_TIMEOUT(editor->modelCount(), 1, 5000);
+  QTRY_VERIFY_WITH_TIMEOUT(!undoIface->state().disabled, 3000);
+  QTRY_VERIFY_WITH_TIMEOUT(redoIface->state().disabled, 3000);
+
+  // Undo/redo respect the Prepare page gate in accessibility state.
+  backend_->requestSelectTab(home);
+  QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentPage").toInt(), home, 3000);
+  QTRY_VERIFY_WITH_TIMEOUT(undoIface->state().disabled, 3000);
+  QVERIFY(redoIface->state().disabled);
+  backend_->requestSelectTab(prepare);
+  QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentPage").toInt(), prepare, 3000);
+  QTRY_VERIFY_WITH_TIMEOUT(!undoIface->state().disabled, 3000);
+
+  // Trigger Save via accessibility pressAction -> opens Save As dialog for untitled project.
+  if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
+    saveIface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+    QObject *saveDlg = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT(
+        (saveDlg = window->findChild<QObject *>(QStringLiteral("saveProjectAsFileDialog"))) != nullptr
+            && saveDlg->property("visible").toBool(),
+        3000);
+    QVERIFY(QMetaObject::invokeMethod(saveDlg, "reject"));
+    QTRY_VERIFY_WITH_TIMEOUT(!saveDlg->property("visible").toBool(), 3000);
+  }
+
+  // Trigger Slice via accessibility pressAction -> real slice finishes and enables Export.
+  QTRY_VERIFY_WITH_TIMEOUT(!sliceIface->state().disabled, 5000);
+  sliceIface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+  QTRY_VERIFY_WITH_TIMEOUT(editor->canExportGCode(), 60000);
+  // Export readiness precedes the asynchronous page change. Let PreviewPage
+  // claim its initial canvas focus before starting keyboard navigation.
+  QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentPage").toInt(),
+                            backend_->property("tpPreview").toInt(), 8000);
+  auto *legend = find("previewLegend");
+  QVERIFY(legend);
+  QTRY_VERIFY_WITH_TIMEOUT(legend->isVisible(), 8000);
+  QTRY_VERIFY_WITH_TIMEOUT(!exportIface->state().disabled, 5000);
+  QTRY_VERIFY_WITH_TIMEOUT(sliceIface->state().disabled, 5000);
+
+  // Trigger Export via both accessibility pressAction and keyboard Space activation.
+  if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
+    // Exercise keyboard navigation before the platform file dialog takes focus.
+    window->requestActivate();
+    QTRY_VERIFY_WITH_TIMEOUT(window->isActive(), 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(window->activeFocusItem()
+                                 && window->activeFocusItem()->isAncestorOf(legend), 3000);
+    exportMenuBtn->forceActiveFocus(Qt::TabFocusReason);
+    QTRY_COMPARE_WITH_TIMEOUT(window->activeFocusItem(), exportMenuBtn, 2000);
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_COMPARE_WITH_TIMEOUT(window->activeFocusItem(), exportActionBtn, 2000);
+    QTest::keyClick(window, Qt::Key_Space);
+    QObject *exportDlg = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT(
+        (exportDlg = window->findChild<QObject *>(QStringLiteral("exportGCodeDlg"))) != nullptr
+            && exportDlg->property("visible").toBool(),
+        3000);
+    QVERIFY(QMetaObject::invokeMethod(exportDlg, "reject"));
+    QTRY_VERIFY_WITH_TIMEOUT(!exportDlg->property("visible").toBool(), 3000);
+
+    exportIface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+    QTRY_VERIFY_WITH_TIMEOUT(exportDlg->property("visible").toBool(), 3000);
+    QVERIFY(QMetaObject::invokeMethod(exportDlg, "reject"));
+    QTRY_VERIFY_WITH_TIMEOUT(!exportDlg->property("visible").toBool(), 3000);
+  }
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+}
+
+void QmlInteractiveUiTests::errorToastTitleContrastLightAndDark()
+{
+  QmlScriptErrorCapture scriptErrors;
+  dismissInheritedNotifications();
+
+  auto *settings = qobject_cast<SettingsViewModel *>(backend_->settingsViewModel());
+  QVERIFY(settings != nullptr);
+  const int previousTheme = settings->themeIndex();
+
+  QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/components/ErrorToast.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+
+  QQuickWindow *win = new QQuickWindow;
+  win->resize(640, 360);
+  std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+      {{QStringLiteral("parent"), QVariant::fromValue(win->contentItem())}}));
+  QVERIFY2(obj != nullptr, qPrintable(comp.errorString()));
+  auto *toastHost = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(toastHost != nullptr);
+  QCOMPARE(toastHost->parentItem(), win->contentItem());
+  win->show();
+
+  const auto cleanup = qScopeGuard([&] {
+    dismissInheritedNotifications();
+    obj.reset();
+    if (settings->themeIndex() != previousTheme) {
+      settings->setThemeIndex(previousTheme);
+      QCoreApplication::processEvents();
+    }
+    win->hide();
+    win->deleteLater();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  });
+
+  const auto relativeLuminance = [](const QColor &c) -> double {
+    const auto lin = [](double v) -> double {
+      return v <= 0.04045 ? (v / 12.92) : std::pow((v + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin(c.redF()) + 0.7152 * lin(c.greenF()) + 0.0722 * lin(c.blueF());
+  };
+  const auto compositeOver = [](const QColor &fg, const QColor &bg) -> QColor {
+    const double a = fg.alphaF();
+    if (a >= 0.999)
+      return QColor::fromRgbF(fg.redF(), fg.greenF(), fg.blueF(), 1.0);
+    return QColor::fromRgbF(fg.redF() * a + bg.redF() * (1.0 - a),
+                            fg.greenF() * a + bg.greenF() * (1.0 - a),
+                            fg.blueF() * a + bg.blueF() * (1.0 - a), 1.0);
+  };
+  const auto minContrastRatio = [&](const QColor &fg, const QColor &bg) -> double {
+    const auto ratio = [&](const QColor &backdrop) -> double {
+      const QColor resolvedBg = compositeOver(bg, backdrop);
+      const QColor resolvedFg = compositeOver(fg, resolvedBg);
+      const double l1 = relativeLuminance(resolvedFg);
+      const double l2 = relativeLuminance(resolvedBg);
+      return (qMax(l1, l2) + 0.05) / (qMin(l1, l2) + 0.05);
+    };
+    return qMin(ratio(QColor(Qt::white)), ratio(QColor(Qt::black)));
+  };
+
+  struct ThemeSpec {
+    const char *name;
+    int index;
+    QColor backdrop;
+  };
+  const ThemeSpec themes[] = {
+      {"light", 1, QColor(Qt::white)},
+      {"dark", 0, QColor(0x1e, 0x1d, 0x1b)},
+  };
+  const int severities[] = {
+      NotiInfo,
+      NotiSuccess,
+      NotiWarning,
+      NotiError,
+      NotiSeriousWarning,
+      NotiHint,
+      NotiPrintInfo,
+      NotiPrintInfoShort,
+      NotiProgress,
+      NotiSlicingProgress,
+  };
+
+  for (const ThemeSpec &theme : themes) {
+    win->setColor(theme.backdrop);
+    settings->setThemeIndex(theme.index);
+    QTRY_COMPARE_WITH_TIMEOUT(backend_->qmlTheme(), QString::fromLatin1(theme.name), 3000);
+
+    for (int sev : severities) {
+      dismissInheritedNotifications();
+      backend_->postNotification(
+          QStringLiteral("切片已完成，可以预览或导出 G-code"),
+          QStringLiteral("切片完成"),
+          sev);
+      QQuickItem *titleItem = nullptr;
+      QQuickItem *bodyItem = nullptr;
+      QQuickItem *messageItem = nullptr;
+      QTRY_VERIFY_WITH_TIMEOUT(
+          (titleItem = namedVisualChild(toastHost, QStringLiteral("toastTitle"))) != nullptr
+              && (bodyItem = namedVisualChild(toastHost, QStringLiteral("toastBody"))) != nullptr
+              && (messageItem = namedVisualChild(toastHost, QStringLiteral("toastMessage"))) != nullptr
+              && titleItem->isVisible() && bodyItem->isVisible()
+              && titleItem->width() > 0.0 && titleItem->height() > 0.0,
+          3000);
+
+      const QColor titleColor = titleItem->property("color").value<QColor>();
+      const QColor messageColor = messageItem->property("color").value<QColor>();
+      const QColor bodyColor = bodyItem->property("color").value<QColor>();
+      const double titleRatio = minContrastRatio(titleColor, bodyColor);
+      const double messageRatio = minContrastRatio(messageColor, bodyColor);
+      QVERIFY2(titleRatio >= 4.5,
+               qPrintable(QStringLiteral("Toast title contrast < 4.5:1 (theme=%1 sev=%2 fg=%3 bg=%4 ratio=%5)")
+                              .arg(QString::fromLatin1(theme.name))
+                              .arg(sev)
+                              .arg(titleColor.name(QColor::HexArgb), bodyColor.name(QColor::HexArgb))
+                              .arg(titleRatio, 0, 'f', 2)));
+      QVERIFY2(messageRatio >= 4.5,
+               qPrintable(QStringLiteral("Toast message contrast < 4.5:1 (theme=%1 sev=%2 fg=%3 bg=%4 ratio=%5)")
+                              .arg(QString::fromLatin1(theme.name))
+                              .arg(sev)
+                              .arg(messageColor.name(QColor::HexArgb), bodyColor.name(QColor::HexArgb))
+                              .arg(messageRatio, 0, 'f', 2)));
+
+      if (sev == NotiSuccess) {
+        const QImage frame = grabRenderedFrame(
+            win, QStringLiteral("toast_contrast_%1.png").arg(QString::fromLatin1(theme.name)));
+        const QRect titleRect = titleItem->mapRectToScene(titleItem->boundingRect()).toAlignedRect()
+                                    .intersected(frame.rect());
+        QVERIFY2(!titleRect.isEmpty(), "Rendered toast title rect must stay inside the window");
+        const QImage crop = frame.copy(titleRect).convertToFormat(QImage::Format_RGB32);
+        const QColor bgSample = crop.pixelColor(0, 0);
+        double maxRenderedContrast = 1.0;
+        for (int y = 0; y < crop.height(); ++y) {
+          for (int x = 0; x < crop.width(); ++x) {
+            const QColor px = crop.pixelColor(x, y);
+            const double l1 = relativeLuminance(px);
+            const double l2 = relativeLuminance(bgSample);
+            const double r = (qMax(l1, l2) + 0.05) / (qMin(l1, l2) + 0.05);
+            if (r > maxRenderedContrast)
+              maxRenderedContrast = r;
+          }
+        }
+        QVERIFY2(maxRenderedContrast >= 3.0,
+                 qPrintable(QStringLiteral("Rendered toast title pixels lack visible contrast in %1 theme: max=%2")
+                                .arg(QString::fromLatin1(theme.name))
+                                .arg(maxRenderedContrast, 0, 'f', 2)));
+      }
+    }
+
+    // Long message collapses behind the "More" link, which must also pass >= 4.5:1.
+    dismissInheritedNotifications();
+    backend_->postNotification(
+        QStringLiteral("Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7"),
+        QStringLiteral("提示标题"),
+        NotiWarning);
+    QQuickItem *moreLink = nullptr;
+    QQuickItem *bodyItem = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT(
+        (moreLink = namedVisualChild(toastHost, QStringLiteral("toastShowDetails"))) != nullptr
+            && (bodyItem = namedVisualChild(toastHost, QStringLiteral("toastBody"))) != nullptr
+            && moreLink->isVisible(),
+        3000);
+    const QColor linkColor = moreLink->property("color").value<QColor>();
+    const QColor bodyColor = bodyItem->property("color").value<QColor>();
+    const double linkRatio = minContrastRatio(linkColor, bodyColor);
+    QVERIFY2(linkRatio >= 4.5,
+             qPrintable(QStringLiteral("Toast More-link contrast < 4.5:1 (theme=%1 fg=%2 bg=%3 ratio=%4)")
+                            .arg(QString::fromLatin1(theme.name))
+                            .arg(linkColor.name(QColor::HexArgb), bodyColor.name(QColor::HexArgb))
+                            .arg(linkRatio, 0, 'f', 2)));
+  }
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
 }
 
 #include "QmlInteractiveUiTests.moc"

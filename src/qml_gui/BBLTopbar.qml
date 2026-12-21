@@ -223,8 +223,16 @@ Item {
             }
             Menu {
                 title: qsTr("编辑")
-                MenuItem { text: qsTr("撤销"); onTriggered: root.undoRequested() }
-                MenuItem { text: qsTr("重做"); onTriggered: root.redoRequested() }
+                MenuItem {
+                    text: qsTr("撤销")
+                    enabled: Backend.currentPage === Backend.tp3DEditor && Backend.canUndo
+                    onTriggered: if (Backend.currentPage === Backend.tp3DEditor && Backend.canUndo) root.undoRequested()
+                }
+                MenuItem {
+                    text: qsTr("重做")
+                    enabled: Backend.currentPage === Backend.tp3DEditor && Backend.canRedo
+                    onTriggered: if (Backend.currentPage === Backend.tp3DEditor && Backend.canRedo) root.redoRequested()
+                }
                 MenuSeparator {}
                 // MENU-EDIT-EXPAND (upstream MainFrame.cpp:2400-2467).
                 MenuItem { text: qsTr("剪切"); onTriggered: root.editCutRequested() }
@@ -369,9 +377,14 @@ Item {
             // ── LEFT GROUP ───────────────────────────────────────────────
             // Logo (对齐上游 ID_LOGO)
             Rectangle {
+                id: logoBtn
+                objectName: "topbarLogoButton"
                 Layout.preferredWidth: 36
                 Layout.preferredHeight: 32
                 color: logoHover.hovered ? Theme.chromeHover : "transparent"
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("首页")
+                Accessible.onPressAction: Backend.requestSelectTab(Backend.tpHome)
 
                 Image {
                     anchors.centerIn: parent
@@ -396,10 +409,14 @@ Item {
             // [File ▾] 按钮 (对齐上游 ID_TOP_FILE_MENU)
             Rectangle {
                 id: fileBtn
+                objectName: "topbarFileMenuButton"
                 Layout.preferredHeight: 30
                 Layout.preferredWidth: Math.max(60, fileBtnRow.implicitWidth + 16)
                 radius: Theme.radiusSM
                 color: fileBtnMouse.containsMouse ? Theme.chromeHover : "transparent"
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("文件")
+                Accessible.onPressAction: fileMenu.popup(fileBtn, 0, fileBtn.height)
 
                 Row {
                     id: fileBtnRow
@@ -414,7 +431,13 @@ Item {
                         source: "qrc:/qml/assets/icons/topbar_file.svg"
                         fillMode: Image.PreserveAspectFit
                     }
-                    Text { text: qsTr("文件"); color: Theme.chromeText; font.pixelSize: Theme.fontSizeMD; anchors.verticalCenter: parent.verticalCenter }
+                    Text {
+                        text: qsTr("文件")
+                        color: Theme.chromeText
+                        font.pixelSize: Theme.fontSizeMD
+                        anchors.verticalCenter: parent.verticalCenter
+                        Accessible.ignored: true
+                    }
                     Image {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 10; height: 10
@@ -437,10 +460,14 @@ Item {
             // [☰] 二级菜单 (对齐上游 ID_TOP_DROPDOWN_MENU & shotScreen/准备页.png)
             Rectangle {
                 id: dropBtn
+                objectName: "topbarMoreMenuButton"
                 Layout.preferredWidth: 28
                 Layout.preferredHeight: 28
                 radius: Theme.radiusSM
                 color: dropBtnMouse.containsMouse ? Theme.chromeHover : "transparent"
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("编辑 / 视图 / 帮助")
+                Accessible.onPressAction: topMenu.popup(dropBtn, 0, dropBtn.height)
 
                 Image {
                     anchors.centerIn: parent
@@ -470,6 +497,7 @@ Item {
                 cxStyle: CxIconButton.Style.Chrome
                 buttonSize: 28
                 iconSize: 18
+                objectName: "topbarSaveButton"
                 iconSource: "qrc:/qml/assets/icons/device-floppy.svg"
                 toolTipText: qsTr("保存项目")
                 enabled: Backend.canSave
@@ -511,6 +539,13 @@ Item {
                 Layout.preferredHeight: 28
                 radius: Theme.radiusSM
                 color: calibBtnMouse.containsMouse ? Theme.chromeHover : "transparent"
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("校准")
+                Accessible.onPressAction: {
+                    calibMenuPopup.x = 0
+                    calibMenuPopup.y = calibToolSlot.height + 4
+                    calibMenuPopup.open()
+                }
 
                 Row {
                     id: calibBtnRow
@@ -528,6 +563,7 @@ Item {
                         text: qsTr("校准")
                         color: Theme.chromeText
                         font.pixelSize: Theme.fontSizeMD
+                        Accessible.ignored: true
                     }
                 }
 
@@ -564,6 +600,18 @@ Item {
                         readonly property bool hovered: rowMa.containsMouse
                         width: parent ? parent.width : 0
                         height: 32
+                        enabled: row.enabledRow
+                        function activateRow() {
+                            if (!row.enabledRow)
+                                return
+                            calibMenuPopup.close()
+                            if (row.calibId !== "")
+                                Backend.calibrationViewModel.selectItemById(row.calibId)
+                            root.calibrationRequested()
+                        }
+                        Accessible.role: Accessible.MenuItem
+                        Accessible.name: row.label
+                        Accessible.onPressAction: row.activateRow()
 
                         Text {
                             anchors.left: parent.left
@@ -573,6 +621,7 @@ Item {
                             color: !row.enabledRow ? Theme.textDisabled
                                   : row.hovered ? Theme.accent : Theme.chromeText
                             font.pixelSize: Theme.fontSizeMD
+                            Accessible.ignored: true
                         }
                         Rectangle { anchors.fill: parent; visible: row.hovered && row.enabledRow; color: Theme.chromeHover; radius: Theme.radiusSM; z: -1 }
                         MouseArea {
@@ -581,12 +630,7 @@ Item {
                             hoverEnabled: true
                             enabled: row.enabledRow
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                calibMenuPopup.close()
-                                if (row.calibId !== "")
-                                    Backend.calibrationViewModel.selectItemById(row.calibId)
-                                root.calibrationRequested()
-                            }
+                            onClicked: row.activateRow()
                         }
                     }
 
@@ -740,6 +784,7 @@ Item {
 
                 CxIconButton {
                     id: bellButton
+                    objectName: "topbarBellButton"
                     cxStyle: CxIconButton.Style.Chrome
                     buttonSize: 30
                     iconSize: 14
@@ -766,6 +811,7 @@ Item {
             // (Backend.requestTheme persists "themeIndex" and re-dispatches);
             // the former parallel AppSettings "ui/theme" write is retired.
             CxIconButton {
+                objectName: "topbarThemeToggleButton"
                 cxStyle: CxIconButton.Style.Chrome
                 buttonSize: 30
                 iconSize: 14
@@ -792,6 +838,7 @@ Item {
 
             // ── 窗口控制 (TOPBAR-06) ─────────────────────────────────────
             CxIconButton {
+                objectName: "topbarMinimizeButton"
                 cxStyle: CxIconButton.Style.Chrome
                 // R7 (restoration-map): upstream window-control hit area ~50x32.
                 // Keep height <= 32 so RowLayout never overflows titleToolRow's 32px row.
@@ -805,6 +852,7 @@ Item {
             }
 
             CxIconButton {
+                objectName: "topbarMaximizeButton"
                 cxStyle: CxIconButton.Style.Chrome
                 // R7: upstream ~50x32.
                 buttonSize: 32
@@ -819,6 +867,7 @@ Item {
             }
 
             CxIconButton {
+                objectName: "topbarCloseButton"
                 cxStyle: CxIconButton.Style.ChromeDanger
                 // R7: upstream ~50x32.
                 buttonSize: 32
@@ -954,8 +1003,7 @@ Item {
                     // Theme.surfaceDeep flipped WHITE in light mode — white
                     // boxes on the dark bar (2026-10-26 user catch).
                     color: root.groupBackingColor
-                    enabled: Backend.editorViewModel && Backend.editorViewModel.canRequestSlice
-                    ToolTip.visible: sliceMouse.containsMouse && prepareSliceButton.toolTipText.length > 0
+                    ToolTip.visible: slicePill.hovered && prepareSliceButton.toolTipText.length > 0
                     ToolTip.text: prepareSliceButton.toolTipText
                     ToolTip.delay: 400
 
@@ -967,57 +1015,101 @@ Item {
                         // Chevron block: upstream keeps the option button
                         // accent-colored and always enabled
                         // (MainFrame.cpp:1938, 2478-2482 -- 24x24, 14px icon).
-                        Rectangle {
+                        AbstractButton {
                             id: sliceChevron
-                            width: 24; height: 24
-                            // Orca 形状：无缝一体胶囊 —— chevron 只圆外侧，
-                            // 右缘拉直；启用时深一档绿与 pill 成双色调
-                            radius: 0
-                            topLeftRadius: 12; bottomLeftRadius: 12
-                            color: sliceChevronMouse.pressed ? Theme.accentDark
-                                 : sliceChevronMouse.containsMouse ? Theme.accentLight
-                                 : (prepareSliceButton.enabled ? Theme.accentDark : Theme.accent)
-                            Image {
-                                anchors.centerIn: parent
-                                width: 14; height: 14
-                                source: "qrc:/qml/assets/icons/sidebutton_dropdown.svg"
-                                fillMode: Image.PreserveAspectFit
+                            objectName: "prepareSliceMenuButton"
+                            implicitWidth: 24
+                            implicitHeight: 24
+                            width: 24
+                            height: 24
+                            padding: 0
+                            hoverEnabled: true
+                            activeFocusOnTab: true
+                            text: qsTr("切片")
+                            Accessible.name: text
+                            onClicked: sliceSplitMenu.popup(sliceChevron, 0, sliceChevron.height + 2)
+                            Keys.onReturnPressed: (event) => {
+                                sliceSplitMenu.popup(sliceChevron, 0, sliceChevron.height + 2)
+                                event.accepted = true
                             }
-                            MouseArea {
-                                id: sliceChevronMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: sliceSplitMenu.popup(sliceChevron, 0, sliceChevron.height + 2)
+                            Keys.onEnterPressed: (event) => {
+                                sliceSplitMenu.popup(sliceChevron, 0, sliceChevron.height + 2)
+                                event.accepted = true
                             }
+                            background: Rectangle {
+                                // Orca 形状：无缝一体胶囊 —— chevron 只圆外侧，
+                                // 右缘拉直；启用时深一档绿与 pill 成双色调
+                                radius: 0
+                                topLeftRadius: 12; bottomLeftRadius: 12
+                                border.width: sliceChevron.activeFocus ? 2 : 0
+                                border.color: sliceChevron.activeFocus ? Theme.borderFocus : "transparent"
+                                color: sliceChevron.pressed ? Theme.accentDark
+                                     : sliceChevron.hovered ? Theme.accentLight
+                                     : (slicePill.enabled ? Theme.accentDark : Theme.accent)
+                            }
+                            contentItem: Item {
+                                Image {
+                                    anchors.centerIn: parent
+                                    width: 14; height: 14
+                                    source: "qrc:/qml/assets/icons/sidebutton_dropdown.svg"
+                                    fillMode: Image.PreserveAspectFit
+                                }
+                            }
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
                         }
 
-                        Rectangle {
+                        AbstractButton {
                             id: slicePill
+                            objectName: "prepareSliceActionButton"
+                            implicitWidth: sliceLabel.implicitWidth + 40
+                            implicitHeight: 24
+                            width: implicitWidth
                             height: 24
-                            radius: 0
-                            topRightRadius: 12; bottomRightRadius: 12
-                            width: sliceLabel.implicitWidth + 40
-                            color: !prepareSliceButton.enabled ? sliceExportColors.disabledBg  // topbar-14/slice-4: #818183 pinned dark
-                                 : sliceMouse.pressed ? Theme.accentDark
-                                 : sliceMouse.containsMouse ? Theme.accentLight
-                                 : Theme.accent
-
-                            Text {
-                                id: sliceLabel
-                                anchors.centerIn: parent
-                                text: qsTr("切片单盘")
-                                color: prepareSliceButton.enabled ? Theme.textOnAccent : sliceExportColors.disabledText
-                                font.pixelSize: Theme.fontSizeLG
+                            padding: 0
+                            hoverEnabled: true
+                            activeFocusOnTab: true
+                            enabled: Backend.editorViewModel && Backend.editorViewModel.canRequestSlice
+                            text: qsTr("切片单盘")
+                            Accessible.name: text
+                            Accessible.description: prepareSliceButton.toolTipText
+                            onClicked: root.sliceSinglePlateRequested()
+                            Keys.onReturnPressed: (event) => {
+                                if (slicePill.enabled) {
+                                    root.sliceSinglePlateRequested()
+                                    event.accepted = true
+                                }
+                            }
+                            Keys.onEnterPressed: (event) => {
+                                if (slicePill.enabled) {
+                                    root.sliceSinglePlateRequested()
+                                    event.accepted = true
+                                }
                             }
 
-                            MouseArea {
-                                id: sliceMouse
-                                anchors.fill: parent
-                                enabled: prepareSliceButton.enabled
-                                hoverEnabled: true
-                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                onClicked: root.sliceSinglePlateRequested()
+                            background: Rectangle {
+                                radius: 0
+                                topRightRadius: 12; bottomRightRadius: 12
+                                border.width: slicePill.activeFocus ? 2 : 0
+                                border.color: slicePill.activeFocus ? Theme.borderFocus : "transparent"
+                                color: !slicePill.enabled ? sliceExportColors.disabledBg  // topbar-14/slice-4: #818183 pinned dark
+                                     : slicePill.pressed ? Theme.accentDark
+                                     : slicePill.hovered ? Theme.accentLight
+                                     : Theme.accent
+                            }
+
+                            contentItem: Item {
+                                Text {
+                                    id: sliceLabel
+                                    anchors.centerIn: parent
+                                    text: slicePill.text
+                                    color: slicePill.enabled ? Theme.textOnAccent : sliceExportColors.disabledText
+                                    font.pixelSize: Theme.fontSizeLG
+                                    Accessible.ignored: true
+                                }
+                            }
+
+                            HoverHandler {
+                                cursorShape: slicePill.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                             }
                         }
                     }
@@ -1035,7 +1127,7 @@ Item {
                     implicitWidth: exportGroupRow.implicitWidth
                     implicitHeight: 24
                     color: root.groupBackingColor
-                    ToolTip.visible: exportMouse.containsMouse && prepareExportGcodeButton.toolTipText.length > 0
+                    ToolTip.visible: exportPill.hovered && prepareExportGcodeButton.toolTipText.length > 0
                     ToolTip.text: prepareExportGcodeButton.toolTipText
                     ToolTip.delay: 400
 
@@ -1044,55 +1136,99 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 1  // Orca chevron 与 pill 间 1-2px 细缝（用户裁定）
 
-                        Rectangle {
+                        AbstractButton {
                             id: exportChevron
-                            width: 24; height: 24
-                            radius: 0
-                            topLeftRadius: 12; bottomLeftRadius: 12
-                            color: exportChevronMouse.pressed ? Theme.accentDark
-                                 : exportChevronMouse.containsMouse ? Theme.accentLight
-                                 : (prepareExportGcodeButton.exportReady ? Theme.accentDark : Theme.accent)
-                            Image {
-                                anchors.centerIn: parent
-                                width: 14; height: 14
-                                source: "qrc:/qml/assets/icons/sidebutton_dropdown.svg"
-                                fillMode: Image.PreserveAspectFit
+                            objectName: "prepareExportMenuButton"
+                            implicitWidth: 24
+                            implicitHeight: 24
+                            width: 24
+                            height: 24
+                            padding: 0
+                            hoverEnabled: true
+                            activeFocusOnTab: true
+                            text: qsTr("导出")
+                            Accessible.name: text
+                            onClicked: exportSplitMenu.popup(exportChevron, 0, exportChevron.height + 2)
+                            Keys.onReturnPressed: (event) => {
+                                exportSplitMenu.popup(exportChevron, 0, exportChevron.height + 2)
+                                event.accepted = true
                             }
-                            MouseArea {
-                                id: exportChevronMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: exportSplitMenu.popup(exportChevron, 0, exportChevron.height + 2)
+                            Keys.onEnterPressed: (event) => {
+                                exportSplitMenu.popup(exportChevron, 0, exportChevron.height + 2)
+                                event.accepted = true
                             }
+                            background: Rectangle {
+                                radius: 0
+                                topLeftRadius: 12; bottomLeftRadius: 12
+                                border.width: exportChevron.activeFocus ? 2 : 0
+                                border.color: exportChevron.activeFocus ? Theme.borderFocus : "transparent"
+                                color: exportChevron.pressed ? Theme.accentDark
+                                     : exportChevron.hovered ? Theme.accentLight
+                                     : (prepareExportGcodeButton.exportReady ? Theme.accentDark : Theme.accent)
+                            }
+                            contentItem: Item {
+                                Image {
+                                    anchors.centerIn: parent
+                                    width: 14; height: 14
+                                    source: "qrc:/qml/assets/icons/sidebutton_dropdown.svg"
+                                    fillMode: Image.PreserveAspectFit
+                                }
+                            }
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
                         }
 
-                        Rectangle {
+                        AbstractButton {
                             id: exportPill
+                            objectName: "prepareExportActionButton"
+                            implicitWidth: exportLabel.implicitWidth + 40
+                            implicitHeight: 24
+                            width: implicitWidth
                             height: 24
-                            radius: 0
-                            topRightRadius: 12; bottomRightRadius: 12
-                            width: exportLabel.implicitWidth + 40
-                            color: !prepareExportGcodeButton.exportReady ? sliceExportColors.disabledBg
-                                 : exportMouse.pressed ? Theme.accentDark
-                                 : exportMouse.containsMouse ? Theme.accentLight
-                                 : Theme.accent
-
-                            Text {
-                                id: exportLabel
-                                anchors.centerIn: parent
-                                text: qsTr("导出G-code文件")
-                                color: prepareExportGcodeButton.exportReady ? Theme.textOnAccent : sliceExportColors.disabledText
-                                font.pixelSize: Theme.fontSizeLG
+                            padding: 0
+                            hoverEnabled: true
+                            activeFocusOnTab: true
+                            enabled: prepareExportGcodeButton.exportReady
+                            text: qsTr("导出G-code文件")
+                            Accessible.name: text
+                            Accessible.description: prepareExportGcodeButton.toolTipText
+                            onClicked: root.exportGcodeRequested()
+                            Keys.onReturnPressed: (event) => {
+                                if (exportPill.enabled) {
+                                    root.exportGcodeRequested()
+                                    event.accepted = true
+                                }
+                            }
+                            Keys.onEnterPressed: (event) => {
+                                if (exportPill.enabled) {
+                                    root.exportGcodeRequested()
+                                    event.accepted = true
+                                }
                             }
 
-                            MouseArea {
-                                id: exportMouse
-                                anchors.fill: parent
-                                enabled: prepareExportGcodeButton.exportReady
-                                hoverEnabled: true
-                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                onClicked: root.exportGcodeRequested()
+                            background: Rectangle {
+                                radius: 0
+                                topRightRadius: 12; bottomRightRadius: 12
+                                border.width: exportPill.activeFocus ? 2 : 0
+                                border.color: exportPill.activeFocus ? Theme.borderFocus : "transparent"
+                                color: !exportPill.enabled ? sliceExportColors.disabledBg
+                                     : exportPill.pressed ? Theme.accentDark
+                                     : exportPill.hovered ? Theme.accentLight
+                                     : Theme.accent
+                            }
+
+                            contentItem: Item {
+                                Text {
+                                    id: exportLabel
+                                    anchors.centerIn: parent
+                                    text: exportPill.text
+                                    color: exportPill.enabled ? Theme.textOnAccent : sliceExportColors.disabledText
+                                    font.pixelSize: Theme.fontSizeLG
+                                    Accessible.ignored: true
+                                }
+                            }
+
+                            HoverHandler {
+                                cursorShape: exportPill.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                             }
                         }
                     }
@@ -1134,6 +1270,7 @@ Item {
     // (upstream Plater::create_side_tools option dropdowns).
     CxMenu {
         id: sliceSplitMenu
+        objectName: "topbarSliceSplitMenu"
 
         CxMenuItem {
             text: qsTr("切片单盘")
@@ -1149,6 +1286,7 @@ Item {
 
     CxMenu {
         id: exportSplitMenu
+        objectName: "topbarExportSplitMenu"
 
         CxMenuItem {
             text: qsTr("导出 G-code 文件")

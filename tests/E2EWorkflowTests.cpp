@@ -2893,9 +2893,11 @@ void E2EWorkflowTests::test_gcode_export_embeds_thumbnails_and_filename_format()
   // Give the plate a real rendered thumbnail (the GUI normally captures it
   // in-session; the base64 write path feeds the same PartPlate cache the
   // slice job reads from).
+  QImage plate(64, 64, QImage::Format_RGBA8888);
+  plate.fill(QColor(30, 144, 255));
+  plate.setPixelColor(1, 0, QColor(255, 128, 0));
+  plate.setPixelColor(62, 63, QColor(22, 210, 50));
   {
-    QImage plate(64, 64, QImage::Format_RGBA8888);
-    plate.fill(QColor(30, 144, 255));
     QByteArray png;
     QBuffer buf(&png);
     buf.open(QIODevice::WriteOnly);
@@ -2955,6 +2957,21 @@ void E2EWorkflowTests::test_gcode_export_embeds_thumbnails_and_filename_format()
            "the exported gcode must carry a `; thumbnail begin` block");
   QVERIFY2(gcodeBytes.contains("; thumbnail end"),
            "the exported gcode must close the thumbnail block");
+  const auto begin = gcodeBytes.indexOf("; thumbnail begin");
+  const auto body = gcodeBytes.indexOf('\n', begin);
+  const auto end = gcodeBytes.indexOf("; thumbnail end", body);
+  QVERIFY(body > begin && end > body);
+  QByteArray encoded;
+  for (const auto &line : gcodeBytes.sliced(body + 1, end - body - 1).split('\n')) {
+    if (line.isEmpty())
+      continue;
+    QVERIFY(line.startsWith(';'));
+    encoded += line.mid(1).trimmed();
+  }
+  const auto png = QByteArray::fromBase64(encoded, QByteArray::AbortOnBase64DecodingErrors);
+  const auto image = QImage::fromData(png, "PNG").convertToFormat(QImage::Format_RGBA8888);
+  QCOMPARE(image.size(), plate.size());
+  QCOMPARE(image, plate);
   QVERIFY2(gcodeBytes.contains("; POST_PROCESSED_MARKER") == false,
            "no post-processing was configured for this export");
 

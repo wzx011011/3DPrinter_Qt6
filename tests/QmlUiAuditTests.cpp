@@ -5875,8 +5875,10 @@ void QmlUiAuditTests::projectServiceWrites3mfThumbnails()
   //     file-local, Format_RGBA8888 conversion for read-side symmetry.
   QVERIFY2(src.contains(QStringLiteral("qimageToThumbnailData")),
            "ProjectService.cpp must define a qimageToThumbnailData helper");
-  QVERIFY2(src.contains(QStringLiteral("convertToFormat(QImage::Format_RGBA8888")),
-           "qimageToThumbnailData must convertToFormat(Format_RGBA8888) for read-side symmetry (ProjectService.cpp:5455)");
+  QVERIFY(src.contains(QStringLiteral("SliceArtifactExtractor::thumbnailDataFromImage(img)")));
+  const auto converter = readSource(QStringLiteral("src/core/services/SliceArtifactExtractor.cpp"));
+  QVERIFY2(converter.contains(QStringLiteral("convertToFormat(QImage::Format_RGBA8888")),
+           "3MF and G-code thumbnails must share the RGBA8888 conversion");
 
   // (2) buildPlateDataList populates PlateData::plate_thumbnail (THUMBWRITE-01):
   //     the per-plate populate guarded by !thumbnail().isNull().

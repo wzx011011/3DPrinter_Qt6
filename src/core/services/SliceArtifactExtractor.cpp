@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <set>
 #include <utility>
@@ -370,8 +371,8 @@ Slic3r::ThumbnailData SliceArtifactExtractor::thumbnailDataFromImage(const QImag
   Slic3r::ThumbnailData td;  // width=0/height=0/pixels empty (is_valid()==false)
   if (source.isNull())
     return td;
-  // RGBA8888 packs a tightly-packed stride of w*4 (no padding), matching the
-  // upstream ThumbnailData pixel layout (RGBA8 row-major, ThumbnailData.cpp).
+  // Qt's first scanline is the top row. The 3MF and G-code encoders treat
+  // ThumbnailData as an OpenGL readback and reverse its rows when encoding.
   const QImage rgba = source.convertToFormat(QImage::Format_RGBA8888);
   const int w = rgba.width();
   const int h = rgba.height();
@@ -382,7 +383,7 @@ Slic3r::ThumbnailData SliceArtifactExtractor::thumbnailDataFromImage(const QImag
   td.pixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
   for (int y = 0; y < h; ++y)
   {
-    const uchar *src = rgba.constScanLine(y);
+    const uchar *src = rgba.constScanLine(h - 1 - y);
     uchar *dst = td.pixels.data() + static_cast<size_t>(y) * w * 4;
     std::memcpy(dst, src, static_cast<size_t>(w) * 4);
   }

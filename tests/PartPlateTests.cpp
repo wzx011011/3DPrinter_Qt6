@@ -3228,6 +3228,10 @@ void PartPlateTests::thumbnailSaveReloadRoundTrip() {
   // fill(QColor) converts the color to the target format correctly so the
   // pixels actually hold R=123,G=45,B=67 and knownColor matches on reload.
   savedThumb.fill(QColor(123, 45, 67, 255));
+  // A solid fill masks a vertically mirrored PNG. Keep the corner assertions
+  // and make the strict whole-buffer comparison sensitive to row order.
+  savedThumb.setPixelColor(2, 0, QColor(255, 128, 0));
+  savedThumb.setPixelColor(thumbW - 3, thumbH - 1, QColor(22, 210, 50));
   QVERIFY2(!savedThumb.isNull(), "synthesized thumbnail must be non-null");
   // Install on plate 0 via the sanctioned test seam (ProjectService.h:80).
   service.plateListMut()->plate(0)->setThumbnail(savedThumb);

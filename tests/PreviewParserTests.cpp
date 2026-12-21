@@ -36,11 +36,13 @@
 #include <QtTest>
 #include <cmath>
 #include <cstring>
+#include <future>
 
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/PreviewRenderPackage.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
+#include "core/services/Slic3rEngineMutex.h"
 #include "core/viewmodels/EditorViewModel.h"
 #include "core/viewmodels/PreviewViewModel.h"
 
@@ -146,6 +148,8 @@ private slots:
   void test_batch4a_layer_rail_color_bands_split_on_color_change();
   void test_batch4a_layer_rail_badge_text_mm_and_inch();
   void rc07GcodeAndPreviewEdgeCases();
+  void freshSliceAndReopenedGcodeMatchRoleTimeBreakdown();
+  void externalKlipperVelocityLimitAndStealthRoleBreakdown();
 
 private:
   QString fixturePath() const;
@@ -3512,6 +3516,266 @@ void PreviewParserTests::rc07GcodeAndPreviewEdgeCases()
   // Expected: 10 + 1.5 + 1e-5 + 1e-5 = ~11.50002 mm (not 21.5 or 12.5!).
   QVERIFY2(std::abs(totalE - 11.50002) < 0.01,
            qPrintable(QStringLiteral("Expected ~11.5 mm E, got %1").arg(totalE)));
+}
+
+void PreviewParserTests::freshSliceAndReopenedGcodeMatchRoleTimeBreakdown()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("Requires HAS_LIBSLIC3R");
+#else
+  ScopedAppIdentity identity(QStringLiteral("FreshVsReopenRoleTimeParity"));
+
+  ProjectService project;
+  SliceService slice(&project);
+  OWzx::SceneRenderStore freshStore;
+  PreviewViewModel freshPreview(&project, &slice);
+  freshPreview.setSceneRenderStore(&freshStore);
+
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+
+  // Mirror the Creality K1C Klipper profile that exposed the RC07 divergence:
+  // T0 carries a 119s machine_load_filament_time and per-feature SET_VELOCITY_LIMIT
+  // commands switch acceleration across walls, infill, top surface, and travel.
+  QHash<QString, QVariant> cfg;
+  cfg.insert(QStringLiteral("printable_height"), 250.0);
+  cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+  cfg.insert(QStringLiteral("gcode_flavor"), QStringLiteral("klipper"));
+  cfg.insert(QStringLiteral("emit_machine_limits_to_gcode"), true);
+  cfg.insert(QStringLiteral("use_relative_e_distances"), true);
+  cfg.insert(QStringLiteral("machine_load_filament_time"), 119.0);
+  cfg.insert(QStringLiteral("machine_start_gcode"),
+             QStringLiteral("T0\nM204 S2000\nG1 Z3 F600\nM83\nG92 E0\nG1 Z1 F600"));
+  cfg.insert(QStringLiteral("machine_max_acceleration_x"), QVariantList{20000.0, 20000.0});
+  cfg.insert(QStringLiteral("machine_max_acceleration_y"), QVariantList{20000.0, 20000.0});
+  cfg.insert(QStringLiteral("machine_max_acceleration_extruding"), QVariantList{20000.0, 20000.0});
+  cfg.insert(QStringLiteral("machine_max_acceleration_travel"), QVariantList{20000.0, 20000.0});
+  cfg.insert(QStringLiteral("default_acceleration"), QVariantList{10000.0});
+  cfg.insert(QStringLiteral("travel_acceleration"), QVariantList{10000.0});
+  cfg.insert(QStringLiteral("inner_wall_acceleration"), QVariantList{3000.0});
+  cfg.insert(QStringLiteral("outer_wall_acceleration"), QVariantList{3000.0});
+  cfg.insert(QStringLiteral("top_surface_acceleration"), QVariantList{2000.0});
+  cfg.insert(QStringLiteral("initial_layer_acceleration"), QVariantList{1000.0});
+  slice.setMergedPresetConfig(cfg);
+  project.arrangeObjects(5.0f, false, false, QStringLiteral("0,0,220,0,220,220,0,220"));
+
+  QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+  QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+  slice.startSlice(QStringLiteral("klipper_cube_role_parity"));
+  QElapsedTimer guard;
+  guard.start();
+  while (finishedSpy.isEmpty() && failedSpy.isEmpty() && guard.elapsed() < 180000)
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 200);
+  QVERIFY2(failedSpy.isEmpty(), "Klipper fixture failed to slice");
+  QVERIFY2(!finishedSpy.isEmpty(), "Timed out slicing the Klipper fixture");
+
+  const QString gcodePath = slice.outputPath();
+  QVERIFY2(QFileInfo::exists(gcodePath), "sliced gcode file should exist");
+  QVERIFY(freshPreview.previewReady());
+  const auto freshSnap = freshStore.previewSnapshot();
+  QVERIFY(freshSnap && freshSnap->package);
+  const auto freshPkg = freshSnap->package;
+
+  // Confirm the fixture actually exercised the failure mechanism: Klipper
+  // SET_VELOCITY_LIMIT emitted in G-code, 119s filament load kept out of roles.
+  QFile gcodeFile(gcodePath);
+  QVERIFY(gcodeFile.open(QIODevice::ReadOnly));
+  const QByteArray gcodeBytes = gcodeFile.readAll();
+  gcodeFile.close();
+  QVERIFY2(gcodeBytes.contains("SET_VELOCITY_LIMIT"),
+           "Klipper slice fixture must emit SET_VELOCITY_LIMIT commands");
+  QVERIFY2(gcodeBytes.contains("; CONFIG_BLOCK_START") && gcodeBytes.contains("; CONFIG_BLOCK_END"),
+           "OrcaSlicer export must carry embedded CONFIG_BLOCK metadata");
+  // Hold the exact lock used by the slicer. A cold replay must wait without
+  // changing the printer dialect, and must still respond to cancellation.
+  {
+    using namespace std::chrono_literals;
+    auto cancelled = std::make_shared<std::atomic_bool>(false);
+    std::unique_lock slicing(OWzx::slic3rEngineMutex());
+    auto replay = std::async(std::launch::async, [gcodePath, cancelled] {
+      return OWzx::PreviewGeometryBuilder::buildFromGCodeFile(gcodePath, {}, {}, cancelled);
+    });
+    const bool waited = replay.wait_for(200ms) == std::future_status::timeout;
+    cancelled->store(true);
+    const bool cancelledWhileBusy = replay.wait_for(2s) == std::future_status::ready;
+    slicing.unlock();
+    QVERIFY(waited);
+    QVERIFY(cancelledWhileBusy);
+    QVERIFY(!replay.get());
+  }
+  QVERIFY2(freshPkg->normalTimeSecs > 120.f,
+           qPrintable(QStringLiteral("Expected >120s total time with 119s load, got %1")
+                          .arg(freshPkg->normalTimeSecs)));
+
+  double freshRoleSum = 0.0;
+  for (auto it = freshPkg->roleTimeByIndex.cbegin(); it != freshPkg->roleTimeByIndex.cend(); ++it)
+    freshRoleSum += it.value();
+  QVERIFY2(freshRoleSum > 0.0 && freshRoleSum < double(freshPkg->normalTimeSecs) - 100.0,
+           qPrintable(QStringLiteral("119s filament load must not be smeared into extrusion roles: "
+                                     "roleSum=%1 total=%2")
+                          .arg(freshRoleSum).arg(freshPkg->normalTimeSecs)));
+  QVERIFY2(freshPkg->roleTimeByIndex.value(1) > 0.0 && freshPkg->roleTimeByIndex.value(2) > 0.0,
+           "Cube slice must include Inner wall and Outer wall role times");
+
+  // Cold reopen in an isolated PreviewViewModel (exact external .gcode entry).
+  ProjectService reopenProject;
+  SliceService reopenSlice(&reopenProject);
+  PreviewViewModel reopenPreview(&reopenProject, &reopenSlice);
+  const auto reopenPkg = reopenPreview.prepareExternalGcode(gcodePath);
+  QVERIFY(reopenPkg);
+  QVERIFY(reopenPreview.applyPreparedExternalGcode(reopenPkg, gcodePath));
+
+  // Total time, prepare time, layer/move counts, and every extrusion role time
+  // must match the fresh slice from the same GCodeProcessor kinematic truth.
+  QCOMPARE(reopenPkg->layerCount, freshPkg->layerCount);
+  QCOMPARE(reopenPkg->moveCount, freshPkg->moveCount);
+  QVERIFY2(qAbs(reopenPkg->normalTimeSecs - freshPkg->normalTimeSecs) < 0.5f,
+           qPrintable(QStringLiteral("Total time mismatch: fresh=%1 reopen=%2")
+                          .arg(freshPkg->normalTimeSecs).arg(reopenPkg->normalTimeSecs)));
+  QCOMPARE(reopenPkg->prepareTimeCaptured, freshPkg->prepareTimeCaptured);
+  QVERIFY2(qAbs(reopenPkg->prepareTimeSeconds - freshPkg->prepareTimeSeconds) < 0.5f,
+           qPrintable(QStringLiteral("Prepare time mismatch: fresh=%1 reopen=%2")
+                          .arg(freshPkg->prepareTimeSeconds).arg(reopenPkg->prepareTimeSeconds)));
+  QCOMPARE(reopenPreview.prepareTime(), freshPreview.prepareTime());
+
+  QCOMPARE(reopenPkg->roleTimeByIndex.size(), freshPkg->roleTimeByIndex.size());
+  for (auto it = freshPkg->roleTimeByIndex.cbegin(); it != freshPkg->roleTimeByIndex.cend(); ++it)
+  {
+    const double reopenSecs = reopenPkg->roleTimeByIndex.value(it.key(), -1.0);
+    QVERIFY2(reopenSecs >= 0.0 && qAbs(reopenSecs - it.value()) < 0.1,
+             qPrintable(QStringLiteral("Role %1 time mismatch: fresh=%2 reopen=%3")
+                            .arg(it.key()).arg(it.value()).arg(reopenSecs)));
+  }
+
+  const QVariantList freshRoles = freshPreview.roleVisibilities();
+  const QVariantList reopenRoles = reopenPreview.roleVisibilities();
+  QCOMPARE(reopenRoles.size(), freshRoles.size());
+  for (int i = 0; i < freshRoles.size(); ++i)
+  {
+    const QVariantMap a = freshRoles.at(i).toMap();
+    const QVariantMap b = reopenRoles.at(i).toMap();
+    QCOMPARE(b.value(QStringLiteral("roleIndex")), a.value(QStringLiteral("roleIndex")));
+    QCOMPARE(b.value(QStringLiteral("time")), a.value(QStringLiteral("time")));
+    QCOMPARE(b.value(QStringLiteral("percent")), a.value(QStringLiteral("percent")));
+    QCOMPARE(b.value(QStringLiteral("usageLength")), a.value(QStringLiteral("usageLength")));
+    QCOMPARE(b.value(QStringLiteral("usageWeight")), a.value(QStringLiteral("usageWeight")));
+  }
+  QCOMPARE(reopenPreview.roleTimeRows(), freshPreview.roleTimeRows());
+  QCOMPARE(reopenPreview.legendRoleColumns(), freshPreview.legendRoleColumns());
+
+  QCOMPARE(reopenPkg->layerTimes.size(), freshPkg->layerTimes.size());
+  for (int l = 0; l < freshPkg->layerTimes.size(); ++l)
+  {
+    QVERIFY2(qAbs(reopenPkg->layerTimes.at(l) - freshPkg->layerTimes.at(l)) < 0.1f,
+             qPrintable(QStringLiteral("Layer %1 time mismatch: fresh=%2 reopen=%3")
+                            .arg(l).arg(freshPkg->layerTimes.at(l)).arg(reopenPkg->layerTimes.at(l))));
+  }
+
+  // Negative control: strip the embedded CONFIG_BLOCK metadata while keeping
+  // executable G-code and the footer total time comment. Without machine config,
+  // cold reopen must fall back honestly to the external parser rather than
+  // crashing or fabricating hidden machine_load_filament_time metadata.
+  const qsizetype cfgStart = gcodeBytes.indexOf("; CONFIG_BLOCK_START");
+  const qsizetype cfgEnd = gcodeBytes.indexOf("; CONFIG_BLOCK_END");
+  QVERIFY(cfgStart > 0 && cfgEnd > cfgStart);
+  qsizetype cfgEndLine = gcodeBytes.indexOf('\n', cfgEnd);
+  if (cfgEndLine < 0)
+    cfgEndLine = gcodeBytes.size();
+  else
+    ++cfgEndLine;
+  QByteArray strippedBytes = gcodeBytes.left(cfgStart) + gcodeBytes.mid(cfgEndLine);
+  const auto strippedFile = writeTempGcode(QString::fromUtf8(strippedBytes));
+  QVERIFY(!strippedFile.path.isEmpty());
+
+  const auto strippedPkg = reopenPreview.prepareExternalGcode(strippedFile.path);
+  QVERIFY(strippedPkg);
+  QCOMPARE(strippedPkg->layerCount, freshPkg->layerCount);
+  QVERIFY2(qAbs(strippedPkg->normalTimeSecs - freshPkg->normalTimeSecs) <= 1.5f,
+           "Stripped file still honors the footer total time comment");
+  QVERIFY2(strippedPkg->prepareTimeSeconds < 100.f,
+           "Without CONFIG_BLOCK, external fallback must not fabricate hidden machine_load_filament_time");
+  double strippedRoleSum = 0.0;
+  for (auto it = strippedPkg->roleTimeByIndex.cbegin(); it != strippedPkg->roleTimeByIndex.cend(); ++it)
+    strippedRoleSum += it.value();
+  QVERIFY2(strippedRoleSum > freshRoleSum + 50.0,
+           qPrintable(QStringLiteral("Stripped fallback allocates unattributed footer time to motion "
+                                     "(strippedRoleSum=%1 freshRoleSum=%2)")
+                          .arg(strippedRoleSum).arg(freshRoleSum)));
+
+  if (QFileInfo::exists(gcodePath))
+    QFile::remove(gcodePath);
+#endif
+}
+
+void PreviewParserTests::externalKlipperVelocityLimitAndStealthRoleBreakdown()
+{
+  // External Klipper G-code with no CONFIG_BLOCK and no footer time must still
+  // parse SET_VELOCITY_LIMIT (ACCEL, SQUARE_CORNER_VELOCITY) and
+  // SET_PRESSURE_ADVANCE (ADVANCE) without letting ACCEL_TO_DECEL overwrite ACCEL.
+  const auto klipper = writeTempGcode(QStringLiteral(
+      "M83\n"
+      "M204 S2000\n"
+      ";LAYER_CHANGE\n"
+      ";TYPE:Inner wall\n"
+      "SET_VELOCITY_LIMIT ACCEL=3000 ACCEL_TO_DECEL=1500 SQUARE_CORNER_VELOCITY=6\n"
+      "SET_PRESSURE_ADVANCE ADVANCE=0.04\n"
+      "G1 X0 Y0 Z0.2 F3000\n"
+      "G1 X20 Y0 E1.0 F3600\n"
+      ";TYPE:Outer wall\n"
+      "SET_VELOCITY_LIMIT ACCEL_TO_DECEL=1200\n"
+      "G1 X20 Y20 E1.0 F3600\n"
+      ";TYPE:Sparse infill\n"
+      "SET_VELOCITY_LIMIT ACCEL=10000 SQUARE_CORNER_VELOCITY=8\n"
+      "SET_PRESSURE_ADVANCE ADVANCE=0.06\n"
+      "G1 X0 Y20 E1.0 F6000\n"));
+  const auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(klipper.path);
+  QVERIFY(pkg);
+  QCOMPARE(pkg->extrudeMoveCount, 3);
+
+  QVector<const OWzx::PreviewSegment *> extrudes;
+  for (const auto &seg : pkg->segments)
+  {
+    if (seg.kind == OWzx::PreviewKindExtrude)
+      extrudes.append(&seg);
+  }
+  QCOMPARE(extrudes.size(), 3);
+  QCOMPARE(extrudes[0]->acceleration, 3000.f);
+  QCOMPARE(extrudes[0]->jerk, 6.f);
+  QVERIFY(qAbs(extrudes[0]->pressure_advance - 0.04f) < 1e-5f);
+  // ACCEL_TO_DECEL alone must not clobber ACCEL=3000.
+  QCOMPARE(extrudes[1]->acceleration, 3000.f);
+  QCOMPARE(extrudes[1]->jerk, 6.f);
+  QCOMPARE(extrudes[2]->acceleration, 10000.f);
+  QCOMPARE(extrudes[2]->jerk, 8.f);
+  QVERIFY(qAbs(extrudes[2]->pressure_advance - 0.06f) < 1e-5f);
+
+  // Verify PreviewViewModel::roleVisibilities() and legendRoleColumns() switch
+  // between normal and stealth role times when a stealth dataset is present.
+  const auto dualTime = writeTempGcode(QStringLiteral(
+      "M83\n"
+      ";LAYER_CHANGE\n"
+      ";TYPE:Outer wall\n"
+      "G1 X0 Y0 Z0.2 F3000\n"
+      "G1 X20 Y0 E1.0 F1800\n"
+      "; estimated printing time (normal mode) = 2m 0s\n"
+      "; estimated printing time (silent mode) = 4m 0s\n"));
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel vm(&project, &slice);
+  QVERIFY(vm.loadGCodeForPreview(dualTime.path));
+  QCOMPARE(vm.roleVisibilities().size(), 1);
+  const QString normalVisTime = vm.roleVisibilities().first().toMap().value(QStringLiteral("time")).toString();
+  const QString normalColTime = vm.legendRoleColumns().first().toMap().value(QStringLiteral("time")).toString();
+  QVERIFY(!normalVisTime.isEmpty());
+  QCOMPARE(normalColTime, normalVisTime);
+
+  vm.setStealthMode(true);
+  const QString stealthVisTime = vm.roleVisibilities().first().toMap().value(QStringLiteral("time")).toString();
+  const QString stealthColTime = vm.legendRoleColumns().first().toMap().value(QStringLiteral("time")).toString();
+  QVERIFY2(stealthVisTime != normalVisTime,
+           qPrintable(QStringLiteral("roleVisibilities must reflect stealth role time (%1 vs %2)")
+                          .arg(normalVisTime, stealthVisTime)));
+  QCOMPARE(stealthColTime, stealthVisTime);
 }
 
 // AUTOMOC requirement: single-file cpp-internal Q_OBJECT must include the

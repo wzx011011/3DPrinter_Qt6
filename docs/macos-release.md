@@ -15,6 +15,8 @@
 
 需要 Xcode 命令行工具、Python 3、与构建匹配的 Qt 工具、Node.js 和 Three.js CAD 依赖。可预先运行 `bash scripts/cad/setup_threejs_sandbox.sh`，或将 `OWZX_THREEJS_NODE_MODULES` 指向已准备好的目录。缺依赖时打包可能联网准备 npm 模块及校验过的兼容库。镜像包含 Three.js 模块，使用对应 CAD 功能仍需 Node.js。
 
+脚本先从已签名的应用生成临时镜像，再用 UDZO 最高压缩级别重新编码，减少 APFS 块之间的空隙。公证和安装验证都使用重压后的镜像。验收时核对最终 DMG 的 SHA-256，同一应用在不同镜像中的文件摘要与镜像摘要需分别记录。
+
 ## 临签试用
 
 在未设置正式签名身份的环境中执行。自定义文件名必须以 `-adhoc.dmg` 结尾。

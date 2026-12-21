@@ -193,9 +193,13 @@ verify_mac --repair --runtime-cache "$BUILD/mac-runtime-cache" --qt-libs "$QT_LI
 verify_mac --sign --mode "$MODE" "$APP"
 ln -s /Applications "$STAGE/Applications"
 log "creating $DMG_PATH"
-hdiutil create -volname "EmberSlice$suffix" -srcfolder "$STAGE" -format UDZO "$WORK/package.dmg" >/dev/null
-# Installation reads only the image. Release staging space before copying it.
+hdiutil create -volname "EmberSlice$suffix" -srcfolder "$STAGE" -format UDZO "$WORK/staged.dmg" >/dev/null
+# Compact the filesystem image before notarization. A direct APFS folder
+# image can retain unused space between compressed blocks. Keep all signed
+# payloads intact and verify installation from the final image below.
 rm -rf "$STAGE"
+hdiutil convert "$WORK/staged.dmg" -format UDZO -imagekey zlib-level=9 -o "$WORK/package.dmg" >/dev/null
+rm "$WORK/staged.dmg"
 if [ "$MODE" = release ]; then
   verify_mac --notarize --mode release "$WORK/package.dmg"
 fi

@@ -14,6 +14,7 @@ ToolButton {
     property int cxStyle: CxIconButton.Style.Surface
     property url iconSource: ""
     property string toolTipText: ""
+    Accessible.name: root.toolTipText.length > 0 ? root.toolTipText : root.text
     property bool selected: false
     property int buttonSize: Theme.iconButtonSizeMD
     property int iconSize: 16

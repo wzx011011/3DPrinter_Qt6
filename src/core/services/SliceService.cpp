@@ -10,6 +10,7 @@
 
 #include "SliceService.h"
 #include "SliceDataCache.h"
+#include "Slic3rEngineMutex.h"
 
 #include "core/services/AppSettingsService.h"
 #include "core/services/GCodeExportService.h"
@@ -215,17 +216,6 @@ static std::string translateEngineMessage(const char *source)
   return QCoreApplication::translate("SlicerEngine", source).toStdString();
 }
 
-// Upstream libslic3r holds process-global mutable static state (e.g.
-// Slic3r::Extruder::m_share_E and m_share_retracted) mutated without locks
-// during Print::_make_skirt() and Print::export_gcode(). Serialize the
-// libslic3r critical section so each plate runs with uncontended internal TBB
-// threads and zero data races, while post-slice preview building overlaps.
-std::mutex &slic3rEngineMutex()
-{
-  static std::mutex mutex;
-  return mutex;
-}
-
 OWzx::SlicePlateJobOutput executePlateSliceJob(
     SlicePlateJobInput &job,
     const std::function<void(int, const QString &)> &progressCb,
@@ -246,7 +236,7 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
     if (job.cancellation->cancelled.load())
       throw std::runtime_error("Slicing cancelled");
 
-    std::unique_lock<std::mutex> engineLock(slic3rEngineMutex());
+    std::unique_lock engineLock(OWzx::slic3rEngineMutex());
     if (job.cancellation->cancelled.load())
       throw std::runtime_error("Slicing cancelled");
 

@@ -11,6 +11,7 @@
 #include <QUrl>
 
 #include <limits>
+#include <utility>
 
 // Generated at configure time (cmake/BuildLibslic3rFromSource.cmake from the
 // OWZX_VERSION / SoftFever_VERSION cmake variables). Upstream compares its
@@ -22,9 +23,8 @@
 namespace OWzx {
 namespace {
 
-// The project's real release source: the GitHub Releases of this repository
-// (both release workflows publish there; see .github/workflows/tag-build.yml
-// and mac-release.yml). One page of releases is scanned, newest first as the
+// Scan this repository's GitHub Releases, excluding internal CI artifacts.
+// One page of releases is scanned, newest first as the
 // API returns them; the feed chooser keeps the semver-maximum per bucket, so
 // the page bound only matters when more than 50 releases exist.
 constexpr const char *kReleaseFeedUrl =
@@ -40,7 +40,80 @@ const QRegularExpression &tagMatcher()
   return matcher;
 }
 
+const QRegularExpression &assetTokenSeparator()
+{
+  static const QRegularExpression separator(QStringLiteral("[^a-z0-9]+"));
+  return separator;
+}
+
+enum class AssetPackageKind
+{
+  Unsupported = 0,
+  WindowsInstaller,  // .exe, .msi, .msix
+  MacPackage,        // .dmg, .pkg
+  LinuxPackage,      // .appimage, .deb, .rpm, .flatpak
+  ZipArchive,        // .zip, .7z
+  TarArchive,        // .tar.gz, .tar.xz, .tgz
+};
+
+AssetPackageKind classifyAssetPackage(const QString &lowerName, QString *stemOut)
+{
+  struct SuffixRule
+  {
+    const char *suffix;
+    int length;
+    AssetPackageKind kind;
+  };
+  static constexpr SuffixRule kRules[] = {
+      {".tar.gz", 7, AssetPackageKind::TarArchive},
+      {".tar.xz", 7, AssetPackageKind::TarArchive},
+      {".appimage", 9, AssetPackageKind::LinuxPackage},
+      {".flatpak", 8, AssetPackageKind::LinuxPackage},
+      {".msix", 5, AssetPackageKind::WindowsInstaller},
+      {".tgz", 4, AssetPackageKind::TarArchive},
+      {".zip", 4, AssetPackageKind::ZipArchive},
+      {".exe", 4, AssetPackageKind::WindowsInstaller},
+      {".msi", 4, AssetPackageKind::WindowsInstaller},
+      {".dmg", 4, AssetPackageKind::MacPackage},
+      {".pkg", 4, AssetPackageKind::MacPackage},
+      {".deb", 4, AssetPackageKind::LinuxPackage},
+      {".rpm", 4, AssetPackageKind::LinuxPackage},
+      {".7z", 3, AssetPackageKind::ZipArchive},
+  };
+  for (const SuffixRule &rule : kRules) {
+    if (lowerName.endsWith(QLatin1String(rule.suffix))) {
+      if (stemOut)
+        *stemOut = lowerName.chopped(rule.length);
+      return rule.kind;
+    }
+  }
+  return AssetPackageKind::Unsupported;
+}
+
 }  // namespace
+
+UpdateTargetPlatform currentUpdateTarget()
+{
+  UpdateTargetPlatform target;
+#if defined(Q_OS_WIN)
+  target.os = UpdateTargetOs::Windows;
+#elif defined(Q_OS_MACOS)
+  target.os = UpdateTargetOs::MacOS;
+#elif defined(Q_OS_LINUX)
+  target.os = UpdateTargetOs::Linux;
+#else
+  target.os = UpdateTargetOs::Unknown;
+#endif
+
+#if defined(Q_PROCESSOR_ARM_64) || defined(__aarch64__) || defined(_M_ARM64)
+  target.arch = UpdateTargetArch::Arm64;
+#elif defined(Q_PROCESSOR_X86_64) || defined(__x86_64__) || defined(_M_X64)
+  target.arch = UpdateTargetArch::X64;
+#else
+  target.arch = UpdateTargetArch::Unknown;
+#endif
+  return target;
+}
 
 UpdateSemver parseUpdateSemver(const QString &tag)
 {
@@ -142,8 +215,10 @@ bool updateSemverLessThan(const UpdateSemver &a, const UpdateSemver &b)
 UpdateReleaseInfo parseReleaseEntry(const QJsonObject &entry)
 {
   UpdateReleaseInfo release;
-  // The feed's own flag decides the bucket; the tag suffix never does
-  // (upstream consider_release, GUI_App.cpp:6684-6695).
+  // The feed's own flags decide draft exclusion and the release/prerelease
+  // bucket; the tag suffix never overrides them (upstream consider_release,
+  // GUI_App.cpp:6684-6695).
+  release.draft = entry.value(QStringLiteral("draft")).toBool(false);
   release.prerelease = entry.value(QStringLiteral("prerelease")).toBool(false);
   release.url = entry.value(QStringLiteral("html_url")).toString();
   release.notes = entry.value(QStringLiteral("body")).toString();
@@ -151,20 +226,166 @@ UpdateReleaseInfo parseReleaseEntry(const QJsonObject &entry)
   release.valid = parseUpdateSemver(release.tag).valid;
   if (release.tag.startsWith(QLatin1Char('v')))
     release.tag.remove(0, 1);
+
+  const QJsonValue assetsValue = entry.value(QStringLiteral("assets"));
+  if (assetsValue.isArray()) {
+    const QJsonArray assetsArray = assetsValue.toArray();
+    release.assets.reserve(assetsArray.size());
+    for (const QJsonValue &assetValue : assetsArray) {
+      if (!assetValue.isObject())
+        continue;
+      const QJsonObject assetObj = assetValue.toObject();
+      UpdateAssetInfo asset;
+      asset.name = assetObj.value(QStringLiteral("name")).toString();
+      asset.state = assetObj.value(QStringLiteral("state")).toString();
+      asset.size = assetObj.value(QStringLiteral("size")).toInteger();
+      release.assets.append(std::move(asset));
+    }
+  }
   return release;
 }
 
-std::optional<UpdateReleaseInfo> chooseChannelRelease(const QList<UpdateReleaseInfo> &feed,
-                                                      UpdateChannel channel)
+bool assetMatchesTarget(const UpdateAssetInfo &asset,
+                        const UpdateTargetPlatform &target)
+{
+  if (target.os == UpdateTargetOs::Unknown)
+    return false;
+  const QString trimmedName = asset.name.trimmed();
+  if (trimmedName.isEmpty())
+    return false;
+  if (asset.state != QLatin1String("uploaded") || asset.size <= 0)
+    return false;
+  // package_mac_bundle.sh reserves this suffix for internal trial images.
+  if (trimmedName.endsWith(QLatin1String("-adhoc.dmg"), Qt::CaseInsensitive))
+    return false;
+
+  QString stem;
+  const AssetPackageKind kind = classifyAssetPackage(trimmedName.toLower(), &stem);
+  if (kind == AssetPackageKind::Unsupported)
+    return false;
+
+  const QStringList tokens = stem.split(assetTokenSeparator(), Qt::SkipEmptyParts);
+  bool mentionsWindows = false;
+  bool mentionsMac = false;
+  bool mentionsLinux = false;
+  bool hasX64 = false;
+  bool hasArm64 = false;
+  bool hasUniversal = false;
+  bool hasOtherArch = false;
+
+  for (int i = 0; i < tokens.size(); ++i) {
+    const QString &tok = tokens[i];
+    if (tok == QLatin1String("dsym") || tok == QLatin1String("pdb")
+        || tok == QLatin1String("symbols") || tok == QLatin1String("debuginfo")
+        || tok == QLatin1String("checksum") || tok == QLatin1String("checksums")
+        || tok == QLatin1String("sha256") || tok == QLatin1String("sha512")
+        || tok == QLatin1String("sha256sums")) {
+      return false;
+    }
+
+    if (tok == QLatin1String("windows") || tok == QLatin1String("win")
+        || tok == QLatin1String("win64") || tok == QLatin1String("win32")
+        || tok == QLatin1String("msvc") || tok == QLatin1String("mingw")) {
+      mentionsWindows = true;
+      if (tok == QLatin1String("win64"))
+        hasX64 = true;
+      else if (tok == QLatin1String("win32"))
+        hasOtherArch = true;
+    } else if (tok == QLatin1String("macos") || tok == QLatin1String("darwin")
+               || tok == QLatin1String("osx") || tok == QLatin1String("mac")) {
+      mentionsMac = true;
+    } else if (tok == QLatin1String("apple") && i + 1 < tokens.size()
+               && tokens[i + 1] == QLatin1String("silicon")) {
+      mentionsMac = true;
+      hasArm64 = true;
+      ++i;
+      continue;
+    } else if (tok == QLatin1String("linux") || tok == QLatin1String("ubuntu")
+               || tok == QLatin1String("debian") || tok == QLatin1String("fedora")
+               || tok == QLatin1String("appimage")) {
+      mentionsLinux = true;
+    }
+
+    if (tok == QLatin1String("arm64") || tok == QLatin1String("aarch64")) {
+      hasArm64 = true;
+    } else if (tok == QLatin1String("x64") || tok == QLatin1String("amd64")
+               || tok == QLatin1String("x8664") || tok == QLatin1String("intel")) {
+      hasX64 = true;
+    } else if (tok == QLatin1String("x86")) {
+      if (i + 1 < tokens.size() && tokens[i + 1] == QLatin1String("64")) {
+        hasX64 = true;
+        ++i;
+      } else {
+        hasOtherArch = true;
+      }
+    } else if (tok == QLatin1String("universal") || tok == QLatin1String("universal2")) {
+      hasUniversal = true;
+    } else if (tok == QLatin1String("i386") || tok == QLatin1String("i686")
+               || tok == QLatin1String("armv7") || tok == QLatin1String("armhf")) {
+      hasOtherArch = true;
+    }
+  }
+
+  bool osMatches = false;
+  switch (target.os) {
+    case UpdateTargetOs::Windows:
+      osMatches = (kind == AssetPackageKind::WindowsInstaller
+                   && !mentionsMac && !mentionsLinux)
+          || (kind == AssetPackageKind::ZipArchive
+              && mentionsWindows && !mentionsMac && !mentionsLinux);
+      break;
+    case UpdateTargetOs::MacOS:
+      osMatches = (kind == AssetPackageKind::MacPackage
+                   && !mentionsWindows && !mentionsLinux)
+          || ((kind == AssetPackageKind::ZipArchive || kind == AssetPackageKind::TarArchive)
+              && mentionsMac && !mentionsWindows && !mentionsLinux);
+      break;
+    case UpdateTargetOs::Linux:
+      osMatches = (kind == AssetPackageKind::LinuxPackage
+                   && !mentionsWindows && !mentionsMac)
+          || ((kind == AssetPackageKind::ZipArchive || kind == AssetPackageKind::TarArchive)
+              && mentionsLinux && !mentionsWindows && !mentionsMac);
+      break;
+    case UpdateTargetOs::Unknown:
+      return false;
+  }
+  if (!osMatches)
+    return false;
+
+  if (target.arch == UpdateTargetArch::Unknown || hasUniversal)
+    return true;
+  if (hasArm64 || hasX64 || hasOtherArch) {
+    return target.arch == UpdateTargetArch::Arm64 ? hasArm64 : hasX64;
+  }
+  return true;
+}
+
+bool releaseHasApplicableAsset(const UpdateReleaseInfo &release,
+                               const UpdateTargetPlatform &target)
+{
+  for (const UpdateAssetInfo &asset : release.assets) {
+    if (assetMatchesTarget(asset, target))
+      return true;
+  }
+  return false;
+}
+
+std::optional<UpdateReleaseInfo> chooseChannelRelease(
+    const QList<UpdateReleaseInfo> &feed, UpdateChannel channel,
+    const UpdateTargetPlatform &target)
 {
   std::optional<UpdateReleaseInfo> bestRelease;
   std::optional<UpdateReleaseInfo> bestPre;
   UpdateSemver bestReleaseSemver;
   UpdateSemver bestPreSemver;
   for (const UpdateReleaseInfo &entry : feed) {
-    if (!entry.valid)
+    if (!entry.valid || entry.draft)
+      continue;
+    if (!releaseHasApplicableAsset(entry, target))
       continue;
     const UpdateSemver semver = parseUpdateSemver(entry.tag);
+    if (!semver.valid)
+      continue;
     if (entry.prerelease) {
       if (!bestPre || updateSemverLessThan(bestPreSemver, semver)) {
         bestPre = entry;
@@ -193,7 +414,8 @@ std::optional<UpdateReleaseInfo> chooseChannelRelease(const QList<UpdateReleaseI
 UpdateCheckService::UpdateCheckService(QObject *parent)
     : QObject(parent),
       requestUrl_(QString::fromLatin1(kReleaseFeedUrl)),
-      localVersion_(QString::fromLatin1(SoftFever_VERSION))
+      localVersion_(QString::fromLatin1(SoftFever_VERSION)),
+      targetPlatform_(currentUpdateTarget())
 {
 }
 
@@ -213,10 +435,13 @@ void UpdateCheckService::checkForUpdates(bool byUser)
     return;
   }
   pendingByUser_ = byUser;
-  // The channel is captured at request time; a setting change while the
-  // query is in flight cannot re-map the late callback (upstream captures
-  // check_stable_update_only in the completion lambda, GUI_App.cpp:6648).
+  // The channel, target platform, and local version are captured at request
+  // time so changes while the query is in flight cannot re-map the late
+  // callback (upstream captures check_stable_update_only in the completion
+  // lambda, GUI_App.cpp:6648).
   pendingChannel_ = channelProvider_ ? channelProvider_() : UpdateChannel::Stable;
+  pendingTarget_ = targetPlatform_;
+  pendingLocalVersion_ = localVersion_;
   running_ = true;
   emit checkStarted();
   emit checkRunningChanged();
@@ -234,6 +459,8 @@ void UpdateCheckService::checkForUpdates(bool byUser)
     reply->deleteLater();
     const bool byUser = pendingByUser_;
     const auto channel = pendingChannel_;
+    const UpdateTargetPlatform target = pendingTarget_;
+    const QString localVersion = pendingLocalVersion_;
     pendingByUser_ = false;
     running_ = false;
     emit checkRunningChanged();
@@ -244,13 +471,22 @@ void UpdateCheckService::checkForUpdates(bool byUser)
                          reply->errorString());
       return;
     }
-    const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll(), &parseError);
+    if (parseError.error != QJsonParseError::NoError) {
+      emit checkFinished(false, byUser, false, false, QString(), QString(),
+                         QLatin1String(kUnparseableFeedError));
+      return;
+    }
     QList<UpdateReleaseInfo> feed;
     if (doc.isArray()) {
       const QJsonArray array = doc.array();
       feed.reserve(array.size());
-      for (const QJsonValue &value : array)
+      for (const QJsonValue &value : array) {
+        if (!value.isObject())
+          continue;
         feed.append(parseReleaseEntry(value.toObject()));
+      }
     } else if (doc.isObject()
                && doc.object().contains(QStringLiteral("tag_name"))) {
       // Single-object feeds (the shape upstream's redirector returns) are
@@ -265,18 +501,19 @@ void UpdateCheckService::checkForUpdates(bool byUser)
       return;
     }
 
-    const std::optional<UpdateReleaseInfo> chosen = chooseChannelRelease(feed, channel);
+    const std::optional<UpdateReleaseInfo> chosen =
+        chooseChannelRelease(feed, channel, target);
     if (!chosen) {
-      // No comparable release for the channel at all (no valid tags in the
-      // feed, or stable-only feed member on a stable channel with the feed
-      // holding only prereleases). Upstream answers the by-user path with
-      // its no-new-version flow and stays silent on the startup path
-      // (GUI_App.cpp:6728 and 6739-6741).
+      // No comparable, applicable release for the channel and target
+      // platform (no valid tags, only drafts, no matching package asset, or
+      // stable channel with only prereleases). Upstream answers the by-user
+      // path with its no-new-version flow and stays silent on the startup
+      // path (GUI_App.cpp:6728 and 6739-6741).
       emit checkFinished(true, byUser, false, false, QString(), QString(), QString());
       return;
     }
     const UpdateSemver chosenSemver = parseUpdateSemver(chosen->tag);
-    const UpdateSemver localSemver = parseUpdateSemver(localVersion_);
+    const UpdateSemver localSemver = parseUpdateSemver(localVersion);
     // An invalid local build version never suppresses the announcement
     // (upstream guards the comparison with current_version.valid(),
     // GUI_App.cpp:6745).
