@@ -37,7 +37,6 @@
 #include <QTextStream>
 #include <QTemporaryDir>
 #include "core/util/LocalPath.h"
-#include <QTemporaryFile>
 #include <QDataStream>
 #include <QImage>
 #include <QPainter>
@@ -166,15 +165,13 @@ bool writeMesh(Slic3r::TriangleMesh &mesh, const OWzx::ExportDestination &target
 {
   if (target.parent.isEmpty())
     return false;
-  QTemporaryFile stage(QDir(target.parent).filePath(QStringLiteral(".owzx-mesh-XXXXXX")));
-  if (!stage.open())
+  // Give the path-based encoder a private name without retaining a second
+  // open handle that prevents publication on Windows.
+  QTemporaryDir stage(QDir(target.parent).filePath(QStringLiteral(".owzx-mesh-XXXXXX")));
+  if (!stage.isValid())
     return false;
-  const QString staged = stage.fileName();
-  stage.close();
-  if (!encodeMesh(mesh, staged, format) || (canPublish && !canPublish()) || !target.publish(staged))
-    return false;
-  stage.setAutoRemove(false);
-  return true;
+  const QString staged = stage.filePath(QStringLiteral("mesh.") + format.toString());
+  return encodeMesh(mesh, staged, format) && (!canPublish || canPublish()) && target.publish(staged);
 }
 
 QString meshFileStem(QString name)

@@ -236,7 +236,7 @@ private slots:
             QStringLiteral("--slice"),
             QStringLiteral("--output-dir"), tmpDir.path()
         }, 120000);
-        QCOMPARE(r.exitCode, 0);
+        QVERIFY2(r.exitCode == 0, qPrintable(QStringLiteral("exit %1: %2").arg(r.exitCode).arg(r.stderr_)));
         QString gcode = findGcodeInDir(tmpDir.path());
         QVERIFY2(!gcode.isEmpty(), "No .gcode file found in output dir");
         QVERIFY2(validateGcode(gcode), qPrintable(QStringLiteral("Gcode validation failed: ") + gcode));
@@ -1547,7 +1547,8 @@ private slots:
             QStringLiteral("--slice"),
             QStringLiteral("--output-dir"), outDir
         }, 15000);
-        QVERIFY2(failed.finished, "owzx-cli hung past timeout on synchronous slice failure");
+        QVERIFY2(failed.finished, qPrintable(QStringLiteral("Synchronous slice failure timed out: ")
+                                            + failed.stderr_.right(1024)));
         QCOMPARE(failed.exitStatus, QProcess::NormalExit);
         QVERIFY2(failed.exitCode != 0, qPrintable(failed.stdout_ + failed.stderr_));
         if (exceedsHeight) {

@@ -537,9 +537,32 @@ Item {
                 // Slicing completion buttons (aligns with upstream SlicingProgressNotification export/preview)
                 // X2: hand-drawn chips are system CxButtons.
                 Flow {
+                    id: sliceActions
                     visible: entry.isSlicingComplete
                     width: parent.width
                     spacing: 8
+                    // A preceding warning can push the completion actions below
+                    // the clipped preview area. Reveal them after layout, without
+                    // binding contentY or fighting manual scrolling.
+                    function reveal() {
+                        if (!visible || height <= 0 || toastScroll.height <= 0 || toastScroll.moving)
+                            return
+                        const bottom = mapToItem(toastScroll.contentItem, 0, height).y
+                        const top = bottom - height
+                        const maxY = Math.max(0, toastScroll.contentHeight - toastScroll.height)
+                        if (bottom > toastScroll.contentY + toastScroll.height)
+                            toastScroll.contentY = Math.min(maxY, bottom - toastScroll.height)
+                        else if (top < toastScroll.contentY)
+                            toastScroll.contentY = Math.max(0, top)
+                    }
+                    onVisibleChanged: if (visible) Qt.callLater(reveal)
+                    onHeightChanged: if (visible) Qt.callLater(reveal)
+                    Connections {
+                        target: toastScroll
+                        enabled: sliceActions.visible
+                        function onHeightChanged() { Qt.callLater(sliceActions.reveal) }
+                        function onContentHeightChanged() { Qt.callLater(sliceActions.reveal) }
+                    }
 
                     // Preview button
                     CxButton {
@@ -720,6 +743,7 @@ Item {
     }
 
     Flickable {
+        id: toastScroll
         objectName: "toastScrollViewport"
         anchors.fill: parent
         contentWidth: width

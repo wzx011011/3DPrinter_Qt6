@@ -1412,6 +1412,17 @@ void PrintHostServiceTests::uploadQueueStatesAndRemoveSource()
   QSignalSpy finishedSpy(&queue, &PrintHostUploadQueue::jobFinished);
   QSignalSpy failedSpy(&queue, &PrintHostUploadQueue::jobFailed);
   QSignalSpy cancelledSpy(&queue, &PrintHostUploadQueue::jobCancelled);
+  // Observe cleanup synchronously, before deferred network reply deletion.
+  bool removedAtFinish = false;
+  bool removedAtError = false;
+  connect(&queue, &PrintHostUploadQueue::jobFinished, this, [&](int id) {
+    if (id == 1)
+      removedAtFinish = !QFileInfo::exists(goodSource);
+  });
+  connect(&queue, &PrintHostUploadQueue::jobFailed, this, [&](int id) {
+    if (id == 2)
+      removedAtError = !QFileInfo::exists(badSource);
+  });
 
   const auto makeJob = [&](const QString &source, int status) {
     OWzx::PrintHostJob job;
@@ -1434,11 +1445,13 @@ void PrintHostServiceTests::uploadQueueStatesAndRemoveSource()
   // starts the upload inside enqueue and the exchanges complete on the
   // event loop.
   QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 10000);
+  QVERIFY(removedAtFinish);
   stub.routes[QStringLiteral("POST /api/files/local")] =
       StubHttpServer::Response{500, QByteArray("nope")};
   const int secondId = queue.enqueue(makeJob(badSource, 500));
   QCOMPARE(secondId, 2);
   QTRY_COMPARE_WITH_TIMEOUT(failedSpy.count(), 1, 10000);
+  QVERIFY(removedAtError);
   QVERIFY2(!QFileInfo::exists(goodSource), "removeSource must delete the finished source");
   qDebug() << "Q9 remove-source ok";
   QVERIFY2(!QFileInfo::exists(badSource), "removeSource must delete the failed source");

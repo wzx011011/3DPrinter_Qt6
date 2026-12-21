@@ -277,9 +277,13 @@ void PrintHostClient::requestPostMultiPartWithReply(
                      });
   }
   QObject::connect(reply, &QNetworkReply::finished, reply,
-                   [reply, fireCancelled, fireError, fireFinished, handle,
+                   [reply, multiPart, fireCancelled, fireError, fireFinished, handle,
                     onCompleted2xx] {
                      reply->deleteLater();
+                     // Deferred reply destruction is too late for removeSource
+                     // on Windows. Release the completed upload before settling.
+                     for (QFile *source : multiPart->findChildren<QFile *>(Qt::FindDirectChildrenOnly))
+                       source->close();
                      if (handle->isCancelled()) {
                        fireCancelled();
                        return;
@@ -376,9 +380,10 @@ void PrintHostClient::requestSendBody(
                      });
   }
   QObject::connect(reply, &QNetworkReply::finished, reply,
-                   [reply, fireCancelled, fireError, fireFinished, handle,
+                   [reply, body, fireCancelled, fireError, fireFinished, handle,
                     interpret, onCompleted2xx]() {
                      reply->deleteLater();
+                     body->close();
                      if (handle->isCancelled()) {
                        fireCancelled();
                        return;

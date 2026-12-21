@@ -100,6 +100,21 @@ try {
     Assert-Rejected { Get-WindowsPackageVersion $header '2.4.1' } 'A stale compiled version blocks installation'
     Set-Content -LiteralPath $header -Value '#define OWZX_VERSION "2.4.0-dev"'
     Assert-True ((Get-WindowsPackageVersion $header '') -ceq '2.4.0-dev') 'Manual install uses compiled version instead of branch name'
+    $info = [pscustomobject]@{
+        ProductVersion = '2.4.0-dev'.PadRight(50)
+        ProductMajorPart = 2; ProductMinorPart = 4; ProductBuildPart = 0; ProductPrivatePart = 0
+    }
+    Assert-WindowsInstallerVersion $info '2.4.0-dev'
+    foreach ($bad in '2.4.0', '2.4.0-DEV', ' 2.4.0-dev', "2.4.0-dev`t", '') {
+        $info.ProductVersion = $bad
+        Assert-Rejected { Assert-WindowsInstallerVersion $info '2.4.0-dev' } 'Reject missing or altered product version'
+    }
+    $info.ProductVersion = '2.4.0-dev'
+    $info.ProductBuildPart = 1
+    Assert-Rejected { Assert-WindowsInstallerVersion $info '2.4.0-dev' } 'Reject inconsistent numeric product version'
+    $info.ProductVersion = '2.4.1.7-rc1+build5'
+    $info.ProductPrivatePart = 7
+    Assert-WindowsInstallerVersion $info '2.4.1.7-rc1+build5'
     Add-Content -LiteralPath $header -Value '#define OWZX_VERSION "2.4.1"'
     Assert-Rejected { Get-WindowsPackageVersion $header '' } 'Ambiguous build version is rejected'
     $qt = Join-Path $here 'CliTests.ps1'

@@ -466,9 +466,8 @@ jobs:
         run: |
           $dir = Join-Path $env:RUNNER_TEMP "OWzx installation"
           $installer = "build/OWzxSlicer-$env:ARTIFACT_NAME-windows-setup.exe"
-          if ((Get-Item -LiteralPath $installer).VersionInfo.ProductVersion -cne $env:PACKAGE_VERSION) {
-            throw 'Installer product version differs from the compiled application'
-          }
+          . ./packaging/windows/release.ps1
+          Assert-WindowsInstallerVersion (Get-Item -LiteralPath $installer -ErrorAction Stop).VersionInfo $env:PACKAGE_VERSION
           if (Test-Path -LiteralPath $dir) { throw "Installation path must be fresh" }
           $argsList = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER',('/DIR="' + $dir + '"'))
           $installed = Start-Process $installer -ArgumentList $argsList -Wait -PassThru

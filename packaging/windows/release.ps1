@@ -21,3 +21,16 @@ function Get-WindowsPackageVersion([string]$Header, [string]$Requested) {
   if ($Requested -and $Requested -cne $version) { throw "Compiled version $version differs from $Requested" }
   return $version
 }
+
+function Assert-WindowsInstallerVersion($Info, [string]$Expected) {
+  # Inno Setup's loader stores ProductVersion in a fixed-width, space-padded
+  # resource. Only trailing ASCII spaces are padding. Preserve the full suffix.
+  $text = [string]$Info.ProductVersion
+  $numeric = @($Info.ProductMajorPart, $Info.ProductMinorPart,
+               $Info.ProductBuildPart, $Info.ProductPrivatePart) -join '.'
+  $parts = @(($Expected -split '[-+]')[0] -split '\.')
+  while ($parts.Count -lt 4) { $parts += '0' }
+  if (!$Expected -or $text.TrimEnd([char]32) -cne $Expected -or $numeric -cne ($parts -join '.')) {
+    throw "Installer ProductVersion='$text' (length $($text.Length)), numeric=$numeric, expected='$Expected'"
+  }
+}

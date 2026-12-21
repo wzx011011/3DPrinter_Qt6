@@ -6,7 +6,6 @@
 #include <QFile>
 #include <QObject>
 #include <QTemporaryDir>
-#include <QTemporaryFile>
 
 namespace OWzx
 {
@@ -104,8 +103,15 @@ static GCodeExportCopyOutcome copyAtomic(
     return outcome;
   }
 
-  QTemporaryFile output(QDir(destination.parent).filePath(QStringLiteral(".owzx-export-XXXXXX")));
-  if (destination.parent.isEmpty() || !output.open())
+  // QTemporaryFile::close keeps its native handle open. Windows cannot
+  // rename that file by path until the handle has actually been released.
+  if (destination.parent.isEmpty()) {
+    outcome.error = QObject::tr("Failed to open G-code export target");
+    return outcome;
+  }
+  QTemporaryDir stage(QDir(destination.parent).filePath(QStringLiteral(".owzx-export-XXXXXX")));
+  QFile output(stage.filePath(QStringLiteral("output.gcode")));
+  if (!stage.isValid() || !output.open(QIODevice::WriteOnly | QIODevice::NewOnly))
   {
     outcome.error = QObject::tr("Failed to open G-code export target");
     return outcome;
@@ -174,7 +180,6 @@ static GCodeExportCopyOutcome copyAtomic(
     outcome.error = QObject::tr("Failed to finalize G-code export");
     return outcome;
   }
-  output.setAutoRemove(false);
   outcome.ok = true;
   outcome.finalBytes = copiedBytes;
   return outcome;

@@ -4655,15 +4655,26 @@ bool QmlInteractiveUiTests::acceptOpenDialog(QObject *dialog, const QUrl &pick)
   // The QtQuick dialogs only accept while open. A FileDialog must have taken
   // its preset as the current pick; what was accepted is read back after.
   const char *selectedProperty = isFolderDialog(dialog) ? "selectedFolder" : "selectedFile";
-  if (!waitUntil([&]() { return dialog->property("visible").toBool(); }, 5000))
+  if (!waitUntil([&]() { return dialog->property("visible").toBool(); }, 5000)) {
+    qWarning() << dialog->objectName() << "did not open";
     return false;
+  }
   if (!isFolderDialog(dialog)
-      && !waitUntil([&]() { return dialog->property("currentFile").toUrl() == pick; }, 5000))
+      && !waitUntil([&]() { return dialog->property("currentFile").toUrl() == pick; }, 5000)) {
+    qWarning() << dialog->objectName() << "unexpected current file"
+               << dialog->property("currentFile").toUrl().fileName() << "expected" << pick.fileName();
     return false;
+  }
   if (!QMetaObject::invokeMethod(dialog, "accept"))
     return false;
-  return waitUntil([&]() { return !dialog->property("visible").toBool(); }, 5000)
-         && dialog->property(selectedProperty).toUrl() == pick;
+  if (!waitUntil([&]() { return !dialog->property("visible").toBool(); }, 5000)) {
+    qWarning() << dialog->objectName() << "did not close after accept";
+    return false;
+  }
+  const QUrl accepted = dialog->property(selectedProperty).toUrl();
+  if (accepted != pick)
+    qWarning() << dialog->objectName() << "accepted" << accepted.fileName() << "expected" << pick.fileName();
+  return accepted == pick;
 }
 
 QQuickWindow *QmlInteractiveUiTests::loadMainWindow()
@@ -8856,11 +8867,18 @@ void QmlInteractiveUiTests::towerDialogValidatesAndStarts()
     QTest::keyClick(&win, Qt::Key_Return);
     QTRY_COMPARE(vm.calibParam("accelerations").toString(), QStringLiteral("500,1000"));
     QTRY_VERIFY(start->isEnabled());
+    // Finish focus-out on the valid text before simulating a silent edit.
+    // On Windows a button press can otherwise commit the field first and
+    // disable the button before the release ever reaches onClicked.
+    start->forceActiveFocus();
+    QTRY_VERIFY(start->hasActiveFocus());
     // The start click flushes the visible text itself: this invalid edit is
     // never committed by any signal, yet the VM must refuse the combination
     // and no run may start.
     speeds->setProperty("text", QStringLiteral("25,75"));
     accels->setProperty("text", QStringLiteral("60"));
+    QCOMPARE(vm.calibParam("accelerations").toString(), QStringLiteral("500,1000"));
+    QVERIFY(start->isEnabled());
     QSignalSpy rejected(&vm, &CalibrationViewModel::calibrationStartRejected);
     QVERIFY(clickItemCenter(&win, start));
     QTRY_COMPARE(rejected.count(), 1);
@@ -11230,6 +11248,10 @@ void QmlInteractiveUiTests::mcpApprovalRequiresAnExplicitAnswer()
     });
   };
   QObject requestOwner;
+  // The first window was hidden. Wait for the second window to own
+  // keyboard focus before testing the dialog's default deny action.
+  window->requestActivate();
+  QTRY_VERIFY(window->isActive());
   request(&requestOwner);
   QTRY_VERIFY(find("mcpDeny") && find("mcpDeny")->hasActiveFocus());
   QCOMPARE(count, 0);
@@ -15011,7 +15033,20 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
       backend_->property("previewViewModel").value<QObject *>());
   QVERIFY(vm);
   if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
-    QVERIFY(clickItemCenter(window, namedVisualChild(window->contentItem(), "sliceToastExport")));
+    // The completion model changes before the new Flow has positioned its
+    // buttons. Click the rendered control after the new frame is presented.
+    QSignalSpy toastFrame(window, &QQuickWindow::frameSwapped);
+    window->update();
+    QTRY_VERIFY(!toastFrame.isEmpty());
+    auto *exportButton = namedVisualChild(window->contentItem(), "sliceToastExport");
+    QVERIFY(exportButton && exportButton->isEnabled() && exportButton->isVisible());
+    auto *scroll = namedVisualChild(window->contentItem(), "toastScrollViewport");
+    QVERIFY(scroll);
+    QTRY_VERIFY(scroll->boundingRect().contains(
+        exportButton->mapRectToItem(scroll, exportButton->boundingRect())));
+    QSignalSpy exportRequested(backend_, &BackendContext::exportGCodeRequested);
+    QVERIFY(clickItemCenter(window, exportButton));
+    QTRY_COMPARE(exportRequested.count(), 1);
     auto *dialog = window->findChild<QObject *>("exportGCodeDlg");
     QVERIFY(dialog);
     QTRY_VERIFY(dialog->property("visible").toBool());
