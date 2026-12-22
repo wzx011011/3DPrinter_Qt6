@@ -11054,6 +11054,7 @@ void QmlUiAuditTests::dialogReachabilitySourceAudit()
       // v2.5.3 B4 (混色): hosted in LeftSidebar; the section's add/edit
       // entries open it for a new or an existing slot (openFor(-1) = create).
       {QStringLiteral("MixedFilamentDialog.qml"), QStringLiteral("mixedFilamentDialog.openFor(")},
+      {QStringLiteral("AiEngineDialog.qml"), QStringLiteral("engineDialog.open()")},
       {QStringLiteral("Vibe3DDialog.qml"), QStringLiteral("Backend.vibe3D.open()")},
       {QStringLiteral("NewProjectPresetDialog.qml"), QStringLiteral("presetGuard.begin(")},
   };

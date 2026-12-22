@@ -396,10 +396,11 @@ QVector4D EditorViewModel::computeSelectedMeasureDimensions() const
   }
   if (!valid)
     return QVector4D();
-  const float dx = maxX - minX;
-  const float dy = maxY - minY;
-  const float dz = maxZ - minZ;
-  return QVector4D(dx, dy, dz, dx * dy * dz);
+  // SceneTransforms maps bed (X,Y,Z) to render (X,Z,-Y). Lengths are unsigned.
+  const float width = maxX - minX;
+  const float depth = maxZ - minZ;
+  const float height = maxY - minY;
+  return QVector4D(width, depth, height, width * depth * height);
 }
 
 // ── Object manipulation (对齐上游 ObjectManipulation) ──────────────────────

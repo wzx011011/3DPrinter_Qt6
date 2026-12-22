@@ -157,9 +157,15 @@ struct Arm {
       return right.dot(lower)>0 &&
              (right-std::clamp(right.dot(lower),0.,b)*lower).squaredNorm()<r*r;
     }
-    const double r = .48*length();
-    return (left-std::clamp(left.dot(upper),0.,a)*upper).squaredNorm() < r*r
-        || (right-std::clamp(right.dot(lower),0.,b+.25*b)*lower).squaredNorm() < r*r;
+    const double r = .65*length();
+    if ((left-std::clamp(left.dot(upper),0.,a)*upper).squaredNorm() < r*r
+        || (right-std::clamp(right.dot(lower),0.,b)*lower).squaredNorm() < r*r)
+      return true;
+    // Allow rigid distal end-effectors (open hands, fingers, mechanical claws)
+    // attached past the wrist while keeping the root contour single-loop.
+    const double tip = std::clamp(right.dot(lower),b,b+1.85*b);
+    const double rHand = .75*length();
+    return right.dot(lower)>=b && (right-tip*lower).squaredNorm() < rHand*rHand;
   }
 };
 
@@ -336,8 +342,7 @@ bool oriented(const indexed_triangle_set &mesh, const Transform &world,
     const Vec3d transported = rotation*vector(before,f);
     const Vec3d after = vector(mesh.vertices,f);
     if (!(transported.dot(after) > .05*transported.squaredNorm())) {
-      if (!arms[id].sleeve) return false;
-      // A chord across a tight bend may invert even when the continuous
+      // A chord across a tight bend or CAD feature seam may invert even when the continuous
       // deformation is regular. Bisect the original triangles, not the
       // inverted output, then run all contour and orientation checks anew.
       if (refineFaces.empty()) refineFaces.resize(mesh.indices.size());

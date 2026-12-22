@@ -71,74 +71,55 @@ __pycache__/
 # === Third-party dependencies (will be managed by submodule or vcpkg) ===
 # third_party/ directories are tracked individually
 
-# docs/ is ignored by default so ad-hoc reports stay local; every maintained
-# doc is listed here explicitly (curated 2026-11-03, code is the source of truth).
+# docs/ is ignored by default so ad-hoc local notes stay untracked;
+# every maintained public document is explicitly allowlisted below.
 docs/*
-!docs/混色第二阶段打样清单.md
-!docs/混色打样记录.csv
+!docs/.nojekyll
+!docs/ai-control.md
+!docs/mcp-quickstart.md
 !docs/vibe-reconstruction.md
-!docs/源码对照迁移任务追踪.md
+!docs/performance-comparison.md
+!docs/perf-baseline.md
+!docs/macos-release.md
+!docs/macos-source.md
+!docs/windows-release.md
+!docs/release-2.4.0-mac.md
+!docs/services-status.md
 !docs/架构说明.md
 !docs/上游基线与功能矩阵.md
-!docs/services-status.md
+!docs/源码对照迁移任务追踪.md
 !docs/依赖与协议边界审计.md
-!docs/ai-control.md
 !docs/LAN打印机接入.md
 !docs/创想云模型库接入.md
-!docs/qt612-upgrade-notes.md
-!docs/perf-baseline.md
-# GitHub-published performance benchmark dashboard (JSON snapshots + SVG charts)
+# Performance benchmark dashboard (JSON snapshots + SVG charts)
 !docs/benchmarks/
 !docs/benchmarks/*
 !docs/benchmarks/charts/
 !docs/benchmarks/charts/*
-# GitHub-published live Metal showcase screenshots
+# Live Metal showcase screenshots
 !docs/assets/
 docs/assets/*
 !docs/assets/showcase/
 !docs/assets/showcase/*
-# perf/waves archive: same-machine A/B report + wave design + UI compare
-!docs/perf-ab-report.md
-!docs/perf-wave2b-design.md
-!docs/ui-compare-report.md
-# gate allowlists (qmllint ratchet, style-literal ratchet) are build inputs
+# Build-gate allowlists (qmllint & style-literal ratchets)
 !docs/qmllint-baseline/
-!docs/qmllint-baseline/*
+!docs/qmllint-baseline/allowed.json
 !docs/style-baseline/
-!docs/style-baseline/*
-# UI reference material consumed by scripts/ui_diff_*.{py,ps1}
-!docs/ui-reference/
-!docs/ui-reference/*
-!docs/visual-compare/
-!docs/visual-compare/*
-docs/visual-compare/*.png
+!docs/style-baseline/allowed.json
 
-# === Local Qt/deps caches and logs (v5.5+) ===
+# === Local Qt/deps caches and logs ===
 .deps/
 aqtinstall.log
 
-# === Translation backups (v5.6 Phase 204) ===
-i18n/_backup_phase204/
-
-# === ZCode session plans (ephemeral) ===
-.zcode/plans/
-
-# local junk
+# === Local junk ===
 *.stackdump
 nul
 *.log
-
-# 生成的压测产物与 ASan 构建（>100MB，禁止入库）
 --out/
 build-asan/
-
-# macOS 本地构建目录（Apple Silicon 移植，Ninja/Release）
 build-mac/
-!docs/performance-comparison.md
-!docs/macos-release.md
-!docs/windows-release.md
 
-# Local-only AI agent workflow & internal reference assets (kept locally, excluded from public GitHub)
+# Local-only workflow & reference assets (excluded from public GitHub)
 .agents/
 .codex/
 .zcode/
@@ -146,6 +127,3 @@ AGENTS.md
 orca.yaml
 shotScreen/
 Testing/
-
-!docs/macos-source.md
-!docs/release-2.4.0-mac.md

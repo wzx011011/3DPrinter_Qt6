@@ -1877,6 +1877,10 @@ Paramètres → Réseau → LAN Accès Code</translation>
             <source>未能打开 G-code 预览，请检查文件和当前工程后重试</source>
             <translation>Impossible d’ouvrir l’aperçu du G-code. Vérifiez le fichier et le projet en cours, puis réessayez.</translation>
         </message>
+        <message>
+            <source>本地 MCP 控制服务端口被占用（外部客户端暂不可连，内置 AI 助手仍可正常使用）</source>
+            <translation>Le port MCP local est occupé. Les clients externes ne peuvent pas se connecter. L’assistant IA intégré reste disponible.</translation>
+        </message>
     </context>
     <context>
         <name>BedShapeDialog</name>
@@ -4424,6 +4428,58 @@ Activez les options nécessaires dans Paramètres de l’imprimante → Capacit�
         <message>
             <source>暂存模型已失效</source>
             <translation>Le modèle en attente n’est plus valide</translation>
+        </message>
+        <message>
+            <source>做一个外径 40 mm、内径 16 mm、厚 4 mm 的垫圈，内径可调。</source>
+            <translation>Crée une rondelle de 40 mm de diamètre extérieur, 16 mm de diamètre intérieur et 4 mm d’épaisseur. Le diamètre intérieur doit être réglable.</translation>
+        </message>
+        <message>
+            <source>参数化建模</source>
+            <translation>Modélisation paramétrique</translation>
+        </message>
+        <message>
+            <source>如何减少 PLA 打印时的拉丝？</source>
+            <translation>Comment réduire les fils lors de l’impression de PLA ?</translation>
+        </message>
+        <message>
+            <source>描述零件和尺寸。本地模型生成的代码会在 CAD 沙箱中运行。</source>
+            <translation>Décrivez la pièce et ses dimensions. Le code généré localement s’exécute dans le bac à sable CAO.</translation>
+        </message>
+        <message>
+            <source>本地对话</source>
+            <translation>Discussion locale</translation>
+        </message>
+        <message>
+            <source>本地对话只回答文字问题。要生成零件，请选择参数化建模。</source>
+            <translation>La discussion locale répond par écrit. Pour créer une pièce, choisissez la modélisation paramétrique.</translation>
+        </message>
+        <message>
+            <source>本地模型任务</source>
+            <translation>Tâche du modèle local</translation>
+        </message>
+        <message>
+            <source>本地模型尚未就绪</source>
+            <translation>Le modèle local n’est pas prêt</translation>
+        </message>
+        <message>
+            <source>设置</source>
+            <translation>Réglages</translation>
+        </message>
+        <message>
+            <source>下载 %1</source>
+            <translation>Télécharger %1</translation>
+        </message>
+        <message>
+            <source>取消下载</source>
+            <translation>Annuler le téléchargement</translation>
+        </message>
+        <message>
+            <source>可直接提问、建模、编辑或切片。本地助手执行修改前会请你确认。</source>
+            <translation>Posez une question, créez, modifiez ou tranchez un modèle. L’assistant local demande confirmation avant toute modification.</translation>
+        </message>
+        <message>
+            <source>本地助手</source>
+            <translation>Assistant local</translation>
         </message>
     </context>
     <context>
@@ -11004,6 +11060,18 @@ Le charger non pas comme objets séparés mais comme un seul objet à plusieurs 
             <source>正在调用本机 CLI...</source>
             <translation>Appel du CLI local...</translation>
         </message>
+        <message>
+            <source>本地建模失败：%1</source>
+            <translation>Échec de la modélisation locale. %1</translation>
+        </message>
+        <message>
+            <source>正在本机推理…</source>
+            <translation>Inférence sur cet appareil…</translation>
+        </message>
+        <message>
+            <source>正在本机生成建模代码…</source>
+            <translation>Génération du code CAO en local…</translation>
+        </message>
 </context>
     <context>
         <name>OWzx::PhotoDiagnosisService</name>
@@ -13308,6 +13376,18 @@ Ce discards ce préréglage's overrides et utilise le global configuration.</tra
         <message>
             <source>✓ 已保存</source>
             <translation>✓ Enregistré</translation>
+        </message>
+        <message>
+            <source>云端或自定义服务</source>
+            <translation>Service cloud ou personnalisé</translation>
+        </message>
+        <message>
+            <source>本地模型（按需下载）</source>
+            <translation>Modèle local (à la demande)</translation>
+        </message>
+        <message>
+            <source>模型来源</source>
+            <translation>Source du modèle</translation>
         </message>
 </context>
     <context>
@@ -27465,6 +27545,10 @@ Lors d’un changement de filament, économisez du matériau en purgeant dans le
 
 
 
+        <message>
+            <source>AI 助手已就绪（%1）</source>
+            <translation>Assistant IA prêt (%1)</translation>
+        </message>
 </context>
     <context>
         <name>SlicerEngine</name>
@@ -27833,6 +27917,10 @@ Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configurat
             <source>第 %1/%2 步</source>
             <translation>Étape %1/%2</translation>
         </message>
+        <message>
+            <source>最终模型</source>
+            <translation>Modèle final</translation>
+        </message>
     </context>
 <context>
     <name>owzx::BambuLanClient</name>
@@ -27964,6 +28052,10 @@ Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configurat
     <context>
         <name>OWzx::Vibe3DViewModel</name>
         <message>
+            <source>目标部件已改变</source>
+            <translation>La pièce cible a changé.</translation>
+        </message>
+        <message>
             <source>新版本尚未评审。</source>
             <translation>Cette version n’a pas encore été évaluée.</translation>
         </message>
@@ -28034,6 +28126,10 @@ Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configurat
 </context>
     <context>
         <name>Vibe3DDialog</name>
+        <message>
+            <source>选择图片后可下载并安装 TripoSR。</source>
+            <translation>Sélectionnez une image pour télécharger et installer TripoSR.</translation>
+        </message>
         <message>
             <source>使用 Max 推理</source>
             <translation>Utiliser le raisonnement Max</translation>
@@ -28594,6 +28690,18 @@ Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configurat
         <message>
             <source>修改偏好设置</source>
             <translation>Modifier les préférences</translation>
+        </message>
+        <message>
+            <source>参数化建模</source>
+            <translation>Modélisation paramétrique</translation>
+        </message>
+        <message>
+            <source>更新建模参数</source>
+            <translation>Mettre à jour les paramètres</translation>
+        </message>
+        <message>
+            <source>查看参数化信息</source>
+            <translation>Afficher les paramètres du modèle</translation>
         </message>
     </context>
     <context>
@@ -29229,5 +29337,248 @@ Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configurat
         <translation>Échec de l’ajout de l’appareil : l’adresse IP %1 existe déjà.</translation>
     </message>
 </context>
+    <context>
+        <name>LocalAiStore</name>
+        <message>
+            <source>安装超时</source>
+            <translation>Délai d’installation dépassé</translation>
+        </message>
+        <message>
+            <source>文件校验失败，请重新下载</source>
+            <translation>Échec de la vérification du fichier. Relancez le téléchargement.</translation>
+        </message>
+        <message>
+            <source>无法安装本地组件，请检查网络和可用空间</source>
+            <translation>Installation locale impossible. Vérifiez la connexion et l’espace disque disponible.</translation>
+        </message>
+        <message>
+            <source>无法移除本地文件</source>
+            <translation>Impossible de supprimer les fichiers locaux</translation>
+        </message>
+        <message>
+            <source>服务器返回的文件范围不正确</source>
+            <translation>Le serveur a renvoyé une plage d’octets incorrecte</translation>
+        </message>
+        <message>
+            <source>未知的本地模型</source>
+            <translation>Modèle local inconnu</translation>
+        </message>
+        <message>
+            <source>正在下载 CAD 安装工具…</source>
+            <translation>Téléchargement de l’outil d’installation CAO…</translation>
+        </message>
+        <message>
+            <source>正在下载 Ollama…</source>
+            <translation>Téléchargement d’Ollama…</translation>
+        </message>
+        <message>
+            <source>正在下载模型…</source>
+            <translation>Téléchargement du modèle…</translation>
+        </message>
+        <message>
+            <source>正在安装建模引擎…</source>
+            <translation>Installation du moteur de modélisation…</translation>
+        </message>
+        <message>
+            <source>正在校验文件…</source>
+            <translation>Vérification des fichiers…</translation>
+        </message>
+        <message>
+            <source>磁盘可用空间不足</source>
+            <translation>Espace disque insuffisant</translation>
+        </message>
+        <message>
+            <source>请先安装 Ollama</source>
+            <translation>Installez d’abord Ollama</translation>
+        </message>
+        <message>
+            <source>请先安装 build123d</source>
+            <translation>Installez d’abord build123d</translation>
+        </message>
+        <message>
+            <source>请先安装 uv</source>
+            <translation>Installez d’abord uv</translation>
+        </message>
+        <message>
+            <source>正在安装 Node.js、Three.js 和 Manifold3D…</source>
+            <translation>Installation de Node.js, Three.js et Manifold3D…</translation>
+        </message>
+        <message>
+            <source>正在安装 TripoSR 和模型权重…</source>
+            <translation>Installation de TripoSR et des poids du modèle…</translation>
+        </message>
+    </context>
+    <context>
+        <name>LocalModelSettings</name>
+        <message>
+            <source>下载模型</source>
+            <translation>Télécharger le modèle</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>Annuler</translation>
+        </message>
+        <message>
+            <source>启用 AI 助手后可检测和下载模型</source>
+            <translation>Activez l’assistant IA pour détecter et télécharger les modèles</translation>
+        </message>
+        <message>
+            <source>安装建模引擎</source>
+            <translation>Installer le moteur CAO</translation>
+        </message>
+        <message>
+            <source>建模需另装 Python 和 build123d（约占 600 MB）。仅对话可跳过。</source>
+            <translation>La modélisation nécessite Python et build123d (environ 600 Mo installés). Cette étape est facultative pour la discussion.</translation>
+        </message>
+        <message>
+            <source>无需密钥。下载后在本机运行，切换服务会清空对话。7B 更适合建模，1.5B 更省空间。</source>
+            <translation>Fonctionne sur cet appareil sans clé API après téléchargement. Changer de service efface la discussion. Choisissez 7B pour la CAO ou 1.5B pour gagner de la place.</translation>
+        </message>
+        <message>
+            <source>本地建模引擎已就绪</source>
+            <translation>Moteur CAO local prêt</translation>
+        </message>
+        <message>
+            <source>本地模型</source>
+            <translation>Modèle local</translation>
+        </message>
+        <message>
+            <source>正在安装建模引擎…</source>
+            <translation>Installation du moteur de modélisation…</translation>
+        </message>
+        <message>
+            <source>正在检测建模引擎…</source>
+            <translation>Vérification du moteur CAO…</translation>
+        </message>
+        <message>
+            <source>移除模型</source>
+            <translation>Retirer le modèle</translation>
+        </message>
+        <message>
+            <source>移除烬切下载的 %1 文件？此操作立即生效。</source>
+            <translation>Supprimer immédiatement les fichiers de %1 téléchargés par EmberSlice ?</translation>
+        </message>
+        <message>
+            <source>继续下载</source>
+            <translation>Reprendre le téléchargement</translation>
+        </message>
+        <message>
+            <source>重新检测</source>
+            <translation>Revérifier</translation>
+        </message>
+        <message>
+            <source>首次使用还需下载 Ollama（约 195 MB，安装后约占 600 MB）。</source>
+            <translation>Le premier téléchargement inclut Ollama (environ 195 Mo à télécharger, 600 Mo après installation).</translation>
+        </message>
+    </context>
+    <context>
+        <name>OWzx::LocalAiViewModel</name>
+        <message>
+            <source>下载尚未完成，可继续下载</source>
+            <translation>Téléchargement incomplet. Vous pouvez le reprendre.</translation>
+        </message>
+        <message>
+            <source>尚未下载此模型</source>
+            <translation>Ce modèle n’a pas encore été téléchargé</translation>
+        </message>
+        <message>
+            <source>建模引擎安装完成</source>
+            <translation>Moteur CAO installé</translation>
+        </message>
+        <message>
+            <source>建模引擎未通过沙箱自检，请重新检测</source>
+            <translation>Le moteur CAO a échoué au test en bac à sable. Relancez la vérification.</translation>
+        </message>
+        <message>
+            <source>操作已取消</source>
+            <translation>Opération annulée</translation>
+        </message>
+        <message>
+            <source>无法创建本地模型目录</source>
+            <translation>Impossible de créer le dossier du modèle local</translation>
+        </message>
+        <message>
+            <source>本地推理服务已退出，请重新检测</source>
+            <translation>Le service d’inférence local s’est arrêté. Relancez la vérification.</translation>
+        </message>
+        <message>
+            <source>本地推理服务未就绪，请重新检测</source>
+            <translation>Le service d’inférence local n’est pas prêt. Relancez la vérification.</translation>
+        </message>
+        <message>
+            <source>本地模型已就绪</source>
+            <translation>Modèle local prêt</translation>
+        </message>
+        <message>
+            <source>本地模型目录正在使用或不可写</source>
+            <translation>Le dossier du modèle local est utilisé ou protégé en écriture</translation>
+        </message>
+        <message>
+            <source>正在使用已有的 Ollama 模型</source>
+            <translation>Utilisation d’un modèle Ollama existant</translation>
+        </message>
+        <message>
+            <source>正在检测本地模型…</source>
+            <translation>Vérification du modèle local…</translation>
+        </message>
+        <message>
+            <source>未知的本地组件</source>
+            <translation>Composant local inconnu</translation>
+        </message>
+        <message>
+            <source>本地组件正在使用，请稍后重试</source>
+            <translation>Composants locaux occupés. Réessayez plus tard.</translation>
+        </message>
+        <message>
+            <source>请检查 TripoSR 安装路径</source>
+            <translation>Vérifiez le chemin d’installation de TripoSR.</translation>
+        </message>
+    </context>
+    <context>
+        <name>OllamaAdapter</name>
+        <message>
+            <source>本地模型未能返回完整结果，请缩短请求后重试</source>
+            <translation>Réponse locale incomplète. Raccourcissez la demande et réessayez.</translation>
+        </message>
+        <message>
+            <source>本地模型返回的建模代码无效，请重试</source>
+            <translation>Le modèle local a renvoyé un code CAO incorrect. Réessayez.</translation>
+        </message>
+        <message>
+            <source>本地模型返回的工具参数无效</source>
+            <translation>Le modèle local a renvoyé des paramètres d’outil invalides.</translation>
+        </message>
+    </context>
+    <context>
+        <name>AiEngineDialog</name>
+        <message>
+            <source>下载并安装</source>
+            <translation>Télécharger et installer</translation>
+        </message>
+        <message>
+            <source>下载并校验后将自动继续本次操作。</source>
+            <translation>L’action reprendra après téléchargement et vérification.</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>Annuler</translation>
+        </message>
+        <message>
+            <source>图片重建需要 Python、TripoSR 和模型权重（约 2.3 GB）。图片仅在本机处理。</source>
+            <translation>La reconstruction nécessite Python, TripoSR et les poids du modèle (environ 2,3 Go). Les images restent sur cet appareil.</translation>
+        </message>
+        <message>
+            <source>安装建模组件</source>
+            <translation>Installer les composants de modélisation</translation>
+        </message>
+        <message>
+            <source>精密建模需要 Python 和 build123d（约 600 MB）。</source>
+            <translation>La modélisation de précision nécessite Python et build123d (environ 600 Mo).</translation>
+        </message>
+        <message>
+            <source>造型需要 Node.js、Three.js 和 Manifold3D（约 220 MB）。</source>
+            <translation>La création de formes nécessite Node.js, Three.js et Manifold3D (environ 220 Mo).</translation>
+        </message>
+    </context>
 </TS>
 

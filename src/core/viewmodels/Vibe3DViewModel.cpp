@@ -49,7 +49,7 @@ Vibe3DViewModel::Vibe3DViewModel(ProjectService *p, EditorViewModel *e, SliceSer
 void Vibe3DViewModel::configure(NativeAiAgentRuntime::Config cfg)
 {
   if (cfg.apiKey == config_.apiKey && cfg.baseUrl == config_.baseUrl && cfg.model == config_.model &&
-      cfg.protocol == config_.protocol && !config_.systemPrompt.isEmpty()) return;
+      cfg.protocol == config_.protocol && cfg.localOllama == config_.localOllama && !config_.systemPrompt.isEmpty()) return;
   if (busy_) cancel();
   emit configurationChanged();
   cfg.systemPrompt = QStringLiteral(
@@ -108,6 +108,22 @@ bool Vibe3DViewModel::requireSurface()
 void Vibe3DViewModel::open()
 {
   close();
+  beginEditor();
+}
+
+bool Vibe3DViewModel::openFromChat(const QString &mode, const QString &prompt)
+{
+  if (sessionOpen_ || busy_) return false;
+  close();
+  chatMode_ = mode;
+  chatPrompt_ = prompt;
+  beginEditor();
+  if (names_.isEmpty()) { close(); return false; }
+  return true;
+}
+
+void Vibe3DViewModel::beginEditor()
+{
   const int obj = editor_->selectedSourceObjectIndex();
   sourceObject_ = obj;
   sourceVolume_ = editor_->selectedVolumeIndex();
@@ -123,6 +139,8 @@ void Vibe3DViewModel::open()
     fail(tr("请选择未涂装的普通实体。"));
   else
     select(volumes_.size() == 1 ? 0 : int(volumes_.indexOf(editor_->selectedVolumeIndex())));
+  if (names_.isEmpty() && !chatMode_.isEmpty()) return;
+  sessionOpen_ = true;
   emit requested();
 }
 
@@ -216,6 +234,9 @@ void Vibe3DViewModel::cancel()
 
 void Vibe3DViewModel::close()
 {
+  sessionOpen_ = false;
+  chatMode_.clear();
+  chatPrompt_.clear();
   review_.reset();
   drafts_.clear();
   orbiting_ = false;

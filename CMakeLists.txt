@@ -687,6 +687,12 @@ endif()
         src/core/ai/AiCliAdapter.cpp
         src/core/ai/McpHttpServer.h
         src/core/ai/McpHttpServer.cpp
+        src/core/ai/OllamaAdapter.h
+        src/core/ai/OllamaAdapter.cpp
+        src/core/viewmodels/LocalAiViewModel.h
+        src/core/viewmodels/LocalAiViewModel.cpp
+        src/core/ai/LocalAiStore.h
+        src/core/ai/LocalAiStore.cpp
         src/core/ai/NativeAiAgentRuntime.h
         src/core/ai/NativeAiAgentRuntime.cpp
         src/core/ai/AiSseParsers.h
@@ -898,8 +904,10 @@ endif()
             MACOSX_BUNDLE_ICON_FILE "EmberSlice.icns"
             MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/resources/branding/Info.plist.in"
         )
-        target_sources(OWzxSlicer PRIVATE "${OWZX_APP_ICON}" scripts/cad/vibe_reconstruct.py)
-        set_source_files_properties(scripts/cad/vibe_reconstruct.py PROPERTIES
+        set(owzx_cad_assets scripts/cad/vibe_reconstruct.py scripts/cad/setup_vibe_reconstruction.py
+            scripts/cad/triposr-requirements.txt scripts/cad/run_build123d_sandbox.py scripts/cad/run_threejs_sandbox.mjs)
+        target_sources(OWzxSlicer PRIVATE "${OWZX_APP_ICON}" ${owzx_cad_assets})
+        set_source_files_properties(${owzx_cad_assets} PROPERTIES
             MACOSX_PACKAGE_LOCATION "Resources/scripts/cad")
         set_source_files_properties("${OWZX_APP_ICON}" PROPERTIES
             MACOSX_PACKAGE_LOCATION "Resources")
@@ -1452,6 +1460,21 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME AiToolSafetyTests COMMAND AiToolSafetyTests)
     set_tests_properties(AiToolSafetyTests PROPERTIES
+        ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
+        TIMEOUT 300
+    )
+
+    qt_add_executable(LocalAiTests tests/LocalAiTests.cpp)
+    target_link_libraries(LocalAiTests PRIVATE owzx_app_core
+        Qt6::Concurrent Qt6::Network Qt6::Test
+    )
+    if(MSVC)
+        target_link_options(LocalAiTests PRIVATE /FORCE:MULTIPLE)
+    else()
+        target_link_options(LocalAiTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+    endif()
+    add_test(NAME LocalAiTests COMMAND LocalAiTests)
+    set_tests_properties(LocalAiTests PROPERTIES
         ENVIRONMENT "PATH=${_qt6_bin_dir}${_owzx_path_sep}${_owzx_inherited_path}"
         TIMEOUT 300
     )

@@ -85,8 +85,10 @@ qt_add_qml_module(owzx_qml
         panels/MixedFilamentSection.qml
         panels/DockableSidebar.qml
         panels/ChatSidebar.qml
+        panels/LocalModelSettings.qml
         panels/vibe/VibeStage.qml
         panels/vibe/VibeTools.qml
+        dialogs/AiEngineDialog.qml
         dialogs/Vibe3DDialog.qml
         # AI chat transcript cards: ChatSidebar delegates each row through a
         # DelegateChooser on the "kind" role, instantiating exactly one of

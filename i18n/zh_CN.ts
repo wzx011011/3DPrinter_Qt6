@@ -1671,6 +1671,10 @@
             <source>未能打开 G-code 预览，请检查文件和当前工程后重试</source>
             <translation>未能打开 G-code 预览，请检查文件和当前工程后重试</translation>
         </message>
+        <message>
+            <source>本地 MCP 控制服务端口被占用（外部客户端暂不可连，内置 AI 助手仍可正常使用）</source>
+            <translation>本地 MCP 控制服务端口被占用（外部客户端暂不可连，内置 AI 助手仍可正常使用）</translation>
+        </message>
     </context>
     <context>
         <name>BedShapeDialog</name>
@@ -3517,6 +3521,58 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <message>
             <source>取消</source>
             <translation>取消</translation>
+        </message>
+        <message>
+            <source>做一个外径 40 mm、内径 16 mm、厚 4 mm 的垫圈，内径可调。</source>
+            <translation>做一个外径 40 mm、内径 16 mm、厚 4 mm 的垫圈，内径可调。</translation>
+        </message>
+        <message>
+            <source>参数化建模</source>
+            <translation>参数化建模</translation>
+        </message>
+        <message>
+            <source>如何减少 PLA 打印时的拉丝？</source>
+            <translation>如何减少 PLA 打印时的拉丝？</translation>
+        </message>
+        <message>
+            <source>描述零件和尺寸。本地模型生成的代码会在 CAD 沙箱中运行。</source>
+            <translation>描述零件和尺寸。本地模型生成的代码会在 CAD 沙箱中运行。</translation>
+        </message>
+        <message>
+            <source>本地对话</source>
+            <translation>本地对话</translation>
+        </message>
+        <message>
+            <source>本地对话只回答文字问题。要生成零件，请选择参数化建模。</source>
+            <translation>本地对话只回答文字问题。要生成零件，请选择参数化建模。</translation>
+        </message>
+        <message>
+            <source>本地模型任务</source>
+            <translation>本地模型任务</translation>
+        </message>
+        <message>
+            <source>本地模型尚未就绪</source>
+            <translation>本地模型尚未就绪</translation>
+        </message>
+        <message>
+            <source>设置</source>
+            <translation>设置</translation>
+        </message>
+        <message>
+            <source>下载 %1</source>
+            <translation>下载 %1</translation>
+        </message>
+        <message>
+            <source>取消下载</source>
+            <translation>取消下载</translation>
+        </message>
+        <message>
+            <source>可直接提问、建模、编辑或切片。本地助手执行修改前会请你确认。</source>
+            <translation>可直接提问、建模、编辑或切片。本地助手执行修改前会请你确认。</translation>
+        </message>
+        <message>
+            <source>本地助手</source>
+            <translation>本地助手</translation>
         </message>
     </context>
     <context>
@@ -10635,6 +10691,18 @@ This permanently removes the plugin folder.</source>
         <source>设备后端</source>
         <translation>设备后端</translation>
     </message>
+        <message>
+            <source>云端或自定义服务</source>
+            <translation>云端或自定义服务</translation>
+        </message>
+        <message>
+            <source>本地模型（按需下载）</source>
+            <translation>本地模型（按需下载）</translation>
+        </message>
+        <message>
+            <source>模型来源</source>
+            <translation>模型来源</translation>
+        </message>
 </context>
     <context>
         <name>PrepareContextMenus</name>
@@ -20556,6 +20624,10 @@ EmberSlice 支持空气净化和排气风扇控制。</translation>
         <source>帮我建一个 2×1 Gridfinity 风格桌面收纳盒，总高 35 mm、带可调隔板与圆角内壁</source>
         <translation>帮我建一个 2×1 Gridfinity 风格桌面收纳盒，总高 35 mm、带可调隔板与圆角内壁</translation>
     </message>
+        <message>
+            <source>AI 助手已就绪（%1）</source>
+            <translation>AI 助手已就绪（%1）</translation>
+        </message>
 </context>
     <context>
         <name>PrimitiveSizeDialog</name>
@@ -20958,6 +21030,10 @@ EmberSlice将自动限制加速度，以确保不超过打印机的速度限制�
             <source>第 %1/%2 步</source>
             <translation>第 %1/%2 步</translation>
         </message>
+        <message>
+            <source>最终模型</source>
+            <translation>最终模型</translation>
+        </message>
     </context>
     <context>
         <name>OWzx::NativeAiAgentRuntime</name>
@@ -20996,6 +21072,18 @@ EmberSlice将自动限制加速度，以确保不超过打印机的速度限制�
             <message>
             <source>正在调用本机 CLI...</source>
             <translation>正在调用本机 CLI...</translation>
+        </message>
+        <message>
+            <source>本地建模失败：%1</source>
+            <translation>本地建模失败：%1</translation>
+        </message>
+        <message>
+            <source>正在本机推理…</source>
+            <translation>正在本机推理…</translation>
+        </message>
+        <message>
+            <source>正在本机生成建模代码…</source>
+            <translation>正在本机生成建模代码…</translation>
         </message>
 </context>
 <context>
@@ -21038,6 +21126,10 @@ EmberSlice将自动限制加速度，以确保不超过打印机的速度限制�
 </context>
     <context>
         <name>OWzx::Vibe3DViewModel</name>
+        <message>
+            <source>目标部件已改变</source>
+            <translation>目标部件已改变</translation>
+        </message>
         <message>
             <source>新版本尚未评审。</source>
             <translation>新版本尚未评审。</translation>
@@ -21109,6 +21201,10 @@ EmberSlice将自动限制加速度，以确保不超过打印机的速度限制�
 </context>
     <context>
         <name>Vibe3DDialog</name>
+        <message>
+            <source>选择图片后可下载并安装 TripoSR。</source>
+            <translation>选择图片后可下载并安装 TripoSR。</translation>
+        </message>
         <message>
             <source>使用 Max 推理</source>
             <translation>使用 Max 推理</translation>
@@ -21669,6 +21765,18 @@ EmberSlice将自动限制加速度，以确保不超过打印机的速度限制�
         <message>
             <source>修改偏好设置</source>
             <translation>修改偏好设置</translation>
+        </message>
+        <message>
+            <source>参数化建模</source>
+            <translation>参数化建模</translation>
+        </message>
+        <message>
+            <source>更新建模参数</source>
+            <translation>更新建模参数</translation>
+        </message>
+        <message>
+            <source>查看参数化信息</source>
+            <translation>查看参数化信息</translation>
         </message>
     </context>
     <context>
@@ -22261,5 +22369,248 @@ EmberSlice将自动限制加速度，以确保不超过打印机的速度限制�
         <translation>Vibe 3D</translation>
     </message>
 </context>
+    <context>
+        <name>LocalAiStore</name>
+        <message>
+            <source>安装超时</source>
+            <translation>安装超时</translation>
+        </message>
+        <message>
+            <source>文件校验失败，请重新下载</source>
+            <translation>文件校验失败，请重新下载</translation>
+        </message>
+        <message>
+            <source>无法安装本地组件，请检查网络和可用空间</source>
+            <translation>无法安装本地组件，请检查网络和可用空间</translation>
+        </message>
+        <message>
+            <source>无法移除本地文件</source>
+            <translation>无法移除本地文件</translation>
+        </message>
+        <message>
+            <source>服务器返回的文件范围不正确</source>
+            <translation>服务器返回的文件范围不正确</translation>
+        </message>
+        <message>
+            <source>未知的本地模型</source>
+            <translation>未知的本地模型</translation>
+        </message>
+        <message>
+            <source>正在下载 CAD 安装工具…</source>
+            <translation>正在下载 CAD 安装工具…</translation>
+        </message>
+        <message>
+            <source>正在下载 Ollama…</source>
+            <translation>正在下载 Ollama…</translation>
+        </message>
+        <message>
+            <source>正在下载模型…</source>
+            <translation>正在下载模型…</translation>
+        </message>
+        <message>
+            <source>正在安装建模引擎…</source>
+            <translation>正在安装建模引擎…</translation>
+        </message>
+        <message>
+            <source>正在校验文件…</source>
+            <translation>正在校验文件…</translation>
+        </message>
+        <message>
+            <source>磁盘可用空间不足</source>
+            <translation>磁盘可用空间不足</translation>
+        </message>
+        <message>
+            <source>请先安装 Ollama</source>
+            <translation>请先安装 Ollama</translation>
+        </message>
+        <message>
+            <source>请先安装 build123d</source>
+            <translation>请先安装 build123d</translation>
+        </message>
+        <message>
+            <source>请先安装 uv</source>
+            <translation>请先安装 uv</translation>
+        </message>
+        <message>
+            <source>正在安装 Node.js、Three.js 和 Manifold3D…</source>
+            <translation>正在安装 Node.js、Three.js 和 Manifold3D…</translation>
+        </message>
+        <message>
+            <source>正在安装 TripoSR 和模型权重…</source>
+            <translation>正在安装 TripoSR 和模型权重…</translation>
+        </message>
+    </context>
+    <context>
+        <name>LocalModelSettings</name>
+        <message>
+            <source>下载模型</source>
+            <translation>下载模型</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>启用 AI 助手后可检测和下载模型</source>
+            <translation>启用 AI 助手后可检测和下载模型</translation>
+        </message>
+        <message>
+            <source>安装建模引擎</source>
+            <translation>安装建模引擎</translation>
+        </message>
+        <message>
+            <source>建模需另装 Python 和 build123d（约占 600 MB）。仅对话可跳过。</source>
+            <translation>建模需另装 Python 和 build123d（约占 600 MB）。仅对话可跳过。</translation>
+        </message>
+        <message>
+            <source>无需密钥。下载后在本机运行，切换服务会清空对话。7B 更适合建模，1.5B 更省空间。</source>
+            <translation>无需密钥。下载后在本机运行，切换服务会清空对话。7B 更适合建模，1.5B 更省空间。</translation>
+        </message>
+        <message>
+            <source>本地建模引擎已就绪</source>
+            <translation>本地建模引擎已就绪</translation>
+        </message>
+        <message>
+            <source>本地模型</source>
+            <translation>本地模型</translation>
+        </message>
+        <message>
+            <source>正在安装建模引擎…</source>
+            <translation>正在安装建模引擎…</translation>
+        </message>
+        <message>
+            <source>正在检测建模引擎…</source>
+            <translation>正在检测建模引擎…</translation>
+        </message>
+        <message>
+            <source>移除模型</source>
+            <translation>移除模型</translation>
+        </message>
+        <message>
+            <source>移除烬切下载的 %1 文件？此操作立即生效。</source>
+            <translation>移除烬切下载的 %1 文件？此操作立即生效。</translation>
+        </message>
+        <message>
+            <source>继续下载</source>
+            <translation>继续下载</translation>
+        </message>
+        <message>
+            <source>重新检测</source>
+            <translation>重新检测</translation>
+        </message>
+        <message>
+            <source>首次使用还需下载 Ollama（约 195 MB，安装后约占 600 MB）。</source>
+            <translation>首次使用还需下载 Ollama（约 195 MB，安装后约占 600 MB）。</translation>
+        </message>
+    </context>
+    <context>
+        <name>OWzx::LocalAiViewModel</name>
+        <message>
+            <source>下载尚未完成，可继续下载</source>
+            <translation>下载尚未完成，可继续下载</translation>
+        </message>
+        <message>
+            <source>尚未下载此模型</source>
+            <translation>尚未下载此模型</translation>
+        </message>
+        <message>
+            <source>建模引擎安装完成</source>
+            <translation>建模引擎安装完成</translation>
+        </message>
+        <message>
+            <source>建模引擎未通过沙箱自检，请重新检测</source>
+            <translation>建模引擎未通过沙箱自检，请重新检测</translation>
+        </message>
+        <message>
+            <source>操作已取消</source>
+            <translation>操作已取消</translation>
+        </message>
+        <message>
+            <source>无法创建本地模型目录</source>
+            <translation>无法创建本地模型目录</translation>
+        </message>
+        <message>
+            <source>本地推理服务已退出，请重新检测</source>
+            <translation>本地推理服务已退出，请重新检测</translation>
+        </message>
+        <message>
+            <source>本地推理服务未就绪，请重新检测</source>
+            <translation>本地推理服务未就绪，请重新检测</translation>
+        </message>
+        <message>
+            <source>本地模型已就绪</source>
+            <translation>本地模型已就绪</translation>
+        </message>
+        <message>
+            <source>本地模型目录正在使用或不可写</source>
+            <translation>本地模型目录正在使用或不可写</translation>
+        </message>
+        <message>
+            <source>正在使用已有的 Ollama 模型</source>
+            <translation>正在使用已有的 Ollama 模型</translation>
+        </message>
+        <message>
+            <source>正在检测本地模型…</source>
+            <translation>正在检测本地模型…</translation>
+        </message>
+        <message>
+            <source>未知的本地组件</source>
+            <translation>未知的本地组件</translation>
+        </message>
+        <message>
+            <source>本地组件正在使用，请稍后重试</source>
+            <translation>本地组件正在使用，请稍后重试</translation>
+        </message>
+        <message>
+            <source>请检查 TripoSR 安装路径</source>
+            <translation>请检查 TripoSR 安装路径</translation>
+        </message>
+    </context>
+    <context>
+        <name>OllamaAdapter</name>
+        <message>
+            <source>本地模型未能返回完整结果，请缩短请求后重试</source>
+            <translation>本地模型未能返回完整结果，请缩短请求后重试</translation>
+        </message>
+        <message>
+            <source>本地模型返回的建模代码无效，请重试</source>
+            <translation>本地模型返回的建模代码无效，请重试</translation>
+        </message>
+        <message>
+            <source>本地模型返回的工具参数无效</source>
+            <translation>本地模型返回的工具参数无效</translation>
+        </message>
+    </context>
+    <context>
+        <name>AiEngineDialog</name>
+        <message>
+            <source>下载并安装</source>
+            <translation>下载并安装</translation>
+        </message>
+        <message>
+            <source>下载并校验后将自动继续本次操作。</source>
+            <translation>下载并校验后将自动继续本次操作。</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>图片重建需要 Python、TripoSR 和模型权重（约 2.3 GB）。图片仅在本机处理。</source>
+            <translation>图片重建需要 Python、TripoSR 和模型权重（约 2.3 GB）。图片仅在本机处理。</translation>
+        </message>
+        <message>
+            <source>安装建模组件</source>
+            <translation>安装建模组件</translation>
+        </message>
+        <message>
+            <source>精密建模需要 Python 和 build123d（约 600 MB）。</source>
+            <translation>精密建模需要 Python 和 build123d（约 600 MB）。</translation>
+        </message>
+        <message>
+            <source>造型需要 Node.js、Three.js 和 Manifold3D（约 220 MB）。</source>
+            <translation>造型需要 Node.js、Three.js 和 Manifold3D（约 220 MB）。</translation>
+        </message>
+    </context>
 </TS>
 

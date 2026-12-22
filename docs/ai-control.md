@@ -4,6 +4,39 @@
 > `.codex/rules/source-truth-migration.md` 要求的"显式记录为 OWzx-only 决策"。
 > 架构演进（2026-12-01，Phase F）：已全面升级为**纯 C++ 进程内原生 AI 运行时（`NativeAiAgentRuntime`）+ 纯原生 QtQuick 聊天侧栏（`ChatSidebar.qml`）**，彻底退役了原 Python/Claude-Agent-SDK sidecar（~350MB）与 `WebEngineView`/`QWebChannel` 聊天页；支持 Anthropic 兼容端点（智谱 GLM / Claude）与 OpenAI 兼容端点，零外部运行时依赖。外部 MCP 客户端（Claude Code / Cursor）仍可通过本地 `McpHttpServer` 复用同一套工具注册表。
 
+## 模型来源与首次使用
+
+「偏好设置 → AI 助手」默认关闭。启用后在「模型来源」选择服务，保存偏好后下次启动沿用该选择。
+
+- **云端或自定义服务**。选择服务商预设或指定兼容协议，填写端点、模型名和自己的 API Key。也可以继续使用原有的本机 CLI 或自行维护的 HTTP 服务。云端选项不会触发本地模型下载。
+- **本地模型（按需下载）**。Apple 芯片 Mac 可选择 Qwen2.5-Coder 1.5B（约 986 MB）或 7B（约 4.68 GB）。进入此模式先检查本机已有文件和 Ollama 服务，只有点击下载才会获取模型。缺少运行组件时，另需下载约 195 MB 的 Ollama，安装后约占 600 MB。下载中可取消，下次可继续。点击「移除模型」并确认后会立即删除烬切管理的该型号文件或下载片段，保留其他型号、运行组件、CAD 依赖和已有 Ollama 的文件。下载和移除独立于偏好设置的保存和取消。
+- **本地助手**。默认可提问、调用工具、建模、调整场景和切片。读取工程信息无需确认，修改前会显示确认卡。Qwen2.5-Coder 只接收文字，不支持看图标关节、视觉评审或照片排障。使用本地模型时没有云端回退，切换来源会清空当前会话并取消旧请求。原先配置的云端地址、密钥和模型名会保留。
+- **参数化建模**。推荐选择 7B。可直接在本地助手输入建模要求，或选择专用「参数化建模」模式生成精密零件。首次缺少环境时可确认下载 Python 与 build123d，安装后约占 600 MB。安装过程中需要额外的临时空间，完成后 uv 释放临时缓存。专用模式每次使用当前描述，请输入完整零件尺寸。生成后用参数滑块调整尺寸，切片前复核几何和打印方向。若只需对话，可跳过引擎安装。
+
+### 从聊天框开始操作
+
+| 在聊天框输入 | 后续操作 |
+|---|---|
+| 做一个外径 40 mm、内径 16 mm、厚 4 mm 的垫圈 | 查看几何与尺寸，按需确认放置 |
+| 将选中的模型绕 Z 轴旋转 30 度，然后切片 | 核对目标并查看切片预览 |
+| 让这个手办抬起左手 | 选中普通实体，进入手臂姿态，标出关节并预览 |
+| 把圈内表面凸起 1 毫米 | 在局部重塑中圈选目标，生成预览 |
+| 把手里的剑换成扇子 | 选择部件或圈选替换范围，生成预览 |
+| 用一张照片重建这个配件 | 选择本机 PNG 或 JPEG，核对重建形状 |
+
+聊天工具 `open_vibe_editor` 只打开选中普通网格的编辑器，带入操作模式与描述。每次进入默认关闭分享视图，修改在点击「应用」后生效。识别结果取决于模型，若模型选错任务，请取消并补充描述。已有参数化对象可直接要求修改参数。
+
+Apple 芯片 Mac 会检查所需引擎。缺少组件时会显示内容和预计占用，点击「下载并安装」后在后台准备，成功后继续当前任务。取消或切换目标会阻止旧任务落入新工程。云端和本地建模共用此流程。Windows 仍禁用 CAD 脚本执行。
+
+### 本地文件与实现约束
+
+- `LocalAiStore` 把模型下载到 `QStandardPaths::AppLocalDataLocation/local-ai/models-<tag>`。模型清单固定为 [Ollama 1.5B](https://registry.ollama.ai/v2/library/qwen2.5-coder/manifests/1.5b) 和 [7B](https://registry.ollama.ai/v2/library/qwen2.5-coder/manifests/7b) 的已审版本。分段请求保持连续前缀，续传会重新计算已有内容的摘要。每层 SHA-256 匹配后才提交清单。应用代码只含清单及校验信息，模型文件和可选工具均不进入应用包或 Git。
+- `LocalAiViewModel` 仅复用本机 `127.0.0.1:11434` 中名称与清单摘要均匹配、没有远端标识的模型。私有实例使用独立回环端口、模型目录及 `OLLAMA_NO_CLOUD=1`。切换或退出仅终止应用启动的服务。缺少本机命令时，Mac 从官方发布页下载 [Ollama 0.40.25](https://github.com/ollama/ollama/releases/tag/v0.40.25)。Apple 芯片 Mac 安装 CAD 引擎时如无 uv，会下载 [uv 0.13.8](https://github.com/astral-sh/uv/releases/tag/0.13.8)。这两个归档均按预置长度和 SHA-256 校验。
+- Python 3.12 独立解释器与 build123d 0.14.0 环境由 uv 安装在 `local-ai/python` 和 `local-ai/cad`。已有 CAD 配置先做实测。沙箱自检构造临时小立方体，不写入工程。显式 `OWZX_CAD_PYTHON` 仍优先，若该路径指向无法在沙箱内启动的系统包装器，请调整此环境变量后重新检测。
+- `NativeAiAgentRuntime` 通过回环地址的 [Ollama chat API](https://docs.ollama.com/api/chat) 发送本地请求，不传云端凭据，不走代理或跟随重定向。本地助手先从已注册工具名或文本回复中选择，再按对应工具的参数结构生成和校验输入。执行与确认复用应用工具注册表。专用参数化建模模式只接受名称和脚本组成的[结构化结果](https://docs.ollama.com/capabilities/structured-outputs)，由 `cad_build_parametric` 走已有工具策略和进程隔离。专用模式不会调用其他工具。
+- `local-ai/three` 包含 Node.js 24.14.0、Three.js 0.187.0 和 Manifold3D 4.0.0。应用核对下载大小和 SHA-256，解包后运行模块自检。图片重建使用[独立 TripoSR 环境](vibe-reconstruction.md)，不需要向聊天模型上传图片。
+- 默认 CTest 的 `LocalAiTests` 使用临时目录和回环服务覆盖下载、取消、校验、凭据和协议。真实网络与推理测试需显式设置 `OWZX_LOCAL_AI_TEST_DIR` 为专用绝对路径。设置 `OWZX_LOCAL_AI_TEST_MODEL=qwen2.5-coder:7b` 运行 `LocalAiTests transfer` 可下载大模型，另设 `OWZX_LOCAL_AI_TEST_CAD=1` 可安装建模环境。在同一专用目录下运行离屏 `QmlInteractiveUiTests optionalLocalAiAndCloud` 可验证真实生成、几何、对话和切换。设置 `OWZX_LOCAL_AI_TEST_EN=1` 可验证英语请求。没有这些变量时测试不下载模型。
+
 ## Vibe 3D 创作模式
 
 在准备页选中一个对象，右键对象或部件，选择 **Vibe 3D**。启用 AI 助手后，也可从侧栏标题区进入。普通聊天不会自动替换部件。工作区有正面、轴测、顶部和右侧四个对比视角。编辑时按住右键拖动可旋转到任意水平方向，俯仰限制在 ±85°。旋转在后台渲染，画面与深度一同更新。绿色标出目标，切换部件会清除当前草稿。离线编辑无需启用 AI。
@@ -28,7 +61,7 @@
 
 也可在 **圈选替换** 下描述要移除和保留的部位。例如“只取右上方夹爪，从细腕中部切开，保留下方持剑的手臂”。勾选 **允许发送模型视图**，点击 **AI 识别部件**。模型提供目标点、保护点和一至两条截线，本机用深度、截面和网格连通性确定实际部件。切换固定视角查看金色区域，核对后再载入或生成配件。若选区有误，清除选区后重新描述。识别本身不修改工程。多处粘连、遮挡和不明确的截面可能使识别失败。
 
-安装[本地 TripoSR 运行环境](vibe-reconstruction.md)后可使用白底或透明背景的配件图片重建。模型在本机预测形状，以原件最长边确定比例。单图的背面和尺寸细节需要人工核对。运行环境和模型权重单独安装。
+选择白底或透明背景的配件图片后，首次使用可按提示安装[本地 TripoSR 运行环境](vibe-reconstruction.md)。模型在本机预测形状，以原件最长边确定比例。单图的背面和尺寸细节需要人工核对。运行环境和模型权重单独安装。
 
 ### 手臂姿态
 
@@ -89,7 +122,7 @@ McpHttpServer（src/core/ai/，127.0.0.1 Bearer Token）──▶ 复用同一 A
 
 ## 工具面（AppToolRegistry）
 
-外部客户端的连接步骤与工具权限见 [Agent 接入指南](../AGENT_QUICKSTART.md)。
+外部客户端的连接步骤与工具权限见 [MCP 接入指南](mcp-quickstart.md)。
 
 v3（2026-11-15）把 UI 全功能面桥接进工具面；目标：UI 能做的 AI 都能做。
 全部为现有 ViewModel/Service API 薄包装（无新业务逻辑），变更一律走
@@ -318,16 +351,16 @@ chip + 菜单，`aiThinkingModeButton`），发送时生效并保持到更改为
   门控、max_tokens 分档与 AiViewModel 字符串面（"auto"/"deep"/"fast"，未知
   值回退 auto）。
 
-## 零外部组件部署（已退役 ai_sidecar）
+## 聊天控制层部署（已退役 ai_sidecar）
 
-Phase F（2026-12-01）起，AI 引擎完全内置于主程序 C++ 核心中：
+Phase F（2026-12-01）起，聊天控制层内置于主程序 C++ 核心中。本地推理与 CAD 环境可按需安装。
 - 不再需要打包或分发 `ai_sidecar/`（节省 ~350MB Python + Node/SDK 运行时体积）；
 - 聊天侧栏改为纯原生 QtQuick，不再拉起 Chromium/WebEngine 进程树；
 - 原 `AiAgentService`、`AiChatBridge`、`tools/ai_sidecar/`、`src/qml_gui/web/chat/` 与 `scripts/package_ai_sidecar.ps1` 已彻底删除，并由 `QmlUiAuditTests::architectureBoundaryGuards()` 永久防回归。
 
 ## 启用与验收
 
-1. 在偏好设置的 AI 助手页打开开关。远程服务需填写 API Key，本地服务请填写实际的端点和模型名。
+1. 在偏好设置的 AI 助手页打开开关。远程服务需填写 API Key，自管服务请填写实际的端点和模型名，按需下载的本地模型自动配置端点。
 2. 点击顶栏 AI 或右侧标签。缺少密钥时可从引导卡进入设置，关闭设置返回助手，按 Esc 收起侧栏。
 3. 自动化回归（`AppToolTests` + `QmlSmokeTests`）：
    - Anthropic / OpenAI SSE 分片流式解析与 tool_use 拼接；

@@ -1325,6 +1325,7 @@ CxDialog {
 
                     Text {
                         Layout.fillWidth: true
+                        visible: !root.settingsVm.aiLocal
                         text: qsTr("可连接兼容 Anthropic 或 OpenAI 的服务，也可使用本机 CLI。聊天助手会在执行破坏性操作前请你确认。")
                         color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
@@ -1343,9 +1344,34 @@ CxDialog {
                         }
                     }
 
+                    RowLayout {
+                        spacing: 16
+                        Text {
+                            text: qsTr("模型来源")
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontSizeMD
+                            Layout.preferredWidth: 180
+                        }
+                        CxComboBox {
+                            objectName: "aiSourceCombo"
+                            Accessible.name: qsTr("模型来源")
+                            Layout.preferredWidth: 320
+                            model: [qsTr("云端或自定义服务"), qsTr("本地模型（按需下载）")]
+                            // Retranslation replaces the list and resets ComboBox to its first entry.
+                            currentIndex: model.length > 1 && root.settingsVm.aiLocal ? 1 : 0
+                            onActivated: idx => root.settingsVm.setAiLocal(idx === 1)
+                        }
+                    }
+
+                    LocalModelSettings {
+                        settingsVm: root.settingsVm
+                        visible: root.settingsVm.aiLocal
+                    }
+
                     // Protocol (transport) selector: HTTP endpoints or the
                     // locally installed, user-authenticated official CLIs.
                     RowLayout {
+                        visible: !root.settingsVm.aiLocal
                         spacing: 16
                         Text { text: qsTr("接入方式"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
                         CxComboBox {
@@ -1375,6 +1401,7 @@ CxDialog {
 
                     // Provider quick presets
                     RowLayout {
+                        visible: !root.settingsVm.aiLocal
                         spacing: 16
                         Text { text: qsTr("服务商快捷预设"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
                         CxComboBox {
@@ -1419,6 +1446,7 @@ CxDialog {
 
                     // Base URL (HTTP endpoint) / optional CLI executable path
                     RowLayout {
+                        visible: !root.settingsVm.aiLocal
                         spacing: 16
                         Text {
                             text: aiSection.cliMode ? qsTr("CLI 可执行文件路径") : qsTr("API 端点")
@@ -1440,7 +1468,7 @@ CxDialog {
                     Text {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 500
-                        visible: !aiSection.cliMode && !root.settingsVm.aiEndpointValid
+                        visible: !root.settingsVm.aiLocal && !aiSection.cliMode && !root.settingsVm.aiEndpointValid
                         text: qsTr("API 端点无效：请填写完整的服务地址（协议 + 主机，如 http://localhost:11434/v1）。修正前无法填写 API Key。")
                         color: Theme.statusError
                         font.pixelSize: Theme.fontSizeXS
@@ -1450,7 +1478,7 @@ CxDialog {
                     // API Key (HTTP only — CLI protocols use the logged-in local binary)
                     RowLayout {
                         spacing: 16
-                        visible: !aiSection.cliMode
+                        visible: !root.settingsVm.aiLocal && !aiSection.cliMode
                         Text { text: qsTr("API Key"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
                         CxTextField {
                             Layout.preferredWidth: 320
@@ -1465,14 +1493,14 @@ CxDialog {
                     }
                     Text {
                         Layout.fillWidth: true
-                        visible: !aiSection.cliMode
+                        visible: !root.settingsVm.aiLocal && !aiSection.cliMode
                         text: qsTr("密钥保存在本机，仅用于相同协议、主机和端口。切换服务会清空当前对话。")
                         color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                     }
                     Text {
                         Layout.fillWidth: true
-                        visible: aiSection.cliMode
+                        visible: !root.settingsVm.aiLocal && aiSection.cliMode
                         text: qsTr("本机官方 CLI 模式无需填写 API Key，将直接调用已登录的本机 CLI")
                         color: Theme.textSecondary; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
@@ -1480,6 +1508,7 @@ CxDialog {
 
                     // Model
                     RowLayout {
+                        visible: !root.settingsVm.aiLocal
                         spacing: 16
                         Text { text: qsTr("模型"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
                         CxTextField {
@@ -1517,6 +1546,7 @@ CxDialog {
 
                     RowLayout {
                         id: cadEnvRow
+                        visible: !root.settingsVm.aiLocal
                         spacing: 16
                         property var cadStatus: Backend && Backend.cadParametricService
                                                 ? Backend.cadParametricService.environmentStatus(false)
@@ -1561,6 +1591,7 @@ CxDialog {
                     }
                     Text {
                         Layout.fillWidth: true
+                        visible: !root.settingsVm.aiLocal
                         text: cadEnvRow.cadStatus.available
                               ? qsTr("AI 自主建模将通过隔离的 build123d (OpenCASCADE B-Rep) 沙箱生成水密 STL 与精确 STEP，并附带实时调参滑块与四视图自检。")
                               : qsTr("安装命令：%1").arg(String(cadEnvRow.cadStatus.installCommand || "uv venv ~/.cache/owzx-cad-venv && uv pip install build123d"))

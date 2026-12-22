@@ -1,4 +1,5 @@
 #include "core/viewmodels/Vibe3DViewModel.h"
+#include "core/viewmodels/LocalAiViewModel.h"
 #include "core/services/CadParametricService.h"
 #include "core/services/VibeReconstruction.h"
 #include "core/services/VibeSegmentation.h"
@@ -22,6 +23,22 @@ QString localPoint(const std::array<double, 3> &p)
 {
   return QStringLiteral("(%1,%2,%3)").arg(p[0],0,'g',9).arg(p[1],0,'g',9).arg(p[2],0,'g',9);
 }
+}
+
+void Vibe3DViewModel::setEngineSetup(LocalAiViewModel *setup)
+{
+  setup_ = setup;
+  connect(setup, &LocalAiViewModel::reconstructionChanged, this, &Vibe3DViewModel::reconstructionChanged);
+}
+
+void Vibe3DViewModel::withEngine(const QString &engine, std::function<void()> resume)
+{
+  if (!setup_) { resume(); return; }
+  setup_->ensureEngine(engine, [self = QPointer(this), ticket = generation_, resume](const QString &error) {
+    if (!self || ticket != self->generation_) return;
+    if (!error.isEmpty() || !self->current()) self->fail(error.isEmpty() ? tr("目标部件已改变") : error);
+    else resume();
+  });
 }
 
 void Vibe3DViewModel::beginDraft(int mode, Fit fit)
@@ -211,15 +228,17 @@ void Vibe3DViewModel::build()
     fail(tr("模型未返回有效的部件设计，请调整描述后重试。"));
     return;
   }
-  cad_->executeScriptAsync(script, name, {}, 0.005, 0.1, false, QStringLiteral("threejs"),
-    [guard = QPointer<Vibe3DViewModel>(this), ticket = generation_, name](const CadBuildResult &r) {
-      if (!guard || ticket != guard->generation_) return;
-      if (!r.ok || !guard->current()) {
-        guard->fail(r.error.isEmpty() ? tr("生成失败，请检查模型配置后重试。") : r.error);
-        return;
-      }
-      guard->render(r.stlPath, name, guard->pending_.fit);
-    }, false, pending_.fit == Fit::Original ? CadStlFrame::PartLocal : CadStlFrame::PrintBed);
+  withEngine("threejs", [this, script, name] {
+    cad_->executeScriptAsync(script, name, {}, 0.005, 0.1, false, QStringLiteral("threejs"),
+      [guard = QPointer<Vibe3DViewModel>(this), ticket = generation_, name](const CadBuildResult &r) {
+        if (!guard || ticket != guard->generation_) return;
+        if (!r.ok || !guard->current()) {
+          guard->fail(r.error.isEmpty() ? tr("生成失败，请检查模型配置后重试。") : r.error);
+          return;
+        }
+        guard->render(r.stlPath, name, guard->pending_.fit);
+      }, false, pending_.fit == Fit::Original ? CadStlFrame::PartLocal : CadStlFrame::PrintBed);
+  });
 }
 
 bool Vibe3DViewModel::reconstructionAvailable() const
@@ -258,24 +277,26 @@ void Vibe3DViewModel::localPart(const QUrl &file, int fit, bool segment, bool ne
   if (!neural) {
     render(info.absoluteFilePath(),info.completeBaseName(),Fit(fit));
   } else {
-    const auto map = segment ? maps_.at(mask_.view) : SurfaceView{};
-    runPreview([target=segment ? editTarget() : target_,map,mask=mask_,selection=semantic_,file=info.absoluteFilePath(),name=info.completeBaseName(),
-                fit=Fit(fit),segment,joint=contact_,token=cancelToken_] {
-      PartPreview result;
-      const auto extent = selection ? std::optional<double>(selection->extent) : segment ? segmentExtent(target,map,mask) :
-          std::optional<double>(target.selected.mesh->stats().size.maxCoeff());
-      if (!extent || !(*extent > 0)) {
-        result.error = tr("无法可靠识别选中的部件。");
-        return result;
-      }
-      QTemporaryDir out;
-      if (!out.isValid()) return result;
-      const auto stl = out.filePath(QStringLiteral("candidate.stl"));
-      result.error = reconstructPart(file,stl,*extent,token);
-      if (!result.error.isEmpty() || token->load()) return result;
-      if (segment && selection) return replaceSegment(target,*selection,stl,name,fit);
-      return segment ? replaceSegment(target,map,mask,stl,name,fit)
-                     : previewPart(target,stl,name,fit,joint);
+    withEngine("triposr", [this, info, segment, fit] {
+      const auto map = segment ? maps_.at(mask_.view) : SurfaceView{};
+      runPreview([target=segment ? editTarget() : target_,map,mask=mask_,selection=semantic_,file=info.absoluteFilePath(),name=info.completeBaseName(),
+                  fit=Fit(fit),segment,joint=contact_,token=cancelToken_] {
+        PartPreview result;
+        const auto extent = selection ? std::optional<double>(selection->extent) : segment ? segmentExtent(target,map,mask) :
+            std::optional<double>(target.selected.mesh->stats().size.maxCoeff());
+        if (!extent || !(*extent > 0)) {
+          result.error = tr("无法可靠识别选中的部件。");
+          return result;
+        }
+        QTemporaryDir out;
+        if (!out.isValid()) return result;
+        const auto stl = out.filePath(QStringLiteral("candidate.stl"));
+        result.error = reconstructPart(file,stl,*extent,token);
+        if (!result.error.isEmpty() || token->load()) return result;
+        if (segment && selection) return replaceSegment(target,*selection,stl,name,fit);
+        return segment ? replaceSegment(target,map,mask,stl,name,fit)
+                       : previewPart(target,stl,name,fit,joint);
+      });
     });
   }
   emit changed();

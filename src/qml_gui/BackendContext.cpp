@@ -67,7 +67,6 @@ quint64 BackendContext::presetsFingerprintOf() const
 #include "core/ai/NativeAiAgentRuntime.h"
 #include "core/services/CadParametricService.h"
 #include "core/services/ExportDestination.h"
-#include "core/services/doctor/SliceDoctorController.h"
 
 #include <QByteArray>
 #include <QGuiApplication>
@@ -553,22 +552,7 @@ BackendContext::BackendContext(QObject *parent)
             postError(tr("无法确认 %1 条 CAD 记录对应的对象。已保留模型，未恢复这些记录的参数。").arg(count), NotiWarning);
           });
   editorViewModel_->bindCadParametricService(cadParametricService_);
-  aiRegistry_ = new OWzx::AppToolRegistry(
-      projectService_, sliceService_, configViewModel_, editorViewModel_, this,
-      monitorViewModel_, previewViewModel_, settingsViewModel_, projectViewModel_,
-      calibrationViewModel_, homeViewModel_, amsMaterialsViewModel_, cadParametricService_);
-  aiMcp_ = new OWzx::McpHttpServer(aiRegistry_, this);
-  aiRuntime_ = new OWzx::NativeAiAgentRuntime(aiRegistry_, this);
-  aiViewModel_ = new AiViewModel(aiRuntime_, nullptr, this);
-  // 切片医生接线（切前体检 + 切后 G-code 审计，后台非阻塞，docs/ai-control.md）。
-  OWzx::SliceDoctorController::attach(sliceService_, projectService_,
-                                      configViewModel_, aiViewModel_, this);
-  connect(this, &BackendContext::languageChanged, aiViewModel_, &AiViewModel::suggestionPromptsChanged);
-  // Preferences drive start/stop; re-apply on every settings change so the
-  // sidebar reacts immediately to enable/key/model/port edits.
-  connect(settingsViewModel_, &SettingsViewModel::settingsChanged, this,
-          &BackendContext::applyAiSettings);
-  applyAiSettings();
+  initAiServices();
 
   // 初始化提示数据库（对齐上游 HintDatabase::init）
   initHintDatabase();

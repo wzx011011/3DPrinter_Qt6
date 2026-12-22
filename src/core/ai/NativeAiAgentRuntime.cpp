@@ -2,6 +2,7 @@
 
 #include "core/ai/AiCliAdapter.h"
 #include "core/ai/AiEndpoint.h"
+#include "core/ai/OllamaAdapter.h"
 #include "core/ai/AiSseParsers.h"
 #include "core/ai/AiSystemPrompt.h"
 #include "core/ai/AppToolRegistry.h"
@@ -10,11 +11,13 @@
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
 #include <QTimer>
 #include <QUuid>
+#include <algorithm>
 #include <utility>
 
 namespace OWzx
@@ -75,14 +78,15 @@ AppToolRegistry *NativeAiAgentRuntime::registry() const
 void NativeAiAgentRuntime::configure(const Config &config)
 {
   Config next = config;
-  next.apiKey = next.apiKey.trimmed();
+  next.apiKey = next.localOllama ? QString() : next.apiKey.trimmed();
+  if (next.localOllama) next.protocol = AiApiProtocol::OpenAi;
   next.baseUrl = next.baseUrl.trimmed();
   if (next.model.trimmed().isEmpty())
     next.model = QStringLiteral("glm-5.3-flash");
 
   if (next.apiKey == m_config.apiKey && next.baseUrl == m_config.baseUrl &&
       next.model == m_config.model && next.protocol == m_config.protocol &&
-      next.systemPrompt == m_config.systemPrompt)
+      next.systemPrompt == m_config.systemPrompt && next.localOllama == m_config.localOllama)
     return;
   const QString previousIdentity = backendIdentity();
   // Invalidate callbacks before any messages can enter the next session.
@@ -105,7 +109,8 @@ QString NativeAiAgentRuntime::backendIdentity() const
   if (isCliProtocol(m_config.protocol))
     return aiResolveCliExecutable(m_config.protocol, m_config.baseUrl).program;
   const QUrl url = resolvedEndpointUrl();
-  return url.isValid() ? url.toString(QUrl::FullyEncoded) : QString();
+  return url.isValid() ? url.toString(QUrl::FullyEncoded)
+      + (m_config.localOllama ? "/" + m_config.model : QString()) : QString();
 }
 
 bool NativeAiAgentRuntime::configured() const
@@ -142,6 +147,13 @@ QUrl NativeAiAgentRuntime::resolvedEndpointUrl() const
   QUrl url = aiEndpoint(m_config.baseUrl);
   if (!url.isValid())
     return {};
+
+  if (m_config.localOllama) {
+    if (url.scheme() != "http" || url.host() != "127.0.0.1" || url.port() < 1 ||
+        url.hasQuery() || !url.path().isEmpty()) return {};
+    url.setPath("/api/chat");
+    return url;
+  }
 
   // Append to the path only, preserving encoded path separators and query parameters.
   QString path = url.path(QUrl::FullyEncoded);
@@ -211,9 +223,14 @@ bool NativeAiAgentRuntime::sendMessage(const QString &text)
   return beginMessage(text, {});
 }
 
+bool NativeAiAgentRuntime::sendLocalCad(const QString &text)
+{
+  return m_config.localOllama && m_registry && beginMessage(text, {}, true);
+}
+
 bool NativeAiAgentRuntime::sendVisualMessage(const QString &text, const QList<VisualAttachment> &images)
 {
-  if (images.isEmpty() || isCliProtocol(resolvedProtocol()))
+  if (images.isEmpty() || m_config.localOllama || isCliProtocol(resolvedProtocol()))
     return false;
   for (const auto &image : images)
     if (image.base64Png.isEmpty())
@@ -221,7 +238,7 @@ bool NativeAiAgentRuntime::sendVisualMessage(const QString &text, const QList<Vi
   return beginMessage(text, images);
 }
 
-bool NativeAiAgentRuntime::beginMessage(const QString &text, const QList<VisualAttachment> &images)
+bool NativeAiAgentRuntime::beginMessage(const QString &text, const QList<VisualAttachment> &images, bool localCad)
 {
   const QString trimmed = text.trimmed();
   if (trimmed.isEmpty())
@@ -233,6 +250,8 @@ bool NativeAiAgentRuntime::beginMessage(const QString &text, const QList<VisualA
     return false;
   }
 
+  m_localTool.clear();
+  m_localCad = localCad;
   ConversationTurn userTurn;
   userTurn.role = QStringLiteral("user");
   userTurn.text = trimmed;
@@ -834,6 +853,37 @@ SseStreamCallbacks NativeAiAgentRuntime::streamCallbacksForToken(quint64 token)
   return callbacks;
 }
 
+QByteArray NativeAiAgentRuntime::localRequest() const
+{
+  QJsonArray messages;
+  if (m_registry && !m_localCad) {
+    // Bound history independently of the cloud transport. Omit rendered views,
+    // credentials, and large tool payloads from the local text-only context.
+    int remaining = 4300;
+    for (auto it = m_history.crbegin(); it != m_history.crend() && remaining > 0; ++it) {
+      QString content = it->text;
+      for (const auto &call : it->toolCalls)
+        content += call.name + " " + QString::fromUtf8(QJsonDocument(call.input).toJson(QJsonDocument::Compact)).left(500);
+      for (const auto &out : it->toolResults)
+        content += "Tool result " + out.toolName + ": " + out.contentJson.left(1400);
+      if (content.isEmpty()) continue;
+      content.truncate(remaining);
+      remaining -= content.size();
+      messages.prepend(QJsonObject{{"role", it->role == "assistant" ? "assistant" : "user"}, {"content", content}});
+    }
+    return OllamaAdapter::agentRequest(m_config.model, messages, m_registry->toolDefinitions(), m_localTool);
+  }
+  const auto system = m_config.systemPrompt.isEmpty()
+      ? QStringLiteral("Answer 3D printing questions in the user's language. You cannot see or change the scene in text chat.")
+      : m_config.systemPrompt;
+  messages.append(QJsonObject{{"role", "system"}, {"content", system}});
+  for (const auto &entry : m_history) {
+    if ((entry.role == "user" || entry.role == "assistant") && !entry.text.isEmpty())
+      messages.append(QJsonObject{{"role", entry.role}, {"content", entry.text}});
+  }
+  return OllamaAdapter::request(m_config.model, messages, m_localCad);
+}
+
 void NativeAiAgentRuntime::dispatchNextModelCall(const QList<VisualAttachment> &images)
 {
   if (!m_busy || !m_running)
@@ -861,7 +911,9 @@ void NativeAiAgentRuntime::dispatchNextModelCall(const QList<VisualAttachment> &
   const auto beforeFeedback = m_requestToken;
   // Immediate live feedback: the activity bar switches to "connecting" the
   // moment a request goes out instead of a silent wait.
-  if (m_turnDepth > 1)
+  if (m_config.localOllama)
+    setActivityPhase("thinking", m_localCad ? tr("正在本机生成建模代码…") : tr("正在本机推理…"));
+  else if (m_turnDepth > 1)
     setActivityPhase(QStringLiteral("connecting"),
                      tr("第 %1 轮 · 正在分析结果...").arg(m_turnDepth));
   else
@@ -870,11 +922,11 @@ void NativeAiAgentRuntime::dispatchNextModelCall(const QList<VisualAttachment> &
   if (!m_busy || beforeFeedback != m_requestToken)
     return;
   const QUrl url = resolvedEndpointUrl();
-  const QByteArray body = buildRequestPayload(m_activeProtocol, images);
+  const QByteArray body = m_config.localOllama ? localRequest() : buildRequestPayload(m_activeProtocol, images);
 
   QList<QPair<QByteArray, QByteArray>> headers;
   headers.emplace_back(QByteArrayLiteral("Content-Type"), QByteArrayLiteral("application/json"));
-  headers.emplace_back(QByteArrayLiteral("Accept"), QByteArrayLiteral("text/event-stream"));
+  headers.emplace_back(QByteArrayLiteral("Accept"), m_config.localOllama ? QByteArrayLiteral("application/json") : QByteArrayLiteral("text/event-stream"));
   if (m_activeProtocol == AiApiProtocol::Anthropic) {
     if (!m_config.apiKey.isEmpty())
       headers.emplace_back(QByteArrayLiteral("x-api-key"), m_config.apiKey.toUtf8());
@@ -928,7 +980,12 @@ void NativeAiAgentRuntime::dispatchNextModelCall(const QList<VisualAttachment> &
     req.setRawHeader(kv.first, kv.second);
   req.setTransferTimeout(180000);
 
-  QNetworkReply *reply = m_nam->post(req, body);
+  if (m_config.localOllama && !m_localNam) {
+    m_localNam = new QNetworkAccessManager(this);
+    m_localNam->setProxy(QNetworkProxy::NoProxy);
+    m_localNam->setRedirectPolicy(QNetworkRequest::ManualRedirectPolicy);
+  }
+  QNetworkReply *reply = (m_config.localOllama ? m_localNam : m_nam)->post(req, body);
   m_activeReply = reply;
 
   connect(reply, &QNetworkReply::readyRead, this, [reply, onChunk]() {
@@ -1189,10 +1246,24 @@ void NativeAiAgentRuntime::onStreamCompleted(int httpStatus, const QString &netw
     return;
   }
 
-  const SseTurnParseResult parsed = m_responseFormat == ResponseFormat::Json
+  QString userText;
+  if (m_localTool == "open_vibe_editor") {
+    for (auto it = m_history.crbegin(); it != m_history.crend(); ++it) {
+      if (it->role == "user") { userText = it->text; break; }
+    }
+  }
+  const SseTurnParseResult parsed = m_config.localOllama
+      ? (m_registry && !m_localCad
+          ? OllamaAdapter::parseAgent(m_jsonResponse, m_registry->toolDefinitions(), m_localTool, userText)
+          : OllamaAdapter::parse(m_jsonResponse, m_localCad))
+      : m_responseFormat == ResponseFormat::Json
       ? parseJsonResponse(m_jsonResponse, m_activeProtocol)
       : (m_activeProtocol == AiApiProtocol::Anthropic
           ? m_anthropicParser.finalize() : m_openAiParser.finalize());
+  if (m_config.localOllama && !parsed.hasError && !m_localTool.isEmpty()) {
+    dispatchNextModelCall();
+    return;
+  }
   const QString invalidMessage = composeInvalidResponseMessage(parsed, httpStatus);
   m_jsonResponse.clear();
   if (parsed.hasError || (parsed.assistantText.trimmed().isEmpty() && parsed.toolCalls.isEmpty())) {
@@ -1266,7 +1337,10 @@ void NativeAiAgentRuntime::processNextPendingTool()
   if (token != m_requestToken || !m_busy)
     return;
 
-  if (m_registry && m_registry->requiresConfirmation(call.name, call.input)) {
+  const bool localWrite = m_config.localOllama && !m_localCad && m_registry
+      && std::any_of(m_registry->tools().begin(), m_registry->tools().end(),
+                     [&](const auto &tool) { return tool.name == call.name && !tool.readOnly; });
+  if (m_registry && (localWrite || m_registry->requiresConfirmation(call.name, call.input))) {
     QJsonObject details;
     m_permissionCurrent = m_registry->approvalGuard(call.name, call.input, details);
     m_waitingPermission = true;
@@ -1347,8 +1421,18 @@ void NativeAiAgentRuntime::completeToolExecution(const ParsedToolCall &call,
   m_currentToolOutcomes.append(std::move(outcome));
   ++m_pendingToolCursor;
   emit toolUseFinished(call.id, ok, displayResult);
-  if (token == m_requestToken)
-    processNextPendingTool();
+  if (token == m_requestToken && m_localCad && !ok)
+    emit chatError(tr("本地建模失败：%1").arg(res.error.left(400)));
+  if (token != m_requestToken || !m_busy) return;
+  if (m_localCad || call.name == "open_vibe_editor" || (m_config.localOllama && !ok)
+      || res.data.value("engineSetupStopped").toBool()) {
+    // End at a user handoff. Retain matching tool results for the next
+    // conversation turn and never run queued edits under a modal editor.
+    settleCancelledToolCalls();
+    finishTurn(!ok);
+    return;
+  }
+  processNextPendingTool();
 }
 
 void NativeAiAgentRuntime::finishTurn(bool isError)

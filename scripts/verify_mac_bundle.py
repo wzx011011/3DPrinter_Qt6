@@ -209,6 +209,8 @@ def verify_cad_scripts(contents):
         "run_build123d_sandbox.py",
         "run_threejs_sandbox.mjs",
         "vibe_reconstruct.py",
+        "setup_vibe_reconstruction.py",
+        "triposr-requirements.txt",
         "node_modules/three/build/three.module.js",
         "node_modules/manifold-3d/manifold.js",
         "node_modules/manifold-3d/manifold.wasm",

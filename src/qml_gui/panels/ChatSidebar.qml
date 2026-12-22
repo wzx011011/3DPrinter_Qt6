@@ -22,6 +22,8 @@ Rectangle {
     readonly property bool isBusy: aiVm ? Boolean(aiVm.busy) : false
     readonly property bool isAvailable: aiVm ? Boolean(aiVm.available) : false
     readonly property bool isEnabled: aiVm ? Boolean(aiVm.enabled) : false
+    readonly property bool localMode: !!(Backend && Backend.settingsViewModel && Backend.settingsViewModel.aiLocal)
+    readonly property bool localCad: root.localMode && localTask.currentIndex === 1
     readonly property bool needsApiKey: !!(Backend && Backend.aiControlActive) && !root.isEnabled
     // 打印失败照片排障 entry gate: honest capability from the photo service
     // (VisionReady) AND a live assistant. The card flow refuses with reasons
@@ -61,7 +63,7 @@ Rectangle {
         const trimmed = String(rawText || "").trim()
         if (trimmed.length === 0)
             return
-        if (root.aiVm.sendMessage(trimmed)) {
+        if (root.localCad ? root.aiVm.sendLocalCad(trimmed) : root.aiVm.sendMessage(trimmed)) {
             composerInput.text = ""
             // Sending re-arms sticky-bottom so the user bubble + streaming
             // answer stay in view even after the user had scrolled up.
@@ -167,6 +169,27 @@ Rectangle {
             }
         }
 
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.margins: Theme.spacingSM
+            visible: root.localMode && root.isAvailable
+            CxComboBox {
+                id: localTask
+                objectName: "localAiTask"
+                Layout.fillWidth: true
+                model: [qsTr("本地助手"), qsTr("参数化建模")]
+                enabled: !root.isBusy
+                Accessible.name: qsTr("本地模型任务")
+                currentIndex: 0
+            }
+            CxButton {
+                text: qsTr("设置")
+                compact: true
+                cxStyle: CxButton.Style.Secondary
+                onClicked: root.openAiPreferencesRequested()
+            }
+        }
+
         // ── Message stream / empty state ─────────────────────────────────────
         Item {
             Layout.fillWidth: true
@@ -197,7 +220,10 @@ Rectangle {
                     Text {
                         Layout.fillWidth: true
                         visible: !root.needsApiKey
-                        text: root.isAvailable
+                        text: root.localMode && root.isAvailable
+                              ? (root.localCad ? qsTr("描述零件和尺寸。本地模型生成的代码会在 CAD 沙箱中运行。")
+                                               : qsTr("可直接提问、建模、编辑或切片。本地助手执行修改前会请你确认。"))
+                              : root.isAvailable
                               ? qsTr("可直接查看打印板模型、调整切片参数、自动排版、切片及管理项目。破坏性操作前会自动弹出确认卡片。")
                               : qsTr("AI 助手已启用，正在准备本地服务。")
                         color: Theme.textSecondary
@@ -223,7 +249,7 @@ Rectangle {
 
                             Text {
                                 Layout.fillWidth: true
-                                text: qsTr("请检查 AI 服务地址和密钥")
+                                text: root.localMode ? qsTr("本地模型尚未就绪") : qsTr("请检查 AI 服务地址和密钥")
                                 color: Theme.textPrimary
                                 font.pixelSize: Theme.fontSizeMD
                                 font.bold: true
@@ -232,12 +258,25 @@ Rectangle {
 
                             Text {
                                 Layout.fillWidth: true
-                                text: qsTr("填写 API Key 或使用本地服务地址后即可与 AI 助手对话。")
+                                text: root.localMode ? Backend.localAi.status : qsTr("填写 API Key 或使用本地服务地址后即可与 AI 助手对话。")
                                 color: Theme.textSecondary
                                 font.pixelSize: Theme.fontSizeSM
                                 wrapMode: Text.Wrap
                             }
 
+                            CxButton {
+                                objectName: "chatDownloadModel"
+                                visible: root.localMode && Backend.localAi.canDownload
+                                text: qsTr("下载 %1").arg(Backend.localAi.labels[Backend.localAi.models.indexOf(Backend.settingsViewModel.aiLocalModel)] || "")
+                                compact: true
+                                onClicked: Backend.localAi.download()
+                            }
+                            CxButton {
+                                visible: root.localMode && Backend.localAi.canCancel
+                                text: qsTr("取消下载") + " " + Math.round(Backend.localAi.progress * 100) + "%"
+                                compact: true
+                                onClicked: Backend.localAi.cancel()
+                            }
                             CxButton {
                                 id: preferencesButton
                                 objectName: "aiOpenPreferencesButton"
@@ -251,7 +290,10 @@ Rectangle {
                     }
 
                     Repeater {
-                        model: root.aiVm ? root.aiVm.suggestionPrompts : []
+                        model: root.localMode
+                               ? (root.localCad ? [qsTr("做一个外径 40 mm、内径 16 mm、厚 4 mm 的垫圈，内径可调。")]
+                                                : [qsTr("如何减少 PLA 打印时的拉丝？")])
+                               : root.aiVm ? root.aiVm.suggestionPrompts : []
                         // UI-review fix (2026-12-19): when the assistant is
                         // unavailable (no API key / disabled), the chips looked
                         // fully clickable — same tint, hover border, pointing
@@ -469,6 +511,7 @@ Rectangle {
                         clip: true
 
                         TextArea {
+                            objectName: "aiComposerInput"
                             id: composerInput
                             width: parent.width
                             placeholderText: root.isAvailable

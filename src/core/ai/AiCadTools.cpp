@@ -23,6 +23,38 @@ namespace OWzx {
 using namespace AiTools;  // schema/JSON helpers (AiToolHelpers.h)
 
 void AppToolRegistry::registerCadTools() {
+  // Keep the original target stable across a potentially lengthy install.
+  auto prepare = [this](const QString &engine, ToolCallGuard active,
+                        std::function<void(AppToolResult)> done, std::function<void()> resume) {
+    if (!ui_) { resume(); return; }
+    ui_->ensureEngine(engine, [this, active, done, resume, revision = sceneRevision_](const QString &error) {
+      if (!active()) return;
+      if (!error.isEmpty()) {
+        auto stopped = AppToolResult::failure(error);
+        stopped.data.insert("engineSetupStopped", true);
+        done(stopped);
+      }
+      else if (revision != sceneRevision_) done(AppToolResult::failure("Scene changed during engine setup"));
+      else resume();
+    });
+  };
+  tools_.push_back({
+      QStringLiteral("open_vibe_editor"),
+      QStringLiteral("Open Vibe 3D for the selected ordinary mesh. pose: reposition arms, sculpt: reshape a local surface, replace: swap a part, image: reconstruct a replacement from a local photo. Pass the user's description verbatim. The user chooses the region/file and approves the preview. No file access, image upload or geometry change by this call. Stop after opening."),
+      objSchema({{"mode", enumProp("Editor mode", {"pose", "sculpt", "replace", "image"})},
+                 {"prompt", stringProp("Original user description")}}, {"mode", "prompt"}),
+      false,
+      [this](const QJsonObject &args) {
+        const auto mode = args["mode"].toString();
+        const auto prompt = args["prompt"].toString().trimmed();
+        if (!QStringList{"pose","sculpt","replace","image"}.contains(mode)
+            || prompt.isEmpty() || prompt.size() > 8192)
+          return AppToolResult::failure("Invalid Vibe 3D mode or prompt");
+        if (!ui_ || !ui_->openVibeEditor(mode, prompt))
+          return AppToolResult::failure("Select one editable ordinary mesh and close any active Vibe 3D session first");
+        return AppToolResult::success({{"opened", mode}, {"applied", false}});
+      }});
+
   // ── AI Parametric CAD (build123d + OpenCASCADE B-Rep) ─────────────────────
   auto buildVisualInspection = [this](int objectIndex, quint64 stableId,
                                       const QString &cadId = {},
@@ -275,7 +307,7 @@ void AppToolRegistry::registerCadTools() {
       // completion (and `done`) is delivered back on the GUI thread by the
       // service's QMetaObject::invokeMethod hop. Guard the commit itself;
       // checking only done() would still allow a stale import or staging.
-      [this, validateCadBuildArgs, resolveFinishedBuild](
+      [this, prepare, validateCadBuildArgs, resolveFinishedBuild](
           const QJsonObject &args, std::function<void(AppToolResult)> done, ToolCallGuard guard) {
         ValidatedCadBuildArgs parsed;
         if (const auto err = validateCadBuildArgs(args, &parsed)) {
@@ -294,20 +326,22 @@ void AppToolRegistry::registerCadTools() {
         parsed.plateCountAtDispatch = project_->plateCount();
         parsed.modelCountAtDispatch = project_->modelCount();
         parsed.plateObjectCountAtDispatch = project_->plateObjectCount(parsed.plate);
-        cad_->executeScriptAsync(
-            parsed.script, parsed.name, parsed.overrides, parsed.stlTol, 0.1,
-            false, parsed.engine,
-            [guard, resolveFinishedBuild, done, parsed, project = QPointer(project_),
-             editor = QPointer(editor_)](const CadBuildResult &buildRes) {
-              if (!guard())
-                return;
-              if (!project || !editor) {
-                done(AppToolResult::failure(QStringLiteral("CAD workspace unavailable")));
-                return;
-              }
-              done(resolveFinishedBuild(buildRes, parsed.script, parsed.plate,
-                                        parsed));
-            });
+        prepare(parsed.engine, guard, done, [this, parsed, guard, done, resolveFinishedBuild] {
+          cad_->executeScriptAsync(
+              parsed.script, parsed.name, parsed.overrides, parsed.stlTol, 0.1,
+              false, parsed.engine,
+              [guard, resolveFinishedBuild, done, parsed, project = QPointer(project_),
+               editor = QPointer(editor_)](const CadBuildResult &buildRes) {
+                if (!guard())
+                  return;
+                if (!project || !editor) {
+                  done(AppToolResult::failure(QStringLiteral("CAD workspace unavailable")));
+                  return;
+                }
+                done(resolveFinishedBuild(buildRes, parsed.script, parsed.plate,
+                                          parsed));
+              });
+        });
       }});
 
   // Shared cad_update_params post-sandbox tail: apply the mesh in-place
@@ -441,7 +475,7 @@ void AppToolRegistry::registerCadTools() {
       // Async handler (native chat and MCP): the PARAMS rebuild re-runs the
       // sandbox subprocess off the GUI thread; the in-place mesh apply happens
       // in the GUI-thread completion, only while this request is active.
-      [this, applyCadUpdate, validateCadUpdateArgs](
+      [this, prepare, applyCadUpdate, validateCadUpdateArgs](
           const QJsonObject &args, std::function<void(AppToolResult)> done, ToolCallGuard guard) {
         CadParametricRecord rec;
         int objIdx = -1;
@@ -461,44 +495,46 @@ void AppToolRegistry::registerCadTools() {
             (objIdx >= 0 && objIdx < project_->modelCount())
                 ? project_->objectStableId(objIdx)
                 : 0;
-        cad_->executeScriptAsync(
-            rec.script, rec.name, merged, 0.005, 0.1, false, rec.engine,
-            [this, guard, applyCadUpdate, rec, objIdx, cadEpochAtDispatch, target = cad_->editGuard(rec),
-             sceneSidAtDispatch, done, project = QPointer(project_),
-             editor = QPointer(editor_)](const CadBuildResult &buildRes) {
-              if (!guard())
-                return;
-              if (!project || !editor) {
-                done(AppToolResult::failure(QStringLiteral("CAD workspace unavailable")));
-                return;
-              }
-              if (cad_->projectEpoch() != cadEpochAtDispatch) {
-                done(AppToolResult::failure(QStringLiteral(
-                    "Project changed while the parametric recompute was "
-                    "running; the stale result was discarded")));
-                return;
-              }
-              if (sceneSidAtDispatch == 0 || objIdx < 0 ||
-                  objIdx >= project_->modelCount() ||
-                  project_->objectStableId(objIdx) != sceneSidAtDispatch) {
-                done(AppToolResult::failure(
-                    QStringLiteral("Scene changed while the parametric "
-                                   "recompute was running; objectIndex %1 no "
-                                   "longer holds the target object — re-resolve "
-                                   "and retry")
-                        .arg(objIdx)));
-                return;
-              }
-              const auto current = cad_->recordByCadId(rec.cadId);
-              if (!target() || !current || current->revision != rec.revision || current->stableId != rec.stableId
-                  || cad_->resolveObjectIndex(*current) != objIdx) {
-                done(AppToolResult::failure(QStringLiteral("Parametric record changed during recompute")));
-                return;
-              }
-              auto ready = buildRes;
-              ready.canCommit = [guard, target] { return guard() && target(); };
-              done(applyCadUpdate(rec, objIdx, ready));
-            }, true);
+        prepare(rec.engine, guard, done, [this, rec, merged, guard, done, objIdx, cadEpochAtDispatch, sceneSidAtDispatch, applyCadUpdate] {
+          cad_->executeScriptAsync(
+              rec.script, rec.name, merged, 0.005, 0.1, false, rec.engine,
+              [this, guard, applyCadUpdate, rec, objIdx, cadEpochAtDispatch, target = cad_->editGuard(rec),
+               sceneSidAtDispatch, done, project = QPointer(project_),
+               editor = QPointer(editor_)](const CadBuildResult &buildRes) {
+                if (!guard())
+                  return;
+                if (!project || !editor) {
+                  done(AppToolResult::failure(QStringLiteral("CAD workspace unavailable")));
+                  return;
+                }
+                if (cad_->projectEpoch() != cadEpochAtDispatch) {
+                  done(AppToolResult::failure(QStringLiteral(
+                      "Project changed while the parametric recompute was "
+                      "running; the stale result was discarded")));
+                  return;
+                }
+                if (sceneSidAtDispatch == 0 || objIdx < 0 ||
+                    objIdx >= project_->modelCount() ||
+                    project_->objectStableId(objIdx) != sceneSidAtDispatch) {
+                  done(AppToolResult::failure(
+                      QStringLiteral("Scene changed while the parametric "
+                                     "recompute was running; objectIndex %1 no "
+                                     "longer holds the target object — re-resolve "
+                                     "and retry")
+                          .arg(objIdx)));
+                  return;
+                }
+                const auto current = cad_->recordByCadId(rec.cadId);
+                if (!target() || !current || current->revision != rec.revision || current->stableId != rec.stableId
+                    || cad_->resolveObjectIndex(*current) != objIdx) {
+                  done(AppToolResult::failure(QStringLiteral("Parametric record changed during recompute")));
+                  return;
+                }
+                auto ready = buildRes;
+                ready.canCommit = [guard, target] { return guard() && target(); };
+                done(applyCadUpdate(rec, objIdx, ready));
+              }, true);
+        });
       }});
 
   tools_.push_back(AppTool{

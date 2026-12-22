@@ -374,6 +374,41 @@ private slots:
     const Vec3d goal = vertical ? Vec3d(0,-3.001,4.998) : Vec3d(-2.758,-3.2,5.296);
     QVERIFY((displacement-goal).norm()<.2);
   }
+
+  void mechanicalClawArm()
+  {
+    // Articulated arm with a broad wrist turret and long multi-finger claw
+    // extending >1.0*b past the wrist must move rigidly without rejecting
+    // or self-intersecting, while keeping the torso byte-for-byte fixed.
+    auto body = *target.selected.mesh;
+    auto palm = Slic3r::make_cube(6, 5, 6);
+    palm.translate(47, -2.5f, 49);
+    Boolean::plus(body, palm);
+    for (float dz : {-3.0f, 3.0f}) {
+      auto finger = Slic3r::make_cube(16, 2.2f, 2.0f);
+      finger.translate(52, -1.1f, 51 + dz);
+      Boolean::plus(body, finger);
+    }
+    PartTarget scene;
+    scene.selected = frame(std::move(body));
+    const auto v = front(scene);
+    const Vec3d goal(36, 0, 74);
+    const auto res = posePart(scene, v, {arm(v, 1, goal)}, "claw wave");
+    QVERIFY2(res.replacement, qPrintable(res.error));
+    const auto &source = *scene.selected.mesh, &posed = *res.replacement;
+    QVERIFY(posed.stats().manifold());
+    QVERIFY(!posed.is_splittable());
+    QVERIFY(!Boolean::does_self_intersect(posed));
+    for (size_t i = 0; i < source.its.vertices.size(); ++i)
+      if (source.its.vertices[i].x() <= 10)
+        QVERIFY(source.its.vertices[i] == posed.its.vertices.at(i));
+    // Verify claw fingertips moved upward rigidly with the wrist.
+    double maxTipZ = -1e9;
+    for (size_t i = 0; i < source.its.vertices.size(); ++i)
+      if (source.its.vertices[i].x() >= 67.5f)
+        maxTipZ = std::max(maxTipZ, double(posed.its.vertices.at(i).z()));
+    QVERIFY(maxTipZ > 82.0);
+  }
 };
 QTEST_GUILESS_MAIN(VibePoseTests)
 #include "VibePoseTests.moc"

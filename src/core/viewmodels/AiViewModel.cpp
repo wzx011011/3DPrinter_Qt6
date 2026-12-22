@@ -142,8 +142,8 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service,
           [this](const QString &version) {
             if (conversationClosed_)
               return; // 迟到回调：对话已随 AI 关闭被清除，不得污染
-            // Avoid stacking duplicate ready banners on settings re-apply.
-            if (messageModel_.count() > 0) {
+            // Keep the local task suggestions visible until the first prompt.
+            if (service_->localOllama() || messageModel_.count() > 0) {
               emit statusChanged();
               return;
             }
@@ -151,7 +151,7 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service,
             entry.insert(QStringLiteral("kind"), QStringLiteral("assistant"));
             entry.insert(QStringLiteral("streaming"), false);
             entry.insert(QStringLiteral("text"),
-                         QStringLiteral("AI 助手已就绪（%1）").arg(version));
+                         tr("AI 助手已就绪（%1）").arg(version));
             appendEntry(entry);
           });
 
@@ -401,7 +401,7 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service,
             settleStreamingRows();
             if (conversationClosed_)
               return; // 迟到回调：清除后不得补写错误行
-            if (isError) {
+            if (isError && !service_->localOllama()) {
               QVariantMap entry;
               entry.insert(QStringLiteral("kind"), QStringLiteral("error"));
               entry.insert(QStringLiteral("text"),
@@ -630,7 +630,13 @@ bool AiViewModel::thinkingSupported() const {
                          OWzx::NativeAiAgentRuntime::ThinkingCapability::Unsupported;
 }
 
-bool AiViewModel::sendMessage(const QString &text) {
+bool AiViewModel::sendMessage(const QString &text) { return submit(text, false); }
+
+bool AiViewModel::sendLocalCad(const QString &text) {
+  return service_ && service_->localOllama() && service_->registry() && submit(text, true);
+}
+
+bool AiViewModel::submit(const QString &text, bool localCad) {
   const QString trimmed = text.trimmed();
   if (trimmed.isEmpty() || !enabled_ || !available() || busy())
     return false;
@@ -638,7 +644,7 @@ bool AiViewModel::sendMessage(const QString &text) {
   entry.insert(QStringLiteral("kind"), QStringLiteral("user"));
   entry.insert(QStringLiteral("text"), trimmed);
   appendEntry(entry);
-  return service_->sendMessage(trimmed);
+  return localCad ? service_->sendLocalCad(trimmed) : service_->sendMessage(trimmed);
 }
 
 void AiViewModel::cancelTurn() {

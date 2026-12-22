@@ -65,6 +65,7 @@ public:
     QString model = QStringLiteral("glm-5.3-flash");
     AiApiProtocol protocol = AiApiProtocol::Auto;
     QString systemPrompt;
+    bool localOllama = false;
   };
 
   // Optional transport hooks for deterministic unit tests (bypass real network
@@ -145,6 +146,8 @@ public slots:
   bool start();
   void stop();
   bool sendMessage(const QString &text);
+  bool sendLocalCad(const QString &text);
+  bool localOllama() const { return m_config.localOllama; }
   void cancelTurn();
   void resetConversation();
   void answerPermission(int callId, bool allow);
@@ -191,7 +194,8 @@ private:
     QList<ToolOutcome> toolResults;
   };
 
-  bool beginMessage(const QString &text, const QList<VisualAttachment> &images);
+  bool beginMessage(const QString &text, const QList<VisualAttachment> &images, bool localCad = false);
+  QByteArray localRequest() const;
   void dispatchNextModelCall(const QList<VisualAttachment> &images = {});
   void dispatchCliModelCall();
   // Local CLI backends: serializes the system prompt, the EmberSlice tool
@@ -249,6 +253,9 @@ private:
 
   QPointer<AppToolRegistry> m_registry;
   QNetworkAccessManager *m_nam = nullptr;
+  QNetworkAccessManager *m_localNam = nullptr;
+  QString m_localTool;
+  bool m_localCad = false;
   RequestSender m_testSender;
   CliProcessRunner m_testCliRunner;
   Config m_config;

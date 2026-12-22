@@ -118,6 +118,7 @@ cp "$ROOT/resources/filament_mixing/"{base_color_spectra.json,cie_d65_1931_2deg.
 cp "$ROOT/LICENSE" "$RES/"
 mkdir -p "$RES/data" "$RES/scripts/cad"
 cp "$ROOT/src/qml_gui/data/hints.json" "$RES/data/"
+cp "$ROOT/scripts/cad/"{setup_vibe_reconstruction.py,triposr-requirements.txt} "$RES/scripts/cad/"
 cp "$ROOT/scripts/cad/vibe_reconstruct.py" "$RES/scripts/cad/"
 cp "$ROOT/scripts/cad/run_build123d_sandbox.py" "$RES/scripts/cad/"
 cp "$ROOT/scripts/cad/run_threejs_sandbox.mjs" "$RES/scripts/cad/"

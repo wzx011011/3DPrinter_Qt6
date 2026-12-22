@@ -96,6 +96,7 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 #include "core/viewmodels/ProjectViewModel.h"
 #include "core/viewmodels/SettingsViewModel.h"
+#include "core/viewmodels/LocalAiViewModel.h"
 #include "core/services/PresetService.h"
 #include "core/model/ConfigOptionModel.h"
 #include "core/services/ProjectService.h"
@@ -407,6 +408,7 @@ private slots:
   void vibePlacement();
   void vibePartReplacement();
   void aiEntrySettingsAndKeyboardReturn();
+  void optionalLocalAiAndCloud();
   // 对话生命周期契约（docs/ai-control.md）：关闭 AI 即关闭并清除对话、
   // 迟到回调不得污染、离线切片医生报告独立可读（职责拆分到
   // SliceDoctorViewModel，不是对话行）。
@@ -6376,6 +6378,9 @@ void QmlInteractiveUiTests::primitiveSizeDialogRealFlow()
   QVERIFY2(clickCenter(okButton), "the OK button must be visible");
   QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
   QTRY_COMPARE_WITH_TIMEOUT(project.modelCount(), 1, 30000);
+  // The measurements presented to the user must agree with the bed axes.
+  editor.selectObject(0);
+  QTRY_COMPARE(editor.modelSizeText(), QStringLiteral("40.0 x 30.0 x 20.0 mm"));
   // The created cube is exactly 40 x 30 x 20.
   {
     const Slic3r::ModelVolume *vol = project.rawModel()->objects[0]->volumes[0];
@@ -15702,6 +15707,73 @@ void QmlInteractiveUiTests::vibePartReplacement()
   QVERIFY(clickItemCenter(window, find("topbarAiToggle")));
   QTRY_VERIFY(find("vibeEntry") && find("vibeEntry")->isVisible());
   QTest::qWait(250);
+  if (sample.isEmpty()) {
+    using Runtime = OWzx::NativeAiAgentRuntime;
+    auto *chat = backend_->findChild<Runtime *>(QString(), Qt::FindDirectChildrenOnly);
+    QVERIFY(chat);
+    const auto previousUrl = settings->aiBaseUrl(), previousModel = settings->aiModel();
+    const auto previousProtocol = settings->aiProtocol();
+    settings->setAiProtocol("openai");
+    settings->setAiBaseUrl("http://localhost:8080/v1");
+    settings->setAiModel("chat-route-test");
+    const auto restore = qScopeGuard([&] {
+      chat->setRequestSenderForTest({});
+      settings->setAiBaseUrl(previousUrl);
+      settings->setAiModel(previousModel);
+      settings->setAiProtocol(previousProtocol);
+    });
+    auto *setup = qobject_cast<OWzx::LocalAiViewModel *>(backend_->localAi());
+    QVERIFY(setup);
+    if (setup->engineInstallSupported()) {
+      QTemporaryDir empty;
+      QVERIFY(empty.isValid());
+      const auto previous = qgetenv("OWZX_TRIPOSR_HOME");
+      const auto restoreHome = qScopeGuard([&] {
+        if (previous.isNull()) qunsetenv("OWZX_TRIPOSR_HOME");
+        else qputenv("OWZX_TRIPOSR_HOME", previous);
+      });
+      qputenv("OWZX_TRIPOSR_HOME", empty.path().toUtf8());
+      QString stopped;
+      setup->ensureEngine("triposr", [&](const QString &reason) { stopped = reason; });
+      QTRY_VERIFY(find("acceptEngineInstall") && find("acceptEngineInstall")->isVisible());
+      QVERIFY(!setup->installingEngine());
+      QVERIFY(clickItemCenter(window, find("cancelEngineInstall")));
+      QTRY_VERIFY(!stopped.isEmpty());
+      QVERIFY(!setup->installingEngine());
+      QVERIFY(setup->pendingEngine().isEmpty());
+    }
+    const auto before = project->projectStateFingerprint();
+    for (const auto &mode : QStringList{"pose", "sculpt", "replace", "image"}) {
+      int calls = 0;
+      chat->setRequestSenderForTest([&](const QUrl &, const auto &, const QByteArray &,
+                Runtime::ChunkCallback chunk, Runtime::FinishedCallback done) -> Runtime::AbortCallback {
+        ++calls;
+        chunk(QByteArray(R"(data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"v1","type":"function","function":{"name":"open_vibe_editor","arguments":"{\"mode\":\"MODE\",\"prompt\":\"edit selected mesh\"}"}}]}}]})").replace("MODE", mode.toUtf8()) + "\n\ndata: [DONE]\n\n");
+        done(200,{});
+        return {};
+      });
+      auto *input = find("aiComposerInput");
+      QVERIFY(input && input->isEnabled());
+      QVERIFY(clickItemCenter(window, input));
+      QInputMethodEvent inputText;
+      inputText.setCommitString("edit selected mesh");
+      QCoreApplication::sendEvent(window, &inputText);
+      QTRY_COMPARE(input->property("text").toString(), "edit selected mesh");
+      QTest::keyClick(window, Qt::Key_Return);
+      QTRY_VERIFY(find("vibeTools") && find("vibeTools")->isVisible());
+      QCOMPARE(calls, 1);
+      QCOMPARE(vibe->chatMode(), mode);
+      QTRY_COMPARE(find("vibePrompt")->property("text").toString(), "edit selected mesh");
+      QCOMPARE(find("vibeTools")->property("poseMode").toBool(), mode == "pose");
+      QCOMPARE(find("vibeTools")->property("brushMode").toBool(), mode == "sculpt");
+      QCOMPARE(find("vibeTools")->property("replace").toBool(), mode == "replace" || mode == "image");
+      QVERIFY(!vibe->ready());
+      QCOMPARE(project->projectStateFingerprint(), before);
+      QTest::keyClick(window, Qt::Key_Escape);
+      QTRY_VERIFY(!find("vibeTools") || !find("vibeTools")->isVisible());
+      QTRY_VERIFY(vibe->chatMode().isEmpty());
+    }
+  }
   QVERIFY(clickItemCenter(window, find("vibeEntry")));
   QTRY_COMPARE(vibe->index(), 1);
   const auto sibling = project->volumeMeshTriangleMesh(0, 0);
@@ -15981,6 +16053,170 @@ void QmlInteractiveUiTests::vibePartReplacement()
     QCOMPARE(project->projectStateFingerprint(),before);
   }
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join('\n')));
+}
+
+void QmlInteractiveUiTests::optionalLocalAiAndCloud()
+{
+  QmlScriptErrorCapture errors;
+  auto *settings = qobject_cast<SettingsViewModel *>(backend_->settingsViewModel());
+  auto *local = qobject_cast<OWzx::LocalAiViewModel *>(backend_->localAi());
+  auto *ai = backend_->aiViewModel();
+  QVERIFY(settings && local && ai);
+  const auto previous = settings->prefCategory();
+  const auto language = settings->languageIndex();
+  const auto translationLink = connect(backend_, &BackendContext::languageChanged,
+                                       engine_, &QQmlApplicationEngine::retranslate);
+  const auto oldLocal = settings->aiLocal();
+  const auto oldModel = settings->aiLocalModel();
+  const auto enabled = settings->aiEnabled();
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] {
+    settings->setLanguageIndex(language);
+    disconnect(translationLink);
+    settings->setAiEnabled(false);
+    settings->setAiLocal(oldLocal);
+    settings->setAiLocalModel(oldModel);
+    settings->setAiEnabled(enabled);
+    settings->setPrefCategory(previous);
+    window->setProperty("aiChatOpen", false);
+    releaseMainWindow(window);
+  });
+  const auto find = [&](const char *name) {
+    return namedVisualChild(window->contentItem(), QString::fromLatin1(name));
+  };
+  const auto screenshot = [&](const QString &name) {
+    QTest::qWait(160);
+    return shotsDir_.isEmpty() || window->grabWindow().save(QDir(shotsDir_).filePath(name + ".png"));
+  };
+  settings->setAiEnabled(false);
+  settings->setAiLocal(false);
+  settings->setPrefCategory(9);
+  backend_->showPreferencesDialog();
+  QTRY_VERIFY(find("aiSourceCombo") && find("aiSourceCombo")->isVisible());
+  const auto cloudUrl = settings->aiBaseUrl();
+  const auto cloudModel = settings->aiModel();
+  QVERIFY(find("aiApiKeyInput")->isVisible());
+  QVERIFY(QMetaObject::invokeMethod(find("aiSourceCombo"), "activated", Q_ARG(int, 1)));
+  QTRY_VERIFY(settings->aiLocal());
+  QVERIFY(!find("aiApiKeyInput")->isVisible());
+  QVERIFY(!find("aiEndpointInput")->isVisible());
+  QVERIFY(find("localModelCombo")->isVisible());
+  settings->setLanguageIndex(1);
+  QTRY_COMPARE(find("aiSourceCombo")->property("displayText").toString(),
+               QStringLiteral("Local model (on demand)"));
+  QVERIFY(screenshot("ai-local-en"));
+  settings->setLanguageIndex(qEnvironmentVariableIsSet("OWZX_LOCAL_AI_TEST_EN") ? 1 : 0);
+  QVERIFY(!find("localModelDownload")->isVisible());
+  QVERIFY(!local->busy() && !local->ready());
+  QVERIFY(QMetaObject::invokeMethod(find("localModelCombo"), "activated", Q_ARG(int, 1)));
+  QCOMPARE(settings->aiLocalModel(), QStringLiteral("qwen2.5-coder:1.5b"));
+  QVERIFY(QMetaObject::invokeMethod(find("aiSourceCombo"), "activated", Q_ARG(int, 0)));
+  QCOMPARE(settings->aiBaseUrl(), cloudUrl);
+  QCOMPARE(settings->aiModel(), cloudModel);
+  QVERIFY(find("aiApiKeyInput")->isVisible());
+  QVERIFY(screenshot("ai-cloud"));
+
+  // Optional live run uses an explicitly prepared private test store. No
+  // request to a user's daemon or public registry is needed by normal CTest.
+  const auto prepared = qEnvironmentVariable("OWZX_LOCAL_AI_TEST_DIR");
+  if (!prepared.isEmpty()) {
+    const auto model = OWzx::LocalAi::catalog().first();
+    QVERIFY(OWzx::LocalAi::installed(prepared, model));
+    const auto root = OWzx::LocalAi::defaultRoot();
+    QVERIFY(QStandardPaths::isTestModeEnabled());
+    QVERIFY(!QFileInfo::exists(root));
+    QVERIFY(QDir().mkpath(QFileInfo(root).absolutePath()));
+    QVERIFY(QFile::link(prepared, root));
+    QVERIFY(QMetaObject::invokeMethod(find("aiSourceCombo"), "activated", Q_ARG(int, 1)));
+    QVERIFY(QMetaObject::invokeMethod(find("localModelCombo"), "activated", Q_ARG(int, 0)));
+    QVERIFY(clickItemCenter(window, find("aiEnabledSwitch")));
+    QTRY_VERIFY_WITH_TIMEOUT(!local->busy() && !local->checkingCad(), 30000);
+    QVERIFY(screenshot("ai-local"));
+    QVERIFY2(local->ready(), qPrintable(local->status()));
+    const auto loadedEndpoint = local->endpoint();
+    const int savedLanguage = settings->languageIndex();
+    settings->setLanguageIndex(0);
+    QTRY_COMPARE(find("localModelStatus")->property("text").toString(), QStringLiteral("本地模型已就绪"));
+    settings->setLanguageIndex(1);
+    QTRY_COMPARE(find("localModelStatus")->property("text").toString(), QStringLiteral("Local model ready"));
+    settings->setLanguageIndex(savedLanguage);
+    QCOMPARE(local->endpoint(), loadedEndpoint);
+    QVERIFY(local->cadReady());
+    QVERIFY(ai->property("available").toBool());
+    QVERIFY(!ai->property("photoTroubleshootCapable").toBool());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(!find("aiSourceCombo") || !find("aiSourceCombo")->isVisible());
+    backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+    QVERIFY(clickItemCenter(window, find("topbarAiToggle")));
+    QTRY_VERIFY(find("localAiTask") && find("localAiTask")->isVisible());
+    QCOMPARE(find("localAiTask")->property("currentIndex").toInt(), 0);
+    QVERIFY(clickItemCenter(window, find("localAiTask")));
+    QTest::keyClick(window, Qt::Key_Down);
+    QTest::keyClick(window, Qt::Key_Return);
+    QTRY_COMPARE(find("localAiTask")->property("currentIndex").toInt(), 1);
+    QTRY_VERIFY(find("aiSuggestion0") && find("aiSuggestion0")->isVisible());
+    auto *runtime = backend_->findChild<OWzx::NativeAiAgentRuntime *>();
+    QVERIFY(runtime && runtime->localOllama());
+    QSignalSpy toolDone(runtime, &OWzx::NativeAiAgentRuntime::toolUseFinished);
+    QSignalSpy requestError(runtime, &OWzx::NativeAiAgentRuntime::chatError);
+    QVERIFY(screenshot("ai-local-before"));
+    QVERIFY(clickItemCenter(window, find("aiSuggestion0")));
+    QTRY_VERIFY(ai->property("busy").toBool());
+    QTRY_VERIFY_WITH_TIMEOUT(!ai->property("busy").toBool(), 210000);
+    QVERIFY(screenshot("ai-local-result"));
+    QVERIFY2(requestError.isEmpty(), qPrintable(requestError.value(0).value(0).toString()));
+    QCOMPARE(toolDone.size(), 1);
+    QVERIFY2(toolDone.first()[1].toBool(), qPrintable(toolDone.first()[2].toString().left(1800)));
+    auto *cad = qobject_cast<OWzx::CadParametricService *>(backend_->cadParametricService());
+    QVERIFY(cad);
+    auto rec = cad->recordForObject(0);
+    QVERIFY(rec.has_value());
+    QCOMPARE(rec->geometry.solidCount, 1);
+    QVERIFY(rec->geometry.brepValid);
+    QVERIFY(rec->geometry.watertight);
+    QVERIFY(!rec->params.isEmpty());
+    const auto volume = rec->geometry.volumeMm3;
+    qInfo() << "Local CAD" << rec->geometry.sizeMm << volume << rec->params.keys();
+    QVERIFY(qAbs(volume - 4222.300526) < 1.0);
+    const auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
+    QVERIFY(editor);
+    QTRY_COMPARE(editor->modelSizeText(), QStringLiteral("40.0 x 40.0 x 4.0 mm"));
+    QSignalSpy answer(runtime, &OWzx::NativeAiAgentRuntime::assistantTextChanged);
+    QVERIFY(QMetaObject::invokeMethod(ai, "sendMessage", Q_ARG(QString, QStringLiteral("What is PLA? One sentence."))));
+    QTRY_VERIFY_WITH_TIMEOUT(!ai->property("busy").toBool(), 90000);
+    QVERIFY(!answer.isEmpty() && !answer.last().first().toString().trimmed().isEmpty());
+    QCOMPARE(toolDone.size(), 1);
+    QVERIFY(requestError.isEmpty());
+    QVERIFY(QMetaObject::invokeMethod(ai, "sendMessage", Q_ARG(QString, QStringLiteral("What is PLA?"))));
+    QTRY_VERIFY(ai->property("busy").toBool());
+    settings->setAiLocal(false);
+    QTRY_VERIFY(!ai->property("busy").toBool());
+    QVERIFY(!local->ready());
+    QVERIFY(!ai->property("available").toBool());
+    QTRY_VERIFY_WITH_TIMEOUT(!local->busy(), 8000);
+    const auto small = OWzx::LocalAi::catalog().last();
+    if (OWzx::LocalAi::installed(prepared, small)) {
+      settings->setAiLocalModel(small.name());
+      settings->setAiLocal(true);
+      QTRY_VERIFY_WITH_TIMEOUT(local->ready() && !local->checkingCad(), 30000);
+      answer.clear();
+      QVERIFY(QMetaObject::invokeMethod(ai, "sendMessage",
+          Q_ARG(QString, QStringLiteral("What is PETG? Answer in one sentence."))));
+      QTRY_VERIFY_WITH_TIMEOUT(!ai->property("busy").toBool(), 90000);
+      QVERIFY(!answer.isEmpty() && !answer.last().first().toString().trimmed().isEmpty());
+      QCOMPARE(toolDone.size(), 1);
+      settings->setAiLocal(false);
+      QTRY_VERIFY_WITH_TIMEOUT(!local->busy(), 8000);
+    }
+    cad->closeTimeline(false);
+    cad->clearRecords();
+    const auto old = backend_->dirtyProjectChoice();
+    backend_->setDirtyProjectChoice(2);
+    backend_->topbarNewProject();
+    backend_->setDirtyProjectChoice(old);
+  }
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
 }
 
 void QmlInteractiveUiTests::aiEntrySettingsAndKeyboardReturn()

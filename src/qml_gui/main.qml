@@ -29,6 +29,13 @@ ApplicationWindow {
     readonly property int resizeMargin: 6
     // AI 助手聊天侧栏开关（OWzx-only，docs/ai-control.md）
     property bool aiChatOpen: false
+    AiEngineDialog {
+        id: engineDialog
+        onEngineChanged: {
+            if (engineDialog.engine) engineDialog.open()
+            else engineDialog.close()
+        }
+    }
     CxDialogHost {
         id: vibe3DDialog
         deferredGate: root.dialogsReady

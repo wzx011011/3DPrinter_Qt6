@@ -232,6 +232,10 @@ class AiViewModel final : public QObject {
   bool thinkingSupported() const;
 
   Q_INVOKABLE bool sendMessage(const QString &text);
+  Q_INVOKABLE bool sendLocalCad(const QString &text);
+private:
+  bool submit(const QString &text, bool localCad);
+public:
   Q_INVOKABLE void cancelTurn();
   Q_INVOKABLE void clearHistory();
   Q_INVOKABLE void answerPermission(int callId, bool allow);

@@ -13,7 +13,7 @@
 
 从仓库根目录使用本仓库的 `build/`。按[构建规则](../.codex/rules/build-rules.md)准备已验证的 Apple Silicon Release 构建，启用 GUI 和 CLI，关闭 QML 热重载。核对源码、补丁、版本号和预期最低系统。保留原候选，提供同一卷上的新路径，目标文件或链接已存在会失败。脚本只对新暂存副本修复加载路径和签名。
 
-需要 Xcode 命令行工具、Python 3、与构建匹配的 Qt 工具、Node.js 和 Three.js CAD 依赖。可预先运行 `bash scripts/cad/setup_threejs_sandbox.sh`，或将 `OWZX_THREEJS_NODE_MODULES` 指向已准备好的目录。缺依赖时打包可能联网准备 npm 模块及校验过的兼容库。镜像包含 Three.js 模块，使用对应 CAD 功能仍需 Node.js。
+需要 Xcode 命令行工具、Python 3、与构建匹配的 Qt 工具、Node.js 和 Three.js CAD 依赖。可预先运行 `bash scripts/cad/setup_threejs_sandbox.sh`，或将 `OWZX_THREEJS_NODE_MODULES` 指向已准备好的目录。缺依赖时打包可能联网准备 npm 模块及校验过的兼容库。镜像包含 Three.js 模块、TripoSR 安装脚本及依赖清单。Apple 芯片 Mac 上缺少 Node.js 或其他建模组件时，可在应用内确认下载并自动安装。
 
 脚本先从已签名的应用生成临时镜像，再用 UDZO 最高压缩级别重新编码，减少 APFS 块之间的空隙。公证和安装验证都使用重压后的镜像。验收时核对最终 DMG 的 SHA-256，同一应用在不同镜像中的文件摘要与镜像摘要需分别记录。
 

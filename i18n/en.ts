@@ -1873,6 +1873,10 @@ to assemble them together.</translation>
             <source>未能打开 G-code 预览，请检查文件和当前工程后重试</source>
             <translation>Unable to open the G-code preview. Check the file and the current project, then try again.</translation>
         </message>
+        <message>
+            <source>本地 MCP 控制服务端口被占用（外部客户端暂不可连，内置 AI 助手仍可正常使用）</source>
+            <translation>The local MCP port is in use. External clients cannot connect. The built-in AI assistant is still available.</translation>
+        </message>
     </context>
     <context>
         <name>BedShapeDialog</name>
@@ -4420,6 +4424,58 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</transla
         <message>
             <source>暂存模型已失效</source>
             <translation>Staged model is out of date</translation>
+        </message>
+        <message>
+            <source>做一个外径 40 mm、内径 16 mm、厚 4 mm 的垫圈，内径可调。</source>
+            <translation>Make a washer with a 40 mm outer diameter, a 16 mm bore and a thickness of 4 mm. Make the bore adjustable.</translation>
+        </message>
+        <message>
+            <source>参数化建模</source>
+            <translation>Parametric modeling</translation>
+        </message>
+        <message>
+            <source>如何减少 PLA 打印时的拉丝？</source>
+            <translation>How can I reduce stringing when printing PLA?</translation>
+        </message>
+        <message>
+            <source>描述零件和尺寸。本地模型生成的代码会在 CAD 沙箱中运行。</source>
+            <translation>Describe the part and its dimensions. Code from the local model runs in the CAD sandbox.</translation>
+        </message>
+        <message>
+            <source>本地对话</source>
+            <translation>Local chat</translation>
+        </message>
+        <message>
+            <source>本地对话只回答文字问题。要生成零件，请选择参数化建模。</source>
+            <translation>Local chat answers text questions. To create a part, select Parametric modeling.</translation>
+        </message>
+        <message>
+            <source>本地模型任务</source>
+            <translation>Local model task</translation>
+        </message>
+        <message>
+            <source>本地模型尚未就绪</source>
+            <translation>Local model is not ready</translation>
+        </message>
+        <message>
+            <source>设置</source>
+            <translation>Settings</translation>
+        </message>
+        <message>
+            <source>下载 %1</source>
+            <translation>Download %1</translation>
+        </message>
+        <message>
+            <source>取消下载</source>
+            <translation>Cancel download</translation>
+        </message>
+        <message>
+            <source>可直接提问、建模、编辑或切片。本地助手执行修改前会请你确认。</source>
+            <translation>Ask a question, create or edit a model, or slice a plate. The local assistant asks before making changes.</translation>
+        </message>
+        <message>
+            <source>本地助手</source>
+            <translation>Local assistant</translation>
         </message>
     </context>
     <context>
@@ -13277,6 +13333,18 @@ This discards this preset's overrides and uses the global configuration.</transl
         <message>
             <source>✓ 已保存</source>
             <translation>✓ Saved</translation>
+        </message>
+        <message>
+            <source>云端或自定义服务</source>
+            <translation>Cloud or custom service</translation>
+        </message>
+        <message>
+            <source>本地模型（按需下载）</source>
+            <translation>Local model (on demand)</translation>
+        </message>
+        <message>
+            <source>模型来源</source>
+            <translation>Model source</translation>
         </message>
 </context>
     <context>
@@ -27297,6 +27365,10 @@ When changing filament, flush into supports, objects or infill to reduce waste.<
 
 
 
+        <message>
+            <source>AI 助手已就绪（%1）</source>
+            <translation>AI assistant ready (%1)</translation>
+        </message>
     </context>
     <context>
         <name>OWzx::NativeAiAgentRuntime</name>
@@ -27371,6 +27443,18 @@ When changing filament, flush into supports, objects or infill to reduce waste.<
         <message>
             <source>正在调用本机 CLI...</source>
             <translation>Calling local CLI...</translation>
+        </message>
+        <message>
+            <source>本地建模失败：%1</source>
+            <translation>Local modeling failed. %1</translation>
+        </message>
+        <message>
+            <source>正在本机推理…</source>
+            <translation>Running on this device…</translation>
+        </message>
+        <message>
+            <source>正在本机生成建模代码…</source>
+            <translation>Generating CAD code locally…</translation>
         </message>
 </context>
     <context>
@@ -27740,6 +27824,10 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
             <source>第 %1/%2 步</source>
             <translation>Step %1/%2</translation>
         </message>
+        <message>
+            <source>最终模型</source>
+            <translation>Final model</translation>
+        </message>
     </context>
 <context>
     <name>owzx::BambuLanClient</name>
@@ -27871,6 +27959,10 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
     <context>
         <name>OWzx::Vibe3DViewModel</name>
         <message>
+            <source>目标部件已改变</source>
+            <translation>The target part has changed.</translation>
+        </message>
+        <message>
             <source>新版本尚未评审。</source>
             <translation>This version has not been reviewed yet.</translation>
         </message>
@@ -27941,6 +28033,10 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
 </context>
     <context>
         <name>Vibe3DDialog</name>
+        <message>
+            <source>选择图片后可下载并安装 TripoSR。</source>
+            <translation>Select an image to download and install TripoSR.</translation>
+        </message>
         <message>
             <source>使用 Max 推理</source>
             <translation>Use Max reasoning</translation>
@@ -28501,6 +28597,18 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
         <message>
             <source>修改偏好设置</source>
             <translation>Change preferences</translation>
+        </message>
+        <message>
+            <source>参数化建模</source>
+            <translation>Parametric modeling</translation>
+        </message>
+        <message>
+            <source>更新建模参数</source>
+            <translation>Update parameters</translation>
+        </message>
+        <message>
+            <source>查看参数化信息</source>
+            <translation>View model parameters</translation>
         </message>
     </context>
     <context>
@@ -29136,5 +29244,248 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
         <translation>Failed to add device: IP %1 already exists.</translation>
     </message>
 </context>
+    <context>
+        <name>LocalAiStore</name>
+        <message>
+            <source>安装超时</source>
+            <translation>Installation timed out</translation>
+        </message>
+        <message>
+            <source>文件校验失败，请重新下载</source>
+            <translation>File verification failed. Download again.</translation>
+        </message>
+        <message>
+            <source>无法安装本地组件，请检查网络和可用空间</source>
+            <translation>Could not install local components. Check your connection and free disk space.</translation>
+        </message>
+        <message>
+            <source>无法移除本地文件</source>
+            <translation>Could not remove local files</translation>
+        </message>
+        <message>
+            <source>服务器返回的文件范围不正确</source>
+            <translation>The server returned the wrong byte range</translation>
+        </message>
+        <message>
+            <source>未知的本地模型</source>
+            <translation>Unknown local model</translation>
+        </message>
+        <message>
+            <source>正在下载 CAD 安装工具…</source>
+            <translation>Downloading CAD installer…</translation>
+        </message>
+        <message>
+            <source>正在下载 Ollama…</source>
+            <translation>Downloading Ollama…</translation>
+        </message>
+        <message>
+            <source>正在下载模型…</source>
+            <translation>Downloading model…</translation>
+        </message>
+        <message>
+            <source>正在安装建模引擎…</source>
+            <translation>Installing modeling engine…</translation>
+        </message>
+        <message>
+            <source>正在校验文件…</source>
+            <translation>Verifying files…</translation>
+        </message>
+        <message>
+            <source>磁盘可用空间不足</source>
+            <translation>Not enough free disk space</translation>
+        </message>
+        <message>
+            <source>请先安装 Ollama</source>
+            <translation>Install Ollama first</translation>
+        </message>
+        <message>
+            <source>请先安装 build123d</source>
+            <translation>Install build123d first</translation>
+        </message>
+        <message>
+            <source>请先安装 uv</source>
+            <translation>Install uv first</translation>
+        </message>
+        <message>
+            <source>正在安装 Node.js、Three.js 和 Manifold3D…</source>
+            <translation>Installing Node.js, Three.js and Manifold3D…</translation>
+        </message>
+        <message>
+            <source>正在安装 TripoSR 和模型权重…</source>
+            <translation>Installing TripoSR and model weights…</translation>
+        </message>
+    </context>
+    <context>
+        <name>LocalModelSettings</name>
+        <message>
+            <source>下载模型</source>
+            <translation>Download model</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>启用 AI 助手后可检测和下载模型</source>
+            <translation>Enable the AI assistant to detect and download models</translation>
+        </message>
+        <message>
+            <source>安装建模引擎</source>
+            <translation>Install CAD engine</translation>
+        </message>
+        <message>
+            <source>建模需另装 Python 和 build123d（约占 600 MB）。仅对话可跳过。</source>
+            <translation>Modeling needs Python and build123d (about 600 MB installed). Skip this step for chat only.</translation>
+        </message>
+        <message>
+            <source>无需密钥。下载后在本机运行，切换服务会清空对话。7B 更适合建模，1.5B 更省空间。</source>
+            <translation>No API key required. Runs on this device after download. Switching services clears the chat. Use 7B for modeling or 1.5B to save space.</translation>
+        </message>
+        <message>
+            <source>本地建模引擎已就绪</source>
+            <translation>Local CAD engine ready</translation>
+        </message>
+        <message>
+            <source>本地模型</source>
+            <translation>Local model</translation>
+        </message>
+        <message>
+            <source>正在安装建模引擎…</source>
+            <translation>Installing modeling engine…</translation>
+        </message>
+        <message>
+            <source>正在检测建模引擎…</source>
+            <translation>Checking CAD engine…</translation>
+        </message>
+        <message>
+            <source>移除模型</source>
+            <translation>Remove model</translation>
+        </message>
+        <message>
+            <source>移除烬切下载的 %1 文件？此操作立即生效。</source>
+            <translation>Remove the %1 files downloaded by EmberSlice? This takes effect immediately.</translation>
+        </message>
+        <message>
+            <source>继续下载</source>
+            <translation>Resume download</translation>
+        </message>
+        <message>
+            <source>重新检测</source>
+            <translation>Check again</translation>
+        </message>
+        <message>
+            <source>首次使用还需下载 Ollama（约 195 MB，安装后约占 600 MB）。</source>
+            <translation>The first download includes Ollama (about 195 MB to download, 600 MB installed).</translation>
+        </message>
+    </context>
+    <context>
+        <name>OWzx::LocalAiViewModel</name>
+        <message>
+            <source>下载尚未完成，可继续下载</source>
+            <translation>Incomplete download. You can resume it.</translation>
+        </message>
+        <message>
+            <source>尚未下载此模型</source>
+            <translation>This model has not been downloaded yet</translation>
+        </message>
+        <message>
+            <source>建模引擎安装完成</source>
+            <translation>CAD engine installed</translation>
+        </message>
+        <message>
+            <source>建模引擎未通过沙箱自检，请重新检测</source>
+            <translation>The CAD engine failed its sandbox test. Check again.</translation>
+        </message>
+        <message>
+            <source>操作已取消</source>
+            <translation>Canceled</translation>
+        </message>
+        <message>
+            <source>无法创建本地模型目录</source>
+            <translation>Could not create the local model folder</translation>
+        </message>
+        <message>
+            <source>本地推理服务已退出，请重新检测</source>
+            <translation>The local inference service stopped. Check again.</translation>
+        </message>
+        <message>
+            <source>本地推理服务未就绪，请重新检测</source>
+            <translation>The local inference service is not ready. Check again.</translation>
+        </message>
+        <message>
+            <source>本地模型已就绪</source>
+            <translation>Local model ready</translation>
+        </message>
+        <message>
+            <source>本地模型目录正在使用或不可写</source>
+            <translation>Local model folder is in use or not writable</translation>
+        </message>
+        <message>
+            <source>正在使用已有的 Ollama 模型</source>
+            <translation>Using an existing Ollama model</translation>
+        </message>
+        <message>
+            <source>正在检测本地模型…</source>
+            <translation>Checking local model…</translation>
+        </message>
+        <message>
+            <source>未知的本地组件</source>
+            <translation>Unknown local component</translation>
+        </message>
+        <message>
+            <source>本地组件正在使用，请稍后重试</source>
+            <translation>Local components are busy. Try again later.</translation>
+        </message>
+        <message>
+            <source>请检查 TripoSR 安装路径</source>
+            <translation>Check the TripoSR installation path.</translation>
+        </message>
+    </context>
+    <context>
+        <name>OllamaAdapter</name>
+        <message>
+            <source>本地模型未能返回完整结果，请缩短请求后重试</source>
+            <translation>Incomplete local response. Shorten your request and try again.</translation>
+        </message>
+        <message>
+            <source>本地模型返回的建模代码无效，请重试</source>
+            <translation>The local model returned invalid CAD code. Try again.</translation>
+        </message>
+        <message>
+            <source>本地模型返回的工具参数无效</source>
+            <translation>The local model returned invalid tool arguments.</translation>
+        </message>
+    </context>
+    <context>
+        <name>AiEngineDialog</name>
+        <message>
+            <source>下载并安装</source>
+            <translation>Download and install</translation>
+        </message>
+        <message>
+            <source>下载并校验后将自动继续本次操作。</source>
+            <translation>This action will resume after download and verification.</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>图片重建需要 Python、TripoSR 和模型权重（约 2.3 GB）。图片仅在本机处理。</source>
+            <translation>Image reconstruction requires Python, TripoSR and model weights (about 2.3 GB). Images stay on this device.</translation>
+        </message>
+        <message>
+            <source>安装建模组件</source>
+            <translation>Install modeling components</translation>
+        </message>
+        <message>
+            <source>精密建模需要 Python 和 build123d（约 600 MB）。</source>
+            <translation>Precision modeling requires Python and build123d (about 600 MB).</translation>
+        </message>
+        <message>
+            <source>造型需要 Node.js、Three.js 和 Manifold3D（约 220 MB）。</source>
+            <translation>Sculptural modeling requires Node.js, Three.js and Manifold3D (about 220 MB).</translation>
+        </message>
+    </context>
 </TS>
 

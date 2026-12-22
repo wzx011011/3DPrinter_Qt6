@@ -79,6 +79,8 @@ class McpToolConfirmation final : public QObject {
 class AppToolUiProvider {
  public:
   virtual ~AppToolUiProvider() = default;
+  virtual void ensureEngine(const QString &, std::function<void(const QString &)> done) { done({}); }
+  virtual bool openVibeEditor(const QString &, const QString &) { return false; }
   virtual bool switchPage(int position) = 0;
   virtual bool toggleSidebar() = 0;
   virtual int currentPage() const = 0;

@@ -19,7 +19,10 @@ Rectangle {
     readonly property int currentStep: cadService ? Number(cadService.activeTimelineStep) : -1
     readonly property int stepCount: cadService ? Number(cadService.activeTimelineStepCount) : 0
     readonly property bool isPlaying: cadService ? Boolean(cadService.timelinePlaying) : false
-    readonly property string stepTitle: cadService ? String(cadService.activeTimelineTitle || "") : ""
+    function displayTitle(title: string): string {
+        return title === "最终模型" ? qsTr("最终模型") : title
+    }
+    readonly property string stepTitle: cadService ? displayTitle(String(cadService.activeTimelineTitle || "")) : ""
     readonly property var steps: cadService ? (cadService.activeTimelineSteps || []) : []
 
     visible: timelineVisible && stepCount > 0
@@ -109,7 +112,7 @@ Rectangle {
 
                     readonly property bool isActive: index === root.currentStep
                     readonly property bool isCompleted: index < root.currentStep
-                    readonly property string nodeTitle: String(modelData.title || "")
+                    readonly property string nodeTitle: root.displayTitle(String(modelData.title || ""))
 
                     objectName: "cadTimelineStepNode_" + index
                     implicitWidth: 22

@@ -4,7 +4,7 @@
 > 事实基准：**commit `b659148a`（2026-12-19 核对）**，macOS arm64 / Qt 6.12 构建树。
 > 所有端点、端口、协议、工具数与响应形状均取自当前源码并用已构建测试核对，
 > 未运行任何构建、桌面应用或外部网络服务，未使用任何用户密钥。
-> 决策记录与工具面背景见 [docs/ai-control.md](docs/ai-control.md)（OWzx-only 决策）。
+> 决策记录与工具面背景见 [docs/ai-control.md](ai-control.md)（OWzx-only 决策）。
 
 ## 0. 30 秒总览
 

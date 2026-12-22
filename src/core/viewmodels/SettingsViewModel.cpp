@@ -1,3 +1,4 @@
+#include "core/ai/LocalAiStore.h"
 #include "SettingsViewModel.h"
 #include <QCoreApplication>
 #include <QSettings>
@@ -103,6 +104,10 @@ void SettingsViewModel::loadFromSettings()
   m_glDebugContext   = s.value("glDebugContext", false).toBool();
   m_maxLogSizeMb     = s.value("maxLogSizeMb", 50).toInt();
   // AI 助手（OWzx-only，docs/ai-control.md）
+  m_aiLocal = s.value("aiLocal", false).toBool();
+  m_aiLocalModel = s.value("aiLocalModel").toString();
+  if (!OWzx::LocalAi::find(m_aiLocalModel).valid())
+    m_aiLocalModel = OWzx::LocalAi::catalog().first().name();
   m_aiEnabled        = s.value("aiEnabled", false).toBool();
   // Reject unknown protocol values from a stale settings file.
   const QString savedProtocol = s.value("aiProtocol", QStringLiteral("auto")).toString();
@@ -280,6 +285,8 @@ void SettingsViewModel::resetPreferences()
   setGlDebugContext(false);
   setMaxLogSizeMb(50);
   setAiEnabled(false);
+  setAiLocal(false);
+  setAiLocalModel(OWzx::LocalAi::catalog().first().name());
   setAiProtocol(QStringLiteral("auto"));
   setAiModel(QStringLiteral("glm-5.3-flash"));
   setAiBaseUrl(QStringLiteral("https://open.bigmodel.cn/api/anthropic"));
@@ -348,6 +355,8 @@ void SettingsViewModel::saveToSettings() const
   s.setValue(QStringLiteral("verboseGcode"), m_verboseGcode);
   s.setValue(QStringLiteral("glDebugContext"), m_glDebugContext);
   s.setValue(QStringLiteral("maxLogSizeMb"), m_maxLogSizeMb);
+  s.setValue(QStringLiteral("aiLocal"), m_aiLocal);
+  s.setValue(QStringLiteral("aiLocalModel"), m_aiLocalModel);
   s.setValue(QStringLiteral("aiEnabled"), m_aiEnabled);
   s.setValue(QStringLiteral("aiProtocol"), m_aiProtocol);
   s.setValue(QStringLiteral("aiApiKey"), m_aiApiKey);
@@ -576,6 +585,20 @@ void SettingsViewModel::setMaxLogSizeMb(int v)
 }
 
 // AI 助手（OWzx-only，docs/ai-control.md）
+void SettingsViewModel::setAiLocal(bool v)
+{
+  if (m_aiLocal == v) return;
+  m_aiLocal = v;
+  emit settingsChanged();
+}
+
+void SettingsViewModel::setAiLocalModel(const QString &name)
+{
+  if (m_aiLocalModel == name || !OWzx::LocalAi::find(name).valid()) return;
+  m_aiLocalModel = name;
+  emit settingsChanged();
+}
+
 void SettingsViewModel::setAiEnabled(bool v)
 {
   if (m_aiEnabled != v) { m_aiEnabled = v; SAVE_SETTING("aiEnabled", v); emit settingsChanged(); }

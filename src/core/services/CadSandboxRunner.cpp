@@ -1,3 +1,4 @@
+#include "core/ai/LocalAiStore.h"
 #include "core/services/CadSandboxRunner.h"
 #include "core/services/CadProjectPersistence.h"
 
@@ -589,6 +590,7 @@ QString resolvePythonExecutable(const QString &explicitPath) {
 #else
       appDir + QStringLiteral("/../Resources/cad-venv/bin/python"),
       appDir + QStringLiteral("/cad-venv/bin/python"),
+      OWzx::LocalAi::managedPython(OWzx::LocalAi::defaultRoot()),
       QDir::homePath() + QStringLiteral("/.cache/owzx-cad-venv/bin/python"),
       QDir::homePath() + QStringLiteral("/.cache/owzx-cad-venv/bin/python3"),
 #endif
@@ -620,6 +622,7 @@ QString resolveNodeExecutable(const QString &explicitPath) {
       qEnvironmentVariable("ProgramFiles") + QStringLiteral("/nodejs/node.exe"),
       qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Programs/nodejs/node.exe"),
 #else
+      OWzx::LocalAi::managedNode(OWzx::LocalAi::defaultRoot()),
       appDir + QStringLiteral("/../Resources/node"),
       appDir + QStringLiteral("/node"),
       QStringLiteral("/opt/homebrew/bin/node"),
@@ -643,6 +646,7 @@ QString resolveThreejsNodeModulesDir() {
   if (!envSandboxDir.isEmpty()) {
     candidates << QDir(envSandboxDir).filePath(QStringLiteral("node_modules"));
   }
+  candidates << OWzx::LocalAi::defaultRoot() + QStringLiteral("/three/node_modules");
   // Packaged app: the lean three + manifold-3d runtime ships next to the
   // runner script (EmberSlice.app/Contents/Resources/scripts/cad/node_modules)
   // and must win over the shared user cache so the bundle is self-contained.

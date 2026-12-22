@@ -23,6 +23,10 @@ bool isReadOnlyTool(const QString &name) {
 
 QString toolLabel(const QString &name) {
   static const QHash<QString, const char *> actions = {
+      {QStringLiteral("open_vibe_editor"), "Vibe 3D"},
+      {QStringLiteral("cad_get_parametric_info"), QT_TRANSLATE_NOOP("AiMessageDecorate", "查看参数化信息")},
+      {QStringLiteral("cad_update_params"), QT_TRANSLATE_NOOP("AiMessageDecorate", "更新建模参数")},
+      {QStringLiteral("cad_build_parametric"), QT_TRANSLATE_NOOP("AiMessageDecorate", "参数化建模")},
       {QStringLiteral("new_project"), QT_TRANSLATE_NOOP("AiMessageDecorate", "新建工程")},
       {QStringLiteral("open_project"), QT_TRANSLATE_NOOP("AiMessageDecorate", "打开工程")},
       {QStringLiteral("export_model"), QT_TRANSLATE_NOOP("AiMessageDecorate", "导出模型")},
@@ -72,9 +76,6 @@ QString toolLabel(const QString &name) {
       {QStringLiteral("redo"), QStringLiteral("重做")},
       {QStringLiteral("save_project"), QStringLiteral("保存项目")},
       {QStringLiteral("clear_project"), QStringLiteral("清空工作区")},
-      {QStringLiteral("cad_build_parametric"), QStringLiteral("参数化建模")},
-      {QStringLiteral("cad_update_params"), QStringLiteral("更新建模参数")},
-      {QStringLiteral("cad_get_parametric_info"), QStringLiteral("查看参数化信息")},
   };
   return kLabels.value(name, name);
 }

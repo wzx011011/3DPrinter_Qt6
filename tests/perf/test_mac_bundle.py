@@ -113,7 +113,8 @@ class MacBundleTest(unittest.TestCase):
         resources = contents / "Resources"
         cad = resources / "scripts/cad"
         cad.mkdir(parents=True)
-        for script in ("run_build123d_sandbox.py", "run_threejs_sandbox.mjs", "vibe_reconstruct.py"):
+        for script in ("run_build123d_sandbox.py", "run_threejs_sandbox.mjs", "vibe_reconstruct.py",
+                       "setup_vibe_reconstruction.py", "triposr-requirements.txt"):
             shutil.copyfile(ROOT / "scripts/cad" / script, cad / script)
         # This deployment test checks the CAD file layout before npm setup in CI.
         # The installed-bundle smoke test exercises the actual modules.

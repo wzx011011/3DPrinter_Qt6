@@ -53,6 +53,7 @@ class AiViewModel;
 namespace OWzx {
 class UpdateCheckService;
 class Vibe3DViewModel;
+class LocalAiViewModel;
 }
 namespace OWzx {
 class McpHttpServer;
@@ -171,6 +172,7 @@ class BackendContext : public QObject, public OWzx::AppToolUiProvider
   // AI assistant (OWzx-only, docs/ai-control.md): pure C++ NativeAiAgentRuntime
   // plus optional loopback MCP server for external clients.
   Q_PROPERTY(QObject *vibe3D READ vibe3D CONSTANT)
+  Q_PROPERTY(QObject *localAi READ localAi CONSTANT)
   Q_PROPERTY(QObject *aiViewModel READ aiViewModel CONSTANT)
   Q_PROPERTY(QObject *mcpConfirmation READ mcpConfirmation CONSTANT)
   Q_PROPERTY(QObject *cadParametricService READ cadParametricService CONSTANT)
@@ -482,6 +484,7 @@ public:
 
   // AI assistant (OWzx-only, docs/ai-control.md)
   QObject *vibe3D() const;
+  QObject *localAi() const;
   QObject *aiViewModel() const;
   QObject *mcpConfirmation() const { return aiRegistry_ ? aiRegistry_->externalConfirmation() : nullptr; }
   QObject *cadParametricService() const;
@@ -495,6 +498,8 @@ public:
   // ── OWzx::AppToolUiProvider (drives the registry's UI tools) ─────────────
   bool switchPage(int position) override;
   bool toggleSidebar() override;
+  void ensureEngine(const QString &engine, std::function<void(const QString &)> done) override;
+  bool openVibeEditor(const QString &mode, const QString &prompt) override;
   int currentPage() const;  // also implements AppToolUiProvider::currentPage
   // WYSIWYG provider extensions (P3/P5) — forward to the existing
   // topbar/dialog entry points so AI tools share the UI's exact flows.
@@ -1112,6 +1117,7 @@ private:
   /// CadParametricService: build123d/OpenCASCADE parametric CAD backend.
   OWzx::CadParametricService *cadParametricService_ = nullptr;
   /// AppToolRegistry: whole-app tool surface over the VMs/services above.
+  void initAiServices();
   OWzx::AppToolRegistry *aiRegistry_ = nullptr;
   /// Loopback MCP server exposing the registry for external MCP clients.
   OWzx::McpHttpServer *aiMcp_ = nullptr;
@@ -1120,6 +1126,7 @@ private:
   // The photo-troubleshoot backend is owned by AiViewModel (created there
   // and mirrored by applyAiSettings) — no member here anymore.
   OWzx::Vibe3DViewModel *vibe3D_ = nullptr;
+  OWzx::LocalAiViewModel *localAi_ = nullptr;
   AiViewModel *aiViewModel_ = nullptr;
   bool aiControlActive_ = false;
 

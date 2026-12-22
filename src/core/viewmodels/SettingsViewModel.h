@@ -82,6 +82,8 @@ class SettingsViewModel : public QObject
   Q_PROPERTY(int maxLogSizeMb READ maxLogSizeMb WRITE setMaxLogSizeMb NOTIFY settingsChanged)
   /// AI 助手（OWzx-only 决策，docs/ai-control.md）：内嵌 Claude Agent SDK
   /// sidecar + GLM（智谱 Anthropic 兼容端点）。默认整体关闭。
+  Q_PROPERTY(bool aiLocal READ aiLocal WRITE setAiLocal NOTIFY settingsChanged)
+  Q_PROPERTY(QString aiLocalModel READ aiLocalModel WRITE setAiLocalModel NOTIFY settingsChanged)
   Q_PROPERTY(bool aiEnabled READ aiEnabled WRITE setAiEnabled NOTIFY settingsChanged)
   /// 传输协议（docs/ai-control.md 本机官方 CLI 模式）："auto" | "anthropic" |
   /// "openai" | "codex-cli" | "claude-cli" | "agy-cli"。CLI 协议调用本机已登录
@@ -162,6 +164,8 @@ public:
   bool verboseGcode() const { return m_verboseGcode; }
   bool glDebugContext() const { return m_glDebugContext; }
   int maxLogSizeMb() const { return m_maxLogSizeMb; }
+  bool aiLocal() const { return m_aiLocal; }
+  QString aiLocalModel() const { return m_aiLocalModel; }
   bool aiEnabled() const { return m_aiEnabled; }
   QString aiProtocol() const { return m_aiProtocol; }
   bool aiProtocolIsCli() const;
@@ -238,6 +242,8 @@ public slots:
   void setVerboseGcode(bool v);
   void setGlDebugContext(bool v);
   void setMaxLogSizeMb(int v);
+  void setAiLocal(bool v);
+  void setAiLocalModel(const QString &name);
   void setAiEnabled(bool v);
   /// Persists the transport protocol; unknown values are rejected (the
   /// persisted set is "auto" | "anthropic" | "openai" | "codex-cli" |
@@ -312,6 +318,8 @@ private:
   bool m_glDebugContext = false;
   int m_maxLogSizeMb = 50;
   // AI 助手（OWzx-only，docs/ai-control.md）
+  bool m_aiLocal = false;
+  QString m_aiLocalModel;
   bool m_aiEnabled = false;
   QString m_aiProtocol = QStringLiteral("auto");
   QString m_aiApiKey;

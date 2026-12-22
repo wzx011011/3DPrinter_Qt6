@@ -42,6 +42,7 @@ def install_source(archive, root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
+    parser.add_argument("--ai-dir", type=Path, help="separately staged Python packages")
     parser.add_argument("--trimesh-dir", type=Path, help="directory containing trimesh 5.2.5")
     parser.add_argument("--destination", type=Path, default=Path.home() / ".cache/owzx-triposr")
     args = parser.parse_args()
@@ -54,7 +55,7 @@ def main():
         root.mkdir(mode=0o700)
         ignore = shutil.ignore_patterns("__pycache__", "*.pyc", ".lock")
         install_source(args.bundle / "tripo/source.tar.gz", root)
-        shutil.copytree(args.bundle / "ai", root / "ai", ignore=ignore)
+        shutil.copytree(args.ai_dir or args.bundle / "ai", root / "ai", ignore=ignore)
         if args.trimesh_dir:
             for folder in ("trimesh", "trimesh-5.2.5.dist-info"):
                 shutil.copytree(args.trimesh_dir / folder, root / "ai" / folder, ignore=ignore)

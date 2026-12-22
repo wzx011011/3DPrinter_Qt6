@@ -33,13 +33,13 @@ Flickable {
     ScrollBar.vertical: ScrollBar {}
 
     function reset() {
-        posing = false
+        posing = vm.chatMode === "pose"
         partial.checked = false
-        replace = vm.canReplace
+        replace = vm.chatMode ? (vm.chatMode === "replace" || vm.chatMode === "image") : vm.canReplace
         fit.preference = -1
         extraReview.checked = false
         share.checked = false
-        prompt.clear()
+        prompt.text = vm.chatPrompt
         contentY = 0
     }
     function chooseMode(replacement, pose = false) {
@@ -69,7 +69,7 @@ Flickable {
                 fit.preference = vm.candidateFit
             }
         }
-        prompt.clear()
+        if (vm.ready) prompt.clear()
         contentY = 0
     }
     Files.FileDialog {
@@ -326,9 +326,10 @@ Flickable {
                 CxButton {
                     objectName: "vibeReconstruct"
                     Layout.fillWidth: true
-                    visible: tools.vm.reconstructionAvailable
+                    visible: tools.vm.reconstructionAvailable || Backend.localAi.engineInstallSupported
                     enabled: tools.editable && (!tools.segment || tools.marked)
                     text: qsTranslate("Vibe3DDialog", "从图片重建 3D")
+                    cxStyle: tools.vm.chatMode === "image" ? CxButton.Style.Primary : CxButton.Style.Secondary
                     onClicked: {
                         Backend.applyIsolatedDialogFolder(reference)
                         reference.open()
@@ -337,6 +338,8 @@ Flickable {
                 Note {
                     text: tools.vm.reconstructionAvailable
                           ? qsTranslate("Vibe3DDialog", "使用白底或透明背景的 PNG、JPEG 图片，在本机重建。")
+                          : Backend.localAi.engineInstallSupported
+                          ? qsTranslate("Vibe3DDialog", "选择图片后可下载并安装 TripoSR。")
                           : qsTranslate("Vibe3DDialog", "图片重建需要本机安装 TripoSR。")
                 }
             }
@@ -385,17 +388,19 @@ Flickable {
             }
             CxCheckBox {
                 id: share
+                visible: tools.vm.supportsViews
                 objectName: "vibeShareViews"
                 Layout.fillWidth: true
                 text: qsTranslate("Vibe3DDialog", "允许发送模型视图")
             }
             Note {
+                visible: tools.vm.supportsViews
                 text: qsTranslate("Vibe3DDialog", "发送模型视图及已有的选区和深度图。评审还会发送修改后的视图和几何数据。")
             }
             CxButton {
                 id: identify
                 objectName: "vibeIdentify"
-                visible: tools.segment && !tools.vm.ready
+                visible: tools.vm.supportsViews && tools.segment && !tools.vm.ready
                 Layout.fillWidth: true
                 enabled: share.checked && prompt.text.trim().length > 0
                 text: qsTranslate("Vibe3DDialog", "AI 识别部件")
@@ -404,6 +409,7 @@ Flickable {
             }
             CxButton {
                 id: generate
+                visible: !tools.poseMode || tools.vm.supportsViews
                 objectName: "vibeGenerate"
                 Layout.fillWidth: true
                 text: tools.poseMode && !tools.vm.ready ? qsTranslate("Vibe3DDialog", "AI 标记关节")
@@ -418,7 +424,7 @@ Flickable {
             }
             CxButton {
                 objectName: "vibeReview"
-                visible: tools.vm.ready
+                visible: tools.vm.supportsViews && tools.vm.ready
                 Layout.fillWidth: true
                 enabled: share.checked && tools.vm.canReview
                 cxStyle: CxButton.Style.Secondary
@@ -427,13 +433,13 @@ Flickable {
             }
             CxCheckBox {
                 id: extraReview
-                visible: tools.vm.ready && (tools.vm.canReview || tools.vm.busy)
+                visible: tools.vm.supportsViews && tools.vm.ready && (tools.vm.canReview || tools.vm.busy)
                 Layout.fillWidth: true
                 text: qsTranslate("Vibe3DDialog", "允许第三轮评审")
             }
             CxButton {
                 objectName: "vibeAutoReview"
-                visible: tools.vm.ready
+                visible: tools.vm.supportsViews && tools.vm.ready
                 Layout.fillWidth: true
                 enabled: share.checked && tools.vm.canReview
                 text: qsTranslate("Vibe3DDialog", "自动优化 · 最多 %1 次请求").arg(extraReview.checked ? 5 : 3)

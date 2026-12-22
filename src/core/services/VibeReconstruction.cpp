@@ -1,4 +1,5 @@
 #include "core/services/VibeReconstruction.h"
+#include "core/ai/LocalAiStore.h"
 #include "core/util/RuntimeResources.h"
 
 #include <QCoreApplication>
@@ -24,6 +25,11 @@ struct Installation {
 
   Installation()
   {
+    const auto managed = LocalAi::defaultRoot() + "/triposr";
+    if (!qEnvironmentVariableIsSet("OWZX_TRIPOSR_HOME") && QDir(managed+"/runtime").exists()) {
+      home = managed + "/runtime";
+      python = managed + "/venv/bin/python";
+    }
     const auto overridePython = qEnvironmentVariable("OWZX_TRIPOSR_PYTHON");
     if (!overridePython.isEmpty()) python = overridePython;
 #ifdef Q_OS_WIN
@@ -58,6 +64,11 @@ struct Installation {
     return QFileInfo(root.filePath(QStringLiteral("tripo/model.ckpt"))).size() == 1677246742;
   }
 };
+}
+
+QString reconstructionScripts()
+{
+  return QFileInfo(Installation().runner).absolutePath();
 }
 
 bool reconstructionAvailable()

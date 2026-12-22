@@ -1877,6 +1877,10 @@
             <source>未能打开 G-code 预览，请检查文件和当前工程后重试</source>
             <translation>G-code 미리보기를 열 수 없습니다. 파일과 현재 프로젝트를 확인한 후 다시 시도하세요.</translation>
         </message>
+        <message>
+            <source>本地 MCP 控制服务端口被占用（外部客户端暂不可连，内置 AI 助手仍可正常使用）</source>
+            <translation>로컬 MCP 포트가 사용 중입니다. 외부 클라이언트는 연결할 수 없습니다. 내장 AI 도우미는 계속 사용할 수 있습니다.</translation>
+        </message>
     </context>
     <context>
         <name>BedShapeDialog</name>
@@ -4424,6 +4428,58 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
         <message>
             <source>暂存模型已失效</source>
             <translation>임시 모델이 더 이상 유효하지 않습니다</translation>
+        </message>
+        <message>
+            <source>做一个外径 40 mm、内径 16 mm、厚 4 mm 的垫圈，内径可调。</source>
+            <translation>외경 40 mm, 내경 16 mm, 두께 4 mm인 와셔를 만들고 내경을 조절할 수 있게 해 주세요.</translation>
+        </message>
+        <message>
+            <source>参数化建模</source>
+            <translation>파라메트릭 모델링</translation>
+        </message>
+        <message>
+            <source>如何减少 PLA 打印时的拉丝？</source>
+            <translation>PLA 출력 시 실 끌림을 줄이려면 어떻게 하나요?</translation>
+        </message>
+        <message>
+            <source>描述零件和尺寸。本地模型生成的代码会在 CAD 沙箱中运行。</source>
+            <translation>부품과 치수를 설명하세요. 로컬 모델이 생성한 코드는 CAD 샌드박스에서 실행됩니다.</translation>
+        </message>
+        <message>
+            <source>本地对话</source>
+            <translation>로컬 채팅</translation>
+        </message>
+        <message>
+            <source>本地对话只回答文字问题。要生成零件，请选择参数化建模。</source>
+            <translation>로컬 채팅은 텍스트로 답합니다. 부품을 만들려면 파라메트릭 모델링을 선택하세요.</translation>
+        </message>
+        <message>
+            <source>本地模型任务</source>
+            <translation>로컬 모델 작업</translation>
+        </message>
+        <message>
+            <source>本地模型尚未就绪</source>
+            <translation>로컬 모델이 준비되지 않았습니다</translation>
+        </message>
+        <message>
+            <source>设置</source>
+            <translation>설정</translation>
+        </message>
+        <message>
+            <source>下载 %1</source>
+            <translation>%1 다운로드</translation>
+        </message>
+        <message>
+            <source>取消下载</source>
+            <translation>다운로드 취소</translation>
+        </message>
+        <message>
+            <source>可直接提问、建模、编辑或切片。本地助手执行修改前会请你确认。</source>
+            <translation>질문, 모델링, 편집 또는 슬라이스를 요청하세요. 로컬 도우미는 변경 전에 확인을 요청합니다.</translation>
+        </message>
+        <message>
+            <source>本地助手</source>
+            <translation>로컬 도우미</translation>
         </message>
     </context>
     <context>
@@ -13233,6 +13289,18 @@ This permanently removes the plugin folder.</source>
         <message>
             <source>✓ 已保存</source>
             <translation>✓ 저장됨</translation>
+        </message>
+        <message>
+            <source>云端或自定义服务</source>
+            <translation>클라우드 또는 사용자 지정 서비스</translation>
+        </message>
+        <message>
+            <source>本地模型（按需下载）</source>
+            <translation>로컬 모델(필요 시 다운로드)</translation>
+        </message>
+        <message>
+            <source>模型来源</source>
+            <translation>모델 소스</translation>
         </message>
 </context>
     <context>
@@ -27390,6 +27458,10 @@ ABS처럼 가장자리가 들뜨기 쉬운 재료를 출력할 때는 히팅 베
 
 
 
+        <message>
+            <source>AI 助手已就绪（%1）</source>
+            <translation>AI 도우미 준비 완료(%1)</translation>
+        </message>
     </context>
     <context>
         <name>OWzx::NativeAiAgentRuntime</name>
@@ -27464,6 +27536,18 @@ ABS처럼 가장자리가 들뜨기 쉬운 재료를 출력할 때는 히팅 베
         <message>
             <source>正在调用本机 CLI...</source>
             <translation>로컬 CLI 호출 중...</translation>
+        </message>
+        <message>
+            <source>本地建模失败：%1</source>
+            <translation>로컬 모델링 실패. %1</translation>
+        </message>
+        <message>
+            <source>正在本机推理…</source>
+            <translation>이 기기에서 추론 중…</translation>
+        </message>
+        <message>
+            <source>正在本机生成建模代码…</source>
+            <translation>로컬에서 CAD 코드 생성 중…</translation>
         </message>
 </context>
     <context>
@@ -27833,6 +27917,10 @@ EmberSlice는 이동 가속 속도를 자동으로 제한하여 프린터의 성
             <source>第 %1/%2 步</source>
             <translation>단계 %1/%2</translation>
         </message>
+        <message>
+            <source>最终模型</source>
+            <translation>최종 모델</translation>
+        </message>
     </context>
 <context>
     <name>owzx::BambuLanClient</name>
@@ -27964,6 +28052,10 @@ EmberSlice는 이동 가속 속도를 자동으로 제한하여 프린터의 성
     <context>
         <name>OWzx::Vibe3DViewModel</name>
         <message>
+            <source>目标部件已改变</source>
+            <translation>대상 부품이 변경되었습니다.</translation>
+        </message>
+        <message>
             <source>新版本尚未评审。</source>
             <translation>아직 검토하지 않은 버전입니다.</translation>
         </message>
@@ -28034,6 +28126,10 @@ EmberSlice는 이동 가속 속도를 자동으로 제한하여 프린터의 성
 </context>
     <context>
         <name>Vibe3DDialog</name>
+        <message>
+            <source>选择图片后可下载并安装 TripoSR。</source>
+            <translation>이미지를 선택하면 TripoSR을 다운로드하고 설치할 수 있습니다.</translation>
+        </message>
         <message>
             <source>使用 Max 推理</source>
             <translation>Max 추론 사용</translation>
@@ -28594,6 +28690,18 @@ EmberSlice는 이동 가속 속도를 자동으로 제한하여 프린터의 성
         <message>
             <source>修改偏好设置</source>
             <translation>환경 설정 변경</translation>
+        </message>
+        <message>
+            <source>参数化建模</source>
+            <translation>파라메트릭 모델링</translation>
+        </message>
+        <message>
+            <source>更新建模参数</source>
+            <translation>매개변수 업데이트</translation>
+        </message>
+        <message>
+            <source>查看参数化信息</source>
+            <translation>모델 매개변수 보기</translation>
         </message>
     </context>
     <context>
@@ -29229,5 +29337,248 @@ EmberSlice는 이동 가속 속도를 자동으로 제한하여 프린터의 성
         <translation>장치 추가 실패: IP %1이(가) 이미 존재합니다.</translation>
     </message>
 </context>
+    <context>
+        <name>LocalAiStore</name>
+        <message>
+            <source>安装超时</source>
+            <translation>설치 시간이 초과되었습니다</translation>
+        </message>
+        <message>
+            <source>文件校验失败，请重新下载</source>
+            <translation>파일 검증에 실패했습니다. 다시 다운로드하세요.</translation>
+        </message>
+        <message>
+            <source>无法安装本地组件，请检查网络和可用空间</source>
+            <translation>로컬 구성 요소를 설치할 수 없습니다. 네트워크와 디스크 여유 공간을 확인하세요.</translation>
+        </message>
+        <message>
+            <source>无法移除本地文件</source>
+            <translation>로컬 파일을 삭제할 수 없습니다</translation>
+        </message>
+        <message>
+            <source>服务器返回的文件范围不正确</source>
+            <translation>서버에서 잘못된 바이트 범위를 반환했습니다</translation>
+        </message>
+        <message>
+            <source>未知的本地模型</source>
+            <translation>알 수 없는 로컬 모델</translation>
+        </message>
+        <message>
+            <source>正在下载 CAD 安装工具…</source>
+            <translation>CAD 설치 도구 다운로드 중…</translation>
+        </message>
+        <message>
+            <source>正在下载 Ollama…</source>
+            <translation>Ollama 다운로드 중…</translation>
+        </message>
+        <message>
+            <source>正在下载模型…</source>
+            <translation>모델 다운로드 중…</translation>
+        </message>
+        <message>
+            <source>正在安装建模引擎…</source>
+            <translation>모델링 엔진 설치 중…</translation>
+        </message>
+        <message>
+            <source>正在校验文件…</source>
+            <translation>파일 검증 중…</translation>
+        </message>
+        <message>
+            <source>磁盘可用空间不足</source>
+            <translation>디스크 여유 공간이 부족합니다</translation>
+        </message>
+        <message>
+            <source>请先安装 Ollama</source>
+            <translation>먼저 Ollama를 설치하세요</translation>
+        </message>
+        <message>
+            <source>请先安装 build123d</source>
+            <translation>먼저 build123d를 설치하세요</translation>
+        </message>
+        <message>
+            <source>请先安装 uv</source>
+            <translation>먼저 uv를 설치하세요</translation>
+        </message>
+        <message>
+            <source>正在安装 Node.js、Three.js 和 Manifold3D…</source>
+            <translation>Node.js, Three.js 및 Manifold3D 설치 중…</translation>
+        </message>
+        <message>
+            <source>正在安装 TripoSR 和模型权重…</source>
+            <translation>TripoSR 및 모델 가중치 설치 중…</translation>
+        </message>
+    </context>
+    <context>
+        <name>LocalModelSettings</name>
+        <message>
+            <source>下载模型</source>
+            <translation>모델 다운로드</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>취소</translation>
+        </message>
+        <message>
+            <source>启用 AI 助手后可检测和下载模型</source>
+            <translation>모델을 검색하고 다운로드하려면 AI 도우미를 켜세요</translation>
+        </message>
+        <message>
+            <source>安装建模引擎</source>
+            <translation>CAD 엔진 설치</translation>
+        </message>
+        <message>
+            <source>建模需另装 Python 和 build123d（约占 600 MB）。仅对话可跳过。</source>
+            <translation>모델링에는 Python과 build123d가 필요합니다(설치 후 약 600 MB). 채팅만 할 경우 건너뛰세요.</translation>
+        </message>
+        <message>
+            <source>无需密钥。下载后在本机运行，切换服务会清空对话。7B 更适合建模，1.5B 更省空间。</source>
+            <translation>키 없이 다운로드 후 이 기기에서 실행합니다. 서비스를 바꾸면 대화가 지워집니다. 모델링에는 7B, 용량 절약에는 1.5B를 권장합니다.</translation>
+        </message>
+        <message>
+            <source>本地建模引擎已就绪</source>
+            <translation>로컬 CAD 엔진 준비 완료</translation>
+        </message>
+        <message>
+            <source>本地模型</source>
+            <translation>로컬 모델</translation>
+        </message>
+        <message>
+            <source>正在安装建模引擎…</source>
+            <translation>모델링 엔진 설치 중…</translation>
+        </message>
+        <message>
+            <source>正在检测建模引擎…</source>
+            <translation>CAD 엔진 확인 중…</translation>
+        </message>
+        <message>
+            <source>移除模型</source>
+            <translation>모델 삭제</translation>
+        </message>
+        <message>
+            <source>移除烬切下载的 %1 文件？此操作立即生效。</source>
+            <translation>EmberSlice가 다운로드한 %1 파일을 즉시 삭제할까요?</translation>
+        </message>
+        <message>
+            <source>继续下载</source>
+            <translation>다운로드 재개</translation>
+        </message>
+        <message>
+            <source>重新检测</source>
+            <translation>다시 확인</translation>
+        </message>
+        <message>
+            <source>首次使用还需下载 Ollama（约 195 MB，安装后约占 600 MB）。</source>
+            <translation>첫 다운로드에는 Ollama가 포함됩니다(다운로드 약 195 MB, 설치 후 약 600 MB).</translation>
+        </message>
+    </context>
+    <context>
+        <name>OWzx::LocalAiViewModel</name>
+        <message>
+            <source>下载尚未完成，可继续下载</source>
+            <translation>다운로드가 완료되지 않았습니다. 이어받을 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>尚未下载此模型</source>
+            <translation>이 모델은 아직 다운로드되지 않았습니다</translation>
+        </message>
+        <message>
+            <source>建模引擎安装完成</source>
+            <translation>CAD 엔진이 설치되었습니다</translation>
+        </message>
+        <message>
+            <source>建模引擎未通过沙箱自检，请重新检测</source>
+            <translation>CAD 엔진의 샌드박스 검사에 실패했습니다. 다시 확인하세요.</translation>
+        </message>
+        <message>
+            <source>操作已取消</source>
+            <translation>취소됨</translation>
+        </message>
+        <message>
+            <source>无法创建本地模型目录</source>
+            <translation>로컬 모델 폴더를 만들 수 없습니다</translation>
+        </message>
+        <message>
+            <source>本地推理服务已退出，请重新检测</source>
+            <translation>로컬 추론 서비스가 종료되었습니다. 다시 확인하세요.</translation>
+        </message>
+        <message>
+            <source>本地推理服务未就绪，请重新检测</source>
+            <translation>로컬 추론 서비스가 준비되지 않았습니다. 다시 확인하세요.</translation>
+        </message>
+        <message>
+            <source>本地模型已就绪</source>
+            <translation>로컬 모델 준비 완료</translation>
+        </message>
+        <message>
+            <source>本地模型目录正在使用或不可写</source>
+            <translation>로컬 모델 폴더가 사용 중이거나 쓰기 금지되어 있습니다</translation>
+        </message>
+        <message>
+            <source>正在使用已有的 Ollama 模型</source>
+            <translation>기존 Ollama 모델 사용 중</translation>
+        </message>
+        <message>
+            <source>正在检测本地模型…</source>
+            <translation>로컬 모델 확인 중…</translation>
+        </message>
+        <message>
+            <source>未知的本地组件</source>
+            <translation>알 수 없는 로컬 구성 요소</translation>
+        </message>
+        <message>
+            <source>本地组件正在使用，请稍后重试</source>
+            <translation>로컬 구성 요소가 사용 중입니다. 나중에 다시 시도하세요.</translation>
+        </message>
+        <message>
+            <source>请检查 TripoSR 安装路径</source>
+            <translation>TripoSR 설치 경로를 확인하세요.</translation>
+        </message>
+    </context>
+    <context>
+        <name>OllamaAdapter</name>
+        <message>
+            <source>本地模型未能返回完整结果，请缩短请求后重试</source>
+            <translation>로컬 응답이 불완전합니다. 요청을 줄여 다시 시도하세요.</translation>
+        </message>
+        <message>
+            <source>本地模型返回的建模代码无效，请重试</source>
+            <translation>로컬 모델이 잘못된 CAD 코드를 반환했습니다. 다시 시도하세요.</translation>
+        </message>
+        <message>
+            <source>本地模型返回的工具参数无效</source>
+            <translation>로컬 모델이 잘못된 도구 인수를 반환했습니다.</translation>
+        </message>
+    </context>
+    <context>
+        <name>AiEngineDialog</name>
+        <message>
+            <source>下载并安装</source>
+            <translation>다운로드 및 설치</translation>
+        </message>
+        <message>
+            <source>下载并校验后将自动继续本次操作。</source>
+            <translation>다운로드 및 검증 후 작업을 자동으로 계속합니다.</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>취소</translation>
+        </message>
+        <message>
+            <source>图片重建需要 Python、TripoSR 和模型权重（约 2.3 GB）。图片仅在本机处理。</source>
+            <translation>이미지 재구성에는 Python, TripoSR 및 모델 가중치(약 2.3 GB)가 필요합니다. 이미지는 이 기기에서만 처리됩니다.</translation>
+        </message>
+        <message>
+            <source>安装建模组件</source>
+            <translation>모델링 구성 요소 설치</translation>
+        </message>
+        <message>
+            <source>精密建模需要 Python 和 build123d（约 600 MB）。</source>
+            <translation>정밀 모델링에는 Python과 build123d(약 600 MB)가 필요합니다.</translation>
+        </message>
+        <message>
+            <source>造型需要 Node.js、Three.js 和 Manifold3D（约 220 MB）。</source>
+            <translation>조형에는 Node.js, Three.js 및 Manifold3D(약 220 MB)가 필요합니다.</translation>
+        </message>
+    </context>
 </TS>
 

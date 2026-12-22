@@ -6,6 +6,7 @@
 
 class SliceService;
 namespace OWzx {
+class LocalAiViewModel;
 class CadParametricService;
 
 class Vibe3DViewModel final : public QObject {
@@ -21,6 +22,7 @@ class Vibe3DViewModel final : public QObject {
   Q_PROPERTY(bool ready READ ready NOTIFY changed)
   Q_PROPERTY(QString error READ error NOTIFY changed)
   Q_PROPERTY(QString model READ model NOTIFY changed)
+  Q_PROPERTY(bool supportsViews READ supportsViews NOTIFY changed)
   Q_PROPERTY(bool supportsMax READ supportsMax NOTIFY changed)
   Q_PROPERTY(bool maxReasoning READ maxReasoning WRITE setMaxReasoning NOTIFY changed)
   Q_PROPERTY(bool surfaceReady READ surfaceReady NOTIFY changed)
@@ -45,10 +47,11 @@ class Vibe3DViewModel final : public QObject {
   Q_PROPERTY(bool separatePoseDepths READ separatePoseDepths NOTIFY poseDepthsChanged)
   Q_PROPERTY(QString reviewProgress READ reviewProgress NOTIFY changed)
   Q_PROPERTY(bool canReview READ canReview NOTIFY changed)
-  Q_PROPERTY(bool reconstructionAvailable READ reconstructionAvailable CONSTANT)
+  Q_PROPERTY(bool reconstructionAvailable READ reconstructionAvailable NOTIFY reconstructionChanged)
 public:
   Vibe3DViewModel(ProjectService *, EditorViewModel *, SliceService *, CadParametricService *, QObject *);
   ~Vibe3DViewModel() override;
+  void setEngineSetup(LocalAiViewModel *setup);
   void configure(NativeAiAgentRuntime::Config config);
   QStringList parts() const { return names_; }
   QStringList focusViews() const { return focusViews_; }
@@ -72,6 +75,11 @@ public:
   bool repairedSurface() const { return editMesh_ && editMesh_ != target_.selected.mesh; }
   QString size() const { return target_.selected.mesh ? target_.dimensions() : QString(); }
   QString candidate() const { return currentDraft().preview.name; }
+  Q_PROPERTY(QString chatMode READ chatMode NOTIFY requested)
+  Q_PROPERTY(QString chatPrompt READ chatPrompt NOTIFY requested)
+  QString chatMode() const { return chatMode_; }
+  QString chatPrompt() const { return chatPrompt_; }
+  bool openFromChat(const QString &mode, const QString &prompt);
   Q_INVOKABLE void open();
   Q_INVOKABLE void orbit(double yaw, double pitch);
   Q_INVOKABLE void recall(int index);
@@ -104,7 +112,8 @@ public:
   int candidateMode() const { return currentDraft().mode; }
   int candidateFit() const { return int(currentDraft().fit); }
   QString reviewNote() const { return currentDraft().review; }
-  bool canReview() const { return ready() && !busy_ && !model_.isEmpty() && !currentDraft().intent.isEmpty(); }
+  bool supportsViews() const { return !config_.localOllama; }
+  bool canReview() const { return supportsViews() && ready() && !busy_ && !model_.isEmpty() && !currentDraft().intent.isEmpty(); }
   Q_INVOKABLE void select(int index);
   Q_INVOKABLE void cancel();
   Q_INVOKABLE void close();
@@ -115,9 +124,15 @@ public:
 signals:
   void changed();
   void poseDepthsChanged();
+  void reconstructionChanged();
   void requested();
   void configurationChanged();
 private:
+  QString chatMode_, chatPrompt_;
+  bool sessionOpen_ = false;
+  void beginEditor();
+  QPointer<LocalAiViewModel> setup_;
+  void withEngine(const QString &engine, std::function<void()> resume);
   bool current() const;
   bool editableSelection() const;
   int sourceObject_ = -1;

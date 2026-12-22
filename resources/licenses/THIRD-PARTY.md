@@ -44,3 +44,18 @@ to Homebrew packages using Mach-O UUIDs and pinned compatibility bottles. It als
 lists selected header dependencies and CAD package versions. The license identifiers
 and source locations are Homebrew SPDX metadata for the packages. They do not
 override the original license texts, or imply that every optional module is used.
+
+## Optional local modeling components
+
+The Apple Silicon installer can fetch these components on request. The app
+keeps them in its local data directory. See the packages for individual notices.
+
+- [Node.js](https://nodejs.org/), [Three.js](https://threejs.org/) and
+  [Manifold](https://github.com/elalish/manifold) for sculptural modeling.
+- [uv](https://github.com/astral-sh/uv), [Python](https://www.python.org/)
+  and [build123d](https://github.com/gumyr/build123d) for precision modeling.
+- [TripoSR](https://github.com/VAST-AI-Research/TripoSR),
+  [model weights](https://huggingface.co/stabilityai/TripoSR),
+  [DINO configuration](https://huggingface.co/facebook/dino-vitb16)
+  and the dependencies listed in `scripts/cad/triposr-requirements.txt`
+  for local image reconstruction.
