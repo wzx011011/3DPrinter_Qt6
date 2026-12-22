@@ -20,6 +20,17 @@
 
 </div>
 
+### [EmberSlice（烬切） · 40 秒演示 / 40-second demo](https://www.bilibili.com/video/BV1UZU6zvEou/)
+
+**法兰孔径从 10 mm 改到 12 mm，需要重新建模吗？** 在烬切演示中，本地 Qwen 生成的参数化法兰可以直接调整孔径。普通 STL 则用套索工具做局部重塑，无需原始 CAD 文件。
+
+**Can you resize a bore without rebuilding the flange?** Watch a flange generated locally by Qwen go from a 10 mm bore to 12 mm with a parameter edit. A separate example shows local sculpting on an STL mesh.
+
+[烬切演示分支 / EmberSlice preview](https://github.com/wzx011011/3DPrinter_Qt6/tree/571c3bd3ad295efcd2185e0081e3445c65b7797c) · [Watch on X](https://x.com/2g1pepsWRl3031/status/2135255019243098565)
+
+本页下方介绍主分支的 OWzx Slicer。演示功能以预览分支为准。
+The demo shows the EmberSlice preview. The rest of this page covers OWzx Slicer on `main`.
+
 ---
 
 OWzx Slicer pairs upstream **OrcaSlicer `v2.5.3` (`libslic3r`)** slicing accuracy with a **100% native Qt 6.12 QML + QRhi** architecture (`Metal` on macOS, `D3D11` on Windows) and an in-process C++ AI agent (`125` MCP tools).
