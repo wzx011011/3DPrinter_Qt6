@@ -1975,10 +1975,12 @@ ApplicationWindow {
                 id: sliceTopMenuExternal
                 CxMenuItem {
                     text: qsTr("切片当前平板")
+                    enabled: !!Backend.editorViewModel && Backend.editorViewModel.canRequestSlice
                     onTriggered: if (Backend.editorViewModel) Backend.editorViewModel.requestSlice()
                 }
                 CxMenuItem {
                     text: qsTr("切片全部平板")
+                    enabled: !!Backend.editorViewModel && Backend.editorViewModel.canSliceAll
                     onTriggered: if (Backend.editorViewModel) Backend.editorViewModel.requestSliceAll()
                 }
             }

@@ -4877,7 +4877,8 @@ void E2EWorkflowTests::test_slice_all_stores_outputs_for_printable_unlocked_plat
 
   applyMinimalPrinterConfig(slice, project);
   ensureModelOnBed(project);
-  editor.requestSliceAll();
+  QVERIFY(editor.canSliceAll());
+  QVERIFY(editor.requestSliceAll());
 
   QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() >= 2 || failedSpy.count() > 0, 240000);
   E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("slice-all"), finishedSpy, failedSpy);
@@ -4897,6 +4898,8 @@ void E2EWorkflowTests::test_slice_all_stores_outputs_for_printable_unlocked_plat
   QCOMPARE(editor.plateSliceResultStatus(0), int(EditorViewModel::SliceResultValid));
   QCOMPARE(editor.plateSliceResultStatus(1), int(EditorViewModel::SliceResultValid));
   QCOMPARE(editor.plateSliceResultStatus(2), int(EditorViewModel::SliceResultMissing));
+  QTRY_VERIFY(!slice.slicing());
+  QVERIFY(!editor.canSliceAll());
   QVERIFY2(slice.hasPlateResult(0), "plate 0 should store a generated result");
   QVERIFY2(slice.hasPlateResult(1), "plate 1 should store a generated result");
   QVERIFY2(!slice.hasPlateResult(2), "locked plate 2 must be skipped");

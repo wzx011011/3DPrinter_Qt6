@@ -1327,12 +1327,12 @@ Item {
 
         CxMenuItem {
             text: qsTr("切片单盘")
-            enabled: Boolean(Backend.editorViewModel && Backend.editorViewModel.canSlice)
+            enabled: Boolean(Backend.editorViewModel && Backend.editorViewModel.canRequestSlice)
             onTriggered: root.sliceSinglePlateRequested()
         }
         CxMenuItem {
             text: qsTr("切片全部平板")
-            enabled: Boolean(Backend.editorViewModel && Backend.editorViewModel.canSlice)
+            enabled: Boolean(Backend.editorViewModel && Backend.editorViewModel.canSliceAll)
             onTriggered: if (Backend.editorViewModel) Backend.editorViewModel.requestSliceAll()
         }
     }

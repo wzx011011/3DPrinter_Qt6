@@ -341,10 +341,12 @@ int EditorViewModel::checkObjectsOutsideBed()
 
   const BedOutsideScan scan = scanObjectsAgainstBed(5.0f); // tolerance shared with the warning banner
   const QStringList names = projectService_->objectNames();
+  QSet<int> listed;
   for (const BedOutsideScan::Entry &entry : scan.outside)
   {
-    if (entry.index >= names.size())
-      break;
+    if (entry.index >= names.size() || listed.contains(entry.index))
+      continue;
+    listed.insert(entry.index);
     QVariantMap map;
     map.insert(QStringLiteral("index"), entry.index);
     map.insert(QStringLiteral("name"), names.at(entry.index));
@@ -370,18 +372,16 @@ int EditorViewModel::recenterObjectsOutsideBed()
   constexpr float margin = 5.0f;
 
   int moved = 0;
-  const QVariantList outsideEntries = m_objectsOutsideBed; // implicitly shared
-  for (const QVariant &variant : outsideEntries)
+  const auto outsideEntries = scanObjectsAgainstBed(margin).outside;
+  QSet<int> changedPlates;
+  for (const auto &entry : outsideEntries)
   {
-    const QVariantMap entry = variant.toMap();
-    const int index = entry.value(QStringLiteral("index"), -1).toInt();
-    if (index < 0 || index >= projectService_->modelCount())
-      continue;
-    const QVector3D pos = projectService_->objectPosition(index);
-    float halfW = 0.f, halfD = 0.f;
-    objectBedFootprint(index, &halfW, &halfD);
-    const float x = pos.x();
-    const float y = -pos.z(); // slic3r depth axis (objectPosition is GL)
+    const auto pos = entry.instance >= 0 ? projectService_->instancePosition(entry.index, entry.instance)
+                                         : projectService_->objectPosition(entry.index);
+    const float halfW = (entry.maxX - entry.minX) / 2.f;
+    const float halfD = (entry.maxY - entry.minY) / 2.f;
+    const float x = (entry.maxX + entry.minX) / 2.f;
+    const float y = (entry.maxY + entry.minY) / 2.f;
     const float lowX = originX + margin + halfW;
     const float highX = originX + bedW - margin - halfW;
     const float lowY = originY + margin + halfD;
@@ -459,13 +459,21 @@ int EditorViewModel::recenterObjectsOutsideBed()
       newY = bestY;
     }
 
-    // Height (pos.y()) is kept; only the bed-plane coordinates move.
-    if (projectService_->setObjectPosition(index, newX, pos.y(), -newY))
+    const float targetX = pos.x() + newX - x;
+    const float targetZ = pos.z() - (newY - y);
+    const bool applied = entry.instance >= 0
+        ? projectService_->setInstancePosition(entry.index, entry.instance, targetX, pos.y(), targetZ)
+        : projectService_->setObjectPosition(entry.index, targetX, pos.y(), targetZ);
+    if (applied) {
       ++moved;
+      changedPlates.insert(entry.plate);
+    }
   }
   if (moved > 0)
   {
-    invalidateSliceResultsForCurrentPlate();
+    projectService_->syncTransformsFromModel();
+    for (int plate : changedPlates)
+      invalidateSliceResultsForPlate(plate);
     checkObjectsOutsideBed(); // refresh the property (emits stateChanged)
   }
   return moved;
@@ -662,6 +670,23 @@ void EditorViewModel::refreshAfterExternalSceneChange()
   emit stateChanged();
 }
 
+bool EditorViewModel::eligibleForSliceAll(int index) const
+{
+  return !isPlateLocked(index) && projectService_->isPlatePrintable(index)
+      && plateObjectCount(index) > 0 && projectService_->isPlateReadyForSlice(index);
+}
+
+bool EditorViewModel::canSliceAll() const
+{
+  if (!sliceDispatchAvailable())
+    return false;
+  // A completed background slice of the active plate says nothing about other plates.
+  for (int i = 0; i < projectService_->plateCount(); ++i)
+    if (!hasValidSliceResultForPlate(i) && eligibleForSliceAll(i))
+      return true;
+  return false;
+}
+
 bool EditorViewModel::requestSliceAll()
 {
   if (!sliceDispatchAvailable())
@@ -673,15 +698,8 @@ bool EditorViewModel::requestSliceAll()
 
   QList<int> plates;
   for (int i = 0; i < projectService_->plateCount(); ++i) {
-    // D-08 (Phase 17): exclude locked AND non-printable plates from slice-all.
-    if (isPlateLocked(i) || !projectService_->isPlatePrintable(i)
-        || !projectService_->isPlateReadyForSlice(i))
-      continue;
-    // v5.16 (ENGN-04): skip empty plates — an empty plate fails the slice and
-    // should not prevent processing the other plates.
-    if (plateObjectCount(i) <= 0)
-      continue;
-    plates.append(i);
+    if (eligibleForSliceAll(i))
+      plates.append(i);
   }
   if (plates.isEmpty())
     return false;

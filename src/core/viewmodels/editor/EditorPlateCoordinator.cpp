@@ -1263,64 +1263,43 @@ EditorViewModel::BedOutsideScan EditorViewModel::scanObjectsAgainstBed(float mar
   const float originX = bedOriginX();
   const float originY = bedOriginY();
 
+  const auto *plates = projectService_->plateListConst();
   const int count = projectService_->modelCount();
-  const int plateTotal = qMax(1, projectService_->plateCount());
-  for (int i = 0; i < count; ++i)
-  {
-    const QVector3D pos = projectService_->objectPosition(i);
-    float halfW = 0.f, halfD = 0.f;
-    objectBedFootprint(i, &halfW, &halfD);
-    // FB-R2-06/R6: every plate has its own bed rectangle at its grid slot
-    // (upstream tests a volume against ITS plate's build volume). Comparing
-    // plate N's absolute world position with plate 0's rectangle flagged every
-    // object on plates 2+ as "outside the bed" (banner + RecenterDialog would
-    // drag it back onto plate 1). Make the position plate-relative first.
-    double plateOffX = 0.0, plateOffY = 0.0;
-    const int plateIdx = projectService_->plateIndexForObject(i);
-    if (plateIdx >= 0)
-      OWzx::PartPlateGridLayout::gridOffset(plateIdx, plateTotal, double(bedW),
-                                            double(bedD), &plateOffX, &plateOffY);
-    const float x = pos.x() - float(plateOffX);
-    const float y = -pos.z() - float(plateOffY); // slic3r depth axis
-    float objMinX = x - halfW, objMaxX = x + halfW;
-    float objMinY = y - halfD, objMaxY = y + halfD;
-    const QVariantMap bbox = projectService_->selectionWorldBoundingBox({i});
-    if (!bbox.isEmpty())
-    {
-      objMinX = float(bbox.value(QStringLiteral("minX")).toDouble() - plateOffX);
-      objMaxX = float(bbox.value(QStringLiteral("maxX")).toDouble() - plateOffX);
-      objMinY = float(-bbox.value(QStringLiteral("maxZ")).toDouble() - plateOffY);
-      objMaxY = float(-bbox.value(QStringLiteral("minZ")).toDouble() - plateOffY);
-    }
-    const bool xOutside = (objMinX < originX - marginMm) ||
-                          (objMaxX > originX + bedW + marginMm);
-    const bool yOutside = (objMinY < originY - marginMm) ||
-                          (objMaxY > originY + bedD + marginMm);
-    bool excludeOverlap = false;
-    const int rectCount = m_bedExcludeAreas.size() / 8;
-    for (int r = 0; r < rectCount && !excludeOverlap; ++r)
-    {
-      const int base = r * 8;
-      float exMinX = m_bedExcludeAreas.at(base).toFloat();
-      float exMinY = m_bedExcludeAreas.at(base + 1).toFloat();
-      float exMaxX = exMinX, exMaxY = exMinY;
-      for (int k = 1; k < 4; ++k)
-      {
-        const float px = m_bedExcludeAreas.at(base + k * 2).toFloat();
-        const float py = m_bedExcludeAreas.at(base + k * 2 + 1).toFloat();
-        exMinX = std::min(exMinX, px);
-        exMaxX = std::max(exMaxX, px);
-        exMinY = std::min(exMinY, py);
-        exMaxY = std::max(exMaxY, py);
+  for (int i = 0; i < count; ++i) {
+    const int instances = projectService_->objectInstanceCountForFrame(i);
+    for (int ii = 0; ii < qMax(1, instances); ++ii) {
+      const int owner = plates ? plates->findInstance(i, ii) : -1;
+      const int plateIndex = owner >= 0 ? owner : projectService_->currentPlateIndex();
+      const auto offset = projectService_->plateOrigin(plateIndex);
+      const auto box = projectService_->instanceWorldBoundingBox(i, ii);
+      const auto pos = instances > 0 ? projectService_->instancePosition(i, ii)
+                                    : projectService_->objectPosition(i);
+      float halfW = 0.f, halfD = 0.f;
+      if (box.isEmpty())
+        objectBedFootprint(i, &halfW, &halfD);
+      const float absMinX = float(box.value(QStringLiteral("minX"), pos.x() - halfW).toDouble());
+      const float absMaxX = float(box.value(QStringLiteral("maxX"), pos.x() + halfW).toDouble());
+      const float absMinY = -float(box.value(QStringLiteral("maxZ"), pos.z() + halfD).toDouble());
+      const float absMaxY = -float(box.value(QStringLiteral("minZ"), pos.z() - halfD).toDouble());
+      const float objMinX = absMinX - float(offset.x()), objMaxX = absMaxX - float(offset.x());
+      const float objMinY = absMinY - float(offset.y()), objMaxY = absMaxY - float(offset.y());
+      bool outside = objMinX < originX - marginMm || objMaxX > originX + bedW + marginMm
+          || objMinY < originY - marginMm || objMaxY > originY + bedD + marginMm;
+      for (int r = 0; !outside && r + 7 < m_bedExcludeAreas.size(); r += 8) {
+        float minX = m_bedExcludeAreas.at(r).toFloat(), maxX = minX;
+        float minY = m_bedExcludeAreas.at(r + 1).toFloat(), maxY = minY;
+        for (int j = r + 2; j < r + 8; j += 2) {
+          const float x = m_bedExcludeAreas.at(j).toFloat(), y = m_bedExcludeAreas.at(j + 1).toFloat();
+          minX = qMin(minX, x); maxX = qMax(maxX, x);
+          minY = qMin(minY, y); maxY = qMax(maxY, y);
+        }
+        outside = objMaxX > minX + 0.05f && objMinX < maxX - 0.05f
+            && objMaxY > minY + 0.05f && objMinY < maxY - 0.05f;
       }
-      if (objMaxX > exMinX + 0.05f && objMinX < exMaxX - 0.05f &&
-          objMaxY > exMinY + 0.05f && objMinY < exMaxY - 0.05f)
-      {
-        excludeOverlap = true;
-      }
+      if (outside)
+        scan.outside.append({i, instances > 0 ? ii : -1, plateIndex,
+                             objMinX, objMaxX, objMinY, objMaxY});
     }
-    if (xOutside || yOutside || excludeOverlap)
-      scan.outside.append({i, halfW, halfD});
   }
   return scan;
 }
@@ -1402,7 +1381,10 @@ void EditorViewModel::checkViewportWarnings()
   if (!scan.outside.isEmpty())
   {
     m_viewportWarning = 2; // ObjectClashed (对齐上游)
-    m_viewportWarningMessage = tr("%1 个对象超出热床范围。请将对象移至热床范围内。").arg(scan.outside.size());
+    QSet<int> objects;
+    for (const auto &entry : scan.outside)
+      objects.insert(entry.index);
+    m_viewportWarningMessage = tr("%1 个对象超出热床范围。请将对象移至热床范围内。").arg(objects.size());
     if (!extruderWarning.isEmpty())
       m_viewportWarningMessage += QLatin1Char('\n') + extruderWarning;
   }

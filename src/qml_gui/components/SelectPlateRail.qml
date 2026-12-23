@@ -52,9 +52,6 @@ Rectangle {
         spacing: 6
 
         // Header: Slice All (upstream EVT_GLTOOLBAR_SLICE_ALL stats button).
-        // UI-review-helium P2: the button stayed live during slicing and was
-        // mouse-only; now gated on canRequestSlice like every other slice
-        // trigger, with focus-chain entry + accessible metadata.
         Rectangle {
             id: sliceAllButton
             width: parent.width
@@ -62,7 +59,7 @@ Rectangle {
             radius: Theme.radiusMD
             // NOTE: not the built-in `enabled` — the gating flag needs its own
             // name so the MouseArea/focus handlers can read it unshadowed.
-            readonly property bool sliceAllEnabled: root.editorVm && root.editorVm.canRequestSlice
+            readonly property bool sliceAllEnabled: root.editorVm && root.editorVm.canSliceAll
             enabled: sliceAllEnabled
             readonly property bool hovered: sliceAllMouse.containsMouse
             readonly property bool pressed: sliceAllMouse.pressed
@@ -91,7 +88,7 @@ Rectangle {
             Keys.onEnterPressed: if (sliceAllButton.sliceAllEnabled && root.editorVm) root.editorVm.requestSliceAll()
             Keys.onSpacePressed: if (sliceAllButton.sliceAllEnabled && root.editorVm) root.editorVm.requestSliceAll()
 
-            ToolTip.visible: hovered && !sliceAllEnabled
+            ToolTip.visible: hovered && !sliceAllEnabled && !!root.editorVm && root.editorVm.isSlicing()
             ToolTip.text: qsTr("切片进行中")
             ToolTip.delay: 400
 

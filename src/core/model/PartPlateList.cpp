@@ -3,6 +3,7 @@
 // PartPlate.cpp:4407 (create_plate), :4554 (delete_plate).
 
 #include "PartPlateList.h"
+#include "core/services/project/MeshBounds.h"
 
 #include <libslic3r/PrintConfig.hpp> // get_shared_poly
 
@@ -516,7 +517,9 @@ PartPlate PartPlateList::parkedInstances() const {
     for (int ii = 0; ii < int(object->instances.size()); ++ii) {
       const auto *inst = object->instances[size_t(ii)];
       if (!inst) continue;
-      const Slic3r::Vec3d local = inst->get_offset() - dock.origin();
+      const auto bounds = instanceWorldBounds(*object, ii);
+      const Slic3r::Vec3d center = bounds.defined ? bounds.center() : inst->get_offset();
+      const Slic3r::Vec3d local = center - dock.origin();
       if (std::abs(local.x() - m_plate_width * .5) <= plateStrideX() * .5 &&
           std::abs(local.y() - m_plate_depth * .5) <= plateStrideY() * .5 &&
           findInstance(oi, ii) < 0)
@@ -579,6 +582,24 @@ void PartPlateList::remapMembers(const std::function<InstanceKey(InstanceKey)> &
   }
 }
 
+bool PartPlateList::containsInstanceFootprint(
+    const PartPlate &plate, const Slic3r::BoundingBoxf3 &bounds) const
+{
+  if (!bounds.defined)
+    return false;
+  Slic3r::BoundingBoxf bed;
+  for (const auto &point : m_printable_area_points)
+    bed.merge(point);
+  if (!bed.defined)
+    bed = Slic3r::BoundingBoxf(Slic3r::Vec2d::Zero(),
+                              Slic3r::Vec2d(m_plate_width, m_plate_depth));
+  const Slic3r::Vec2d min = bounds.min.head<2>() - plate.origin().head<2>();
+  const Slic3r::Vec2d max = bounds.max.head<2>() - plate.origin().head<2>();
+  constexpr double eps = 0.01;
+  return (min.array() >= (bed.min.array() - eps)).all()
+      && (max.array() <= (bed.max.array() + eps)).all();
+}
+
 void PartPlateList::completeLoadedMembership(Slic3r::Model *model) {
   setModel(model);
   if (!model) return;
@@ -587,21 +608,32 @@ void PartPlateList::completeLoadedMembership(Slic3r::Model *model) {
     if (!object) continue;
     for (int ii = 0; ii < int(object->instances.size()); ++ii) {
       const auto *inst = object->instances[size_t(ii)];
-      if (!inst || findInstance(oi, ii) >= 0) continue;
-      const auto pos = inst->get_offset();
-      const int owner = computePlateIndex(pos.x(), pos.y());
-      if (auto *p = plate(owner))
-        p->addInstance(oi, ii);
+      if (!inst) continue;
+      const auto bounds = instanceWorldBounds(*object, ii);
+      if (!bounds.defined) continue;
+      const int recorded = findInstance(oi, ii);
+      auto *previous = plate(recorded);
+      if (previous && (previous->isLocked() || containsInstanceFootprint(*previous, bounds)))
+        continue;
+      // Old projects can have the correct geometry saved against the plate
+      // of the transform origin. Repair only when another bed contains it.
+      for (const auto &candidate : m_plate_list) {
+        if (!containsInstanceFootprint(*candidate, bounds))
+          continue;
+        if (previous && previous != candidate.get())
+          previous->removeInstance(oi, ii);
+        candidate->addInstance(oi, ii);
+        candidate->setInstanceOutside(oi, ii, false);
+        break;
+      }
     }
   }
 }
 
 void PartPlateList::rebuildPlatesAfterArrangement(bool exceptLocked, bool recyclePlates) {
   // Mirrors upstream rebuild_plates_after_arrangement (PartPlate.cpp:6096-6139),
-  // but decodes plate index from each instance's world translation via
-  // computePlateIndex instead of bbox intersection (D-29-5/D-29-7), because
-  // ModelArrange.cpp:98 resets bed_idx to 0 so the per-bed split must be
-  // reconstructed from the arranged translations.
+  // Reconstruct the bed from the world footprint. The instance translation
+  // is its mesh origin and can lie on another plate for off-origin meshes.
   if (!m_model) return;
 
   const auto dock = parkedInstances();
@@ -628,8 +660,9 @@ void PartPlateList::rebuildPlatesAfterArrangement(bool exceptLocked, bool recycl
         const auto *owner = plate(findInstance(objIdx, instIdx));
         if (owner && owner->isLocked()) continue;
       }
-      const Slic3r::Vec3d offset = inst->get_offset();  // world translation in mm
-      const int plateIdx = computePlateIndex(offset.x(), offset.y());
+      const auto bounds = instanceWorldBounds(*obj, instIdx);
+      const Slic3r::Vec3d center = bounds.defined ? bounds.center() : inst->get_offset();
+      const int plateIdx = computePlateIndex(center.x(), center.y());
       // Q8(3): a decode outside the plate grid (negative row/col from objects
       // parked left/above the grid, or an index >= kMaxPlateCount) is the
       // unprintable case: upstream reload_all_objects parks instances that
@@ -646,7 +679,9 @@ void PartPlateList::rebuildPlatesAfterArrangement(bool exceptLocked, bool recycl
         while (plateCount() <= plateIdx) {
           createPlate(false);  // Positions are already in the new grid.
         }
-        plate(plateIdx)->addInstance(objIdx, instIdx);
+        auto *owner = plate(plateIdx);
+        owner->addInstance(objIdx, instIdx);
+        owner->setInstanceOutside(objIdx, instIdx, bounds.defined && !containsInstanceFootprint(*owner, bounds));
       }
     }
   }

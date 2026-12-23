@@ -720,6 +720,18 @@ void PartPlateTests::arrangeDistributesAcrossPlates() {
   QVERIFY2(service.plateObjectIndices(2).contains(2),
            "object 2 (x=240) should be on plate 2");
   QVERIFY2(spy.count() >= 1, "plateDataLoaded should fire after rebuild");
+
+  // Same world geometry as before, with a local origin one bed to the left.
+  // A file can carry this transform without changing the printable shape.
+  auto *object = service.rawModel()->objects.at(1);
+  for (auto *volume : object->volumes)
+    volume->set_offset(volume->get_offset() + Slic3r::Vec3d(120., 0., 0.));
+  auto *instance = object->instances.front();
+  instance->set_offset(instance->get_offset() - Slic3r::Vec3d(120., 0., 0.));
+  object->invalidate_bounding_box();
+  service.rebuildPlateMembership();
+  QVERIFY(service.plateObjectIndices(1).contains(1));
+  QVERIFY(!service.plateObjectIndices(0).contains(1));
 }
 
 void PartPlateTests::arrangeScopedToOnePlateLeavesOtherPlatesAlone() {
@@ -1125,11 +1137,11 @@ void PartPlateTests::rebuildRecyclesTrailingUnprintablePlates() {
   QCOMPARE(service.modelCount(), 3);
 
   service.setPlateSize(100, 100, 0);
-  // Deterministic cross-plate placement (GL x -> slic3r x):
-  //   obj 0 -> plate 0, obj 1 -> plate 1 (x=120), obj 2 -> plate 2 (x=240).
-  QVERIFY(service.setObjectPosition(0, 0.0f, 0.0f, 0.0f));
-  QVERIFY(service.setObjectPosition(1, 120.0f, 0.0f, 0.0f));
-  QVERIFY(service.setObjectPosition(2, 240.0f, 0.0f, 0.0f));
+  // Place each model at its bed center so the only unprintable
+  // plate in this test is the one deliberately disabled below.
+  QVERIFY(service.setObjectPosition(0, 50.0f, 0.0f, -50.0f));
+  QVERIFY(service.setObjectPosition(1, 170.0f, 0.0f, -50.0f));
+  QVERIFY(service.setObjectPosition(2, 290.0f, 0.0f, -50.0f));
   service.rebuildPlateMembership(/*exceptLocked=*/true);
   QVERIFY(service.plateCount() >= 3);
 

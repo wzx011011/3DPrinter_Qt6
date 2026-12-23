@@ -456,6 +456,8 @@ Rectangle {
                 }
 
                 RowLayout {
+                    // Keep row buttons above the drag/reorder MouseArea.
+                    z: 1
                     anchors.fill: parent
                     anchors.leftMargin: 6 + treeRow.depth * 14
                     anchors.rightMargin: 6
@@ -479,10 +481,18 @@ Rectangle {
                             Behavior on rotation { NumberAnimation { duration: Theme.motionFast } }
                         }
                         MouseArea {
+                            objectName: "objectTreeExpander" + treeRow.row
                             anchors.fill: parent
                             enabled: treeRow.hasChildren
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: treeView.toggleExpanded(treeRow.index)
+                            onClicked: {
+                                const idx = treeView.index(treeRow.row, 0)
+                                const key = root._expansionKey(treeRow.nodeType, treeRow.plateIndex, treeRow.sourceObjectIndex)
+                                const expanded = !treeView.isExpanded(treeRow.row)
+                                if (idx.valid && key)
+                                    root._userExpansion[key] = expanded
+                                treeView.toggleExpanded(treeRow.row)
+                            }
                         }
                     }
 
@@ -596,6 +606,7 @@ Rectangle {
                     // object (toggleObjectPrintableAt), instance rows flip
                     // that instance only (upstream :6846-6849).
                     CxIconButton {
+                        objectName: "objectTreePrintableToggle" + treeRow.row
                         visible: treeRow.nodeType === root.nodeObject
                                  || treeRow.nodeType === root.nodeInstance
                         buttonSize: 18

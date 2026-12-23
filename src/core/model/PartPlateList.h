@@ -289,6 +289,7 @@ class PartPlateList {
   void translateMembers(const PartPlate &plate, const Slic3r::Vec3d &target);
   Slic3r::Vec3d dockOrigin() const;
   PartPlate parkedInstances() const;
+  bool containsInstanceFootprint(const PartPlate &plate, const Slic3r::BoundingBoxf3 &bounds) const;
   void remapCustomGcodes(const QList<int> &previous);
 
   /// Reindexes m_plate_index on every plate to match its vector position.

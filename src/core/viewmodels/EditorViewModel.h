@@ -2431,6 +2431,7 @@ public:
   Q_PROPERTY(QVariantList stalePlateIndices READ stalePlateIndices NOTIFY sliceReadinessChanged)
   Q_PROPERTY(bool hasStaleSliceResults READ hasStaleSliceResults NOTIFY sliceReadinessChanged)
   Q_PROPERTY(bool canRequestSlice READ canRequestSlice NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(bool canSliceAll READ canSliceAll NOTIFY sliceReadinessChanged)
   Q_PROPERTY(bool canPreview READ canPreview NOTIFY sliceReadinessChanged)
   /// Phase 239 (ENGN-01): true while a switch-to-preview request is waiting
   /// for the auto-reslice (or the previous-G-code reuse parse) to finish. The
@@ -2676,6 +2677,7 @@ public:
   QVariantList stalePlateIndices() const;
   bool hasStaleSliceResults() const;
   bool canRequestSlice() const;
+  bool canSliceAll() const;
   bool canPreview() const;
   bool canExportGCode() const;
   Q_INVOKABLE bool canExportPlateGCode(int plateIndex) const;
@@ -3291,6 +3293,7 @@ private:
   /// sliced with factory defaults (layer_height 0.2 instead of the preset).
   void pushSliceConfigToService();
   bool sliceDispatchAvailable() const;
+  bool eligibleForSliceAll(int plateIndex) const;
   /// Shared tail of every plane-cut dispatch (plain, rotated, groove,
   /// connector): whole-scene undo snapshot around \a cutOperation,
   /// selection of the cut pieces, refresh. \a cutOperation returns the index
@@ -3337,10 +3340,14 @@ private:
     struct Entry
     {
       int index = -1;
-      float halfW = 0.f;  ///< shared footprint estimate (mock scale*5), for the recenter clamp
-      float halfD = 0.f;
+      int instance = -1;
+      int plate = -1;
+      float minX = 0.f;
+      float maxX = 0.f;
+      float minY = 0.f;
+      float maxY = 0.f;
     };
-    QVector<Entry> outside;  ///< one entry per object outside the bed rect
+    QVector<Entry> outside;  ///< one entry per instance outside its bed
   };
   BedOutsideScan scanObjectsAgainstBed(float marginMm) const;
   /// The shared per-object footprint estimate used by every bed consumer

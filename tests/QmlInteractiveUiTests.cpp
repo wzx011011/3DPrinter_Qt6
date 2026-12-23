@@ -12594,6 +12594,22 @@ void QmlInteractiveUiTests::workflowAndTreeKeyboardAccess()
   QCOMPARE(item->role(), QAccessible::TreeItem);
   QCOMPARE(item->text(QAccessible::Name), row->property("display").toString());
   QVERIFY(!item->text(QAccessible::Name).isEmpty());
+  if (!shotsDir_.isEmpty())
+    QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath(QStringLiteral("tree-controls.png"))));
+  const int expandedRows = tree->property("rows").toInt();
+  auto *expander = find(QStringLiteral("objectTreeExpander0"));
+  QVERIFY(expander && clickItemCenter(window, expander));
+  QTRY_COMPARE(tree->property("rows").toInt(), expandedRows - 1);
+  expander = find(QStringLiteral("objectTreeExpander0"));
+  QVERIFY(expander && clickItemCenter(window, expander));
+  QTRY_COMPARE(tree->property("rows").toInt(), expandedRows);
+  auto *printable = find(QStringLiteral("objectTreePrintableToggle1"));
+  QVERIFY(printable && clickItemCenter(window, printable));
+  QTRY_VERIFY(!editor->projectService()->objectPrintable(0));
+  QTRY_VERIFY((printable = find(QStringLiteral("objectTreePrintableToggle1"))) && printable->isVisible());
+  QVERIFY(clickItemCenter(window, printable));
+  QTRY_VERIFY(editor->projectService()->objectPrintable(0));
+  editor->clearObjectSelection();
   tree->forceActiveFocus(Qt::TabFocusReason);
   QTRY_COMPARE(tree->property("currentRow").toInt(), 0);
   QTest::keyClick(window, Qt::Key_Right);
