@@ -28195,6 +28195,22 @@ Sie können den Wert von machine_max_acceleration_travel in der Konfiguration Ih
         <translation>Einklappen</translation>
     </message>
     <message>
+        <source>正在本地重算几何（后续修改已排队）...</source>
+        <translation>Geometrie wird lokal neu berechnet (nächste Änderung eingereiht)...</translation>
+    </message>
+    <message>
+        <source>正在本地重算几何...</source>
+        <translation>Geometrie wird lokal neu berechnet...</translation>
+    </message>
+    <message>
+        <source>松手后立即更新模型...</source>
+        <translation>Loslassen, um das Modell sofort zu aktualisieren...</translation>
+    </message>
+    <message>
+        <source>已更新</source>
+        <translation>Aktualisiert</translation>
+    </message>
+    <message>
         <source>正在本地重算 B-Rep 几何...</source>
         <translation>B-Rep-Geometrie wird lokal neu berechnet...</translation>
     </message>

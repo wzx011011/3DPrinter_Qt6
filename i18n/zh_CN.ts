@@ -21304,6 +21304,22 @@ EmberSlice将自动限制加速度，以确保不超过打印机的速度限制�
         <translation>收起</translation>
     </message>
     <message>
+        <source>正在本地重算几何（后续修改已排队）...</source>
+        <translation>正在本地重算几何（后续修改已排队）...</translation>
+    </message>
+    <message>
+        <source>正在本地重算几何...</source>
+        <translation>正在本地重算几何...</translation>
+    </message>
+    <message>
+        <source>松手后立即更新模型...</source>
+        <translation>松手后立即更新模型...</translation>
+    </message>
+    <message>
+        <source>已更新</source>
+        <translation>已更新</translation>
+    </message>
+    <message>
         <source>正在本地重算 B-Rep 几何...</source>
         <translation>正在本地重算 B-Rep 几何...</translation>
     </message>

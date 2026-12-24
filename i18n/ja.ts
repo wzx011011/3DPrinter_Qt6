@@ -28195,6 +28195,22 @@ EmberSliceはプリンターの能力を超えないよう、移動加速度を�
         <translation>折りたたむ</translation>
     </message>
     <message>
+        <source>正在本地重算几何（后续修改已排队）...</source>
+        <translation>ジオメトリをローカル再計算中（次の変更を待機中）...</translation>
+    </message>
+    <message>
+        <source>正在本地重算几何...</source>
+        <translation>ジオメトリをローカル再計算中...</translation>
+    </message>
+    <message>
+        <source>松手后立即更新模型...</source>
+        <translation>離すとモデルをすぐ更新します...</translation>
+    </message>
+    <message>
+        <source>已更新</source>
+        <translation>更新済み</translation>
+    </message>
+    <message>
         <source>正在本地重算 B-Rep 几何...</source>
         <translation>B-Rep ジオメトリをローカル再計算中...</translation>
     </message>

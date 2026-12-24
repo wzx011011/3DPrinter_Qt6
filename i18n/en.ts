@@ -28102,6 +28102,22 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
         <translation>Collapse</translation>
     </message>
     <message>
+        <source>正在本地重算几何（后续修改已排队）...</source>
+        <translation>Recomputing geometry locally (next edit queued)...</translation>
+    </message>
+    <message>
+        <source>正在本地重算几何...</source>
+        <translation>Recomputing geometry locally...</translation>
+    </message>
+    <message>
+        <source>松手后立即更新模型...</source>
+        <translation>Release slider to update model...</translation>
+    </message>
+    <message>
+        <source>已更新</source>
+        <translation>Updated</translation>
+    </message>
+    <message>
         <source>正在本地重算 B-Rep 几何...</source>
         <translation>Recomputing B-Rep geometry locally...</translation>
     </message>

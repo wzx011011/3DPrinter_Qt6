@@ -4,10 +4,11 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import OWzx
 
-// CadParametricCard.qml -- Interactive parametric CAD (build123d B-Rep) control
-// card embedded in ChatSidebar. Binds to Backend.cadParametricService and
-// Backend.editorViewModel.selectedSourceObjectIndex so users can tweak AI-generated
-// dimensions locally (zero LLM tokens), inspect 4 rendered views, and export STEP.
+// CadParametricCard.qml -- Interactive parametric CAD control card embedded in
+// ChatSidebar. Binds to Backend.cadParametricService and
+// Backend.editorViewModel.selectedSourceObjectIndex so users can tweak
+// AI-generated dimensions locally (zero LLM tokens), inspect 4 rendered views,
+// and export STEP.
 Rectangle {
     id: root
     objectName: "cadParametricCard"
@@ -22,18 +23,40 @@ Rectangle {
     property bool showQuadViews: false
     property string exportStatusText: ""
     property var pendingEdit: null
+    property int pressedSliderCount: 0
+    readonly property bool anySliderPressed: pressedSliderCount > 0
+
+    // Tracks a self-initiated slider/control recompute so its own commit
+    // updates values in-place (keeping Repeater delegates, scroll position,
+    // and any follow-up edits queued while busy) while any external change
+    // (selection, undo/redo, rename, delete, reload, detach) still expires
+    // pending edits and bumps the session generation.
+    property string activeSelfBuildCadId: ""
+    property string selfCommittedSerial: ""
+    property var inFlightOverrides: ({})
+    property bool inSelfCommitStack: false
+    property int quadViewsRefreshTick: 0
 
     // A session belongs to one view of a record. A restore can reuse even
     // the same CAD id and revision. Stamp the controls as well as the timer
     // so a focus-out or release from a retired delegate cannot start an edit.
-    property var editSession: ({ generation: 0, record: {}, fields: [] })
-    readonly property var recordInfo: editSession.record
+    // Keep `recordInfo` separate from `editSession` so in-place self-commits
+    // update values/dimensions without re-evaluating Repeater's `model`.
+    property var recordInfo: ({})
+    property var editSession: ({ generation: 0, schemaKey: "", fields: [] })
+    readonly property var recordParams: recordInfo.params || ({})
     readonly property string cadId: String(recordInfo.cadId || "")
     readonly property string modelName: String(recordInfo.name || "")
     readonly property int revision: Number(recordInfo.revision || 1)
     readonly property bool hasStep: Boolean(recordInfo.hasStep)
+    readonly property bool hasQuadViews: Boolean(recordInfo.hasQuadViews) || Boolean(recordInfo.quadViews && recordInfo.quadViews.length > 0)
     readonly property var paramSchema: recordInfo.paramSchema || []
-    readonly property var quadViews: recordInfo.quadViews || []
+    readonly property var quadViews: {
+        void root.quadViewsRefreshTick
+        if (!root.showQuadViews || !root.hasActiveRecord || !root.cadService)
+            return []
+        return root.cadService.quadViewDataUris(root.cadId) || []
+    }
     readonly property var geometryInfo: recordInfo.geometry || ({})
     readonly property bool isWatertight: Boolean(geometryInfo.watertight)
     readonly property bool fitsBed: Boolean(geometryInfo.fitsBed)
@@ -55,18 +78,82 @@ Rectangle {
     radius: Theme.radiusMD
     color: Theme.bgCard
     border.width: 1
-    border.color: root.isBusy ? Theme.accent : Theme.borderSubtle
+    border.color: (root.isBusy || updateFlashNotice.running) ? Theme.accent : Theme.borderSubtle
 
     Component.onCompleted: refreshRecord()
     onSelectedIndexChanged: refreshRecord()
 
+    function schemaSignature(record) {
+        const id = String(record.cadId || "")
+        const schema = record.paramSchema || []
+        const parts = [id]
+        for (let i = 0; i < schema.length; ++i) {
+            const f = schema[i] || {}
+            const kind = (f.type === "integer" || f.type === "number") ? "numeric" : String(f.type || "")
+            parts.push(String(f.name || "") + "|" + kind)
+        }
+        return parts.join(";;")
+    }
+
+    function fetchActiveRecord() {
+        return root.cadService && root.cadService.recordCount > 0
+               ? root.cadService.activeRecordInfo(root.selectedIndex) : {}
+    }
+
+    function clearSelfCommitTracking() {
+        root.activeSelfBuildCadId = ""
+        root.selfCommittedSerial = ""
+        root.inFlightOverrides = ({})
+        root.inSelfCommitStack = false
+    }
+
     function refreshRecord() {
+        root.clearSelfCommitTracking()
         root.discardPendingEdit()
-        const record = root.cadService && root.cadService.recordCount > 0
-                       ? root.cadService.activeRecordInfo(root.selectedIndex) : {}
+        const prevCadId = root.cadId
+        const prevScrollY = paramsFlickable ? paramsFlickable.contentY : 0
+        const record = root.fetchActiveRecord()
         const generation = (root.editSession?.generation ?? 0) + 1
+        const nextSchemaKey = root.schemaSignature(record)
         const fields = (record.paramSchema || []).map(field => ({ field, generation }))
-        root.editSession = { generation, record, fields }
+        root.pressedSliderCount = 0
+        root.recordInfo = record
+        root.editSession = { generation, schemaKey: nextSchemaKey, fields }
+        root.quadViewsRefreshTick += 1
+        if (paramsFlickable) {
+            if (prevCadId.length > 0 && prevCadId === String(record.cadId || "")) {
+                const maxY = Math.max(0, paramsFlickable.contentHeight - paramsFlickable.height)
+                paramsFlickable.contentY = Math.min(prevScrollY, maxY)
+            } else {
+                paramsFlickable.contentY = 0
+            }
+        }
+    }
+
+    function applySelfCommitRecord() {
+        const record = root.fetchActiveRecord()
+        const nextCadId = String(record.cadId || "")
+        const nextSchemaKey = root.schemaSignature(record)
+        if (nextCadId !== root.cadId || nextSchemaKey !== root.editSession.schemaKey) {
+            root.refreshRecord()
+            return
+        }
+        root.selfCommittedSerial = String(record.editSerial || "")
+        root.inSelfCommitStack = true
+        Qt.callLater(function() { root.inSelfCommitStack = false })
+        root.activeSelfBuildCadId = ""
+        root.inFlightOverrides = ({})
+        // Update recordInfo in-place without touching editSession/fields so
+        // Repeater delegates and Flickable scroll position stay completely intact.
+        root.recordInfo = record
+        root.quadViewsRefreshTick += 1
+        updateFlashNotice.restart()
+
+        if (root.pendingEdit && root.pendingEdit.generation === root.editSession.generation
+                && root.pendingEdit.cadId === root.cadId
+                && !root.anySliderPressed && !root.isBusy) {
+            debounceTimer.restart()
+        }
     }
 
     function discardPendingEdit() {
@@ -77,15 +164,37 @@ Rectangle {
         cancellationNotice.restart()
     }
 
-    function queueParamUpdate(generation, paramName, newValue) {
-        if (generation !== root.editSession.generation || !root.hasActiveRecord || root.isBusy)
+    function flushPendingEdit() {
+        debounceTimer.stop()
+        const edit = root.pendingEdit
+        if (!edit)
+            return
+        if (edit.generation !== root.editSession.generation || edit.cadId !== root.cadId || !root.cadService) {
+            root.pendingEdit = null
+            return
+        }
+        if (root.anySliderPressed || root.isBusy)
+            return
+        root.pendingEdit = null
+        root.activeSelfBuildCadId = edit.cadId
+        root.inFlightOverrides = Object.assign({}, edit.overrides)
+        root.cadService.requestAsyncParamUpdate(edit.cadId, edit.overrides)
+    }
+
+    function queueParamUpdate(generation, paramName, newValue, deferWhileDragging) {
+        if (generation !== root.editSession.generation || !root.hasActiveRecord)
             return
         cancellationNotice.stop()
         const previous = root.pendingEdit
-        const next = previous ? Object.assign({}, previous.overrides) : {}
+        const next = previous && previous.generation === generation
+                     ? Object.assign({}, previous.overrides) : {}
         next[paramName] = newValue
         root.pendingEdit = { generation, cadId: root.cadId, overrides: next }
-        debounceTimer.restart()
+        if (deferWhileDragging) {
+            debounceTimer.stop()
+        } else if (!root.isBusy) {
+            debounceTimer.restart()
+        }
     }
 
     Timer {
@@ -94,27 +203,61 @@ Rectangle {
     }
 
     Timer {
+        id: updateFlashNotice
+        interval: 2200
+    }
+
+    Timer {
         id: debounceTimer
         interval: 180
         repeat: false
-        onTriggered: {
-            const edit = root.pendingEdit
-            root.pendingEdit = null
-            if (edit && edit.generation === root.editSession.generation && root.cadService)
-                root.cadService.requestAsyncParamUpdate(edit.cadId, edit.overrides)
-        }
+        onTriggered: root.flushPendingEdit()
     }
 
     Connections {
         target: root.cadService
-        function onRecordsChanged() { root.refreshRecord() }
+        function onAsyncBuildCancelled(cadId) {
+            if (cadId === root.activeSelfBuildCadId) {
+                root.activeSelfBuildCadId = ""
+                root.inFlightOverrides = ({})
+            }
+        }
+        function onRecordsChanged() {
+            if (root.inSelfCommitStack) {
+                const latest = root.fetchActiveRecord()
+                if (String(latest.cadId || "") === root.cadId
+                        && String(latest.editSerial || "") === root.selfCommittedSerial)
+                    return
+            }
+            root.refreshRecord()
+        }
         function onBusyChanged() {
-            if (root.pendingEdit && root.cadService.busy)
-                root.refreshRecord()
+            if (!root.cadService)
+                return
+            if (!root.cadService.busy) {
+                // busyChanged(false) is emitted before asyncBuildCompleted /
+                // asyncBuildFailed / asyncBuildCancelled on the same stack.
+                // Defer fallback cleanup until after synchronous delivery.
+                Qt.callLater(function() {
+                    if (!root.cadService || root.cadService.busy)
+                        return
+                    if (root.activeSelfBuildCadId !== "") {
+                        root.activeSelfBuildCadId = ""
+                        root.inFlightOverrides = ({})
+                    }
+                    if (root.pendingEdit && !root.anySliderPressed && !debounceTimer.running)
+                        debounceTimer.restart()
+                })
+            }
         }
         function onRecordUpdated(cadId) {
-            if (cadId === root.cadId)
+            if (cadId !== root.cadId)
+                return
+            if (cadId === root.activeSelfBuildCadId) {
+                root.applySelfCommitRecord()
+            } else {
                 root.refreshRecord()
+            }
         }
         function onAsyncBuildFailed(cadId) {
             if (cadId === root.cadId)
@@ -124,7 +267,15 @@ Rectangle {
 
     Connections {
         target: root.editorVm
-        function onSceneTopologyChanged() { root.refreshRecord() }
+        function onSceneTopologyChanged() {
+            if (root.inSelfCommitStack) {
+                const latest = root.fetchActiveRecord()
+                if (String(latest.cadId || "") === root.cadId
+                        && String(latest.editSerial || "") === root.selfCommittedSerial)
+                    return
+            }
+            root.refreshRecord()
+        }
         function onCurrentPlateIndexChanged() { root.refreshRecord() }
     }
 
@@ -160,7 +311,9 @@ Rectangle {
                 radius: 4
                 color: root.isBusy
                        ? Theme.statusWarning
-                       : (root.isWatertight && root.fitsBed ? Theme.statusSuccess : Theme.statusWarning)
+                       : (updateFlashNotice.running
+                          ? Theme.accent
+                          : (root.isWatertight && root.fitsBed ? Theme.statusSuccess : Theme.statusWarning))
             }
 
             ColumnLayout {
@@ -185,15 +338,15 @@ Rectangle {
                         implicitWidth: revLabel.implicitWidth + 10
                         implicitHeight: 18
                         radius: Theme.radiusSM
-                        color: Theme.bgInset
+                        color: updateFlashNotice.running ? Theme.accentSubtle : Theme.bgInset
                         border.width: 1
-                        border.color: Theme.borderSubtle
+                        border.color: updateFlashNotice.running ? Theme.accent : Theme.borderSubtle
 
                         Text {
                             id: revLabel
                             anchors.centerIn: parent
                             text: "v" + root.revision
-                            color: Theme.textSecondary
+                            color: updateFlashNotice.running ? Theme.accent : Theme.textSecondary
                             font.pixelSize: Theme.fontSizeXS
                             font.bold: true
                         }
@@ -203,11 +356,17 @@ Rectangle {
                 Text {
                     Layout.fillWidth: true
                     text: {
+                        if (root.isBusy && root.pendingEdit)
+                            return qsTr("正在本地重算几何（后续修改已排队）...")
                         if (root.isBusy)
-                            return qsTr("正在本地重算 B-Rep 几何...")
+                            return qsTr("正在本地重算几何...")
+                        if (root.anySliderPressed && root.pendingEdit)
+                            return qsTr("松手后立即更新模型...")
                         if (cancellationNotice.running)
                             return qsTr("已取消未提交的参数修改")
                         let parts = []
+                        if (updateFlashNotice.running)
+                            parts.push(qsTr("已更新"))
                         if (root.dimensionsText.length > 0)
                             parts.push(root.dimensionsText)
                         parts.push(root.isWatertight ? qsTr("水密有效") : qsTr("需检查流形"))
@@ -215,8 +374,10 @@ Rectangle {
                             parts.push(qsTr("超出热床"))
                         return parts.join(" · ")
                     }
-                    color: (!root.isBusy && (!root.isWatertight || !root.fitsBed))
-                           ? Theme.statusWarning : Theme.textTertiary
+                    color: updateFlashNotice.running && !root.isBusy
+                           ? Theme.accent
+                           : ((!root.isBusy && (!root.isWatertight || !root.fitsBed))
+                              ? Theme.statusWarning : Theme.textTertiary)
                     font.pixelSize: Theme.fontSizeXS
                     elide: Text.ElideRight
                 }
@@ -287,6 +448,8 @@ Rectangle {
 
         // ── Dynamic PARAMS controls ──────────────────────────────────────────
         Flickable {
+            id: paramsFlickable
+            objectName: "cadParamsFlickable"
             visible: root.expanded && root.paramSchema.length > 0
             Layout.fillWidth: true
             implicitHeight: Math.min(200, paramsColumn.implicitHeight)
@@ -305,7 +468,8 @@ Rectangle {
                         required property int index
                         required property var modelData
 
-                        readonly property var field: modelData.field
+                        readonly property var field: (root.paramSchema && index < root.paramSchema.length)
+                                                     ? root.paramSchema[index] : modelData.field
                         readonly property string pName: String(field.name || "")
                         readonly property string pLabel: String(field.label || pName)
                         readonly property string pType: String(field.type || "number")
@@ -315,6 +479,16 @@ Rectangle {
                         readonly property real pStep: field.step !== undefined && Number(field.step) > 0
                                                       ? Number(field.step)
                                                       : (pType === "integer" ? 1.0 : Math.max(0.1, (pMax - pMin) / 100.0))
+                        readonly property var effectiveValue: {
+                            if (root.pendingEdit && root.pendingEdit.generation === modelData.generation
+                                    && root.pendingEdit.overrides[pName] !== undefined)
+                                return root.pendingEdit.overrides[pName]
+                            if (root.inFlightOverrides && root.inFlightOverrides[pName] !== undefined)
+                                return root.inFlightOverrides[pName]
+                            if (root.recordParams && root.recordParams[pName] !== undefined)
+                                return root.recordParams[pName]
+                            return field.value
+                        }
 
                         Layout.fillWidth: true
                         spacing: 2
@@ -339,7 +513,7 @@ Rectangle {
                                     const fmt = paramItem.pType === "integer" ? Math.round(v).toString() : v.toFixed(1)
                                     return paramItem.pUnit.length > 0 ? (fmt + " " + paramItem.pUnit) : fmt
                                 }
-                                color: Theme.textPrimary
+                                color: paramSlider.pressed ? Theme.accent : Theme.textPrimary
                                 font.pixelSize: Theme.fontSizeSM
                                 font.bold: true
                             }
@@ -353,13 +527,31 @@ Rectangle {
                             from: paramItem.pMin
                             to: paramItem.pMax
                             stepSize: paramItem.pStep
-                            value: Number(paramItem.field.value ?? paramItem.pMin)
-                            enabled: !root.isBusy
+                            Component.onCompleted: value = Number(paramItem.effectiveValue ?? paramItem.pMin)
+                            Connections {
+                                target: paramItem
+                                function onEffectiveValueChanged() {
+                                    if (!paramSlider.pressed)
+                                        paramSlider.value = Number(paramItem.effectiveValue ?? paramItem.pMin)
+                                }
+                            }
+                            onPressedChanged: {
+                                if (pressed) {
+                                    root.pressedSliderCount += 1
+                                    debounceTimer.stop()
+                                } else {
+                                    root.pressedSliderCount = Math.max(0, root.pressedSliderCount - 1)
+                                    if (!root.anySliderPressed && root.pendingEdit
+                                            && root.pendingEdit.generation === paramItem.modelData.generation
+                                            && !root.isBusy)
+                                        debounceTimer.restart()
+                                }
+                            }
                             onMoved: {
                                 const outVal = paramItem.pType === "integer"
                                                ? Math.round(value)
                                                : Math.round(value * 1000) / 1000
-                                root.queueParamUpdate(paramItem.modelData.generation, paramItem.pName, outVal)
+                                root.queueParamUpdate(paramItem.modelData.generation, paramItem.pName, outVal, pressed)
                             }
                         }
 
@@ -379,9 +571,8 @@ Rectangle {
 
                             CxSwitch {
                                 objectName: "cadParamSwitch_" + paramItem.pName
-                                checked: Boolean(paramItem.field.value)
-                                enabled: !root.isBusy
-                                onToggled: root.queueParamUpdate(paramItem.modelData.generation, paramItem.pName, checked)
+                                checked: Boolean(paramItem.effectiveValue)
+                                onToggled: root.queueParamUpdate(paramItem.modelData.generation, paramItem.pName, checked, false)
                             }
                         }
 
@@ -400,15 +591,15 @@ Rectangle {
                             }
 
                             CxTextField {
+                                id: paramTextField
                                 objectName: "cadParamText_" + paramItem.pName
                                 Layout.fillWidth: true
-                                text: String(paramItem.field.value || "")
-                                enabled: !root.isBusy
+                                text: String(paramItem.effectiveValue || "")
                                 property bool edited: false
                                 onTextEdited: edited = true
                                 onEditingFinished: {
                                     if (edited)
-                                        root.queueParamUpdate(paramItem.modelData.generation, paramItem.pName, text)
+                                        root.queueParamUpdate(paramItem.modelData.generation, paramItem.pName, text, false)
                                     edited = false
                                 }
                             }
@@ -426,7 +617,7 @@ Rectangle {
 
             CxButton {
                 objectName: "cadQuadViewToggleButton"
-                visible: root.quadViews.length > 0
+                visible: root.hasQuadViews
                 text: root.showQuadViews ? qsTr("隐藏四视图") : qsTr("四视图自检")
                 cxStyle: CxButton.Style.Chip
                 compact: true

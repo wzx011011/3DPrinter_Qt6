@@ -1057,16 +1057,25 @@ function solidifyObject3D(THREE, wasm, rootObj, yUp) {
   };
 }
 
-function transformRawFallbacks(rawFallbacks, yUp, dx, dy, dz) {
+function transformRawFallbacks(rawFallbacks, yUp, dx, dy, dz, preMatrix = null) {
   const outVerts = [];
   const outTris = [];
   let vertOffset = 0;
+  const m = preMatrix ? preMatrix.elements : null;
   for (const fb of rawFallbacks) {
     const { verts, tris } = fb;
     for (let i = 0; i < verts.length; i += 3) {
       let x = verts[i];
       let y = verts[i + 1];
       let z = verts[i + 2];
+      if (m) {
+        const tx = m[0] * x + m[4] * y + m[8] * z + m[12];
+        const ty = m[1] * x + m[5] * y + m[9] * z + m[13];
+        const tz = m[2] * x + m[6] * y + m[10] * z + m[14];
+        x = tx;
+        y = ty;
+        z = tz;
+      }
       if (yUp) {
         const ny = -z;
         const nz = y;
@@ -1474,6 +1483,8 @@ async function main() {
   const stepFn = (title, obj3d) => {
     if (capturedSteps.length >= 12) return;
     if (!obj3d || !(obj3d instanceof THREE.Object3D)) return;
+    obj3d.updateWorldMatrix(true, false);
+    const capturedMatrix = obj3d.matrixWorld.clone();
     const solid = solidifyObject3D(THREE, wasm, obj3d, false);
     if (!solid.ok) return;
     const elapsedMs = Number((process.hrtime.bigint() - execStartNs) / 1000000n);
@@ -1483,6 +1494,8 @@ async function main() {
       manifold: solid.manifold,
       rawFallbacks: solid.rawFallbacks,
       elapsedMs,
+      obj3d,
+      capturedMatrix,
     });
   };
 
@@ -1728,11 +1741,37 @@ async function main() {
   }
 
   // Write STEP() timeline snapshots in the exact same world alignment.
+  // If a script transforms or scales the root RESULT group after calling
+  // STEP(..., group), apply the post-STEP root transform delta so every
+  // timeline stage stays dimensionally consistent with the final model.
+  candidate.updateWorldMatrix(true, false);
+  const finalCandidateMatrix = candidate.matrixWorld.clone();
+  const isIdentityMatrix = (mat) => {
+    const e = mat.elements;
+    const id = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    for (let k = 0; k < 16; k++) {
+      if (Math.abs(e[k] - id[k]) > 1e-6) return false;
+    }
+    return true;
+  };
   const stepsDir = path.join(outDir, "steps");
   const buildSteps = [];
   for (let idx = 0; idx < capturedSteps.length; idx++) {
     const st = capturedSteps[idx];
+    let postDelta = null;
+    if (st.obj3d === candidate && st.capturedMatrix &&
+        Math.abs(st.capturedMatrix.determinant()) > 1e-12) {
+      const delta = finalCandidateMatrix.clone().multiply(st.capturedMatrix.clone().invert());
+      if (!isIdentityMatrix(delta) && Math.abs(delta.determinant()) > 1e-12) {
+        postDelta = delta;
+      }
+    }
     let stepManifold = st.manifold;
+    if (stepManifold && postDelta) {
+      const xf = stepManifold.transform(postDelta.elements);
+      stepManifold.delete();
+      stepManifold = xf;
+    }
     if (stepManifold && yUp) {
       const r = stepManifold.rotate([90, 0, 0]);
       stepManifold.delete();
@@ -1754,7 +1793,7 @@ async function main() {
       });
     }
     if (st.rawFallbacks && st.rawFallbacks.length > 0) {
-      const fb = transformRawFallbacks(st.rawFallbacks, yUp, dx, dy, dz);
+      const fb = transformRawFallbacks(st.rawFallbacks, yUp, dx, dy, dz, postDelta);
       stepSources.push({
         vertProperties: new Float32Array(fb.verts),
         numProp: 3,

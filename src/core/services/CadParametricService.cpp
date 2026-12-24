@@ -29,14 +29,34 @@ namespace OWzx {
 namespace {
 
 /// Shared QML-info map builder for parametricInfoForObject /
-/// activeRecordInfo (deduplicates the hasStep + quadViews decoration).
+/// activeRecordInfo (deduplicates the hasStep + editSerial + cached quadViews decoration).
 QVariantMap buildRecordInfo(const CadParametricService &service,
                             const CadParametricRecord &rec,
                             int resolvedObjectIndex) {
+  Q_UNUSED(service);
   QVariantMap map = rec.toVariantMap(resolvedObjectIndex);
   map.insert(QStringLiteral("hasStep"),
              !rec.stepPath.isEmpty() && QFileInfo::exists(rec.stepPath));
-  map.insert(QStringLiteral("quadViews"), service.quadViewDataUris(rec.cadId));
+  map.insert(QStringLiteral("editSerial"), QString::number(rec.editSerial));
+  const bool hasQuadViews =
+      rec.quadView.available ||
+      (!rec.stlPath.isEmpty() && QFileInfo::exists(rec.stlPath));
+  map.insert(QStringLiteral("hasQuadViews"), hasQuadViews);
+  QVariantList cachedViews;
+  if (rec.quadView.available) {
+    cachedViews.reserve(rec.quadView.views.size());
+    for (const CadRenderedView &v : rec.quadView.views) {
+      QVariantMap item;
+      item.insert(QStringLiteral("view"), v.viewName);
+      item.insert(QStringLiteral("label"), v.label);
+      item.insert(QStringLiteral("width"), v.width);
+      item.insert(QStringLiteral("height"), v.height);
+      item.insert(QStringLiteral("dataUri"),
+                  QStringLiteral("data:image/png;base64,") + v.base64Png);
+      cachedViews.append(item);
+    }
+  }
+  map.insert(QStringLiteral("quadViews"), cachedViews);
   return map;
 }
 
@@ -262,7 +282,9 @@ bool CadBuildResult::prepareEdit() {
     Slic3r::Model model;
     if (!stlPath.isEmpty() && Slic3r::load_stl(stlPath.toStdString().c_str(), &model)) {
       editMesh = model.objects.front()->volumes.front()->mesh_ptr();
-      editViews = renderStlQuadViews(stlPath, -1, 0, 320);
+      // Quad-view thumbnails are rendered lazily on demand in quadViewDataUris()
+      // so interactive slider recomputes stay responsive without blocking on
+      // 4x software rasterization + PNG encoding when the preview strip is closed.
       return true;
     }
   } catch (const std::exception &) {
@@ -348,8 +370,11 @@ QString CadParametricService::registerRecord(const CadBuildResult &buildResult,
   rec.revision = 1;
 
   rec.editSerial = ++editSerial_;
-  if (!rec.stlPath.isEmpty() && QFileInfo::exists(rec.stlPath))
-    rec.quadView = renderStlQuadViews(rec.stlPath, objectIndex, stableId, 320);
+  if (buildResult.editViews.available) {
+    rec.quadView = buildResult.editViews;
+    rec.quadView.objectIndex = objectIndex;
+    rec.quadView.stableId = stableId;
+  }
   records_.insert(rec.cadId, rec);
   recordOrder_.append(rec.cadId);
   if (!lastError_.isEmpty()) {
@@ -486,7 +511,10 @@ bool CadParametricService::placeStagedBuild(const QString &stagedId,
   const quint64 stableId = project_ ? project_->undoObjectId(newIdx) : 0;
   const bool placedOnOriginal = !onNewPlate && project_ &&
       project_->platePrintIndex(project_->plateIndexForObject(newIdx)) == staged.targetPrintIndex;
-  registerRecord(staged.build, staged.script, stableId, newIdx);
+  CadBuildResult placedBuild = staged.build;
+  if (!placedBuild.editViews.available && staged.quadView.available)
+    placedBuild.editViews = staged.quadView;
+  registerRecord(placedBuild, staged.script, stableId, newIdx);
 
   staged_.remove(stagedId);
   emit stagedBuildResolved(stagedId, placedOnOriginal ? QStringLiteral("placed_current")
@@ -739,7 +767,16 @@ std::optional<CadQuadViewSnapshot> CadParametricService::cachedQuadViewSnapshot(
 QVariantList CadParametricService::quadViewDataUris(const QString &cadId) const {
   QVariantList out;
   const auto it = records_.constFind(cadId);
-  if (it == records_.cend() || !it->quadView.available)
+  if (it == records_.cend())
+    return out;
+  if (!it->quadView.available && !it->stlPath.isEmpty() &&
+      QFileInfo::exists(it->stlPath)) {
+    CadQuadViewSnapshot rendered =
+        renderStlQuadViews(it->stlPath, it->lastObjectIndex, it->stableId, 320);
+    if (rendered.available)
+      it->quadView = std::move(rendered);
+  }
+  if (!it->quadView.available)
     return out;
   for (const CadRenderedView &v : it->quadView.views) {
     QVariantMap item;
@@ -976,10 +1013,13 @@ void CadParametricService::requestAsyncParamUpdate(
 
 void CadParametricService::cancelAsyncUpdate() {
   ++asyncGeneration_;
+  const QString cancelledId = busyCadId_;
   busyCadId_.clear();
   if (busy_) {
     busy_ = false;
     emit busyChanged();
+    if (!cancelledId.isEmpty())
+      emit asyncBuildCancelled(cancelledId);
   }
 }
 

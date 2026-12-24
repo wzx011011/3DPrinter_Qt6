@@ -28195,6 +28195,22 @@ EmberSlice는 이동 가속 속도를 자동으로 제한하여 프린터의 성
         <translation>접기</translation>
     </message>
     <message>
+        <source>正在本地重算几何（后续修改已排队）...</source>
+        <translation>로컬에서 지오메트리 재계산 중 (다음 변경 대기)...</translation>
+    </message>
+    <message>
+        <source>正在本地重算几何...</source>
+        <translation>로컬에서 지오메트리 재계산 중...</translation>
+    </message>
+    <message>
+        <source>松手后立即更新模型...</source>
+        <translation>슬라이더를 놓으면 모델이 바로 업데이트됩니다...</translation>
+    </message>
+    <message>
+        <source>已更新</source>
+        <translation>업데이트됨</translation>
+    </message>
+    <message>
         <source>正在本地重算 B-Rep 几何...</source>
         <translation>로컬에서 B-Rep 지오메트리 재계산 중...</translation>
     </message>

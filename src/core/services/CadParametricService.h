@@ -193,7 +193,8 @@ struct CadParametricRecord {
   int revision = 1;
   // Session state. Undo restores the views but always allocates a fresh
   // edit serial, even if the public revision returns to its previous value.
-  CadQuadViewSnapshot quadView;
+  // Mutable so quadViewDataUris() can lazily render and cache on demand.
+  mutable CadQuadViewSnapshot quadView;
   quint64 editSerial = 0;
 
   QJsonObject toJson(int resolvedObjectIndex = -1) const;
@@ -464,6 +465,7 @@ class CadParametricService final : public QObject {
   void asyncBuildCompleted(const QString &cadId,
                            const OWzx::CadBuildResult &result);
   void asyncBuildFailed(const QString &cadId, const QString &error);
+  void asyncBuildCancelled(const QString &cadId);
   /// A finished sandbox build is waiting for placement confirmation
   /// (AiViewModel inserts the kind:"cad_stage" card from this payload).
   void buildStaged(const QString &stagedId, const QVariantMap &card);

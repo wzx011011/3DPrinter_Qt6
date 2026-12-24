@@ -28195,6 +28195,22 @@ Vous pouvez ajuster la valeur machine_max_acceleration_travel dans la configurat
         <translation>Réduire</translation>
     </message>
     <message>
+        <source>正在本地重算几何（后续修改已排队）...</source>
+        <translation>Recalcul local de la géométrie (modification suivante en file)...</translation>
+    </message>
+    <message>
+        <source>正在本地重算几何...</source>
+        <translation>Recalcul local de la géométrie...</translation>
+    </message>
+    <message>
+        <source>松手后立即更新模型...</source>
+        <translation>Relâchez pour mettre à jour le modèle...</translation>
+    </message>
+    <message>
+        <source>已更新</source>
+        <translation>Mis à jour</translation>
+    </message>
+    <message>
         <source>正在本地重算 B-Rep 几何...</source>
         <translation>Recalcul local de la géométrie B-Rep...</translation>
     </message>

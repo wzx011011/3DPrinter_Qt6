@@ -475,6 +475,99 @@ class CadCardInteractionTests : public QObject
              onNew ? chatText("已放入新打印盘") : chatText("已放入原打印盘"));
     QVERIFY(!ready(original) && !ready(fresh));
   }
+
+  void sliderDragWaitsForReleaseAndQueuesWhileBusy()
+  {
+    const auto id = addBox(20);
+    QVERIFY(!id.isEmpty());
+    select(0, id);
+    editor_->clearUndoStack();
+
+    QTRY_VERIFY_WITH_TIMEOUT(ready("cadParamSlider_width"), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(ready("cadParamSlider_depth"), 2000);
+    QSignalSpy frame(window_.get(), &QQuickWindow::frameSwapped);
+    window_->update();
+    QTRY_VERIFY_WITH_TIMEOUT(!frame.isEmpty(), 2000);
+    QPointer<QQuickItem> widthSlider = item("cadParamSlider_width");
+    QPointer<QQuickItem> depthSlider = item("cadParamSlider_depth");
+    QVERIFY(widthSlider && depthSlider);
+
+    QSignalSpy busy(cad_, &CadParametricService::busyChanged);
+    QSignalSpy completed(cad_, &CadParametricService::asyncBuildCompleted);
+
+    // 1. Real mouse drag held longer than the 180 ms debounce must NOT kick
+    // off a mid-drag recompute or disable the slider.
+    const QPointF startScene = widthSlider->mapToScene(
+        QPointF(widthSlider->width() * 0.25, widthSlider->height() * 0.5));
+    const QPointF endScene = widthSlider->mapToScene(
+        QPointF(widthSlider->width() * 0.55, widthSlider->height() * 0.5));
+    QTest::mousePress(window_.get(), Qt::LeftButton, Qt::NoModifier, startScene.toPoint());
+    QTRY_VERIFY(widthSlider->property("pressed").toBool());
+    QTest::mouseMove(window_.get(), endScene.toPoint(), 20);
+    QTest::qWait(260);
+    QVERIFY(widthSlider->isEnabled());
+    QVERIFY(!cad_->busy());
+    QVERIFY(busy.isEmpty());
+
+    const int draggedWidth = widthSlider->property("value").toInt();
+    QVERIFY(draggedWidth != 20);
+
+    // 2. Releasing the drag commits via the debounce window cleanly.
+    QTest::mouseRelease(window_.get(), Qt::LeftButton, Qt::NoModifier, endScene.toPoint());
+    holdCompletion(busy);
+    QVERIFY(cad_->busy());
+
+    // 3. While build #1 is still busy, the second slider remains interactive
+    // and queues a follow-up update instead of dropping it.
+    QVERIFY(!depthSlider.isNull());
+    QVERIFY(depthSlider->isEnabled());
+    depthSlider->forceActiveFocus(Qt::TabFocusReason);
+    QTest::keyClick(window_.get(), Qt::Key_Right);
+    QTest::keyClick(window_.get(), Qt::Key_Right);
+    QVERIFY(!depthSlider.isNull());
+    QCOMPARE(depthSlider->property("value").toInt(), 14);
+
+    // 4. Deliver build #1 -> Repeater delegates survive in-place (not destroyed)
+    // and queued follow-up build #2 coalesces and commits automatically.
+    QCoreApplication::sendPostedEvents();
+    QVERIFY(!widthSlider.isNull());
+    QVERIFY(!depthSlider.isNull());
+    QCOMPARE(completed.size(), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(completed.size() == 2 && !cad_->busy(), 15000);
+    QVERIFY(!widthSlider.isNull());
+    QVERIFY(!depthSlider.isNull());
+
+    const auto finalRec = cad_->recordForObject(0);
+    QVERIFY(finalRec);
+    QCOMPARE(finalRec->revision, 3);
+    QCOMPARE(finalRec->params.value("width").toInt(), draggedWidth);
+    QCOMPARE(finalRec->params.value("depth").toInt(), 14);
+    const auto size = project_->objectLocalBoundingBoxSize(0);
+    QVERIFY(qAbs(size.x() - draggedWidth) < 0.05 && qAbs(size.y() - 14.0) < 0.05);
+  }
+
+  void lazyQuadViewsRenderOnDemand()
+  {
+    const auto id = addBox(20);
+    QVERIFY(!id.isEmpty());
+    select(0, id);
+
+    // Collapsed by default: quadViews stay lazy until the user opens the strip.
+    const QVariantMap infoBefore = cad_->activeRecordInfo(0);
+    QVERIFY(infoBefore.value("hasQuadViews").toBool());
+    QVERIFY(infoBefore.value("quadViews").toList().isEmpty());
+
+    QTRY_VERIFY_WITH_TIMEOUT(ready("cadQuadViewToggleButton"), 2000);
+    QSignalSpy frame(window_.get(), &QQuickWindow::frameSwapped);
+    window_->update();
+    QTRY_VERIFY_WITH_TIMEOUT(!frame.isEmpty(), 2000);
+    auto *toggleBtn = item("cadQuadViewToggleButton");
+    QTest::mouseClick(window_.get(), Qt::LeftButton, Qt::NoModifier,
+                      toggleBtn->mapToScene(toggleBtn->boundingRect().center()).toPoint());
+    QTRY_VERIFY(item("cadParametricCard")->property("showQuadViews").toBool());
+    QTRY_COMPARE(item("cadParametricCard")->property("quadViews").toList().size(), 4);
+    QCOMPARE(cad_->activeRecordInfo(0).value("quadViews").toList().size(), 4);
+  }
 };
 
 int main(int argc, char **argv)
