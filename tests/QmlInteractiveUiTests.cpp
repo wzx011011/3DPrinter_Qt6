@@ -16196,21 +16196,73 @@ void QmlInteractiveUiTests::vibePartReplacement()
     const auto point = [&](double x, double y) {
       return surface->mapToScene(QPointF(surface->width()*x, surface->height()*y)).toPoint();
     };
-    // Rotate through the real pointer path. Both the mask and depth must
-    // correspond to the last frame, never an in-flight intermediate camera.
+    // Rotate through the real pointer path. Verify zero-flicker invariants:
+    // surface always holds a valid frame, top view buttons and VibeTools stay
+    // enabled, hint never flashes "正在更新视角…", broad changed() stays quiet,
+    // and the settled 5th focusView is a valid PNG matching the final camera.
     const auto front = vibe->focusViews().front();
-    QTest::mousePress(window, Qt::RightButton, {}, point(.40,.5));
-    QTest::mouseMove(window, point(.45,.48));
-    QTest::mouseMove(window, point(.58,.54));
-    QTest::mouseRelease(window, Qt::RightButton, {}, point(.58,.54));
-    QTRY_COMPARE_WITH_TIMEOUT(vibe->focusViews().size(), 5, 15000);
+    auto *view0Btn = find("vibeView0");
+    auto *view2Btn = find("vibeView2");
+    auto *brushBtn = find("vibeBrushMode");
+    auto *hintItem = find("vibeStageHint");
+    QVERIFY(view0Btn && view2Btn && brushBtn && hintItem);
+    QVERIFY(surface->property("hasFrame").toBool());
+    bool sawEmptyFrame = false;
+    bool sawViewDisabled = false;
+    bool sawToolsDisabled = false;
+    bool sawUpdatingHint = false;
+    const auto checkStableUi = [&] {
+      if (!surface->property("hasFrame").toBool()) sawEmptyFrame = true;
+      if (!view0Btn->isEnabled() || !view2Btn->isEnabled()) sawViewDisabled = true;
+      if (!brushBtn->isEnabled()) sawToolsDisabled = true;
+      if (hintItem->property("text").toString().contains(QStringLiteral("正在更新视角")))
+        sawUpdatingHint = true;
+    };
+    const auto cFrame = connect(vibe, &OWzx::Vibe3DViewModel::surfaceFrameChanged, this, checkStableUi);
+    const auto cOrbit = connect(vibe, &OWzx::Vibe3DViewModel::orbitingChanged, this, checkStableUi);
+    QSignalSpy broadChanged(vibe, &OWzx::Vibe3DViewModel::changed);
+    QSignalSpy frameUpdates(vibe, &OWzx::Vibe3DViewModel::surfaceFrameChanged);
+    QTest::mousePress(window, Qt::RightButton, {}, point(.40, .50));
+    for (const QPointF &step : {QPointF(.44, .49), QPointF(.48, .48), QPointF(.52, .50),
+                                QPointF(.56, .52), QPointF(.58, .54)}) {
+      QTest::mouseMove(window, point(step.x(), step.y()));
+      checkStableUi();
+    }
+    QTest::mouseRelease(window, Qt::RightButton, {}, point(.58, .54));
+    QTRY_COMPARE_WITH_TIMEOUT(vibe->viewCount(), 5, 15000);
     QTRY_VERIFY_WITH_TIMEOUT(!vibe->orbiting(), 15000);
-    QVERIFY(vibe->focusViews().last() != front);
+    checkStableUi();
+    disconnect(cFrame);
+    disconnect(cOrbit);
+    QVERIFY(!sawEmptyFrame);
+    QVERIFY(!sawViewDisabled);
+    QVERIFY(!sawToolsDisabled);
+    QVERIFY(!sawUpdatingHint);
+    QCOMPARE(broadChanged.size(), 0);
+    QVERIFY(!frameUpdates.isEmpty());
+    const auto viewsAfterOrbit = vibe->focusViews();
+    QCOMPARE(viewsAfterOrbit.size(), 5);
+    QVERIFY(viewsAfterOrbit.last().startsWith(QStringLiteral("data:image/png;base64,iVBORw0KGgo")));
+    QVERIFY(viewsAfterOrbit.last() != front);
+    // Lasso on the orbited free view must still map accurately.
     QTest::mousePress(window, Qt::LeftButton, {}, point(.4,.4));
     QTest::mouseMove(window, point(.6,.4));
     QTest::mouseMove(window, point(.6,.6));
     QTest::mouseRelease(window, Qt::LeftButton, {}, point(.4,.6));
     QTRY_COMPARE(vibe->maskView(), 4);
+    QVERIFY(vibe->selectedFaces() > 0);
+    // Clicking a preset view button mid-orbit must immediately switch and prevent
+    // any stale in-flight orbit frame from overwriting the chosen preset view.
+    QTest::mousePress(window, Qt::RightButton, {}, point(.35, .50));
+    QTest::mouseMove(window, point(.65, .35));
+    QTest::mouseRelease(window, Qt::RightButton, {}, point(.65, .35));
+    QVERIFY(clickItemCenter(window, view2Btn));
+    QCOMPARE(find("vibeTools")->property("editView").toInt(), 2);
+    QTest::qWait(250);
+    QCOMPARE(find("vibeTools")->property("editView").toInt(), 2);
+    QCOMPARE(surface->property("viewIndex").toInt(), 2);
+    QVERIFY(surface->property("hasFrame").toBool());
+    QVERIFY(!vibe->orbiting());
     QVERIFY(clickItemCenter(window, find("vibeView0")));
     QTRY_COMPARE(vibe->selectedFaces(), 0);
     QTest::mousePress(window, Qt::LeftButton, {}, point(.32,.32));

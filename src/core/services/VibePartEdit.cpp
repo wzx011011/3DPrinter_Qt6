@@ -153,24 +153,41 @@ QString PartTarget::dimensions() const
   return QStringLiteral("%1 × %2 × %3 mm").arg(s.x(),0,'f',2).arg(s.y(),0,'f',2).arg(s.z(),0,'f',2);
 }
 
-QString orbitTarget(const PartTarget &target, double yaw, double pitch, SurfaceView &map)
+std::shared_ptr<const OrbitScene> buildOrbitScene(const PartTarget &target)
 {
-  indexed_triangle_set scene;
+  auto cached = std::make_shared<OrbitScene>();
   for (const auto &frame : target.others)
-    appendMesh(scene, frame);
-  const size_t first = scene.indices.size();
-  appendMesh(scene, target.selected);
-  return renderOrbitView(scene, first, yaw, pitch, map);
+    appendMesh(cached->scene, frame);
+  cached->firstPart = cached->scene.indices.size();
+  appendMesh(cached->scene, target.selected);
+  const auto box = Slic3r::bounding_box(cached->scene);
+  cached->bboxMin = QVector3D(box.min.x(), box.min.y(), box.min.z());
+  cached->bboxMax = QVector3D(box.max.x(), box.max.y(), box.max.z());
+  return cached;
 }
 
-QStringList previewTarget(const PartTarget &t, QVector<SurfaceView> *maps)
+QImage orbitSceneImage(const OrbitScene &scene, double yaw, double pitch, SurfaceView &map)
 {
-  indexed_triangle_set scene;
-  for (const auto &frame : t.others)
-    appendMesh(scene, frame);
-  const auto first = scene.indices.size();
-  appendMesh(scene, t.selected);
-  return renderPartViews(scene, Slic3r::bounding_box(scene), first, maps);
+  return renderOrbitImage(scene, yaw, pitch, map);
+}
+
+QString orbitTarget(const PartTarget &target, double yaw, double pitch, SurfaceView &map)
+{
+  const auto scene = buildOrbitScene(target);
+  return encodePngDataUrl(renderOrbitImage(*scene, yaw, pitch, map));
+}
+
+QStringList previewTarget(const PartTarget &t, QVector<SurfaceView> *maps,
+                          QVector<QImage> *images,
+                          std::shared_ptr<const OrbitScene> *cachedScene)
+{
+  auto scene = buildOrbitScene(t);
+  Slic3r::BoundingBoxf3 box(
+      Slic3r::Vec3d(scene->bboxMin.x(), scene->bboxMin.y(), scene->bboxMin.z()),
+      Slic3r::Vec3d(scene->bboxMax.x(), scene->bboxMax.y(), scene->bboxMax.z()));
+  auto result = renderPartViews(scene->scene, box, scene->firstPart, maps, images);
+  if (cachedScene) *cachedScene = std::move(scene);
+  return result;
 }
 
 PartPreview previewPart(const PartTarget &t, const QString &path, const QString &name, Fit fit, Contact contact)

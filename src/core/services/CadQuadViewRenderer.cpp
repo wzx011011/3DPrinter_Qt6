@@ -241,6 +241,25 @@ QImage renderSingleView(const indexed_triangle_set &its,
 
 }  // namespace
 
+QString encodePngDataUrl(const QImage &image)
+{
+  if (image.isNull()) return {};
+  QByteArray png;
+  QBuffer out(&png);
+  if (!out.open(QIODevice::WriteOnly) || !image.save(&out, "PNG")) return {};
+  return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
+}
+
+QImage renderOrbitImage(const OrbitScene &scene, double yaw, double pitch, SurfaceView &map)
+{
+  if (scene.scene.vertices.empty() || scene.scene.indices.empty()) return {};
+  constexpr double rad = 3.141592653589793 / 180.;
+  const float cp = std::cos(pitch * rad);
+  const QVector3D eye(cp * std::sin(yaw * rad), -cp * std::cos(yaw * rad), std::sin(pitch * rad));
+  const ViewSpec camera{"orbit", "", eye, {0, 0, 1}};
+  return renderSingleView(scene.scene, scene.bboxMin, scene.bboxMax, camera, 480, scene.firstPart, &map);
+}
+
 QString renderOrbitView(const indexed_triangle_set &scene, size_t firstPart, double yaw, double pitch,
                         SurfaceView &map)
 {
@@ -250,29 +269,26 @@ QString renderOrbitView(const indexed_triangle_set &scene, size_t firstPart, dou
   const float cp = std::cos(pitch * rad);
   const QVector3D eye(cp * std::sin(yaw * rad), -cp * std::cos(yaw * rad), std::sin(pitch * rad));
   const ViewSpec camera{"orbit", "", eye, {0,0,1}};
-  const auto image = renderSingleView(scene, q(box.min), q(box.max), camera, 480, firstPart, &map);
-  QByteArray png;
-  QBuffer out(&png);
-  if (!out.open(QIODevice::WriteOnly) || !image.save(&out,"PNG")) return {};
-  return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
+  return encodePngDataUrl(renderSingleView(scene, q(box.min), q(box.max), camera, 480, firstPart, &map));
 }
 
 QStringList renderPartViews(const indexed_triangle_set &scene, const Slic3r::BoundingBoxf3 &box,
-                            size_t firstPart, QVector<SurfaceView> *maps)
+                            size_t firstPart, QVector<SurfaceView> *maps,
+                            QVector<QImage> *images)
 {
   QStringList result;
+  if (images) images->reserve(4);
   QVector3D low(box.min.x(), box.min.y(), box.min.z());
   QVector3D high(box.max.x(), box.max.y(), box.max.z());
   for (int view : {1, 0, 2, 3}) {
     SurfaceView map;
     auto image = renderSingleView(scene, low, high, kQuadViews[view], 480, firstPart, maps ? &map : nullptr);
     if (maps) maps->append(std::move(map));
-    QByteArray png;
-    QBuffer buffer(&png);
-    buffer.open(QIODevice::WriteOnly);
-    if (!image.save(&buffer, "PNG"))
+    if (images) images->append(image);
+    const QString encoded = encodePngDataUrl(image);
+    if (encoded.isEmpty())
       return {};
-    result << QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
+    result << encoded;
   }
   return result;
 }

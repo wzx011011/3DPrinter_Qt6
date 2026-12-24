@@ -75,7 +75,7 @@ void Vibe3DViewModel::sendReview()
   auto images = VibeVision::reviewImages(draft.preview.images);
   if (images.size() != 8) return fail(tr("无法预览此部件。"));
   if (selectedFaces()) {
-    const auto selected = VibeVision::targetImages(focusViews_,maps_,mask_);
+    const auto selected = VibeVision::targetImages(focusViews(),maps_,mask_);
     if (selected.isEmpty()) return fail(tr("无法预览此部件。"));
     images += selected.mid(4);
   }

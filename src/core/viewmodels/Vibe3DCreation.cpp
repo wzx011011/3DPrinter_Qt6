@@ -57,7 +57,8 @@ void Vibe3DViewModel::beginDraft(int mode, Fit fit)
   if (mask_.view == 4 || pose_.view == 4) {
     pending_.orbitAngles = orbitGoal_;
     pending_.orbitMap = maps_.at(4);
-    pending_.orbitImage = focusViews_.at(4);
+    pending_.orbitImage = focusViews().at(4);
+    pending_.orbitFrame = focusImages_.at(4);
   }
   error_.clear();
 }
@@ -185,7 +186,7 @@ void Vibe3DViewModel::requestDesign(bool share)
   }
   VibeVision::Images images;
   if (share) {
-    images = VibeVision::targetImages(focusViews_,maps_,mask_);
+    images = VibeVision::targetImages(focusViews(),maps_,mask_);
     if (images.isEmpty()) {
       fail(tr("无法预览此部件。"));
       return;

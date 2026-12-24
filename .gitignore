@@ -88,6 +88,7 @@ docs/*
 !docs/架构说明.md
 !docs/上游基线与功能矩阵.md
 !docs/源码对照迁移任务追踪.md
+!docs/切片技术长期跟踪.md
 !docs/依赖与协议边界审计.md
 !docs/LAN打印机接入.md
 !docs/创想云模型库接入.md

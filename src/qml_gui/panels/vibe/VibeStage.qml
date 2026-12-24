@@ -56,7 +56,7 @@ Rectangle {
         id: orbit
         objectName: "vibeOrbit"
         anchors.fill: parent
-        enabled: !stage.comparing && !stage.vm.busy && stage.vm.focusViews.length >= 4
+        enabled: !stage.comparing && !stage.vm.busy && stage.vm.viewCount >= 4
         acceptedButtons: Qt.RightButton
         cursorShape: pressed ? Qt.ClosedHandCursor : Qt.ArrowCursor
         property point start
@@ -79,10 +79,15 @@ Rectangle {
     }
     Connections {
         target: stage.vm
-        function onChanged() {
+        function onSurfaceFrameChanged() {
             // Keep presenting intermediate frames while the VM coalesces mouse moves.
-            if (stage.rotating && stage.vm.focusViews.length > 4 && !stage.vm.error)
+            if (stage.rotating && stage.vm.viewCount > 4 && !stage.vm.error)
                 stage.editView = 4
+        }
+        function onOrbitingChanged() {
+            if (!stage.vm.orbiting) stage.rotating = false
+        }
+        function onChanged() {
             if (!stage.vm.orbiting) stage.rotating = false
             if (!stage.vm.ready && !stage.identified && stage.vm.maskView >= 0)
                 stage.editView = stage.vm.maskView
@@ -109,12 +114,16 @@ Rectangle {
                     cxStyle: CxButton.Style.Segment
                     selected: index === stage.view
                     Accessible.checked: selected
-                    enabled: !stage.vm.busy && !stage.orbiting
+                    enabled: !stage.vm.busy
                     onClicked: {
                         if (stage.comparing) stage.compareView = index
-                        else if (stage.editView !== index) {
-                            if (!stage.identified) stage.vm.clearMask()
-                            stage.editView = index
+                        else {
+                            stage.rotating = false
+                            stage.vm.cancelOrbit()
+                            if (stage.editView !== index) {
+                                if (!stage.identified) stage.vm.clearMask()
+                                stage.editView = index
+                            }
                         }
                     }
                 }
@@ -139,15 +148,15 @@ Rectangle {
             id: frame
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Image {
+            VibeSurfaceView {
                 id: surface
                 objectName: "vibeSurface"
                 anchors.centerIn: parent
                 width: Math.min(parent.width, parent.height)
                 height: width
-                visible: !stage.comparing && stage.vm.focusViews.length > stage.editView
-                cache: false
-                source: visible ? stage.vm.focusViews[stage.editView] : ""
+                visible: !stage.comparing && stage.vm.viewCount > stage.editView
+                viewModel: stage.vm
+                viewIndex: stage.editView
                 Image {
                     anchors.fill: parent
                     source: stage.editView === stage.vm.maskView ? stage.vm.overlay
@@ -327,13 +336,13 @@ Rectangle {
             }
         }
         Text {
+            objectName: "vibeStageHint"
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             color: stage.ink
             font.pixelSize: Theme.fontSize13
             text: stage.comparing ? qsTranslate("Vibe3DDialog", "版本 %1 / %2").arg(stage.vm.historyIndex + 1).arg(stage.vm.history.length)
-                  : stage.orbiting ? qsTranslate("Vibe3DDialog", "正在更新视角…")
                   : stage.allowLasso ? qsTranslate("Vibe3DDialog", "右键拖动旋转 · 左键拖动圈选")
                   : qsTranslate("Vibe3DDialog", "右键拖动旋转")
         }

@@ -1,6 +1,7 @@
 #include "core/viewmodels/Vibe3DViewModel.h"
 #include "core/ai/AiCliAdapter.h"
 #include "core/services/CadParametricService.h"
+#include "core/services/CadQuadViewRenderer.h"
 #include "core/services/ProjectService.h"
 #include "core/services/VibeMeshRepair.h"
 #include "core/services/SliceService.h"
@@ -20,6 +21,8 @@ Vibe3DViewModel::Vibe3DViewModel(ProjectService *p, EditorViewModel *e, SliceSer
 {
   // Whole draft changes also replace depths. Slider edits notify only depth bindings.
   connect(this, &Vibe3DViewModel::changed, this, &Vibe3DViewModel::poseDepthsChanged);
+  connect(this, &Vibe3DViewModel::changed, this, &Vibe3DViewModel::surfaceFrameChanged);
+  connect(this, &Vibe3DViewModel::changed, this, &Vibe3DViewModel::viewCountChanged);
   // This isolated conversation has no app tools. Only a candidate STL can
   // cross the boundary, via the existing OS-restricted Three.js runner.
   connect(runtime_, &NativeAiAgentRuntime::assistantTextChanged, this,
@@ -102,8 +105,35 @@ PartTarget Vibe3DViewModel::editTarget() const
 bool Vibe3DViewModel::requireSurface()
 {
   if (editMesh_) return true;
-  if (!focusViews_.isEmpty()) fail(tr("此网格无法安全地局部编辑，请先修复模型。"));
+  if (!focusImages_.isEmpty()) fail(tr("此网格无法安全地局部编辑，请先修复模型。"));
   return false;
+}
+
+void Vibe3DViewModel::ensureOrbitPngEncoded() const
+{
+  if (focusImages_.size() > 4 && !focusImages_.at(4).isNull()
+      && (focusViews_.size() < 5 || focusViews_.at(4).isEmpty())) {
+    if (focusViews_.size() < 5) focusViews_.resize(5);
+    focusViews_[4] = encodePngDataUrl(focusImages_.at(4));
+  }
+}
+
+QStringList Vibe3DViewModel::focusViews() const
+{
+  ensureOrbitPngEncoded();
+  return focusViews_;
+}
+
+QImage Vibe3DViewModel::surfaceImage(int view) const
+{
+  return view >= 0 && view < focusImages_.size() ? focusImages_.at(view) : QImage();
+}
+
+void Vibe3DViewModel::setOrbiting(bool active)
+{
+  if (orbiting_ == active) return;
+  orbiting_ = active;
+  emit orbitingChanged();
 }
 
 void Vibe3DViewModel::open()
@@ -152,9 +182,12 @@ void Vibe3DViewModel::select(int i)
   drafts_.clear();
   serial_ = 0;
   orbitGoal_ = {};
-  orbiting_ = false;
+  ++orbitTicket_;
+  setOrbiting(false);
   editMesh_.reset();
   focusViews_.clear();
+  focusImages_.clear();
+  orbitScene_.reset();
   contact_ = {};
   resetGuidance();
   maps_.clear();
@@ -165,16 +198,25 @@ void Vibe3DViewModel::select(int i)
   if (target_.selected.mesh) {
     selection_ = std::make_shared<Selection>();
     const std::weak_ptr<Selection> ticket = selection_;
-    struct Focus { PartMesh mesh; QStringList images; Contact contact; QVector<SurfaceView> maps; };
+    struct Focus {
+      PartMesh mesh;
+      QStringList images;
+      QVector<QImage> viewImages;
+      std::shared_ptr<const OrbitScene> orbitScene;
+      Contact contact;
+      QVector<SurfaceView> maps;
+    };
     auto *watch = new QFutureWatcher<Focus>(this);
     connect(watch, &QFutureWatcher<Focus>::finished, this, [this, watch, ticket] {
       watch->deleteLater();
       if (ticket.expired() || !current()) return;
       auto result = watch->result();
       editMesh_ = result.mesh;
-      focusViews_ = result.images;
+      focusViews_ = std::move(result.images);
+      focusImages_ = std::move(result.viewImages);
+      orbitScene_ = std::move(result.orbitScene);
       contact_ = result.contact;
-      maps_ = result.maps;
+      maps_ = std::move(result.maps);
       emit changed();
     });
     watch->setFuture(QtConcurrent::run([target = target_,ticket]() mutable {
@@ -185,7 +227,7 @@ void Vibe3DViewModel::select(int i)
       focus.mesh = prepareEditMesh(target.selected.mesh);
       if (ticket.expired()) return focus;
       if (focus.mesh) target.selected.mesh = focus.mesh;
-      focus.images = previewTarget(target, &focus.maps);
+      focus.images = previewTarget(target, &focus.maps, &focus.viewImages, &focus.orbitScene);
       return focus;
     }));
   }
@@ -240,11 +282,14 @@ void Vibe3DViewModel::close()
   chatPrompt_.clear();
   review_.reset();
   drafts_.clear();
-  orbiting_ = false;
+  ++orbitTicket_;
+  setOrbiting(false);
   sourceObject_ = -1;
   selection_.reset();
   editMesh_.reset();
   focusViews_.clear();
+  focusImages_.clear();
+  orbitScene_.reset();
   contact_ = {};
   resetGuidance();
   maps_.clear();
@@ -355,7 +400,8 @@ QStringList Vibe3DViewModel::history() const
 
 void Vibe3DViewModel::recall(int index)
 {
-  if (busy_ || orbiting_ || !current() || index < 0 || index >= drafts_.size()) return;
+  if (busy_ || !current() || index < 0 || index >= drafts_.size()) return;
+  cancelOrbit();
   active_ = index;
   const auto &draft = drafts_.at(index);
   mask_ = draft.mask;
@@ -364,59 +410,98 @@ void Vibe3DViewModel::recall(int index)
   if (mask_.view == 4 || pose_.view == 4) {
     maps_.resize(5);
     focusViews_.resize(5);
+    focusImages_.resize(5);
     orbitGoal_ = draft.orbitAngles;
     maps_[4] = draft.orbitMap;
     focusViews_[4] = draft.orbitImage;
+    focusImages_[4] = draft.orbitFrame;
   }
   error_.clear();
   emit changed();
 }
 
+void Vibe3DViewModel::cancelOrbit()
+{
+  ++orbitTicket_;
+  setOrbiting(false);
+}
+
 void Vibe3DViewModel::orbit(double yaw, double pitch)
 {
   if (!std::isfinite(yaw) || !std::isfinite(pitch) || !current() ||
-      maps_.size() < 4 || busy_ || ready()) return;
+      maps_.size() < 4 || !orbitScene_ || busy_ || ready()) return;
   orbitGoal_ = QPointF(std::remainder(yaw, 360.), std::clamp(pitch, -85., 85.));
   if (orbiting_) return;
+  const bool hadGuidance = mask_.faceCount > 0 || mask_.view >= 0 || semantic_
+                           || !pose_.pins.isEmpty() || !error_.isEmpty();
   resetGuidance();
   error_.clear();
-  orbiting_ = true;
+  setOrbiting(true);
   nextOrbit();
-  emit changed();
+  if (hadGuidance) emit changed();
 }
 
 void Vibe3DViewModel::nextOrbit()
 {
   // Only one rasterisation per target can be in flight. Coalesce mouse moves
   // into the latest requested camera, keeping pixels and pick data together.
-  using Frame = std::pair<QString, SurfaceView>;
+  struct OrbitFrame { QImage image; SurfaceView map; };
   const std::weak_ptr<Selection> ticket = selection_;
-  auto *watch = new QFutureWatcher<Frame>(this);
-  connect(watch, &QFutureWatcher<Frame>::finished, this,
-          [this, watch, ticket, goal = orbitGoal_] {
+  const quint64 orbitTicket = orbitTicket_;
+  const auto scene = orbitScene_;
+  if (!scene) {
+    setOrbiting(false);
+    return;
+  }
+  auto *watch = new QFutureWatcher<OrbitFrame>(this);
+  connect(watch, &QFutureWatcher<OrbitFrame>::finished, this,
+          [this, watch, ticket, orbitTicket, goal = orbitGoal_] {
     watch->deleteLater();
-    if (ticket.expired()) return;
-    orbiting_ = false;
-    if (!current()) return;
-    const auto frame = watch->result();
-    if (frame.first.isEmpty()) {
+    if (ticket.expired() || orbitTicket != orbitTicket_) return;
+    if (!current()) {
+      setOrbiting(false);
+      return;
+    }
+    auto frame = watch->result();
+    if (frame.image.isNull()) {
+      setOrbiting(false);
       fail(tr("无法预览此部件。"));
       return;
     }
+    const bool grew = focusImages_.size() < 5;
     maps_.resize(5);
+    focusImages_.resize(5);
     focusViews_.resize(5);
-    maps_[4] = frame.second;
-    focusViews_[4] = frame.first;
+    maps_[4] = std::move(frame.map);
+    focusImages_[4] = std::move(frame.image);
+    focusViews_[4].clear();
+    if (grew) emit viewCountChanged();
+    emit surfaceFrameChanged();
     if (goal != orbitGoal_) {
-      orbiting_ = true;
       nextOrbit();
+      return;
     }
-    emit changed();
+    setOrbiting(false);
+    // Pre-encode the settled orbit frame off the UI thread so focusViews()
+    // is ready without stalling the GUI thread.
+    const QImage settledImage = focusImages_.at(4);
+    auto *encWatch = new QFutureWatcher<QString>(this);
+    connect(encWatch, &QFutureWatcher<QString>::finished, this,
+            [this, encWatch, ticket, orbitTicket] {
+      encWatch->deleteLater();
+      if (ticket.expired() || orbitTicket != orbitTicket_) return;
+      const QString encoded = encWatch->result();
+      if (!encoded.isEmpty() && focusViews_.size() == 5 && focusViews_.at(4).isEmpty())
+        focusViews_[4] = encoded;
+    });
+    encWatch->setFuture(QtConcurrent::run([settledImage] {
+      return encodePngDataUrl(settledImage);
+    }));
   });
-  watch->setFuture(QtConcurrent::run([target = editTarget(), ticket, goal = orbitGoal_] {
-    Frame frame;
+  watch->setFuture(QtConcurrent::run([scene, ticket, goal = orbitGoal_] {
+    OrbitFrame frame;
     if (ticket.expired()) return frame;
-    frame.first = orbitTarget(target, goal.x(), goal.y(), frame.second);
+    frame.image = orbitSceneImage(*scene, goal.x(), goal.y(), frame.map);
     return frame;
   }));
 }

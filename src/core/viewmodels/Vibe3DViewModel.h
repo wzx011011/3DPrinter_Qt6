@@ -14,6 +14,7 @@ class Vibe3DViewModel final : public QObject {
   Q_PROPERTY(QStringList parts READ parts NOTIFY changed)
   Q_PROPERTY(int index READ index NOTIFY changed)
   Q_PROPERTY(QStringList focusViews READ focusViews NOTIFY changed)
+  Q_PROPERTY(int viewCount READ viewCount NOTIFY viewCountChanged)
   Q_PROPERTY(bool canReplace READ canReplace NOTIFY changed)
   Q_PROPERTY(int selectedFaces READ selectedFaces NOTIFY changed)
   Q_PROPERTY(QString overlay READ overlay NOTIFY changed)
@@ -29,10 +30,10 @@ class Vibe3DViewModel final : public QObject {
   Q_PROPERTY(bool repairedSurface READ repairedSurface NOTIFY changed)
   Q_PROPERTY(QString size READ size NOTIFY changed)
   Q_PROPERTY(QString candidate READ candidate NOTIFY changed)
-  Q_PROPERTY(double orbitYaw READ orbitYaw NOTIFY changed)
-  Q_PROPERTY(double orbitPitch READ orbitPitch NOTIFY changed)
+  Q_PROPERTY(double orbitYaw READ orbitYaw NOTIFY surfaceFrameChanged)
+  Q_PROPERTY(double orbitPitch READ orbitPitch NOTIFY surfaceFrameChanged)
   Q_PROPERTY(quint64 candidateSerial READ candidateSerial NOTIFY changed)
-  Q_PROPERTY(bool orbiting READ orbiting NOTIFY changed)
+  Q_PROPERTY(bool orbiting READ orbiting NOTIFY orbitingChanged)
   Q_PROPERTY(int maskView READ maskView NOTIFY changed)
   Q_PROPERTY(QStringList history READ history NOTIFY changed)
   Q_PROPERTY(int historyIndex READ historyIndex NOTIFY changed)
@@ -54,7 +55,9 @@ public:
   void setEngineSetup(LocalAiViewModel *setup);
   void configure(NativeAiAgentRuntime::Config config);
   QStringList parts() const { return names_; }
-  QStringList focusViews() const { return focusViews_; }
+  QStringList focusViews() const;
+  int viewCount() const { return focusImages_.size(); }
+  QImage surfaceImage(int view) const;
   int index() const { return index_; }
   bool canReplace() const { return !target_.others.empty(); }
   int selectedFaces() const { return mask_.faceCount; }
@@ -82,6 +85,7 @@ public:
   bool openFromChat(const QString &mode, const QString &prompt);
   Q_INVOKABLE void open();
   Q_INVOKABLE void orbit(double yaw, double pitch);
+  Q_INVOKABLE void cancelOrbit();
   Q_INVOKABLE void recall(int index);
   Q_INVOKABLE void generateWithContext(const QString &description, int fit, bool shareViews, bool segment = false);
   Q_INVOKABLE void identifySegment(const QString &description, bool shareViews);
@@ -123,6 +127,9 @@ public:
   Q_INVOKABLE bool apply();
 signals:
   void changed();
+  void surfaceFrameChanged();
+  void orbitingChanged();
+  void viewCountChanged();
   void poseDepthsChanged();
   void reconstructionChanged();
   void requested();
@@ -170,6 +177,7 @@ private:
     SurfaceView orbitMap;
     QPointF orbitAngles;
     QString orbitImage;
+    QImage orbitFrame;
     QString intent, review;
     int mode = 0; // sculpt / part / segment / pose / target identification
     Fit fit = Fit::Center;
@@ -192,19 +200,25 @@ private:
   void runSculpt(int mode, double amount);
   void localPart(const QUrl &, int fit, bool segment, bool neural);
   void nextOrbit();
+  void setOrbiting(bool active);
+  void ensureOrbitPngEncoded() const;
   QList<Draft> drafts_;
   Draft pending_;
   int active_ = -1;
   quint64 serial_ = 0;
   bool reviewing_ = false;
   bool orbiting_ = false;
+  quint64 orbitTicket_ = 0;
   QPointF orbitGoal_;
   ProjectService *project_;
   EditorViewModel *editor_;
   SliceService *slice_;
   CadParametricService *cad_;
   NativeAiAgentRuntime *runtime_;
-  QStringList names_, focusViews_;
+  QStringList names_;
+  mutable QStringList focusViews_;
+  QVector<QImage> focusImages_;
+  std::shared_ptr<const OrbitScene> orbitScene_;
   // Expiring the selection stops queued focus work between geometry stages.
   struct Selection {};
   std::shared_ptr<Selection> selection_;

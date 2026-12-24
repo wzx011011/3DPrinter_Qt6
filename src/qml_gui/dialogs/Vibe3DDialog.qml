@@ -77,7 +77,7 @@ CxDialog {
                 model: root.vm.history
                 currentIndex: root.vm.historyIndex
                 displayText: currentIndex < 0 ? qsTr("历史版本") : currentText
-                enabled: !root.vm.busy && !root.vm.orbiting
+                enabled: !root.vm.busy
                 onActivated: index => root.vm.recall(index)
             }
         }

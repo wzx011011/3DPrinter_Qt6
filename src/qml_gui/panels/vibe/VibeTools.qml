@@ -20,7 +20,7 @@ Flickable {
     readonly property bool allowLasso: vm.surfaceReady && (brushMode || segment)
     readonly property bool marked: vm.selectedFaces > 0
     readonly property bool localEdit: brushMode || poseMode || segment
-    readonly property bool editable: !vm.busy && !vm.orbiting && vm.focusViews.length >= 4
+    readonly property bool editable: !vm.busy && vm.viewCount >= 4
                                      && (!localEdit || vm.surfaceReady)
     readonly property int targetIndex: vm.index
     readonly property double version: vm.candidateSerial
@@ -134,7 +134,7 @@ Flickable {
         spacing: Theme.spacingLG
         Note {
             objectName: "vibeSurfaceStatus"
-            visible: tools.localEdit && tools.vm.focusViews.length >= 4
+            visible: tools.localEdit && tools.vm.viewCount >= 4
                      && (tools.vm.repairedSurface || !tools.vm.surfaceReady)
             color: tools.vm.surfaceReady ? Theme.textSecondary : Theme.statusError
             text: tools.vm.surfaceReady
@@ -143,7 +143,7 @@ Flickable {
         }
         ColumnLayout {
             visible: !tools.vm.ready
-            enabled: !tools.vm.busy && !tools.vm.orbiting
+            enabled: !tools.vm.busy
             Layout.fillWidth: true
             spacing: Theme.spacingLG
             RowLayout {

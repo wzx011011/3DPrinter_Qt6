@@ -68,6 +68,8 @@ qt_add_qml_module(owzx_qml
         UiSettingsStore.h
         TextInkMetrics.h
         TextInkMetrics.cpp
+        VibeSurfaceView.h
+        VibeSurfaceView.cpp
     QML_FILES
         main.qml
         BBLTopbar.qml

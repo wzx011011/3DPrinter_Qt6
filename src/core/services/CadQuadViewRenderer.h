@@ -11,13 +11,27 @@
 
 #include "core/services/CadParametricService.h"
 
+#include <QImage>
+#include <QVector>
+#include <QVector3D>
 #include <libslic3r/TriangleMesh.hpp>
 #include "core/services/VibeSurface.h"
 
 namespace OWzx {
+struct OrbitScene {
+  indexed_triangle_set scene;
+  size_t firstPart = 0;
+  QVector3D bboxMin;
+  QVector3D bboxMax;
+};
+
+QString encodePngDataUrl(const QImage &image);
+QImage renderOrbitImage(const OrbitScene &scene, double yaw, double pitch, SurfaceView &map);
 QString renderOrbitView(const indexed_triangle_set &scene, size_t firstPart, double yaw, double pitch,
                         SurfaceView &map);
-QStringList renderPartViews(const indexed_triangle_set &scene, const Slic3r::BoundingBoxf3 &box, size_t firstPart, QVector<SurfaceView> *maps = nullptr);
+QStringList renderPartViews(const indexed_triangle_set &scene, const Slic3r::BoundingBoxf3 &box,
+                            size_t firstPart, QVector<SurfaceView> *maps = nullptr,
+                            QVector<QImage> *images = nullptr);
 
 /// Renders 4 shaded orthographic/isometric PNG views from an STL file on disk.
 CadQuadViewSnapshot renderStlQuadViews(const QString &stlPath,
