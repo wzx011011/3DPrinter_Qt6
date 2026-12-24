@@ -138,6 +138,10 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service,
   if (!service_)
     return;
 
+  connect(service_, &OWzx::NativeAiAgentRuntime::configurationChanged, this, [this] {
+    clearReferenceImages();
+    emit referenceDestinationChanged();
+  });
   connect(service_, &OWzx::NativeAiAgentRuntime::runtimeReady, this,
           [this](const QString &version) {
             if (conversationClosed_)
@@ -424,6 +428,7 @@ AiViewModel::AiViewModel(OWzx::NativeAiAgentRuntime *service,
           });
 
   connect(service_, &OWzx::NativeAiAgentRuntime::conversationReset, this, [this] {
+    clearReferenceImages();
     // Land (or drop) any buffered tokens before the wipe so they can never
     // leak into the next turn's rows.
     flushPendingDeltas();
@@ -587,6 +592,7 @@ void AiViewModel::setEnabled(bool enabled) {
 }
 
 void AiViewModel::clearConversation() {
+  clearReferenceImages();
   // Land (or drop) any buffered tokens, abort the in-flight photo analysis
   // (its rows belong to the wiped conversation) and wipe the transcript.
   flushPendingDeltas();
@@ -637,6 +643,8 @@ bool AiViewModel::sendLocalCad(const QString &text) {
 }
 
 bool AiViewModel::submit(const QString &text, bool localCad) {
+  if (referenceLoading_ || !referenceAttachments_.isEmpty() || !referenceError_.isEmpty())
+    return false;
   const QString trimmed = text.trimmed();
   if (trimmed.isEmpty() || !enabled_ || !available() || busy())
     return false;

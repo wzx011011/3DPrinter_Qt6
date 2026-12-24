@@ -25,6 +25,7 @@ Item {
     // Phase 171 (CL-01): destructive-action confirms for removeDevice +
     // stopAllLocalTasks + stopAllCloudTasks (were firing immediately on tap).
     property int _pendingRemoveIndex: -1
+    property string _pendingRemoveIp: ""
     ConfirmDialog {
         id: removeDeviceConfirm
         dialogTitle: qsTr("移除设备")
@@ -33,8 +34,9 @@ Item {
         cancelText: qsTr("取消")
         destructive: true
         onAccepted: {
-            if (root._pendingRemoveIndex >= 0)
-                multiMachineVm.removeDevice(root._pendingRemoveIndex)
+            if (root._pendingRemoveIndex >= 0 && root._pendingRemoveIp.length > 0
+                    && root.multiMachineVm.machineIp(root._pendingRemoveIndex) === root._pendingRemoveIp)
+                root.multiMachineVm.removeDevice(root._pendingRemoveIndex)
             root._pendingRemoveIndex = -1
         }
         onRejected: root._pendingRemoveIndex = -1
@@ -46,7 +48,7 @@ Item {
         confirmText: qsTr("停止")
         cancelText: qsTr("取消")
         destructive: true
-        onAccepted: multiMachineVm.stopAllLocalTasks()
+        onAccepted: root.multiMachineVm.stopAllLocalTasks()
     }
     ConfirmDialog {
         id: stopCloudTasksConfirm
@@ -55,7 +57,7 @@ Item {
         confirmText: qsTr("停止")
         cancelText: qsTr("取消")
         destructive: true
-        onAccepted: multiMachineVm.stopAllCloudTasks()
+        onAccepted: root.multiMachineVm.stopAllCloudTasks()
     }
 
     ColumnLayout {
@@ -108,6 +110,7 @@ Item {
                             qsTr("Task Sent")
                         ]
                         delegate: Rectangle {
+                            id: tabButton
                             required property var modelData
                             required property int index
                             Layout.preferredWidth: 220
@@ -121,18 +124,18 @@ Item {
                                 anchors.rightMargin: Theme.spacingMD
                                 spacing: Theme.spacingSM
                                 Text {
-                                    text: modelData
+                                    text: tabButton.modelData
                                     color: Theme.textPrimary
                                     font.pixelSize: Theme.fontSizeLG
-                                    font.bold: tabBar.currentIndex === index
+                                    font.bold: tabBar.currentIndex === tabButton.index
                                     elide: Text.ElideRight
                                     Layout.fillWidth: true
                                 }
                                 // 14px monitor_arrow bitmap on every tab button
                                 // (Tabbook.cpp:41/:95-97)
                                 Image {
-                                    width: 14
-                                    height: 14
+                                    Layout.preferredWidth: 14
+                                    Layout.preferredHeight: 14
                                     source: "qrc:/qml/assets/icons/monitor_arrow.svg"
                                     sourceSize: Qt.size(14, 14)
                                     fillMode: Image.PreserveAspectFit
@@ -140,7 +143,7 @@ Item {
                             }
 
                             TapHandler {
-                                onTapped: tabBar.currentIndex = index
+                                onTapped: tabBar.currentIndex = tabButton.index
                             }
                         }
                     }
@@ -194,7 +197,8 @@ Item {
         id: deviceTabComponent
 
         Item {
-            property var _vm: root.multiMachineVm
+            id: deviceTab
+            readonly property var _vm: root.multiMachineVm
 
             ColumnLayout {
                 anchors.fill: parent
@@ -225,7 +229,7 @@ Item {
                         text: qsTr("Edit Printers")
                         compact: true
                         cxStyle: CxButton.Style.Secondary
-                        onClicked: _vm.editPrinters()
+                        onClicked: root.multiMachineVm.editPrinters()
                     }
                 }
 
@@ -263,15 +267,15 @@ Item {
                                 Layout.minimumWidth: 0
                             }
                             Image {
-                                width: 14
-                                height: 14
+                                Layout.preferredWidth: 14
+                                Layout.preferredHeight: 14
                                 Layout.rightMargin: Theme.spacingMD
                                 source: "qrc:/qml/assets/icons/toolbar_double_directional_arrow.svg"
                                 sourceSize: Qt.size(14, 14)
                                 fillMode: Image.PreserveAspectFit
                             }
                             Item { Layout.fillWidth: true }
-                            TapHandler { onTapped: _vm.sortDevicesByName() }
+                            TapHandler { onTapped: root.multiMachineVm.sortDevicesByName() }
                         }
                         Text { text: qsTr("Task Name"); color: Theme.textTertiary; font.pixelSize: Theme.fontSize13; elide: Text.ElideRight; Layout.preferredWidth: 180 }
                         // Device Status head button toggles state sort asc/desc
@@ -288,15 +292,15 @@ Item {
                                 Layout.minimumWidth: 0
                             }
                             Image {
-                                width: 14
-                                height: 14
+                                Layout.preferredWidth: 14
+                                Layout.preferredHeight: 14
                                 Layout.rightMargin: Theme.spacingMD
                                 source: "qrc:/qml/assets/icons/toolbar_double_directional_arrow.svg"
                                 sourceSize: Qt.size(14, 14)
                                 fillMode: Image.PreserveAspectFit
                             }
                             Item { Layout.fillWidth: true }
-                            TapHandler { onTapped: _vm.sortDevicesByStatus() }
+                            TapHandler { onTapped: root.multiMachineVm.sortDevicesByStatus() }
                         }
                         Text { text: qsTr("Actions"); color: Theme.textTertiary; font.pixelSize: Theme.fontSize13; elide: Text.ElideRight; Layout.preferredWidth: 180 }
                         Item { Layout.fillWidth: true }
@@ -319,7 +323,7 @@ Item {
                         width: parent.width
                         spacing: Theme.spacingXXS
                         Repeater {
-                            model: _vm.machineCount
+                            model: root.multiMachineVm.machineCount
                             delegate: deviceRowDelegate
                         }
                     }
@@ -333,7 +337,7 @@ Item {
                     Layout.maximumWidth: 900
                     Layout.alignment: Qt.AlignHCenter
                     Layout.fillHeight: parent.height * 0.4
-                    visible: !_vm.hasDevices
+                    visible: !root.multiMachineVm.hasDevices
                     ColumnLayout {
                         anchors.centerIn: parent
                         spacing: Theme.spacingLG
@@ -355,7 +359,7 @@ Item {
                             text: qsTr("Add")
                             compact: true
                             cxStyle: CxButton.Style.Primary
-                            onClicked: _vm.addDevice()
+                            onClicked: root.multiMachineVm.addDevice()
                         }
                     }
                 }
@@ -370,26 +374,26 @@ Item {
                     Layout.maximumWidth: 900
                     Layout.alignment: Qt.AlignHCenter
                     Layout.topMargin: Theme.spacingSM
-                    visible: _vm.totalPages > 1
+                    visible: root.multiMachineVm.totalPages > 1
                     Item { Layout.fillWidth: true }
                     // Previous page
                     Item {
-                        width: 20
-                        height: 20
+                        Layout.preferredWidth: 20
+                        Layout.preferredHeight: 20
                         Image {
                             anchors.fill: parent
                             source: "qrc:/qml/assets/icons/go_last_plate.svg"
                             sourceSize: Qt.size(20, 20)
                             fillMode: Image.PreserveAspectFit
-                            opacity: _vm.currentPage > 0 ? 1.0 : 0.4
+                            opacity: root.multiMachineVm.currentPage > 0 ? 1.0 : 0.4
                         }
                         TapHandler {
-                            enabled: _vm.currentPage > 0
-                            onTapped: _vm.currentPage = _vm.currentPage - 1
+                            enabled: root.multiMachineVm.currentPage > 0
+                            onTapped: root.multiMachineVm.currentPage = root.multiMachineVm.currentPage - 1
                         }
                     }
                     Text {
-                        text: (_vm.currentPage + 1) + " / " + _vm.totalPages
+                        text: (root.multiMachineVm.currentPage + 1) + " / " + root.multiMachineVm.totalPages
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeSM
                         Layout.leftMargin: Theme.spacingSM
@@ -397,18 +401,18 @@ Item {
                     }
                     // Next page
                     Item {
-                        width: 20
-                        height: 20
+                        Layout.preferredWidth: 20
+                        Layout.preferredHeight: 20
                         Image {
                             anchors.fill: parent
                             source: "qrc:/qml/assets/icons/go_next_plate.svg"
                             sourceSize: Qt.size(20, 20)
                             fillMode: Image.PreserveAspectFit
-                            opacity: _vm.currentPage < _vm.totalPages - 1 ? 1.0 : 0.4
+                            opacity: root.multiMachineVm.currentPage < root.multiMachineVm.totalPages - 1 ? 1.0 : 0.4
                         }
                         TapHandler {
-                            enabled: _vm.currentPage < _vm.totalPages - 1
-                            onTapped: _vm.currentPage = _vm.currentPage + 1
+                            enabled: root.multiMachineVm.currentPage < root.multiMachineVm.totalPages - 1
+                            onTapped: root.multiMachineVm.currentPage = root.multiMachineVm.currentPage + 1
                         }
                     }
                     // Upstream m_flipping_panel also accepts a page number and
@@ -418,14 +422,14 @@ Item {
                         Layout.preferredWidth: 46
                         Layout.preferredHeight: 24
                         Layout.leftMargin: Theme.spacingLG
-                        text: (_vm.currentPage + 1).toString()
+                        text: String(root.multiMachineVm.currentPage + 1)
                         horizontalAlignment: TextInput.AlignHCenter
-                        validator: IntValidator { bottom: 1; top: Math.max(1, _vm.totalPages) }
+                        validator: IntValidator { bottom: 1; top: Math.max(1, root.multiMachineVm.totalPages) }
                         function applyPage() {
                             var requested = parseInt(text, 10)
                             if (!isNaN(requested))
-                                _vm.currentPage = requested - 1
-                            text = (_vm.currentPage + 1).toString()
+                                deviceTab._vm.currentPage = requested - 1
+                            text = String(root.multiMachineVm.currentPage + 1)
                         }
                         onAccepted: applyPage()
                     }
@@ -450,15 +454,34 @@ Item {
 
         Rectangle {
             id: deviceRow
+            function viewMachine() { _vm.viewMachine(index) }
             required property int index
             property var _vm: root.multiMachineVm
-            property string _name: _vm.machineName(index)
-            property string _taskName: _vm.machineTaskName(index)
-            property int _statusInt: _vm.machineStatusInt(index)
-            property string _statusText: _vm.machineStatus(index)
-            property bool _online: _vm.machineOnline(index)
-            property int _progress: _vm.machineProgress(index)
-            property string _remaining: _vm.machineRemaining(index)
+            property string _name
+            property string _taskName
+            property int _statusInt
+            property string _statusText
+            property bool _online
+            property int _progress
+            property string _remaining
+
+            // Integer repeater counts can stay constant across page and sort changes.
+            function refreshRow() {
+                if (!_vm || index < 0) return
+                _name = _vm.machineName(index)
+                _taskName = _vm.machineTaskName(index)
+                _statusInt = _vm.machineStatusInt(index)
+                _statusText = _vm.machineStatus(index)
+                _online = _vm.machineOnline(index)
+                _progress = _vm.machineProgress(index)
+                _remaining = _vm.machineRemaining(index)
+            }
+            Component.onCompleted: refreshRow()
+            onIndexChanged: refreshRow()
+            Connections {
+                target: deviceRow._vm
+                function onMachinesChanged() { deviceRow.refreshRow() }
+            }
 
             // FB-R11-01 follow-up: same out-of-scope-id defect as the task
             // rows -- deviceList lives in the tab component while this
@@ -504,16 +527,16 @@ Item {
                     spacing: Theme.spacingSM
                     // Online indicator (aligns with upstream state_online)
                     Rectangle {
-                        width: 8
-                        height: 8
+                        Layout.preferredWidth: 8
+                        Layout.preferredHeight: 8
                         radius: Theme.radiusSM
-                        color: _online ? Theme.statusSuccess : Theme.textDisabled
+                        color: deviceRow._online ? Theme.statusSuccess : Theme.textDisabled
                     }
                     // Device name text (visible when not editing)
                     Text {
                         visible: !deviceRow._editingName
-                        text: _online ? _name : (_name + " (" + qsTr("Offline") + ")")
-                        color: _online ? Theme.textPrimary : Theme.textTertiary
+                        text: deviceRow._online ? deviceRow._name : (deviceRow._name + " (" + qsTr("Offline") + ")")
+                        color: deviceRow._online ? Theme.textPrimary : Theme.textTertiary
                         font.pixelSize: Theme.fontSizeMD
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -526,15 +549,15 @@ Item {
                         text: deviceRow._name
                         font.pixelSize: Theme.fontSizeMD
                         selectByMouse: true
-                        onAccepted: {
-                            _vm.setMachineName(index, text)
+                        function commitName() {
+                            if (!deviceRow._editingName) return
+                            const newName = text
                             deviceRow._editingName = false
+                            deviceRow._vm.setMachineName(deviceRow.index, newName)
                         }
+                        onAccepted: commitName()
                         onActiveFocusChanged: {
-                            if (!activeFocus && deviceRow._editingName) {
-                                _vm.setMachineName(index, text)
-                                deviceRow._editingName = false
-                            }
+                            if (!activeFocus) commitName()
                         }
                         // UI-review fix (2026-12-19): the editor is created
                         // invisible, so a Component.onCompleted focus grab
@@ -551,8 +574,8 @@ Item {
                 // Column 2: Task name (aligns with upstream subtask_name / "No task")
                 Text {
                     Layout.preferredWidth: 180
-                    text: _taskName
-                    color: _taskName === "No task" || _taskName === qsTr("No task") ? Theme.textDisabled : Theme.textPrimary
+                    text: deviceRow._taskName
+                    color: deviceRow._taskName === "No task" || deviceRow._taskName === qsTr("No task") ? Theme.textDisabled : Theme.textPrimary
                     font.pixelSize: Theme.fontSizeMD
                     elide: Text.ElideRight
                 }
@@ -567,13 +590,13 @@ Item {
                 Item {
                     Layout.preferredWidth: 320
                     Layout.fillHeight: true
-                    property bool _active: _statusInt >= 3 && _statusInt <= 6
+                    property bool _active: deviceRow._statusInt >= 3 && deviceRow._statusInt <= 6
                     // Active progress line
                     Text {
                         visible: parent._active
                         x: 0
                         y: 10
-                        text: _progress + "%  |  -" + _remaining
+                        text: deviceRow._progress + "%  |  -" + deviceRow._remaining
                         color: Theme.accent  // upstream wxColour(0,150,136)
                         font.pixelSize: Theme.fontSizeMD
                     }
@@ -587,7 +610,7 @@ Item {
                         radius: Theme.radiusXS
                         color: Theme.bgElevated  // dark-mapped track #E9E9E9
                         Rectangle {
-                            width: parent.width * (_progress / 100.0)
+                            width: parent.width * (deviceRow._progress / 100.0)
                             height: parent.height
                             radius: Theme.radiusXS
                             color: Theme.accent  // fixed fill, no per-state tint
@@ -597,10 +620,10 @@ Item {
                     Text {
                         visible: !parent._active
                         anchors.verticalCenter: parent.verticalCenter
-                        text: _statusText
+                        text: deviceRow._statusText
                         color: {
-                            if (_statusInt === 1) return Theme.statusSuccess;     // finish (green)
-                            if (_statusInt === 2) return Theme.statusError;       // failed (red)
+                            if (deviceRow._statusInt === 1) return Theme.statusSuccess;     // finish (green)
+                            if (deviceRow._statusInt === 2) return Theme.statusError;       // failed (red)
                             return Theme.textPrimary;
                         }
                         font.pixelSize: Theme.fontSize13
@@ -626,7 +649,7 @@ Item {
                         font.pixelSize: Theme.fontSizeLG
                     }
                     TapHandler {
-                        onTapped: _vm.viewMachine(index)
+                        onTapped: deviceRow.viewMachine()
                     }
                 }
             }
@@ -643,8 +666,8 @@ Item {
                 width: 16
                 height: 16
                 radius: Theme.radiusLG
-                color: _hovered ? Theme.bgPressed : "transparent"
-                opacity: _hovered ? 1.0 : 0.55
+                color: deviceRow._hovered ? Theme.bgPressed : "transparent"
+                opacity: deviceRow._hovered ? 1.0 : 0.55
                 Text {
                     anchors.centerIn: parent
                     text: "x"
@@ -654,7 +677,8 @@ Item {
                 TapHandler {
                     // Phase 171 (CL-01): confirm before removing device.
                     onTapped: {
-                        root._pendingRemoveIndex = index
+                        root._pendingRemoveIp = deviceRow._vm.machineIp(deviceRow.index)
+                        root._pendingRemoveIndex = deviceRow.index
                         removeDeviceConfirm.open()
                     }
                 }
@@ -672,7 +696,8 @@ Item {
         id: localTaskTabComponent
 
         Item {
-            property var _vm: root.multiMachineVm
+            id: localTaskTab
+            readonly property var _vm: root.multiMachineVm
 
             ColumnLayout {
                 anchors.fill: parent
@@ -689,8 +714,8 @@ Item {
                     Layout.bottomMargin: Theme.spacingMD
                     Item { Layout.fillWidth: true }
                     Text {
-                        text: _vm.localSelectedCount > 0
-                              ? qsTr("%1 selected").arg(_vm.localSelectedCount)
+                        text: root.multiMachineVm.localSelectedCount > 0
+                              ? qsTr("%1 selected").arg(root.multiMachineVm.localSelectedCount)
                               : ""
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeSM
@@ -705,21 +730,21 @@ Item {
                     // CxButton: adaptive width (no long-locale truncation),
                     // working hover/press, keyboard focus, disabled states.
                     CxButton {
-                        visible: _vm.hasLocalTasks && _vm.onlineMachineCount > 0
+                        visible: root.multiMachineVm.hasLocalTasks && root.multiMachineVm.onlineMachineCount > 0
                         text: qsTr("Send All")
                         compact: true
                         cxStyle: CxButton.Style.Primary
-                        onClicked: _vm.sendAllTasksToDevice()
+                        onClicked: root.multiMachineVm.sendAllTasksToDevice()
                     }
                     CxButton {
-                        visible: _vm.hasLocalTasks && _vm.onlineMachineCount > 0
+                        visible: root.multiMachineVm.hasLocalTasks && root.multiMachineVm.onlineMachineCount > 0
                         text: qsTr("Send to Device")
                         compact: true
                         cxStyle: CxButton.Style.Primary
                         onClicked: sendToDeviceDialog.open()
                     }
                     CxButton {
-                        visible: _vm.localSelectedCount > 0
+                        visible: root.multiMachineVm.localSelectedCount > 0
                         text: qsTr("Stop All")
                         compact: true
                         cxStyle: CxButton.Style.Danger
@@ -766,7 +791,7 @@ Item {
                         width: parent.width
                         spacing: Theme.spacingXXS
                         Repeater {
-                            model: _vm.localTaskCount
+                            model: root.multiMachineVm.localTaskCount
                             delegate: localTaskRowDelegate
                         }
                     }
@@ -781,7 +806,7 @@ Item {
                     Layout.maximumWidth: 1100
                     Layout.alignment: Qt.AlignHCenter
                     Layout.fillHeight: parent.height * 0.4
-                    visible: !_vm.hasLocalTasks
+                    visible: !root.multiMachineVm.hasLocalTasks
                     ColumnLayout {
                         anchors.centerIn: parent
                         spacing: Theme.spacingLG
@@ -809,14 +834,33 @@ Item {
             id: localRow
             required property int index
             property var _vm: root.multiMachineVm
-            property string _projectName: _vm.localTaskProjectName(index)
-            property string _devName: _vm.localTaskDevName(index)
-            property int _status: _vm.localTaskStatus(index)
-            property string _statusText: _vm.localTaskStatusText(index)
-            property int _progress: _vm.localTaskProgress(index)
-            property string _sendTime: _vm.localTaskSendTime(index)
-            property string _remaining: _vm.localTaskRemaining(index)
-            property bool _selected: _vm.localTaskSelected(index)
+            property string _projectName
+            property string _devName
+            property int _status
+            property string _statusText
+            property int _progress
+            property string _sendTime
+            property string _remaining
+            property bool _selected
+
+            // Integer repeater counts can stay constant across page and sort changes.
+            function refreshRow() {
+                if (!_vm || index < 0) return
+                _projectName = _vm.localTaskProjectName(index)
+                _devName = _vm.localTaskDevName(index)
+                _status = _vm.localTaskStatus(index)
+                _statusText = _vm.localTaskStatusText(index)
+                _progress = _vm.localTaskProgress(index)
+                _sendTime = _vm.localTaskSendTime(index)
+                _remaining = _vm.localTaskRemaining(index)
+                _selected = _vm.localTaskSelected(index)
+            }
+            Component.onCompleted: refreshRow()
+            onIndexChanged: refreshRow()
+            Connections {
+                target: localRow._vm
+                function onLocalTasksChanged() { localRow.refreshRow() }
+            }
             property bool _canSelect: _status === 0 || _status === 1  // pending or sending
             property bool _canCancel: _status === 0 || _status === 1  // pending or sending
 
@@ -842,7 +886,7 @@ Item {
                 hoverEnabled: true
                 onEntered: localRow._hovered = true
                 onExited: localRow._hovered = false
-                onClicked: if (_canSelect) _vm.selectLocalTask(index)
+                onClicked: if (localRow._canSelect) localRow._vm.selectLocalTask(localRow.index)
             }
 
             RowLayout {
@@ -859,16 +903,16 @@ Item {
                     // check_off_focused / check_off_disabled,
                     // MultiTaskManagerPage.cpp:30-32)
                     Image {
-                        width: 18
-                        height: 18
-                        source: _selected ? "qrc:/qml/assets/icons/check_on.svg"
-                                : (_canSelect ? "qrc:/qml/assets/icons/check_off_focused.svg"
+                        Layout.preferredWidth: 18
+                        Layout.preferredHeight: 18
+                        source: localRow._selected ? "qrc:/qml/assets/icons/check_on.svg"
+                                : (localRow._canSelect ? "qrc:/qml/assets/icons/check_off_focused.svg"
                                               : "qrc:/qml/assets/icons/check_off_disabled.svg")
                         sourceSize: Qt.size(18, 18)
                         fillMode: Image.PreserveAspectFit
                     }
                     Text {
-                        text: _projectName
+                        text: localRow._projectName
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontSizeMD
                         elide: Text.ElideRight
@@ -878,7 +922,7 @@ Item {
 
                 Text {
                     Layout.preferredWidth: 130
-                    text: _devName
+                    text: localRow._devName
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontSizeSM
                     elide: Text.ElideRight
@@ -886,11 +930,11 @@ Item {
 
                 Text {
                     Layout.preferredWidth: 130
-                    text: _statusText
+                    text: localRow._statusText
                     color: {
-                        if (_status === 6) return Theme.statusSuccess;  // success
-                        if (_status === 7 || _status === 3 || _status === 4) return Theme.statusError; // failed/cancel
-                        if (_status === 1 || _status === 5) return Theme.statusInfo; // sending/printing
+                        if (localRow._status === 6) return Theme.statusSuccess;  // success
+                        if (localRow._status === 7 || localRow._status === 3 || localRow._status === 4) return Theme.statusError; // failed/cancel
+                        if (localRow._status === 1 || localRow._status === 5) return Theme.statusInfo; // sending/printing
                         return Theme.textSecondary;
                     }
                     font.pixelSize: Theme.fontSizeSM
@@ -898,7 +942,7 @@ Item {
 
                 Text {
                     Layout.preferredWidth: 130
-                    text: _sendTime
+                    text: localRow._sendTime
                     color: Theme.textTertiary
                     font.pixelSize: Theme.fontSizeXS
                 }
@@ -906,8 +950,8 @@ Item {
                 // Remaining time (aligns with upstream get_left_time)
                 Text {
                     Layout.preferredWidth: 80
-                    text: (_status === 1 || _status === 5) ? _remaining : "--"
-                    color: (_status === 1 || _status === 5) ? Theme.textSecondary : Theme.textDisabled
+                    text: (localRow._status === 1 || localRow._status === 5) ? localRow._remaining : "--"
+                    color: (localRow._status === 1 || localRow._status === 5) ? Theme.textSecondary : Theme.textDisabled
                     font.pixelSize: Theme.fontSizeXS
                     font.family: Theme.fontMono
                 }
@@ -915,24 +959,24 @@ Item {
                 // Progress bar
                 Item {
                     Layout.preferredWidth: 90
-                    height: parent.height
+                    Layout.fillHeight: true
                     RowLayout {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.spacingSM
                         Rectangle {
-                            width: 60
-                            height: 6
+                            Layout.preferredWidth: 60
+                            Layout.preferredHeight: 6
                             radius: Theme.radiusSM
                             color: Theme.bgElevated
                             Rectangle {
-                                width: parent.width * (_progress / 100.0)
+                                width: parent.width * (localRow._progress / 100.0)
                                 height: parent.height
                                 radius: Theme.radiusSM
                                 color: Theme.accent  // fixed fill, no per-state tint
                             }
                         }
                         Text {
-                            text: _progress + "%"
+                            text: localRow._progress + "%"
                             color: Theme.textTertiary
                             font.pixelSize: Theme.fontSizeXS
                             Layout.preferredWidth: 30
@@ -947,12 +991,12 @@ Item {
                     Layout.preferredWidth: 70
                     Layout.preferredHeight: 35
                     radius: Theme.radiusMD
-                    color: _hovered && _canCancel ? Theme.bgHover : Theme.bgElevated
+                    color: localRow._hovered && localRow._canCancel ? Theme.bgHover : Theme.bgElevated
                     border.color: Theme.borderDefault
                     border.width: 1
                     Layout.alignment: Qt.AlignVCenter
-                    visible: _canCancel
-                    opacity: _canCancel ? 1.0 : 0.4
+                    visible: localRow._canCancel
+                    opacity: localRow._canCancel ? 1.0 : 0.4
                     Text {
                         anchors.centerIn: parent
                         text: qsTr("Cancel")
@@ -960,8 +1004,8 @@ Item {
                         font.pixelSize: Theme.fontSizeMD
                     }
                     TapHandler {
-                        enabled: _canCancel
-                        onTapped: _vm.cancelLocalTask(index)
+                        enabled: localRow._canCancel
+                        onTapped: localRow._vm.cancelLocalTask(localRow.index)
                     }
                 }
             }
@@ -982,7 +1026,8 @@ Item {
         id: cloudTaskTabComponent
 
         Item {
-            property var _vm: root.multiMachineVm
+            id: cloudTaskTab
+            readonly property var _vm: root.multiMachineVm
 
             ColumnLayout {
                 anchors.fill: parent
@@ -1032,7 +1077,7 @@ Item {
                         width: parent.width
                         spacing: Theme.spacingXXS
                         Repeater {
-                            model: _vm.pagedCloudTaskCount
+                            model: root.multiMachineVm.pagedCloudTaskCount
                             delegate: cloudTaskRowDelegate
                         }
                     }
@@ -1047,7 +1092,7 @@ Item {
                     Layout.maximumWidth: 1100
                     Layout.alignment: Qt.AlignHCenter
                     Layout.fillHeight: parent.height * 0.4
-                    visible: !_vm.hasCloudTasks
+                    visible: !root.multiMachineVm.hasCloudTasks
                     ColumnLayout {
                         anchors.centerIn: parent
                         spacing: Theme.spacingLG
@@ -1069,26 +1114,26 @@ Item {
                     Layout.maximumWidth: 1100
                     Layout.alignment: Qt.AlignHCenter
                     Layout.topMargin: Theme.spacingSM
-                    visible: _vm.cloudTotalPages > 1
+                    visible: root.multiMachineVm.cloudTotalPages > 1
                     Item { Layout.fillWidth: true }
                     // Previous page
                     Item {
-                        width: 20
-                        height: 20
+                        Layout.preferredWidth: 20
+                        Layout.preferredHeight: 20
                         Image {
                             anchors.fill: parent
                             source: "qrc:/qml/assets/icons/go_last_plate.svg"
                             sourceSize: Qt.size(20, 20)
                             fillMode: Image.PreserveAspectFit
-                            opacity: _vm.cloudCurrentPage > 0 ? 1.0 : 0.4
+                            opacity: root.multiMachineVm.cloudCurrentPage > 0 ? 1.0 : 0.4
                         }
                         TapHandler {
-                            enabled: _vm.cloudCurrentPage > 0
-                            onTapped: _vm.cloudCurrentPage = _vm.cloudCurrentPage - 1
+                            enabled: root.multiMachineVm.cloudCurrentPage > 0
+                            onTapped: root.multiMachineVm.cloudCurrentPage = root.multiMachineVm.cloudCurrentPage - 1
                         }
                     }
                     Text {
-                        text: (_vm.cloudCurrentPage + 1) + " / " + _vm.cloudTotalPages
+                        text: (root.multiMachineVm.cloudCurrentPage + 1) + " / " + root.multiMachineVm.cloudTotalPages
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeSM
                         Layout.leftMargin: Theme.spacingSM
@@ -1096,18 +1141,18 @@ Item {
                     }
                     // Next page
                     Item {
-                        width: 20
-                        height: 20
+                        Layout.preferredWidth: 20
+                        Layout.preferredHeight: 20
                         Image {
                             anchors.fill: parent
                             source: "qrc:/qml/assets/icons/go_next_plate.svg"
                             sourceSize: Qt.size(20, 20)
                             fillMode: Image.PreserveAspectFit
-                            opacity: _vm.cloudCurrentPage < _vm.cloudTotalPages - 1 ? 1.0 : 0.4
+                            opacity: root.multiMachineVm.cloudCurrentPage < root.multiMachineVm.cloudTotalPages - 1 ? 1.0 : 0.4
                         }
                         TapHandler {
-                            enabled: _vm.cloudCurrentPage < _vm.cloudTotalPages - 1
-                            onTapped: _vm.cloudCurrentPage = _vm.cloudCurrentPage + 1
+                            enabled: root.multiMachineVm.cloudCurrentPage < root.multiMachineVm.cloudTotalPages - 1
+                            onTapped: root.multiMachineVm.cloudCurrentPage = root.multiMachineVm.cloudCurrentPage + 1
                         }
                     }
                     // Page number input + Go (one-based selection, upstream
@@ -1117,14 +1162,14 @@ Item {
                         Layout.preferredWidth: 50
                         Layout.preferredHeight: 24
                         Layout.leftMargin: Theme.spacingLG
-                        text: (_vm.cloudCurrentPage + 1).toString()
+                        text: String(root.multiMachineVm.cloudCurrentPage + 1)
                         horizontalAlignment: TextInput.AlignHCenter
-                        validator: IntValidator { bottom: 1; top: Math.max(1, _vm.cloudTotalPages) }
+                        validator: IntValidator { bottom: 1; top: Math.max(1, root.multiMachineVm.cloudTotalPages) }
                         function applyPage() {
                             var requested = parseInt(text, 10)
                             if (!isNaN(requested))
-                                _vm.cloudCurrentPage = requested - 1
-                            text = (_vm.cloudCurrentPage + 1).toString()
+                                cloudTaskTab._vm.cloudCurrentPage = requested - 1
+                            text = String(root.multiMachineVm.cloudCurrentPage + 1)
                         }
                         onAccepted: applyPage()
                     }
@@ -1132,8 +1177,8 @@ Item {
                     // ctrl_bg white/pressed #969696, :1133-1137)
                     Rectangle {
                         Layout.leftMargin: Theme.spacingSM
-                        width: 25
-                        height: 25
+                        Layout.preferredWidth: 25
+                        Layout.preferredHeight: 25
                         radius: Theme.radiusMD
                         color: cloudGoArea.hovered ? Theme.bgHover : Theme.bgElevated
                         border.color: Theme.borderDefault
@@ -1158,10 +1203,10 @@ Item {
                     Layout.maximumWidth: 1100
                     Layout.alignment: Qt.AlignHCenter
                     Layout.topMargin: Theme.spacingMD
-                    visible: _vm.hasCloudTasks
+                    visible: root.multiMachineVm.hasCloudTasks
                     Text {
-                        text: _vm.cloudSelectedCount > 0
-                              ? qsTr("%1 selected").arg(_vm.cloudSelectedCount)
+                        text: root.multiMachineVm.cloudSelectedCount > 0
+                              ? qsTr("%1 selected").arg(root.multiMachineVm.cloudSelectedCount)
                               : ""
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeSM
@@ -1169,9 +1214,9 @@ Item {
                     }
                     // Neutral Pause (aligns with upstream btn_pause_all, no "All" suffix)
                     Rectangle {
-                        visible: _vm.cloudSelectedCount > 0
-                        width: 58
-                        height: 24
+                        visible: root.multiMachineVm.cloudSelectedCount > 0
+                        Layout.preferredWidth: 58
+                        Layout.preferredHeight: 24
                         radius: Theme.radiusMD
                         color: Theme.bgElevated
                         border.color: Theme.borderDefault
@@ -1182,13 +1227,13 @@ Item {
                             color: Theme.textPrimary
                             font.pixelSize: Theme.fontSizeMD
                         }
-                        TapHandler { onTapped: _vm.pauseAllCloudTasks() }
+                        TapHandler { onTapped: root.multiMachineVm.pauseAllCloudTasks() }
                     }
                     // Neutral Resume (aligns with upstream btn_continue_all)
                     Rectangle {
-                        visible: _vm.cloudSelectedCount > 0
-                        width: 58
-                        height: 24
+                        visible: root.multiMachineVm.cloudSelectedCount > 0
+                        Layout.preferredWidth: 58
+                        Layout.preferredHeight: 24
                         radius: Theme.radiusMD
                         color: Theme.bgElevated
                         border.color: Theme.borderDefault
@@ -1199,13 +1244,13 @@ Item {
                             color: Theme.textPrimary
                             font.pixelSize: Theme.fontSizeMD
                         }
-                        TapHandler { onTapped: _vm.resumeAllCloudTasks() }
+                        TapHandler { onTapped: root.multiMachineVm.resumeAllCloudTasks() }
                     }
                     // Neutral Stop (aligns with upstream btn_stop_all)
                     Rectangle {
-                        visible: _vm.cloudSelectedCount > 0
-                        width: 58
-                        height: 24
+                        visible: root.multiMachineVm.cloudSelectedCount > 0
+                        Layout.preferredWidth: 58
+                        Layout.preferredHeight: 24
                         radius: Theme.radiusMD
                         color: Theme.bgElevated
                         border.color: Theme.borderDefault
@@ -1240,14 +1285,33 @@ Item {
             id: cloudRow
             required property int index
             property var _vm: root.multiMachineVm
-            property string _projectName: _vm.pagedCloudTaskProjectName(index)
-            property string _devName: _vm.pagedCloudTaskDevName(index)
-            property int _status: _vm.pagedCloudTaskStatus(index)
-            property string _statusText: _vm.pagedCloudTaskStatusText(index)
-            property int _progress: _vm.pagedCloudTaskProgress(index)
-            property string _sendTime: _vm.pagedCloudTaskSendTime(index)
-            property string _remaining: _vm.pagedCloudTaskRemaining(index)
-            property bool _selected: _vm.pagedCloudTaskSelected(index)
+            property string _projectName
+            property string _devName
+            property int _status
+            property string _statusText
+            property int _progress
+            property string _sendTime
+            property string _remaining
+            property bool _selected
+
+            // Integer repeater counts can stay constant across page and sort changes.
+            function refreshRow() {
+                if (!_vm || index < 0) return
+                _projectName = _vm.pagedCloudTaskProjectName(index)
+                _devName = _vm.pagedCloudTaskDevName(index)
+                _status = _vm.pagedCloudTaskStatus(index)
+                _statusText = _vm.pagedCloudTaskStatusText(index)
+                _progress = _vm.pagedCloudTaskProgress(index)
+                _sendTime = _vm.pagedCloudTaskSendTime(index)
+                _remaining = _vm.pagedCloudTaskRemaining(index)
+                _selected = _vm.pagedCloudTaskSelected(index)
+            }
+            Component.onCompleted: refreshRow()
+            onIndexChanged: refreshRow()
+            Connections {
+                target: cloudRow._vm
+                function onCloudTasksChanged() { cloudRow.refreshRow() }
+            }
             property bool _isPrinting: _status === 0
             property bool _isPaused: _status === 4
             property bool _canSelect: _isPrinting || _isPaused  // aligns with upstream state_cloud_task == 0 selection
@@ -1283,7 +1347,7 @@ Item {
                 hoverEnabled: true
                 onEntered: cloudRow._hovered = true
                 onExited: cloudRow._hovered = false
-                onClicked: if (_canSelect) _vm.selectCloudTask(index)
+                onClicked: if (cloudRow._canSelect) cloudRow._vm.selectCloudTask(cloudRow.index)
             }
 
             RowLayout {
@@ -1300,16 +1364,16 @@ Item {
                     // check_off_focused / check_off_disabled,
                     // MultiTaskManagerPage.cpp:30-32)
                     Image {
-                        width: 18
-                        height: 18
-                        source: _selected ? "qrc:/qml/assets/icons/check_on.svg"
-                                : (_canSelect ? "qrc:/qml/assets/icons/check_off_focused.svg"
+                        Layout.preferredWidth: 18
+                        Layout.preferredHeight: 18
+                        source: cloudRow._selected ? "qrc:/qml/assets/icons/check_on.svg"
+                                : (cloudRow._canSelect ? "qrc:/qml/assets/icons/check_off_focused.svg"
                                               : "qrc:/qml/assets/icons/check_off_disabled.svg")
                         sourceSize: Qt.size(18, 18)
                         fillMode: Image.PreserveAspectFit
                     }
                     Text {
-                        text: _projectName
+                        text: cloudRow._projectName
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontSizeMD
                         elide: Text.ElideRight
@@ -1319,7 +1383,7 @@ Item {
 
                 Text {
                     Layout.preferredWidth: 130
-                    text: _devName
+                    text: cloudRow._devName
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontSizeSM
                     elide: Text.ElideRight
@@ -1331,14 +1395,14 @@ Item {
                     spacing: Theme.spacingSM
                     Text {
                         text: {
-                            if (_isPaused) return qsTr("Paused")
-                            return _statusText
+                            if (cloudRow._isPaused) return qsTr("Paused")
+                            return cloudRow._statusText
                         }
                         color: {
-                            if (_status === 1) return Theme.statusSuccess;  // finish
-                            if (_status === 2) return Theme.statusError;    // failed
-                            if (_isPrinting) return Theme.statusInfo;       // printing
-                            if (_isPaused) return Theme.statusWarning;      // paused
+                            if (cloudRow._status === 1) return Theme.statusSuccess;  // finish
+                            if (cloudRow._status === 2) return Theme.statusError;    // failed
+                            if (cloudRow._isPrinting) return Theme.statusInfo;       // printing
+                            if (cloudRow._isPaused) return Theme.statusWarning;      // paused
                             return Theme.textSecondary;
                         }
                         font.pixelSize: Theme.fontSizeSM
@@ -1347,7 +1411,7 @@ Item {
 
                 Text {
                     Layout.preferredWidth: 130
-                    text: _sendTime
+                    text: cloudRow._sendTime
                     color: Theme.textTertiary
                     font.pixelSize: Theme.fontSizeXS
                 }
@@ -1355,8 +1419,8 @@ Item {
                 // Remaining time (aligns with upstream get_left_time)
                 Text {
                     Layout.preferredWidth: 80
-                    text: _isPrinting ? _remaining : "--"
-                    color: _isPrinting ? Theme.textSecondary : Theme.textDisabled
+                    text: cloudRow._isPrinting ? cloudRow._remaining : "--"
+                    color: cloudRow._isPrinting ? Theme.textSecondary : Theme.textDisabled
                     font.pixelSize: Theme.fontSizeXS
                     font.family: Theme.fontMono
                 }
@@ -1364,28 +1428,28 @@ Item {
                 // Progress bar
                 Item {
                     Layout.preferredWidth: 80
-                    height: parent.height
+                    Layout.fillHeight: true
                     RowLayout {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.spacingSM
                         Rectangle {
-                            width: 50
-                            height: 6
+                            Layout.preferredWidth: 50
+                            Layout.preferredHeight: 6
                             radius: Theme.radiusSM
                             color: Theme.bgElevated
                             Rectangle {
-                                width: parent.width * (_progress / 100.0)
+                                width: parent.width * (cloudRow._progress / 100.0)
                                 height: parent.height
                                 radius: Theme.radiusSM
                                 color: {
-                                    if (_status === 1) return Theme.statusSuccess;
-                                    if (_status === 2) return Theme.statusError;
+                                    if (cloudRow._status === 1) return Theme.statusSuccess;
+                                    if (cloudRow._status === 2) return Theme.statusError;
                                     return Theme.statusInfo;
                                 }
                             }
                         }
                         Text {
-                            text: _progress + "%"
+                            text: cloudRow._progress + "%"
                             color: Theme.textTertiary
                             font.pixelSize: Theme.fontSizeXS
                             Layout.preferredWidth: 30
@@ -1408,11 +1472,11 @@ Item {
                     Layout.alignment: Qt.AlignVCenter
                     // Pause button (aligns with upstream MultiTaskItem::onPause)
                     Rectangle {
-                        visible: _canPause
+                        visible: cloudRow._canPause
                         width: 70
                         height: 35
                         radius: Theme.radiusMD
-                        color: _hovered ? Theme.bgHover : Theme.bgElevated
+                        color: cloudRow._hovered ? Theme.bgHover : Theme.bgElevated
                         border.color: Theme.borderDefault
                         border.width: 1
                         Text {
@@ -1421,12 +1485,12 @@ Item {
                             color: Theme.textPrimary
                             font.pixelSize: Theme.fontSizeMD
                         }
-                        TapHandler { onTapped: _vm.pauseCloudTask(index) }
+                        TapHandler { onTapped: cloudRow._vm.pauseCloudTask(cloudRow.index) }
                     }
                     // Resume button (aligns with upstream MultiTaskItem::onResume:
                     // teal bg + white text; #009688/#26A69A -> accent/accentLight)
                     Rectangle {
-                        visible: _canResume
+                        visible: cloudRow._canResume
                         width: 70
                         height: 35
                         radius: Theme.radiusMD
@@ -1438,15 +1502,15 @@ Item {
                             font.pixelSize: Theme.fontSizeMD
                         }
                         HoverHandler { id: resumeBtnArea }
-                        TapHandler { onTapped: _vm.resumeCloudTask(index) }
+                        TapHandler { onTapped: cloudRow._vm.resumeCloudTask(cloudRow.index) }
                     }
                     // Stop button (aligns with upstream MultiTaskItem::onStop)
                     Rectangle {
-                        visible: _canStop
+                        visible: cloudRow._canStop
                         width: 70
                         height: 35
                         radius: Theme.radiusMD
-                        color: _hovered ? Theme.bgHover : Theme.bgElevated
+                        color: cloudRow._hovered ? Theme.bgHover : Theme.bgElevated
                         border.color: Theme.borderDefault
                         border.width: 1
                         Text {
@@ -1455,7 +1519,7 @@ Item {
                             color: Theme.textPrimary
                             font.pixelSize: Theme.fontSizeMD
                         }
-                        TapHandler { onTapped: _vm.stopCloudTask(index) }
+                        TapHandler { onTapped: cloudRow._vm.stopCloudTask(cloudRow.index) }
                     }
                 }
             }
@@ -1494,10 +1558,11 @@ Item {
                 model: root.multiMachineVm.localTaskCount
                 textRole: ""
                 delegate: ItemDelegate {
+                    id: taskOption
                     required property int index
                     width: taskSelector.width
                     contentItem: Text {
-                        text: root.multiMachineVm.localTaskProjectName(index)
+                        text: root.multiMachineVm.localTaskProjectName(taskOption.index)
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontSizeSM
                     }
@@ -1512,13 +1577,27 @@ Item {
             Text { text: qsTr("Online Devices:"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD }
             // UI-review fix (2026-12-19): with no online device the list was
             // just blank — say why instead, so the disabled Send is explained.
-            Text {
+            RowLayout {
                 visible: root.multiMachineVm.onlineMachineCount === 0
-                text: qsTr("没有在线设备，请先在设备页连接打印机。")
-                color: Theme.textTertiary
-                font.pixelSize: Theme.fontSizeSM
                 Layout.fillWidth: true
-                wrapMode: Text.WordWrap
+                spacing: Theme.spacingSM
+                Text {
+                    text: qsTr("没有在线设备，请先在设备页连接打印机。")
+                    color: Theme.textTertiary
+                    font.pixelSize: Theme.fontSizeSM
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                }
+                CxButton {
+                    objectName: "sendToDeviceGoMonitorButton"
+                    text: qsTr("前往设备页")
+                    compact: true
+                    cxStyle: CxButton.Style.Secondary
+                    onClicked: {
+                        sendToDeviceDialog.close()
+                        Backend.requestSelectTab(Backend.tpMonitor)
+                    }
+                }
             }
             ScrollView {
                 Layout.fillWidth: true
@@ -1530,6 +1609,7 @@ Item {
                     Repeater {
                         model: root.multiMachineVm.onlineMachineCount
                         delegate: Rectangle {
+                            id: deviceOption
                             required property int index
                             width: parent.width
                             height: 36
@@ -1546,15 +1626,15 @@ Item {
                                 // Online indicator
                                 Rectangle { width: 8; height: 8; radius: Theme.radiusSM; color: Theme.statusSuccess }
                                 Text {
-                                    text: root.multiMachineVm.onlineMachineName(index)
-                                    color: sendToDeviceDialog.selectedDeviceIndex === index ? Theme.accent : Theme.textPrimary
+                                    text: root.multiMachineVm.onlineMachineName(deviceOption.index)
+                                    color: sendToDeviceDialog.selectedDeviceIndex === deviceOption.index ? Theme.accent : Theme.textPrimary
                                     font.pixelSize: Theme.fontSizeMD
                                 }
                             }
                             MouseArea {
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: sendToDeviceDialog.selectedDeviceIndex = index
+                                onClicked: sendToDeviceDialog.selectedDeviceIndex = deviceOption.index
                             }
                         }
                     }
@@ -1590,6 +1670,12 @@ Item {
                     // with no selection and silently no-op on click; gate it
                     // on both selections instead.
                     enabled: taskSelector.currentIndex >= 0 && sendToDeviceDialog.selectedDeviceIndex >= 0
+                    toolTipText: enabled ? ""
+                        : (root.multiMachineVm.onlineMachineCount === 0
+                           ? qsTr("没有在线设备，请先在设备页连接打印机")
+                           : (taskSelector.currentIndex < 0
+                              ? qsTr("请先选择要发送的任务")
+                              : qsTr("请先选择目标设备")))
                     onClicked: sendToDeviceDialog.commitSend()
                     Keys.onReturnPressed: if (enabled) sendToDeviceDialog.commitSend()
                     Keys.onEnterPressed: if (enabled) sendToDeviceDialog.commitSend()
@@ -1597,7 +1683,7 @@ Item {
             }
         }
         onOpened: {
-            selectedDeviceIndex = -1
+            selectedDeviceIndex = root.multiMachineVm.onlineMachineCount > 0 ? 0 : -1
             taskSelector.currentIndex = 0
             taskSelector.forceActiveFocus()
         }

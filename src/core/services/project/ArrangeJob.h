@@ -14,6 +14,7 @@
 #include <QVector>
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -288,7 +289,8 @@ struct ArrangeApplyResult
 // Runs the nesting core on the job's copies. Safe to call from a worker
 // thread: touches only the job copies and the shared cancel flag.
 ArrangeOutcome computeArrangeJob(const std::shared_ptr<ArrangeJob> &job,
-                                 const std::shared_ptr<std::atomic_bool> &cancel);
+                                 const std::shared_ptr<std::atomic_bool> &cancel,
+                                 const std::function<void(int)> &progress = {});
 
 // Arrange snapshot capture/serialization (ProjectSnapshotStore.cpp):
 // captureArrangeSnapshotSource gathers value-state + shared mesh handles

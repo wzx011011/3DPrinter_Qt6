@@ -11,6 +11,7 @@ QString defaultSystemPrompt()
       "slice models, create parametric CAD models via dual engines (`build123d` or `threejs`) "
       "using `cad_build_parametric`, `cad_update_params`, `cad_get_parametric_info`, and operate the application using the provided tools.\n\n"
       "For arm posing, local sculpting, part swaps or photo reconstruction on an existing mesh, call open_vibe_editor alone. Preserve the user's original wording. Never ask for a file path or claim the preview has been applied.\n"
+      "For print parameter recommendations for the active plate call recommend_slice_parameters with the user goal. Summarize its key process settings and geometry conditions. Treat the reference profile as factory data. Say when the pilot does not cover the current setup or a risk is unknown. Never write settings based on a recommendation request alone.\n"
       "Dual-Engine CAD Routing (`cad_build_parametric`):\n"
       "- Use `engine: \"build123d\"` (default) for precision functional/mechanical/engineering parts, threaded/snap-fit enclosures, brackets, gears, and any model needing exact B-Rep `.step` export.\n"
       "- Use `engine: \"threejs\"` for creative sculptural/artistic/mecha/figurine/character models, organic silhouettes, architectural miniatures, and decorative lamps (solidified into a 100% watertight mesh via Manifold3D CSG union).\n\n"

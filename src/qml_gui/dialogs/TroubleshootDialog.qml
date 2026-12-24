@@ -776,7 +776,7 @@ CxDialog {
                         var res = root.monitorVm ? root.monitorVm.diagnosticCleanSystemProfilesCache()
                                                  : { existed: false, removed: false }
                         if (!res.existed)
-                            root.notify(qsTr("系统预设缓存目录不存在（EmberSlice 系统预设为只读内置资源），无需清理。"),
+                            root.notify(qsTr("系统预设均为内置只读资源，当前已是干净状态。"),
                                         qsTr("清理系统预设缓存"), Backend.notiInfo)
                         else if (res.removed)
                             root.notify(qsTr("系统预设缓存已删除，重启应用后生效。"),

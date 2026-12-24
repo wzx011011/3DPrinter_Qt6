@@ -51,6 +51,7 @@ Item {
     readonly property int leftPanelWidth: root.targetPreviewLeftWidth
     readonly property int rightPanelWidth: root.targetPreviewRightWidth
     readonly property bool hasPreviewData: root.previewVm && root.previewVm.previewReady
+    readonly property int navigatorInset: hasPreviewData ? Math.ceil(centerArea.height - moveSliderBar.y) : 0
     // Use intrinsic chrome sizes, independent of the current sidebar state.
     // A thumbnail-sized gap is the minimum for a model between both rails.
     readonly property real cardsRight: plateCardCluster.x + plateCardCluster.width
@@ -362,6 +363,7 @@ Item {
                             canvasType: GLViewport.CanvasPreview
                             previewCameraFrame: root.cameraFrame
                             renderStore: typeof Backend !== "undefined" ? Backend.sceneRenderStore : null
+                            navigatorBottomOffset: root.navigatorInset
                             navigatorEnabled: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.show3DNavigator : true
                             meshBatchSourceObjectIndices: root.editorVm ? root.editorVm.meshBatchSourceObjectIndices : []
                             meshBatchVolumeIndices: root.editorVm ? root.editorVm.meshBatchVolumeIndices : []
@@ -410,6 +412,7 @@ Item {
             // v5.16 (NAVIGATOR): navigator cube label overlay
             // (upstream ImGuizmo axis/face labels).
             NavigatorLabels {
+                id: previewNavigator
                 anchors.fill: parent
                 viewport: root.previewViewport
             }
@@ -449,6 +452,7 @@ Item {
             // thumbnail card(s) at canvas top-left (no stray </> button above).
             ListView {
                 id: plateCardCluster
+                readonly property var percentages: Backend.sliceService.sliceActivity.percentages ?? ({})
                 objectName: "previewPlateCards"
                 anchors.left: parent.left
                 anchors.top: parent.top
@@ -457,22 +461,32 @@ Item {
                 spacing: 8
                 width: count > 0 ? 112 : 0
                 height: Math.min(count * 112 + Math.max(0, count - 1) * spacing,
-                                 Math.max(0, (root.hasPreviewData ? moveSliderBar.y : parent.height) - y - 10))
+                                 Math.max(0, parent.height - Math.max(root.navigatorInset, previewNavigator.reservedHeight) - y - 10))
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 model: root.editorVm ? root.editorVm.plateCount : 0
                 currentIndex: root.editorVm ? root.editorVm.currentPlateIndex : -1
                 // The preview bar can reappear when the selected result arrives.
-                // Keep its card in view even if the rail just became shorter.
+                // Only follow a card clipped by a shrinking rail. A later layout
+                // change must not undo the user's scroll to a different plate.
+                property real previousHeight: 0
                 highlightMoveDuration: 0
                 onHeightChanged: {
-                    if (height > 0 && currentIndex >= 0 && currentIndex < count)
+                    const oldHeight = previousHeight
+                    previousHeight = height
+                    if (height <= 0 || height >= oldHeight || moving || !currentItem)
+                        return
+                    const bottom = currentItem.y + currentItem.height - contentY
+                    if (bottom > height && bottom <= oldHeight)
                         positionViewAtIndex(currentIndex, ListView.Contain)
                 }
                 ScrollIndicator.vertical: ScrollIndicator { }
 
                 delegate: Rectangle {
                     objectName: "previewPlateCard" + index
+                    enabled: !Backend.sliceService.slicing || Backend.sliceService.sliceActivity.automatic === true
+                    opacity: enabled ? 1 : 0.7
+                    onActiveFocusChanged: if (activeFocus) plateCardCluster.positionViewAtIndex(index, ListView.Contain)
                     id: plateSummaryCard
 
                     required property int index
@@ -517,6 +531,7 @@ Item {
 
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("盘 %1").arg(plateIndex + 1)
+                    Accessible.onPressAction: if (enabled && root.editorVm) root.editorVm.setCurrentPlateIndex(plateIndex)
 
                     MouseArea {
                         anchors.fill: parent
@@ -524,6 +539,11 @@ Item {
                         onClicked: if (root.editorVm)
                             root.editorVm.setCurrentPlateIndex(plateSummaryCard.plateIndex)
                     }
+
+                    ToolTip.visible: !plateSummaryCard.enabled && plateSummaryHover.hovered
+                    ToolTip.delay: 400
+                    ToolTip.text: qsTr("切片进行中，完成后可切换平板")
+                    HoverHandler { id: plateSummaryHover }
 
                     Image {
                         anchors.fill: parent
@@ -576,6 +596,26 @@ Item {
                                 }
                                 ctx.stroke()
                             }
+                        }
+                    }
+
+                    Rectangle {
+                        readonly property int percent: plateCardCluster.percentages[plateSummaryCard.index] ?? -1
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 4
+                        visible: percent >= 0
+                        color: Theme.bgFloating
+                        radius: Theme.radiusSM
+                        width: progressText.implicitWidth + 12
+                        height: progressText.implicitHeight + 6
+                        Text {
+                            id: progressText
+                            anchors.centerIn: parent
+                            text: parent.percent + "%"
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSizeSM
+                            font.bold: true
                         }
                     }
 

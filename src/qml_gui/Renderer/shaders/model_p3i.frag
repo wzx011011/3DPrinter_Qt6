@@ -1,4 +1,6 @@
 #version 440
+#extension GL_GOOGLE_include_directive : require
+#include "scene_lighting.glsl"
 
 // Studio PBR Plastic fragment shader (indexed volume-local model path).
 // Reconstructs geometric face normal via screen-space derivatives, orients it
@@ -9,7 +11,7 @@
 // boundary test, and emissionFactor hover/selection glow.
 
 layout(location = 0) in vec4 vColor;
-layout(location = 1) in vec3 vWorldPos;
+layout(location = 1) centroid in vec3 vWorldPos;
 
 layout(std140, binding = 0) uniform CameraBlock
 {
@@ -85,11 +87,6 @@ vec3 evalCookTorranceSpec(vec3 N, vec3 V, vec3 L, float roughness)
 
 void main()
 {
-  if (dot(clippingPlane.xyz, clippingPlane.xyz) > 0.25
-      && dot(vec4(vWorldPos, 1.0), clippingPlane) > 0.0) {
-    discard;
-  }
-
   vec4 color = vColor;
 
   // Print-volume boundary test (applied to raw base albedo before shading).
@@ -119,15 +116,14 @@ void main()
   }
 
   // Geometric normal oriented outward toward the camera.
-  vec3 flatWorldN = cross(dFdx(vWorldPos), dFdy(vWorldPos));
-  float nLen = length(flatWorldN);
-  vec3 worldN = (nLen > 0.00001) ? (flatWorldN / nLen) : vec3(0.0, 1.0, 0.0);
   vec3 eyePos = (view * vec4(vWorldPos, 1.0)).xyz;
-  vec3 V = normalize(-eyePos);
-  vec3 N = normalize(mat3(view) * worldN);
-  if (dot(N, V) < 0.0) {
-    N = -N;
-    worldN = -worldN;
+  vec3 V = eyeViewDirection(mvp, eyePos);
+  vec3 worldN = visibleSurfaceNormal(vWorldPos, V * mat3(view));
+  vec3 N = mat3(view) * worldN;
+
+  if (dot(clippingPlane.xyz, clippingPlane.xyz) > 0.25
+      && dot(vec4(vWorldPos, 1.0), clippingPlane) > 0.0) {
+    discard;
   }
 
   // Upstream gouraud.fs:254-265 slope/overhang highlight (Qt scene Y-up).

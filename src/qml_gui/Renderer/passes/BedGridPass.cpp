@@ -148,6 +148,10 @@ const BedTypePartDef kCaliPart = {"bbl_cali_lines.svg", 18, 2, 224, 16};
 // ── Cached soft ground contact shadow map & receiver quad ───────────────────
 namespace {
 constexpr int kGroundShadowMapSize = 512;
+struct GroundShadowVert {
+  float x, y, z, u, v;
+  float texel = 1.0f / kGroundShadowMapSize;
+};
 } // namespace
 
 void RhiViewportRenderer::releaseGroundShadowResources()
@@ -320,12 +324,11 @@ bool RhiViewportRenderer::ensureGroundShadowQuadPipeline()
   if (!vs.isValid() || !fs.isValid())
     return false;
 
-  struct GroundShadowVert { float x, y, z, u, v; };
   QRhiVertexInputLayout inputLayout;
   inputLayout.setBindings({QRhiVertexInputBinding(sizeof(GroundShadowVert))});
   inputLayout.setAttributes({
       QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, 0),
-      QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float2, 3 * sizeof(float)),
+      QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float3, 3 * sizeof(float)),
   });
 
   m_groundShadowQuadPipeline.reset(rhi()->newGraphicsPipeline());
@@ -406,7 +409,6 @@ bool RhiViewportRenderer::uploadGroundShadowSetup(QRhiResourceUpdateBatch *updat
   camPacked.lightShear[1] = 0.12f;
   updates->updateDynamicBuffer(m_shadowCameraUbo.get(), 0, sizeof(camPacked), &camPacked);
 
-  struct GroundShadowVert { float x, y, z, u, v; };
   const bool flipV = !rhi()->isYUpInFramebuffer();
   const float vMinZ = flipV ? 1.0f : 0.0f;
   const float vMaxZ = flipV ? 0.0f : 1.0f;

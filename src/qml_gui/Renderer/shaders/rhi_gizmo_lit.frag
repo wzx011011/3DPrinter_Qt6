@@ -1,4 +1,6 @@
 #version 440
+#extension GL_GOOGLE_include_directive : require
+#include "scene_lighting.glsl"
 
 // Batch 4B: lit gizmo fragment shader for the SOLID grabber bodies (move
 // cones, rotate rings, scale +-axis boxes + uniform corners). Upstream
@@ -15,7 +17,7 @@
 // vec4 against the per-vertex handle id -- a UBO swap per frame, never a
 // buffer rebuild.
 layout(location = 0) in vec4 vColor;
-layout(location = 1) in vec3 vWorldPos;
+layout(location = 1) centroid in vec3 vWorldPos;
 layout(location = 2) in vec4 vHandleId;
 layout(location = 3) in vec4 vGizmoFx;
 
@@ -36,15 +38,10 @@ void main()
   // Flat face normal from derivatives transformed into eye space so both the
   // two-sided viewer flip and the camera-relative KEY_DIR/FILL_DIR studio
   // lighting stay consistent with model_instanced.frag / model_tint_lit.frag.
-  vec3 worldN = cross(dFdx(vWorldPos), dFdy(vWorldPos));
-  float len = length(worldN);
-  worldN = (len > 0.00001) ? (worldN / len) : vec3(0.0, 1.0, 0.0);
   vec3 eyePos = (view * vec4(vWorldPos, 1.0)).xyz;
-  vec3 V = normalize(-eyePos);
-  vec3 N = normalize(mat3(view) * worldN);
-  if (dot(N, V) < 0.0)
-    N = -N;
-
+  vec3 V = eyeViewDirection(mvp, eyePos);
+  vec3 worldN = visibleSurfaceNormal(vWorldPos, V * mat3(view));
+  vec3 N = mat3(view) * worldN;
   float keyDiff = max(dot(N, KEY_DIR), 0.0);
   float fillDiff = max(dot(N, FILL_DIR), 0.0);
   // Upstream gouraud_light body shading: strong ambient floor + directional

@@ -767,7 +767,9 @@ const S1NotifyExpectation kS1NotifyExpectations[] = {
     {"arranging", "busyStateChanged"},
     {"exporting", "busyStateChanged"},
     {"loading", "busyStateChanged"},
-    {"loadProgress", "busyStateChanged"},
+    {"loadProgress", "loadProgressChanged"},
+    {"loadStage", "loadStageChanged"},
+    {"arrangeProgress", "arrangeProgressChanged"},
     // Commit 5 — paint/flatten cluster: brush config, MMU pick, flatten
     // probes (the pre-existing paintDataChanged carrier).
     {"activePaintKind", "paintDataChanged"},

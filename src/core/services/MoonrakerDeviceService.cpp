@@ -493,7 +493,11 @@ owzx::BambuLanClient *MoonrakerDeviceService::ensureBambuClient()
             &MoonrakerDeviceService::onBambuTelemetry);
     // sendPrintViaFtp Bambu 分支：上传进度逐字转发进发送状态机信号面
     connect(bambuClient_, &owzx::BambuLanClient::uploadStarted, this,
-            &MoonrakerDeviceService::sendPrintUploadStarted);
+            [this] {
+                uploadInFlight_ = true;
+                bambuUploadInFlight_ = true;
+                emit sendPrintUploadStarted();
+            });
     connect(bambuClient_, &owzx::BambuLanClient::uploadProgress, this,
             &MoonrakerDeviceService::sendPrintUploadProgress);
     connect(bambuClient_, &owzx::BambuLanClient::uploadFinished, this,
@@ -684,6 +688,8 @@ void MoonrakerDeviceService::selectDevice(int filteredIndex)
     const int real = filteredToReal(filteredIndex);
     if (real == -1 || real == selectedIndex_)
         return;
+    if (canCancelSendPrint() && uploadTargetIp_ != devices_.at(real).ip)
+        cancelSendPrint();
     filesReply_.clear();
     if (ws_ || moonrakerPoller_->isActive())
         closeStatusChannel();
@@ -889,6 +895,8 @@ void MoonrakerDeviceService::disconnectDevice(int filteredIndex)
     const int real = resolveTargetRealIndex(filteredIndex);
     if (real == -1)
         return;
+    if (canCancelSendPrint() && uploadTargetIp_ == devices_.at(real).ip)
+        cancelSendPrint();
     // Bambu 通道是单连接共享：只有断开当前选中（= 已连接）的 Bambu 设备才
     // 拆通道；其余仅翻记录状态（共享通道仍属于选中设备）
     if (real == selectedIndex_ && devices_.at(real).isBambu && bambuClient_)
@@ -1088,15 +1096,15 @@ void MoonrakerDeviceService::applyStatusFields(Device &dev, const QJsonObject &p
 
 // ── 控制命令 ─────────────────────────────────────────────────────────────
 
-void MoonrakerDeviceService::wsSet(const QJsonObject &params)
+bool MoonrakerDeviceService::wsSet(const QJsonObject &params)
 {
     // 未连接：无副作用（诚实不支持）
     if (!ws_ || ws_->state() != QAbstractSocket::ConnectedState)
-        return;
+        return false;
     QJsonObject msg;
     msg.insert(QStringLiteral("method"), QStringLiteral("set"));
     msg.insert(QStringLiteral("params"), params);
-    ws_->sendTextMessage(QString::fromUtf8(QJsonDocument(msg).toJson(QJsonDocument::Compact)));
+    return ws_->sendTextMessage(QString::fromUtf8(QJsonDocument(msg).toJson(QJsonDocument::Compact))) > 0;
 }
 
 void MoonrakerDeviceService::pausePrint(int filteredIndex)
@@ -1190,6 +1198,7 @@ bool MoonrakerDeviceService::uploadAndStart(int filteredIndex, const QString &gc
         return false;
     }
     const Device dev = devices_.at(real);
+    uploadTargetIp_ = dev.ip;
     if (dev.isBambu) {
         // Bambu LAN-Only 发送链：FTPS 上传 /cache/<file> + MQTT project_file
         // 启动（BambuLanClient 内部链式执行）。目标 = 已连接的选中设备；
@@ -1206,8 +1215,6 @@ bool MoonrakerDeviceService::uploadAndStart(int filteredIndex, const QString &gc
             emit sendPrintFailed(QStringLiteral("Bambu 发送任务无法启动"));
             return false;
         }
-        uploadInFlight_ = true;
-        bambuUploadInFlight_ = true;
         return true;
     }
     auto *file = new QFile(gcodePath);
@@ -1220,7 +1227,7 @@ bool MoonrakerDeviceService::uploadAndStart(int filteredIndex, const QString &gc
     const QString fileName = QFileInfo(gcodePath).fileName();
 
     uploadInFlight_ = true;
-    emit sendPrintUploadStarted();
+    const QPointer<QWebSocket> channel = real == selectedIndex_ ? ws_ : nullptr;
 
     // 4408: POST /upload/<urlencode(name)>；Moonraker: POST /server/files/upload
     const int port = portsOverrideHttp_ > 0
@@ -1247,6 +1254,7 @@ bool MoonrakerDeviceService::uploadAndStart(int filteredIndex, const QString &gc
     multi->append(filePart);
 
     QNetworkRequest request{url};
+    request.setTransferTimeout();
     QNetworkReply *reply = manager_->post(request, multi);
     // C4: the multipart (and the G-code QFile it owns) must die with the
     // reply, otherwise every send leaks it and keeps the file handle open.
@@ -1258,7 +1266,7 @@ bool MoonrakerDeviceService::uploadAndStart(int filteredIndex, const QString &gc
                 if (total > 0)
                     emit sendPrintUploadProgress(int(sent * 100 / total));
             });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, fileName, dev]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, fileName, dev, channel]() {
         reply->deleteLater();
         uploadReply_ = nullptr;
         uploadInFlight_ = false;
@@ -1278,20 +1286,43 @@ bool MoonrakerDeviceService::uploadAndStart(int filteredIndex, const QString &gc
                 QUrl(moonrakerBase(dev)
                      + QStringLiteral("/printer/print/start?filename=")
                      + QString::fromUtf8(QUrl::toPercentEncoding(fileName)))};
+            const auto response = QJsonDocument::fromJson(body).object();
+            const auto result = response.value("result");
+            const auto item = result.isObject() ? result.toObject().value("item") : response.value("item");
+            // A successful transport can still carry an error or a receipt for
+            // a different file. Never start a pre-existing file by mistake.
+            const bool acknowledged = item.isUndefined() ? result.toString() == "ok"
+                : item.toObject().value("path").toString() == fileName;
+            if (response.contains("error") || !acknowledged) {
+                emit sendPrintFailed(tr("设备上传响应异常"));
+                return;
+            }
+            startReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
+            startReq.setTransferTimeout();
+            uploadInFlight_ = true;
             QNetworkReply *startReply = manager_->post(startReq, QByteArray());
             connect(startReply, &QNetworkReply::finished, this,
                     [this, startReply]() {
                         startReply->deleteLater();
-                        if (startReply->error() == QNetworkReply::NoError)
-                            emit sendPrintSucceeded();
+                        uploadInFlight_ = false;
+                        if (startReply->error() != QNetworkReply::NoError) {
+                            emit sendPrintFailed(tr("未收到有效的启动确认，请先检查打印机状态。")
+                                                 + QLatin1Char(' ') + startReply->errorString());
+                            return;
+                        }
+                        const auto result = QJsonDocument::fromJson(startReply->readAll()).object();
+                        if (result.contains("error") || result.value("result").toString() != "ok")
+                            emit sendPrintFailed(tr("未收到有效的启动确认，请先检查打印机状态。"));
                         else
-                            emit sendPrintFailed(startReply->errorString());
+                            emit sendPrintSucceeded();
                     });
+            // The command is now on the wire. Keep the UI busy until its reply.
+            emit sendPrintUploadProgress(100);
             return;
         }
         // 4408：响应 body 含 "OK" 即成功；启动走 ws opGcodeFile。
         if (!body.contains("OK")) {
-            emit sendPrintFailed(QStringLiteral("设备上传响应异常"));
+            emit sendPrintFailed(tr("设备上传响应异常"));
             return;
         }
         QJsonObject params;
@@ -1299,9 +1330,13 @@ bool MoonrakerDeviceService::uploadAndStart(int filteredIndex, const QString &gc
                       QStringLiteral("printprt:/") + fileName);
         if (enableSelfTest_)
             params.insert(QStringLiteral("enableSelfTest"), 1);
-        wsSet(params);
+        if (!channel || channel != ws_ || !selected() || selected()->ip != dev.ip || !wsSet(params)) {
+            emit sendPrintFailed(tr("打印机连接已断开，未发送启动命令"));
+            return;
+        }
         emit sendPrintSucceeded();
     });
+    emit sendPrintUploadStarted();
     return true;
 }
 
@@ -1655,6 +1690,8 @@ void MoonrakerDeviceService::removeDevice(int filteredIndex)
     const int real = filteredToReal(filteredIndex);
     if (real == -1)
         return;
+    if (canCancelSendPrint() && uploadTargetIp_ == devices_.at(real).ip)
+        cancelSendPrint();
     if (real == selectedIndex_) {
         // Bambu 选中设备被移除：拆掉共享 MQTTS 通道（诚实断开）
         if (devices_.at(real).isBambu && bambuClient_)

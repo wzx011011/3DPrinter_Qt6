@@ -118,7 +118,8 @@ QByteArray agentRequest(const QString &model, QJsonArray history, const QJsonArr
 把剑换成扇子、替换配件、换手里的东西 → open_vibe_editor (replace)
 移动、平移、旋转、缩放一个模型 → set_object_transform
 自动排版 → arrange_objects
-修改层高、填充、支撑等切片参数 → set_config_value
+推荐当前盘的切片参数、想打得更快、更细、更结实或减少悬垂问题 → recommend_slice_parameters (speed/appearance/strength/overhang)
+明确指定参数值的修改 → set_config_value
 切片当前盘 → slice_plate
 导出打印文件 → export_gcode
 )guide");

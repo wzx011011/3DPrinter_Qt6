@@ -83,7 +83,7 @@ void MixedFilamentEditor::startStudy(bool coupon, bool hybrid)
   auto *project = config_->projectService_;
   auto *editor = editor_.data();
   if (!studyAvailable() || occupied(editor) || !project || editor->projectService() != project
-      || (editor->sliceService_ && editor->sliceService_->slicing())) {
+      || (editor->sliceService_ && editor->sliceService_->blocksEditing())) {
     emit studyFinished(false,tr("请先保存固定比例配方，核对喷嘴和层高，待操作完成后重新打开。"));
     return;
   }
@@ -131,7 +131,7 @@ void MixedFilamentEditor::startStudy(bool coupon, bool hybrid)
     bool ok = false;
     if (result && studyAvailable() && !occupied(editor_.data()) && editor_.data() == editor
         && editor->projectService() == project && project->currentPlateIndex() == plate
-        && !(editor->sliceService_ && editor->sliceService_->slicing())) {
+        && !(editor->sliceService_ && editor->sliceService_->blocksEditing())) {
       QScopedValueRollback<bool> guard(writing_,true);
       if (coupon)
         ok = editor->commitStudyCoupon(result->chart.get());

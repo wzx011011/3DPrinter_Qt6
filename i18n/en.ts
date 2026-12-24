@@ -2742,6 +2742,19 @@ It keeps the device performing at its best.</translation>
             <source>减小</source>
             <translation>Decrease</translation>
         </message>
+    
+        <message>
+            <source>完成校准并确认结果后可保存到历史</source>
+            <translation>Complete calibration and confirm results before saving to history</translation>
+        </message>
+        <message>
+            <source>完成校准并确认结果后可保存到预设</source>
+            <translation>Complete calibration and confirm results before saving to preset</translation>
+        </message>
+        <message>
+            <source>当前校准模式或预设不支持直接写入耗材预设</source>
+            <translation>The current calibration mode or preset does not support writing directly to filament presets</translation>
+        </message>
     </context>
     <context>
         <name>CalibrationService</name>
@@ -4476,6 +4489,78 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</transla
         <message>
             <source>本地助手</source>
             <translation>Local assistant</translation>
+        </message>
+        <message>
+        <source>参考图将发送给 %1</source>
+        <translation>References will be sent to %1</translation>
+    </message>
+    <message>
+        <source>参考图片 (*.jpg *.jpeg *.png *.webp *.bmp *.gif *.heic *.heif *.tif *.tiff *.avif)</source>
+        <translation>Reference images (*.jpg *.jpeg *.png *.webp *.bmp *.gif *.heic *.heif *.tif *.tiff *.avif)</translation>
+    </message>
+    <message>
+        <source>发送参考图</source>
+        <translation>Send images</translation>
+    </message>
+    <message>
+        <source>可选择、拖入或粘贴图片，最多 4 张</source>
+        <translation>Choose, drop or paste up to 4 images</translation>
+    </message>
+    <message>
+        <source>当前模式或模型无法接收参考图</source>
+        <translation>This mode or model cannot accept reference images</translation>
+    </message>
+    <message>
+        <source>描述要根据参考图制作的模型…</source>
+        <translation>Describe the model to create from these images…</translation>
+    </message>
+    <message>
+        <source>正在读取参考图…</source>
+        <translation>Loading images…</translation>
+    </message>
+    <message>
+        <source>添加建模参考图</source>
+        <translation>Add model references</translation>
+    </message>
+    <message>
+        <source>清除参考图</source>
+        <translation>Clear images</translation>
+    </message>
+    <message>
+        <source>移除参考图 %1</source>
+        <translation>Remove reference %1</translation>
+    </message>
+    <message>
+        <source>选择建模参考图</source>
+        <translation>Choose modeling references</translation>
+    </message>
+        <message>
+            <source>AI 回复进行中，停止后可清空对话</source>
+            <translation>AI is responding; stop the response before clearing the conversation</translation>
+        </message>
+        <message>
+            <source>发送消息</source>
+            <translation>Send message</translation>
+        </message>
+        <message>
+            <source>当前 AI 回复完成后可打开 Vibe 3D</source>
+            <translation>Vibe 3D can be opened once the current AI response finishes</translation>
+        </message>
+        <message>
+            <source>当前没有对话记录</source>
+            <translation>No conversation history</translation>
+        </message>
+        <message>
+            <source>打开 Vibe 3D 局部重塑</source>
+            <translation>Open Vibe 3D local restyling</translation>
+        </message>
+        <message>
+            <source>清空对话记录</source>
+            <translation>Clear conversation history</translation>
+        </message>
+        <message>
+            <source>输入消息后可发送</source>
+            <translation>Enter a message to send</translation>
         </message>
     </context>
     <context>
@@ -10678,6 +10763,23 @@ Deleting it will break those components and mark the mixed rows as invalid. Cont
             <source>没有在线设备，请先在设备页连接打印机。</source>
             <translation>No online devices. Connect a printer on the device page first.</translation>
         </message>
+    
+        <message>
+            <source>前往设备页</source>
+            <translation>Go to Device Page</translation>
+        </message>
+        <message>
+            <source>没有在线设备，请先在设备页连接打印机</source>
+            <translation>No online devices; connect a printer on the Device page first</translation>
+        </message>
+        <message>
+            <source>请先选择目标设备</source>
+            <translation>Please select a target device first</translation>
+        </message>
+        <message>
+            <source>请先选择要发送的任务</source>
+            <translation>Please select a job to send first</translation>
+        </message>
     </context>
     <context>
         <name>MultiMachineViewModel</name>
@@ -13346,6 +13448,46 @@ This discards this preset's overrides and uses the global configuration.</transl
             <source>模型来源</source>
             <translation>Model source</translation>
         </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="526" />
+            <source>切片</source>
+            <translation>Slicing</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="535" />
+            <source>修改后自动切片</source>
+            <translation>Auto slice after changes</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="550" />
+            <source>仅对当前盘自动切片，拖动期间暂停。</source>
+            <translation>Automatically slices only the current plate and pauses while dragging.</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="560" />
+            <source>在准备页面自动切片</source>
+            <translation>Auto slice on the Prepare page</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="578" />
+            <source>在预览页面自动切片</source>
+            <translation>Auto slice on the Preview page</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="596" />
+            <source>自动切片延迟</source>
+            <translation>Auto slice delay</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="611" />
+            <source>秒</source>
+            <translation>s</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="637" />
+            <source>延迟设为 0 秒时，在修改后立即安排切片。</source>
+            <translation>Set the delay to 0 seconds to schedule slicing immediately after changes.</translation>
+        </message>
 </context>
     <context>
         <name>PrepareContextMenus</name>
@@ -14162,6 +14304,26 @@ This discards this preset's overrides and uses the global configuration.</transl
             <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="851" />
             <source>修复模型</source>
             <translation>Fix Model</translation>
+        </message>
+        <message>
+            <source>Instances</source>
+            <translation>Instances</translation>
+        </message>
+        <message>
+            <source>Transform</source>
+            <translation>Transform</translation>
+        </message>
+        <message>
+            <source>Align/Distribute</source>
+            <translation>Align/Distribute</translation>
+        </message>
+        <message>
+            <source>Modify</source>
+            <translation>Modify</translation>
+        </message>
+        <message>
+            <source>More</source>
+            <translation>More</translation>
         </message>
     </context>
     <context>
@@ -17340,6 +17502,15 @@ This discards this preset's overrides and uses the global configuration.</transl
             <source> | %1 处已自动修复</source>
             <translation> | %1 auto-repaired</translation>
         </message>
+    
+        <message>
+            <source>选中 2 个以上对象或部件后可对齐</source>
+            <translation>Select 2 or more objects or parts to align</translation>
+        </message>
+        <message>
+            <source>选中 3 个以上对象或部件后可均匀分布</source>
+            <translation>Select 3 or more objects or parts to distribute evenly</translation>
+        </message>
     </context>
     <context>
         <name>PrepareViewportBridge</name>
@@ -17827,6 +17998,27 @@ Note: after closing this dialog, the newly modified preset will be selected in t
             <source>跳到首层</source>
             <translation>Go to first layer</translation>
         </message>
+        <message>
+            <source>耗材颜色</source>
+            <translation>Filament color</translation>
+        </message>
+        <message>
+            <source>显示起始层</source>
+            <translation>First visible layer</translation>
+        </message>
+        <message>
+            <source>显示结束层</source>
+            <translation>Last visible layer</translation>
+        </message>
+    
+        <message>
+            <source>当前配置不支持按层换色/换料</source>
+            <translation>The current configuration does not support layer color/filament changes</translation>
+        </message>
+        <message>
+            <source>逐件打印模式不支持按层插入指令</source>
+            <translation>Sequential print mode does not support inserting layer commands</translation>
+        </message>
     </context>
     <context>
         <name>PreviewPage</name>
@@ -18053,6 +18245,11 @@ Note: after closing this dialog, the newly modified preset will be selected in t
         <message>
             <source>显示 / 隐藏 G-code 窗口</source>
             <translation>Show / Hide G-code Window</translation>
+        </message>
+    
+        <message>
+            <source>切片进行中，完成后可切换平板</source>
+            <translation>Slicing in progress; you can switch plates once it completes</translation>
         </message>
     </context>
     <context>
@@ -18461,6 +18658,22 @@ Note: after closing this dialog, the newly modified preset will be selected in t
             <source>确定</source>
             <translation>OK</translation>
         </message>
+        <message>
+            <source>模型尺寸</source>
+            <translation>Dimensions</translation>
+        </message>
+        <message>
+            <source>请输入大于 0 的尺寸。</source>
+            <translation>Enter dimensions greater than 0.</translation>
+        </message>
+        <message>
+            <source>下次添加</source>
+            <translation>Future additions</translation>
+        </message>
+        <message>
+            <source>添加</source>
+            <translation>Add</translation>
+        </message>
     </context>
     <context>
         <name>PrintDialog</name>
@@ -18651,6 +18864,23 @@ Note: after closing this dialog, the newly modified preset will be selected in t
         <message>
             <source>▶ 打印</source>
             <translation>▶ Print</translation>
+        </message>
+    
+        <message>
+            <source>切片完成，点击「发送」即可开始打印。</source>
+            <translation>Slicing complete. Click "Send" to start printing.</translation>
+        </message>
+        <message>
+            <source>正在切片，完成后即可发送</source>
+            <translation>Slicing in progress; ready to send once complete</translation>
+        </message>
+        <message>
+            <source>正在连接打印机…</source>
+            <translation>Connecting to printer...</translation>
+        </message>
+        <message>
+            <source>请先选择一台在线打印机</source>
+            <translation>Please select an online printer first</translation>
         </message>
     </context>
     <context>
@@ -19142,6 +19372,11 @@ Note that saving will overwrite the current preset.</translation>
         <message>
             <source>未保存</source>
             <translation>Unsaved</translation>
+        </message>
+    
+        <message>
+            <source>请先导入模型后再导出</source>
+            <translation>Import a model before exporting</translation>
         </message>
     </context>
     <context>
@@ -20232,6 +20467,14 @@ Note that saving will overwrite the current preset.</translation>
     </context>
     <context>
         <name>QObject</name>
+        <message>
+            <source>Preparing preview</source>
+            <translation>Preparing preview</translation>
+        </message>
+        <message>
+            <source>Generating G-code</source>
+            <translation>Generating G-code</translation>
+        </message>
         <message>
             <source>Calibration plate slice failed</source>
             <translation>Calibration plate slice failed</translation>
@@ -22457,6 +22700,19 @@ Please note that saving will overwrite the current preset.</translation>
             <source>上传并打印</source>
             <translation>Upload &amp; Print</translation>
         </message>
+    
+        <message>
+            <source>当前盘尚未切片，可直接在此触发切片。</source>
+            <translation>The current plate is not sliced yet. You can start slicing right here.</translation>
+        </message>
+        <message>
+            <source>正在切片，完成后即可直接上传…</source>
+            <translation>Slicing in progress; ready to upload once complete...</translation>
+        </message>
+        <message>
+            <source>立即切片</source>
+            <translation>Slice Now</translation>
+        </message>
     </context>
     <context>
         <name>SettingsDialog</name>
@@ -22884,6 +23140,15 @@ Set it to 100% to enable firmware retraction?</translation>
         <message>
             <source>No options</source>
             <translation>No options</translation>
+        </message>
+    
+        <message>
+            <source>当前没有未保存的修改</source>
+            <translation>No unsaved changes</translation>
+        </message>
+        <message>
+            <source>当前预设已保存</source>
+            <translation>Current preset is saved</translation>
         </message>
     </context>
     <context>
@@ -24019,6 +24284,11 @@ Check write permissions or whether the file is in use</translation>
         <message>
             <source>关闭</source>
             <translation>Close</translation>
+        </message>
+    
+        <message>
+            <source>系统预设均为内置只读资源，当前已是干净状态。</source>
+            <translation>System presets are built-in read-only resources and are already in a clean state.</translation>
         </message>
     </context>
     <context>
@@ -27369,7 +27639,25 @@ When changing filament, flush into supports, objects or infill to reduce waste.<
             <source>AI 助手已就绪（%1）</source>
             <translation>AI assistant ready (%1)</translation>
         </message>
-    </context>
+        <message>
+        <source>%1
+（建模参考图 %2 张）</source>
+        <translation>%1
+(Model references: %2)</translation>
+    </message>
+    <message>
+        <source>一次最多添加 4 张参考图。</source>
+        <translation>Add up to 4 reference images at a time.</translation>
+    </message>
+    <message>
+        <source>无法读取参考图。请选择较小的本机图片（每张不超过 20 MB）。</source>
+        <translation>Cannot read the reference. Choose smaller local images (up to 20 MB each).</translation>
+    </message>
+    <message>
+        <source>请先选择 Codex CLI 或支持图片的 HTTP 模型。</source>
+        <translation>Choose Codex CLI or an HTTP model that accepts images.</translation>
+    </message>
+</context>
     <context>
         <name>OWzx::NativeAiAgentRuntime</name>
         <message>
@@ -27456,9 +27744,53 @@ When changing filament, flush into supports, objects or infill to reduce waste.<
             <source>正在本机生成建模代码…</source>
             <translation>Generating CAD code locally…</translation>
         </message>
+    <message>
+        <source>模型拒绝了带图请求，请检查图片大小和模型视觉能力。</source>
+        <translation>Image request rejected. Check image size and model vision support.</translation>
+    </message>
 </context>
     <context>
         <name>SlicerEngine</name>
+        <message>
+            <source>Slicing mesh</source>
+            <translation>Slicing mesh</translation>
+        </message>
+        <message>
+            <source>Generating walls</source>
+            <translation>Generating walls</translation>
+        </message>
+        <message>
+            <source>Generating infill regions</source>
+            <translation>Generating infill regions</translation>
+        </message>
+        <message>
+            <source>Generating infill toolpath</source>
+            <translation>Generating infill toolpath</translation>
+        </message>
+        <message>
+            <source>Z contouring</source>
+            <translation>Z contouring</translation>
+        </message>
+        <message>
+            <source>Detect overhangs for auto-lift</source>
+            <translation>Detect overhangs for auto-lift</translation>
+        </message>
+        <message>
+            <source>Checking support necessity</source>
+            <translation>Checking support necessity</translation>
+        </message>
+        <message>
+            <source>Generating support</source>
+            <translation>Generating support</translation>
+        </message>
+        <message>
+            <source>Optimizing toolpath</source>
+            <translation>Optimizing toolpath</translation>
+        </message>
+        <message>
+            <source>Generating skirt &amp; brim</source>
+            <translation>Generating skirt &amp; brim</translation>
+        </message>
         <message>
             <source>Cannot separate painted regions. Check the model and repaint the affected areas.</source>
             <translation>Cannot separate painted regions. Check the model and repaint the affected areas.</translation>
@@ -27859,6 +28191,10 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
         <source>project_file start requires a device-side url</source>
         <translation>project_file start requires a device-side url</translation>
     </message>
+        <message>
+            <source>无法通过 MQTT 发送启动命令</source>
+            <translation>Could not send the start command via MQTT.</translation>
+        </message>
 </context>
 <context>
     <name>MonitorWebUiPanel</name>
@@ -29243,6 +29579,18 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
         <source>添加设备失败：IP %1 已存在。</source>
         <translation>Failed to add device: IP %1 already exists.</translation>
     </message>
+        <message>
+            <source>设备上传响应异常</source>
+            <translation>The printer did not confirm the upload.</translation>
+        </message>
+        <message>
+            <source>未收到有效的启动确认，请先检查打印机状态。</source>
+            <translation>No valid start confirmation. Check the printer status before retrying.</translation>
+        </message>
+        <message>
+            <source>打印机连接已断开，未发送启动命令</source>
+            <translation>Printer disconnected. No start command was sent.</translation>
+        </message>
 </context>
     <context>
         <name>LocalAiStore</name>
@@ -29485,6 +29833,83 @@ You can adjust the machine_max_acceleration_travel value in your printer's confi
         <message>
             <source>造型需要 Node.js、Three.js 和 Manifold3D（约 220 MB）。</source>
             <translation>Sculptural modeling requires Node.js, Three.js and Manifold3D (about 220 MB).</translation>
+        </message>
+    </context>
+    <context>
+        <name>SliceProgressPanel</name>
+        <message>
+            <source>正在取消…</source>
+            <translation>Cancelling…</translation>
+        </message>
+        <message>
+            <source>后台切片</source>
+            <translation>Background slicing</translation>
+        </message>
+        <message>
+            <source>已处理 %1 / %2 盘</source>
+            <translation>Processed %1 of %2 plates</translation>
+        </message>
+        <message>
+            <source>正在切片</source>
+            <translation>Slicing</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>切片进度</source>
+            <translation>Slicing progress</translation>
+        </message>
+        <message>
+            <source>盘 %1</source>
+            <translation>Plate %1</translation>
+        </message>
+    </context>
+    <context>
+        <name>WorkspaceProgress</name>
+        <message>
+            <source>正在取消…</source>
+            <translation>Cancelling…</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>正在导入</source>
+            <translation>Importing</translation>
+        </message>
+        <message>
+            <source>正在排列对象</source>
+            <translation>Arranging objects</translation>
+        </message>
+        <message>
+            <source>正在导出 G-code 3MF</source>
+            <translation>Exporting G-code 3MF</translation>
+        </message>
+        <message>
+            <source>正在导出 3MF 工程</source>
+            <translation>Exporting 3MF project</translation>
+        </message>
+        <message>
+            <source>正在导出模型</source>
+            <translation>Exporting model</translation>
+        </message>
+        <message>
+            <source>正在保存工程</source>
+            <translation>Saving project</translation>
+        </message>
+        <message>
+            <source>正在读取 G-code</source>
+            <translation>Reading G-code</translation>
+        </message>
+    </context>
+    <context>
+        <name>ModelDownloadService</name>
+        <message>
+            <source>下载的文件为空</source>
+            <translation>The downloaded file is empty.</translation>
         </message>
     </context>
 </TS>

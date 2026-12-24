@@ -32,7 +32,7 @@ layout(std140, binding = 0) uniform CameraBlock
 };
 
 layout(location = 0) out vec4 vColor;
-layout(location = 1) out vec3 vWorldPos;
+layout(location = 1) centroid out vec3 vWorldPos;
 layout(location = 2) out vec4 vHandleId;
 layout(location = 3) out vec4 vGizmoFx;
 

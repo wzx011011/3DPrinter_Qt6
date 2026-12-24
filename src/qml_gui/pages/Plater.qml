@@ -164,7 +164,8 @@ Item {
         zoomToMouse: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.zoomToMouse : true
         freeCamera: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.freeCamera : false
         navigatorEnabled: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.show3DNavigator : true
-        navigatorBottomOffset: root.viewMode === root.vmView3D ? preparePage.targetViewportBottomInset : 0
+        navigatorBottomOffset: root.viewMode === root.vmView3D ? preparePage.targetViewportBottomInset
+                               : root.viewMode === root.vmPreview ? previewPage.navigatorInset : 0
         cameraOrbitMultiplier: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.cameraOrbitMultiplier : 1.0
         leftMouseDragAction: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.leftMouseDragAction : 2
         middleMouseDragAction: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.middleMouseDragAction : 1

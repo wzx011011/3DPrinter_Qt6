@@ -5,6 +5,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QTemporaryFile>
 #include <QUrl>
 
 namespace {
@@ -139,7 +140,6 @@ void ModelDownloadService::startDownload(const QString &url,
     const QString safeUser = safeComponent(userId, QStringLiteral("anonymous"));
     const QString safeModel = safeComponent(modelId, QStringLiteral("misc"));
     const QString safeName = safeComponent(name, QStringLiteral("model"));
-    const QString safeFileId = safeComponent(fileId, QStringLiteral("download"));
     QDir rootDir(downloadRoot_);
     QString directory;
     if (ext == QStringLiteral(".3mf")) {
@@ -148,7 +148,7 @@ void ModelDownloadService::startDownload(const QString &url,
         directory = rootDir.filePath(safeUser + QStringLiteral("/models/") + safeModel);
     }
     // The dup-rule numbering happens at COMPLETION (upstream semantics);
-    // at start we only reserve a per-fileId unique temp name so parallel
+    // at start we only reserve a unique temp name so parallel
     // same-name downloads cannot collide on the .part file.
     const QString intendedPath =
         QDir::cleanPath(QFileInfo(directory + QStringLiteral("/") + safeName + ext).absoluteFilePath());
@@ -158,93 +158,90 @@ void ModelDownloadService::startDownload(const QString &url,
         return;
     }
     QDir().mkpath(directory);
-    const QString partPath = intendedPath + QStringLiteral(".") + safeFileId
-                             + QStringLiteral(".part");
-
-    QFile *sink = new QFile(partPath);
-    if (!sink->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    auto *sink = new QTemporaryFile(QDir(directory).filePath(QStringLiteral(".owzx-XXXXXX.part")));
+    if (!sink->open()) {
         const QString reason = sink->errorString();
         delete sink;
-        emit downloadFailed(fileId, QStringLiteral("cannot write %1: %2").arg(partPath, reason));
+        emit downloadFailed(fileId, QStringLiteral("cannot write %1: %2").arg(directory, reason));
         return;
     }
 
     QNetworkRequest request{sourceUrl};
+    request.setTransferTimeout();
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
     QNetworkReply *reply = manager_->get(request);
-
-    ActiveDownload entry;
-    entry.reply = reply;
-    entry.name = name;
-    entry.intendedPath = intendedPath;
-    entry.partPath = partPath;
-    active_.insert(fileId, entry);
-    latestFileId_ = fileId;
+    sink->setParent(reply);
+    active_.insert(fileId, ActiveDownload{reply, name, intendedPath, 0, {}});
+    activeOrder_.append(fileId);
     latestName_ = name;
     latestProgress_ = 0;
-    emit stateChanged();
-    emit progressChanged();
 
     connect(reply, &QNetworkReply::downloadProgress, this,
-            [this, fileId](qint64 received, qint64 total) {
+            [this, fileId, reply](qint64 received, qint64 total) {
                 auto it = active_.find(fileId);
-                if (it == active_.end())
+                if (it == active_.end() || it->reply != reply || total <= 0)
                     return;
-                it->received = received;
-                it->total = total;
-                if (total > 0) {
-                    latestProgress_ = int(received * 100 / total);
+                it->progress = qBound(0, int(100.0 * received / total), 99);
+                if (activeOrder_.last() == fileId && latestProgress_ != it->progress) {
+                    latestProgress_ = it->progress;
                     emit progressChanged();
                 }
             });
     connect(reply, &QNetworkReply::readyRead, this, [this, fileId, sink, reply]() {
-        sink->write(reply->readAll());
+        const QByteArray data = reply->readAll();
+        if (sink->write(data) != data.size()) {
+            active_[fileId].writeError = sink->errorString();
+            reply->abort();
+        }
     });
-    connect(reply, &QNetworkReply::finished, this, [this, fileId, sink]() {
-        sink->close();
-        sink->deleteLater();
-        auto it = active_.find(fileId);
-        if (it == active_.end())
-            return;
-        const QString err = it->reply->error() == QNetworkReply::NoError
-                                ? QString()
-                                : it->reply->errorString();
-        const bool canceled =
-            it->reply->error() == QNetworkReply::OperationCanceledError;
-        // Copy the fields out BEFORE erasing the entry (the erase
-        // invalidates the iterator).
-        const QString partPath = it->partPath;
-        const QString intendedPath = it->intendedPath;
-        it->reply->deleteLater();
-        active_.erase(it);
+    connect(reply, &QNetworkReply::finished, this, [this, fileId, sink, reply]() {
+        reply->deleteLater();
+        const auto entry = active_.take(fileId);
+        activeOrder_.removeOne(fileId);
 
-        if (canceled) {
-            QFile::remove(partPath);
+        QString error = entry.writeError;
+        const bool canceled = error.isEmpty() && reply->error() == QNetworkReply::OperationCanceledError;
+        if (error.isEmpty() && reply->error() != QNetworkReply::NoError)
+            error = reply->errorString();
+        if (error.isEmpty() && !sink->flush())
+            error = sink->errorString();
+        if (error.isEmpty() && sink->size() == 0)
+            error = tr("下载的文件为空");
+        sink->close();
+
+        QString settled;
+        if (error.isEmpty() && !canceled) {
+            settled = ensureUnique(entry.intendedPath);
+            if (!sink->rename(settled)) {
+                error = sink->errorString();
+            } else {
+                sink->setAutoRemove(false);
+                finishedPaths_.insert(fileId, settled);
+            }
+        }
+        if (canceled || !error.isEmpty())
+            sink->remove();
+
+        if (activeOrder_.isEmpty()) {
+            latestProgress_ = (canceled || !error.isEmpty()) ? 0 : 100;
+        } else {
+            const auto &current = active_.constFind(activeOrder_.last()).value();
+            latestName_ = current.name;
+            latestProgress_ = current.progress;
+        }
+        if (canceled)
             emit downloadCanceled(fileId);
-            emit stateChanged();
-            return;
-        }
-        if (!err.isEmpty()) {
-            QFile::remove(partPath);
-            emit downloadFailed(fileId, err);
-            emit stateChanged();
-            return;
-        }
-        // .part → final: the dup-rule (n) numbering is applied now, by
-        // completion order (upstream ModelDownloader semantics).
-        const QString settled = ensureUnique(intendedPath);
-        if (!QFile::rename(partPath, settled)) {
-            emit downloadFailed(fileId, QStringLiteral("rename failed"));
-            emit stateChanged();
-            return;
-        }
-        finishedPaths_.insert(fileId, settled);
-        latestProgress_ = 100;
+        else if (!error.isEmpty())
+            emit downloadFailed(fileId, error);
+        else
+            emit downloadFinished(fileId, settled);
         emit progressChanged();
-        emit downloadFinished(fileId, settled);
         emit stateChanged();
     });
+    // Direct signal handlers may cancel the new task synchronously.
+    emit stateChanged();
+    emit progressChanged();
 }
 
 void ModelDownloadService::cancel(const QString &fileId)
@@ -258,7 +255,8 @@ void ModelDownloadService::cancel(const QString &fileId)
 
 void ModelDownloadService::cancelLatest()
 {
-    cancel(latestFileId_);
+    if (!activeOrder_.isEmpty())
+        cancel(activeOrder_.last());
 }
 
 QVariantMap ModelDownloadService::downloadState() const
@@ -271,10 +269,12 @@ QVariantMap ModelDownloadService::downloadState() const
         row.insert(QStringLiteral("name"), it->name);
         row.insert(QStringLiteral("path"), it->intendedPath);
         row.insert(QStringLiteral("progress"),
-                   it->total > 0 ? int(it->received * 100 / it->total) : 0);
+                   it->progress);
         (it->intendedPath.endsWith(QStringLiteral(".3mf")) ? mfs : models).append(row);
     }
     for (auto it = finishedPaths_.constBegin(); it != finishedPaths_.constEnd(); ++it) {
+        if (active_.contains(it.key()))
+            continue;
         QVariantMap row;
         row.insert(QStringLiteral("fileId"), it.key());
         row.insert(QStringLiteral("path"), it.value());

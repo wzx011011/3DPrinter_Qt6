@@ -566,7 +566,8 @@ Item {
                     // the clipped preview area. Reveal them after layout, without
                     // binding contentY or fighting manual scrolling.
                     function reveal() {
-                        if (!visible || height <= 0 || toastScroll.height <= 0 || toastScroll.moving)
+                        if (!visible || height <= 0 || toastScroll.height <= 0 || toastScroll.moving
+                                || toastScroll.manuallyScrolled)
                             return
                         const bottom = mapToItem(toastScroll.contentItem, 0, height).y
                         const top = bottom - height
@@ -766,6 +767,12 @@ Item {
     Flickable {
         id: toastScroll
         objectName: "toastScrollViewport"
+        // A resize or another notification must not scroll past a warning
+        // the user deliberately chose to read.
+        property bool manuallyScrolled: false
+        onMovementStarted: manuallyScrolled = true
+        onVisibleChanged: if (!visible) manuallyScrolled = false
+        onInteractiveChanged: if (!interactive) manuallyScrolled = false
         anchors.fill: parent
         contentWidth: width
         contentHeight: toastColumn.implicitHeight

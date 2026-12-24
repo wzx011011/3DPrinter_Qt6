@@ -7,6 +7,10 @@ import OWzx
 
 Item {
     id: root
+    readonly property real toastLeftInset: viewportArea.x + (plateRail.visible ? plateRail.x + plateRail.width : 0)
+    readonly property real toastRightInset: Math.max(0, width - viewportArea.x - viewportArea.width)
+    readonly property real toastTopInset: glToolbars.viewportToolbarHeight + glToolbars.scrollIndicatorZone
+    readonly property real toastBottomInset: warningBanner.visible ? warningBanner.height + Theme.insetMD : 0
     required property var editorVm
     required property var configVm
     property var sharedViewport: null
@@ -427,19 +431,22 @@ Item {
                 // v5.16 (NAVIGATOR): navigator cube label overlay
                 // (upstream ImGuizmo axis/face labels).
                 NavigatorLabels {
+                    id: prepareNavigator
                     anchors.fill: parent
                     z: 99
                     viewport: viewport3d
                 }
 
-                // MP9 (dev plan 多盘 2026-10-20): the Select Plate rail
-                // (upstream ImGui select-plate toolbar, GLCanvas3D.cpp:8909+)
-                // on the canvas' left edge. Layout upstream; brand tokens.
+                // Keep the scrollable plate rail below the action toolbar.
                 SelectPlateRail {
+                    id: plateRail
                     z: 99
+                    topInset: 8 + glToolbars.viewportToolbarHeight + glToolbars.scrollIndicatorZone
                     anchors.left: parent.left
                     anchors.leftMargin: 12
                     anchors.verticalCenter: parent.verticalCenter
+                    bottomInset: prepareNavigator.reservedHeight
+                    anchors.verticalCenterOffset: (topInset - bottomInset) / 2
                     editorVm: root.editorVm
                     plateActivated: (plateIndex) =>
                         viewportArea.handleRailPlateActivated(plateIndex)
@@ -463,16 +470,16 @@ Item {
                 // (Plater.cpp:21184-21202): a sliced plate switches and
                 // jumps to its Preview; an unsliced non-empty plate
                 // switches and starts its slice; an empty plate only
-                // switches. Failed plates stay on 3D (no failure record
-                // yet -- see the rail's deviation note).
+                // switches.
                 function handleRailPlateActivated(plateIndex) {
                     if (!root.editorVm || plateIndex < 0)
                         return
                     const sliced = root.editorVm.isPlateSliced(plateIndex)
-                    root.editorVm.setCurrentPlateIndex(plateIndex)
+                    if (plateIndex !== root.editorVm.currentPlateIndex && !root.editorVm.setCurrentPlateIndex(plateIndex))
+                        return
                     if (sliced)
                         Backend.setCurrentPage(Backend.tpPreview)
-                    else if (root.editorVm.plateObjectCount(plateIndex) > 0)
+                    else if (root.editorVm.canRequestSlice)
                         root.editorVm.requestSlice()
                 }
 
@@ -616,31 +623,13 @@ Item {
                         prepareContextMenus.openResolved(family, popupX, popupY)
                 }
 
-        // AU-gcode3mf: sliced-file export in flight -> cancel affordance
-        // (the worker checks the shared cancel flag at stage boundaries).
-        CxButton {
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.rightMargin: Theme.insetMD
-            anchors.bottomMargin: Theme.insetMD
-            text: qsTr("取消导出")
-            compact: true
-            cxStyle: CxButton.Style.Secondary
-            visible: root.editorVm && (root.editorVm.gcode3mfExporting || root.editorVm.project3mfExporting)
-            z: 96
-            onClicked: {
-                if (!root.editorVm)
-                    return
-                if (root.editorVm.gcode3mfExporting)
-                    root.editorVm.cancelExportGcode3mf()
-                else
-                    root.editorVm.cancelExportProject3mf()
-            }
+        SliceDoctorPanel {
+            anchors.fill: parent
+            viewportTopInset: 8 + glToolbars.viewportToolbarHeight + Theme.insetMD
+            rightOverlayWidth: root.rightOverlayWidth
         }
-
-        SliceDoctorPanel { // 切片医生离线报告（独立于 AI 助手，含入口与抽屉）
-            anchors.fill: parent; viewportTopInset: 8 + glToolbars.viewportToolbarHeight + Theme.insetMD; rightOverlayWidth: root.rightOverlayWidth }        // ── 视口告警覆盖层（对齐上游 EWarning / Plater::_set_warning_notification）──
         Rectangle {
+            id: warningBanner
             objectName: "viewportWarningBanner"
             readonly property real maxBannerWidth: Math.max(0, parent.width - root.rightOverlayWidth - 2 * Theme.insetMD)
             anchors.bottom: parent.bottom
@@ -754,7 +743,7 @@ Item {
             // view to the newly-current plate (upstream select_plate_view).
             function onSliceAllAdvanced(plateIndex) { viewport3d.requestZoomToPlate(plateIndex) }
             function onSceneTopologyChanged() { sessionThumbScheduler.restart() }
-            function onPlateChanged() { sessionThumbScheduler.restart() }
+            function onPlateChanged() { if (!sessionThumbScheduler.running) sessionThumbScheduler.start() }
             function onTransformChanged() { sessionThumbScheduler.restart() }
         }
 

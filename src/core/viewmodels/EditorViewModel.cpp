@@ -43,19 +43,20 @@ void EditorViewModel::invalidateSliceResultsForPlate(int plateIndex)
   }
 
   if (isPlateSliced(plateIndex))
-    m_stalePlateIndices.insert(plateIndex);
+    m_stalePlateKeys.insert(projectService_->platePrintIndex(plateIndex));
   if (sliceService_)
     sliceService_->removePlateResult(plateIndex);
+  emit sliceInputsEdited(plateIndex);
 }
 
 void EditorViewModel::markPublishedSlicesStale()
 {
   m_previewReusedPreviousGcode = false;
-  m_failedPlateIndices.clear();
+  m_failedPlateKeys.clear();
   const int count = projectService_ ? projectService_->plateCount() : 0;
   for (int plate = 0; plate < count; ++plate)
     if (isPlateSliced(plate))
-      m_stalePlateIndices.insert(plate);
+      m_stalePlateKeys.insert(projectService_->platePrintIndex(plate));
 }
 
 void EditorViewModel::invalidateAllSliceResults()
@@ -63,6 +64,7 @@ void EditorViewModel::invalidateAllSliceResults()
   markPublishedSlicesStale();
   if (sliceService_)
     sliceService_->clearResults();
+  emit sliceInputsEdited(-1);
 }
 
 void EditorViewModel::invalidateSliceResultsForConfigChange(int targetPlateIndex)
@@ -75,6 +77,7 @@ void EditorViewModel::invalidateSliceResultsForConfigChange(int targetPlateIndex
   markPublishedSlicesStale();
   if (sliceService_)
     sliceService_->invalidateResultsPreservePrints(-1);
+  emit sliceInputsEdited(-1);
 }
 
 void EditorViewModel::handOffCurrentSlice()
@@ -1409,6 +1412,8 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
 
   connect(sliceService_, &SliceService::batchGcodeOverwriteRequested,
           this, &EditorViewModel::batchGcodeOverwriteRequested);
+  connect(sliceService_, &SliceService::sliceAdopted,
+          this, &EditorViewModel::sliceReadinessChanged);
   connect(sliceService_, &SliceService::slicingChanged, this, [this]()
           {
     if (sliceService_->slicing())
@@ -1435,33 +1440,19 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
     }
     emit stateChanged(); });
 
-  connect(sliceService_, &SliceService::progressChanged, this, [this]()
-          {
-            emit sliceProgressChanged();
-            emit sliceReadinessChanged();
-          });
+  connect(this, &EditorViewModel::workspaceStatusChanged, this, &EditorViewModel::statusTextChanged);
+  connect(sliceService_, &SliceService::progressChanged, this, &EditorViewModel::sliceProgressChanged);
   connect(sliceService_, &SliceService::progressUpdated, this, [this](int percent, const QString &label)
           {
         statusText_ = QStringLiteral("%1... %2%").arg(label).arg(percent);
-        emit workspaceStatusChanged();
-        emit sliceReadinessChanged();
-        emit sliceProgressChanged(); });
+        emit statusTextChanged(); });
   connect(sliceService_, &SliceService::sliceFailed, this, [this](const QString &message)
           {
-      // Parallel failures have their own plate-specific signal. Cancellation
-      // and edits that invalidate an in-flight job are not engine failures.
-      const bool markFailed = !m_slicingAll
-          && sliceService_->sliceState() == SliceService::State::Error
-          && m_activeSlicePlateIndex >= 0
-          && !m_failedPlateIndices.contains(m_activeSlicePlateIndex);
+      // Only the per-plate signal knows which engine job failed.
       m_slicingAll = false;
       m_pendingPreviewAfterSlice = false;
       m_previewReusedPreviousGcode = false;
       statusText_ = message;
-      if (markFailed) {
-        m_failedPlateIndices.insert(m_activeSlicePlateIndex);
-        emit plateChanged();
-      }
       emit stateChanged();
       emit sliceFailed(message); });
   // MP9 (dev plan 多盘 2026-10-20): the Select Plate rail's per-plate
@@ -1478,8 +1469,9 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
           {
     const int plate = sliceService_->resultPlateIndex();
     if (plate >= 0) {
-      m_stalePlateIndices.remove(plate);
-      m_failedPlateIndices.remove(plate);
+      const int key = projectService_->platePrintIndex(plate);
+      m_stalePlateKeys.remove(key);
+      m_failedPlateKeys.remove(key);
       emit plateChanged();
     }
     // Batch activation happens only once, after all jobs have settled.
@@ -1490,10 +1482,12 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
     handOffCurrentSlice();
   });
   connect(sliceService_, &SliceService::plateSliceFailed, this,
-          [this](int failedPlateIndex, const QString &errorText)
+          [this](int, const QString &errorText, int key, quint64 generation)
           {
-            if (failedPlateIndex >= 0 && !m_failedPlateIndices.contains(failedPlateIndex)) {
-              m_failedPlateIndices.insert(failedPlateIndex);
+            if (generation != sliceService_->sliceGeneration() || projectService_->plateIndexForPrintIndex(key) < 0)
+              return;
+            if (!m_failedPlateKeys.contains(key)) {
+              m_failedPlateKeys.insert(key);
               emit plateChanged();
             }
             if (!errorText.isEmpty()) {
@@ -1538,15 +1532,23 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
   m_dragClearanceTimer->setInterval(150);
   connect(m_dragClearanceTimer, &QTimer::timeout,
           this, &EditorViewModel::dispatchDragSequentialClearanceCompute);
-  connect(projectService_, &ProjectService::loadProgressUpdated, this, [this](int progress, const QString &stageText)
-          {
-    if (projectService_->loading())
-      statusText_ = QStringLiteral("%1... %2%").arg(stageText).arg(progress);
-    emit stateChanged(); });
+  connect(projectService_, &ProjectService::loadProgressChanged, this, &EditorViewModel::loadProgressChanged);
+  connect(projectService_, &ProjectService::loadProgressUpdated, this, [this](int progress, const QString &stage) {
+    if (!projectService_->loading())
+      return;
+    if (m_loadStage != stage) {
+      m_loadStage = stage;
+      emit loadStageChanged();
+    }
+    statusText_ = QStringLiteral("%1... %2%").arg(stage).arg(progress);
+    emit statusTextChanged();
+  });
   connect(projectService_, &ProjectService::loadingChanged, this, [this]()
           {
-    // S1: the busy flags (loading/loadProgress) re-evaluate off the busy
-    // cluster now; the umbrella stays for the transition consumers.
+    if (!m_loadStage.isEmpty()) {
+      m_loadStage.clear();
+      emit loadStageChanged();
+    }
     emit busyStateChanged();
     if (projectService_->loading()) {
       // clearProject can retire an in-flight candidate without loadFinished.
@@ -1592,8 +1594,8 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
       {
         if (sliceService_)
           sliceService_->clearResults();
-        m_stalePlateIndices.clear();
-        m_failedPlateIndices.clear();
+        m_stalePlateKeys.clear();
+        m_failedPlateKeys.clear();
         m_pendingPreviewAfterSlice = false;
         m_previewReusedPreviousGcode = false;
         m_selectedVolumeObjectSourceIndex = -1;
@@ -1873,7 +1875,6 @@ QVariantList EditorViewModel::plateRailModel() const
     return model;
   const int count = projectService_->plateCount();
   model.reserve(count);
-  const bool slicing = sliceService_ && sliceService_->slicing();
   for (int i = 0; i < count; ++i)
   {
     QVariantMap entry;
@@ -1881,11 +1882,9 @@ QVariantList EditorViewModel::plateRailModel() const
     entry.insert(QStringLiteral("name"), plateName(i));
     entry.insert(QStringLiteral("locked"), isPlateLocked(i));
     entry.insert(QStringLiteral("sliced"), isPlateSliced(i));
-    entry.insert(QStringLiteral("failed"), m_failedPlateIndices.contains(i));
+    entry.insert(QStringLiteral("failed"), m_failedPlateKeys.contains(projectService_->platePrintIndex(i)));
     entry.insert(QStringLiteral("objectCount"), plateObjectCount(i));
     entry.insert(QStringLiteral("current"), i == projectService_->currentPlateIndex());
-    entry.insert(QStringLiteral("slicing"),
-                 slicing && i == projectService_->currentPlateIndex());
     entry.insert(QStringLiteral("thumb"), plateThumbnailBase64(i));
     model.append(entry);
   }

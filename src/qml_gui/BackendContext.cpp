@@ -53,6 +53,7 @@ quint64 BackendContext::presetsFingerprintOf() const
 #include "core/viewmodels/PreviewViewModel.h"
 #include "core/viewmodels/HomeViewModel.h"
 #include "core/viewmodels/SettingsViewModel.h"
+#include "core/viewmodels/editor/AutoSliceController.h"
 #include "core/viewmodels/ProjectViewModel.h"
 #include "core/viewmodels/CalibrationViewModel.h"
 #include "core/viewmodels/MultiMachineViewModel.h"
@@ -242,10 +243,13 @@ BackendContext::BackendContext(QObject *parent)
   // Service 提前到本处创建仅为读取 cloudRegion（v2.8 W3 注入点行为不变）。
   appSettings_ = new AppSettingsService(this);
   crealityAuthService_ = new CrealityAuthService(this);
-  crealityAuthService_->setRegion(appSettings_->cloudRegion()
-                                          == QStringLiteral("CN")
-                                      ? CrealityCloudConfig::Region::CN
-                                      : CrealityCloudConfig::Region::International);
+  const auto applyCloudRegion = [this] {
+    crealityAuthService_->setRegion(appSettings_->cloudRegion() == QStringLiteral("CN")
+                                        ? CrealityCloudConfig::Region::CN
+                                        : CrealityCloudConfig::Region::International);
+  };
+  applyCloudRegion();
+  connect(appSettings_, &AppSettingsService::cloudSettingsChanged, this, applyCloudRegion);
   {
     QSettings backendSettings;
     const QString backend = backendSettings
@@ -265,10 +269,12 @@ BackendContext::BackendContext(QObject *parent)
   // AppSettings.modelDownloadPath.
   modelDownloadService_ = new ModelDownloadService(this);
   modelDownloadService_->setDownloadRoot(appSettings_->modelDownloadPath());
-  connect(modelDownloadService_, &ModelDownloadService::stateChanged, this, [this]() {
+  connect(appSettings_, &AppSettingsService::cloudSettingsChanged, this, [this] {
+    modelDownloadService_->setDownloadRoot(appSettings_->modelDownloadPath());
+  });
+  connect(modelDownloadService_, &ModelDownloadService::stateChanged, this, [this, dialogShown = false]() mutable {
     // First active download pops the progress dialog (official opens a
     // modal per 3mf download; one aggregate dialog covers model groups).
-    static bool dialogShown = false;
     const bool busy = modelDownloadService_->busy();
     if (busy && !dialogShown) {
       dialogShown = true;
@@ -416,19 +422,8 @@ BackendContext::BackendContext(QObject *parent)
   connect(editorViewModel_, &EditorViewModel::busyStateChanged, this, emitShellState);
   connect(editorViewModel_, &EditorViewModel::sceneTopologyChanged, this, emitShellState);
   connect(previewViewModel_, &PreviewViewModel::sliceLifecycleChanged, this, emitShellState);
-  // Busy cursor driven directly by busyStateChanged (plus service async signals).
-  connect(editorViewModel_, &EditorViewModel::busyStateChanged, this,
-          &BackendContext::updateGuiBusyCursor);
-  connect(projectService_, &ProjectService::loadingChanged, this,
-          &BackendContext::updateGuiBusyCursor);
-  connect(sliceService_, &SliceService::slicingChanged, this,
-          &BackendContext::updateGuiBusyCursor);
-  connect(sliceService_, &SliceService::exportStarted, this,
-          &BackendContext::updateGuiBusyCursor);
-  connect(sliceService_, &SliceService::exportFinished, this,
-          &BackendContext::updateGuiBusyCursor);
-  connect(sliceService_, &SliceService::exportFailed, this,
-          &BackendContext::updateGuiBusyCursor);
+  connect(editorViewModel_, &EditorViewModel::busyStateChanged, this, &BackendContext::updateGuiBusyCursor);
+  connect(sliceService_, &SliceService::sliceStateChanged, this, emitShellState);
   monitorViewModel_ = new MonitorViewModel(deviceService_, networkService_, cameraService_, this);
   configViewModel_ = new ConfigViewModel(presetService_, projectService_, this);
   previewViewModel_->setConfigViewModel(configViewModel_);
@@ -479,6 +474,17 @@ BackendContext::BackendContext(QObject *parent)
   });
   homeViewModel_ = new HomeViewModel(cloudService_, this);
   settingsViewModel_ = new SettingsViewModel(this);
+  auto *autoSlice = new AutoSliceController(editorViewModel_, projectService_, sliceService_, this);
+  const auto updateAutoSlice = [this, autoSlice] {
+    const bool eligiblePage = (currentPage_ == tp3DEditor() && settingsViewModel_->autoSlicePrepare())
+        || (currentPage_ == tpPreview() && settingsViewModel_->autoSlicePreview());
+    autoSlice->configure(settingsViewModel_->autoSliceEnabled() && eligiblePage,
+                         settingsViewModel_->autoSliceDelayMs());
+  };
+  connect(this, &BackendContext::currentPageChanged, autoSlice, updateAutoSlice);
+  connect(settingsViewModel_, &SettingsViewModel::settingsChanged, autoSlice, updateAutoSlice);
+  updateAutoSlice();
+  connect(sliceService_, &SliceService::sliceAdopted, this, &BackendContext::stateChanged);
   // Developer mode lifts the settings view to comDevelop (GUI_App::get_mode).
   configViewModel_->setDeveloperMode(settingsViewModel_->developerMode());
   connect(settingsViewModel_, &SettingsViewModel::settingsChanged, configViewModel_, [this]() {
@@ -599,7 +605,7 @@ BackendContext::BackendContext(QObject *parent)
             // (success / failure / user cancel). Success surfaces through the
             // editor refresh below, failure/cancel through the postError.
             retireNotificationType(NotiTypeProgressBar);
-            if (!success)
+            if (!success && !projectService_->lastLoadWasCanceled())
               postError(message.isEmpty() ? tr("导入失败") : message, NotiWarning);
             // Phase 236 (DLG-03): after a successful load/drop, re-run the
             // outside-bed detection (upstream shows the outside-bed prompt on
@@ -771,20 +777,13 @@ BackendContext::BackendContext(QObject *parent)
       if (sliceService_->slicing())
         retireNotificationType(NotiTypeSlicingProgress);
     });
-    connect(sliceService_, &SliceService::progressUpdated, this,
-            [this](int percent, const QString &label)
-            {
-              // Exports share this signal. completePlate also publishes one
-              // last progress update after releasing the slice request.
-              if (sliceService_->slicing() && sliceService_->sliceState() == SliceService::State::Slicing)
-                postSlicingProgress(percent, label);
-            });
+    // SliceProgressPanel owns live progress independently of the toast queue.
     const auto finishSlice = [this] {
       // During a batch sliceFinished is a per-plate event. Only the batch
       // terminal signal runs after all plates have settled.
       if (sliceService_->slicing() || sliceService_->sliceState() != SliceService::State::Completed)
         return;
-      if (sliceService_->resultPlateIndex() < 0) {
+      if (sliceService_->automaticSlice() || sliceService_->resultPlateIndex() < 0) {
         retireNotificationType(NotiTypeSlicingProgress);
         return;
       }
@@ -818,10 +817,13 @@ BackendContext::BackendContext(QObject *parent)
               // message that fades (SlicingProgressNotification.hpp:19), not
               // the error block -- posting NotiError would call a deliberate
               // cancel a failure.
-              if (sliceService_->sliceState() == SliceService::State::Cancelled)
-                postNotification(message, tr("切片已取消"), NotiInfo);
-              else
+              if (sliceService_->sliceState() == SliceService::State::Cancelled) {
+                // Edits and plate changes routinely supersede speculative work.
+                if (!sliceService_->automaticSlice())
+                  postNotification(message, tr("切片已取消"), NotiInfo);
+              } else {
                 postNotification(message, tr("切片失败"), NotiError);
+              }
             });
     // Phase 239 (ENGN-03): upstream distinguishes non-fatal Print::validate
     // warnings from errors (Plater.cpp:13742-13759 process_validation_warning
@@ -840,9 +842,6 @@ BackendContext::BackendContext(QObject *parent)
                 postPlaterWarning(message);
             });
 
-    connect(sliceService_, &SliceService::exportStarted, this,
-            [this](const QString &stage)
-            { postExportOngoing(stage); });
     connect(sliceService_, &SliceService::exportFinished, this,
             [this](const QString &filePath)
             {
@@ -865,15 +864,6 @@ BackendContext::BackendContext(QObject *parent)
               else
                 postNotification(message, tr("Export failed"), NotiError);
             });
-
-    // U3: 3MF 导入进度 toast。项目/模型加载在 QtConcurrent worker 里跑，
-    // loadProgressUpdated 是它唯一的 GUI 线程进度通道；此前只喂
-    // EditorViewModel::statusText，而 StatusBar 已随 layout-1 移除——大文件
-    // 导入因此"白等"（UX 报告 U3 根因）。取消按钮经 cancelNotificationAction
-    // 落到 ProjectService::cancelLoad 的取消标志。
-    connect(projectService_, &ProjectService::loadProgressUpdated, this,
-            [this](int progress, const QString &stage)
-            { postImportProgress(progress, stage); });
 
     connect(configViewModel_, &ConfigViewModel::projectScriptsIgnored, this, [this] {
       postPlaterWarning(tr("Post-processing scripts were disabled for this project. Review and add scripts manually."));
@@ -1026,15 +1016,8 @@ BackendContext::~BackendContext()
   aiRuntime_->stop();
   delete aiRegistry_;
   aiRegistry_ = nullptr;
-  // U4: release the override cursor if the app tears down mid-long-operation
-  // (shutdown during a busy scope or an in-flight worker). The aggregate may
-  // legitimately still read busy at destruction (the workers outlive the
-  // context's guards), so restore directly instead of going through
-  // updateGuiBusyCursor's transition logic.
-  if (guiBusyActive_) {
+  if (overrideCursorActive_)
     QGuiApplication::restoreOverrideCursor();
-    guiBusyActive_ = false;
-  }
   // Review P1-2: Qt deletes children in creation order, so ProjectService
   // (created first) would die before SliceService (created second) -- but
   // ~SliceService joins the slice worker, and that worker dereferences
@@ -1069,7 +1052,7 @@ bool BackendContext::openGuardedGcode(const QString &filePath, OWzx::ToolCallGua
   previewViewModel_->prepareExternalGcodeAsync(localPath,
       [this, localPath, version, source, model, presets, authorized = std::move(authorized),
        done = std::move(done)](const auto &prepared) {
-        // Cursor changes can re-enter project commands. Keep the command
+        // State changes can re-enter project commands. Keep the command
         // gate closed until the busy scope has completely unwound.
         endBusyWork();
         changingProject_ = false;
@@ -1226,25 +1209,19 @@ bool BackendContext::isSlicing() const
 
 bool BackendContext::isBusy() const
 {
-  // Any blocking operation in flight: slicing or mid-load.
-  return isSlicing() || (editorViewModel_ && editorViewModel_->loading());
+  return (sliceService_ && sliceService_->blocksEditing())
+      || (editorViewModel_ && editorViewModel_->loading());
 }
 
-// ── U4: central busy-cursor manager ──────────────────────────────────────────
-// Upstream marks long operations with wxBusyCursor / progress notifications
-// (Plater::on_action_arrange...); this codebase had no busy signal at all
-// (UX scan 2026-10-11 finding 4). One aggregate + one transition point here
-// cover all four long-operation families; EditorViewModel exposes the state
-// for its synchronous GUI-blocking runs (arrangement / export writes /
-// drag-drop file parse) because the cursor must be applied BEFORE the GUI
-// thread blocks -- a post-hoc state flip after the blocking call would never
-// be observed until the work is already done.
+// Background work gates project replacement but keeps navigation available.
+bool BackendContext::savingProject() const
+{
+  return m_hasPendingSaveBaseline && projectService_ && projectService_->isSaving();
+}
 
-/// U4: the long-operation aggregate. Any true term applies the busy cursor.
 bool BackendContext::guiBusyNow() const
 {
   return busyWorkDepth_ > 0
-      || isSlicing()
       || (editorViewModel_ && editorViewModel_->loading())
       || (editorViewModel_ && editorViewModel_->importing())
       || (editorViewModel_ && editorViewModel_->arranging())
@@ -1252,39 +1229,33 @@ bool BackendContext::guiBusyNow() const
       || (sliceService_ && sliceService_->exportBusy());
 }
 
-/// U4: apply/remove the override cursor exactly on an aggregate transition.
-/// All state drivers (worker signals, viewmodel stateChanged umbrellas, busy
-/// scopes) funnel through here, so success, failure, cancel and early-return
-/// paths all restore the cursor by construction.
 void BackendContext::updateGuiBusyCursor()
 {
-  const bool busy = guiBusyNow();
-  if (busy == guiBusyActive_)
+  const bool blocking = editorViewModel_ && editorViewModel_->importing();
+  if (blocking == overrideCursorActive_)
     return;
-  guiBusyActive_ = busy;
-  if (busy)
+  overrideCursorActive_ = blocking;
+  if (blocking)
     QGuiApplication::setOverrideCursor(Qt::BusyCursor);
   else
     QGuiApplication::restoreOverrideCursor();
-  emit stateChanged();
 }
 
 bool BackendContext::guiBusy() const
 {
-  return guiBusyActive_;
+  return guiBusyNow();
 }
 
 void BackendContext::beginBusyWork()
 {
-  ++busyWorkDepth_;
-  updateGuiBusyCursor();
+  if (++busyWorkDepth_ == 1)
+    emit stateChanged();
 }
 
 void BackendContext::endBusyWork()
 {
-  if (busyWorkDepth_ > 0)
-    --busyWorkDepth_;
-  updateGuiBusyCursor();
+  if (busyWorkDepth_ > 0 && --busyWorkDepth_ == 0)
+    emit stateChanged();
 }
 
 bool BackendContext::canImport() const
@@ -1295,7 +1266,7 @@ bool BackendContext::canImport() const
 
 bool BackendContext::canSlice() const
 {
-  return editorViewModel_ && editorViewModel_->canRequestSlice() && !isSlicing();
+  return editorViewModel_ && editorViewModel_->canRequestSlice();
 }
 
 bool BackendContext::canExport() const
@@ -1305,9 +1276,9 @@ bool BackendContext::canExport() const
 
 bool BackendContext::canSave() const
 {
-  // Mutating the project mid-slice is unsafe (CONTEXT safety decision).
-  // The service also rejects a second writer while the first is in flight.
-  return !isSlicing() && !isBusy()
+  // Project saves use the live model. G-code export separately requires a
+  // completed, current result and remains blocked during all slicing.
+  return !isBusy()
          && !(projectService_ && projectService_->isSaving());
 }
 
@@ -1353,7 +1324,7 @@ QString BackendContext::saveActionLabel() const
 
 QString BackendContext::saveActionHint() const
 {
-  return (isSlicing() || isBusy()) ? tr("busy") : QString{};
+  return isBusy() ? tr("busy") : QString{};
 }
 
 void BackendContext::setCurrentPage(int page)

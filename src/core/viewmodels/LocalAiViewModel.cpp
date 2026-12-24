@@ -15,8 +15,10 @@
 
 namespace OWzx {
 
-LocalAiViewModel::LocalAiViewModel(const QString &runner, QObject *parent, QString root, quint16 sharedPort)
-    : QObject(parent), runner_(runner), root_(std::move(root)), sharedPort_(sharedPort)
+LocalAiViewModel::LocalAiViewModel(const QString &runner, QObject *parent, QString root, quint16 sharedPort,
+                                     CadInstaller installCadJob)
+    : QObject(parent), runner_(runner), root_(std::move(root)), sharedPort_(sharedPort),
+      installCadJob_(installCadJob)
 {
   network_.setProxy(QNetworkProxy::NoProxy);
   connect(&worker_, &QFutureWatcherBase::progressValueChanged, this, &LocalAiViewModel::progressChanged);
@@ -25,14 +27,17 @@ LocalAiViewModel::LocalAiViewModel(const QString &runner, QObject *parent, QStri
   connect(&threeProbe_, &QFutureWatcherBase::finished, this, [this] {
     checkingThree_ = false;
     if (requestedEngine_ != "threejs") return;
+    const bool installed = std::exchange(verifyingInstall_, None) == Three;
     if (threeProbe_.result()) finishEngine({});
     else if (installingEngine_) finishEngine(tr("建模引擎未通过沙箱自检，请重新检测"));
     else offerEngine("threejs");
+    if (installed) emit changed();
   });
   connect(&cadProbe_, &QFutureWatcherBase::finished, this, [this] {
     checkingCad_ = false;
     cadReady_ = cadProbe_.result();
-    if (std::exchange(verifyingInstall_, false)) {
+    if (verifyingInstall_ == Cad) {
+      verifyingInstall_ = None;
       if (!cadReady_) state_ = State::CadFailed;
       else if (ready()) state_ = State::CadInstalled;
       else state_ = owned_ ? State::Partial : State::Missing;
@@ -148,7 +153,6 @@ void LocalAiViewModel::invalidate()
 {
   ++epoch_;
   probeTimedOut_ = false;
-  verifyingInstall_ = false;
   checking_ = false;
   if (probe_) {
     auto *old = probe_.data();
@@ -176,6 +180,7 @@ void LocalAiViewModel::select(const QString &name)
   auto next = LocalAi::find(name);
   if (model_.tag == next.tag) return;
   model_ = next;
+  verifyingInstall_ = None;
   invalidate();
   owned_ = false;
   if (engineDone_) {
@@ -335,7 +340,7 @@ void LocalAiViewModel::checkThree()
 void LocalAiViewModel::ensureEngine(const QString &engine, Ready done)
 {
   if (!engineInstallSupported()) { done({}); return; }
-  if (engineDone_ || busy() || checkingThree_ || verifyingInstall_) {
+  if (engineDone_ || busy() || checkingThree_) {
     done(tr("本地组件正在使用，请稍后重试"));
     return;
   }
@@ -399,7 +404,7 @@ void LocalAiViewModel::run(Operation op)
   if (op == Remove) worker_.setFuture(QtConcurrent::run(&LocalAi::remove, root_, model_));
   else if (op == Three) worker_.setFuture(QtConcurrent::run(&LocalAi::installThree, root_));
   else if (op == Reconstruction) worker_.setFuture(QtConcurrent::run(&LocalAi::installReconstruction, root_, reconstructionScripts()));
-  else if (op == Cad) worker_.setFuture(QtConcurrent::run(&LocalAi::installCad, root_));
+  else if (op == Cad) worker_.setFuture(QtConcurrent::run(installCadJob_, root_));
   else {
     LocalAi::Paths paths{root_};
     paths.ollama = LocalAi::executable(root_);
@@ -418,7 +423,17 @@ void LocalAiViewModel::installCad()
 }
 void LocalAiViewModel::cancel()
 {
-  if (canCancel()) worker_.cancel();
+  if (verifyingInstall_ != None) {
+    // A probe can finish later and update availability, but the waiting AI
+    // command must never resume after the user has cancelled it.
+    verifyingInstall_ = None;
+    state_ = State::Cancelled;
+    if (installingEngine_) finishEngine(status());
+    emit changed();
+  } else if (canCancel()) {
+    cancelRequested_ = true;
+    worker_.cancel();
+  }
 }
 void LocalAiViewModel::removeModel()
 {
@@ -435,10 +450,11 @@ void LocalAiViewModel::finished()
   const auto op = operation_;
   operation_ = None;
   if (child_.state() == QProcess::NotRunning) lock_.reset();
+  const bool canceled = std::exchange(cancelRequested_, false) || worker_.isCanceled();
   if (std::exchange(resetPending_, false)) { inspect(); return; }
   if (model_.valid()) owned_ = QDir(LocalAi::modelPath(root_, model_)).exists();
-  if (worker_.isCanceled() || !worker_.result().isEmpty()) {
-    if (worker_.isCanceled()) state_ = State::Cancelled;
+  if (canceled || !worker_.result().isEmpty()) {
+    if (canceled) state_ = State::Cancelled;
     else {
       state_ = State::Error;
       error_ = worker_.result();
@@ -448,6 +464,7 @@ void LocalAiViewModel::finished()
     return;
   }
   if (op == Three) {
+    verifyingInstall_ = op;
     checkThree();
     emit changed();
     return;
@@ -459,7 +476,7 @@ void LocalAiViewModel::finished()
     return;
   }
   if (op == Cad) {
-    verifyingInstall_ = true;
+    verifyingInstall_ = op;
     checkCad();
     emit changed();
   } else inspect();

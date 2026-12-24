@@ -32,11 +32,15 @@ CrealityAuthService::~CrealityAuthService() = default;
 
 void CrealityAuthService::setRegion(CrealityCloudConfig::Region region)
 {
+    if (region_ != region && loginInProgress_)
+        cancelLogin();
     region_ = region;
 }
 
 void CrealityAuthService::setChannel(CrealityCloudConfig::Channel channel)
 {
+    if (channel_ != channel && loginInProgress_)
+        cancelLogin();
     channel_ = channel;
 }
 
@@ -53,6 +57,9 @@ QString CrealityAuthService::loginUrl() const
 
 void CrealityAuthService::beginLogin()
 {
+    if (loginInProgress_)
+        return;
+    ++loginAttempt_;
     if (!callbackServer_->start(effectiveCallbackPort())) {
         // A second instance holding the port is the realistic failure; the
         // flow cannot proceed without the loopback capture.
@@ -64,17 +71,20 @@ void CrealityAuthService::beginLogin()
 
 void CrealityAuthService::cancelLogin()
 {
+    ++loginAttempt_;
     callbackServer_->stop();
     setLoginInProgress(false);
 }
 
 void CrealityAuthService::logout()
 {
+    cancelLogin();
     clearIdentity();
 }
 
 void CrealityAuthService::invalidate()
 {
+    cancelLogin();
     if (token_.isEmpty())
         return;
     token_.clear();
@@ -102,12 +112,18 @@ void CrealityAuthService::exchangeCode(const QString &code)
                                  ? CrealityCloudConfig::oauthTokenUrl(region_, channel_)
                                  : tokenUrlOverride_;
     http_->postJson(tokenUrl, headers, body,
-                    [this](const CloudHttpClient::HttpResponse &response) {
-                        if (!response.ok) {
-                            emit loginFailed(response.errorCategory == QStringLiteral("timeout")
-                                                 ? tr("登录超时，请重试")
-                                                 : tr("网络错误：%1").arg(response.errorString));
+                    [this, attempt = loginAttempt_](const CloudHttpClient::HttpResponse &response) {
+                        if (attempt != loginAttempt_ || !loginInProgress_)
+                            return;
+                        const auto fail = [this, attempt](const QString &message) {
                             setLoginInProgress(false);
+                            if (attempt == loginAttempt_)
+                                emit loginFailed(message);
+                        };
+                        if (!response.ok) {
+                            fail(response.errorCategory == QStringLiteral("timeout")
+                                     ? tr("登录超时，请重试")
+                                     : tr("网络错误：%1").arg(response.errorString));
                             return;
                         }
                         const QJsonDocument doc = QJsonDocument::fromJson(response.body);
@@ -117,30 +133,30 @@ void CrealityAuthService::exchangeCode(const QString &code)
                         // r["userId"] = data_node["userId"]); a top-level userId is
                         // accepted as a defensive fallback.
                         if (root.value(QStringLiteral("code")).toInt() != 0) {
-                            emit loginFailed(tr("登录被拒绝（code=%1）")
-                                                 .arg(root.value(QStringLiteral("code")).toInt()));
-                            setLoginInProgress(false);
+                            fail(tr("登录被拒绝（code=%1）")
+                                     .arg(root.value(QStringLiteral("code")).toInt()));
                             return;
                         }
                         const QJsonObject result =
                             root.value(QStringLiteral("result")).toObject();
-                        token_ = result.value(QStringLiteral("token")).toString();
+                        const auto token = result.value(QStringLiteral("token")).toString();
+                        if (token.isEmpty()) {
+                            fail(tr("登录响应缺少 token"));
+                            return;
+                        }
+                        token_ = token;
                         userId_ = result.value(QStringLiteral("userId")).toString(
                             root.value(QStringLiteral("userId")).toString());
                         const QJsonObject userInfo =
                             result.value(QStringLiteral("user_info")).toObject();
                         nickname_ = userInfo.value(QStringLiteral("nickName")).toString();
                         avatar_ = userInfo.value(QStringLiteral("avatar")).toString();
-                        if (token_.isEmpty()) {
-                            emit loginFailed(tr("登录响应缺少 token"));
-                            setLoginInProgress(false);
-                            return;
-                        }
                         persistIdentity();
                         callbackServer_->stop();
                         setLoginInProgress(false);
                         emit identityChanged();
-                        emit loginSucceeded();
+                        if (attempt == loginAttempt_)
+                            emit loginSucceeded();
                     });
 }
 

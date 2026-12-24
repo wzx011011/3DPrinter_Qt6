@@ -6,7 +6,7 @@
 // upstream 0.5 alpha, GCodeViewer.cpp:2330-2337).
 
 layout(location = 0) in vec4 vColor;    // unused here
-layout(location = 1) in vec3 vWorldPos; // unused here
+layout(location = 1) centroid in vec3 vWorldPos; // unused here
 layout(location = 2) in vec4 vTint;
 
 layout(location = 0) out vec4 fragColor;

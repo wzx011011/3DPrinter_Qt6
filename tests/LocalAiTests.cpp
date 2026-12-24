@@ -25,6 +25,7 @@ private slots:
   void localRequests();
   void localTools();
   void engineConsent();
+  void cancelEngineVerification();
   void structuredOutput();
   void ranges_data();
   void ranges();
@@ -300,6 +301,35 @@ void LocalAiTests::engineConsent()
   QVERIFY(!error.isEmpty());
   QVERIFY(local.pendingEngine().isEmpty());
   QVERIFY(QDir(dir.path()).isEmpty());
+}
+
+void LocalAiTests::cancelEngineVerification()
+{
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  // No network or package installation. Use the production asynchronous
+  // completion and sandbox probe with an intentionally missing runner.
+  LocalAiViewModel local({}, nullptr, dir.path(), 0,
+                         [](LocalAi::Job &job, const QString &) { job.addResult(QString()); });
+  if (!local.engineInstallSupported()) return;
+  QStringList results;
+  local.ensureEngine("build123d", [&](const QString &error) { results.append(error); });
+  QTRY_COMPARE(local.pendingEngine(), "build123d");
+  bool canceledDuringProbe = false;
+  connect(&local, &LocalAiViewModel::cadChanged, &local, [&] {
+    if (!local.installingEngine() || !local.checkingCad()) return;
+    const bool cancellable = local.busy() && local.canCancel();
+    local.answerEngine(false);
+    canceledDuringProbe = cancellable && !local.installingEngine() && results.size() == 1;
+  });
+  local.answerEngine(true);
+  QTRY_COMPARE(results.size(), 1);
+  QTRY_VERIFY(!local.checkingCad());
+  QVERIFY(canceledDuringProbe);
+  QCOMPARE(results.size(), 1);
+  QCOMPARE(results.first(), LocalAiViewModel::tr("操作已取消"));
+  QVERIFY(local.pendingEngine().isEmpty());
+  QVERIFY(!local.busy());
 }
 
 void LocalAiTests::structuredOutput()

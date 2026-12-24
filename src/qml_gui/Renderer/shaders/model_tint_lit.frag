@@ -1,4 +1,6 @@
 #version 440
+#extension GL_GOOGLE_include_directive : require
+#include "scene_lighting.glsl"
 
 // O1 (TINT) batch 3A: lit translucent ghost-shell fragment stage for the
 // legacy (non-chunked) preview ghost path. Upstream render_shells draws the
@@ -11,7 +13,7 @@
 // model_instanced.frag.
 
 layout(location = 0) in vec4 vColor;    // unused here
-layout(location = 1) in vec3 vWorldPos;
+layout(location = 1) centroid in vec3 vWorldPos;
 layout(location = 2) in vec4 vTint;
 
 layout(std140, binding = 0) uniform CameraBlock
@@ -38,16 +40,10 @@ const vec3 FILL_COLOR = vec3(0.86, 0.92, 1.00) * 0.28;
 
 void main()
 {
-  vec3 flatWorldN = cross(dFdx(vWorldPos), dFdy(vWorldPos));
-  float nLen = length(flatWorldN);
-  vec3 worldN = (nLen > 0.00001) ? (flatWorldN / nLen) : vec3(0.0, 1.0, 0.0);
   vec3 eyePos = (view * vec4(vWorldPos, 1.0)).xyz;
-  vec3 V = normalize(-eyePos);
-  vec3 N = normalize(mat3(view) * worldN);
-  if (dot(N, V) < 0.0) {
-    N = -N;
-    worldN = -worldN;
-  }
+  vec3 V = eyeViewDirection(mvp, eyePos);
+  vec3 worldN = visibleSurfaceNormal(vWorldPos, V * mat3(view));
+  vec3 N = mat3(view) * worldN;
 
   vec3 color = vTint.rgb;
   float hemi = clamp(worldN.y * 0.5 + 0.5, 0.0, 1.0);

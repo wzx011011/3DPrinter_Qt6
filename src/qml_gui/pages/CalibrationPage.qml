@@ -1027,6 +1027,11 @@ Item {
                                                         cxStyle: CxButton.Style.Primary
                                                         enabled: root.resultReady
                                                                  && root.calibrationVm.filamentPresetSaveSupported
+                                                        toolTipText: !root.resultReady
+                                                                     ? qsTr("完成校准并确认结果后可保存到预设")
+                                                                     : (!root.calibrationVm.filamentPresetSaveSupported
+                                                                        ? qsTr("当前校准模式或预设不支持直接写入耗材预设")
+                                                                        : "")
                                                         onClicked: {
                                                             var ok = root.calibrationVm.saveCalibrationResultToPreset(root.paResult && enableSavedPa.checked)
                                                             if (ok)
@@ -1041,6 +1046,9 @@ Item {
                                                         text: qsTr("保存到历史")
                                                         cxStyle: CxButton.Style.Secondary
                                                         enabled: root.resultReady
+                                                        toolTipText: !root.resultReady
+                                                                     ? qsTr("完成校准并确认结果后可保存到历史")
+                                                                     : ""
                                                         onClicked: {
                                                             if (!root.calibrationVm.saveCalibrationResult())
                                                                 Backend.postError(historyDlg.writeError, Backend.notiError)

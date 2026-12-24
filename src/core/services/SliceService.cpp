@@ -7,6 +7,7 @@
 #include <libslic3r/Print.hpp>
 #include <libslic3r/PrintConfig.hpp>
 #include <libslic3r/Utils.hpp>
+#include <tbb/task_arena.h>
 
 #include "SliceService.h"
 #include "SliceDataCache.h"
@@ -257,7 +258,8 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
 
     auto notify = [&](const char *stepKey, int progress, const QString &label) {
       stepRecorder->record(QString::fromLatin1(stepKey), label, progress);
-      emitThrottledProgress(progress, label);
+      // Preparation precedes the first engine milestone (mesh slicing at 5%).
+      emitThrottledProgress(qBound(1, progress / 6, 4), label);
     };
 
     if (job.persistentSlot && !job.persistentSlot->print)
@@ -320,7 +322,10 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
         return;
       }
       const int p = qBound(0, st.percent, 100);
-      const QString label = st.text.empty() ? QObject::tr("Slicing") : QString::fromStdString(st.text);
+      // Layer numbers change at engine speed. The panel reports the stage.
+      const QString label = st.text.empty() ? QObject::tr("Slicing")
+          : st.text.rfind("Generating G-code", 0) == 0 ? QObject::tr("Generating G-code")
+          : QCoreApplication::translate("SlicerEngine", st.text.c_str());
       emitThrottledProgress(p, label);
     };
     notify("param_apply", 18, QObject::tr("Applying slice parameters"));
@@ -569,6 +574,7 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
       return out;
 
     if (!processorResult->moves.empty()) {
+      emitThrottledProgress(95, QObject::tr("Preparing preview"));
       // Same resolved config the slice ran with -> printable_height for the
       // upstream contained_in_bed toolpath check (BuildVolume::all_paths_inside).
       double printableHeightMm = 0.0;
@@ -621,12 +627,21 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
 struct SliceService::SliceRequest
 {
   quint64 generation = 0;
+  Origin origin = Origin::Manual;
   bool batch = false;
   bool cancelled = false;
   /// Calibration multi-plate run (startCalibrationPlates): the sweep is one
   /// unit - a failed or cancelled run leaves no per-plate results behind.
   bool calibrationPlates = false;
   int remaining = 0;
+  // Only the GUI thread updates these records, keyed by stable print identity.
+  struct PlateProgress {
+    int percent = 0;
+    QString stage;
+    bool settled = false;
+  };
+  QMap<int, PlateProgress> progress;
+  int reused = 0;
   QString firstError;
   QHash<int, std::shared_ptr<PlateCancellation>> plates;
   std::map<int, OWzx::SlicePlateJobOutput> pendingCalibrationResults;
@@ -702,7 +717,52 @@ qint64 SliceService::persistentSliceRebuildCount() const { return persistentSlic
 
 int SliceService::progress() const { return progress_; }
 bool SliceService::slicing() const { return bool(activeRequest_); }
-bool SliceService::canSwitchPlate() const { return !slicing(); }
+bool SliceService::canSwitchPlate() const { return !blocksEditing(); }
+
+bool SliceService::automaticSlice() const
+{
+  return automaticGeneration_ != 0
+      && automaticGeneration_ == (activeRequest_ ? activeRequest_->generation : sliceGeneration_);
+}
+
+bool SliceService::canAdoptAutomaticSlice(int plateIndex) const
+{
+  if (!activeRequest_ || !automaticSlice() || activeRequest_->generation != sliceGeneration_)
+    return false;
+  const auto token = activeRequest_->plates.value(resultKeyForPlateIndex(plateIndex));
+  return token && !token->cancelled.load();
+}
+
+bool SliceService::adoptAutomaticSlice(int plateIndex)
+{
+  if (!canAdoptAutomaticSlice(plateIndex))
+    return false;
+  automaticGeneration_ = 0;
+  emit sliceAdopted();
+  emit progressChanged();
+  return true;
+}
+
+bool SliceService::detachAutomaticSlice()
+{
+  if (!activeRequest_ || !automaticSlice())
+    return false;
+  activeRequest_->cancel();
+  activeRequest_.reset();
+  automaticGeneration_ = 0;
+  if (!exportActive_) {
+    sliceState_ = activeResult() ? State::Completed : State::Idle;
+    progress_ = activeResult() ? 100 : 0;
+    statusLabel_ = activeResult()
+        ? QObject::tr("Slice complete")
+        : QStringLiteral("Waiting to slice");
+  }
+  emit slicingChanged();
+  emit progressChanged();
+  emit stateChanged();
+  emit sliceStateChanged();
+  return true;
+}
 
 void SliceService::setDomainResultValid(int plateIndex, bool valid)
 {
@@ -856,9 +916,11 @@ void SliceService::resetResults(bool preservePrints)
 
   setActiveResultKey(-1);
   lastProfileKey_ = -1;
-  progress_ = 0;
-  sliceState_ = State::Idle;
-  statusLabel_ = QStringLiteral("Waiting to slice");
+  if (!exportActive_) {
+    progress_ = 0;
+    sliceState_ = State::Idle;
+    statusLabel_ = QStringLiteral("Waiting to slice");
+  }
   lastSliceOutcome_ = {};
   plateResults_.clear();
   previewCache_.clear();
@@ -942,9 +1004,12 @@ void SliceService::startSlice(const QString &projectName)
   startCurrentPlate({});
 }
 
-void SliceService::startCurrentPlate(const OWzx::CalibrationMaterial &material)
+void SliceService::startCurrentPlate(const OWzx::CalibrationMaterial &material, Origin origin)
 {
-  if (slicing() || exportActive_) {
+  if (origin == Origin::Automatic && (slicing() || exportActive_ || calibrationArmed()))
+    return;
+  const bool supersedeAutomatic = (origin == Origin::Manual && slicing() && automaticSlice());
+  if ((slicing() && !supersedeAutomatic) || exportActive_) {
     // A rejected dispatch must not arm the next ordinary slice.
     calibConfig_ = {};
     return;
@@ -956,7 +1021,9 @@ void SliceService::startCurrentPlate(const OWzx::CalibrationMaterial &material)
     failSliceStart(QStringLiteral("Current plate is outside the printable area"));
     return;
   }
-  startSliceJobs({projectService_->currentPlateIndex()}, false, material);
+  if (supersedeAutomatic && activeRequest_)
+    activeRequest_->cancel();
+  startSliceJobs({projectService_->currentPlateIndex()}, false, material, false, {}, origin);
 }
 
 void SliceService::startCalibrationPlates(const QList<int> &plateIndices,
@@ -1094,7 +1161,8 @@ void SliceService::startSlicePlate(int plateIndex)
 
 bool SliceService::startSliceAllPlates(const QList<int> &plateIndices)
 {
-  if (slicing() || exportActive_ || !projectService_)
+  const bool supersedeAutomatic = slicing() && automaticSlice();
+  if ((slicing() && !supersedeAutomatic) || exportActive_ || !projectService_)
     return false;
   if (preSliceHook_)
     preSliceHook_();
@@ -1114,21 +1182,76 @@ bool SliceService::startSliceAllPlates(const QList<int> &plateIndices)
   if (uniquePlates.isEmpty())
     return false;
   if (pendingPlates.isEmpty()) {
+    if (supersedeAutomatic)
+      detachAutomaticSlice();
     const int current = projectService_->currentPlateIndex();
+    const int targetPlate = hasPlateResult(current) ? current : uniquePlates.first();
     int succeeded = int(uniquePlates.size());
-    if (resultPlateIndex() != current) {
+    if (resultPlateIndex() != targetPlate) {
       const quint64 generation = sliceGeneration_;
-      activatePlateResult(current);
+      activatePlateResult(targetPlate);
       if (generation != sliceGeneration_)
         return false;
       succeeded = int(std::count_if(uniquePlates.cbegin(), uniquePlates.cend(),
                                     [this](int index) { return hasPlateResult(index); }));
     }
+    // A manual cache hit publishes synchronously, bypassing beginSlice.
+    automaticGeneration_ = 0;
     emit sliceAllCompleted(succeeded, int(uniquePlates.size()) - succeeded);
     return true;
   }
-  startSliceJobs(pendingPlates, true);
+  if (supersedeAutomatic && pendingPlates.size() == 1
+      && canAdoptAutomaticSlice(pendingPlates.first())) {
+    activeRequest_->batch = true;
+    activeRequest_->reused = int(uniquePlates.size() - 1);
+    automaticGeneration_ = 0;
+    emit sliceAdopted();
+    publishSliceProgress(activeRequest_);
+    return true;
+  }
+  if (supersedeAutomatic && activeRequest_)
+    activeRequest_->cancel();
+  startSliceJobs(pendingPlates, true, {}, false, {}, Origin::Manual,
+                 int(uniquePlates.size() - pendingPlates.size()));
   return slicing();
+}
+
+QVariantMap SliceService::sliceActivity() const
+{
+  const auto &request = activeRequest_;
+  if (!request || request->generation != sliceGeneration_)
+    return {};
+
+  QVariantList rows;
+  QVariantMap percentages;
+  for (auto it = request->progress.cbegin(); it != request->progress.cend(); ++it) {
+    if (it->settled || request->plates.value(it.key())->cancelled.load())
+      continue;
+    const int index = plateIndexForResultKey(it.key());
+    if (index < 0)
+      continue;
+    rows.append(QVariantMap{{"index", index}, {"percent", it->percent}, {"stage", it->stage}});
+    percentages.insert(QString::number(index), it->percent);
+  }
+  const int total = request->reused + int(request->plates.size());
+  return {{"total", total}, {"processed", total - request->remaining},
+          {"automatic", automaticSlice()}, {"cancelling", request->cancelled},
+          {"rows", rows}, {"percentages", percentages}};
+}
+
+void SliceService::publishSliceProgress(const std::shared_ptr<SliceRequest> &request)
+{
+  if (activeRequest_ != request || request->generation != sliceGeneration_ || request->cancelled)
+    return;
+  const int total = request->reused + int(request->plates.size());
+  int sum = (total - request->remaining) * 100;
+  for (const auto &plate : std::as_const(request->progress))
+    if (!plate.settled)
+      sum += plate.percent;
+  progress_ = qMin(99, sum / total);
+  emit progressChanged();
+  if (activeRequest_ == request && request->generation == sliceGeneration_ && !request->cancelled)
+    emit progressUpdated(progress_, statusLabel_);
 }
 
 void SliceService::beginSlice(const std::shared_ptr<SliceRequest> &request, const QString &label)
@@ -1137,6 +1260,7 @@ void SliceService::beginSlice(const std::shared_ptr<SliceRequest> &request, cons
   // Install every cancellation before the first signal. A direct slot can
   // edit a plate even while the GUI is announcing the start of a batch.
   request->generation = ++sliceGeneration_;
+  automaticGeneration_ = request->origin == Origin::Automatic ? request->generation : 0;
   request->remaining = int(request->plates.size());
   activeRequest_ = request;
   sliceFutures_.removeIf([](const QFuture<void> &future) { return future.isFinished(); });
@@ -1148,7 +1272,7 @@ void SliceService::beginSlice(const std::shared_ptr<SliceRequest> &request, cons
   }
   setActiveResultKey(-1);
   sliceState_ = State::Slicing;
-  progress_ = 0;
+  progress_ = request->reused * 100 / (request->remaining + request->reused);
   statusLabel_ = label;
   emit slicingChanged();
   if (sliceGeneration_ != request->generation)
@@ -1164,7 +1288,7 @@ void SliceService::beginSlice(const std::shared_ptr<SliceRequest> &request, cons
 void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
                                   const OWzx::CalibrationMaterial &material,
                                   bool keepCalibParams,
-                                  const OWzx::PaPatternPlan &patternPlan)
+                                  const OWzx::PaPatternPlan &patternPlan, Origin origin, int reusedPlates)
 {
   const QString sourcePath = projectService_->sourceFilePath();
   // In-memory primitives have no source file. Plate readiness and the
@@ -1176,6 +1300,8 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
   reconcilePersistentSlices();
   const auto request = std::make_shared<SliceRequest>();
   request->batch = batch;
+  request->origin = origin;
+  request->reused = reusedPlates;
   const QStringList plateNames = projectService_->plateNames();
   // Slice-All strips one-shot calibration params; the calibration multi-plate
   // dispatch (startCalibrationPlates) keeps them for every job.
@@ -1301,13 +1427,12 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
                             : QStringLiteral("Preparing slice"));
 
   const auto nextIdx = std::make_shared<std::atomic_int>(0);
-  const auto completed = std::make_shared<std::atomic_int>(0);
   const QPointer<SliceService> receiver(this);
   const int workerCount = std::min(total, 2);
 
   for (int w = 0; w < workerCount; ++w) {
     sliceFutures_.append(QtConcurrent::run(
-        [receiver, jobs, nextIdx, completed, total, request, outcomePromise]() {
+        [receiver, jobs, nextIdx, total, request, outcomePromise]() {
           for (;;) {
             const int idx = nextIdx->fetch_add(1, std::memory_order_relaxed);
             if (idx >= total)
@@ -1321,19 +1446,26 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
             // no throttler state is involved), so the GUI thread always sees
             // a stable value and the cancellation/generation filters stay
             // exactly as before.
-            auto progressCb = [receiver, completed, total, request, token](int p, const QString &label) {
+            auto progressCb = [receiver, request, token, key = job.targetResultKey](int p, const QString &label) {
               if (!receiver || token->cancelled.load())
                 return;
-              const int done = completed->load(std::memory_order_relaxed);
-              const int percent = total == 1 ? p : qBound(0, (done * 100 + p) / total, 99);
-              QMetaObject::invokeMethod(receiver, [receiver, request, token, percent, label]() {
+              QMetaObject::invokeMethod(receiver, [receiver, request, token, key, p, label]() {
                 if (!receiver || receiver->activeRequest_ != request || token->cancelled.load())
                   return;
-                receiver->progress_ = percent;
+                auto &plate = request->progress[key];
+                if (plate.settled)
+                  return;
+                // Engine stages may restart their percentage. Reserve 100 for
+                // accepted completion, including the preview and G-code.
+                const int percent = qBound(plate.percent, p, 99);
+                // Preserve stage transitions even on fast CLI jobs. The
+                // worker already throttles repeated ticks for each stage.
+                if (plate.percent == percent && plate.stage == label)
+                  return;
+                plate.percent = percent;
+                plate.stage = label;
                 receiver->statusLabel_ = label;
-                emit receiver->progressChanged();
-                if (receiver && receiver->activeRequest_ == request && !token->cancelled.load())
-                  emit receiver->progressUpdated(percent, label);
+                receiver->publishSliceProgress(request);
               }, Qt::QueuedConnection);
             };
             auto warningCb = [receiver, request, token](const QString &message, bool serious) {
@@ -1345,9 +1477,18 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
               }, Qt::QueuedConnection);
             };
 
-            auto out = std::make_shared<OWzx::SlicePlateJobOutput>(
-                executePlateSliceJob(job, progressCb, warningCb));
-            completed->fetch_add(1, std::memory_order_relaxed);
+            const auto runJob = [&] {
+              return std::make_shared<OWzx::SlicePlateJobOutput>(
+                  executePlateSliceJob(job, progressCb, warningCb));
+            };
+            // Restrict only this speculative job's TBB arena, never the process-wide pool.
+            std::shared_ptr<OWzx::SlicePlateJobOutput> out;
+            if (request->origin == Origin::Automatic) {
+              tbb::task_arena arena(std::max(1, QThread::idealThreadCount() / 2));
+              out = arena.execute(runJob);
+            } else {
+              out = runJob();
+            }
             if (outcomePromise) {
               SliceOutcome outcome;
               outcome.cancelled = token->cancelled.load();
@@ -1459,8 +1600,11 @@ void SliceService::completePlate(const std::shared_ptr<SliceRequest> &request,
     publishSuccess();
   }
 
-  if (--request->remaining > 0)
+  request->progress[key].settled = true;
+  if (--request->remaining > 0) {
+    publishSliceProgress(request);
     return;
+  }
   activeRequest_.reset();
   if (!currentRequest()) {
     // resetResults already cleared the project. Only release the busy gate.
@@ -1642,6 +1786,7 @@ void SliceService::setPreviewCacheMaxEntries(int count)
 
 void SliceService::cancelSlice()
 {
+  emit sliceCancelRequested();
   if (!activeRequest_ || activeRequest_->generation != sliceGeneration_)
     return;
 
@@ -2026,16 +2171,9 @@ bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, 
   emit exportStarted(statusLabel_);
 
   exportAllFuture_ = QtConcurrent::run([receiver, cancelFlag, jobs, generation]() {
-    const auto onOverallProgress = [receiver](int overall) {
-      if (!receiver)
-        return;
-      QMetaObject::invokeMethod(receiver, [receiver, overall]() {
-        if (!receiver)
-          return;
-        receiver->progress_ = overall;
-        emit receiver->progressChanged();
-        emit receiver->progressUpdated(overall, receiver->statusLabel_);
-      }, Qt::QueuedConnection);
+    const auto onOverallProgress = [receiver, generation](int overall) {
+      if (receiver)
+        receiver->queueExportProgress(generation, overall);
     };
 
     const OWzx::GCodeBatchExportOutcome batch =
@@ -2135,26 +2273,13 @@ bool SliceService::exportSourceToPath(int plateIndex, const QString &targetPath,
 
   exportCopyFuture_ = QtConcurrent::run([receiver, cancelFlag, job, generation, plateIndex, checks,
                                          done = std::move(done)]() {
-    const auto onProgress = [receiver](int percent) {
-      if (!receiver)
-        return;
-      QMetaObject::invokeMethod(receiver, [receiver, percent]() {
-        if (!receiver)
-          return;
-        receiver->progress_ = percent;
-        emit receiver->progressChanged();
-        emit receiver->progressUpdated(percent, receiver->statusLabel_);
-      }, Qt::QueuedConnection);
-    };
-
-    const auto onScripts = [receiver]() {
+    const auto onProgress = [receiver, generation](int percent) {
       if (receiver)
-        QMetaObject::invokeMethod(receiver, [receiver]() {
-          if (!receiver)
-            return;
-          receiver->statusLabel_ = QObject::tr("Running post-processing scripts");
-          emit receiver->progressUpdated(receiver->progress_, receiver->statusLabel_);
-        }, Qt::QueuedConnection);
+        receiver->queueExportProgress(generation, percent);
+    };
+    const auto onScripts = [receiver, generation]() {
+      if (receiver)
+        receiver->queueExportProgress(generation, 50, QObject::tr("Running post-processing scripts"));
     };
     const auto outcome = OWzx::GCodeExportService::copyGcodeChunked(
         job, job.sourceVersion.size, cancelFlag, onProgress, onScripts);
@@ -2186,12 +2311,30 @@ bool SliceService::exportSourceToPath(int plateIndex, const QString &targetPath,
   return true;
 }
 
+void SliceService::queueExportProgress(quint64 generation, int percent, const QString &stage)
+{
+  QMetaObject::invokeMethod(this, [this, generation, percent, stage] {
+    if (!exportActive_ || generation != exportGeneration_ || exportCancelling())
+      return;
+    const int next = qMax(progress_, qMin(percent, 99));
+    if (next == progress_ && (stage.isEmpty() || stage == statusLabel_))
+      return;
+    progress_ = next;
+    if (!stage.isEmpty())
+      statusLabel_ = stage;
+    emit progressChanged();
+    if (generation == exportGeneration_ && exportActive_ && !exportCancelling())
+      emit progressUpdated(progress_, statusLabel_);
+  }, Qt::QueuedConnection);
+}
+
 void SliceService::cancelExport()
 {
   if (!exportActive_ || !activeExportCancelFlag_)
     return;
 
-  activeExportCancelFlag_->store(true);
+  if (activeExportCancelFlag_->exchange(true))
+    return;
   statusLabel_ = QObject::tr("Cancelling G-code export");
   emit progressChanged();
   emit stateChanged();
@@ -2284,10 +2427,12 @@ bool SliceService::activatePlateResult(int plateIndex)
     if (activeResult())
     {
       setActiveResultKey(-1);
-      sliceState_ = State::Idle;
-      progress_ = 0;
-      statusLabel_ = QStringLiteral("Waiting to slice");
-      emit progressChanged();
+      if (!exportActive_) {
+        sliceState_ = State::Idle;
+        progress_ = 0;
+        statusLabel_ = QStringLiteral("Waiting to slice");
+        emit progressChanged();
+      }
       emit resultChanged();
       emit sliceResultCleared();
       emit stateChanged();
@@ -2298,14 +2443,18 @@ bool SliceService::activatePlateResult(int plateIndex)
   }
 
   setActiveResultKey(resultKeyForPlateIndex(plateIndex));
-  sliceState_ = State::Completed;
-  progress_ = 100;
-  statusLabel_ = activeResult()->source == int(ResultSource::PreviousGCode)
-      ? QObject::tr("Existing G-code reuse complete")
-      : QObject::tr("Slice complete");
+  // Activating a cached preview must not finish the independent file copy.
+  if (!exportActive_) {
+    sliceState_ = State::Completed;
+    progress_ = 100;
+    statusLabel_ = activeResult()->source == int(ResultSource::PreviousGCode)
+        ? QObject::tr("Existing G-code reuse complete")
+        : QObject::tr("Slice complete");
+  }
 
   publishPlateArtifacts();
-  emit progressChanged();
+  if (!exportActive_)
+    emit progressChanged();
   emit resultChanged();
   emit stateChanged();
   emit sliceStateChanged();
@@ -2395,7 +2544,7 @@ void SliceService::invalidatePlateKey(int key)
     setDomainResultValid(plateIndex, false);
   const bool removed = plateResults_.remove(key);
   const bool clearedOutput = removed && activeResultKey_ == key;
-  const bool resetProgress = clearedOutput && !slicing();
+  const bool resetProgress = clearedOutput && !slicing() && !exportActive_;
   if (clearedOutput) {
     setActiveResultKey(-1);
     if (resetProgress) {

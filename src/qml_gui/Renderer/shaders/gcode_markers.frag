@@ -7,9 +7,9 @@
 // retract / unretract / seam / tool-change diamonds carry.
 
 layout(location = 0) in vec4 vColor;
-layout(location = 1) in vec3 vWorldNormal;
-layout(location = 2) in vec3 vEyeNormal;
-layout(location = 3) in vec3 vEyePos;
+layout(location = 1) flat in float vDiameter;
+layout(location = 2) centroid in vec3 vEyeNormal;
+layout(location = 3) centroid in vec3 vEyePos;
 
 layout(location = 0) out vec4 fragColor;
 
@@ -24,6 +24,9 @@ const float INTENSITY_EMISSION = 0.25;
 
 void main()
 {
+  // Subpixel diamonds retain coverage and kind color without sampling a
+  // different bright or dark facet at each camera position.
+  float detail = smoothstep(2.0, 5.0, vDiameter * gl_FragCoord.w);
   vec3 eyeN = vEyeNormal;
   float nLen = length(eyeN);
   eyeN = (nLen > 0.00001) ? eyeN / nLen : vec3(0.0, 0.0, 1.0);
@@ -38,5 +41,5 @@ void main()
 
   float intensity = INTENSITY_AMBIENT + topDiffuse + frontDiffuse + topSpecular
       + INTENSITY_EMISSION;
-  fragColor = vec4(vColor.rgb * intensity, 1.0);
+  fragColor = vec4(vColor.rgb * mix(0.85, intensity, detail), 1.0);
 }

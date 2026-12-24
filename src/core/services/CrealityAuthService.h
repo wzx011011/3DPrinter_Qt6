@@ -110,5 +110,6 @@ private:
   QString userId_;
   QString nickname_;
   QString avatar_;
+  quint64 loginAttempt_ = 0;
   bool loginInProgress_ = false;
 };

@@ -175,8 +175,10 @@ class EditorViewModel final : public QObject, public OWzx::ICadStagingHost
   Q_PROPERTY(float variableLayerHeightQuality READ variableLayerHeightQuality WRITE setVariableLayerHeightQuality NOTIFY variableLayerHeightChanged)
   Q_PROPERTY(int variableLayerHeightSmoothRadius READ variableLayerHeightSmoothRadius WRITE setVariableLayerHeightSmoothRadius NOTIFY variableLayerHeightChanged)
   Q_PROPERTY(double variableLayerHeightHoverZ READ variableLayerHeightHoverZ NOTIFY variableLayerHeightHoverChanged)
-  Q_PROPERTY(QString statusText READ statusText NOTIFY workspaceStatusChanged)
-  Q_PROPERTY(int loadProgress READ loadProgress NOTIFY busyStateChanged)
+  Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
+  Q_PROPERTY(int loadProgress READ loadProgress NOTIFY loadProgressChanged)
+  Q_PROPERTY(QString loadStage READ loadStage NOTIFY loadStageChanged)
+  Q_PROPERTY(int arrangeProgress READ arrangeProgress NOTIFY arrangeProgressChanged)
   Q_PROPERTY(bool loading READ loading NOTIFY busyStateChanged)
   /// U4: true while the synchronous drag-drop file parse (addFilesToCurrentPlate
   /// -> Slic3r::Model::read_from_file) blocks the GUI thread. BackendContext's
@@ -186,17 +188,8 @@ class EditorViewModel final : public QObject, public OWzx::ICadStagingHost
   /// stateChanged umbrella like every other property here (no new signal
   /// channel; S1 signal-cluster split will carry it along).
   Q_PROPERTY(bool importing READ importing NOTIFY busyStateChanged)
-  /// U4: true while the synchronous arrangement (arrangeAllObjects /
-  /// arrangePlate) blocks the GUI thread inside Slic3r::arrangement. Same
-  /// mechanism and pairing guarantee as importing: set immediately before the
-  /// blocking run, reset immediately after, so every path (success, no-op,
-  /// failure) releases the busy cursor.
+  /// Background activity remains interactive during placement and mesh writes.
   Q_PROPERTY(bool arranging READ arranging NOTIFY busyStateChanged)
-  /// U4: true while an export write is in flight. Since U13 the model export
-  /// (exportModel) runs on a worker — this flag spans dispatch → completion
-  /// signal; requestExportGcode3mf still sets it around its inline project
-  /// 3mf write. The async G-code export worker state is
-  /// SliceService::exportBusy.
   Q_PROPERTY(bool exporting READ exporting NOTIFY busyStateChanged)
   Q_PROPERTY(bool showAllObjects READ showAllObjects NOTIFY selectionChanged)
   Q_PROPERTY(int objectOrganizeMode READ objectOrganizeMode NOTIFY selectionChanged)
@@ -433,6 +426,9 @@ public:
   Q_INVOKABLE void clearAssembleHiddenVolumes();
   QString statusText() const;
   int loadProgress() const;
+  QString loadStage() const { return m_loadStage; }
+  int arrangeProgress() const;
+  Q_INVOKABLE void cancelLoad();
   bool loading() const;
   /// U4: synchronous GUI-blocking operation states (see the Q_PROPERTYs).
   //@{
@@ -2224,7 +2220,7 @@ public:
   Q_INVOKABLE void exportSelectedAsStl();
 
   // Slice-progress bridge (delegates to SliceService)
-  Q_PROPERTY(QString sliceStatusLabel READ sliceStatusLabel NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(QString sliceStatusLabel READ sliceStatusLabel NOTIFY sliceProgressChanged)
   Q_PROPERTY(QString sliceEstimatedTime READ sliceEstimatedTime NOTIFY sliceReadinessChanged)
   Q_PROPERTY(QString sliceOutputPath READ sliceOutputPath NOTIFY sliceReadinessChanged)
   Q_PROPERTY(QString sliceResultWeight READ sliceResultWeight NOTIFY sliceReadinessChanged)
@@ -2689,7 +2685,9 @@ public:
   Q_INVOKABLE void requestSlice();
   // An explicit tool request may reslice a fresh plate. The Prepare button
   // continues to require a missing or stale result.
-  bool requestPlateSlice(int plateIndex, bool force);
+  bool requestPlateSlice(int plateIndex, bool force, bool automatic = false);
+  bool sliceInteractionActive() const;
+  bool autoSliceBlocked() const;
   Q_INVOKABLE bool requestSliceAll();
   // v2.4 IO: 项目保存/导出转发（EditorVM 持有 projectService_）
   Q_INVOKABLE bool saveProjectAs(const QString &filePath) const;
@@ -3094,8 +3092,15 @@ signals:
   /// per-percent updates do NOT ride plateChanged (which rebuilds the rail's
   /// thumbnail model).
   void sliceProgressChanged();
+  void statusTextChanged();
+  // Emitted for edits only. Clearing results on load/reset is not a request to slice.
+  void sliceInputsEdited(int plateIndex);
+  void sliceInteractionFinished();
   void sceneTopologyChanged();
   void busyStateChanged();
+  void loadProgressChanged();
+  void loadStageChanged();
+  void arrangeProgressChanged();
   void gcode3mfExportingChanged();
   void project3mfExportingChanged();
   void flattenHoverChanged();
@@ -3290,6 +3295,7 @@ private:
   /// caller, so a slice-all that ran before the first single-plate slice
   /// sliced with factory defaults (layer_height 0.2 instead of the preset).
   void pushSliceConfigToService();
+  bool sliceDispatchReady(bool allowAutomaticSlicing) const;
   bool sliceDispatchAvailable() const;
   bool eligibleForSliceAll(int plateIndex) const;
   /// Shared tail of every plane-cut dispatch (plain, rotated, groove,
@@ -3576,10 +3582,8 @@ private:
   /// MP9-followup: plates whose last slice FAILED — the rail's persistent
   /// SLICE_FAILED badge (upstream keeps the failure flag until the plate is
   /// re-sliced successfully). Cleared on success and on full invalidation.
-  QSet<int> m_failedPlateIndices;
-  /// Single-plate failures use this index. Batch failures report their own plate.
-  int m_activeSlicePlateIndex = -1;
-  QSet<int> m_stalePlateIndices; ///< tracks plates whose previous slice result no longer matches current inputs
+  QSet<int> m_failedPlateKeys;
+  QSet<int> m_stalePlateKeys; ///< tracks plates whose previous slice result no longer matches current inputs
   /// Phase 239 (ENGN-01): set by switchToPreview() when the current plate's
   /// result is stale (kick reslice) or valid (kick previous-G-code reuse);
   /// consumed by the sliceFinished handler to complete the page switch.
@@ -3593,6 +3597,7 @@ private:
   // busy-cursor slot applies the override cursor BEFORE the GUI thread blocks
   // and releases it on every linear path (success / failure / early return).
   //@{
+  QString m_loadStage;
   bool m_importing = false;
   bool m_arranging = false;
   bool m_exporting = false;

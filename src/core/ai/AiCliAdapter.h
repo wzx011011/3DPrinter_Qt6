@@ -28,10 +28,13 @@
 #include <QHash>
 #include <QNetworkProxy>
 #include <QProcessEnvironment>
+#include <QPromise>
 #include <QString>
 #include <QStringList>
 
 #include "core/ai/NativeAiAgentRuntime.h"
+
+class QTemporaryDir;
 
 namespace OWzx {
 
@@ -69,10 +72,23 @@ struct AiCliInvocation
   QString program;         // resolved executable path
   QStringList arguments;   // documented public non-interactive flags only
   QByteArray stdinPayload; // prompt written to stdin, then channel closed
+  QString workingDirectory; // private for reference calls, inherited for text calls
 };
 
 AiCliInvocation aiBuildCliInvocation(AiApiProtocol protocol, const QString &program,
                                      const QString &model, const QByteArray &prompt);
+
+// Keep the directory lease separate so a runner can retain a copy of the
+// invocation for diagnostics without retaining files after the request.
+struct AiCliReferenceRequest
+{
+  AiCliInvocation invocation;
+  std::shared_ptr<QTemporaryDir> directory;
+};
+
+void aiPrepareCodexReference(QPromise<AiCliReferenceRequest> &job,
+                            AiCliInvocation invocation,
+                            const QList<NativeAiAgentRuntime::VisualAttachment> &images);
 
 // ── CLI subprocess environment (system proxy bridging) ──────────────────────
 
@@ -108,7 +124,7 @@ QProcessEnvironment aiBuildCliProcessEnvironment(const QProcessEnvironment &base
 class AiCliNdjsonParser final
 {
 public:
-  void reset();
+  void reset(bool codexReference = false);
   void feed(const QByteArray &chunk, const SseStreamCallbacks &callbacks);
   SseTurnParseResult finalize();
 
@@ -141,6 +157,8 @@ private:
   // new suffix.
   QHash<QString, int> m_itemEmittedChars;
   bool m_sawJsonEvent = false;
+  bool m_codexReference = false;
+  bool m_codexTurnStarted = false;
   bool m_hasError = false;
   int m_nextEnvelopeCallId = 1;
 };

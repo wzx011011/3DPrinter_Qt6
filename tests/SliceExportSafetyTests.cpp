@@ -539,6 +539,13 @@ private slots:
     QCOMPARE(bytes(a), "different file");
     QVERIFY(!QFileInfo::exists(b));
     QVERIFY(s.slice.exportAllPlateGCodeToDirectory(s.dir.path(), "job", approved));
+    const auto stage = s.slice.statusLabel();
+    for (int plate : {0, 1}) {
+      QVERIFY(s.slice.activatePlateResult(plate));
+      QCOMPARE(s.slice.sliceState(), SliceService::State::Exporting);
+      QCOMPARE(s.slice.statusLabel(), stage);
+      QCOMPARE(s.slice.progress(), 0);
+    }
     QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 30000);
     QCOMPARE(bytes(a), bytes(s.slice.plateOutputPath(0)));
     QCOMPARE(bytes(b), bytes(s.slice.plateOutputPath(1)));

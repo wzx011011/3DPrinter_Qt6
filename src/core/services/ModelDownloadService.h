@@ -86,10 +86,8 @@ private:
     QNetworkReply *reply = nullptr;
     QString name;
     QString intendedPath;   // target name (dup rule re-applied at finish)
-    QString partPath;       // unique per fileId — parallel same-name
-                            // downloads never share a temp file
-    qint64 received = 0;
-    qint64 total = 0;
+    int progress = 0;
+    QString writeError;
   };
 
 
@@ -99,5 +97,5 @@ private:
   QHash<QString, QString> finishedPaths_; // fileId → final path (history)
   int latestProgress_ = 0;
   QString latestName_;
-  QString latestFileId_;
+  QStringList activeOrder_;
 };

@@ -1038,6 +1038,9 @@ ApplicationWindow {
 
     Connections {
         target: Backend.editorViewModel
+        function onPreviewRequested() {
+            Backend.requestSelectTab(Backend.tpPreview)
+        }
         function onArchiveImportFinished() {
             archivePrompts.settled()
         }
@@ -2075,7 +2078,8 @@ ApplicationWindow {
                         sidebarMaxWidth: Backend.sidebarMaxWidth
                         sidebarDockArea: Backend.sidebarDockArea
                         sidebarToggleRequested: root.toggleWorkspaceSidebar
-                        previewNotificationHeight: notificationToasts.visible ? notificationToasts.height : 0
+                        previewNotificationHeight: (notificationToasts.visible ? notificationToasts.height : 0)
+                                                   + taskStack.reservedHeight
                         sidebarWidthChanged: function(w) { Backend.requestSetSidebarWidth(w) }
                         rightOverlayWidth: aiChatPanelLoader.visible ? aiChatPanelLoader.width : 0
                         // Phase 4 (Sidebar Dockable) 会在此接 BBLTopbar 折叠按钮；当前默认展开
@@ -2212,6 +2216,17 @@ ApplicationWindow {
         // width GLToolbars/CadBuildTimelineBar clear) and lifts above the
         // bottom-right chrome of Preview (move bar + rail badges) and
         // Assemble (control bar / info box) instead of covering them.
+        WorkspaceProgress {
+            id: taskStack
+            anchors.bottom: parent.bottom
+            anchors.right: parent.right
+            anchors.rightMargin: notificationToasts.anchors.rightMargin
+            anchors.bottomMargin: notificationToasts.baseInset + Theme.insetMD
+            width: Math.min(372, Math.max(0, parent.width - anchors.rightMargin
+                                         - notificationToasts.leftClearWidth - Theme.insetMD))
+            z: 201
+        }
+
         ErrorToast {
             id: notificationToasts
             objectName: "notificationToasts"
@@ -2220,14 +2235,17 @@ ApplicationWindow {
             readonly property var assembly: Backend.currentPage === Backend.tp3DEditor
                     && Backend.currentViewMode === Backend.vmAssembleView && platerLoader.workspace
                     ? platerLoader.workspace.assemblePageRef : null
-            readonly property var canvas: preview || assembly
+            readonly property var prepare: Backend.currentPage === Backend.tp3DEditor
+                    && Backend.currentViewMode === Backend.vmView3D && platerLoader.item
+                    ? platerLoader.item.preparePageRef : null
+            readonly property var canvas: preview || assembly || prepare
             rightClearWidth: (aiChatPanelLoader.visible ? aiChatPanelLoader.width : 0)
                              + (canvas ? canvas.toastRightInset : 0)
             leftClearWidth: canvas ? canvas.toastLeftInset : 0
             topClearHeight: canvas ? root.prepareChromeHeight + canvas.toastTopInset : 88
-            bottomClearHeight: canvas ? canvas.toastBottomInset
-                             : Backend.currentPage === Backend.tp3DEditor && Backend.cadParametricService
-                               && Backend.cadParametricService.timelineVisible ? 96 : 0
+            bottomClearHeight: baseInset + taskStack.reservedHeight
+            readonly property real baseInset: Math.max(canvas ? canvas.toastBottomInset : 0,
+                prepare && Backend.cadParametricService && Backend.cadParametricService.timelineVisible ? 96 : 0)
         }
 
         // Debug-only latency overlay (layout-1): replaces the latency text the

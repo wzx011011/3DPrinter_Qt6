@@ -14,6 +14,8 @@
 
 #include <QDebug>
 #include <QFileInfo>
+#include <QFile>
+#include <QJsonDocument>
 #include <QMetaObject>
 #include <QMetaProperty>
 
@@ -21,6 +23,8 @@
 #include "core/services/CadParametricService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
+#include "core/services/doctor/SliceDoctorController.h"
+#include <libslic3r/PrintConfig.hpp>
 #include "core/util/LocalPath.h"
 #include "core/viewmodels/CalibrationViewModel.h"
 #include "core/viewmodels/ConfigViewModel.h"
@@ -172,7 +176,112 @@ void AppToolRegistry::registerConfigQueryTool() {
       }});
 }
 
+namespace {
+const QJsonObject &sliceRecommendationTable()
+{
+  static const auto table = [] {
+    QFile file(QStringLiteral(":/ai/slice_recommendations.json"));
+    if (!file.open(QIODevice::ReadOnly))
+      return QJsonObject{};
+    return QJsonDocument::fromJson(file.readAll()).object();
+  }();
+  return table;
+}
+}
+
 void AppToolRegistry::registerConfigTools() {
+  auto goal = stringProp(QStringLiteral("speed, appearance, strength or overhang"));
+  goal.insert(QStringLiteral("enum"), QJsonArray{"speed", "appearance", "strength", "overhang"});
+  tools_.push_back(AppTool{
+      QStringLiteral("recommend_slice_parameters"),
+      QStringLiteral("Read-only offline slicing parameter recommendation for the active plate. "
+                     "Select the user's goal only. The app reads the active printer, material, "
+                     "plate and geometry. Pilot coverage: Creality K1C 0.4 mm, Textured PEI, "
+                     "Generic PLA, PETG, ABS and TPU K1C presets. Null risk means unknown. "
+                     "Settings are suggestions and have not been applied or physically printed."),
+      objSchema({{QStringLiteral("goal"), goal}}, {QStringLiteral("goal")}),
+      false,
+      [](const QJsonObject &) {
+        return AppToolResult::failure(QStringLiteral("This tool requires asynchronous execution."));
+      },
+      [this](const QJsonObject &args, std::function<void(AppToolResult)> done, ToolCallGuard) {
+        const QString goal = args.value(QStringLiteral("goal")).toString();
+        if (args.size() != 1 || !QStringList{"speed", "appearance", "strength", "overhang"}.contains(goal)) {
+          done(AppToolResult::failure(QStringLiteral("Choose speed, appearance, strength or overhang.")));
+          return;
+        }
+        const auto unavailable = [&done](const QString &reason) {
+          done(AppToolResult::success({{"status", "unsupported"}, {"reason", reason}}));
+        };
+        if (!project_ || !config_ || project_->loadInFlight()) {
+          unavailable(QStringLiteral("The active project is unavailable."));
+          return;
+        }
+        const int plate = project_->currentPlateIndex();
+        const auto printer = config_->currentPrinterPreset();
+        const auto filamentPresets = config_->slotFilamentPresetNames();
+        const auto settings = config_->mergedConfigValues();
+        const auto resolved = SliceService::makeResolvedPlateConfig(settings, project_->plateDynamicConfig(plate));
+        const auto *nozzles = resolved.option<Slic3r::ConfigOptionFloats>("nozzle_diameter");
+        const auto *bed = resolved.option("curr_bed_type");
+        const auto *defaultBed = resolved.option("default_bed_type");
+        const std::string bedType = bed ? bed->serialize() : (defaultBed ? defaultBed->serialize() : "");
+        if (plate < 0 || printer != QStringLiteral("Creality K1C 0.4 nozzle")
+            || !nozzles || nozzles->values.size() != 1 || qAbs(nozzles->values.front() - 0.4) > 1e-6
+            || filamentPresets.size() != 1 || bedType != "Textured PEI Plate") {
+          unavailable(QStringLiteral("This pilot covers one filament slot on Creality K1C 0.4 mm with Textured PEI Plate."));
+          return;
+        }
+        const auto &table = sliceRecommendationTable();
+        QJsonObject row;
+        for (const auto &item : table.value(QStringLiteral("rows")).toArray()) {
+          const auto entry = item.toObject();
+          const auto material = entry.value(QStringLiteral("profile")).toObject()
+              .value(QStringLiteral("filament_settings_id")).toArray();
+          if (entry.value(QStringLiteral("goal")).toString() == goal &&
+              !material.isEmpty() && material.first().toString() == filamentPresets.first()) {
+            row = entry;
+            break;
+          }
+        }
+        if (row.isEmpty()) {
+          unavailable(table.isEmpty() ? QStringLiteral("The built-in recommendation data is unavailable.")
+              : QStringLiteral("The active filament preset is outside the verified pilot."));
+          return;
+        }
+        const int printIndex = project_->platePrintIndex(plate);
+        const auto geometry = project_->plateGeometrySignature(plate);
+        const auto source = table.value(QStringLiteral("source"));
+        SliceDoctorController::assessRecommendationGeometry(*project_, resolved, plate, this,
+            [this, done = std::move(done), row, source, plate, printIndex, geometry, settings](QVariantMap evidence) {
+          if (project_->loadInFlight() || project_->currentPlateIndex() != plate
+              || project_->platePrintIndex(plate) != printIndex
+              || project_->plateGeometrySignature(plate) != geometry
+              || config_->mergedConfigValues() != settings) {
+            done(AppToolResult::failure(QStringLiteral("The active plate or settings changed. Request the recommendation again.")));
+            return;
+          }
+          auto proposed = row.value(QStringLiteral("process")).toObject();
+          auto risks = QJsonObject::fromVariantMap(evidence);
+          for (const auto &key : {QStringLiteral("overhang_risk"), QStringLiteral("contact_insufficient")})
+            if (!risks.contains(key))
+              risks.insert(key, QJsonValue::Null);
+          const auto conditions = row.value(QStringLiteral("conditional")).toObject();
+          for (auto it = conditions.begin(); it != conditions.end(); ++it) {
+            const auto condition = it.value().toObject();
+            if (!risks.value(condition.value(QStringLiteral("feature")).toString()).toBool())
+              continue;
+            const auto overlay = condition.value(QStringLiteral("overlay")).toObject();
+            for (auto change = overlay.begin(); change != overlay.end(); ++change)
+              proposed.insert(change.key(), change.value());
+          }
+          done(AppToolResult::success({{"status", "recommendation"}, {"goal", row.value("goal")},
+              {"material", row.value("material")}, {"plate", plate + 1}, {"geometry", risks},
+              {"referenceProfile", row.value("profile")}, {"processSettings", proposed},
+              {"source", source}, {"applied", false}, {"physicallyValidated", false}}));
+        });
+      }});
+
   // ── Config actions ────────────────────────────────────────────────────────
   tools_.push_back(AppTool{
       QStringLiteral("set_config_value"),

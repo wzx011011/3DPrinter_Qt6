@@ -8,6 +8,7 @@
 // re-runs cmake configure after slot edits; for incremental builds delete
 // build/AppToolTests_autogen/timestamp.
 
+#include <libslic3r/PrintConfig.hpp>
 #include <QtTest>
 #include "core/model/ConfigOptionModel.h"
 #include <QDir>
@@ -135,6 +136,7 @@ class AppToolTests final : public QObject {
   void unknownToolAndBadArgsFailCleanly();
   void appStateSceneObjectInfoRoundTrip();
   void configListAndSetValueRoundTrip();
+  void sliceRecommendationUsesActivePlateWithoutWriting();
   void transformDuplicateDeleteRoundTrip();
   void plateToolsRoundTrip();
   void sliceGatesRejectInvalidRequests();
@@ -206,6 +208,9 @@ class AppToolTests final : public QObject {
   // target plate auto-imports (staged=false), a busy plate stages a
   // cad_stage confirmation card and resolves it via placeStagedCadModel /
   // dismissStagedCadModel without touching the existing selection.
+  void codexReferenceAttachments();
+  void referenceDraftLifecycle();
+  void referenceCadRoundTrip();
   void nativeAiRuntimeRunsCadBuildAsyncOnEmptyPlate();
   void cadStagingCardPlacementRoundTrip();
   void cadStagingNewPlateAndDismissRoundTrip();
@@ -311,6 +316,112 @@ void AppToolTests::cleanupTestCase() {
   slice_.reset();
   project_.reset();
   preset_.reset();
+}
+
+void AppToolTests::sliceRecommendationUsesActivePlateWithoutWriting()
+{
+  PresetService presets;
+  ProjectService project;
+  SliceService slice(&project);
+  ConfigViewModel config(&presets, &project);
+  EditorViewModel editor(&project, &slice);
+  OWzx::AppToolRegistry registry(&project, &slice, &config, &editor);
+  const QString printer = QStringLiteral("Creality K1C 0.4 nozzle");
+  const QString abs = QStringLiteral("Generic ABS @K1C-all");
+  config.setCurrentPrinterPreset(printer);
+  config.setCurrentFilamentPreset(abs);
+  QCOMPARE(config.currentPrinterPreset(), printer);
+  QCOMPARE(config.currentFilamentPreset(), abs);
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(QStringLiteral(QT_TESTCASE_SOURCEDIR)
+                           + QStringLiteral("/tests/test_models/RecommendationLedge.stl")));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+  QVERIFY(loaded.first().first().toBool());
+  QVERIFY(project.setPlateBedType(0, Slic3r::btPTE));
+  const auto before = config.mergedConfigValues();
+  const auto state = project.projectStateFingerprint();
+
+  QList<OWzx::AppToolResult> results;
+  const auto collect = [&](OWzx::AppToolResult result) { results.append(std::move(result)); };
+  const QString tool = QStringLiteral("recommend_slice_parameters");
+  registry.executeAsync(tool, {{"goal", "overhang"}}, collect);
+  QTRY_COMPARE(results.size(), 1);
+  QVERIFY2(results.last().ok, qPrintable(results.last().error));
+  QVERIFY2(results.last().data.value("status").toString() == QStringLiteral("recommendation"),
+           qPrintable(results.last().data.value("reason").toString()));
+  const auto geometry = results.last().data.value("geometry").toObject();
+  QCOMPARE(geometry.value("overhang_risk"), QJsonValue(true));
+  QCOMPARE(geometry.value("contact_insufficient"), QJsonValue(true));
+  const auto proposed = results.last().data.value("processSettings").toObject();
+  QCOMPARE(proposed.value("enable_support").toString(), QStringLiteral("1"));
+  QCOMPARE(proposed.value("brim_type").toString(), QStringLiteral("outer_only"));
+  QCOMPARE(results.last().data.value("applied"), QJsonValue(false));
+  QCOMPARE(config.mergedConfigValues(), before);
+  QCOMPARE(project.projectStateFingerprint(), state);
+  QVERIFY(!slice.slicing());
+
+  using Runtime = OWzx::NativeAiAgentRuntime;
+  Runtime runtime(&registry);
+  Runtime::Config endpoint;
+  endpoint.model = QStringLiteral("test-local-model");
+  endpoint.localOllama = true;
+  endpoint.baseUrl = QStringLiteral("http://127.0.0.1:12432");
+  runtime.configure(endpoint);
+  QVERIFY(runtime.start());
+  Runtime::FinishedCallback finish;
+  Runtime::ChunkCallback chunk;
+  QJsonObject payload;
+  int requests = 0;
+  runtime.setRequestSenderForTest([&](auto, auto, auto body, auto data, auto done) {
+    ++requests;
+    payload = QJsonDocument::fromJson(body).object();
+    chunk = std::move(data);
+    finish = std::move(done);
+    return [] {};
+  });
+  const auto reply = [&](const QString &message) {
+    auto done = std::move(finish);
+    chunk(QJsonDocument(QJsonObject{{"done", true},
+        {"message", QJsonObject{{"content", message}}}}).toJson());
+    done(200, {});
+  };
+  QSignalSpy permissions(&runtime, &Runtime::permissionRequested);
+  QSignalSpy completed(&runtime, &Runtime::toolUseFinished);
+  QSignalSpy turn(&runtime, &Runtime::turnFinished);
+  QVERIFY(runtime.sendMessage(QStringLiteral("给当前盘推荐处理悬垂的切片参数")));
+  const auto actions = payload.value("format").toObject().value("properties").toObject()
+      .value("action").toObject().value("enum").toArray();
+  QVERIFY(actions.contains(tool));
+  reply(QStringLiteral(R"({"action":"recommend_slice_parameters","reply":""})"));
+  QTRY_COMPARE(requests, 2);
+  reply(QStringLiteral(R"({"goal":"overhang"})"));
+  QTRY_COMPARE(completed.size(), 1);
+  QVERIFY(completed.first().at(1).toBool());
+  const auto toolResult = QJsonDocument::fromJson(completed.first().at(2).toString().toUtf8()).object();
+  QCOMPARE(toolResult.value("processSettings").toObject(), proposed);
+  QVERIFY(permissions.isEmpty());
+  QTRY_COMPARE(requests, 3);
+  reply(QStringLiteral(R"({"action":"answer","reply":"建议启用自动支撑和外沿。"})"));
+  QTRY_COMPARE(turn.size(), 1);
+  QVERIFY(!turn.first().first().toBool());
+  QCOMPARE(config.mergedConfigValues(), before);
+  QCOMPARE(project.projectStateFingerprint(), state);
+
+  registry.executeAsync(tool, {{"goal", "speed"}, {"overhang_risk", true}}, collect);
+  QCOMPARE(results.size(), 2);
+  QVERIFY(!results.last().ok);
+
+  QVERIFY(project.addPlate());
+  QVERIFY(project.setCurrentPlateIndex(1));
+  QVERIFY(project.setPlateBedType(1, Slic3r::btPTE));
+  registry.executeAsync(tool, {{"goal", "overhang"}}, collect);
+  QTRY_COMPARE(results.size(), 3);
+  QCOMPARE(results.last().data.value("status").toString(), QStringLiteral("recommendation"));
+  const auto unknown = results.last().data.value("geometry").toObject();
+  QVERIFY(unknown.value("overhang_risk").isNull());
+  QVERIFY(unknown.value("contact_insufficient").isNull());
+  QCOMPARE(results.last().data.value("processSettings").toObject().value("enable_support").toString(),
+           QStringLiteral("0"));
 }
 
 void AppToolTests::toolDefinitionsExposeSchemaForEveryTool() {
@@ -4076,6 +4187,280 @@ QRectF bedRectOfObject(ProjectService *project, int objectIndex) {
 }
 
 }  // namespace
+
+void AppToolTests::codexReferenceAttachments() {
+  using Runtime = OWzx::NativeAiAgentRuntime;
+  Runtime runtime(registry_.get());
+  Runtime::Config cfg;
+  cfg.baseUrl = QCoreApplication::applicationFilePath();
+  cfg.protocol = OWzx::AiApiProtocol::CliClaude;
+  cfg.model = "gpt-6.3-astra";
+  runtime.configure(cfg);
+  QVERIFY(runtime.referenceDestination().isEmpty());
+  cfg.protocol = OWzx::AiApiProtocol::CliCodex;
+  runtime.configure(cfg);
+  QVERIFY(runtime.start());
+  AiViewModel vm(&runtime);
+  vm.setEnabled(true);
+
+  QTemporaryDir dir;
+  QList<QUrl> urls;
+  for (const auto color : {Qt::blue, Qt::red}) {
+    const auto file = dir.filePath(QString("private-%1.png").arg(urls.size()));
+    QImage image(50, 65, QImage::Format_RGB32);
+    image.fill(color);
+    QVERIFY(image.save(file));
+    urls.append(QUrl::fromLocalFile(file));
+  }
+  QList<OWzx::AiCliInvocation> calls;
+  QList<QList<QColor>> colors;
+  Runtime::ChunkCallback emitChunk;
+  Runtime::FinishedCallback finish;
+  int aborted = 0;
+  runtime.setCliProcessRunnerForTest([&](const OWzx::AiCliInvocation &inv, auto chunk, auto done) {
+    calls.append(inv);
+    QList<QColor> seen;
+    for (int i = 0; i + 1 < inv.arguments.size(); ++i) {
+      if (inv.arguments[i] != "-i" && inv.arguments[i] != "--image")
+        continue;
+      const auto path = inv.arguments[i+1];
+      if (QFileInfo(path).absolutePath() != inv.workingDirectory)
+        continue;
+      const QImage image(path);
+      if (!image.isNull())
+        seen.append(image.pixelColor(0, 0));
+    }
+    colors.append(seen);
+    emitChunk = std::move(chunk);
+    finish = std::move(done);
+    return [&] { ++aborted; };
+  });
+  QSignalSpy done(&runtime, &Runtime::turnFinished);
+  QSignalSpy tools(&runtime, &Runtime::toolUseStarted);
+  QSignalSpy errors(&runtime, &Runtime::chatError);
+  const auto send = [&]() {
+    QVERIFY(vm.addReferenceFiles(urls));
+    QTRY_COMPARE(vm.referenceImages().size(), 2);
+    QVERIFY(vm.sendReferenceMessage("use both references"));
+  };
+  send();
+  QTRY_COMPARE(calls.size(), 1);
+  QCOMPARE(colors.first(), QList<QColor>({Qt::blue, Qt::red}));
+  const auto &first = calls.first();
+  QVERIFY(first.stdinPayload.contains("use both references"));
+  QVERIFY(!first.stdinPayload.contains(dir.path().toUtf8()));
+  QVERIFY(!first.stdinPayload.contains("data:image/"));
+  QVERIFY(!first.workingDirectory.isEmpty());
+  QVERIFY(first.arguments.contains("--ephemeral"));
+  QVERIFY(first.arguments.contains("read-only"));
+  QVERIFY(first.arguments.contains(cfg.model));
+  QVERIFY(first.arguments.contains("model_reasoning_effort=\"high\""));
+  const auto stale = finish;
+  vm.cancelTurn();
+  QCOMPARE(aborted, 1);
+  QVERIFY(!runtime.busy());
+  QTRY_VERIFY(!QFileInfo::exists(first.workingDirectory));
+
+  send();
+  QTRY_COMPARE(calls.size(), 2);
+  stale(0, {});
+  QVERIFY(runtime.busy());
+  // Malformed output must not invoke arbitrary app tools or retry as text.
+  emitChunk("{\"type\":\"turn.started\"}\n");
+  emitChunk("{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\","
+            "\"text\":\"<emberslice_tool_call>{\\\"name\\\":\\\"undo\\\"}</emberslice_tool_call>\"}}\n"
+            "{\"type\":\"turn.completed\"}\n");
+  finish(0, {});
+  QTRY_VERIFY(!runtime.busy());
+  QVERIFY(!errors.isEmpty());
+  QVERIFY(tools.isEmpty());
+  QCOMPARE(calls.size(), 2);
+  QTRY_VERIFY(!QFileInfo::exists(calls[1].workingDirectory));
+
+  // An error inside the turn or an attempt to execute a tool remains fatal,
+  // even with a valid-looking final reply.
+  for (const QByteArray kind : {"error", "command_execution", "mcp_tool_call"}) {
+    OWzx::AiCliNdjsonParser parser;
+    parser.reset(true);
+    parser.feed(R"({"type":"turn.started"}
+{"type":"item.completed","item":{"type":")" + kind + R"("}}
+{"type":"item.completed","item":{"type":"agent_message","text":"{\"name\":\"reply\",\"title\":\"\",\"engine\":\"threejs\",\"message\":\"ok\",\"script\":\"\"}"}}
+{"type":"turn.completed"}
+)", {});
+    QVERIFY(parser.finalize().hasError);
+  }
+
+  const int prior = done.size();
+  QVERIFY(runtime.sendReferenceMessage("bad PNG", {{{}, "bm90LXBuZw=="}}));
+  QTRY_VERIFY(done.size() > prior);
+  QVERIFY(done.last().first().toBool());
+  QCOMPARE(calls.size(), 2);
+  QVERIFY(vm.sendMessage("plain text"));
+  QTRY_COMPARE(calls.size(), 3);
+  QVERIFY(colors.last().isEmpty());
+  QVERIFY(calls.last().workingDirectory.isEmpty());
+  QVERIFY(!calls.last().stdinPayload.contains(calls.first().workingDirectory.toUtf8()));
+  vm.cancelTurn();
+}
+
+void AppToolTests::referenceDraftLifecycle() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config config;
+  config.baseUrl = QStringLiteral("http://127.0.0.1:8080/v1");
+  config.model = "vision";
+  runtime.configure(config);
+  QVERIFY(runtime.start());
+  AiViewModel vm(&runtime);
+  vm.setEnabled(true);
+  QTemporaryDir dir;
+  const QUrl url = QUrl::fromLocalFile(dir.filePath("test.png"));
+  QImage image(16, 32, QImage::Format_RGB32);
+  image.fill(Qt::green);
+  QVERIFY(image.save(url.toLocalFile()));
+  QVERIFY(vm.addReferenceFiles({url, url, url, url}));
+  QVERIFY(!vm.sendReferenceMessage("wait"));
+  QTRY_COMPARE(vm.referenceImages().size(), 4);
+  QVERIFY(!vm.addReferenceFiles({url}));
+  QVERIFY(!vm.referenceError().isEmpty());
+  QVERIFY(!vm.sendReferenceMessage("reject"));
+  vm.removeReferenceImage(1);
+  QCOMPARE(vm.referenceImages().size(), 3);
+  QVERIFY(vm.referenceError().isEmpty());
+  QVERIFY(vm.addReferenceFiles({QUrl("https://example.invalid/no.png")}));
+  QTRY_VERIFY(!vm.referenceLoading());
+  QCOMPARE(vm.referenceImages().size(), 3);
+  QVERIFY(!vm.referenceError().isEmpty());
+  vm.clearReferenceImages();
+  QVERIFY(vm.addReferenceFiles({url}));
+  vm.clearHistory();
+  QVERIFY(vm.referenceImages().isEmpty());
+  QVERIFY(!vm.referenceLoading());
+  QVERIFY(vm.addReferenceFiles({url, url}));
+  QTRY_COMPARE(vm.referenceImages().size(), 2);
+  config.model = "new-vision";
+  runtime.configure(config);
+  QVERIFY(vm.referenceImages().isEmpty());
+  QVERIFY(runtime.start());
+
+  // A response can name a tool even if the provider never saw it advertised.
+  // The runtime must reject it before execution or permission UI.
+  int calls = 0;
+  runtime.setRequestSenderForTest([&](auto, auto, const QByteArray &, auto chunk, auto finish) {
+    if (++calls == 1)
+      chunk(R"({"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"other","type":"function","function":{"name":"undo","arguments":"{}"}}]},"finish_reason":"tool_calls"}]})");
+    else
+      chunk(R"({"choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]})");
+    finish(200, {});
+    return OWzx::NativeAiAgentRuntime::AbortCallback{};
+  });
+  QSignalSpy finished(&runtime, &OWzx::NativeAiAgentRuntime::toolUseFinished);
+  QVERIFY(vm.addReferenceFiles({url}));
+  QTRY_COMPARE(vm.referenceImages().size(), 1);
+  QVERIFY(vm.sendReferenceMessage("build"));
+  QTRY_COMPARE(finished.size(), 1);
+  QVERIFY(!finished.first().at(1).toBool());
+  QVERIFY(finished.first().at(2).toString().contains("Only CAD creation"));
+  QCOMPARE(calls, 2);
+  config.localOllama = true;
+  runtime.configure(config);
+  QVERIFY(!vm.referenceCapable());
+  QVERIFY(!vm.sendReferenceMessage("reject"));
+}
+
+void AppToolTests::referenceCadRoundTrip() {
+  if (!cad_->isEnvironmentAvailable(nullptr, true))
+    QSKIP("build123d venv not available on this host");
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  QString path = dir.filePath("input.png");
+  QImage original(180, 240, QImage::Format_RGB32);
+  original.fill(Qt::red);
+  QVERIFY(original.save(path));
+  QString script = "from build123d import *\nPARAMS = {\n"
+                   "    'width': 28.0,  # min=20, max=50, step=1, unit=mm\n"
+                   "}\nRESULT = Box(PARAMS['width'], 20, 12)\n";
+  // Optional local replay of a trusted sandbox response and its reference.
+  // No personal images, prompts, credentials or provider calls in the gate.
+  const QString fixture = qEnvironmentVariable("OWZX_REFERENCE_REPLAY");
+  if (!fixture.isEmpty()) {
+    path = fixture + ".jpg";
+    QFile file(fixture + ".py");
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    script = QString::fromUtf8(file.readAll());
+  }
+  const int before = project_->modelCount();
+  const int previous = project_->currentPlateIndex();
+  QVERIFY(project_->addPlate());
+  const int target = project_->plateCount() - 1;
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("http://127.0.0.1:8080/v1/messages");
+  cfg.model = "test-vision";
+  runtime.configure(cfg);
+  QVERIFY(runtime.start());
+  AiViewModel vm(&runtime);
+  vm.setEnabled(true);
+  QList<QJsonObject> requests;
+  const auto args = QJsonDocument(QJsonObject{{"script", script}, {"name", "Reference"},
+                                              {"plateIndex", target}}).toJson(QJsonDocument::Compact);
+  runtime.setRequestSenderForTest([&](auto, auto, const QByteArray &body, auto chunk, auto finish) {
+    requests.append(QJsonDocument::fromJson(body).object());
+    feedToolRound(requests.size(), args, chunk, finish);
+    return OWzx::NativeAiAgentRuntime::AbortCallback{};
+  });
+  QSignalSpy done(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+  QSignalSpy tools(&runtime, &OWzx::NativeAiAgentRuntime::toolUseFinished);
+  QVERIFY(vm.addReferenceFiles({QUrl::fromLocalFile(path)}));
+  QTRY_VERIFY(!vm.referenceLoading());
+  QVERIFY2(vm.referenceImages().size() == 1, qPrintable(vm.referenceError()));
+  QVERIFY(vm.sendReferenceMessage("按图建模，保留可调参数"));
+  QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 90000);
+  QCOMPARE(requests.size(), 2);
+  QCOMPARE(tools.size(), 1);
+  const QString summary = tools.first().at(2).toString();
+  const auto result = QJsonDocument::fromJson(summary.toUtf8()).object();
+  QVERIFY2(result["staged"].toBool(), qPrintable(summary.left(600)));
+  QCOMPARE(project_->modelCount(), before);
+  const auto id = result["stagedId"].toString();
+  const auto stage = cad_->stagedBuild(id);
+  QVERIFY(stage && stage->quadView.available);
+  QCOMPARE(stage->quadView.views.size(), 4);
+  QVERIFY(stage->build.geometry.watertight);
+  QVERIFY(stage->build.geometry.fitsBed);
+  QVERIFY(!stage->build.params.isEmpty());
+  for (const auto &request : std::as_const(requests)) {
+    QCOMPARE(request["tools"].toArray().size(), 1);
+    const auto content = request["messages"].toArray().first().toObject()["content"].toArray();
+    const auto data = content.last().toObject()["source"].toObject()["data"].toString();
+    QVERIFY(!QImage::fromData(QByteArray::fromBase64(data.toLatin1())).isNull());
+  }
+  if (!fixture.isEmpty()) {
+    QTemporaryDir output(QFileInfo(fixture).absolutePath() + "/result-XXXXXX");
+    QVERIFY(output.isValid());
+    output.setAutoRemove(false);
+    QVERIFY(QFile::copy(stage->build.stlPath, output.filePath("model.stl")));
+    for (const auto &view : stage->quadView.views) {
+      QFile png(output.filePath(view.viewName + ".png"));
+      QVERIFY(png.open(QIODevice::WriteOnly));
+      QCOMPARE(png.write(view.pngBytes), view.pngBytes.size());
+    }
+    qInfo() << output.path() << stage->build.params << stage->build.geometry.sizeMm;
+  }
+  QVERIFY(vm.placeStagedCadModel(id, false));
+  QCOMPARE(project_->plateObjectCount(target), 1);
+  const auto record = cad_->recordForObject(project_->plateObjectIndices(target).first());
+  QVERIFY(record.has_value());
+  QCOMPARE(record->params, stage->build.params);
+  QVERIFY(vm.sendMessage("done"));
+  QCOMPARE(requests.size(), 3);
+  const auto source = requests.first()["messages"].toArray().first().toObject()["content"]
+      .toArray().last().toObject()["source"].toObject()["data"].toString();
+  QVERIFY(!QJsonDocument(requests.last()).toJson().contains(source.toLatin1()));
+  cad_->ensureFinalGeometryActive();
+  QVERIFY(registry_->execute(QStringLiteral("undo"), {}).ok);
+  QCOMPARE(project_->modelCount(), before);
+  QVERIFY(project_->setCurrentPlateIndex(previous));
+}
 
 // Case A (empty plate) over the real async path: the sandbox runs off the
 // GUI thread, the tool imports immediately (staged=false) and the parametric

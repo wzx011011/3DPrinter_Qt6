@@ -350,6 +350,9 @@ class SliceService final : public QObject
 {
   Q_OBJECT
   Q_PROPERTY(int progress READ progress NOTIFY progressChanged)
+  Q_PROPERTY(bool exporting READ exportBusy NOTIFY sliceStateChanged)
+  Q_PROPERTY(bool exportCancelling READ exportCancelling NOTIFY sliceStateChanged)
+  Q_PROPERTY(QVariantMap sliceActivity READ sliceActivity NOTIFY progressChanged)
   Q_PROPERTY(bool slicing READ slicing NOTIFY slicingChanged)
   Q_PROPERTY(QString statusLabel READ statusLabel NOTIFY progressChanged)
   Q_PROPERTY(QString outputPath READ outputPath NOTIFY resultChanged)
@@ -470,7 +473,18 @@ public:
 
   void setPreSliceHook(std::function<void()> hook) { preSliceHook_ = std::move(hook); }
   Q_INVOKABLE void startSlice(const QString &projectName);
-  void startCurrentPlate(const OWzx::CalibrationMaterial &material);
+  enum class Origin { Manual, Automatic };
+  void startCurrentPlate(const OWzx::CalibrationMaterial &material, Origin origin = Origin::Manual);
+  // The request is released before sliceFinished, so keep its origin through publication.
+  bool automaticSlice() const;
+  QVariantMap sliceActivity() const;
+  // Only foreground requests reserve the editor. Background jobs own isolated
+  // snapshots and are invalidated by the same edits that retire their output.
+  bool blocksEditing() const { return slicing() && !automaticSlice(); }
+  bool canAdoptAutomaticSlice(int plateIndex) const;
+  bool adoptAutomaticSlice(int plateIndex);
+  bool detachAutomaticSlice();
+  bool calibrationArmed() const { return calibConfig_.mode != 0; }
   /// PA pattern auto-split dispatch (upstream Plater::_calib_pa_pattern
   /// creates one plate per arrangement bed, Plater.cpp:17059-17077): slices
   /// every listed plate with the armed calibration params and the STABLE
@@ -498,6 +512,7 @@ public:
   /// still running -- requestExportAllGCode refuses when this is set, so
   /// tests/back-to-back callers must wait for it to clear.
   Q_INVOKABLE bool exportBusy() const { return exportActive_; }
+  bool exportCancelling() const { return activeExportCancelFlag_ && activeExportCancelFlag_->load(); }
   Q_INVOKABLE bool loadGCodeFromPrevious(const QString &gcodeFilePath);
   Q_INVOKABLE QString defaultExportGCodeFileName(int plateIndex = -1) const;
   Q_INVOKABLE bool exportGCodeToPath(const QString &targetPath);
@@ -634,6 +649,8 @@ signals:
   void stateChanged();
   void progressChanged();
   void slicingChanged();
+  void sliceAdopted();
+  void sliceCancelRequested();
   void progressUpdated(int percent, const QString &label);
   void resultChanged();
   /// Phase 196 (FEAT-01): emitted when sliceState_ changes (Idle/Slicing/
@@ -705,6 +722,7 @@ private:
   // Advance on dispatch and project-wide resets. A direct signal handler
   // may reset the project or start another job before publication returns.
   quint64 sliceGeneration_ = 0;
+  quint64 automaticGeneration_ = 0;
   QVector<QFuture<void>> sliceFutures_;
   QFuture<SliceOutcome> lastSliceOutcome_;
   int lastOutcomeKey_ = -1;
@@ -773,7 +791,8 @@ private:
   void startSliceJobs(const QList<int> &plateIndices, bool batch,
                       const OWzx::CalibrationMaterial &material = {},
                       bool keepCalibParams = false,
-                      const OWzx::PaPatternPlan &patternPlan = {});
+                      const OWzx::PaPatternPlan &patternPlan = {},
+                      Origin origin = Origin::Manual, int reusedPlates = 0);
   /// GUI-thread snapshot of the per-plate config inputs for a calibration
   /// job (material override + resolved bed/preset/slot state). Shared by
   /// startSliceJobs and planCalibrationPatternPlates so planning cannot
@@ -782,6 +801,7 @@ private:
                                    const OWzx::CalibrationMaterial &material,
                                    bool calibrationMode) const;
   void beginSlice(const std::shared_ptr<SliceRequest> &request, const QString &label);
+  void publishSliceProgress(const std::shared_ptr<SliceRequest> &request);
   void completePlate(const std::shared_ptr<SliceRequest> &request, OWzx::SlicePlateJobOutput &out);
   void storePlateResult(SliceRequest &request, int plateIndex, OWzx::SlicePlateJobOutput &out);
   void failSliceStart(const QString &message);
@@ -809,5 +829,6 @@ private:
   /// exportFinished / exportFailed signals.
   bool exportSourceToPath(int plateIndex, const QString &targetPath, bool allowReplacement,
                           std::function<bool()> authorized = {}, ExportCompletion done = {});
+  void queueExportProgress(quint64 generation, int percent, const QString &stage = {});
   QString exportBusyReason() const;
 };

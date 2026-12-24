@@ -2746,6 +2746,19 @@
             <source>减小</source>
             <translation>줄이기</translation>
         </message>
+    
+        <message>
+            <source>完成校准并确认结果后可保存到历史</source>
+            <translation>보정을 완료하고 결과를 확인한 후 기록에 저장할 수 있습니다</translation>
+        </message>
+        <message>
+            <source>完成校准并确认结果后可保存到预设</source>
+            <translation>보정을 완료하고 결과를 확인한 후 프리셋에 저장할 수 있습니다</translation>
+        </message>
+        <message>
+            <source>当前校准模式或预设不支持直接写入耗材预设</source>
+            <translation>현재 보정 모드 또는 프리셋은 필라멘트 프리셋에 직접 저장하는 것을 지원하지 않습니다</translation>
+        </message>
     </context>
     <context>
         <name>CalibrationService</name>
@@ -4480,6 +4493,78 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
         <message>
             <source>本地助手</source>
             <translation>로컬 도우미</translation>
+        </message>
+        <message>
+        <source>参考图将发送给 %1</source>
+        <translation>참고 이미지 전송 대상은 %1입니다</translation>
+    </message>
+    <message>
+        <source>参考图片 (*.jpg *.jpeg *.png *.webp *.bmp *.gif *.heic *.heif *.tif *.tiff *.avif)</source>
+        <translation>참고 이미지 (*.jpg *.jpeg *.png *.webp *.bmp *.gif *.heic *.heif *.tif *.tiff *.avif)</translation>
+    </message>
+    <message>
+        <source>发送参考图</source>
+        <translation>이미지 전송</translation>
+    </message>
+    <message>
+        <source>可选择、拖入或粘贴图片，最多 4 张</source>
+        <translation>이미지를 선택하거나 끌어 놓거나 붙여넣으세요(최대 4장)</translation>
+    </message>
+    <message>
+        <source>当前模式或模型无法接收参考图</source>
+        <translation>현재 모드 또는 모델은 참고 이미지를 지원하지 않습니다</translation>
+    </message>
+    <message>
+        <source>描述要根据参考图制作的模型…</source>
+        <translation>참고 이미지로 만들 모델을 설명하세요…</translation>
+    </message>
+    <message>
+        <source>正在读取参考图…</source>
+        <translation>이미지 불러오는 중…</translation>
+    </message>
+    <message>
+        <source>添加建模参考图</source>
+        <translation>참고 이미지 추가</translation>
+    </message>
+    <message>
+        <source>清除参考图</source>
+        <translation>이미지 지우기</translation>
+    </message>
+    <message>
+        <source>移除参考图 %1</source>
+        <translation>참고 이미지 %1 삭제</translation>
+    </message>
+    <message>
+        <source>选择建模参考图</source>
+        <translation>모델링 참고 이미지 선택</translation>
+    </message>
+        <message>
+            <source>AI 回复进行中，停止后可清空对话</source>
+            <translation>AI가 응답 중입니다. 중지한 후 대화를 지울 수 있습니다</translation>
+        </message>
+        <message>
+            <source>发送消息</source>
+            <translation>메시지 보내기</translation>
+        </message>
+        <message>
+            <source>当前 AI 回复完成后可打开 Vibe 3D</source>
+            <translation>현재 AI 응답이 완료된 후 Vibe 3D를 열 수 있습니다</translation>
+        </message>
+        <message>
+            <source>当前没有对话记录</source>
+            <translation>대화 기록이 없습니다</translation>
+        </message>
+        <message>
+            <source>打开 Vibe 3D 局部重塑</source>
+            <translation>Vibe 3D 부분 리스타일 열기</translation>
+        </message>
+        <message>
+            <source>清空对话记录</source>
+            <translation>대화 기록 지우기</translation>
+        </message>
+        <message>
+            <source>输入消息后可发送</source>
+            <translation>메시지를 입력하면 보낼 수 있습니다</translation>
         </message>
     </context>
     <context>
@@ -10622,6 +10707,23 @@ Deleting 그것 합니다 break those components 및 mark  혼합 rows 으로 in
             <source>没有在线设备，请先在设备页连接打印机。</source>
             <translation>온라인 장치가 없습니다. 먼저 장치 페이지에서 프린터에 연결하세요.</translation>
         </message>
+    
+        <message>
+            <source>前往设备页</source>
+            <translation>장치 페이지로 이동</translation>
+        </message>
+        <message>
+            <source>没有在线设备，请先在设备页连接打印机</source>
+            <translation>온라인 장치가 없습니다. 먼저 장치 페이지에서 프린터를 연결하세요</translation>
+        </message>
+        <message>
+            <source>请先选择目标设备</source>
+            <translation>먼저 대상 장치를 선택하세요</translation>
+        </message>
+        <message>
+            <source>请先选择要发送的任务</source>
+            <translation>먼저 전송할 작업을 선택하세요</translation>
+        </message>
     </context>
     <context>
         <name>MultiMachineViewModel</name>
@@ -13302,6 +13404,46 @@ This permanently removes the plugin folder.</source>
             <source>模型来源</source>
             <translation>모델 소스</translation>
         </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="526" />
+            <source>切片</source>
+            <translation>슬라이싱</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="535" />
+            <source>修改后自动切片</source>
+            <translation>변경 후 자동 슬라이싱</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="550" />
+            <source>仅对当前盘自动切片，拖动期间暂停。</source>
+            <translation>현재 플레이트만 자동으로 슬라이싱하며, 드래그하는 동안 일시 중지합니다.</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="560" />
+            <source>在准备页面自动切片</source>
+            <translation>준비 페이지에서 자동 슬라이싱</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="578" />
+            <source>在预览页面自动切片</source>
+            <translation>미리보기 페이지에서 자동 슬라이싱</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="596" />
+            <source>自动切片延迟</source>
+            <translation>자동 슬라이싱 대기 시간</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="611" />
+            <source>秒</source>
+            <translation>초</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="637" />
+            <source>延迟设为 0 秒时，在修改后立即安排切片。</source>
+            <translation>대기 시간을 0초로 설정하면 변경 직후 슬라이싱이 예약됩니다.</translation>
+        </message>
 </context>
     <context>
         <name>PrepareContextMenus</name>
@@ -14118,6 +14260,26 @@ This permanently removes the plugin folder.</source>
             <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="851" />
             <source>修复模型</source>
             <translation>모델 복구</translation>
+        </message>
+        <message>
+            <source>Instances</source>
+            <translation>인스턴스</translation>
+        </message>
+        <message>
+            <source>Transform</source>
+            <translation>변환</translation>
+        </message>
+        <message>
+            <source>Align/Distribute</source>
+            <translation>정렬/분배</translation>
+        </message>
+        <message>
+            <source>Modify</source>
+            <translation>수정</translation>
+        </message>
+        <message>
+            <source>More</source>
+            <translation>더보기</translation>
         </message>
     </context>
     <context>
@@ -17380,6 +17542,15 @@ This permanently removes the plugin folder.</source>
             <source> | %1 处已自动修复</source>
             <translation> | %1곳 자동 복구됨</translation>
         </message>
+    
+        <message>
+            <source>选中 2 个以上对象或部件后可对齐</source>
+            <translation>2개 이상의 객체 또는 파트를 선택하면 정렬할 수 있습니다</translation>
+        </message>
+        <message>
+            <source>选中 3 个以上对象或部件后可均匀分布</source>
+            <translation>3개 이상의 객체 또는 파트를 선택하면 균등 배분할 수 있습니다</translation>
+        </message>
     </context>
     <context>
         <name>PrepareViewportBridge</name>
@@ -17919,6 +18090,27 @@ Note: 후 closing 이 대화상자,  newly 수정됨 프리셋 합니다 입니�
             <source>跳到首层</source>
             <translation>첫 번째 레이어로 이동</translation>
         </message>
+        <message>
+            <source>耗材颜色</source>
+            <translation>필라멘트 색상</translation>
+        </message>
+        <message>
+            <source>显示起始层</source>
+            <translation>표시할 첫 레이어</translation>
+        </message>
+        <message>
+            <source>显示结束层</source>
+            <translation>표시할 마지막 레이어</translation>
+        </message>
+    
+        <message>
+            <source>当前配置不支持按层换色/换料</source>
+            <translation>현재 설정에서는 레이어별 색상/필라멘트 변경을 지원하지 않습니다</translation>
+        </message>
+        <message>
+            <source>逐件打印模式不支持按层插入指令</source>
+            <translation>순차 출력 모드에서는 레이어별 명령 삽입을 지원하지 않습니다</translation>
+        </message>
     </context>
     <context>
         <name>PreviewPage</name>
@@ -18145,6 +18337,11 @@ Note: 후 closing 이 대화상자,  newly 수정됨 프리셋 합니다 입니�
         <message>
             <source>显示 / 隐藏 G-code 窗口</source>
             <translation>G-code 창 표시 / 숨기기</translation>
+        </message>
+    
+        <message>
+            <source>切片进行中，完成后可切换平板</source>
+            <translation>슬라이싱이 진행 중입니다. 완료 후 플레이트를 전환할 수 있습니다</translation>
         </message>
     </context>
     <context>
@@ -18553,6 +18750,22 @@ Note: 후 closing 이 대화상자,  newly 수정됨 프리셋 합니다 입니�
             <source>确定</source>
             <translation>확인</translation>
         </message>
+        <message>
+            <source>模型尺寸</source>
+            <translation>모델 치수</translation>
+        </message>
+        <message>
+            <source>请输入大于 0 的尺寸。</source>
+            <translation>0보다 큰 치수를 입력하세요.</translation>
+        </message>
+        <message>
+            <source>下次添加</source>
+            <translation>다음 추가</translation>
+        </message>
+        <message>
+            <source>添加</source>
+            <translation>추가</translation>
+        </message>
     </context>
     <context>
         <name>PrintDialog</name>
@@ -18743,6 +18956,23 @@ Note: 후 closing 이 대화상자,  newly 수정됨 프리셋 합니다 입니�
         <message>
             <source>▶ 打印</source>
             <translation>▶ 인쇄</translation>
+        </message>
+    
+        <message>
+            <source>切片完成，点击「发送」即可开始打印。</source>
+            <translation>슬라이싱이 완료되었습니다. "전송"을 클릭하여 출력을 시작하세요.</translation>
+        </message>
+        <message>
+            <source>正在切片，完成后即可发送</source>
+            <translation>슬라이싱 중입니다. 완료 후 전송할 수 있습니다</translation>
+        </message>
+        <message>
+            <source>正在连接打印机…</source>
+            <translation>프린터에 연결 중…</translation>
+        </message>
+        <message>
+            <source>请先选择一台在线打印机</source>
+            <translation>먼저 온라인 프린터를 선택하세요</translation>
         </message>
     </context>
     <context>
@@ -19234,6 +19464,11 @@ Note that saving 합니다 overwrite  현재 preset.</translation>
         <message>
             <source>修改时间</source>
             <translation>수정 시간</translation>
+        </message>
+    
+        <message>
+            <source>请先导入模型后再导出</source>
+            <translation>내보내기 전에 모델을 먼저 가져오세요</translation>
         </message>
     </context>
     <context>
@@ -20324,6 +20559,14 @@ Note that saving 합니다 overwrite  현재 preset.</translation>
     </context>
     <context>
         <name>QObject</name>
+        <message>
+            <source>Preparing preview</source>
+            <translation>미리보기 준비 중</translation>
+        </message>
+        <message>
+            <source>Generating G-code</source>
+            <translation>G-code 생성 중</translation>
+        </message>
         <message>
             <source>Calibration plate slice failed</source>
             <translation>보정 플레이트 슬라이싱에 실패했습니다</translation>
@@ -22553,6 +22796,19 @@ Please note that saving will overwrite the current preset.</source>
             <source>上传并打印</source>
             <translation>업로드 &amp; 인쇄</translation>
         </message>
+    
+        <message>
+            <source>当前盘尚未切片，可直接在此触发切片。</source>
+            <translation>현재 플레이트가 아직 슬라이싱되지 않았습니다. 여기에서 바로 슬라이싱을 시작할 수 있습니다.</translation>
+        </message>
+        <message>
+            <source>正在切片，完成后即可直接上传…</source>
+            <translation>슬라이싱 중입니다. 완료되면 바로 업로드할 수 있습니다…</translation>
+        </message>
+        <message>
+            <source>立即切片</source>
+            <translation>지금 슬라이싱</translation>
+        </message>
     </context>
     <context>
         <name>SettingsDialog</name>
@@ -22980,6 +23236,15 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <source>No options</source>
             <translation>옵션 없음</translation>
+        </message>
+    
+        <message>
+            <source>当前没有未保存的修改</source>
+            <translation>저장되지 않은 변경 사항이 없습니다</translation>
+        </message>
+        <message>
+            <source>当前预设已保存</source>
+            <translation>현재 프리셋이 저장되었습니다</translation>
         </message>
     </context>
     <context>
@@ -24115,6 +24380,11 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <source>关闭</source>
             <translation>닫기</translation>
+        </message>
+    
+        <message>
+            <source>系统预设均为内置只读资源，当前已是干净状态。</source>
+            <translation>시스템 프리셋은 내장 읽기 전용 리소스이며 이미 깨끗한 상태입니다.</translation>
         </message>
     </context>
     <context>
@@ -27462,7 +27732,25 @@ ABS처럼 가장자리가 들뜨기 쉬운 재료를 출력할 때는 히팅 베
             <source>AI 助手已就绪（%1）</source>
             <translation>AI 도우미 준비 완료(%1)</translation>
         </message>
-    </context>
+        <message>
+        <source>%1
+（建模参考图 %2 张）</source>
+        <translation>%1
+(모델링 참고 이미지 %2장)</translation>
+    </message>
+    <message>
+        <source>一次最多添加 4 张参考图。</source>
+        <translation>참고 이미지는 한 번에 최대 4장까지 추가할 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>无法读取参考图。请选择较小的本机图片（每张不超过 20 MB）。</source>
+        <translation>참고 이미지를 읽을 수 없습니다. 기기에서 더 작은 이미지(각 20MB 이하)를 선택하세요.</translation>
+    </message>
+    <message>
+        <source>请先选择 Codex CLI 或支持图片的 HTTP 模型。</source>
+        <translation>Codex CLI 또는 이미지를 지원하는 HTTP 모델을 선택하세요.</translation>
+    </message>
+</context>
     <context>
         <name>OWzx::NativeAiAgentRuntime</name>
         <message>
@@ -27549,9 +27837,53 @@ ABS처럼 가장자리가 들뜨기 쉬운 재료를 출력할 때는 히팅 베
             <source>正在本机生成建模代码…</source>
             <translation>로컬에서 CAD 코드 생성 중…</translation>
         </message>
+    <message>
+        <source>模型拒绝了带图请求，请检查图片大小和模型视觉能力。</source>
+        <translation>이미지 요청이 거부되었습니다. 이미지 크기와 모델의 이미지 지원 여부를 확인하세요.</translation>
+    </message>
 </context>
     <context>
         <name>SlicerEngine</name>
+        <message>
+            <source>Slicing mesh</source>
+            <translation>슬라이싱 메시</translation>
+        </message>
+        <message>
+            <source>Generating walls</source>
+            <translation>벽 생성 중</translation>
+        </message>
+        <message>
+            <source>Generating infill regions</source>
+            <translation>채우기 영역 생성 중</translation>
+        </message>
+        <message>
+            <source>Generating infill toolpath</source>
+            <translation>채우기 툴 경로 생성 중</translation>
+        </message>
+        <message>
+            <source>Z contouring</source>
+            <translation>Z 윤곽 처리</translation>
+        </message>
+        <message>
+            <source>Detect overhangs for auto-lift</source>
+            <translation>Z 올리기를 위한 오버행 감지</translation>
+        </message>
+        <message>
+            <source>Checking support necessity</source>
+            <translation>서포트 필요성 확인</translation>
+        </message>
+        <message>
+            <source>Generating support</source>
+            <translation>서포트 생성 중</translation>
+        </message>
+        <message>
+            <source>Optimizing toolpath</source>
+            <translation>툴 경로 최적화</translation>
+        </message>
+        <message>
+            <source>Generating skirt &amp; brim</source>
+            <translation>스커트 &amp; 브림 생성 중</translation>
+        </message>
         <message>
             <source>Cannot separate painted regions. Check the model and repaint the affected areas.</source>
             <translation>칠한 영역을 분리할 수 없습니다. 모델을 확인하고 해당 영역을 다시 칠하세요.</translation>
@@ -27952,6 +28284,10 @@ EmberSlice는 이동 가속 속도를 자동으로 제한하여 프린터의 성
         <source>project_file start requires a device-side url</source>
         <translation>project_file 시작에는 장치 측 URL이 필요합니다</translation>
     </message>
+        <message>
+            <source>无法通过 MQTT 发送启动命令</source>
+            <translation>MQTT로 시작 명령을 보내지 못했습니다.</translation>
+        </message>
 </context>
 <context>
     <name>MonitorWebUiPanel</name>
@@ -29336,6 +29672,18 @@ EmberSlice는 이동 가속 속도를 자동으로 제한하여 프린터의 성
         <source>添加设备失败：IP %1 已存在。</source>
         <translation>장치 추가 실패: IP %1이(가) 이미 존재합니다.</translation>
     </message>
+        <message>
+            <source>设备上传响应异常</source>
+            <translation>프린터가 업로드를 확인하지 않았습니다.</translation>
+        </message>
+        <message>
+            <source>未收到有效的启动确认，请先检查打印机状态。</source>
+            <translation>시작을 확인할 수 없습니다. 다시 시도하기 전에 프린터 상태를 확인하세요.</translation>
+        </message>
+        <message>
+            <source>打印机连接已断开，未发送启动命令</source>
+            <translation>프린터 연결이 끊어져 시작 명령을 보내지 않았습니다.</translation>
+        </message>
 </context>
     <context>
         <name>LocalAiStore</name>
@@ -29578,6 +29926,83 @@ EmberSlice는 이동 가속 속도를 자동으로 제한하여 프린터의 성
         <message>
             <source>造型需要 Node.js、Three.js 和 Manifold3D（约 220 MB）。</source>
             <translation>조형에는 Node.js, Three.js 및 Manifold3D(약 220 MB)가 필요합니다.</translation>
+        </message>
+    </context>
+    <context>
+        <name>SliceProgressPanel</name>
+        <message>
+            <source>正在取消…</source>
+            <translation>취소 중…</translation>
+        </message>
+        <message>
+            <source>后台切片</source>
+            <translation>백그라운드 슬라이싱</translation>
+        </message>
+        <message>
+            <source>已处理 %1 / %2 盘</source>
+            <translation>플레이트 %1 / %2 처리됨</translation>
+        </message>
+        <message>
+            <source>正在切片</source>
+            <translation>슬라이싱 중</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>취소</translation>
+        </message>
+        <message>
+            <source>切片进度</source>
+            <translation>슬라이싱 진행률</translation>
+        </message>
+        <message>
+            <source>盘 %1</source>
+            <translation>플레이트 %1</translation>
+        </message>
+    </context>
+    <context>
+        <name>WorkspaceProgress</name>
+        <message>
+            <source>正在取消…</source>
+            <translation>취소 중…</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>취소</translation>
+        </message>
+        <message>
+            <source>正在导入</source>
+            <translation>가져오는 중</translation>
+        </message>
+        <message>
+            <source>正在排列对象</source>
+            <translation>객체 배치 중</translation>
+        </message>
+        <message>
+            <source>正在导出 G-code 3MF</source>
+            <translation>G-code 3MF 내보내는 중</translation>
+        </message>
+        <message>
+            <source>正在导出 3MF 工程</source>
+            <translation>3MF 프로젝트 내보내는 중</translation>
+        </message>
+        <message>
+            <source>正在导出模型</source>
+            <translation>모델 내보내는 중</translation>
+        </message>
+        <message>
+            <source>正在保存工程</source>
+            <translation>프로젝트 저장 중</translation>
+        </message>
+        <message>
+            <source>正在读取 G-code</source>
+            <translation>G-code 읽는 중</translation>
+        </message>
+    </context>
+    <context>
+        <name>ModelDownloadService</name>
+        <message>
+            <source>下载的文件为空</source>
+            <translation>다운로드한 파일이 비어 있습니다.</translation>
         </message>
     </context>
 </TS>

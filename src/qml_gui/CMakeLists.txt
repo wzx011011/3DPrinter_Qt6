@@ -137,6 +137,8 @@ qt_add_qml_module(owzx_qml
         panels/prepare/PrepareEmbossAndTextPanels.qml
         components/NavigatorLabels.qml
         components/SelectPlateRail.qml
+        components/SliceProgressPanel.qml
+        components/WorkspaceProgress.qml
         components/ErrorToast.qml
         components/CommandPalette.qml
         components/ErrorBanner.qml

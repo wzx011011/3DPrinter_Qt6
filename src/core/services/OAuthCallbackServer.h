@@ -55,14 +55,8 @@ signals:
   void errorOccurred(const QString &message);
 
 private:
-  void handleConnection();
+  void handleConnection(QTcpServer *listener);
 
-  /// OWzx: capture-once contract. macOS/Qt can keep completing loopback
-  /// handshakes on the port even after QTcpServer::close() (observed in
-  /// CrealityCloudServiceTests: listening()==false yet a second connect
-  /// reached ConnectedState). Once the code is captured, every further
-  /// connection is aborted at the application layer regardless.
-  bool codeCaptured_ = false;
   QTcpServer *server_ = nullptr;
   QString successRedirectUrl_ = QStringLiteral("https://www.crealitycloud.cn/oauth?result=success");
   QString failureRedirectUrl_ = QStringLiteral("https://www.crealitycloud.cn/oauth?result=fail");

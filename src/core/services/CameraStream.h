@@ -35,6 +35,7 @@ public:
 
     /// 启动/停止解码线程
     void startStream();
+    void requestStop() { m_running.store(false); }
     void stopStream();
 
     /// 状态

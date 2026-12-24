@@ -2,6 +2,9 @@
 #include "core/services/LanErrorCodes.h"
 #include "core/services/MoonrakerDeviceService.h"
 
+#include "core/services/FtpUploader.h"
+#include <QWebSocketServer>
+#include <QWebSocket>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -27,6 +30,8 @@ class MoonrakerStub : public QObject
 public:
     QString lastRequestLine;
     QByteArray lastBody;
+    QByteArray uploadBody = R"({"result":"ok"})";
+    QByteArray startBody = R"({"result":"ok"})";
     int uploadHits = 0;
     int startHits = 0;
     /// trickle：上传请求只应答头 + 少量 body，保持连接挂起（取消测试用）。
@@ -60,13 +65,13 @@ public:
                 QByteArray payload;
                 if (path.startsWith("/server/files/upload")) {
                     ++uploadHits; // Moonraker 上传
-                    payload = "{\"result\":\"ok\"}";
+                    payload = uploadBody;
                 } else if (path.startsWith("/upload/")) {
                     ++uploadHits; // 4408 上传：body 含 "OK" 即成功（官方语义）
                     payload = "OK";
                 } else if (path.startsWith("/printer/print/start")) {
                     ++startHits; // Moonraker 启动
-                    payload = "{\"result\":\"ok\"}";
+                    payload = startBody;
                 } else if (path.startsWith("/server/files/list")) {
                     payload = "{\"result\":{\"files\":[{\"name\":\"benchy.gcode\","
                               "\"size\":1048576,\"path\":\"gcodes/benchy.gcode\"}]}}";
@@ -179,19 +184,22 @@ private slots:
     QVERIFY(!svc.selectedDeviceOnline()); // 绝不假翻在线
   }
 
-  /// Moonraker 上传 + 启动全链（回环 stub）
+  /// 4408 上传和 WebSocket 启动必须属于同一台设备。
   void uploadAndStartAgainstStub()
   {
     MoonrakerStub stub;
     QVERIFY(stub.start());
 
+    QWebSocketServer control("K1", QWebSocketServer::NonSecureMode);
+    QVERIFY(control.listen(QHostAddress::LocalHost));
+    QSettings().setValue("Devices/Lan", R"([{"name":"K1","ip":"127.0.0.1","oldPrinter":true}])");
     MoonrakerDeviceService svc;
     svc.setProbeHttpsDisabled(true);
-    svc.setPortsOverride(9989, stub.port());
-    // addManualDevice 会探测（回环无 /info），但设备已入表——直接选中发送
-    QVERIFY(svc.addManualDevice(QStringLiteral("K1"), QStringLiteral("127.0.0.1"),
-                                QString()));
-    svc.setPortsOverride(9999, stub.port());
+    svc.setPortsOverride(control.serverPort(), stub.port());
+    svc.connectDevice(0);
+    QTRY_VERIFY(control.hasPendingConnections() && svc.selectedDeviceOnline());
+    QScopedPointer<QWebSocket> peer(control.nextPendingConnection());
+    QSignalSpy commands(peer.data(), &QWebSocket::textMessageReceived);
 
     const QString gcode = QDir(dir_.path()).filePath(QStringLiteral("benchy.gcode"));
     QFile f(gcode);
@@ -199,7 +207,6 @@ private slots:
     f.write(QByteArray(4096, 'G'));
     f.close();
 
-    QSignalSpy progressSpy(&svc, &IDeviceDataPlane::sendPrintUploadProgress);
     QSignalSpy succeededSpy(&svc, &IDeviceDataPlane::sendPrintSucceeded);
     QSignalSpy failedSpy(&svc, &IDeviceDataPlane::sendPrintFailed);
     QEventLoop loop;
@@ -214,7 +221,10 @@ private slots:
     QCOMPARE(stub.uploadHits, 1);
     // 手动添加的设备按 4408 语义：POST /upload/<name>，启动走 ws（不经 HTTP）
     QVERIFY(stub.lastRequestLine.contains("/upload/"));
-    QVERIFY(progressSpy.count() >= 0); // 小文件可能 0 次 uploadProgress
+    QTRY_COMPARE(commands.size(), 1);
+    const auto msg = QJsonDocument::fromJson(commands.first().first().toString().toUtf8()).object();
+    QCOMPARE(msg["params"].toObject()["opGcodeFile"].toString(), "printprt:/benchy.gcode");
+    QVERIFY(!svc.sendPrintInFlight());
   }
   // ── 收尾#1：错误码表 ────────────────────────────────────────────────
   void errorCodesTable()
@@ -269,6 +279,123 @@ private slots:
     QCOMPARE(files.first().toMap().value(QStringLiteral("size")).toLongLong(), 1048576LL);
   }
   // ── 收尾#3：上传取消（trickle stub + abort → sendPrintCancelled） ──
+  void switchingTargetCancelsPendingStart()
+  {
+    MoonrakerStub stub;
+    stub.trickle = true;
+    QVERIFY(stub.start());
+    QSettings().setValue("Devices/Lan", R"([{"ip":"127.0.0.1"},{"ip":"127.0.0.2"}])");
+    MoonrakerDeviceService svc;
+    svc.setPortsOverride(9996, stub.port());
+    svc.selectDevice(0);
+    QTemporaryFile file;
+    QVERIFY(file.open());
+    file.write("G28");
+    file.close();
+    QSignalSpy canceled(&svc, &IDeviceDataPlane::sendPrintCancelled);
+    QSignalSpy success(&svc, &IDeviceDataPlane::sendPrintSucceeded);
+    QVERIFY(svc.sendPrintViaFtp(0, file.fileName()));
+    QTRY_COMPARE(stub.uploadHits, 1);
+    svc.selectDevice(1);
+    QTRY_COMPARE(canceled.size(), 1);
+    QVERIFY(!svc.sendPrintInFlight());
+    QVERIFY(success.isEmpty());
+    QCOMPARE(svc.selectedDeviceIp(), "127.0.0.2");
+  }
+
+  void uploadWithoutControlChannelCannotStart()
+  {
+    MoonrakerStub stub;
+    QVERIFY(stub.start());
+    QSettings().setValue("Devices/Lan", R"([{"ip":"127.0.0.1"}])");
+    MoonrakerDeviceService svc;
+    svc.setPortsOverride(9996, stub.port());
+    svc.selectDevice(0);
+    QTemporaryFile file;
+    QVERIFY(file.open());
+    file.write("G28");
+    file.close();
+    QSignalSpy failed(&svc, &IDeviceDataPlane::sendPrintFailed);
+    QSignalSpy success(&svc, &IDeviceDataPlane::sendPrintSucceeded);
+    QVERIFY(svc.sendPrintViaFtp(0, file.fileName()));
+    QTRY_COMPARE(failed.size(), 1);
+    QCOMPARE(stub.uploadHits, 1);
+    QVERIFY(success.isEmpty());
+    QVERIFY(!svc.sendPrintInFlight());
+  }
+
+  void requireMatchingUploadAndStartReceipts()
+  {
+    MoonrakerStub stub;
+    QVERIFY(stub.start());
+    QSettings().setValue("Devices/Lan", QStringLiteral(
+        R"([{"ip":"127.0.0.1","isMoonraker":true,"moonrakerPort":%1}])").arg(stub.port()));
+    MoonrakerDeviceService svc;
+    svc.selectDevice(0);
+    QFile file(dir_.filePath("target.gcode"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("G28");
+    file.close();
+    QSignalSpy failed(&svc, &IDeviceDataPlane::sendPrintFailed);
+    QSignalSpy success(&svc, &IDeviceDataPlane::sendPrintSucceeded);
+    stub.uploadBody = R"({"result":{"item":{"path":"different.gcode"}}})";
+    QVERIFY(svc.sendPrintViaFtp(0, file.fileName()));
+    QTRY_COMPARE(failed.size(), 1);
+    QCOMPARE(stub.startHits, 0);
+    stub.uploadBody = R"({"result":{"item":{"path":"target.gcode"}}})";
+    stub.startBody = R"({"error":"offline"})";
+    QVERIFY(svc.sendPrintViaFtp(0, file.fileName()));
+    QTRY_COMPARE(failed.size(), 2);
+    QCOMPARE(stub.startHits, 1);
+    QVERIFY(success.isEmpty());
+    QVERIFY(!svc.sendPrintInFlight());
+    stub.startBody = R"({"result":"ok"})";
+    QVERIFY(svc.sendPrintViaFtp(0, file.fileName()));
+    QTRY_COMPARE(success.size(), 1);
+    QCOMPARE(stub.startHits, 2);
+  }
+
+  void cancelFtpAndReuseUploader()
+  {
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    QTemporaryFile file;
+    QVERIFY(file.open());
+    file.write("G28");
+    file.close();
+    FtpUploader uploader;
+    QSignalSpy finished(&uploader, &FtpUploader::uploadFinished);
+    connect(&uploader, &FtpUploader::uploadStarted, &uploader, &FtpUploader::cancel);
+    for (int n = 1; n <= 2; ++n) {
+      QVERIFY(uploader.uploadFile("127.0.0.1", server.serverPort(), "test", file.fileName(), "/job"));
+      QTRY_COMPARE(finished.size(), n);
+      QVERIFY(!finished.last().first().toBool());
+      QVERIFY(!uploader.isUploading());
+    }
+  }
+
+  void cancelAtUploadStart()
+  {
+    MoonrakerStub stub;
+    QVERIFY(stub.start());
+    MoonrakerDeviceService svc;
+    svc.setProbeHttpsDisabled(true);
+    svc.setPortsOverride(9996, stub.port());
+    QVERIFY(svc.addManualDevice("K1", "127.0.0.1", {}));
+    QTemporaryFile file;
+    QVERIFY(file.open());
+    file.write("G28");
+    file.close();
+    QSignalSpy canceled(&svc, &IDeviceDataPlane::sendPrintCancelled);
+    QSignalSpy success(&svc, &IDeviceDataPlane::sendPrintSucceeded);
+    connect(&svc, &IDeviceDataPlane::sendPrintUploadStarted, &svc,
+            &MoonrakerDeviceService::cancelSendPrint);
+    QVERIFY(svc.sendPrintViaFtp(0, file.fileName()));
+    QTRY_VERIFY(!svc.sendPrintInFlight());
+    QCOMPARE(canceled.size(), 1);
+    QVERIFY(success.isEmpty());
+  }
+
   void uploadCancelEmitsCancelled()
   {
     MoonrakerStub stub;
@@ -417,6 +544,10 @@ private slots:
     f.close();
     QSignalSpy succeededSpy(&svc, &IDeviceDataPlane::sendPrintSucceeded);
     QSignalSpy failedSpy(&svc, &IDeviceDataPlane::sendPrintFailed);
+    bool busyAtStart = false;
+    stub.beforeStartReply = [&] {
+      busyAtStart = svc.sendPrintInFlight() && !svc.canCancelSendPrint();
+    };
     QEventLoop sendLoop;
     connect(&svc, &IDeviceDataPlane::sendPrintSucceeded, &sendLoop, &QEventLoop::quit);
     connect(&svc, &IDeviceDataPlane::sendPrintFailed, &sendLoop, &QEventLoop::quit);
@@ -427,6 +558,8 @@ private slots:
     QCOMPARE(succeededSpy.count(), 1);
     QCOMPARE(stub.uploadHits, 1);
     QCOMPARE(stub.startHits, 1);
+    QVERIFY(busyAtStart);
+    QVERIFY(!svc.sendPrintInFlight());
 
     // 打印控制：pause / resume / cancel 全部命中 Moonraker 端点
     svc.pausePrint(0);

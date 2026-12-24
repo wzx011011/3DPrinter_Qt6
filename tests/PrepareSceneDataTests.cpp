@@ -2946,6 +2946,21 @@ void PrepareSceneDataTests::texturePreviewExtractionFollowsModesAndTransforms()
   QCOMPARE(block.misc[0], 4.0f);           // height width/height to the shader
   QCOMPARE(block.misc[1], 4.0f);
 
+  const auto generation = scene.texturePreviewGeometryGeneration();
+  const auto signature = scene.texturePreviewSignature();
+  auto changed = uniforms;
+  changed[0] = 1.25f;
+  scene.setTexturePreviewSurface(1, changed, 0, 0);
+  QCOMPARE(scene.texturePreviewGeometryGeneration(), generation);
+  QVERIFY(scene.texturePreviewSignature() != signature);
+  QCOMPARE(scene.texturePreviewUniformBlock().heightParams[0], 1.25f);
+  QCOMPARE(scene.texturePreviewVertices().constData(), shaded.constData());
+  auto replacement = std::make_shared<OWzx::TexturePreviewRenderData>(*payload);
+  replacement->heightPixels.fill(char(127));
+  scene.attachTexturePreviewPayload(replacement, 7);
+  QVERIFY(scene.texturePreviewGeometryGeneration() != generation);
+  QCOMPARE(scene.texturePreviewPayload().get(), replacement.get());
+
   // ── UVCheck: painted triangles only. ──
   scene.setTexturePreviewSurface(2, uniforms, 0, 0);
   const QVector<float> check = scene.texturePreviewVertices();

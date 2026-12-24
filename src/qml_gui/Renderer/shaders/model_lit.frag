@@ -1,4 +1,6 @@
 #version 440
+#extension GL_GOOGLE_include_directive : require
+#include "scene_lighting.glsl"
 
 // Studio Satin PBR fragment shader for 3D bed_model frame, bedAxes, and
 // preview lit toolpaths. Orients interpolated normals toward the viewer
@@ -8,10 +10,10 @@
 
 layout(location = 0) in vec4 vColor;
 layout(location = 1) in vec2 vIntensity;
-layout(location = 2) in vec3 vWorldPos;
-layout(location = 3) in vec3 vEyeNormal;
-layout(location = 4) in vec3 vEyePos;
-layout(location = 5) in vec3 vWorldNormal;
+layout(location = 2) centroid in vec3 vWorldPos;
+layout(location = 3) centroid in vec3 vEyeNormal;
+layout(location = 4) centroid in vec3 vEyePos;
+layout(location = 5) centroid in vec3 vWorldNormal;
 
 layout(std140, binding = 0) uniform CameraBlock
 {
@@ -45,10 +47,10 @@ const float ROUGHNESS_KEY = 0.38;
 const float ROUGHNESS_FILL = 0.56;
 const vec3 F0_SATIN = vec3(0.055, 0.055, 0.060);
 
-float distributionGGX(float NdotH, float roughness)
+float distributionGGX(float NdotH, float roughness, float variance)
 {
   float a = roughness * roughness;
-  float a2 = a * a;
+  float a2 = a * a + variance;
   float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
   return a2 / max(PI * denom * denom, 0.0001);
 }
@@ -68,7 +70,7 @@ vec3 fresnelSchlick(float cosTheta, vec3 F0)
   return F0 + (1.0 - F0) * f;
 }
 
-vec3 evalCookTorranceSpec(vec3 N, vec3 V, vec3 L, float roughness)
+vec3 evalCookTorranceSpec(vec3 N, vec3 V, vec3 L, float roughness, float variance)
 {
   float NdotL = max(dot(N, L), 0.0);
   float NdotV = max(dot(N, V), 0.001);
@@ -77,7 +79,7 @@ vec3 evalCookTorranceSpec(vec3 N, vec3 V, vec3 L, float roughness)
   vec3 H = normalize(V + L);
   float NdotH = max(dot(N, H), 0.0);
   float VdotH = max(dot(V, H), 0.0);
-  float D = distributionGGX(NdotH, roughness);
+  float D = distributionGGX(NdotH, roughness, variance);
   float G = geometrySmith(NdotV, NdotL, roughness);
   vec3 F = fresnelSchlick(VdotH, F0_SATIN);
   return (D * G * F) / max(4.0 * NdotV * NdotL, 0.001) * NdotL;
@@ -85,11 +87,6 @@ vec3 evalCookTorranceSpec(vec3 N, vec3 V, vec3 L, float roughness)
 
 void main()
 {
-  if (dot(clippingPlane.xyz, clippingPlane.xyz) > 0.25
-      && dot(vec4(vWorldPos, 1.0), clippingPlane) > 0.0) {
-    discard;
-  }
-
   vec4 color = vColor;
 
   // Print-volume boundary test (gouraud.fs:250-263 / hotbed.fs:34-43).
@@ -118,11 +115,18 @@ void main()
     color.rgb = in_band ? mix(color.rgb, ZERO, 0.7) : color.rgb;
   }
 
-  vec3 V = normalize(-vEyePos);
+  vec3 V = eyeViewDirection(mvp, vEyePos);
   float enLen = length(vEyeNormal);
   vec3 N = (enLen > 0.00001) ? (vEyeNormal / enLen) : vec3(0.0, 0.0, 1.0);
   float wnLen = length(vWorldNormal);
   vec3 worldN = (wnLen > 0.00001) ? (vWorldNormal / wnLen) : vec3(0.0, 1.0, 0.0);
+  // Derivatives must precede clipping and the two-sided sign change.
+  float variance = pixelNormalVariance(N);
+  if (dot(clippingPlane.xyz, clippingPlane.xyz) > 0.25
+      && dot(vec4(vWorldPos, 1.0), clippingPlane) > 0.0) {
+    discard;
+  }
+
   if (dot(N, V) < 0.0) {
     N = -N;
     worldN = -worldN;
@@ -143,19 +147,18 @@ void main()
 
   float rawKey = dot(N, KEY_DIR);
   float keyDiff = max(rawKey, 0.0) * 0.90 + max(rawKey * 0.5 + 0.5, 0.0) * 0.10;
-  vec3 keySpec = evalCookTorranceSpec(N, V, KEY_DIR, ROUGHNESS_KEY);
+  vec3 keySpec = evalCookTorranceSpec(N, V, KEY_DIR, ROUGHNESS_KEY, variance);
   shaded += (color.rgb * keyDiff + keySpec * 1.10) * KEY_COLOR;
 
   float fillDiff = max(dot(N, FILL_DIR), 0.0);
-  vec3 fillSpec = evalCookTorranceSpec(N, V, FILL_DIR, ROUGHNESS_FILL);
+  vec3 fillSpec = evalCookTorranceSpec(N, V, FILL_DIR, ROUGHNESS_FILL, variance);
   shaded += (color.rgb * fillDiff + fillSpec * 0.50) * FILL_COLOR;
 
   float NdotV = max(dot(N, V), 0.0);
   float rim = pow(1.0 - NdotV, 3.0) * smoothstep(-0.2, 0.7, worldN.y) * 0.14;
   shaded += vec3(0.90, 0.95, 1.00) * rim;
 
-  // Keep vIntensity referenced subtly so zero unused-varying warnings occur.
-  shaded += color.rgb * (emissionFactor + vIntensity.x * 0.0);
+  shaded += color.rgb * emissionFactor;
 
   vec3 shoulder = shaded / (vec3(1.0) + max(shaded - vec3(0.88), ZERO) * 0.50);
   fragColor = vec4(shoulder, color.a);

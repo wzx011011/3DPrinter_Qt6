@@ -290,6 +290,7 @@ bool EditorViewModel::sculptVariableLayerHeight(double zMm, double radiusMm, dou
       m_undoManager->push(cmd);
     }
     m_variableLayerHeightDragActive = false;
+    emit sliceInteractionFinished();
     m_variableLayerHeightBefore.clear();
   }
   emit variableLayerHeightChanged();

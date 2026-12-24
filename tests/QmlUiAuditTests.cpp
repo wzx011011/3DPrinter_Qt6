@@ -2557,6 +2557,60 @@ void QmlUiAuditTests::prepareViewportContextMenuWorkflowIsCppOwned()
   QVERIFY2(!replaceImplementation.contains(QStringLiteral("loadFile("))
                && replaceImplementation.contains(QStringLiteral("targetPlate->addInstance")),
            "Plate replacement must not reload the project and must assign imported instances to the target plate");
+
+  // Upstream GUI_Factories.cpp submenu grouping lock: object/part/multi/text/svg
+  // menus must group secondary actions into reusable submenus rather than
+  // flattening 50+ entries at top level, and Invalidate cut info must only
+  // occupy a row when available.
+  QVERIFY2(menuComponent.contains(QStringLiteral("component InstancesSubmenu: CxMenu"))
+               && menuComponent.contains(QStringLiteral("component TransformSubmenu: CxMenu"))
+               && menuComponent.contains(QStringLiteral("component AlignDistributeSubmenu: CxMenu"))
+               && menuComponent.contains(QStringLiteral("component ModifySubmenu: CxMenu"))
+               && menuComponent.contains(QStringLiteral("component MoreSubmenu: CxMenu")),
+           "PrepareContextMenus must define the five upstream reusable submenu components");
+  QVERIFY2(menuComponent.contains(QStringLiteral("objectName: \"invalidateCutInfoAction\""))
+               && menuComponent.contains(QStringLiteral("visible: root.ctxAvail(\"invalidateCutInfo\")")),
+           "Invalidate cut info must be dynamically hidden when unavailable");
+  // Verify top-level menu blocks delegate to grouped submenus instead of
+  // flattening Align/Distribute or ConvertUnitsItems at top level.
+  auto menuBlock = [&](const QString &menuId) -> QString {
+    const int start = menuComponent.indexOf(QStringLiteral("id: ") + menuId);
+    if (start < 0)
+      return {};
+    const int nextMenu = menuComponent.indexOf(QStringLiteral("\n    CxMenu {"), start + 1);
+    return nextMenu > start ? menuComponent.mid(start, nextMenu - start)
+                            : menuComponent.mid(start);
+  };
+  const QString objBlock = menuBlock(QStringLiteral("objectMenu"));
+  QVERIFY2(objBlock.contains(QStringLiteral("InstancesSubmenu"))
+               && objBlock.contains(QStringLiteral("TransformSubmenu"))
+               && objBlock.contains(QStringLiteral("AlignDistributeSubmenu"))
+               && objBlock.contains(QStringLiteral("ModifySubmenu"))
+               && objBlock.contains(QStringLiteral("MoreSubmenu"))
+               && !objBlock.contains(QStringLiteral("ConvertUnitsItems")),
+           "objectMenu must use the grouped upstream submenus and not flatten ConvertUnitsItems");
+  const QString partBlock = menuBlock(QStringLiteral("partMenu"));
+  QVERIFY2(partBlock.contains(QStringLiteral("TransformSubmenu"))
+               && partBlock.contains(QStringLiteral("AlignDistributeSubmenu"))
+               && partBlock.contains(QStringLiteral("ModifySubmenu"))
+               && partBlock.contains(QStringLiteral("MoreSubmenu"))
+               && !partBlock.contains(QStringLiteral("ConvertUnitsItems")),
+           "partMenu must use the grouped upstream submenus and not flatten ConvertUnitsItems");
+  const QString multiBlock = menuBlock(QStringLiteral("multiMenu"));
+  QVERIFY2(multiBlock.contains(QStringLiteral("TransformSubmenu { showMirror: false; isScalable: true }"))
+               && multiBlock.contains(QStringLiteral("AlignDistributeSubmenu"))
+               && multiBlock.contains(QStringLiteral("MoreSubmenu"))
+               && !multiBlock.contains(QStringLiteral("ConvertUnitsItems")),
+           "multiMenu must use TransformSubmenu (showMirror: false), AlignDistributeSubmenu, and MoreSubmenu");
+  const QString textBlock = menuBlock(QStringLiteral("textMenu"));
+  const QString svgBlock = menuBlock(QStringLiteral("svgMenu"));
+  QVERIFY2(textBlock.contains(QStringLiteral("AlignDistributeSubmenu"))
+               && textBlock.contains(QStringLiteral("TransformSubmenu { showMirror: true; isScalable: false }"))
+               && textBlock.contains(QStringLiteral("ModifySubmenu { splittable: false; isMesh: true }"))
+               && svgBlock.contains(QStringLiteral("AlignDistributeSubmenu"))
+               && svgBlock.contains(QStringLiteral("TransformSubmenu { showMirror: true; isScalable: false }"))
+               && svgBlock.contains(QStringLiteral("ModifySubmenu { splittable: false; isMesh: true }")),
+           "textMenu and svgMenu must use AlignDistributeSubmenu, non-scalable TransformSubmenu, and non-splittable ModifySubmenu");
 }
 
 void QmlUiAuditTests::previewLayerMoveControlsAreActionableAndRendererSafe()
@@ -3515,15 +3569,15 @@ void QmlUiAuditTests::shellActionsBindToBackendContextGates()
   QVERIFY2(topbar.contains(QStringLiteral("Backend.currentPage === Backend.tp3DEditor")),
            "Undo/Redo must keep the Prepare page gate");
 
-  // Save toolbar button gated on canSave (forwards to !isSlicing && !isBusy).
+  // Save toolbar button follows the shell’s project-write guard.
   QVERIFY2(topbar.contains(QStringLiteral("enabled: Backend.canSave")),
            "Save toolbar button must bind enabled to Backend.canSave");
 
-  // Slice pill & split menu gated on editorViewModel.canRequestSlice / canSlice
+  // Slice pill & split menu gated on editorViewModel.canRequestSlice / canSliceAll
   // (the hidden sideTools container that held the duplicate Backend.canSlice icon was removed).
   QVERIFY2(topbar.contains(QStringLiteral("Backend.editorViewModel.canRequestSlice"))
-               && topbar.contains(QStringLiteral("Backend.editorViewModel.canSlice")),
-           "Slice pill and split menu must bind enabled to editorViewModel.canRequestSlice / canSlice");
+               && topbar.contains(QStringLiteral("Backend.editorViewModel.canSliceAll")),
+           "Slice pill and split menu must bind enabled to editorViewModel.canRequestSlice / canSliceAll");
 
   // Keyboard routing and accessible labels are exercised on the loaded
   // workflow controls in QmlInteractiveUiTests::workflowAndTreeKeyboardAccess.

@@ -346,25 +346,397 @@ Item {
         }
     }
 
-    // U08 (⑥): the four convert entries ride as FLAT items at the tail of
-    // the object/part/multi menus (append_menu_items_convert_unit,
-    // GUI_Factories.cpp:1197-1251; call sites :1853/:1875/:1959) instead of a
-    // submenu. Upstream appends each entry only while the selection's volume
-    // conversion state allows it; the Qt6 service exposes no per-volume
-    // conversion state (ProjectService keeps none outside
-    // convertObjectUnits), so all four stay listed.
+    // Upstream append_menu_items_convert_unit (GUI_Factories.cpp:1197-1251),
+    // mounted inside TransformSubmenu when isScalable is true. Setting
+    // active=false yields an empty model so non-scalable menus (text/svg)
+    // create no hidden rows.
     component ConvertUnitsItems: Repeater {
-        model: [
+        property bool active: true
+        model: active ? [
             { name: qsTr("Convert from Inches"), conv: 1 },
             { name: qsTr("Restore to Inch"), conv: 0 },
             { name: qsTr("Convert from Meters"), conv: 3 },
             { name: qsTr("Restore to Meter"), conv: 2 }
-        ]
+        ] : []
         delegate: CxMenuItem {
             required property var modelData
             text: modelData.name
             enabled: root.ctxAvail("convertUnits")
             onTriggered: root.editorVm.convertSelectedObjectUnits(modelData.conv)
+        }
+    }
+
+    // Upstream create_extra_object_menu Instances submenu
+    // (GUI_Factories.cpp:1767-1772) plus OWzx batch-fill/grid extensions.
+    component InstancesSubmenu: CxMenu {
+        id: instancesMenu
+        title: qsTr("Instances")
+        objectName: "instancesSubmenu"
+        onAboutToShow: ++root.menuRefreshTick
+        CxMenuItem {
+            text: qsTr("Add instance") + "\t+"
+            enabled: root.ctxAvail("addInstance")
+            onTriggered: root.editorVm.addSelectedInstance()
+        }
+        CxMenuItem {
+            text: qsTr("Remove instance") + "\t-"
+            enabled: root.ctxAvail("removeInstance")
+            onTriggered: root.editorVm.removeSelectedInstance()
+        }
+        CxMenuItem {
+            text: qsTr("Set number of instances...")
+            enabled: root.ctxAvail("setInstances")
+            onTriggered: instanceCountDialog.open()
+        }
+        CxMenuItem {
+            text: qsTr("Fill bed with instances...")
+            enabled: root.ctxAvail("fillBedInstances")
+            onTriggered: root.editorVm.fillBedWithInstances()
+        }
+        MenuSeparator { }
+        // Dynamic label: "Set as Individual Objects" for a single full-object
+        // selection (append_menu_item_instance_to_object).
+        CxMenuItem {
+            text: {
+                void root.menuRefreshTick  // G-07: re-evaluate per popup
+                return (root.editorVm && root.editorVm.selectionIsSingleFullObject())
+                           ? qsTr("Set as Individual Objects")
+                           : qsTr("Set as An Individual Object")
+            }
+            enabled: root.ctxAvail("instanceToObject")
+            onTriggered: root.editorVm.instanceToObject(-1)
+        }
+        MenuSeparator { }
+        // D3 (5.2 batch 2): true upstream "Fill bed with copies" semantics
+        // (FillBedJob(false)) plus OWzx object grid layout.
+        CxMenuItem {
+            text: qsTr("用副本铺满打印板...")
+            enabled: root.editorVm && root.editorVm.selectedObjectCount === 1
+            onTriggered: root.editorVm.fillBedWithCopies()
+        }
+        CxMenuItem {
+            text: qsTr("阵列...")
+            enabled: root.ctxAvail("duplicate")
+            onTriggered: root.requestObjectGridSelected()
+        }
+    }
+
+    // Upstream append_menu_item_transform (GUI_Factories.cpp:1367-1391):
+    // Mirror group (hidden when showMirror=false, e.g. multiMenu),
+    // Scale selection to fit print volume, and Convert units (when isScalable).
+    component TransformSubmenu: CxMenu {
+        id: transformMenu
+        property bool showMirror: true
+        property bool isScalable: true
+        title: qsTr("Transform")
+        objectName: "transformSubmenu"
+        onAboutToShow: ++root.menuRefreshTick
+        CxMenuItem {
+            visible: transformMenu.showMirror
+            height: transformMenu.showMirror ? implicitHeight : 0
+            text: qsTr("Mirror") + ":"
+            enabled: false
+        }
+        CxMenuItem {
+            visible: transformMenu.showMirror
+            height: transformMenu.showMirror ? implicitHeight : 0
+            text: qsTr("Along X Axis")
+            enabled: root.ctxAvail("mirror")
+            onTriggered: root.editorVm.mirrorSelectedObjects(0)
+        }
+        CxMenuItem {
+            visible: transformMenu.showMirror
+            height: transformMenu.showMirror ? implicitHeight : 0
+            text: qsTr("Along Y Axis")
+            enabled: root.ctxAvail("mirror")
+            onTriggered: root.editorVm.mirrorSelectedObjects(1)
+        }
+        CxMenuItem {
+            visible: transformMenu.showMirror
+            height: transformMenu.showMirror ? implicitHeight : 0
+            text: qsTr("Along Z Axis")
+            enabled: root.ctxAvail("mirror")
+            onTriggered: root.editorVm.mirrorSelectedObjects(2)
+        }
+        MenuSeparator {
+            visible: transformMenu.showMirror && transformMenu.isScalable
+            height: (transformMenu.showMirror && transformMenu.isScalable) ? implicitHeight : 0
+        }
+        CxMenuItem {
+            visible: transformMenu.isScalable
+            height: transformMenu.isScalable ? implicitHeight : 0
+            text: qsTr("缩放至打印体积")
+            enabled: root.editorVm && root.editorVm.selectedObjectCount > 0
+            onTriggered: root.editorVm.scaleSelectionToFitBed()
+        }
+        MenuSeparator {
+            visible: transformMenu.isScalable
+            height: transformMenu.isScalable ? implicitHeight : 0
+        }
+        ConvertUnitsItems { active: transformMenu.isScalable }
+    }
+
+    // Upstream append_menu_item_align_distribute (GUI_Factories.cpp:2436-2492):
+    // Distribute X/Y/Z, Align X/Y/Z groups, plus OWzx align-to-parent center.
+    component AlignDistributeSubmenu: CxMenu {
+        id: alignMenu
+        property bool exposeActionObjectNames: false
+        title: qsTr("Align/Distribute")
+        objectName: "alignDistributeSubmenu"
+        enabled: {
+            void root.menuRefreshTick
+            return !!root.editorVm
+                   && (root.editorVm.canAlignSelection
+                       || root.editorVm.canAlignSelectionToParent
+                       || root.editorVm.canDistributeSelection)
+        }
+        onAboutToShow: ++root.menuRefreshTick
+        CxMenuItem {
+            objectName: alignMenu.exposeActionObjectNames ? "distributeXAction" : ""
+            text: qsTr("沿 X 等距分布")
+            enabled: !!root.editorVm && root.editorVm.canDistributeSelection
+            onTriggered: root.editorVm.distributeSelected(0)
+        }
+        CxMenuItem {
+            text: qsTr("沿 Y 等距分布")
+            enabled: !!root.editorVm && root.editorVm.canDistributeSelection
+            onTriggered: root.editorVm.distributeSelected(1)
+        }
+        CxMenuItem {
+            text: qsTr("沿 Z 等距分布")
+            enabled: !!root.editorVm && root.editorVm.canDistributeSelection
+            onTriggered: root.editorVm.distributeSelected(2)
+        }
+        MenuSeparator { }
+        CxMenuItem {
+            objectName: alignMenu.exposeActionObjectNames ? "alignXMinAction" : ""
+            text: qsTr("对齐 X 左")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
+            onTriggered: root.editorVm.alignSelected(0, 0, false)
+        }
+        CxMenuItem {
+            text: qsTr("对齐 X 中心")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
+            onTriggered: root.editorVm.alignSelected(0, 1, false)
+        }
+        CxMenuItem {
+            text: qsTr("对齐 X 右")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
+            onTriggered: root.editorVm.alignSelected(0, 2, false)
+        }
+        MenuSeparator { }
+        CxMenuItem {
+            text: qsTr("对齐 Y 前")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
+            onTriggered: root.editorVm.alignSelected(1, 0, false)
+        }
+        CxMenuItem {
+            text: qsTr("对齐 Y 中心")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
+            onTriggered: root.editorVm.alignSelected(1, 1, false)
+        }
+        CxMenuItem {
+            text: qsTr("对齐 Y 后")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
+            onTriggered: root.editorVm.alignSelected(1, 2, false)
+        }
+        MenuSeparator { }
+        CxMenuItem {
+            text: qsTr("对齐 Z 底")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
+            onTriggered: root.editorVm.alignSelected(2, 0, false)
+        }
+        CxMenuItem {
+            text: qsTr("对齐 Z 中心")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
+            onTriggered: root.editorVm.alignSelected(2, 1, false)
+        }
+        CxMenuItem {
+            text: qsTr("对齐 Z 顶")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelection
+            onTriggered: root.editorVm.alignSelected(2, 2, false)
+        }
+        MenuSeparator { }
+        CxMenuItem {
+            objectName: alignMenu.exposeActionObjectNames ? "alignToParentXAction" : ""
+            text: qsTr("对齐到父件/平板 X 中心")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelectionToParent
+            onTriggered: root.editorVm.alignSelected(0, 1, true)
+        }
+    }
+
+    // Upstream append_menu_item_modify (GUI_Factories.cpp:1393-1434):
+    // Split (To Objects / To Parts), Mesh boolean (and part-level Assemble /
+    // meshBooleanCombine), Simplify Model, Subdivision mesh, and Repair.
+    component ModifySubmenu: CxMenu {
+        id: modifyMenu
+        property bool multiSelection: false
+        property bool splittable: true
+        property bool isMesh: true
+        property bool showMeshBoolean: false
+        property bool showPartAssembleAndBoolean: false
+        readonly property bool _hasBooleanGroup: showMeshBoolean || showPartAssembleAndBoolean
+        readonly property bool _hasPreMeshGroup: splittable || _hasBooleanGroup
+        title: qsTr("Modify")
+        objectName: "modifySubmenu"
+        onAboutToShow: ++root.menuRefreshTick
+        CxMenuItem {
+            visible: modifyMenu.splittable
+            height: modifyMenu.splittable ? implicitHeight : 0
+            text: qsTr("Split") + ":"
+            enabled: false
+        }
+        CxMenuItem {
+            visible: modifyMenu.splittable
+            height: modifyMenu.splittable ? implicitHeight : 0
+            text: qsTr("To Objects")
+            enabled: root.ctxAvail("splitObjects")
+            onTriggered: root.editorVm.splitSelectedToObjects()
+        }
+        CxMenuItem {
+            visible: modifyMenu.splittable
+            height: modifyMenu.splittable ? implicitHeight : 0
+            text: qsTr("To Parts")
+            enabled: root.ctxAvail("splitParts")
+            onTriggered: root.editorVm.splitSelectedToParts()
+        }
+        MenuSeparator {
+            visible: modifyMenu.splittable && modifyMenu._hasBooleanGroup
+            height: (modifyMenu.splittable && modifyMenu._hasBooleanGroup) ? implicitHeight : 0
+        }
+        // Q9: part-level ObjectList::merge(false) ("Assemble") and X3 CSG
+        // combine ("Mesh boolean") with upstream tooltips.
+        CxMenuItem {
+            visible: modifyMenu.showPartAssembleAndBoolean
+            height: modifyMenu.showPartAssembleAndBoolean ? implicitHeight : 0
+            text: qsTr("Assemble")
+            enabled: {
+                void root.menuRefreshTick  // G-07: re-evaluate per popup
+                return !!root.editorVm && root.editorVm.contextActionAvailable("mergeToSingle")
+            }
+            HoverHandler { id: assemblePartsHover }
+            ToolTip.visible: assemblePartsHover.hovered
+            ToolTip.delay: 400
+            ToolTip.text: qsTr("Assemble the selected objects into an object with single part")
+            onTriggered: if (root.editorVm) root.editorVm.mergeSelectedPartsToSingleObject()
+        }
+        CxMenuItem {
+            visible: modifyMenu.showPartAssembleAndBoolean
+            height: modifyMenu.showPartAssembleAndBoolean ? implicitHeight : 0
+            text: qsTr("Mesh boolean")
+            enabled: {
+                void root.menuRefreshTick  // G-07: re-evaluate per popup
+                return !!root.editorVm && root.editorVm.contextActionAvailable("meshBooleanCombine")
+            }
+            HoverHandler { id: meshBooleanHover }
+            ToolTip.visible: meshBooleanHover.hovered
+            ToolTip.delay: 400
+            ToolTip.text: qsTr("Mesh boolean operations including union and subtraction")
+            onTriggered: if (root.editorVm) root.editorVm.booleanCombineSelectedParts()
+        }
+        CxMenuItem {
+            visible: modifyMenu.showMeshBoolean
+            height: modifyMenu.showMeshBoolean ? implicitHeight : 0
+            text: qsTr("Mesh boolean")
+            enabled: root.ctxAvail("meshBoolean")
+            onTriggered: root.editorVm.booleanExecute()
+        }
+        MenuSeparator {
+            visible: modifyMenu._hasPreMeshGroup && modifyMenu.isMesh
+            height: (modifyMenu._hasPreMeshGroup && modifyMenu.isMesh) ? implicitHeight : 0
+        }
+        CxMenuItem {
+            visible: modifyMenu.isMesh && !modifyMenu.multiSelection
+            height: (modifyMenu.isMesh && !modifyMenu.multiSelection) ? implicitHeight : 0
+            text: qsTr("Simplify Model")
+            enabled: root.ctxAvail("simplify")
+                     && (root.editorVm.availableGizmoMask & (1 << 9)) !== 0
+            onTriggered: root.requestActivateGizmo(9)
+        }
+        CxMenuItem {
+            visible: modifyMenu.isMesh && !modifyMenu.multiSelection
+            height: (modifyMenu.isMesh && !modifyMenu.multiSelection) ? implicitHeight : 0
+            text: qsTr("Subdivision mesh") + qsTr("(Lost color)")
+            enabled: root.ctxAvail("subdivide")
+            onTriggered: root.editorVm.subdivideSelectedMesh()
+        }
+        MenuSeparator {
+            visible: modifyMenu.isMesh && !modifyMenu.multiSelection
+            height: (modifyMenu.isMesh && !modifyMenu.multiSelection) ? implicitHeight : 0
+        }
+        RepairAction {
+            visible: modifyMenu.isMesh
+            height: modifyMenu.isMesh ? implicitHeight : 0
+        }
+    }
+
+    // Upstream append_menu_item_more (GUI_Factories.cpp:1436-1454):
+    // Reload from disk, Replace 3D file(s), and Export STL/DRC.
+    component MoreSubmenu: CxMenu {
+        id: moreMenu
+        property bool multiSelection: false
+        property bool diskOp: true
+        property bool exportOp: true
+        property string replaceSingleAction: "replaceWithStl"
+        title: qsTr("More")
+        objectName: "moreSubmenu"
+        onAboutToShow: ++root.menuRefreshTick
+        CxMenuItem {
+            visible: moreMenu.diskOp
+            height: moreMenu.diskOp ? implicitHeight : 0
+            text: qsTr("Reload from disk")
+            enabled: root.ctxAvail("reload")
+            onTriggered: root.editorVm.reloadSelectedFromDisk()
+        }
+        MenuSeparator {
+            visible: moreMenu.diskOp
+            height: moreMenu.diskOp ? implicitHeight : 0
+        }
+        CxMenuItem {
+            visible: moreMenu.diskOp && !moreMenu.multiSelection
+            height: (moreMenu.diskOp && !moreMenu.multiSelection) ? implicitHeight : 0
+            text: qsTr("Replace 3D file...")
+            enabled: root.ctxAvail(moreMenu.replaceSingleAction)
+            onTriggered: root.requestReplacePart()
+        }
+        CxMenuItem {
+            visible: moreMenu.diskOp
+            height: moreMenu.diskOp ? implicitHeight : 0
+            text: qsTr("Replace all with 3D files...")
+            enabled: root.ctxAvail("replaceWithStl")
+            onTriggered: root.requestReplaceAll()
+        }
+        MenuSeparator {
+            visible: moreMenu.diskOp && moreMenu.exportOp
+            height: (moreMenu.diskOp && moreMenu.exportOp) ? implicitHeight : 0
+        }
+        CxMenuItem {
+            visible: moreMenu.exportOp
+            height: moreMenu.exportOp ? implicitHeight : 0
+            text: qsTr("Export as one STL...")
+            enabled: root.ctxAvail("export")
+            onTriggered: root.requestExport(false, false)
+        }
+        CxMenuItem {
+            visible: moreMenu.exportOp && moreMenu.multiSelection
+            height: (moreMenu.exportOp && moreMenu.multiSelection) ? implicitHeight : 0
+            text: qsTr("Export as STLs...")
+            enabled: root.ctxAvail("export")
+            onTriggered: root.requestExport(true, false)
+        }
+        CxMenuItem {
+            visible: moreMenu.exportOp
+            height: moreMenu.exportOp ? implicitHeight : 0
+            text: qsTr("Export as one DRC...")
+            enabled: root.ctxAvail("export")
+            onTriggered: root.requestExport(false, true)
+        }
+        CxMenuItem {
+            visible: moreMenu.exportOp && moreMenu.multiSelection
+            height: (moreMenu.exportOp && moreMenu.multiSelection) ? implicitHeight : 0
+            text: qsTr("Export as DRCs...")
+            enabled: root.ctxAvail("export")
+            onTriggered: root.requestExport(true, true)
         }
     }
 
@@ -515,157 +887,79 @@ Item {
     CxMenu {
         id: objectMenu
         onAboutToShow: ++root.menuRefreshTick
-        // Upstream create_extra_object_menu (GUI_Factories.cpp:1463-1524)
-        // plus the object_menu() dynamic tail (:1851-1860).
-        // X6: Rename leads the object menu (create_common_object_menu calls
-        // append_menu_item_rename FIRST, GUI_Factories.cpp:1420-1425); the
-        // action opens the object-list panel's inline editor, matching
-        // obj_list()->rename_item() editing the selected row.
+        // Upstream create_extra_object_menu (GUI_Factories.cpp:1761-1811)
+        // plus object_menu() dynamic insertions (:2138-2153).
+        // Dynamic top entry: shown only when cut info can be invalidated.
+        CxMenuItem {
+            objectName: "invalidateCutInfoAction"
+            visible: root.ctxAvail("invalidateCutInfo")
+            height: root.ctxAvail("invalidateCutInfo") ? implicitHeight : 0
+            text: qsTr("Invalidate cut info")
+            enabled: root.ctxAvail("invalidateCutInfo")
+            onTriggered: root.editorVm.invalidateSelectedCutInfo()
+        }
         CxMenuItem {
             text: qsTr("Rename")
             enabled: root.editorVm && root.editorVm.selectedSourceObjectIndex >= 0
             onTriggered: root.requestRenameSelected()
         }
-        // Instance manipulation group (append_menu_items_instance_manipulation,
-        // :2018-2035); upstream labels carry the +/- shortcut annotations.
-        CxMenuItem {
-            text: qsTr("Add instance") + "\t+"
-            enabled: root.ctxAvail("addInstance")
-            onTriggered: root.editorVm.addSelectedInstance()
-        }
-        CxMenuItem {
-            text: qsTr("Remove instance") + "\t-"
-            enabled: root.ctxAvail("removeInstance")
-            onTriggered: root.editorVm.removeSelectedInstance()
-        }
-        CxMenuItem {
-            text: qsTr("Set number of instances...")
-            enabled: root.ctxAvail("setInstances")
-            onTriggered: instanceCountDialog.open()
-        }
-        CxMenuItem {
-            text: qsTr("Fill bed with instances...")
-            enabled: root.ctxAvail("fillBedInstances")
-            onTriggered: root.editorVm.fillBedWithInstances()
-        }
-        MenuSeparator { }
-        // Dynamic label: "Set as Individual Objects" for a single full-object
-        // selection (append_menu_item_instance_to_object :878-898).
-        CxMenuItem {
-            text: {
-                void root.menuRefreshTick  // G-07: re-evaluate per popup
-                return (root.editorVm && root.editorVm.selectionIsSingleFullObject())
-                           ? qsTr("Set as Individual Objects")
-                           : qsTr("Set as An Individual Object")
-            }
-            enabled: root.ctxAvail("instanceToObject")
-            onTriggered: root.editorVm.instanceToObject(-1)
-        }
-        MenuSeparator { }
-        // Clone with the upstream Ctrl+K annotation (append_menu_item_clone,
-        // :2084-2099). UI-review-helium P1: the chord renders the platform
-        // glyph (⌘K) on macOS instead of the literal Ctrl+.
         CxMenuItem {
             text: qsTr("Clone") + "\t" + (Qt.platform.os === "osx" ? "⌘K" : "Ctrl+K")
             enabled: root.ctxAvail("duplicate")
             onTriggered: root.editorVm.requestCloneDialog()
         }
+        InstancesSubmenu { }
+        MenuSeparator { }
         CxMenuItem {
-            text: qsTr("阵列...")
-            enabled: root.ctxAvail("duplicate")
-            onTriggered: root.requestObjectGridSelected()
+            text: qsTr("Center")
+            enabled: root.editorVm && root.editorVm.canTransformSelection
+            onTriggered: root.editorVm.centerSelectedObjects()
         }
         CxMenuItem {
-            objectName: "alignXMinAction"
-            text: qsTr("对齐 X 左")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelection
-            onTriggered: root.editorVm.alignSelected(0, 0, false)
+            text: qsTr("Drop")
+            enabled: root.ctxAvail("drop")
+            onTriggered: root.editorVm.dropSelectedObjectsToBed()
         }
+        TransformSubmenu { showMirror: true; isScalable: true }
+        AlignDistributeSubmenu { exposeActionObjectNames: true }
+        ModifySubmenu { splittable: true; showMeshBoolean: true; isMesh: true }
+        MenuSeparator { }
         CxMenuItem {
-            text: qsTr("对齐 X 中心")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelection
-            onTriggered: root.editorVm.alignSelected(0, 1, false)
+            text: qsTr("Delete") + "\t" + qsTr("Del")
+            enabled: root.ctxAvail("delete")
+            onTriggered: root.requestConfirmDelete()
         }
+        MenuSeparator { }
+        // Six add-volume submenus plus Height Range Modifier.
+        AddVolumeTypeSubmenu { volumeType: 0 }
+        AddVolumeTypeSubmenu { volumeType: 1 }
+        AddVolumeTypeSubmenu { volumeType: 2 }
+        AddVolumeTypeSubmenu { volumeType: 3 }
+        AddVolumeTypeSubmenu { volumeType: 4 }
+        AddVolumeTypeSubmenu { volumeType: 5 }
         CxMenuItem {
-            text: qsTr("对齐 X 右")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelection
-            onTriggered: root.editorVm.alignSelected(0, 2, false)
+            text: qsTr("Height Range Modifier")
+            enabled: root.ctxAvail("settings")
+            onTriggered: root.requestObjectLayers()
         }
+        MenuSeparator { }
+        ChangeFilamentSubmenu { }
+        FlushOptionsSubmenu { }
         CxMenuItem {
-            text: qsTr("对齐 Y 前")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelection
-            onTriggered: root.editorVm.alignSelected(1, 0, false)
+            checkable: true
+            checked: {
+                const tick = root.menuRefreshTick  // G-07: re-evaluate per popup
+                return !!root.editorVm && root.editorVm.objectPrintable(root.editorVm.selectedObjectIndex)
+            }
+            text: qsTr("Printable") + "\tV"
+            enabled: root.ctxAvail("printable")
+            onTriggered: root.editorVm.setSelectedObjectsPrintable(
+                             !root.editorVm.objectPrintable(root.editorVm.selectedObjectIndex))
         }
-        CxMenuItem {
-            text: qsTr("对齐 Y 中心")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelection
-            onTriggered: root.editorVm.alignSelected(1, 1, false)
-        }
-        CxMenuItem {
-            text: qsTr("对齐 Y 后")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelection
-            onTriggered: root.editorVm.alignSelected(1, 2, false)
-        }
-        CxMenuItem {
-            text: qsTr("对齐 Z 底")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelection
-            onTriggered: root.editorVm.alignSelected(2, 0, false)
-        }
-        CxMenuItem {
-            text: qsTr("对齐 Z 中心")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelection
-            onTriggered: root.editorVm.alignSelected(2, 1, false)
-        }
-        CxMenuItem {
-            text: qsTr("对齐 Z 顶")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelection
-            onTriggered: root.editorVm.alignSelected(2, 2, false)
-        }
-        CxMenuItem {
-            objectName: "alignToParentXAction"
-            text: qsTr("对齐到父件/平板 X 中心")
-            enabled: !!root.editorVm && root.editorVm.canAlignSelectionToParent
-            onTriggered: root.editorVm.alignSelected(0, 1, true)
-        }
-        CxMenuItem {
-            objectName: "distributeXAction"
-            text: qsTr("沿 X 等距分布")
-            enabled: !!root.editorVm && root.editorVm.canDistributeSelection
-            onTriggered: root.editorVm.distributeSelected(0)
-        }
-        CxMenuItem {
-            text: qsTr("沿 Y 等距分布")
-            enabled: !!root.editorVm && root.editorVm.canDistributeSelection
-            onTriggered: root.editorVm.distributeSelected(1)
-        }
-        CxMenuItem {
-            text: qsTr("沿 Z 等距分布")
-            enabled: !!root.editorVm && root.editorVm.canDistributeSelection
-            onTriggered: root.editorVm.distributeSelected(2)
-        }
-        // R1C-03: scale the selection to fit the print volume (upstream
-        // "Scale selection to fit print volume", GUI_Factories.cpp:1279;
-        // API existed orphaned).
-        CxMenuItem {
-            text: qsTr("缩放至打印体积")
-            enabled: root.editorVm && root.editorVm.selectedObjectCount > 0
-            onTriggered: root.editorVm.scaleSelectionToFitBed()
-        }
-        // Upstream "Fill bed with instances" (GUI_Factories.cpp:2031; the
-        // D3 (5.2 batch 2): true upstream "Fill bed with copies" semantics
-        // (GUI_Factories.cpp:991-998 -> Plater::fill_bed_with_copies ->
-        // FillBedJob(false), FillBedJob.cpp:208-217): packs the plate's free
-        // area with NEW distinct objects of the selected template (one
-        // arrange run, undoable). The instances variant is the CloneDialog
-        // Fill button (fillBedWithInstances).
-        CxMenuItem {
-            text: qsTr("用副本铺满打印板...")
-            enabled: root.editorVm && root.editorVm.selectedObjectCount === 1
-            onTriggered: root.editorVm.fillBedWithCopies()
-        }
-        // R1A-12: move the selected object to another plate (upstream
-        // ObjectList "Extruder"-adjacent plate ops; API existed orphaned).
+        AutoDropAction { objectName: "objectAutoDropAction" }
+        // R1A-12: move the selected object to another plate.
         CxMenu {
+            id: moveToPlateMenu
             title: qsTr("移动到盘")
             objectName: "prepareMoveToPlateMenu"
             enabled: {
@@ -695,114 +989,8 @@ Item {
                 onObjectAdded: (index, object) => moveToPlateMenu.insertItem(index, object)
                 onObjectRemoved: (index, object) => moveToPlateMenu.removeItem(object)
             }
-            id: moveToPlateMenu
-        }
-        // Fix Model / Simplify Model / Subdivision mesh (Lost color)
-        // (:1473-1475; labels :963/:2103/:2111).
-        RepairAction { }
-        CxMenuItem {
-            text: qsTr("Simplify Model")
-            enabled: root.ctxAvail("simplify")
-                     && (root.editorVm.availableGizmoMask & (1 << 9)) !== 0
-            // 2026-12-19 UI review (P1): this entry fired
-            // simplifyMeshSelected() directly — an immediate, undoable-but
-            // unreviewed decimation — while the Simplify gizmo panel is a
-            // three-stage preview flow (Phase 240 GIZ-06). Upstream opens
-            // the simplify gizmo from the context menu too
-            // (GUI_Factories.cpp:2105 -> GUI_ObjectList.cpp:6255), so every
-            // carrier routes through requestActivateGizmo(GizmoSimplify)
-            // and the user confirms face count and error in the panel.
-            onTriggered: root.requestActivateGizmo(9)
-        }
-        CxMenuItem {
-            text: qsTr("Subdivision mesh") + qsTr("(Lost color)")
-            enabled: root.ctxAvail("subdivide")
-            onTriggered: root.editorVm.subdivideSelectedMesh()
-        }
-        // append_menu_item_merge_parts_to_single_part opens with its own
-        // separator (:1268-1274).
-        MenuSeparator { }
-        CxMenuItem {
-            text: qsTr("Mesh boolean")
-            enabled: root.ctxAvail("meshBoolean")
-            onTriggered: root.editorVm.booleanExecute()
-        }
-        CxMenuItem {
-            text: qsTr("Center")
-            enabled: root.editorVm && root.editorVm.canTransformSelection
-            onTriggered: root.editorVm.centerSelectedObjects()
-        }
-        CxMenuItem {
-            text: qsTr("Drop")
-            enabled: root.ctxAvail("drop")
-            onTriggered: root.editorVm.dropSelectedObjectsToBed()
-        }
-        // Split submenu with the upstream "To Objects"/"To Parts" labels
-        // (:1484-1503).
-        CxMenu {
-            title: qsTr("Split")
-            enabled: root.ctxAvail("splitObjects") || root.ctxAvail("splitParts")
-            CxMenuItem {
-                text: qsTr("To Objects")
-                enabled: root.ctxAvail("splitObjects")
-                onTriggered: root.editorVm.splitSelectedToObjects()
-            }
-            CxMenuItem {
-                text: qsTr("To Parts")
-                enabled: root.ctxAvail("splitParts")
-                onTriggered: root.editorVm.splitSelectedToParts()
-            }
-        }
-        CxMenu {
-            title: qsTr("Mirror")
-            enabled: root.ctxAvail("mirror")
-            CxMenuItem { text: qsTr("Along X Axis"); onTriggered: root.editorVm.mirrorSelectedObjects(0) }
-            CxMenuItem { text: qsTr("Along Y Axis"); onTriggered: root.editorVm.mirrorSelectedObjects(1) }
-            CxMenuItem { text: qsTr("Along Z Axis"); onTriggered: root.editorVm.mirrorSelectedObjects(2) }
-        }
-        // Upstream Delete carries the Del annotation on Windows
-        // (append_menu_item_delete, :534-545).
-        CxMenuItem {
-            text: qsTr("Delete") + "\t" + qsTr("Del")
-            enabled: root.ctxAvail("delete")
-            onTriggered: root.requestConfirmDelete()
         }
         MenuSeparator { }
-        // Five add-volume submenus plus the Height Range Modifier entry
-        // (append_menu_items_add_volume :708-729 + layers_editing :731-739).
-        // v2.5.3: the Add Precise Seam entry (upstream shows only the CENTER
-        // row; subtypes 6..10 exist for tree icons/Change Type only,
-        // :403-406/:790-793).
-        AddVolumeTypeSubmenu { volumeType: 0 }
-        AddVolumeTypeSubmenu { volumeType: 1 }
-        AddVolumeTypeSubmenu { volumeType: 2 }
-        AddVolumeTypeSubmenu { volumeType: 3 }
-        AddVolumeTypeSubmenu { volumeType: 4 }
-        AddVolumeTypeSubmenu { volumeType: 5 }
-        CxMenuItem {
-            text: qsTr("Height Range Modifier")
-            enabled: root.ctxAvail("settings")
-            onTriggered: root.requestObjectLayers()
-        }
-        MenuSeparator { }
-        // Printable check item with the V annotation
-        // (append_menu_item_printable :914-934, called :1514).
-        CxMenuItem {
-            checkable: true
-            checked: {
-                const tick = root.menuRefreshTick  // G-07: re-evaluate per popup
-                return !!root.editorVm && root.editorVm.objectPrintable(root.editorVm.selectedObjectIndex)
-            }
-            text: qsTr("Printable") + "\tV"
-            enabled: root.ctxAvail("printable")
-            onTriggered: root.editorVm.setSelectedObjectsPrintable(
-                             !root.editorVm.objectPrintable(root.editorVm.selectedObjectIndex))
-        }
-        MenuSeparator { }
-        AutoDropAction { objectName: "objectAutoDropAction" }
-        MenuSeparator { }
-        // Edit Process Settings + Copy/Paste Process Settings
-        // (append_menu_item_per_object_process :2149-2187, called :1521).
         CxMenuItem {
             text: qsTr("Edit Process Settings")
             enabled: root.ctxAvail("settings")
@@ -825,84 +1013,18 @@ Item {
         }
         MenuSeparator { }
         CxMenuItem {
-            text: qsTr("Reload from disk")
-            enabled: root.ctxAvail("reload")
-            onTriggered: root.editorVm.reloadSelectedFromDisk()
-        }
-        CxMenuItem {
             text: qsTr("Vibe 3D")
             enabled: root.ctxAvail("vibe3D")
             onTriggered: Backend.vibe3D.open()
         }
-        // Replace 3D file... / Replace all with 3D files... (:1527-1528).
-        CxMenuItem {
-            text: qsTr("Replace 3D file...")
-            enabled: root.ctxAvail("replaceWithStl")
-            onTriggered: root.requestReplacePart()
-        }
-        CxMenuItem {
-            text: qsTr("Replace all with 3D files...")
-            enabled: root.ctxAvail("replaceWithStl")
-            onTriggered: root.requestReplaceAll()
-        }
-        CxMenuItem {
-            text: qsTr("Export as one STL...")
-            enabled: root.ctxAvail("export")
-            onTriggered: root.requestExport(false, false)
-        }
-        CxMenuItem {
-            text: qsTr("Export as one DRC...")
-            enabled: root.ctxAvail("export")
-            onTriggered: root.requestExport(false, true)
-        }
-        // object_menu() dynamic tail (:1851-1860): convert entries, Flush
-        // Options, Invalidate cut info, then Change Filament. The Edit
-        // text/Edit SVG entries (:1856-1857) stay conditional on a text/SVG
-        // volume selection upstream; the Qt6 menu family routes those
-        // selections to textMenu/svgMenu, which carry them.
-        ConvertUnitsItems { }
-        FlushOptionsSubmenu { }
-        CxMenuItem {
-            text: qsTr("Invalidate cut info")
-            enabled: root.ctxAvail("invalidateCutInfo")
-            onTriggered: root.editorVm.invalidateSelectedCutInfo()
-        }
-        ChangeFilamentSubmenu { }
+        MoreSubmenu { diskOp: true; exportOp: true }
     }
 
     CxMenu {
         id: partMenu
         onAboutToShow: ++root.menuRefreshTick
-        // Upstream create_bbl_part_menu (GUI_Factories.cpp:1611-1643) plus
-        // the part_menu() tail (:1873-1879): convert entries, Change Filament,
-        // and "Edit in Parameter Table" re-mounted last. The conditional
-        // "Edit text" entry (:1614) is skipped: text volumes reach textMenu
-        // in the Qt6 menu family.
-        CxMenuItem {
-            text: qsTr("Delete") + "\t" + qsTr("Del")
-            enabled: root.ctxAvail("delete")
-            onTriggered: root.requestConfirmDelete()
-        }
-        RepairAction { }
-        CxMenuItem {
-            text: qsTr("Simplify Model")
-            enabled: root.ctxAvail("simplify")
-                     && (root.editorVm.availableGizmoMask & (1 << 9)) !== 0
-            // 2026-12-19 UI review (P1): this entry fired
-            // simplifyMeshSelected() directly — an immediate, undoable-but
-            // unreviewed decimation — while the Simplify gizmo panel is a
-            // three-stage preview flow (Phase 240 GIZ-06). Upstream opens
-            // the simplify gizmo from the context menu too
-            // (GUI_Factories.cpp:2105 -> GUI_ObjectList.cpp:6255), so every
-            // carrier routes through requestActivateGizmo(GizmoSimplify)
-            // and the user confirms face count and error in the panel.
-            onTriggered: root.requestActivateGizmo(9)
-        }
-        CxMenuItem {
-            text: qsTr("Subdivision mesh") + qsTr("(Lost color)")
-            enabled: root.ctxAvail("subdivide")
-            onTriggered: root.editorVm.subdivideSelectedMesh()
-        }
+        // Upstream create_bbl_part_menu (GUI_Factories.cpp:1884-1910) plus
+        // part_menu() dynamic insertions (:2166-2175).
         CxMenuItem {
             text: qsTr("Center")
             enabled: root.editorVm && root.editorVm.canTransformSelection
@@ -913,71 +1035,19 @@ Item {
             enabled: root.ctxAvail("drop")
             onTriggered: root.editorVm.dropSelectedObjectsToBed()
         }
-        CxMenu {
-            title: qsTr("Mirror")
-            enabled: root.ctxAvail("mirror")
-            CxMenuItem { text: qsTr("Along X Axis"); onTriggered: root.editorVm.mirrorSelectedObjects(0) }
-            CxMenuItem { text: qsTr("Along Y Axis"); onTriggered: root.editorVm.mirrorSelectedObjects(1) }
-            CxMenuItem { text: qsTr("Along Z Axis"); onTriggered: root.editorVm.mirrorSelectedObjects(2) }
-        }
-        // Q9: the ObjectList::merge(false) entry -- merges every part of ONE
-        // object into a single mesh object (Backend mergeSelectedPartsToSingle-
-        // Object, P16.2 = GUI_ObjectList.cpp:3183-3194, shipped with undo +
-        // selection tail but zero menu edges until now). Label/tooltip/gate are
-        // the upstream menu item for merge(false): append_menu_item_merge_to_
-        // single_object "Assemble" / "Assemble the selected objects into an
-        // object with single part" (GUI_Factories.cpp:1260-1266), enabled by
-        // can_merge_to_single_object (GUI_ObjectList.cpp:3585-3591) = the
-        // selected object is multipart -- the Qt6 "mergeToSingle" gate
-        // (EditorViewModel.cpp contextActionAvailable). Sits in the part menu
-        // between Mirror and Split like upstream create_part_menu's
-        // merge-parts item (GUI_Factories.cpp:1562-1568).
+        TransformSubmenu { showMirror: true; isScalable: true }
+        AlignDistributeSubmenu { }
+        ModifySubmenu { splittable: true; showPartAssembleAndBoolean: true; isMesh: true }
+        MenuSeparator { }
         CxMenuItem {
-            text: qsTr("Assemble")
-            enabled: {
-                void root.menuRefreshTick  // G-07: re-evaluate per popup
-                return !!root.editorVm && root.editorVm.contextActionAvailable("mergeToSingle")
-            }
-            HoverHandler { id: assemblePartsHover }
-            ToolTip.visible: assemblePartsHover.hovered
-            ToolTip.delay: 400
-            ToolTip.text: qsTr("Assemble the selected objects into an object with single part")
-            onTriggered: if (root.editorVm) root.editorVm.mergeSelectedPartsToSingleObject()
+            text: qsTr("Delete") + "\t" + qsTr("Del")
+            enabled: root.ctxAvail("delete")
+            onTriggered: root.requestConfirmDelete()
         }
-        // X3: the full upstream "Mesh boolean" item registration
-        // (append_menu_item_merge_parts_to_single_part, GUI_Factories.cpp:
-        // 1268-1274, called from create_part_menu at :1563): label + tooltip
-        // verbatim, gated by can_mesh_boolean (GUI_ObjectList.cpp:3595-3603)
-        // via the "meshBooleanCombine" action, and backed by the real CSG
-        // combine (ObjectList::boolean -> combine_mesh_fff, ported as
-        // EditorViewModel::booleanCombineSelectedParts ->
-        // ProjectService::booleanCombineObjectVolumes).
-        CxMenuItem {
-            text: qsTr("Mesh boolean")
-            enabled: {
-                void root.menuRefreshTick  // G-07: re-evaluate per popup
-                return !!root.editorVm && root.editorVm.contextActionAvailable("meshBooleanCombine")
-            }
-            HoverHandler { id: meshBooleanHover }
-            ToolTip.visible: meshBooleanHover.hovered
-            ToolTip.delay: 400
-            ToolTip.text: qsTr("Mesh boolean operations including union and subtraction")
-            onTriggered: if (root.editorVm) root.editorVm.booleanCombineSelectedParts()
-        }
-        CxMenu {
-            title: qsTr("Split")
-            enabled: root.ctxAvail("splitObjects") || root.ctxAvail("splitParts")
-            CxMenuItem {
-                text: qsTr("To Objects")
-                enabled: root.ctxAvail("splitObjects")
-                onTriggered: root.editorVm.splitSelectedToObjects()
-            }
-            CxMenuItem {
-                text: qsTr("To Parts")
-                enabled: root.ctxAvail("splitParts")
-                onTriggered: root.editorVm.splitSelectedToParts()
-            }
-        }
+        MenuSeparator { }
+        ChangeTypeSubmenu { }
+        ChangeFilamentSubmenu { }
+        PreciseSeamTypeSubmenu { }
         MenuSeparator { }
         CxMenuItem {
             text: qsTr("Edit Process Settings")
@@ -994,49 +1064,25 @@ Item {
             enabled: root.ctxAvail("pasteProcessSettings")
             onTriggered: root.editorVm.pasteContextProcessSettings()
         }
-        ChangeTypeSubmenu { }
-        // v2.5.3: the subtype picker rides right after Change Type
-        // (append_menu_item_precise_seam_submenu, GUI_Factories.cpp:2173/
-        // :2286); it gates itself to all-Precise-Seam selections.
-        PreciseSeamTypeSubmenu { }
-        CxMenuItem {
-            text: qsTr("Reload from disk")
-            enabled: root.ctxAvail("reload")
-            onTriggered: root.editorVm.reloadSelectedFromDisk()
-        }
-        CxMenuItem {
-            text: qsTr("Vibe 3D")
-            enabled: root.ctxAvail("vibe3D")
-            onTriggered: Backend.vibe3D.open()
-        }
-        // Upstream label "Replace 3D file..." (append_menu_item_replace_with_stl,
-        // :1019-1024, called :1641), same as the object menu.
-        CxMenuItem {
-            text: qsTr("Replace 3D file...")
-            enabled: root.ctxAvail("replacePart")
-            onTriggered: root.requestReplacePart()
-        }
-        CxMenuItem {
-            text: qsTr("Replace all with 3D files...")
-            enabled: root.ctxAvail("replaceWithStl")
-            onTriggered: root.requestReplaceAll()
-        }
-        // part_menu() tail (:1873-1879).
-        ConvertUnitsItems { }
-        ChangeFilamentSubmenu { }
         CxMenuItem {
             text: qsTr("Edit in Parameter Table")
             enabled: root.editorVm && root.editorVm.canOpenSelectionSettings
             onTriggered: root.editorVm.requestSelectionSettings()
         }
+        MenuSeparator { }
+        CxMenuItem {
+            text: qsTr("Vibe 3D")
+            enabled: root.ctxAvail("vibe3D")
+            onTriggered: Backend.vibe3D.open()
+        }
+        MoreSubmenu { diskOp: true; exportOp: false; replaceSingleAction: "replacePart" }
     }
 
     CxMenu {
         id: textMenu
         onAboutToShow: ++root.menuRefreshTick
-        // Upstream create_text_part_menu (GUI_Factories.cpp:1580-1594) plus
-        // the text_part_menu() tail (:1880-1885): Change Filament then
-        // "Edit in Parameter Table" re-mounted last.
+        // Upstream create_text_part_menu (GUI_Factories.cpp:1834-1857) plus
+        // text_part_menu() dynamic insertions (:2177-2183).
         CxMenuItem {
             text: qsTr("Edit text")
             enabled: root.ctxAvail("textEdit")
@@ -1044,37 +1090,23 @@ Item {
             onTriggered: root.requestActivateGizmo(12)
         }
         CxMenuItem {
-            text: qsTr("Delete") + "\t" + qsTr("Del")
-            enabled: root.ctxAvail("delete")
-            onTriggered: root.requestConfirmDelete()
-        }
-        RepairAction { }
-        CxMenuItem {
-            text: qsTr("Simplify Model")
-            enabled: root.ctxAvail("simplify")
-                     && (root.editorVm.availableGizmoMask & (1 << 9)) !== 0
-            // 2026-12-19 UI review (P1): this entry fired
-            // simplifyMeshSelected() directly — an immediate, undoable-but
-            // unreviewed decimation — while the Simplify gizmo panel is a
-            // three-stage preview flow (Phase 240 GIZ-06). Upstream opens
-            // the simplify gizmo from the context menu too
-            // (GUI_Factories.cpp:2105 -> GUI_ObjectList.cpp:6255), so every
-            // carrier routes through requestActivateGizmo(GizmoSimplify)
-            // and the user confirms face count and error in the panel.
-            onTriggered: root.requestActivateGizmo(9)
-        }
-        CxMenuItem {
             text: qsTr("Center")
             enabled: root.editorVm && root.editorVm.canTransformSelection
             onTriggered: root.editorVm.centerSelectedObjects()
         }
-        CxMenu {
-            title: qsTr("Mirror")
-            enabled: root.ctxAvail("mirror")
-            CxMenuItem { text: qsTr("Along X Axis"); onTriggered: root.editorVm.mirrorSelectedObjects(0) }
-            CxMenuItem { text: qsTr("Along Y Axis"); onTriggered: root.editorVm.mirrorSelectedObjects(1) }
-            CxMenuItem { text: qsTr("Along Z Axis"); onTriggered: root.editorVm.mirrorSelectedObjects(2) }
+        AlignDistributeSubmenu { }
+        TransformSubmenu { showMirror: true; isScalable: false }
+        ModifySubmenu { splittable: false; isMesh: true }
+        MenuSeparator { }
+        CxMenuItem {
+            text: qsTr("Delete") + "\t" + qsTr("Del")
+            enabled: root.ctxAvail("delete")
+            onTriggered: root.requestConfirmDelete()
         }
+        MenuSeparator { }
+        ChangeTypeSubmenu { }
+        ChangeFilamentSubmenu { }
+        PreciseSeamTypeSubmenu { }
         MenuSeparator { }
         CxMenuItem {
             text: qsTr("Edit Process Settings")
@@ -1091,12 +1123,6 @@ Item {
             enabled: root.ctxAvail("pasteProcessSettings")
             onTriggered: root.editorVm.pasteContextProcessSettings()
         }
-        ChangeTypeSubmenu { }
-        // v2.5.3: the subtype picker rides right after Change Type
-        // (append_menu_item_precise_seam_submenu, GUI_Factories.cpp:2173/
-        // :2286); it gates itself to all-Precise-Seam selections.
-        PreciseSeamTypeSubmenu { }
-        ChangeFilamentSubmenu { }
         CxMenuItem {
             text: qsTr("Edit in Parameter Table")
             enabled: root.ctxAvail("settings")
@@ -1107,9 +1133,8 @@ Item {
     CxMenu {
         id: svgMenu
         onAboutToShow: ++root.menuRefreshTick
-        // Upstream create_svg_part_menu (GUI_Factories.cpp:1596-1609) plus
-        // the svg_part_menu() tail (:1887-1893). No Center entry (unlike the
-        // text menu, :1588 has it but the SVG menu does not).
+        // Upstream create_svg_part_menu (GUI_Factories.cpp:1859-1882) plus
+        // svg_part_menu() dynamic insertions (:2185-2191).
         CxMenuItem {
             text: qsTr("Edit SVG")
             enabled: root.ctxAvail("svgEdit")
@@ -1117,32 +1142,23 @@ Item {
             onTriggered: root.requestActivateGizmo(17)
         }
         CxMenuItem {
+            text: qsTr("Center")
+            enabled: root.editorVm && root.editorVm.canTransformSelection
+            onTriggered: root.editorVm.centerSelectedObjects()
+        }
+        AlignDistributeSubmenu { }
+        TransformSubmenu { showMirror: true; isScalable: false }
+        ModifySubmenu { splittable: false; isMesh: true }
+        MenuSeparator { }
+        CxMenuItem {
             text: qsTr("Delete") + "\t" + qsTr("Del")
             enabled: root.ctxAvail("delete")
             onTriggered: root.requestConfirmDelete()
         }
-        RepairAction { }
-        CxMenuItem {
-            text: qsTr("Simplify Model")
-            enabled: root.ctxAvail("simplify")
-                     && (root.editorVm.availableGizmoMask & (1 << 9)) !== 0
-            // 2026-12-19 UI review (P1): this entry fired
-            // simplifyMeshSelected() directly — an immediate, undoable-but
-            // unreviewed decimation — while the Simplify gizmo panel is a
-            // three-stage preview flow (Phase 240 GIZ-06). Upstream opens
-            // the simplify gizmo from the context menu too
-            // (GUI_Factories.cpp:2105 -> GUI_ObjectList.cpp:6255), so every
-            // carrier routes through requestActivateGizmo(GizmoSimplify)
-            // and the user confirms face count and error in the panel.
-            onTriggered: root.requestActivateGizmo(9)
-        }
-        CxMenu {
-            title: qsTr("Mirror")
-            enabled: root.ctxAvail("mirror")
-            CxMenuItem { text: qsTr("Along X Axis"); onTriggered: root.editorVm.mirrorSelectedObjects(0) }
-            CxMenuItem { text: qsTr("Along Y Axis"); onTriggered: root.editorVm.mirrorSelectedObjects(1) }
-            CxMenuItem { text: qsTr("Along Z Axis"); onTriggered: root.editorVm.mirrorSelectedObjects(2) }
-        }
+        MenuSeparator { }
+        ChangeTypeSubmenu { }
+        ChangeFilamentSubmenu { }
+        PreciseSeamTypeSubmenu { }
         MenuSeparator { }
         CxMenuItem {
             text: qsTr("Edit Process Settings")
@@ -1159,12 +1175,6 @@ Item {
             enabled: root.ctxAvail("pasteProcessSettings")
             onTriggered: root.editorVm.pasteContextProcessSettings()
         }
-        ChangeTypeSubmenu { }
-        // v2.5.3: the subtype picker rides right after Change Type
-        // (append_menu_item_precise_seam_submenu, GUI_Factories.cpp:2173/
-        // :2286); it gates itself to all-Precise-Seam selections.
-        PreciseSeamTypeSubmenu { }
-        ChangeFilamentSubmenu { }
         CxMenuItem {
             text: qsTr("Edit in Parameter Table")
             enabled: root.ctxAvail("settings")
@@ -1176,15 +1186,15 @@ Item {
         id: multiMenu
         onAboutToShow: ++root.menuRefreshTick
         // Upstream multi_selection_menu normal multi-object branch
-        // (GUI_Factories.cpp:1937-1966). The Qt6 family dispatch makes this
-        // the only reachable multi branch: single volume selections resolve
-        // to part/text/svg families and the all-plates branch needs a
-        // multi-plate context the Qt6 viewport does not produce.
+        // (GUI_Factories.cpp:2235-2264): Transform (show_mirror=false,
+        // is_scalable=true), Align/Distribute, top-level RepairAction, and
+        // More (multi_selection=true, disk_op=true, export_op=true).
         CxMenuItem {
             text: qsTr("Assemble")
             enabled: root.editorVm && root.editorVm.canDuplicateSelectedObjects
             onTriggered: root.editorVm.assembleSelectedObjects()
         }
+        MenuSeparator { }
         CxMenuItem {
             text: qsTr("Center")
             enabled: root.editorVm && root.editorVm.canTransformSelection
@@ -1195,28 +1205,17 @@ Item {
             enabled: root.ctxAvail("drop")
             onTriggered: root.editorVm.dropSelectedObjectsToBed()
         }
-        // Upstream multi_selection_menu includes align/distribute items
-        // (GUI_Factories.cpp:2245, :2271).
-        CxMenuItem { text: qsTr("对齐 X 左"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(0, 0, false) }
-        CxMenuItem { text: qsTr("对齐 X 中心"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(0, 1, false) }
-        CxMenuItem { text: qsTr("对齐 X 右"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(0, 2, false) }
-        CxMenuItem { text: qsTr("对齐 Y 前"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(1, 0, false) }
-        CxMenuItem { text: qsTr("对齐 Y 中心"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(1, 1, false) }
-        CxMenuItem { text: qsTr("对齐 Y 后"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(1, 2, false) }
-        CxMenuItem { text: qsTr("对齐 Z 底"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(2, 0, false) }
-        CxMenuItem { text: qsTr("对齐 Z 中心"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(2, 1, false) }
-        CxMenuItem { text: qsTr("对齐 Z 顶"); enabled: !!root.editorVm && root.editorVm.canAlignSelection; onTriggered: root.editorVm.alignSelected(2, 2, false) }
-        CxMenuItem { text: qsTr("对齐到父件/平板 X 中心"); enabled: !!root.editorVm && root.editorVm.canAlignSelectionToParent; onTriggered: root.editorVm.alignSelected(0, 1, true) }
-        CxMenuItem { text: qsTr("沿 X 等距分布"); enabled: !!root.editorVm && root.editorVm.canDistributeSelection; onTriggered: root.editorVm.distributeSelected(0) }
-        CxMenuItem { text: qsTr("沿 Y 等距分布"); enabled: !!root.editorVm && root.editorVm.canDistributeSelection; onTriggered: root.editorVm.distributeSelected(1) }
-        CxMenuItem { text: qsTr("沿 Z 等距分布"); enabled: !!root.editorVm && root.editorVm.canDistributeSelection; onTriggered: root.editorVm.distributeSelected(2) }
+        TransformSubmenu { showMirror: false; isScalable: true }
+        AlignDistributeSubmenu { }
         RepairAction { }
+        MenuSeparator { }
         CxMenuItem {
             text: qsTr("Delete") + "\t" + qsTr("Del")
             enabled: root.ctxAvail("delete")
             onTriggered: root.requestConfirmDelete()
         }
         MenuSeparator { }
+        ChangeFilamentSubmenu { }
         CxMenuItem {
             checkable: true
             checked: {
@@ -1228,7 +1227,6 @@ Item {
             onTriggered: root.editorVm.setSelectedObjectsPrintable(
                              !root.editorVm.objectPrintable(root.editorVm.selectedObjectIndex))
         }
-        MenuSeparator { }
         AutoDropAction { objectName: "multiAutoDropAction" }
         MenuSeparator { }
         CxMenuItem {
@@ -1247,34 +1245,7 @@ Item {
             onTriggered: root.editorVm.pasteContextProcessSettings()
         }
         MenuSeparator { }
-        ConvertUnitsItems { }
-        CxMenuItem {
-            text: qsTr("Replace all with 3D files...")
-            enabled: root.ctxAvail("replaceWithStl")
-            onTriggered: root.requestReplaceAll()
-        }
-        ChangeFilamentSubmenu { }
-        MenuSeparator { }
-        CxMenuItem {
-            text: qsTr("Export as one STL...")
-            enabled: root.ctxAvail("export")
-            onTriggered: root.requestExport(false, false)
-        }
-        CxMenuItem {
-            text: qsTr("Export as STLs...")
-            enabled: root.ctxAvail("export")
-            onTriggered: root.requestExport(true, false)
-        }
-        CxMenuItem {
-            text: qsTr("Export as one DRC...")
-            enabled: root.ctxAvail("export")
-            onTriggered: root.requestExport(false, true)
-        }
-        CxMenuItem {
-            text: qsTr("Export as DRCs...")
-            enabled: root.ctxAvail("export")
-            onTriggered: root.requestExport(true, true)
-        }
+        MoreSubmenu { multiSelection: true; diskOp: true; exportOp: true }
     }
 
     // ── 5.2 batch 3: the three CanvasAssembleView menus ──────────────────────

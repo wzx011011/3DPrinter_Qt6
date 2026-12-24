@@ -26,6 +26,9 @@ Item {
 
     readonly property int totalLayers: root.previewVm ? root.previewVm.layerCount : 0
     readonly property var configuredTools: root.previewVm && root.previewVm.configuredTools || []
+    readonly property var filamentBands: root.previewVm ? root.previewVm.layerRailBands : []
+    readonly property bool showFilamentBands: filamentBands.length > 1
+        && filamentBands.some(band => band.color !== filamentBands[0].color)
     readonly property int lastLayerIndex: Math.max(0, root.totalLayers - 1)
     readonly property bool hasTemplateGcode: root.previewVm
         && root.previewVm.fullConfig
@@ -150,7 +153,7 @@ Item {
         CxStepButton {
             id: singleLayerButton
             objectName: "previewSingleLayerButton"
-            label: root.previewVm && root.previewVm.singleLayer ? "1" : "2"
+            label: root.previewVm && root.previewVm.singleLayer ? "1" : "↕"
             tooltip: qsTr("Toggle single layer")
             preferredWidth: 30
             preferredHeight: 24
@@ -211,7 +214,7 @@ Item {
 
             // Track geometry (vertical: height is the long axis).
             readonly property real trackMargin: 8
-            readonly property real trackHeight: height - trackMargin * 2
+            readonly property real trackHeight: Math.max(0, height - trackMargin * 2)
 
             RangeSlider {
                 id: layerRangeSlider
@@ -224,6 +227,33 @@ Item {
                 snapMode: RangeSlider.SnapAlways
                 enabled: root.previewVm && root.totalLayers > 0
                 activeFocusOnTab: true
+                padding: 0
+
+                background: Item {
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: railTrackHost.trackMargin
+                        width: 4
+                        height: railTrackHost.trackHeight
+                        radius: width / 2
+                        color: Theme.borderDefault
+                    }
+                    Rectangle {
+                        objectName: "previewLayerSelection"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: railTrackHost.trackMargin + layerRangeSlider.second.visualPosition * railTrackHost.trackHeight
+                        width: 4
+                        height: Math.max(2, (layerRangeSlider.first.visualPosition
+                                             - layerRangeSlider.second.visualPosition) * railTrackHost.trackHeight)
+                        radius: width / 2
+                        color: Theme.accent
+                        visible: layerRangeSlider.enabled
+                    }
+                }
+
+                first.handle: LayerHandle { lower: true }
+                second.handle: LayerHandle { lower: false }
+
                 property bool lowerHandleSelected: false
                 property bool _syncingFromVm: false
                 property real _lastFrom: 0
@@ -404,61 +434,50 @@ Item {
                 }
             }
 
-            // Batch 4A (rail polish): multi-color band strip beside the range
-            // fill (upstream IMSlider::draw_colored_band, IMSlider.cpp:619-697
-            // -- one color span per filament/ColorChange range on the vertical
-            // slider). Segments come from PreviewViewModel::layerRailBands
-            // ({startLayer, endLayer, color} covering [0, lastLayerIndex]);
-            // the model recomputes whenever ticks are added/edited/removed or
-            // the plate or palette changes. Mouse-transparent: the
-            // slider underneath keeps drag/wheel input.
-            Repeater {
-                model: root.previewVm ? root.previewVm.layerRailBands : []
-                delegate: Rectangle {
-                    id: bandDelegate
-                    required property var modelData
-                    objectName: "previewLayerBand" + modelData.startLayer
-                    readonly property int bandTopLayer: Math.min(modelData.endLayer, root.lastLayerIndex)
-                    readonly property int bandBottomLayer: Math.max(0, modelData.startLayer)
-                    // Adjacent spans meet halfway between layer centers. A
-                    // single layer still fills the whole track. Keep the strip
-                    // outside the opaque selection even at full range.
-                    readonly property real topEdge: bandTopLayer === root.lastLayerIndex
-                        ? 1 : (bandTopLayer + 0.5) / Math.max(1, root.lastLayerIndex)
-                    readonly property real bottomEdge: bandBottomLayer === 0
-                        ? 0 : (bandBottomLayer - 0.5) / Math.max(1, root.lastLayerIndex)
-                    x: rangeSpanFill.x - width - 2
-                    y: railTrackHost.trackMargin + railTrackHost.trackHeight * (1 - topEdge)
-                    width: 6
-                    height: Math.max(0, railTrackHost.trackHeight * (topEdge - bottomEdge))
-                    radius: Theme.radiusSM
-                    color: String(modelData.color)
+            component LayerHandle: Rectangle {
+                required property bool lower
+                readonly property var endpoint: lower ? layerRangeSlider.first : layerRangeSlider.second
+                readonly property bool selected: layerRangeSlider.lowerHandleSelected === lower
+                    || (root.previewVm && root.previewVm.singleLayer && !lower)
+                objectName: lower ? "previewLayerLowerHandle" : "previewLayerUpperHandle"
+                x: (layerRangeSlider.width - width) / 2
+                y: endpoint.visualPosition * railTrackHost.trackHeight
+                width: root.showFilamentBands ? 16 : 22
+                height: 2 * railTrackHost.trackMargin
+                radius: Theme.radiusSM
+                color: endpoint.pressed ? Theme.bgPressed : Theme.bgFloating
+                border.width: selected ? 2 : 1
+                border.color: selected ? Theme.accent : Theme.borderDefault
+                opacity: lower && root.previewVm && root.previewVm.singleLayer ? 0 : 1
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 8
+                    height: 2
+                    radius: 1
+                    color: selected ? Theme.accent : Theme.textSecondary
                 }
             }
 
-            // PREVIEW-ALIGN: brand-color range fill over the slider groove
-            // (upstream IMSlider BRAND_COLOR IM_COL32(0,150,136,255),
-            // IMSlider.cpp:32 -- the range_fill span on the vertical layers
-            // slider, drawn at 912-914). Sibling order places it above the
-            // RangeSlider's opaque groove and below the tick marks. Geometry
-            // reads the VIEWMODEL range directly (the slider values can lag
-            // the VM by a binding race -- see onToChanged above); the band is
-            // inclusive (a single-layer range still shows a visible fill).
-            // Mouse-transparent so drag/wheel interactions pass through to
-            // the slider underneath.
-            Rectangle {
-                id: rangeSpanFill
-                readonly property real vMax: root.previewVm ? root.previewVm.currentLayerMax : 0
-                readonly property real vMin: root.previewVm ? root.previewVm.currentLayerMin : 0
-                readonly property real spanRange: Math.max(1, root.lastLayerIndex)
-                visible: root.previewVm && root.totalLayers > 0
-                x: railTrackHost.width / 2 - width / 2
-                y: railTrackHost.trackMargin
-                   + railTrackHost.trackHeight * (1 - vMax / spanRange)
-                width: 6
-                height: Math.max(3, railTrackHost.trackHeight * (vMax - vMin + 1) / spanRange)
-                radius: Theme.radiusSM
-                color: Theme.asmSelectTeal
+            // The passive strip is useful only where filament colors change.
+            Repeater {
+                model: root.showFilamentBands ? root.filamentBands : []
+                delegate: Rectangle {
+                    required property var modelData
+                    objectName: "previewLayerBand" + modelData.startLayer
+                    readonly property real topEdge: modelData.endLayer >= root.lastLayerIndex
+                        ? 1 : (modelData.endLayer + 0.5) / Math.max(1, root.lastLayerIndex)
+                    readonly property real bottomEdge: modelData.startLayer <= 0
+                        ? 0 : (modelData.startLayer - 0.5) / Math.max(1, root.lastLayerIndex)
+                    x: 1
+                    y: railTrackHost.trackMargin + railTrackHost.trackHeight * (1 - topEdge)
+                    width: 4
+                    height: Math.max(0, railTrackHost.trackHeight * (topEdge - bottomEdge))
+                    color: String(modelData.color)
+                    HoverHandler { id: materialHover }
+                    ToolTip.visible: materialHover.hovered
+                    ToolTip.delay: 400
+                    ToolTip.text: qsTr("耗材颜色")
+                }
             }
 
             // layer-rail-z-labels: passive hover proxies over the two real
@@ -497,7 +516,7 @@ Item {
                 HoverHandler { id: lowerHandleHover }
                 ToolTip.visible: lowerHandleHover.hovered
                 ToolTip.delay: 400
-                ToolTip.text: root.handleReadoutText(Math.round(layerRangeSlider.first.value))
+                ToolTip.text: qsTr("显示起始层") + "\n" + root.handleReadoutText(Math.round(layerRangeSlider.first.value))
             }
 
             Item {
@@ -520,7 +539,8 @@ Item {
                 HoverHandler { id: upperHandleHover }
                 ToolTip.visible: upperHandleHover.hovered
                 ToolTip.delay: 400
-                ToolTip.text: root.handleReadoutText(Math.round(layerRangeSlider.second.value))
+                ToolTip.text: (root.previewVm && root.previewVm.singleLayer ? "" : qsTr("显示结束层") + "\n")
+                    + root.handleReadoutText(Math.round(layerRangeSlider.second.value))
             }
 
             // IMSlider.cpp:1773-1781 keeps both layer/Z values visible.
@@ -534,9 +554,9 @@ Item {
                 width: badgeText.implicitWidth + 10
                 height: badgeText.implicitHeight + 6
                 radius: Theme.radiusSM
-                color: isActive ? Theme.asmSelectTeal : Theme.bgFloating
+                color: isActive ? Theme.accent : Theme.bgFloating
                 border.width: 1
-                border.color: isActive ? Theme.asmSelectTeal : Theme.borderSubtle
+                border.color: isActive ? Theme.accent : Theme.borderSubtle
                 opacity: root.previewVm && root.totalLayers > 0 && handleItem ? 1 : 0
                 parent: root.badgeHost || railTrackHost
                 x: !root.badgeHost ? -width - 4
@@ -874,7 +894,9 @@ Item {
             HoverHandler { id: addPauseHover }
             ToolTip.visible: addPauseHover.hovered
             ToolTip.delay: 400
-            ToolTip.text: qsTr("Insert a pause command at the beginning of this layer.")
+            ToolTip.text: root.previewVm && root.previewVm.sequentialPrint
+                          ? qsTr("逐件打印模式不支持按层插入指令")
+                          : qsTr("Insert a pause command at the beginning of this layer.")
             onTriggered: {
                 if (root.previewVm && root.addMenuTargetLayer >= 0)
                     root.previewVm.addPauseAtLayer(root.addMenuTargetLayer)
@@ -886,7 +908,9 @@ Item {
             HoverHandler { id: addGcodeHover }
             ToolTip.visible: addGcodeHover.hovered
             ToolTip.delay: 400
-            ToolTip.text: qsTr("Insert custom G-code at the beginning of this layer.")
+            ToolTip.text: root.previewVm && root.previewVm.sequentialPrint
+                          ? qsTr("逐件打印模式不支持按层插入指令")
+                          : qsTr("Insert custom G-code at the beginning of this layer.")
             onTriggered: {
                 customGcodeAddDialog.targetLayer = root.addMenuTargetLayer
                 customGcodeAddDialog.gcodeText = ""
@@ -903,7 +927,9 @@ Item {
             HoverHandler { id: addTemplateHover }
             ToolTip.visible: addTemplateHover.hovered
             ToolTip.delay: 400
-            ToolTip.text: qsTr("Insert template custom G-code at the beginning of this layer.")
+            ToolTip.text: root.previewVm && root.previewVm.sequentialPrint
+                          ? qsTr("逐件打印模式不支持按层插入指令")
+                          : qsTr("Insert template custom G-code at the beginning of this layer.")
             onTriggered: {
                 if (root.previewVm && root.addMenuTargetLayer >= 0)
                     root.previewVm.addTemplateAtLayer(root.addMenuTargetLayer)
@@ -929,7 +955,11 @@ Item {
             HoverHandler { id: addColorChangeHover }
             ToolTip.visible: addColorChangeHover.hovered
             ToolTip.delay: 400
-            ToolTip.text: qsTr("Insert a color change at the beginning of this layer.")
+            ToolTip.text: root.previewVm && root.previewVm.sequentialPrint
+                          ? qsTr("逐件打印模式不支持按层插入指令")
+                          : (root.previewVm && !root.previewVm.canChangeColor
+                             ? qsTr("当前配置不支持按层换色/换料")
+                             : qsTr("Insert a color change at the beginning of this layer."))
             onTriggered: {
                 colorChangeDialog.isEditMode = false
                 colorChangeDialog.targetLayer = root.addMenuTargetLayer

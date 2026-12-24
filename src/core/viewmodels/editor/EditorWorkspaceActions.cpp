@@ -617,8 +617,8 @@ void EditorViewModel::clearWorkspace()
   m_selectedVolumeObjectSourceIndex = -1;
   m_selectedVolumeIndices.clear();
   m_selectedVolumeIndex = -1;
-  m_stalePlateIndices.clear();
-  m_failedPlateIndices.clear();
+  m_stalePlateKeys.clear();
+  m_failedPlateKeys.clear();
   m_pendingPreviewAfterSlice = false;
   m_previewReusedPreviousGcode = false;
   m_slicingAll = false;
@@ -648,8 +648,8 @@ void EditorViewModel::refreshAfterLoad()
   if (m_sceneRenderStore)
     m_sceneRenderStore->clearSceneSnapshot();
   m_cachedMeshBatchSourceObjectIndices.clear();
-  m_stalePlateIndices.clear();
-  m_failedPlateIndices.clear();
+  m_stalePlateKeys.clear();
+  m_failedPlateKeys.clear();
   m_pendingPreviewAfterSlice = false;
   m_previewReusedPreviousGcode = false;
   if (sliceService_)
@@ -678,22 +678,21 @@ bool EditorViewModel::eligibleForSliceAll(int index) const
 
 bool EditorViewModel::canSliceAll() const
 {
-  if (!sliceDispatchAvailable())
+  if (!sliceDispatchReady(/*allowAutomaticSlicing=*/true))
     return false;
-  // A completed background slice of the active plate says nothing about other plates.
   for (int i = 0; i < projectService_->plateCount(); ++i)
-    if (!hasValidSliceResultForPlate(i) && eligibleForSliceAll(i))
+    if (eligibleForSliceAll(i))
       return true;
   return false;
 }
 
 bool EditorViewModel::requestSliceAll()
 {
-  if (!sliceDispatchAvailable())
+  if (!sliceDispatchReady(/*allowAutomaticSlicing=*/true))
     return false;
   if (m_cadParametricService)
     m_cadParametricService->ensureFinalGeometryActive();
-  if (!sliceDispatchAvailable())
+  if (!sliceDispatchReady(/*allowAutomaticSlicing=*/true))
     return false;
 
   QList<int> plates;
@@ -710,15 +709,22 @@ bool EditorViewModel::requestSliceAll()
     if (!projectService_->setCurrentPlateIndex(plates.first()))
       return false;
     emit sliceAllAdvanced(plates.first());
+  } else if (!plates.contains(currentPlateIndex())
+             && !hasValidSliceResultForPlate(currentPlateIndex())) {
+    if (!projectService_->setCurrentPlateIndex(plates.first()))
+      return false;
+    emit sliceAllAdvanced(plates.first());
   }
-  if (!sliceDispatchAvailable())
+  if (!sliceDispatchReady(/*allowAutomaticSlicing=*/true))
     return false;
   pushSliceConfigToService();
   m_previewReusedPreviousGcode = false;
+  m_pendingPreviewAfterSlice = true;
   m_slicingAll = true;
   if (sliceService_->startSliceAllPlates(plates))
     return true;
   m_slicingAll = false;
+  m_pendingPreviewAfterSlice = false;
   return false;
 }
 
@@ -932,8 +938,20 @@ void EditorViewModel::setArranging(bool value)
   if (m_arranging == value)
     return;
   m_arranging = value;
+  emit arrangeProgressChanged();
   emit busyStateChanged();
   emit stateChanged();
+}
+
+void EditorViewModel::cancelLoad()
+{
+  if (projectService_ && loading())
+    projectService_->cancelLoad();
+}
+
+int EditorViewModel::arrangeProgress() const
+{
+  return m_arranging && m_arrangeWatcher ? qBound(0, m_arrangeWatcher->progressValue(), 99) : 0;
 }
 
 void EditorViewModel::cancelArrange()
@@ -977,15 +995,20 @@ bool EditorViewModel::dispatchArrangeJob(std::unique_ptr<PendingArrange> pending
   if (!m_arrangeWatcher)
   {
     m_arrangeWatcher = new QFutureWatcher<OWzx::ArrangeOutcome>(this);
+    connect(m_arrangeWatcher, &QFutureWatcherBase::progressValueChanged, this, &EditorViewModel::arrangeProgressChanged);
     connect(m_arrangeWatcher, &QFutureWatcher<OWzx::ArrangeOutcome>::finished, this,
             &EditorViewModel::onArrangeFinished);
   }
   const std::shared_ptr<OWzx::ArrangeJob> job = pending->job;
   const std::shared_ptr<std::atomic_bool> cancel = pending->cancel;
   m_pendingArrange = std::move(pending);
+  m_arrangeWatcher->setFuture(QtConcurrent::run([job, cancel](QPromise<OWzx::ArrangeOutcome> &promise) {
+    promise.setProgressRange(0, 100);
+    promise.addResult(OWzx::computeArrangeJob(job, cancel, [&promise](int value) {
+      promise.setProgressValue(value);
+    }));
+  }));
   setArranging(true);
-  m_arrangeWatcher->setFuture(QtConcurrent::run(
-      [job, cancel]() { return OWzx::computeArrangeJob(job, cancel); }));
   return true;
 }
 
@@ -1492,7 +1515,7 @@ void EditorViewModel::switchToPreview()
     return;
   }
 
-  if (plateIdx >= 0 && m_stalePlateIndices.contains(plateIdx) && canRequestSlice())
+  if (plateIdx >= 0 && m_stalePlateKeys.contains(projectService_->platePrintIndex(plateIdx)) && canRequestSlice())
   {
     m_pendingPreviewAfterSlice = true;
     m_previewReusedPreviousGcode = false;

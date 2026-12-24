@@ -25,9 +25,9 @@ layout(location = 4) in vec4 iC;  // move, kind, extruderId, sizeH
 #include "gcode_common.vert"
 
 layout(location = 0) out vec4 vColor;
-layout(location = 1) out vec3 vWorldNormal;
-layout(location = 2) out vec3 vEyeNormal;
-layout(location = 3) out vec3 vEyePos;
+layout(location = 1) flat out float vDiameter;
+layout(location = 2) centroid out vec3 vEyeNormal;
+layout(location = 3) centroid out vec3 vEyePos;
 
 out gl_PerVertex
 {
@@ -50,7 +50,7 @@ void main()
   if (hidden) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     vColor = vec4(0.0);
-    vWorldNormal = vec3(0.0, 1.0, 0.0);
+    vDiameter = 0.0;
     vEyeNormal = vec3(0.0, 0.0, 1.0);
     vEyePos = vec3(0.0, 0.0, -1.0);
     return;
@@ -80,9 +80,14 @@ void main()
 
   gl_Position = mvp * vec4(position, 1.0);
   vColor = vec4(rgb, 1.0);
-  vWorldNormal = worldN;
+  // The projected diameter determines whether individual facets can be resolved.
+  vec3 clipY = vec3(mvp[0].y, mvp[1].y, mvp[2].y);
+  vec3 eyeUp = vec3(view[0].y, view[1].y, view[2].y);
+  vDiameter = min(sizeW, sizeH) * 0.5 * extraParams.y * abs(dot(clipY, eyeUp));
   vec3 eyeNormal = normalize(mat3(view) * worldN);
   vec4 eyePos = view * vec4(position, 1.0);
   vEyeNormal = eyeNormal;
-  vEyePos = eyePos.xyz;
+  // Preserve perspective interpolation before normalization in the fragment.
+  vec3 clipW = vec3(mvp[0].w, mvp[1].w, mvp[2].w);
+  vEyePos = dot(clipW, clipW) > 0.0 ? eyePos.xyz : vec3(0.0, 0.0, -1.0);
 }

@@ -57,6 +57,7 @@
 #include "core/services/UndoRedoManager.h"
 #include "core/services/TextureDisplacementService.h"  // B5-A: texture layer stack + async bake
 #include "core/viewmodels/ConfigViewModel.h"
+#include "core/viewmodels/SettingsViewModel.h"
 #include "core/viewmodels/EditorViewModel.h"
 #include "core/viewmodels/PreviewViewModel.h"
 #include "qml_gui/BackendContext.h"
@@ -246,6 +247,10 @@ private slots:
   void test_local_import_slice_preview_export_workflow();
   void test_preview_receives_gcode_data();
   void test_backend_switches_to_preview_after_slice();
+  void automaticSliceDoesNotBlockEditing();
+  void automaticSlicePlateScope();
+  void automaticSliceLifecycle();
+  void automaticSliceEditsAndCancellation();
   void test_preview_parser_handles_extrusion_modes_and_travel_filter();
   void test_preview_parser_handles_orca_metadata_view_modes_and_ticks();
   void test_preview_parser_ignores_z_hop_travel_as_layer();
@@ -3421,6 +3426,296 @@ void E2EWorkflowTests::test_preview_receives_gcode_data()
     QFile::remove(outputPath);
 }
 
+void E2EWorkflowTests::automaticSliceDoesNotBlockEditing()
+{
+  BackendContext ctx;
+  auto *editor = qobject_cast<EditorViewModel *>(ctx.editorViewModel());
+  auto *config = qobject_cast<ConfigViewModel *>(ctx.configViewModel());
+  auto *settings = qobject_cast<SettingsViewModel *>(ctx.settingsViewModel());
+  auto *slice = qobject_cast<SliceService *>(ctx.sliceService());
+  QVERIFY(editor && config && settings && slice);
+  settings->setAutoSliceEnabled(true);
+  settings->setAutoSlicePrepare(true);
+  settings->setAutoSliceDelayMs(0);
+  ctx.requestSelectTab(ctx.tp3DEditor());
+  QVERIFY(editor->loadFile(kStlPath));
+  QTRY_VERIFY_WITH_TIMEOUT(editor->canRequestSlice(), 10000);
+  editor->selectVolumeBySource(0, 0);
+  QSignalSpy finished(slice, &SliceService::sliceFinished);
+  bool started = false;
+  connect(slice, &SliceService::slicingChanged, &ctx, [&] {
+    if (!slice->slicing())
+      return;
+    started = true;
+    QVERIFY(slice->automaticSlice());
+    QVERIFY(ctx.isSlicing() && !ctx.isBusy() && !ctx.guiBusy());
+    QVERIFY(ctx.canSave() && ctx.canImport() && !ctx.canExport());
+    QVERIFY(ctx.openVibeEditor(QStringLiteral("sculpt"), QStringLiteral("edit selected mesh")));
+    QVERIFY(ctx.topbarNewProject());
+    QCOMPARE(editor->modelCount(), 0);
+  });
+  config->setLayerHeight(0.14);
+  QTRY_VERIFY_WITH_TIMEOUT(started && !slice->slicing(), 30000);
+  QCOMPARE(finished.size(), 0);
+  QCOMPARE(editor->modelCount(), 0);
+  QVERIFY(!editor->hasSliceResult() && !ctx.canExport());
+  QCOMPARE(ctx.currentPage(), ctx.tp3DEditor());
+}
+
+void E2EWorkflowTests::automaticSlicePlateScope()
+{
+  BackendContext ctx;
+  auto *editor = qobject_cast<EditorViewModel *>(ctx.editorViewModel());
+  auto *config = qobject_cast<ConfigViewModel *>(ctx.configViewModel());
+  auto *settings = qobject_cast<SettingsViewModel *>(ctx.settingsViewModel());
+  auto *slice = qobject_cast<SliceService *>(ctx.sliceService());
+  QVERIFY(editor && config && settings && slice);
+  settings->setAutoSliceEnabled(true);
+  settings->setAutoSlicePrepare(true);
+  settings->setAutoSliceDelayMs(70);
+  ctx.requestSelectTab(ctx.tp3DEditor());
+  QVERIFY(editor->loadFile(kStlPath));
+  QTRY_VERIFY_WITH_TIMEOUT(editor->canRequestSlice(), 10000);
+  QVERIFY(editor->clonePlate(0));
+  QVERIFY(editor->addPlate());
+  QVERIFY(editor->setCurrentPlateIndex(0));
+  QSignalSpy finished(slice, &SliceService::sliceFinished);
+  int starts = 0;
+  const auto onStart = connect(slice, &SliceService::slicingChanged, &ctx, [&] {
+    if (!slice->slicing())
+      return;
+    ++starts;
+    QVERIFY(editor->canSliceAll());
+    QVERIFY(slice->automaticSlice());
+    QCOMPARE(slice->activeSlicePlateIndices(), QList<int>{0});
+    if (starts == 1)
+      QVERIFY(editor->setCurrentPlateIndex(2));
+  });
+  config->setLayerHeight(0.18);
+  QVERIFY(editor->setCurrentPlateIndex(2));
+  QVERIFY(editor->setCurrentPlateIndex(0));
+  QTest::qWait(160);
+  QCOMPARE(starts, 0);
+  editor->invalidateSliceResultsForConfigChange(1);
+  QTest::qWait(160);
+  QCOMPARE(starts, 0);
+  config->setLayerHeight(0.16);
+  QTRY_VERIFY_WITH_TIMEOUT(starts == 1 && !slice->slicing(), 30000);
+  QCOMPARE(editor->currentPlateIndex(), 2);
+  QCOMPARE(finished.size(), 0);
+  QVERIFY(!editor->canExportGCode());
+  config->setLayerHeight(0.14); // empty current plate must not start work elsewhere
+  QTest::qWait(160);
+  QCOMPARE(starts, 1);
+  QVERIFY(editor->setCurrentPlateIndex(0));
+  QVERIFY(!editor->canExportGCode());
+  config->setLayerHeight(0.12);
+  QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 120000);
+  QCOMPARE(starts, 2);
+  QVERIFY(editor->canExportGCode());
+  QVERIFY(editor->canRequestSlice());
+  QVERIFY2(editor->sliceActionHint().contains(QStringLiteral("预览")),
+           qPrintable(editor->sliceActionHint()));
+  {
+    QSignalSpy previewSpy(editor, &EditorViewModel::previewRequested);
+    const auto genBefore = slice->sliceGeneration();
+    QVERIFY(editor->requestPlateSlice(0, false));
+    QVERIFY(!slice->slicing());
+    QCOMPARE(slice->sliceGeneration(), genBefore);
+    QCOMPARE(finished.size(), 1);
+    QCOMPARE(previewSpy.size(), 1);
+  }
+  QVERIFY(editor->canSliceAll()); // the populated second plate still needs a slice
+  QVERIFY(!slice->hasPlateResult(1));
+  disconnect(onStart);
+
+  // Compare every executable line. Ignore comments such as generation timestamps.
+  const auto commands = [&]() {
+    QFile output(editor->sliceOutputPath());
+    QByteArray bytes;
+    if (output.open(QIODevice::ReadOnly)) {
+      while (!output.atEnd()) {
+        auto line = output.readLine();
+        const auto comment = line.indexOf(';');
+        if (comment >= 0)
+          line.truncate(comment);
+        line = line.trimmed();
+        if (!line.isEmpty())
+          bytes.append(line).append('\n');
+      }
+    }
+    return bytes;
+  };
+  const auto automatic = commands();
+  QVERIFY(automatic.contains("G1 "));
+  QVERIFY(editor->requestPlateSlice(0, true));
+  QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 120000);
+  QVERIFY(!slice->automaticSlice());
+  QCOMPARE(commands(), automatic);
+}
+
+void E2EWorkflowTests::automaticSliceLifecycle()
+{
+  BackendContext ctx;
+  auto *editor = qobject_cast<EditorViewModel *>(ctx.editorViewModel());
+  auto *config = qobject_cast<ConfigViewModel *>(ctx.configViewModel());
+  auto *settings = qobject_cast<SettingsViewModel *>(ctx.settingsViewModel());
+  auto *slice = qobject_cast<SliceService *>(ctx.sliceService());
+  auto *preview = qobject_cast<PreviewViewModel *>(ctx.previewViewModel());
+  QVERIFY(editor && config && settings && slice && preview);
+  settings->setAutoSliceEnabled(true);
+  settings->setAutoSlicePrepare(true);
+  settings->setAutoSlicePreview(true);
+  settings->setAutoSliceDelayMs(120);
+  ctx.requestSelectTab(ctx.tp3DEditor());
+  QVERIFY(editor->loadFile(kStlPath));
+  QTRY_VERIFY_WITH_TIMEOUT(editor->canRequestSlice(), 10000);
+  QSignalSpy finished(slice, &SliceService::sliceFinished);
+  QSignalSpy failed(slice, &SliceService::sliceFailed);
+  QSignalSpy switched(&ctx, &BackendContext::currentPageChanged);
+  const auto initial = slice->sliceGeneration();
+  config->setLayerHeight(0.18);
+  QTest::qWait(45);
+  config->setLayerHeight(0.16);
+  config->setLayerHeight(0.10);
+  QCOMPARE(config->layerHeight(), 0.10);
+  QVERIFY(!slice->slicing());
+  QVERIFY(!editor->hasSliceResult());
+  QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty() || !failed.isEmpty(), 120000);
+  QVERIFY2(failed.isEmpty(), qPrintable(slice->statusLabel()));
+  QCOMPARE(finished.size(), 1);
+  QVERIFY(slice->sliceGeneration() > initial);
+  QVERIFY(slice->automaticSlice());
+  QCOMPARE(switched.size(), 0);
+  QCOMPARE(ctx.currentPage(), ctx.tp3DEditor());
+  QVERIFY(editor->canExportGCode());
+  QVERIFY(editor->canRequestSlice());
+  QVERIFY2(editor->sliceActionHint().contains(QStringLiteral("预览")),
+           qPrintable(editor->sliceActionHint()));
+  {
+    QSignalSpy previewSpy(editor, &EditorViewModel::previewRequested);
+    const auto genBefore = slice->sliceGeneration();
+    editor->requestSlice();
+    QVERIFY(!slice->slicing());
+    QCOMPARE(slice->sliceGeneration(), genBefore);
+    QCOMPARE(finished.size(), 1);
+    QCOMPARE(previewSpy.size(), 1);
+  }
+  QVERIFY(QFileInfo::exists(editor->sliceOutputPath()));
+  const int fineLayers = preview->layerCount();
+  QVERIFY(fineLayers > 0);
+  const auto reused = slice->persistentSliceReuseCount();
+
+  ctx.requestSelectTab(ctx.tpPreview());
+  settings->setAutoSlicePreview(false);
+  config->setLayerHeight(0.14);
+  QVERIFY(!editor->canExportGCode());
+  QTest::qWait(180);
+  QVERIFY(!slice->slicing());
+  QCOMPARE(finished.size(), 1);
+  settings->setAutoSlicePreview(true);
+  settings->setAutoSliceDelayMs(0);
+  config->setLayerHeight(0.20);
+  QTRY_VERIFY_WITH_TIMEOUT(finished.size() == 2 || !failed.isEmpty(), 120000);
+  QVERIFY2(failed.isEmpty(), qPrintable(slice->statusLabel()));
+  QCOMPARE(ctx.currentPage(), ctx.tpPreview());
+  QCOMPARE(slice->persistentSliceReuseCount(), reused + 1);
+  QVERIFY(preview->layerCount() > 0 && preview->layerCount() < fineLayers);
+  QVERIFY(editor->canExportGCode());
+
+  ctx.requestSelectTab(ctx.tp3DEditor());
+  settings->setAutoSlicePrepare(false);
+  config->setLayerHeight(0.18);
+  QTest::qWait(60);
+  QCOMPARE(finished.size(), 2);
+  QVERIFY(!slice->slicing());
+  settings->setAutoSlicePrepare(true);
+  bool adopted = false;
+  connect(slice, &SliceService::slicingChanged, &ctx, [&] {
+    if (slice->slicing() && slice->automaticSlice()) {
+      const auto generation = slice->sliceGeneration();
+      QVERIFY(editor->canRequestSlice());
+      QVERIFY(ctx.canSlice());
+      QVERIFY(slice->canSwitchPlate());
+      QVERIFY(slice->sliceActivity().value("automatic").toBool());
+      editor->requestSlice();
+      QCOMPARE(slice->sliceGeneration(), generation);
+      QVERIFY(!slice->automaticSlice());
+      QVERIFY(!slice->sliceActivity().value("automatic").toBool());
+      QVERIFY(!ctx.guiBusy());
+      QVERIFY(ctx.isBusy() && !ctx.canSave() && !ctx.canImport());
+      adopted = true;
+    }
+  });
+  config->setLayerHeight(0.16);
+  QTRY_VERIFY_WITH_TIMEOUT(finished.size() == 3 || !failed.isEmpty(), 120000);
+  QVERIFY2(failed.isEmpty(), qPrintable(slice->statusLabel()));
+  QVERIFY(adopted);
+  QCOMPARE(ctx.currentPage(), ctx.tpPreview());
+  QCOMPARE(finished.size(), 3);
+}
+
+void E2EWorkflowTests::automaticSliceEditsAndCancellation()
+{
+  BackendContext ctx;
+  auto *editor = qobject_cast<EditorViewModel *>(ctx.editorViewModel());
+  auto *config = qobject_cast<ConfigViewModel *>(ctx.configViewModel());
+  auto *settings = qobject_cast<SettingsViewModel *>(ctx.settingsViewModel());
+  auto *slice = qobject_cast<SliceService *>(ctx.sliceService());
+  QVERIFY(editor && config && settings && slice);
+  settings->setAutoSliceEnabled(true);
+  settings->setAutoSlicePrepare(true);
+  settings->setAutoSliceDelayMs(70);
+  ctx.requestSelectTab(ctx.tp3DEditor());
+  QVERIFY(editor->loadFile(kStlPath));
+  QTRY_VERIFY_WITH_TIMEOUT(editor->canRequestSlice(), 10000);
+  QSignalSpy finished(slice, &SliceService::sliceFinished);
+  int starts = 0;
+  connect(slice, &SliceService::slicingChanged, &ctx, [&] {
+    if (!slice->slicing())
+      return;
+    ++starts;
+    QVERIFY(slice->automaticSlice());
+    if (starts == 1)
+      config->setLayerHeight(0.18); // invalidate during launch, before worker delivery
+    else if (starts == 3)
+      editor->cancelSlice();
+  });
+  editor->selectObject(0);
+  editor->beginGizmoMoveDrag();
+  QVERIFY(editor->sliceInteractionActive());
+  editor->applyGizmoMoveDelta(1.f, 0.f, 0.f);
+  QTest::qWait(140);
+  QCOMPARE(starts, 0);
+  editor->endGizmoMoveDrag();
+  QTRY_VERIFY_WITH_TIMEOUT(finished.size() == 1, 120000);
+  QCOMPARE(starts, 2);
+  QCOMPARE(config->layerHeight(), 0.18);
+  QVERIFY(editor->canExportGCode());
+  config->setLayerHeight(0.16);
+  QVERIFY(!editor->canExportGCode());
+  QTRY_VERIFY_WITH_TIMEOUT(starts == 3 && !slice->slicing(), 30000);
+  QTest::qWait(180);
+  QCOMPARE(starts, 3);
+  QCOMPARE(finished.size(), 1);
+  QVERIFY(!editor->canExportGCode());
+
+  config->setLayerHeight(0.14);
+  editor->cancelSlice(); // cancel a pending timer, without a worker
+  QTest::qWait(150);
+  QCOMPARE(starts, 3);
+  config->setLayerHeight(0.12);
+  settings->setAutoSliceEnabled(false);
+  QTest::qWait(150);
+  QCOMPARE(starts, 3);
+  settings->setAutoSliceEnabled(true);
+  config->setLayerHeight(0.10);
+  ctx.requestSelectTab(ctx.tpHome());
+  QTest::qWait(150);
+  QCOMPARE(starts, 3);
+  QCOMPARE(ctx.currentPage(), ctx.tpHome());
+}
+
 void E2EWorkflowTests::test_backend_switches_to_preview_after_slice()
 {
   BackendContext ctx;
@@ -4846,6 +5141,90 @@ void E2EWorkflowTests::test_cancelled_slice_restart_rebuilds_persistent_print()
 
 void E2EWorkflowTests::test_slice_all_stores_outputs_for_printable_unlocked_plates_only()
 {
+  // Optional local regression on a user's isolated 3MF copy. The normal
+  // bundled fixture below remains the default for CTest.
+  const auto replay = qEnvironmentVariable("OWZX_BATCH_3MF");
+  if (!replay.isEmpty()) {
+    BackendContext ctx;
+    auto *editor = qobject_cast<EditorViewModel *>(ctx.editorViewModel());
+    auto *slice = qobject_cast<SliceService *>(ctx.sliceService());
+    auto *settings = qobject_cast<SettingsViewModel *>(ctx.settingsViewModel());
+    QVERIFY(editor && slice && settings);
+    auto *project = editor->projectService();
+    QVERIFY(project);
+    settings->setAutoSliceEnabled(false);
+    QSignalSpy loaded(project, &ProjectService::loadFinished);
+    QVERIFY(ctx.topbarOpenProject(replay));
+    QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+    QVERIFY2(loaded.last().first().toBool(), qPrintable(project->lastError()));
+    int instances = 0;
+    for (int i = 0; i < project->modelCount(); ++i)
+      instances += project->objectInstanceCountForFrame(i);
+    QVERIFY(instances > 1);
+    if (editor->checkObjectsOutsideBed() != 0) {
+      qInfo() << "Before arranging" << project->plateCount() << editor->objectsOutsideBed();
+      for (int i = 0; i < project->modelCount(); ++i)
+        for (int j = 0; j < project->objectInstanceCountForFrame(i); ++j)
+          qInfo() << i << j << project->plateListConst()->findInstance(i,j)
+                  << project->instanceWorldBoundingBox(i,j);
+    }
+    editor->arrangeAllObjects();
+    QTRY_VERIFY_WITH_TIMEOUT(!editor->arranging(), 120000);
+    QCOMPARE(editor->checkObjectsOutsideBed(), 0);
+    QList<int> occupied;
+    int assigned = 0;
+    for (int i = 0; i < project->plateCount(); ++i) {
+      const auto *plate = project->plateListConst()->plate(i);
+      if (plate->empty())
+        continue;
+      assigned += int(plate->objToInstanceSet().size());
+      QVERIFY2(project->isPlateReadyForSlice(i), qPrintable(QString::number(i + 1)));
+      occupied.append(i);
+    }
+    QCOMPARE(assigned, instances);
+    QVERIFY(occupied.size() > 1);
+    QVERIFY(editor->canSliceAll());
+    QSignalSpy batch(slice, &SliceService::sliceAllCompleted);
+    QSignalSpy failed(slice, &SliceService::sliceFailed);
+    QMap<int, int> observed;
+    int lastPercent = 0;
+    QObject monitor;
+    connect(slice, &SliceService::progressChanged, &monitor, [&] {
+      QVERIFY(slice->progress() >= lastPercent);
+      lastPercent = slice->progress();
+      const auto activity = slice->sliceActivity();
+      const auto rows = activity.value("rows").toList();
+      for (const auto &entry : rows) {
+        const auto row = entry.toMap();
+        const int index = row.value("index").toInt();
+        const int percent = row.value("percent").toInt();
+        QVERIFY(occupied.contains(index));
+        QVERIFY(percent >= observed.value(index) && percent < 100);
+        QVERIFY(!row.value("stage").toString().isEmpty());
+        observed.insert(index, percent);
+      }
+    });
+    QVERIFY(editor->requestSliceAll());
+    QCOMPARE(slice->sliceActivity().value("total").toInt(), occupied.size());
+    QTRY_VERIFY_WITH_TIMEOUT(!batch.isEmpty() || !failed.isEmpty(), 900000);
+    QVERIFY2(failed.isEmpty(), qPrintable(slice->statusLabel()));
+    QCOMPARE(batch.last(), QList<QVariant>({QVariant(int(occupied.size())), QVariant(0)}));
+    QCOMPARE(lastPercent, 100);
+    QVERIFY(!observed.isEmpty());
+    qInfo() << "Observed plate progress" << observed;
+    const auto folder = qEnvironmentVariable("OWZX_BATCH_GCODE_DIR");
+    for (int i : occupied) {
+      QVERIFY(slice->hasPlateResult(i));
+      const QFileInfo gcode(slice->plateOutputPath(i));
+      QVERIFY(gcode.exists() && gcode.size() > 0);
+      if (!folder.isEmpty())
+        QVERIFY(QFile::copy(gcode.absoluteFilePath(), QDir(folder).filePath(
+            QStringLiteral("plate_%1.gcode").arg(i + 1))));
+    }
+    qInfo() << "Verified full batch" << occupied.size() << "plates" << instances << "instances";
+    return;
+  }
+
   ProjectService project;
   SliceService slice(&project);
   EditorViewModel editor(&project, &slice);
@@ -4899,7 +5278,18 @@ void E2EWorkflowTests::test_slice_all_stores_outputs_for_printable_unlocked_plat
   QCOMPARE(editor.plateSliceResultStatus(1), int(EditorViewModel::SliceResultValid));
   QCOMPARE(editor.plateSliceResultStatus(2), int(EditorViewModel::SliceResultMissing));
   QTRY_VERIFY(!slice.slicing());
-  QVERIFY(!editor.canSliceAll());
+  QVERIFY(editor.canSliceAll());
+  {
+    QSignalSpy allDoneSpy(&slice, &SliceService::sliceAllCompleted);
+    QSignalSpy previewSpy(&editor, &EditorViewModel::previewRequested);
+    const auto genBefore = slice.sliceGeneration();
+    QVERIFY(editor.requestSliceAll());
+    QVERIFY(!slice.slicing());
+    QCOMPARE(slice.sliceGeneration(), genBefore);
+    QCOMPARE(allDoneSpy.size(), 1);
+    QCOMPARE(allDoneSpy.first(), QList<QVariant>({QVariant(2), QVariant(0)}));
+    QCOMPARE(previewSpy.size(), 1);
+  }
   QVERIFY2(slice.hasPlateResult(0), "plate 0 should store a generated result");
   QVERIFY2(slice.hasPlateResult(1), "plate 1 should store a generated result");
   QVERIFY2(!slice.hasPlateResult(2), "locked plate 2 must be skipped");

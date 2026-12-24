@@ -1,9 +1,9 @@
 #version 440
 
-// Ground shadow receiver quad vertex shader. Matches CameraBlock + 5-float layout.
+// Ground shadow receiver quad vertex shader. Matches CameraBlock + 6-float layout.
 
 layout(location = 0) in vec3 position;
-layout(location = 1) in vec2 uv;
+layout(location = 1) in vec3 uvTexel;
 
 layout(std140, binding = 0) uniform CameraBlock
 {
@@ -12,7 +12,7 @@ layout(std140, binding = 0) uniform CameraBlock
   mat4 view;
 };
 
-layout(location = 0) out vec2 vUv;
+layout(location = 0) out vec3 vUvTexel;
 
 out gl_PerVertex
 {
@@ -22,5 +22,5 @@ out gl_PerVertex
 void main()
 {
   gl_Position = mvp * vec4(position, 1.0);
-  vUv = uv;
+  vUvTexel = uvTexel;
 }

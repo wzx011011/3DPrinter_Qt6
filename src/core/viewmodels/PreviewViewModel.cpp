@@ -417,7 +417,7 @@ PreviewViewModel::PreviewViewModel(ProjectService *projectService, SliceService 
 
   if (sliceService_)
   {
-    connect(sliceService_, &SliceService::progressChanged, this, &PreviewViewModel::sliceLifecycleChanged);
+    connect(sliceService_, &SliceService::progressChanged, this, &PreviewViewModel::progressChanged);
     connect(sliceService_, &SliceService::slicingChanged, this, &PreviewViewModel::sliceLifecycleChanged);
     connect(sliceService_, &SliceService::resultChanged, this, [this]() {
       syncPreviewWithActiveResult();

@@ -2,22 +2,12 @@
 
 #include <QObject>
 #include <QString>
-#include <functional>
+#include <QFutureWatcher>
 
 // v2.8 P2-C: Bambu FTPS 上传服务（libcurl 封装）。
 // 上传 .gcode 文件到打印机（端口 990 隐式 TLS，用户 bblp，密码=access code）。
 // 对齐上游 PrintJob::process 的 FTP 上传阶段（bambu_networking.hpp）。
 //
-// 用法：
-//   FtpUploader uploader;
-//   uploader.uploadFile("192.168.1.100", 990, "ACCESS_CODE",
-//                       "/path/to/slice.gcode", "/mnt/sdcard/test.gcode",
-//                       [](int percent){ ... }, [](bool ok, QString err){ ... });
-//
-// libcurl 在独立线程跑（避免阻塞 UI），通过信号回调进度和结果。
-
-struct curl_ctx; // forward decl（libcurl 句柄封装，.cpp 内定义）
-
 class FtpUploader : public QObject
 {
   Q_OBJECT
@@ -35,7 +25,7 @@ public:
                   const QString &localPath, const QString &remotePath);
 
   /// 是否正在上传
-  bool isUploading() const { return uploading_; }
+  bool isUploading() const { return watcher_ != nullptr; }
 
   /// 取消上传
   void cancel();
@@ -52,11 +42,6 @@ signals:
   void uploadStarted();
 
 private:
-  bool uploading_ = false;
+  QFutureWatcher<QString> *watcher_ = nullptr;
   bool cancelRequested_ = false;
-  QString lastError_;
-
-  // libcurl 进度回调（静态，转发到实例）
-  static int progressCallback(void *clientp, double dltotal, double dlnow,
-                              double ultotal, double ulnow);
 };

@@ -9,6 +9,8 @@ Item {
     id: root
 
     required property var viewport
+    readonly property real reservedHeight: viewport && viewport.navigatorEnabled
+        ? viewport.navigatorSize + viewport.navigatorBottomOffset : 0
 
     anchors.fill: parent
 
@@ -56,7 +58,7 @@ Item {
         anchors.left: parent.left
         anchors.bottom: parent.bottom
         anchors.leftMargin: 126
-        anchors.bottomMargin: 20
+        anchors.bottomMargin: 20 + (root.viewport ? root.viewport.navigatorBottomOffset : 0)
         width: 30
         height: 61
         radius: 15

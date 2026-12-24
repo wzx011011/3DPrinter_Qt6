@@ -88,8 +88,13 @@ QString MultiMachineViewModel::searchText() const { return m_searchText; }
 void MultiMachineViewModel::setSearchText(const QString &text) {
   if (text == m_searchText) return;
   m_searchText = text;
-  // Update filter state for all entries (aligns with upstream selected_machines)
-  const QString filter = text.trimmed().toLower();
+  m_currentPage = 0;
+  applySearchFilter();
+}
+
+void MultiMachineViewModel::applySearchFilter()
+{
+  const QString filter = m_searchText.trimmed().toLower();
   for (auto &m : m_machineEntries) {
     if (filter.isEmpty()) {
       m.filteredIn = true;
@@ -100,7 +105,6 @@ void MultiMachineViewModel::setSearchText(const QString &text) {
                      || m.ip.toLower().contains(filter);
     }
   }
-  m_currentPage = 0;
   recomputePagination();
   emit machinesChanged();
 }
@@ -108,29 +112,33 @@ void MultiMachineViewModel::setSearchText(const QString &text) {
 int MultiMachineViewModel::machinePageCount() const { return m_machineEntries.size(); }
 bool MultiMachineViewModel::hasDevices() const { return !m_machineEntries.isEmpty(); }
 
-// Helper: get the i-th filtered machine entry (within current page)
-const MultiMachineViewModel::MachineEntry *MultiMachineViewModel::filteredMachineAt(
-    const QList<MultiMachineViewModel::MachineEntry> &list, int page, int pageSize, int i) {
-  int pageStart = page * pageSize;
-  int filteredIdx = 0;
-  for (const auto &m : list) {
-    if (!m.filteredIn) continue;
-    if (filteredIdx == pageStart + i) return &m;
-    ++filteredIdx;
+// All reads and mutations resolve the same visible, page-local row.
+int MultiMachineViewModel::machineIndex(int row) const
+{
+  if (row < 0 || row >= m_pageSize) return -1;
+  int remaining = m_currentPage * m_pageSize + row;
+  for (int i = 0; i < m_machineEntries.size(); ++i) {
+    if (m_machineEntries.at(i).filteredIn && remaining-- == 0) return i;
   }
-  return nullptr;
+  return -1;
+}
+
+const MultiMachineViewModel::MachineEntry *MultiMachineViewModel::filteredMachineAt(int row) const
+{
+  const int index = machineIndex(row);
+  return index < 0 ? nullptr : &m_machineEntries.at(index);
 }
 
 QString MultiMachineViewModel::machineName(int i) const {
-  if (auto *e = filteredMachineAt(m_machineEntries, m_currentPage, m_pageSize, i)) return e->name;
+  if (auto *e = filteredMachineAt(i)) return e->name;
   return {};
 }
 QString MultiMachineViewModel::machineModel(int i) const {
-  if (auto *e = filteredMachineAt(m_machineEntries, m_currentPage, m_pageSize, i)) return e->model;
+  if (auto *e = filteredMachineAt(i)) return e->model;
   return {};
 }
 QString MultiMachineViewModel::machineStatus(int i) const {
-  if (auto *e = filteredMachineAt(m_machineEntries, m_currentPage, m_pageSize, i))
+  if (auto *e = filteredMachineAt(i))
     // R1B-10: device status labels are user-visible; translate through this
     // QObject's context (zh_CN.ts "MultiMachineViewModel"). tr() is static,
     // so the runtime const char* from the table below resolves fine.
@@ -138,28 +146,28 @@ QString MultiMachineViewModel::machineStatus(int i) const {
   return {};
 }
 int MultiMachineViewModel::machineStatusInt(int i) const {
-  if (auto *e = filteredMachineAt(m_machineEntries, m_currentPage, m_pageSize, i)) return e->statusInt;
+  if (auto *e = filteredMachineAt(i)) return e->statusInt;
   return 7;
 }
 bool MultiMachineViewModel::machineOnline(int i) const {
-  if (auto *e = filteredMachineAt(m_machineEntries, m_currentPage, m_pageSize, i)) return e->online;
+  if (auto *e = filteredMachineAt(i)) return e->online;
   return false;
 }
 bool MultiMachineViewModel::machineSelected(int i) const { Q_UNUSED(i); return false; }
 int MultiMachineViewModel::machineProgress(int i) const {
-  if (auto *e = filteredMachineAt(m_machineEntries, m_currentPage, m_pageSize, i)) return e->progress;
+  if (auto *e = filteredMachineAt(i)) return e->progress;
   return 0;
 }
 QString MultiMachineViewModel::machineRemaining(int i) const {
-  if (auto *e = filteredMachineAt(m_machineEntries, m_currentPage, m_pageSize, i)) return e->remaining;
+  if (auto *e = filteredMachineAt(i)) return e->remaining;
   return {};
 }
 QString MultiMachineViewModel::machineIp(int i) const {
-  if (auto *e = filteredMachineAt(m_machineEntries, m_currentPage, m_pageSize, i)) return e->ip;
+  if (auto *e = filteredMachineAt(i)) return e->ip;
   return {};
 }
 QString MultiMachineViewModel::machineTaskName(int i) const {
-  if (auto *e = filteredMachineAt(m_machineEntries, m_currentPage, m_pageSize, i))
+  if (auto *e = filteredMachineAt(i))
     return e->taskName.isEmpty() ? tr("No task") : e->taskName;
   return tr("No task");
 }
@@ -169,7 +177,7 @@ QString MultiMachineViewModel::machineTaskName(int i) const {
 // ──────────────────────────────────────────────
 int MultiMachineViewModel::sortField() const { return m_sortField; }
 bool MultiMachineViewModel::sortAsc() const {
-  return m_sortField == 1 ? m_sortNameAsc : (m_sortField == 2 ? m_sortStatusAsc : true);
+  return currentSortAsc();
 }
 
 void MultiMachineViewModel::sortDevicesByName()
@@ -332,6 +340,7 @@ int MultiMachineViewModel::pagedCloudTaskCount() const {
 }
 
 static int pagedCloudIndex(int cloudCurrentPage, int cloudPageSize, int localI) {
+  if (localI < 0 || localI >= cloudPageSize) return -1;
   return cloudCurrentPage * cloudPageSize + localI;
 }
 
@@ -375,7 +384,7 @@ void MultiMachineViewModel::viewMachine(int index)
 {
   // Aligns with upstream EVT_MULTI_DEVICE_VIEW -> jump_to_monitor.
   // Resolve the paged/filtered row before handing identity to the shell.
-  const MachineEntry *machine = filteredMachineAt(m_machineEntries, m_currentPage, m_pageSize, index);
+  const MachineEntry *machine = filteredMachineAt(index);
   if (!machine)
     return;
   emit deviceViewRequested(machine->ip, machine->name, machine->model);
@@ -398,7 +407,7 @@ void MultiMachineViewModel::addDevice()
 
 void MultiMachineViewModel::removeDevice(int index)
 {
-  int idx = m_currentPage * m_pageSize + index;
+  const int idx = machineIndex(index);
   if (idx >= 0 && idx < m_machineEntries.size()) {
     QString name = m_machineEntries[idx].name;
     m_machineEntries.removeAt(idx);
@@ -451,6 +460,7 @@ void MultiMachineViewModel::sortDevicesByProgress()
     [this](const MachineEntry &a, const MachineEntry &b) {
       return m_sortProgressAsc ? a.progress < b.progress : a.progress > b.progress;
     });
+  emit sortChanged();
   emit machinesChanged();
 }
 
@@ -463,6 +473,7 @@ void MultiMachineViewModel::sortDevicesByTaskName()
       int cmp = a.taskName.compare(b.taskName, Qt::CaseInsensitive);
       return m_sortTaskNameAsc ? cmp < 0 : cmp > 0;
     });
+  emit sortChanged();
   emit machinesChanged();
 }
 
@@ -493,18 +504,19 @@ void MultiMachineViewModel::stopAllLocalTasks()
 // ──────────────────────────────────────────────
 // Cloud Task actions (aligns with upstream CloudTaskManagerPage)
 // ──────────────────────────────────────────────
-void MultiMachineViewModel::selectCloudTask(int index)
+void MultiMachineViewModel::selectCloudTask(int row)
 {
-  // Aligns with upstream EVT_MULTI_DEVICE_SELECTED for cloud tasks
-  // Selection only allowed for printing tasks (upstream: state_cloud_task == 0)
-  if (index >= 0 && index < m_cloudTasks.size() && m_cloudTasks[index].status == 0) {
+  const int index = pagedCloudIndex(m_cloudCurrentPage, m_cloudPageSize, row);
+  if (index >= 0 && index < m_cloudTasks.size()
+      && (m_cloudTasks[index].status == 0 || m_cloudTasks[index].status == 4)) {
     m_cloudTasks[index].selected = !m_cloudTasks[index].selected;
     emit cloudTasksChanged();
   }
 }
 
-void MultiMachineViewModel::pauseCloudTask(int index)
+void MultiMachineViewModel::pauseCloudTask(int row)
 {
+  const int index = pagedCloudIndex(m_cloudCurrentPage, m_cloudPageSize, row);
   // Aligns with upstream MultiTaskItem::onPause
   // Only pause if currently printing (status == 0)
   if (index >= 0 && index < m_cloudTasks.size()) {
@@ -516,8 +528,9 @@ void MultiMachineViewModel::pauseCloudTask(int index)
   }
 }
 
-void MultiMachineViewModel::resumeCloudTask(int index)
+void MultiMachineViewModel::resumeCloudTask(int row)
 {
+  const int index = pagedCloudIndex(m_cloudCurrentPage, m_cloudPageSize, row);
   // Aligns with upstream MultiTaskItem::onResume
   if (index >= 0 && index < m_cloudTasks.size()) {
     if (m_cloudTasks[index].status == 4) { // paused
@@ -528,8 +541,9 @@ void MultiMachineViewModel::resumeCloudTask(int index)
   }
 }
 
-void MultiMachineViewModel::stopCloudTask(int index)
+void MultiMachineViewModel::stopCloudTask(int row)
 {
+  const int index = pagedCloudIndex(m_cloudCurrentPage, m_cloudPageSize, row);
   // Aligns with upstream MultiTaskItem::onStop -> command_task_abort
   if (index >= 0 && index < m_cloudTasks.size()) {
     if (m_cloudTasks[index].status == 0 || m_cloudTasks[index].status == 4) {
@@ -605,10 +619,10 @@ void MultiMachineViewModel::retryFailedTask(int index)
 void MultiMachineViewModel::setMachineName(int index, const QString &name)
 {
   /// 编辑设备名称（对齐上游 MultiMachineManagerPage rename）
-  int idx = m_currentPage * m_pageSize + index;
+  const int idx = machineIndex(index);
   if (idx >= 0 && idx < m_machineEntries.size() && !name.trimmed().isEmpty()) {
     m_machineEntries[idx].name = name.trimmed();
-    emit machinesChanged();
+    applySearchFilter();
     emit messageRequested(tr("Device renamed to: %1").arg(name.trimmed()));
   }
 }

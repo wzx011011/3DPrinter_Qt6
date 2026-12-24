@@ -35,8 +35,10 @@ class LocalAiViewModel final : public QObject {
   Q_PROPERTY(double progress READ progress NOTIFY progressChanged)
   Q_PROPERTY(QString progressLabel READ progressLabel NOTIFY progressChanged)
 public:
+  using CadInstaller = decltype(&LocalAi::installCad);
   explicit LocalAiViewModel(const QString &runner, QObject *parent = nullptr,
-                            QString root = LocalAi::defaultRoot(), quint16 sharedPort = 11434);
+                            QString root = LocalAi::defaultRoot(), quint16 sharedPort = 11434,
+                            CadInstaller installCadJob = &LocalAi::installCad);
   ~LocalAiViewModel() override;
   QStringList models() const;
   QStringList labels() const;
@@ -45,13 +47,13 @@ public:
   QString endpoint() const { return endpoint_; }
   QString status() const;
   bool ready() const { return !endpoint_.isEmpty(); }
-  bool busy() const { return checking_ || operation_ != None || stopping_; }
+  bool busy() const { return checking_ || operation_ != None || stopping_ || verifyingInstall_ != None; }
   bool canDownload() const {
     return !busy() && model_.valid() && !ready() && child_.state() == QProcess::NotRunning;
   }
   bool installingCad() const { return operation_ == Cad; }
   bool canRemove() const { return !busy() && owned_; }
-  bool canCancel() const { return operation_ != None && operation_ != Remove; }
+  bool canCancel() const { return verifyingInstall_ != None || (operation_ != None && operation_ != Remove); }
   bool cadReady() const { return cadReady_; }
   bool checkingCad() const { return checkingCad_; }
   bool canInstallCad() const;
@@ -106,6 +108,7 @@ private:
   const QString runner_;
   const QString root_;
   const quint16 sharedPort_;
+  const CadInstaller installCadJob_;
   LocalAi::Model model_;
   State state_ = State::Inactive;
   QString error_;
@@ -116,7 +119,8 @@ private:
   bool cadReady_ = false;
   bool checkingCad_ = false;
   bool probeTimedOut_ = false;
-  bool verifyingInstall_ = false;
+  Operation verifyingInstall_ = None;
+  bool cancelRequested_ = false;
   quint64 stopToken_ = 0;
   bool resetPending_ = false;
   Operation operation_ = None;

@@ -1,4 +1,6 @@
 #version 440
+#extension GL_GOOGLE_include_directive : require
+#include "scene_lighting.glsl"
 
 // Studio PBR Plastic fragment shader (per-chunk instanced model path).
 // Mirrors model_p3i.frag: screen-space derivative face normals oriented outward
@@ -6,11 +8,11 @@
 // crease AO, Fresnel rim light, print-volume test, and selection/hover glow.
 
 layout(location = 0) in vec4 vColor;
-layout(location = 1) in vec3 vWorldPos;
+layout(location = 1) centroid in vec3 vWorldPos;
 // Batch 4B: crease-aware smooth vertex normal (world frame) + per-instance
 // params (x = selected flag). A near-zero world normal falls back to the
 // derivative face normal so degenerate inputs never break shading.
-layout(location = 2) in vec3 vWorldNormal;
+layout(location = 2) centroid in vec3 vWorldNormal;
 layout(location = 3) in vec4 vParams;
 
 layout(std140, binding = 0) uniform CameraBlock
@@ -45,10 +47,10 @@ const float ROUGHNESS_KEY = 0.36;
 const float ROUGHNESS_FILL = 0.55;
 const vec3 F0_PLASTIC = vec3(0.045, 0.045, 0.045);
 
-float distributionGGX(float NdotH, float roughness)
+float distributionGGX(float NdotH, float roughness, float variance)
 {
   float a = roughness * roughness;
-  float a2 = a * a;
+  float a2 = a * a + variance;
   float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
   return a2 / max(PI * denom * denom, 0.0001);
 }
@@ -68,7 +70,7 @@ vec3 fresnelSchlick(float cosTheta, vec3 F0)
   return F0 + (1.0 - F0) * f;
 }
 
-vec3 evalCookTorranceSpec(vec3 N, vec3 V, vec3 L, float roughness)
+vec3 evalCookTorranceSpec(vec3 N, vec3 V, vec3 L, float roughness, float variance)
 {
   float NdotL = max(dot(N, L), 0.0);
   float NdotV = max(dot(N, V), 0.001);
@@ -77,7 +79,7 @@ vec3 evalCookTorranceSpec(vec3 N, vec3 V, vec3 L, float roughness)
   vec3 H = normalize(V + L);
   float NdotH = max(dot(N, H), 0.0);
   float VdotH = max(dot(V, H), 0.0);
-  float D = distributionGGX(NdotH, roughness);
+  float D = distributionGGX(NdotH, roughness, variance);
   float G = geometrySmith(NdotV, NdotL, roughness);
   vec3 F = fresnelSchlick(VdotH, F0_PLASTIC);
   return (D * G * F) / max(4.0 * NdotV * NdotL, 0.001) * NdotL;
@@ -85,11 +87,6 @@ vec3 evalCookTorranceSpec(vec3 N, vec3 V, vec3 L, float roughness)
 
 void main()
 {
-  if (dot(clippingPlane.xyz, clippingPlane.xyz) > 0.25
-      && dot(vec4(vWorldPos, 1.0), clippingPlane) > 0.0) {
-    discard;
-  }
-
   vec4 color = vColor;
 
   vec3 pv_check_min = ZERO;
@@ -122,18 +119,21 @@ void main()
   // zero normal (legacy chunks / degenerate splits). This is what turns the
   // faceted spheres/cylinders into smooth shading while the crease split
   // keeps cube corners crisp.
-  vec3 worldN = vWorldNormal;
-  float wnLen = length(worldN);
-  if (wnLen > 0.00001) {
-    worldN /= wnLen;
-  } else {
-    vec3 flatWorldN = cross(dFdx(vWorldPos), dFdy(vWorldPos));
-    float nLen = length(flatWorldN);
-    worldN = (nLen > 0.00001) ? (flatWorldN / nLen) : vec3(0.0, 1.0, 0.0);
-  }
   vec3 eyePos = (view * vec4(vWorldPos, 1.0)).xyz;
-  vec3 V = normalize(-eyePos);
-  vec3 N = normalize(mat3(view) * worldN);
+  vec3 V = eyeViewDirection(mvp, eyePos);
+  float wnLen = length(vWorldNormal);
+  vec3 faceN = visibleSurfaceNormal(vWorldPos, V * mat3(view));
+  vec3 smoothN = vWorldNormal / max(wnLen, 0.00001);
+  vec3 worldN = wnLen > 0.00001 ? smoothN : faceN;
+  vec3 N = mat3(view) * worldN;
+  // Derivatives must precede clipping and the two-sided sign change.
+  // The derivative face normal is already flat and has no second derivatives.
+  float variance = pixelNormalVariance(smoothN);
+  if (dot(clippingPlane.xyz, clippingPlane.xyz) > 0.25
+      && dot(vec4(vWorldPos, 1.0), clippingPlane) > 0.0) {
+    discard;
+  }
+
   if (dot(N, V) < 0.0) {
     N = -N;
     worldN = -worldN;
@@ -162,11 +162,11 @@ void main()
 
   float rawKey = dot(N, KEY_DIR);
   float keyDiff = max(rawKey, 0.0) * 0.90 + max(rawKey * 0.5 + 0.5, 0.0) * 0.10;
-  vec3 keySpec = evalCookTorranceSpec(N, V, KEY_DIR, ROUGHNESS_KEY);
+  vec3 keySpec = evalCookTorranceSpec(N, V, KEY_DIR, ROUGHNESS_KEY, variance);
   shaded += (color.rgb * keyDiff + keySpec * 1.15) * KEY_COLOR;
 
   float fillDiff = max(dot(N, FILL_DIR), 0.0);
-  vec3 fillSpec = evalCookTorranceSpec(N, V, FILL_DIR, ROUGHNESS_FILL);
+  vec3 fillSpec = evalCookTorranceSpec(N, V, FILL_DIR, ROUGHNESS_FILL, variance);
   shaded += (color.rgb * fillDiff + fillSpec * 0.55) * FILL_COLOR;
 
   float rim = pow(1.0 - NdotV, 3.0) * smoothstep(-0.2, 0.7, worldN.y) * 0.18;

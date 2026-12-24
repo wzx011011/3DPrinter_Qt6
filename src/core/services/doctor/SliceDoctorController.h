@@ -58,6 +58,7 @@
 class AiViewModel;
 class ConfigViewModel;
 class ProjectService;
+namespace Slic3r { class DynamicPrintConfig; }
 class SliceService;
 
 namespace OWzx
@@ -90,6 +91,12 @@ public:
   /// model is wired, or a slice is in progress (the slice-start path owns
   /// that case).
   Q_INVOKABLE bool runPreflightNow(int plateIndex);
+
+  // Geometry evidence for the single-solid recommendation pilot.
+  // An empty map means the geometry could not be assessed.
+  static void assessRecommendationGeometry(ProjectService &project,
+      const Slic3r::DynamicPrintConfig &resolved, int plateIndex, QObject *receiver,
+      std::function<void(QVariantMap)> done);
 
   // ── Test-only injection (same idiom as PhotoDiagnosisService's transport
   // hook): deterministic gating of the two worker stages without timing

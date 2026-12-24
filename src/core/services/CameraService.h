@@ -93,6 +93,7 @@ public:
   void setResolution(int res);
   QString cameraUrl() const;
   void setCameraUrl(const QString &url);
+  void setDiscoveredCameraUrl(const QString &url);
   static QString defaultRtspUrlForDevice(const QString &deviceIp);
 
   Q_INVOKABLE void toggleRecording();
@@ -119,11 +120,13 @@ private:
   CameraTimelapseStatus timelapseStatus_ = CameraTimelapseStatus::None;
   int resolution_ = 0; // 0=720P, 1=1080P
   QString cameraUrl_;
+  bool discoveredUrl_ = false;
   QString errorMessage_;
   bool cameraAvailable_ = false;
   int currentCameraIndex_ = 0;
 
   owzx::CameraStream *stream_ = nullptr;
+  quint64 streamGeneration_ = 0;
   mutable QMutex frameMutex_;
   QImage frame_;
   int frameToken_ = 0;

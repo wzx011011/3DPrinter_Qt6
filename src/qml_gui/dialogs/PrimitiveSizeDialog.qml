@@ -56,9 +56,14 @@ CxDialog {
     objectName: "primitiveSizeDialog"
     modal: true
     dialogTitle: root.primitiveTitle(root.primitiveName)
-    width: 360
-    height: Math.min(560, 150 + root._rows.length * 56 + 128)
-    padding: 0
+    width: 376
+    padding: Theme.spacingXL
+
+    readonly property bool dimensionsValid: {
+        const inputs = root.fieldInputs()
+        return inputs.length > 0 && inputs.length === root._rows.length
+            && inputs.every(input => root.parseField(input.text).ok)
+    }
 
     function primitiveTitle(name) {
         // Upstream titles the dialog with the localized type name.
@@ -168,6 +173,8 @@ CxDialog {
     }
 
     function commit() {
+        if (!root.dimensionsValid)
+            return
         // Upstream read_values: every input must parse to a finite positive
         // number; otherwise the dialog stays open.
         const values = []
@@ -203,11 +210,23 @@ CxDialog {
         uniformScale.checked = false
         saveDefault.checked = false
         dontShow.checked = false
+        const firstInput = root.fieldInputs()[0]
+        if (firstInput) {
+            firstInput.forceActiveFocus()
+            firstInput.selectAll()
+        }
     }
 
     contentItem: ColumnLayout {
-        width: root.width - 32
+        width: root.width - root.leftPadding - root.rightPadding
         spacing: Theme.spacingMD
+
+        Text {
+            text: qsTr("模型尺寸")
+            color: Theme.textPrimary
+            font.pixelSize: Theme.fontSizeMD
+            font.bold: true
+        }
 
         Repeater {
             model: root._rows.length
@@ -215,39 +234,72 @@ CxDialog {
             delegate: RowLayout {
                 id: fieldRow
                 required property int index
-
+                readonly property string label: root.labelFor(root._labelIds[index] || "")
                 spacing: Theme.spacingMD
                 Layout.fillWidth: true
 
                 Text {
-                    text: root.labelFor(root._labelIds[fieldRow.index] || "")
+                    text: fieldRow.label
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontSizeMD
-                    Layout.preferredWidth: 120
+                    Layout.preferredWidth: 112
+                    Layout.minimumWidth: 64
+                    Layout.fillHeight: true
+                    verticalAlignment: Text.AlignVCenter
+                    wrapMode: Text.Wrap
                 }
 
                 CxTextField {
                     id: fieldInput
                     Layout.fillWidth: true
+                    rightPadding: unitLabel.implicitWidth + 2 * Theme.spacingMD
+                    inputMethodHints: Qt.ImhFormattedNumbersOnly
+                    Accessible.name: fieldRow.label + " (" + unitLabel.text + ")"
                     text: root._rows[fieldRow.index] !== undefined ? root._rows[fieldRow.index] : ""
                     onTextEdited: root.onFieldEdited(fieldRow.index, text)
                     onAccepted: root.commit()
                     Component.onCompleted: root.registerInput(fieldRow.index, fieldInput)
                     Component.onDestruction: root.unregisterInput(fieldRow.index, fieldInput)
-                }
 
                     Text {
-                    text: qsTr("mm")
-                    color: Theme.textTertiary
-                    font.pixelSize: Theme.fontSizeSM
+                        id: unitLabel
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.spacingMD
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("mm")
+                        color: Theme.textTertiary
+                        font.pixelSize: Theme.fontSizeSM
+                    }
                 }
             }
+        }
+
+        Text {
+            visible: root._rows.length > 0 && !root.dimensionsValid
+            Layout.fillWidth: true
+            text: qsTr("请输入大于 0 的尺寸。")
+            color: Theme.statusError
+            font.pixelSize: Theme.fontSizeSM
+            wrapMode: Text.Wrap
         }
 
         CxCheckBox {
             id: uniformScale
             visible: root._rows.length > 1
             text: qsTr("Uniform scale")
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 1
+            color: Theme.separator
+        }
+
+        Text {
+            text: qsTr("下次添加")
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontSizeSM
+            font.bold: true
         }
 
         CxCheckBox {
@@ -260,10 +312,9 @@ CxDialog {
             text: qsTr("Don't show again")
         }
 
-        Item { Layout.fillHeight: true }
-
         RowLayout {
             Layout.fillWidth: true
+            Layout.topMargin: Theme.spacingSM
             spacing: Theme.spacingMD
             Item { Layout.fillWidth: true }
             CxButton {
@@ -272,7 +323,9 @@ CxDialog {
                 onClicked: root.reject()
             }
             CxButton {
-                text: qsTr("确定")
+                objectName: "primitiveSizeAddButton"
+                text: qsTr("添加")
+                enabled: root.dimensionsValid
                 cxStyle: CxButton.Style.Primary
                 onClicked: root.commit()
             }

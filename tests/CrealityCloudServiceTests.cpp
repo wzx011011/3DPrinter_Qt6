@@ -55,6 +55,7 @@ public:
         const QByteArray response = QByteArray("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ")
                                     + QByteArray::number(static_cast<qlonglong>(qstrlen(payload)))
                                     + "\r\nConnection: close\r\n\r\n" + payload;
+        emit replying();
         socket->write(response);
         socket->disconnectFromHost();
         buffer_.clear();
@@ -64,6 +65,9 @@ public:
     return true;
   }
   int port() const { return server_.serverPort(); }
+
+signals:
+  void replying();
 
 private:
   QTcpServer server_;
@@ -208,6 +212,37 @@ private slots:
   }
 
   // ── Full OAuth exchange against the loopback token stub ──────────────
+  void cancelDuringExchangeAndRetry()
+  {
+    OAuthTokenStub stub;
+    QVERIFY(stub.start());
+    CrealityAuthService auth;
+    auth.setCallbackPortOverride(15898);
+    auth.setTokenUrlOverride(QStringLiteral("http://127.0.0.1:%1/token").arg(stub.port()));
+    QSignalSpy success(&auth, &CrealityAuthService::loginSucceeded);
+    QSignalSpy failures(&auth, &CrealityAuthService::loginFailed);
+    auto *manager = auth.findChild<QNetworkAccessManager *>();
+    QVERIFY(manager);
+    QSignalSpy responses(manager, &QNetworkAccessManager::finished);
+    connect(&stub, &OAuthTokenStub::replying, &auth, [&] {
+      auth.cancelLogin();
+      auth.beginLogin();
+    }, Qt::SingleShotConnection);
+    auth.beginLogin();
+    for (int attempt = 1; attempt <= 2; ++attempt) {
+      QVERIFY(auth.loginInProgress());
+      QTcpSocket socket;
+      socket.connectToHost(QHostAddress::LocalHost, 15898);
+      QVERIFY(socket.waitForConnected(2000));
+      socket.write("GET /login?code=good-code HTTP/1.1\r\nHost: localhost\r\n\r\n");
+      QTRY_COMPARE_WITH_TIMEOUT(responses.size(), attempt, 2000);
+      QCOMPARE(auth.loggedIn(), attempt == 2);
+      QCOMPARE(CrealityAuthService().loggedIn(), attempt == 2);
+      QCOMPARE(success.size(), attempt - 1);
+      QVERIFY(failures.isEmpty());
+    }
+  }
+
   void authServiceExchangeSucceeds()
   {
     OAuthTokenStub stub;

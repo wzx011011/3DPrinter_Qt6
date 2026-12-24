@@ -98,6 +98,19 @@ QQuickItem *visibleAction(QQuickItem *item, const QString &name)
       return found;
   return nullptr;
 }
+
+QQuickItem *visibleSubMenuItem(QQuickItem *item, const QString &subMenuName)
+{
+  if (!item->isVisible())
+    return nullptr;
+  QObject *sub = item->property("subMenu").value<QObject *>();
+  if (sub && sub->objectName() == subMenuName)
+    return item;
+  for (auto *child : item->childItems())
+    if (auto *found = visibleSubMenuItem(child, subMenuName))
+      return found;
+  return nullptr;
+}
 } // namespace
 
 class MeshRepairTransactionTests final : public QObject
@@ -632,6 +645,18 @@ private slots:
     QVERIFY(QTest::qWaitForWindowExposed(&window));
     QVERIFY(QMetaObject::invokeMethod(root, "openResolved",
         Q_ARG(QVariant, QVariant(family)), Q_ARG(QVariant, QVariant(10)), Q_ARG(QVariant, QVariant(10))));
+    // Upstream alignment: objectMenu (1) and partMenu (2) group mesh repair
+    // under ModifySubmenu ("modifySubmenu"), while multiMenu (3) keeps
+    // RepairAction at top level (GUI_Factories.cpp multi_selection_menu).
+    if (family == 1 || family == 2) {
+      QQuickItem *modifyItem = nullptr;
+      QTRY_VERIFY((modifyItem = visibleSubMenuItem(window.contentItem(),
+                                                   QStringLiteral("modifySubmenu"))) != nullptr);
+      QTRY_VERIFY(modifyItem->isEnabled() && modifyItem->width() > 0 && modifyItem->height() > 0);
+      const auto modifyPoint = modifyItem->mapToScene(modifyItem->boundingRect().center()).toPoint();
+      QVERIFY(window.contentItem()->boundingRect().contains(modifyPoint));
+      QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, modifyPoint);
+    }
     const auto repairName = QStringLiteral("repairModelAction");
     QTRY_VERIFY(visibleAction(window.contentItem(), repairName));
     auto *action = visibleAction(window.contentItem(), repairName);

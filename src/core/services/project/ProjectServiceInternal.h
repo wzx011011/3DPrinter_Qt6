@@ -108,6 +108,7 @@ struct ProjectSavePayload
 using ScopedConfig = Slic3r::ModelConfig;
 
 QString importStageToText(int stage);
+int archiveReadProgress(int stage, int percent);
 QString volumeTypeToLabel(const Slic3r::ModelVolume *volume);
 std::unique_ptr<Slic3r::DynamicPrintConfig> defaultConfigForKey(const std::string &key);
 int upstreamPrintSequenceForUiIndex(int uiIndex);

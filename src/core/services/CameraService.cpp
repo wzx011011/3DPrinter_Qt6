@@ -52,10 +52,19 @@ QString CameraService::cameraUrl() const
 
 void CameraService::setCameraUrl(const QString &url)
 {
+  discoveredUrl_ = false;
   if (cameraUrl_ == url)
     return;
+  if (stream_) stopStream();
   cameraUrl_ = url;
   emit cameraUrlChanged();
+}
+
+void CameraService::setDiscoveredCameraUrl(const QString &url)
+{
+  if (url.isEmpty() && !discoveredUrl_) return;
+  setCameraUrl(url);
+  discoveredUrl_ = !url.isEmpty();
 }
 
 QString CameraService::errorMessage() const
@@ -77,6 +86,7 @@ QString CameraService::defaultRtspUrlForDevice(const QString &deviceIp)
 
 void CameraService::startStream()
 {
+  if (stream_) stopStream();
   // Allow user-entered URLs even when the selected device reports no built-in camera
   if (!cameraAvailable_ && cameraUrl_.trimmed().isEmpty()) {
     errorMessage_ = QStringLiteral("设备不在线或无摄像头");
@@ -105,12 +115,23 @@ void CameraService::startStream()
   emit streamStatusChanged();
   emit errorMessageChanged();
 
-  startRtspDecoder();
+  if (streamStatus_ == CameraStreamStatus::Connecting && !stream_)
+    startRtspDecoder();
 }
 
 void CameraService::stopStream()
 {
+  const bool hadFrame = frameToken_ != 0;
   stopRtspDecoder();
+  if (hadFrame) emit frameTokenChanged();
+  if (recordingStatus_ != CameraRecordingStatus::None) {
+    recordingStatus_ = CameraRecordingStatus::None;
+    emit recordingStatusChanged();
+  }
+  if (timelapseStatus_ != CameraTimelapseStatus::None) {
+    timelapseStatus_ = CameraTimelapseStatus::None;
+    emit timelapseStatusChanged();
+  }
   if (streamStatus_ != CameraStreamStatus::Disconnected) {
     streamStatus_ = CameraStreamStatus::Disconnected;
     emit streamStatusChanged();
@@ -223,15 +244,14 @@ void CameraService::updateForDevice(const QString &deviceIp, bool online)
   if (cameraAvailable_ != nextAvailable) {
     cameraAvailable_ = nextAvailable;
     emit cameraAvailableChanged();
-  } else {
-    emit cameraAvailableChanged();
   }
 
   // Stop any stale stream from the previous device and update default URL
-  if (deviceChanged) {
-    if (streamStatus_ != CameraStreamStatus::Disconnected)
+  if (deviceChanged || (nextAvailable && cameraUrl_.isEmpty())) {
+    if (deviceChanged && streamStatus_ != CameraStreamStatus::Disconnected)
       stopStream();
-    if (cameraUrl_.isEmpty() || cameraUrl_ == previousDefaultUrl) {
+    if (discoveredUrl_ || cameraUrl_.isEmpty() || cameraUrl_ == previousDefaultUrl) {
+      discoveredUrl_ = false;
       const QString nextUrl = cameraAvailable_ ? buildRtspUrl(deviceIp) : QString();
       if (cameraUrl_ != nextUrl) {
         cameraUrl_ = nextUrl;
@@ -240,18 +260,8 @@ void CameraService::updateForDevice(const QString &deviceIp, bool online)
     }
   }
 
-  if (!cameraAvailable_) {
-    if (streamStatus_ != CameraStreamStatus::Disconnected)
-      stopStream();
-    if (recordingStatus_ != CameraRecordingStatus::None) {
-      recordingStatus_ = CameraRecordingStatus::None;
-      emit recordingStatusChanged();
-    }
-    if (timelapseStatus_ != CameraTimelapseStatus::None) {
-      timelapseStatus_ = CameraTimelapseStatus::None;
-      emit timelapseStatusChanged();
-    }
-  }
+  if (!cameraAvailable_ && streamStatus_ != CameraStreamStatus::Disconnected)
+    stopStream();
 }
 
 QImage CameraService::currentFrame() const
@@ -273,14 +283,14 @@ void CameraService::startRtspDecoder()
     return;
   }
 
-  stopRtspDecoder();
-  if (!stream_)
-    stream_ = new owzx::CameraStream(this);
+  const auto generation = ++streamGeneration_;
+  stream_ = new owzx::CameraStream(this);
   stream_->setUrl(url);
 
   // Decode thread emits queued frames; first frame transitions Connected -> Streaming
   connect(stream_, &owzx::CameraStream::frameReady,
-          this, [this](const QImage &frame) {
+          this, [this, generation](const QImage &frame) {
+            if (generation != streamGeneration_) return;
             if (frame.isNull())
               return;
             {
@@ -292,13 +302,15 @@ void CameraService::startRtspDecoder()
               streamStatus_ = CameraStreamStatus::Streaming;
               emit streamStatusChanged();
             }
+            if (generation != streamGeneration_) return;
             emit frameReady(frame);
             emit frameTokenChanged();
           },
           Qt::QueuedConnection);
 
   connect(stream_, &owzx::CameraStream::streamStarted,
-          this, [this]() {
+          this, [this, generation]() {
+            if (generation != streamGeneration_) return;
             if (streamStatus_ == CameraStreamStatus::Connecting) {
               streamStatus_ = CameraStreamStatus::Connected;
               emit streamStatusChanged();
@@ -307,7 +319,8 @@ void CameraService::startRtspDecoder()
           Qt::QueuedConnection);
 
   connect(stream_, &owzx::CameraStream::errorOccurred,
-          this, [this](const QString &err) {
+          this, [this, generation](const QString &err) {
+            if (generation != streamGeneration_) return;
             errorMessage_ = err;
             if (streamStatus_ == CameraStreamStatus::Connecting
                 || streamStatus_ == CameraStreamStatus::Connected
@@ -320,7 +333,8 @@ void CameraService::startRtspDecoder()
           Qt::QueuedConnection);
 
   connect(stream_, &owzx::CameraStream::streamStopped,
-          this, [this]() {
+          this, [this, generation]() {
+            if (generation != streamGeneration_) return;
             if (streamStatus_ == CameraStreamStatus::Connecting
                 || streamStatus_ == CameraStreamStatus::Connected
                 || streamStatus_ == CameraStreamStatus::Streaming) {
@@ -335,14 +349,19 @@ void CameraService::startRtspDecoder()
 
 void CameraService::stopRtspDecoder()
 {
+  ++streamGeneration_; // disconnect does not retract already queued deliveries
   if (stream_) {
-    stream_->stopStream();
-    stream_->disconnect(this);
-    delete stream_;
+    auto *retired = stream_;
     stream_ = nullptr;
+    retired->disconnect(this);
+    // Keep the service as parent for shutdown, but never join from a UI action.
+    connect(retired, &QThread::finished, retired, &QObject::deleteLater, Qt::QueuedConnection);
+    retired->requestStop();
+    if (retired->isFinished()) retired->deleteLater();
   }
   QMutexLocker locker(&frameMutex_);
   frame_ = QImage();
+  frameToken_ = 0;
 }
 
 QString CameraService::buildRtspUrl(const QString &deviceIp) const

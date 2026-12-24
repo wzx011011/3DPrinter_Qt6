@@ -1414,11 +1414,13 @@ QVariantList EditorViewModel::stalePlateIndices() const
 {
   // Phase 52 PREPSB-05: surface the stale-plate set to QML so Preview/Export
   // can show a "stale -- reslice" indicator and disable export of stale results.
-  // m_stalePlateIndices is maintained by invalidateSliceResultsForPlate /
+  // m_stalePlateKeys is maintained by invalidateSliceResultsForPlate /
   // invalidateAllSliceResults and cleared on a successful reslice.
   QVariantList list;
-  for (int plateIndex : m_stalePlateIndices)
-    list.append(plateIndex);
+  if (projectService_ && !m_stalePlateKeys.isEmpty())
+    for (int i = 0; i < projectService_->plateCount(); ++i)
+      if (m_stalePlateKeys.contains(projectService_->platePrintIndex(i)))
+        list.append(i);
   return list;
 }
 
@@ -1428,7 +1430,7 @@ bool EditorViewModel::hasStaleSliceResults() const
   // inputs (a preset/scope/option changed after slicing). Kept SEPARATE from
   // canSlice: canSlice = "is there something to slice"; staleness = "is the
   // existing result out of date".
-  return !m_stalePlateIndices.isEmpty();
+  return !stalePlateIndices().isEmpty();
 }
 
 QString EditorViewModel::extruderUsedLength(int extruderId) const
@@ -1450,22 +1452,41 @@ bool EditorViewModel::hasSliceResult() const
   return projectService_ && hasValidSliceResultForPlate(projectService_->currentPlateIndex());
 }
 
-bool EditorViewModel::sliceDispatchAvailable() const
+bool EditorViewModel::sliceDispatchReady(bool allowAutomaticSlicing) const
 {
-  return projectService_ && sliceService_ && !sliceService_->slicing()
+  if (!projectService_ || !sliceService_)
+    return false;
+  const bool blockedBySlice = allowAutomaticSlicing
+      ? sliceService_->blocksEditing()
+      : sliceService_->slicing();
+  return !blockedBySlice
       && !sliceService_->exportBusy() && !m_exporting && !importing() && !arranging()
       && !projectService_->loadInFlight()
       && !projectService_->isSaving() && !projectService_->isExportingProject3mf()
       && !projectService_->isExportingGcode3mf();
 }
 
+bool EditorViewModel::sliceDispatchAvailable() const
+{
+  return sliceDispatchReady(false);
+}
+
+bool EditorViewModel::sliceInteractionActive() const
+{
+  return m_gizmoMoveDragActive || m_gizmoRotateDragActive || m_gizmoScaleDragActive
+      || m_variableLayerHeightDragActive;
+}
+
+bool EditorViewModel::autoSliceBlocked() const
+{
+  return !sliceDispatchAvailable() || (m_cadParametricService && m_cadParametricService->busy());
+}
+
 bool EditorViewModel::canRequestSlice() const
 {
-  if (!sliceDispatchAvailable())
+  if (!sliceDispatchReady(/*allowAutomaticSlicing=*/true))
     return false;
   if (projectService_->modelCount() == 0)
-    return false;
-  if (hasSliceResult())
     return false;
   if (!projectService_->currentPlateCanSlice())
     return false;
@@ -1508,20 +1529,26 @@ QString EditorViewModel::sliceReadinessReason() const
 {
   if (!projectService_)
     return {};
-  if (sliceService_ && sliceService_->slicing())
+  if (sliceService_ && sliceService_->blocksEditing())
     return QStringLiteral("当前切片任务进行中");
-  if (projectService_->loading())
+  if (projectService_->loading() || importing())
     return QStringLiteral("模型导入完成后可开始切片");
+  if (!sliceDispatchReady(/*allowAutomaticSlicing=*/true))
+    return QStringLiteral("当前正在保存、导出或排列，请稍后切片");
   if (projectService_->modelCount() == 0)
     return QStringLiteral("请先导入模型文件");
-  if (hasSliceResult())
-    return QStringLiteral("当前平板已有有效切片结果；修改对象或参数后将重新启用切片");
   if (!currentPlateHasPrintableObjects())
     return QStringLiteral("当前平板没有可切片对象");
   if (!projectService_->extruderLimitedObjectNamesForPlate(projectService_->currentPlateIndex()).isEmpty())
     return QStringLiteral("当前平板有模型超出其耗材的打印范围，无法切片");
   if (!projectService_->currentPlateCanSlice())
     return QStringLiteral("当前平板有模型超出打印范围，无法切片");
+  if (sliceService_ && sliceService_->canAdoptAutomaticSlice(currentPlateIndex()))
+    return QStringLiteral("后台预切片进行中，点击后将在完成时自动进入预览");
+  if (hasSliceResult())
+    return (sliceService_ && sliceService_->automaticSlice())
+        ? QStringLiteral("当前盘已完成预切片，点击立即查看预览")
+        : QStringLiteral("当前盘已完成切片，点击立即查看预览");
   if (plateSliceResultStatus(projectService_->currentPlateIndex()) == SliceResultStale)
     return QStringLiteral("当前平板切片结果已过期，请重新切片");
   return QStringLiteral("当前平板已满足基础切片条件");
@@ -1586,7 +1613,7 @@ int EditorViewModel::plateSliceResultStatus(int plateIndex) const
 {
   if (hasValidSliceResultForPlate(plateIndex))
     return SliceResultValid;
-  if (m_stalePlateIndices.contains(plateIndex))
+  if (projectService_ && m_stalePlateKeys.contains(projectService_->platePrintIndex(plateIndex)))
     return SliceResultStale;
   return SliceResultMissing;
 }
@@ -1782,16 +1809,50 @@ void EditorViewModel::requestSlice()
   requestPlateSlice(currentPlateIndex(), false);
 }
 
-bool EditorViewModel::requestPlateSlice(int plateIndex, bool force)
+bool EditorViewModel::requestPlateSlice(int plateIndex, bool force, bool automatic)
 {
+  if (automatic) {
+    if (plateIndex != currentPlateIndex() || sliceInteractionActive()
+        || autoSliceBlocked() || sliceService_->calibrationArmed()
+        || hasValidSliceResultForPlate(plateIndex))
+      return false;
+  } else {
+    if (!sliceDispatchReady(/*allowAutomaticSlicing=*/true)
+        || plateIndex < 0 || plateIndex >= projectService_->plateCount())
+      return false;
+    if (!force && sliceService_->canAdoptAutomaticSlice(plateIndex)) {
+      if (plateIndex != currentPlateIndex() && !setCurrentPlateIndex(plateIndex))
+        return false;
+      if (sliceService_->adoptAutomaticSlice(plateIndex)) {
+        m_pendingPreviewAfterSlice = true;
+        emit sliceReadinessChanged();
+        return true;
+      }
+    }
+    if (!force && hasValidSliceResultForPlate(plateIndex)) {
+      if (!projectService_->isPlateReadyForSlice(plateIndex)) {
+        statusText_ = sliceActionHint();
+        emit stateChanged();
+        return false;
+      }
+      if (plateIndex != currentPlateIndex() && !setCurrentPlateIndex(plateIndex))
+        return false;
+      if (sliceService_->slicing() && sliceService_->automaticSlice())
+        sliceService_->detachAutomaticSlice();
+      switchToPreview();
+      return true;
+    }
+  }
   // Check busy before restoring CAD geometry or changing the active plate.
-  if (!sliceDispatchAvailable() || plateIndex < 0 || plateIndex >= projectService_->plateCount())
+  if (!sliceDispatchReady(/*allowAutomaticSlicing=*/!automatic)
+      || plateIndex < 0 || plateIndex >= projectService_->plateCount())
     return false;
   const int key = projectService_->platePrintIndex(plateIndex);
   if (m_cadParametricService)
     m_cadParametricService->ensureFinalGeometryActive();
 
-  if (!sliceDispatchAvailable() || projectService_->platePrintIndex(plateIndex) != key
+  if (!sliceDispatchReady(/*allowAutomaticSlicing=*/!automatic)
+      || projectService_->platePrintIndex(plateIndex) != key
       || !projectService_->isPlateReadyForSlice(plateIndex)
       || (!force && !canRequestSlice()))
   {
@@ -1824,11 +1885,13 @@ bool EditorViewModel::requestPlateSlice(int plateIndex, bool force)
 
   // Phase 239 (ENGN-02): a fresh model slice is not a previous-G-code reuse.
   m_previewReusedPreviousGcode = false;
-  if (!sliceDispatchAvailable() || currentPlateIndex() != plateIndex
+  if (!sliceDispatchReady(/*allowAutomaticSlicing=*/!automatic) || currentPlateIndex() != plateIndex
       || projectService_->platePrintIndex(plateIndex) != key)
     return false;
-  m_activeSlicePlateIndex = plateIndex;
-  sliceService_->startSlice(projectService_->projectName());
+  if (automatic)
+    sliceService_->startCurrentPlate({}, SliceService::Origin::Automatic);
+  else
+    sliceService_->startSlice(projectService_->projectName());
   return sliceService_->slicing();
 }
 

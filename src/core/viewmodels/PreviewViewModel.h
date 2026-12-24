@@ -38,7 +38,7 @@ struct GCodeProcessorResult;
 class PreviewViewModel final : public QObject
 {
   Q_OBJECT
-  Q_PROPERTY(int progress READ progress NOTIFY sliceLifecycleChanged)
+  Q_PROPERTY(int progress READ progress NOTIFY progressChanged)
   Q_PROPERTY(bool slicing READ slicing NOTIFY sliceLifecycleChanged)
   Q_PROPERTY(bool isPlaying READ isPlaying NOTIFY playbackChanged)
   /// 上游无时间轴播放，OWzx 增强：upstream holds no playback facility at all
@@ -673,6 +673,7 @@ signals:
   // Fine-grained orthogonal notification channels (Phase B): high-frequency
   // scrub/playback updates never wake heavy geometry, statistics, or view-option bindings.
   void sliceLifecycleChanged();
+  void progressChanged();
   void previewGeometryChanged();
   void layerRangeChanged();
   void cursorChanged();

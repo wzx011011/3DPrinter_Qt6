@@ -746,7 +746,7 @@ bool BackendContext::openProjectDocument(const QString &filePath,
     const auto presets = presetsFingerprintOf();
     const auto version = OWzx::ExportDestination::fileVersion(localPath);
     auto canCommit = [this, model, presets, localPath, version, guard = std::move(guard)] {
-      return (!guard || guard()) && !isSlicing()
+      return (!guard || guard()) && !sliceService_->blocksEditing()
           && OWzx::ExportDestination::fileVersion(localPath) == version
           && model == projectService_->projectStateFingerprint() && presets == presetsFingerprintOf();
     };

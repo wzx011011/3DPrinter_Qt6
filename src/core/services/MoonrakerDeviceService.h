@@ -104,6 +104,9 @@ public:
                                    const QString &gcodePath) override;
   Q_INVOKABLE void cancelSendPrint() override;
   bool sendPrintInFlight() const override { return uploadInFlight_; }
+  bool canCancelSendPrint() const override {
+    return uploadReply_ || (bambuUploadInFlight_ && !bambuCancelRequested_);
+  }
   Q_INVOKABLE void startPrint(int filteredIndex,
                               const QString &gcodePath) override;
 
@@ -252,7 +255,7 @@ private:
   void pollMoonrakerStatus();
   void pollMoonrakerStatusForDevice(int realIndex);
   void applyStatusFields(Device &dev, const QJsonObject &params);
-  void wsSet(const QJsonObject &params);
+  bool wsSet(const QJsonObject &params);
 
   // Upload / start
   bool uploadAndStart(int filteredIndex, const QString &gcodePath);
@@ -287,6 +290,7 @@ private:
   bool probeHttpsDisabled_ = false;
   bool enableSelfTest_ = false;
   QPointer<QNetworkReply> filesReply_;
+  QString uploadTargetIp_;
   QNetworkReply *uploadReply_ = nullptr; // 收尾#3：取消句柄
   /// mDNS 先行信息（ip → {isMoonraker, moonrakerPort}）：探测完成时合并
   /// （mDNS 服务名编码了 Moonraker 标记与端口，/info 不含）。

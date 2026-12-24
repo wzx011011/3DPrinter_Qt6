@@ -25,6 +25,7 @@ layout(std140, binding = 0) uniform CameraBlock
 layout(std140, binding = 1) uniform BoldLineParams
 {
   vec4 params;  // xy = viewport size (px), z = core width (px), w = aa radius (px)
+  vec4 clipRange; // x = near NDC depth (GL -1, Metal/D3D 0)
 };
 
 layout(location = 0) out vec4 vColor;
@@ -50,6 +51,19 @@ void main()
 {
   vec4 clip0 = mvp * vec4(p0, 1.0);
   vec4 clip1 = mvp * vec4(p1, 1.0);
+  // Clip the centerline before perspective division and quad expansion.
+  float d0 = clip0.z - clipRange.x * clip0.w;
+  float d1 = clip1.z - clipRange.x * clip1.w;
+  if (max(d0, d1) < 0.0) {
+    gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+    vSidePx = 0.0;
+    vColor = vec4(0.0);
+    return;
+  }
+  if (d0 < 0.0)
+    clip0 = mix(clip0, clip1, d0 / (d0 - d1));
+  else if (d1 < 0.0)
+    clip1 = mix(clip1, clip0, d1 / (d1 - d0));
   vec2 ndc0 = clip0.xy / clip0.w;
   vec2 ndc1 = clip1.xy / clip1.w;
   const vec2 pxScale = pxPerNdc();
@@ -81,14 +95,13 @@ void main()
   vec3 lineDirW = p1 - p0;
   vec3 perpW = cross(lineDirW, vec3(0.0, 1.0, 0.0));  // bed plane normal is +Y
   float perpLen = length(perpW);
-  vec3 endW = firstEnd ? p0 : p1;
   vec4 endClip = firstEnd ? clip0 : clip1;
   if (perpLen > 1e-5 && endClip.w > 1e-4) {
     perpW /= perpLen;
-    vec4 stepClip = mvp * vec4(endW + spacingMm * perpW, 1.0);
+    vec4 stepClip = endClip + mvp * vec4(spacingMm * perpW, 0.0);
     vec2 endNdc = endClip.xy / endClip.w;
     vec2 stepNdc = stepClip.xy / max(stepClip.w, 1e-6);
-    float spacingPx = length((stepNdc - endNdc) * pxScale);
+    float spacingPx = abs(dot((stepNdc - endNdc) * pxScale, pxNormal));
     // Full alpha at >= 8.5px pitch, gone at <= 2.5px — fade early enough
     // that the approaching-undersample zone never becomes visible motion.
     fade = clamp((spacingPx - 2.5) / 6.0, 0.0, 1.0);

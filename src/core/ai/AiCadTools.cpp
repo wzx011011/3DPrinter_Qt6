@@ -136,6 +136,7 @@ void AppToolRegistry::registerCadTools() {
     QString engine;
     QString name;
     QVariantMap overrides;
+    bool stageReference = false;
     double stlTol = 0.005;
     int plate = -1;
     // Scene identity captured at ASYNC dispatch (sync path leaves defaults):
@@ -153,6 +154,7 @@ void AppToolRegistry::registerCadTools() {
     if (!cad_) {
       return QStringLiteral("CadParametricService unavailable (headless degraded)");
     }
+    out->stageReference = args.value(QStringLiteral("_stageReference")).toBool();
     out->script = args.value(QStringLiteral("script")).toString();
     if (out->script.trimmed().isEmpty()) {
       return QStringLiteral("script must not be empty");
@@ -212,7 +214,7 @@ void AppToolRegistry::registerCadTools() {
         plateAlive && target == plate && project_->plateCount() == dispatch.plateCountAtDispatch &&
         project_->modelCount() == dispatch.modelCountAtDispatch &&
         project_->plateObjectCount(plate) == dispatch.plateObjectCountAtDispatch;
-    if (sceneUnchanged && project_->plateObjectCount(plate) == 0) {
+    if (!dispatch.stageReference && sceneUnchanged && project_->plateObjectCount(plate) == 0) {
       // Case A — empty plate, scene untouched since dispatch: zero extra clicks.
       AppToolResult res = importFinishedBuild(buildRes, script, plate);
       res.data.insert(QStringLiteral("staged"), false);
@@ -222,6 +224,7 @@ void AppToolRegistry::registerCadTools() {
     // exactly as the user left them (also the safe landing for a mid-run
     // scene change or a removed target plate).
     const QString stagedReason =
+        dispatch.stageReference && sceneUnchanged ? QStringLiteral("reference_preview") :
         !plateAlive ? QStringLiteral("target_plate_removed")
                     : (sceneUnchanged ? QStringLiteral("plate_not_empty")
                                       : QStringLiteral("scene_changed_during_build"));

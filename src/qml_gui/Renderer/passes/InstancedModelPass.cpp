@@ -1032,6 +1032,9 @@ void RhiViewportRenderer::renderInstancedGroundShadowMapPass(QRhiCommandBuffer *
     if (!b.chunk || b.chunk->isEmpty() || b.sourceObjectIndex < 0
         || b.volumeIndex < 0 || b.instanceIndex < 0)
       continue;
+    if (RhiViewport::assembleBatchShouldTint(m_assembleHiddenPairs, m_canvasType,
+                                             b.sourceObjectIndex, b.volumeIndex))
+      continue;
     // Batch 4B: the cached shadow map covers the ACTIVE plate's rect only
     // (uploadGroundShadowSetup); batches entirely outside it cannot land in
     // the map, so skip their draw instead of rasterizing every plate's
@@ -1080,10 +1083,10 @@ void RhiViewportRenderer::renderInstancedGroundShadowMapPass(QRhiCommandBuffer *
     }
   }
 
-  constexpr int kGroundShadowMapSize = 512;
+  const QSize shadowSize = m_groundShadowTex->pixelSize();
   cb->beginPass(m_groundShadowTarget.get(), QColor(0, 255, 0, 0), {1.0f, 0}, updates);
   resetPassBindings();
-  cb->setViewport(QRhiViewport(0, 0, float(kGroundShadowMapSize), float(kGroundShadowMapSize)));
+  cb->setViewport(QRhiViewport(0, 0, float(shadowSize.width()), float(shadowSize.height())));
   setPipeline(cb, m_shadowCasterInstancedPipeline.get(), m_shadowCasterInstancedSrb.get());
 
   if (m_shadowInstanceBuffer) {

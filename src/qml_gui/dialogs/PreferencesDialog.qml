@@ -521,6 +521,124 @@ CxDialog {
                         wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                     }
+
+                    Text {
+                        text: qsTr("切片")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeMD
+                        font.bold: true
+                    }
+                    RowLayout {
+                        spacing: 16
+                        Text {
+                            id: autoSliceEnabledLabel
+                            text: qsTr("修改后自动切片")
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontSizeMD
+                            Layout.preferredWidth: 180
+                            wrapMode: Text.Wrap
+                        }
+                        CxSwitch {
+                            objectName: "preferencesAutoSliceEnabledSwitch"
+                            Accessible.name: autoSliceEnabledLabel.text
+                            checked: root.settingsVm.autoSliceEnabled
+                            onToggled: root.settingsVm.setAutoSliceEnabled(checked)
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("仅对当前盘自动切片，拖动期间暂停。")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSizeXS
+                        wrapMode: Text.Wrap
+                    }
+                    RowLayout {
+                        spacing: 16
+                        enabled: root.settingsVm.autoSliceEnabled
+                        Text {
+                            id: autoSlicePrepareLabel
+                            text: qsTr("在准备页面自动切片")
+                            color: enabled ? Theme.textSecondary : Theme.textDisabled
+                            font.pixelSize: Theme.fontSizeMD
+                            Layout.preferredWidth: 180
+                            wrapMode: Text.Wrap
+                        }
+                        CxSwitch {
+                            objectName: "preferencesAutoSlicePrepareSwitch"
+                            Accessible.name: autoSlicePrepareLabel.text
+                            checked: root.settingsVm.autoSlicePrepare
+                            onToggled: root.settingsVm.setAutoSlicePrepare(checked)
+                        }
+                    }
+                    RowLayout {
+                        spacing: 16
+                        enabled: root.settingsVm.autoSliceEnabled
+                        Text {
+                            id: autoSlicePreviewLabel
+                            text: qsTr("在预览页面自动切片")
+                            color: enabled ? Theme.textSecondary : Theme.textDisabled
+                            font.pixelSize: Theme.fontSizeMD
+                            Layout.preferredWidth: 180
+                            wrapMode: Text.Wrap
+                        }
+                        CxSwitch {
+                            objectName: "preferencesAutoSlicePreviewSwitch"
+                            Accessible.name: autoSlicePreviewLabel.text
+                            checked: root.settingsVm.autoSlicePreview
+                            onToggled: root.settingsVm.setAutoSlicePreview(checked)
+                        }
+                    }
+                    RowLayout {
+                        spacing: 16
+                        enabled: root.settingsVm.autoSliceEnabled
+                        Text {
+                            id: autoSliceDelayLabel
+                            text: qsTr("自动切片延迟")
+                            color: enabled ? Theme.textSecondary : Theme.textDisabled
+                            font.pixelSize: Theme.fontSizeMD
+                            Layout.preferredWidth: 180
+                            wrapMode: Text.Wrap
+                        }
+                        CxSpinBox {
+                            id: autoSliceDelayInput
+                            objectName: "preferencesAutoSliceDelayInput"
+                            Accessible.name: autoSliceDelayLabel.text
+                            editable: true
+                            from: 0
+                            to: 60000
+                            stepSize: 500
+                            value: root.settingsVm.autoSliceDelayMs
+                            suffix: qsTr("秒")
+                            Layout.preferredWidth: 120
+                            validator: DoubleValidator {
+                                locale: autoSliceDelayInput.locale.name
+                                bottom: autoSliceDelayInput.from / 1000
+                                top: autoSliceDelayInput.to / 1000
+                                decimals: 3
+                                notation: DoubleValidator.StandardNotation
+                            }
+                            textFromValue: function(milliseconds, locale) {
+                                const decimals = milliseconds % 100 === 0 ? 1 : 3
+                                return (milliseconds / 1000).toLocaleString(locale, "f", decimals)
+                            }
+                            valueFromText: function(text, locale) {
+                                try {
+                                    return Math.round(Number.fromLocaleString(locale, text) * 1000)
+                                } catch (error) {
+                                    return autoSliceDelayInput.value
+                                }
+                            }
+                            onValueModified: root.settingsVm.setAutoSliceDelayMs(value)
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        enabled: root.settingsVm.autoSliceEnabled
+                        text: qsTr("延迟设为 0 秒时，在修改后立即安排切片。")
+                        color: enabled ? Theme.textSecondary : Theme.textDisabled
+                        font.pixelSize: Theme.fontSizeXS
+                        wrapMode: Text.Wrap
+                    }
                 }
 
                 // Appearance settings (shown when index=1)

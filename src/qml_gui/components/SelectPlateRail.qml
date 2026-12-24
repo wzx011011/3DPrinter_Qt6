@@ -9,7 +9,7 @@ import OWzx
 // button per plate. Layout follows upstream (left edge, 100px-class
 // thumbnails, state badges, empty plates dimmed); colors are brand Theme
 // tokens per the 2026-10-07 ruling. MP9-followup completes the badge set:
-// the slicing badge shows the live percent (editorVm.sliceProgress property,
+// the slicing badge shows the live percent (per-plate service data,
 // NOT the plateRailModel — per-percent model rebuilds would re-decode every
 // thumbnail) and a persistent 切片失败 badge rides the VM's failed-plate set
 // (latched at sliceFailed, cleared on that plate's next success).
@@ -21,6 +21,8 @@ Rectangle {
     /// (sliced -> jump to preview; unsliced non-empty -> switch + slice).
     property var plateActivated: null
 
+    readonly property var percentages: Backend.sliceService.sliceActivity.percentages ?? ({})
+    readonly property bool canSwitch: !Backend.sliceService.slicing || Backend.sliceService.sliceActivity.automatic === true
     readonly property var railModel: editorVm ? editorVm.plateRailModel : []
     readonly property int slicedCount: {
         let n = 0
@@ -34,7 +36,9 @@ Rectangle {
     // the plate list scrolls (upstream's select-plate toolbar scrolls when it
     // outgrows the canvas). It used to have no height at all, so with four
     // or more plates the buttons ran off the bottom of the viewport.
-    readonly property real maxHeight: parent ? parent.height - 24 : 600
+    property real topInset: 0
+    property real bottomInset: 0
+    readonly property real maxHeight: parent ? Math.max(0, parent.height - topInset - bottomInset - 24) : 600
     height: Math.min(header.implicitHeight + plateColumn.implicitHeight + 6 + 16, maxHeight)
     radius: 8
     color: Theme.bgCard
@@ -54,6 +58,7 @@ Rectangle {
         // Header: Slice All (upstream EVT_GLTOOLBAR_SLICE_ALL stats button).
         Rectangle {
             id: sliceAllButton
+            objectName: "railSliceAll"
             width: parent.width
             height: 30
             radius: Theme.radiusMD
@@ -109,6 +114,23 @@ Rectangle {
 
     Flickable {
         id: plateFlick
+        objectName: "preparePlateList"
+        function reveal(index) {
+            const card = plates.itemAt(index)
+            if (!card || height <= 0 || moving)
+                return
+            const top = index * (card.height + plateColumn.spacing)
+            if (top < contentY)
+                contentY = top
+            else if (top + card.height > contentY + height)
+                contentY = Math.min(top, top + card.height - height)
+        }
+        Connections {
+            target: root.editorVm
+            function onCurrentPlateIndexChanged() {
+                Qt.callLater(plateFlick.reveal, root.editorVm.currentPlateIndex)
+            }
+        }
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: header.bottom
@@ -126,52 +148,62 @@ Rectangle {
             spacing: 6
 
             Repeater {
-                model: root.railModel
+                id: plates
+                // The list is a value snapshot. Replacing the Repeater model
+                // on every thumbnail arrival destroys focused buttons.
+                model: root.railModel.length
 
                 delegate: Rectangle {
                     id: plateButton
-                    required property var modelData
+                    required property int index
+                    readonly property var plate: root.railModel[index] ?? ({name: "", thumb: "", failed: false, sliced: false})
+                    objectName: "preparePlateCard" + index
+                    enabled: root.canSwitch
+                    onActiveFocusChanged: if (activeFocus) plateFlick.reveal(index)
+                    readonly property int percent: root.percentages[index] ?? -1
                     width: parent.width
                     height: 104
                     radius: 6
                     // Upstream dims empty plates (no printable instances).
-                    opacity: plateButton.modelData.objectCount > 0 ? 1.0 : 0.55
+                    opacity: !enabled ? 0.7 : plateButton.plate.objectCount > 0 ? 1.0 : 0.55
                     activeFocusOnTab: true
                     color: plateMouse.pressed ? Theme.bgHover
                          : plateMouse.containsMouse ? Theme.bgElevated : "transparent"
                     border.width: activeFocus ? 2
-                                : plateButton.modelData.current ? 2 : 1
+                                : plateButton.plate.current ? 2 : 1
                     border.color: activeFocus ? Theme.borderFocus
-                                : plateButton.modelData.current ? Theme.accent : Theme.borderSubtle
+                                : plateButton.plate.current ? Theme.accent : Theme.borderSubtle
 
                     Keys.onReturnPressed:
-                        if (root.plateActivated) root.plateActivated(plateButton.modelData.index)
+                        if (root.plateActivated) root.plateActivated(plateButton.index)
                     Keys.onEnterPressed:
-                        if (root.plateActivated) root.plateActivated(plateButton.modelData.index)
+                        if (root.plateActivated) root.plateActivated(plateButton.index)
                     Keys.onSpacePressed:
-                        if (root.plateActivated) root.plateActivated(plateButton.modelData.index)
+                        if (root.plateActivated) root.plateActivated(plateButton.index)
 
                     Accessible.role: Accessible.Button
-                    Accessible.name: plateButton.modelData.name
+                    Accessible.name: plateButton.plate.name
                     Accessible.onPressAction:
-                        if (root.plateActivated) root.plateActivated(plateButton.modelData.index)
+                        if (root.plateActivated) root.plateActivated(plateButton.index)
 
                     Image {
                         id: thumb
                         anchors.fill: parent
                         anchors.margins: 6
+                        anchors.bottomMargin: plateName.height + 6
                         fillMode: Image.PreserveAspectFit
-                        source: plateButton.modelData.thumb
-                                ? "data:image/png;base64," + plateButton.modelData.thumb : ""
-                        visible: plateButton.modelData.thumb !== ""
+                        source: plateButton.plate.thumb
+                                ? "data:image/png;base64," + plateButton.plate.thumb : ""
+                        visible: plateButton.plate.thumb !== ""
                     }
 
                     Text {
+                        id: plateName
                         anchors.left: parent.left
                         anchors.bottom: parent.bottom
                         anchors.margins: 4
                         width: parent.width - 8
-                        text: plateButton.modelData.name
+                        text: plateButton.plate.name
                         elide: Text.ElideRight
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontSizeXS
@@ -182,22 +214,20 @@ Rectangle {
                     // live percent; upstream renders the percentage inside the
                     // spinner badge (:9296-9304).
                     Rectangle {
-                        visible: plateButton.modelData.sliced || plateButton.modelData.slicing
+                        visible: plateButton.plate.sliced || plateButton.percent >= 0
                         anchors.top: parent.top
                         anchors.right: parent.right
                         anchors.margins: 4
                         width: badgeText.implicitWidth + 10
                         height: 16
                         radius: 8
-                        color: plateButton.modelData.sliced ? Theme.accent : Theme.markerOrange
+                        color: plateButton.plate.sliced ? Theme.accent : Theme.markerOrange
                         Text {
                             id: badgeText
                             anchors.centerIn: parent
-                            text: plateButton.modelData.sliced
+                            text: plateButton.plate.sliced
                                   ? qsTr("已切片")
-                                  : (root.editorVm && root.editorVm.isSlicing()
-                                         ? qsTr("%1%").arg(root.editorVm.sliceProgress)
-                                         : qsTr("切片中"))
+                                  : qsTr("%1%").arg(plateButton.percent)
                             color: Theme.textOnAccent
                             font.pixelSize: Theme.fontSizeXS
                         }
@@ -207,9 +237,9 @@ Rectangle {
                     // until the plate re-slices successfully). Hidden while a
                     // new run is in flight or a valid result exists.
                     Rectangle {
-                        visible: plateButton.modelData.failed
-                                 && !plateButton.modelData.slicing
-                                 && !plateButton.modelData.sliced
+                        visible: plateButton.plate.failed
+                                 && plateButton.percent < 0
+                                 && !plateButton.plate.sliced
                         anchors.top: parent.top
                         anchors.right: parent.right
                         anchors.margins: 4
@@ -233,7 +263,7 @@ Rectangle {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             if (root.plateActivated)
-                                root.plateActivated(plateButton.modelData.index)
+                                root.plateActivated(plateButton.index)
                         }
                     }
                 }

@@ -200,21 +200,15 @@ class BackendContext : public QObject, public OWzx::AppToolUiProvider
   Q_PROPERTY(bool canUndo READ canUndo NOTIFY stateChanged)
   Q_PROPERTY(bool canRedo READ canRedo NOTIFY stateChanged)
   Q_PROPERTY(bool isBusy READ isBusy NOTIFY stateChanged)
-  /// U4: aggregate "a long operation is in flight" predicate driving the
-  /// application busy cursor. Covers all four long-operation families --
-  /// slicing (slice worker), importing (load worker + the synchronous
-  /// drag-drop file parse), arranging (Slic3r::arrangement run) and exporting
-  /// (G-code export worker + the synchronous 3mf/model writes) -- plus any
-  /// beginBusyWork()/endBusyWork() scope opened by C++ or QML. The busy
-  /// override cursor is applied/removed at this single transition point
-  /// (updateGuiBusyCursor), so every success / failure / cancel / early-return
-  /// path restores the cursor by construction: they all flip the underlying
-  /// state back, and the state flip is what removes the cursor.
+  /// Command gate for file operations. Only synchronous work owns the cursor.
   Q_PROPERTY(bool guiBusy READ guiBusy NOTIFY stateChanged)
+  Q_PROPERTY(bool readingGcode READ readingGcode NOTIFY stateChanged)
+  Q_PROPERTY(bool savingProject READ savingProject NOTIFY stateChanged)
   // U11: send-print（FTP+MQTT 真发送链路）桥接属性。真实 gcode 上传在途时
   // printSendUploadActive 为真、printSendUploadProgress 为其 0-100 百分比；
   // PrintDialog 发送页仪表以它们为真相源（替代本地演示动画），终态经
   // printSendFinished 通知。失败/取消的 toast 由服务信号桥（见 ctor）。
+  Q_PROPERTY(bool printSendCanCancel READ printSendCanCancel NOTIFY printSendUploadChanged)
   Q_PROPERTY(bool printSendUploadActive READ printSendUploadActive NOTIFY printSendUploadChanged)
   Q_PROPERTY(int printSendUploadProgress READ printSendUploadProgress NOTIFY printSendUploadChanged)
   // Phase 51: state-dependent blocked-reason labels (mirror sliceActionLabel pattern).
@@ -529,17 +523,11 @@ public:
   bool canUndo() const;
   bool canRedo() const;
   bool isBusy() const;
-  /// U4: see the guiBusy Q_PROPERTY. True while any long-operation family is
-  /// in flight or a busy-work scope is open.
   bool guiBusy() const;
-  /// U4: open a busy-work scope (reference counted). The application busy
-  /// cursor is applied while at least one scope is open OR the state-driven
-  /// long-operation families report activity. QML-side entry point for
-  /// shell operations. Asynchronous calls close the scope on completion.
-  Q_INVOKABLE void beginBusyWork();
-  /// U4: close one busy-work scope opened by beginBusyWork(). Degenerate
-  /// calls (no open scope) are a no-op, so a finally-clause cannot underflow.
-  Q_INVOKABLE void endBusyWork();
+  bool readingGcode() const { return busyWorkDepth_ > 0; }
+  bool savingProject() const;
+  void beginBusyWork();
+  void endBusyWork();
   QString exportActionLabel() const;
   QString exportActionHint() const;
   QString saveActionLabel() const;
@@ -609,6 +597,7 @@ public:
   /// 失败终态经 printSendFinished(false, reason) —— 空错误串即用户取消，
   /// 对话据此回 prepare 页而不弹失败面板。
   Q_INVOKABLE void cancelPrintSend();
+  bool printSendCanCancel() const;
   bool printSendUploadActive() const { return m_printSendUploadActive; }
   int printSendUploadProgress() const { return m_printSendUploadProgress; }
   Q_INVOKABLE void clearError();
@@ -1054,16 +1043,11 @@ private:
   std::unique_ptr<OWzx::PrintHostUploadQueue> m_printHostUploadQueue;
   /// Lazy queue construction + one-time signal forwarding.
   OWzx::PrintHostUploadQueue *printHostQueue();
-  /// U4: the busy-cursor manager. guiBusyNow() recomputes the aggregate; when
-  /// it flips, updateGuiBusyCursor() applies (or removes) exactly one
-  /// QGuiApplication override cursor at this single point. No other code in
-  /// the codebase touches the override cursor.
-  //@{
+  // Separate file command exclusion from the synchronous cursor.
   bool guiBusyNow() const;
   void updateGuiBusyCursor();
-  bool guiBusyActive_ = false; ///< Override cursor currently applied.
+  bool overrideCursorActive_ = false; ///< Override cursor currently applied.
   int busyWorkDepth_ = 0;      ///< Open beginBusyWork() scopes.
-  //@}
   /// Shared async helper state for the host / network probes (the update
   /// check runs through OWzx::UpdateCheckService with its own manager).
   QNetworkAccessManager *probeNam_ = nullptr;

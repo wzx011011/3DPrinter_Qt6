@@ -27,10 +27,10 @@ layout(std140, binding = 1) uniform NozzleBlock
 
 layout(location = 0) out vec4 vColor;
 layout(location = 1) out vec2 vIntensity;
-layout(location = 2) out vec3 vWorldPos;
-layout(location = 3) out vec3 vEyeNormal;
-layout(location = 4) out vec3 vEyePos;
-layout(location = 5) out vec3 vWorldNormal;
+layout(location = 2) centroid out vec3 vWorldPos;
+layout(location = 3) centroid out vec3 vEyeNormal;
+layout(location = 4) centroid out vec3 vEyePos;
+layout(location = 5) centroid out vec3 vWorldNormal;
 
 const vec3 LIGHT_TOP_DIR = vec3(-0.4574957, 0.4574957, 0.7624929); // eye space, gouraud_light.vs:6
 const vec3 LIGHT_FRONT_DIR = vec3(0.6985074, 0.1397015, 0.6985074); // eye space, gouraud_light.vs:12
@@ -60,8 +60,10 @@ void main()
 
   float NdotL = max(dot(eyeNormal, LIGHT_TOP_DIR), dot(-eyeNormal, LIGHT_TOP_DIR));
   vIntensity.x = INTENSITY_AMBIENT + NdotL * LIGHT_TOP_DIFFUSE;
+  vec3 clipW = vec3(mvp[0].w, mvp[1].w, mvp[2].w);
+  vec3 toEye = dot(clipW, clipW) > 0.0 ? normalize(-eyePos.xyz) : vec3(0.0, 0.0, 1.0);
   vIntensity.y = LIGHT_TOP_SPECULAR
-      * pow(max(dot(-normalize(eyePos.xyz), reflect(-LIGHT_TOP_DIR, eyeNormal)), 0.0),
+      * pow(max(dot(toEye, reflect(-LIGHT_TOP_DIR, eyeNormal)), 0.0),
             LIGHT_TOP_SHININESS);
 
   NdotL = max(dot(eyeNormal, LIGHT_FRONT_DIR), dot(-eyeNormal, LIGHT_FRONT_DIR));

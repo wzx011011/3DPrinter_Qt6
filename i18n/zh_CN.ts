@@ -2417,6 +2417,19 @@
             <source>Fine Calibration (Pass 2)</source>
             <translation>精校准（第二遍）</translation>
         </message>
+    
+        <message>
+            <source>完成校准并确认结果后可保存到历史</source>
+            <translation>完成校准并确认结果后可保存到历史</translation>
+        </message>
+        <message>
+            <source>完成校准并确认结果后可保存到预设</source>
+            <translation>完成校准并确认结果后可保存到预设</translation>
+        </message>
+        <message>
+            <source>当前校准模式或预设不支持直接写入耗材预设</source>
+            <translation>当前校准模式或预设不支持直接写入耗材预设</translation>
+        </message>
     </context>
     <context>
         <name>CalibrationService</name>
@@ -3573,6 +3586,78 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <message>
             <source>本地助手</source>
             <translation>本地助手</translation>
+        </message>
+        <message>
+        <source>参考图将发送给 %1</source>
+        <translation>参考图将发送给 %1</translation>
+    </message>
+    <message>
+        <source>参考图片 (*.jpg *.jpeg *.png *.webp *.bmp *.gif *.heic *.heif *.tif *.tiff *.avif)</source>
+        <translation>参考图片 (*.jpg *.jpeg *.png *.webp *.bmp *.gif *.heic *.heif *.tif *.tiff *.avif)</translation>
+    </message>
+    <message>
+        <source>发送参考图</source>
+        <translation>发送参考图</translation>
+    </message>
+    <message>
+        <source>可选择、拖入或粘贴图片，最多 4 张</source>
+        <translation>可选择、拖入或粘贴图片，最多 4 张</translation>
+    </message>
+    <message>
+        <source>当前模式或模型无法接收参考图</source>
+        <translation>当前模式或模型无法接收参考图</translation>
+    </message>
+    <message>
+        <source>描述要根据参考图制作的模型…</source>
+        <translation>描述要根据参考图制作的模型…</translation>
+    </message>
+    <message>
+        <source>正在读取参考图…</source>
+        <translation>正在读取参考图…</translation>
+    </message>
+    <message>
+        <source>添加建模参考图</source>
+        <translation>添加建模参考图</translation>
+    </message>
+    <message>
+        <source>清除参考图</source>
+        <translation>清除参考图</translation>
+    </message>
+    <message>
+        <source>移除参考图 %1</source>
+        <translation>移除参考图 %1</translation>
+    </message>
+    <message>
+        <source>选择建模参考图</source>
+        <translation>选择建模参考图</translation>
+    </message>
+        <message>
+            <source>AI 回复进行中，停止后可清空对话</source>
+            <translation>AI 回复进行中，停止后可清空对话</translation>
+        </message>
+        <message>
+            <source>发送消息</source>
+            <translation>发送消息</translation>
+        </message>
+        <message>
+            <source>当前 AI 回复完成后可打开 Vibe 3D</source>
+            <translation>当前 AI 回复完成后可打开 Vibe 3D</translation>
+        </message>
+        <message>
+            <source>当前没有对话记录</source>
+            <translation>当前没有对话记录</translation>
+        </message>
+        <message>
+            <source>打开 Vibe 3D 局部重塑</source>
+            <translation>打开 Vibe 3D 局部重塑</translation>
+        </message>
+        <message>
+            <source>清空对话记录</source>
+            <translation>清空对话记录</translation>
+        </message>
+        <message>
+            <source>输入消息后可发送</source>
+            <translation>输入消息后可发送</translation>
         </message>
     </context>
     <context>
@@ -8512,6 +8597,23 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
             <source>Go</source>
             <translation>跳转</translation>
         </message>
+    
+        <message>
+            <source>前往设备页</source>
+            <translation>前往设备页</translation>
+        </message>
+        <message>
+            <source>没有在线设备，请先在设备页连接打印机</source>
+            <translation>没有在线设备，请先在设备页连接打印机</translation>
+        </message>
+        <message>
+            <source>请先选择目标设备</source>
+            <translation>请先选择目标设备</translation>
+        </message>
+        <message>
+            <source>请先选择要发送的任务</source>
+            <translation>请先选择要发送的任务</translation>
+        </message>
     </context>
     <context>
         <name>MultiMachineViewModel</name>
@@ -10703,6 +10805,46 @@ This permanently removes the plugin folder.</source>
             <source>模型来源</source>
             <translation>模型来源</translation>
         </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="526" />
+            <source>切片</source>
+            <translation>切片</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="535" />
+            <source>修改后自动切片</source>
+            <translation>修改后自动切片</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="550" />
+            <source>仅对当前盘自动切片，拖动期间暂停。</source>
+            <translation>仅对当前盘自动切片，拖动期间暂停。</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="560" />
+            <source>在准备页面自动切片</source>
+            <translation>在准备页面自动切片</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="578" />
+            <source>在预览页面自动切片</source>
+            <translation>在预览页面自动切片</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="596" />
+            <source>自动切片延迟</source>
+            <translation>自动切片延迟</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="611" />
+            <source>秒</source>
+            <translation>秒</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="637" />
+            <source>延迟设为 0 秒时，在修改后立即安排切片。</source>
+            <translation>延迟设为 0 秒时，在修改后立即安排切片。</translation>
+        </message>
 </context>
     <context>
         <name>PrepareContextMenus</name>
@@ -11449,6 +11591,26 @@ This permanently removes the plugin folder.</source>
             <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="851" />
             <source>修复模型</source>
             <translation>修复模型</translation>
+        </message>
+        <message>
+            <source>Instances</source>
+            <translation>实例</translation>
+        </message>
+        <message>
+            <source>Transform</source>
+            <translation>变换</translation>
+        </message>
+        <message>
+            <source>Align/Distribute</source>
+            <translation>对齐/分布</translation>
+        </message>
+        <message>
+            <source>Modify</source>
+            <translation>修改</translation>
+        </message>
+        <message>
+            <source>More</source>
+            <translation>更多</translation>
         </message>
     </context>
     <context>
@@ -12928,6 +13090,15 @@ This permanently removes the plugin folder.</source>
             <source> | %1 errors repaired</source>
             <translation>| %1 个错误已修复</translation>
         </message>
+    
+        <message>
+            <source>选中 2 个以上对象或部件后可对齐</source>
+            <translation>选中 2 个以上对象或部件后可对齐</translation>
+        </message>
+        <message>
+            <source>选中 3 个以上对象或部件后可均匀分布</source>
+            <translation>选中 3 个以上对象或部件后可均匀分布</translation>
+        </message>
     </context>
     <context>
         <name>PrepareViewportBridge</name>
@@ -13339,6 +13510,27 @@ This permanently removes the plugin folder.</source>
             <source>Edit Color Change</source>
             <translation>编辑换色</translation>
         </message>
+        <message>
+            <source>耗材颜色</source>
+            <translation>耗材颜色</translation>
+        </message>
+        <message>
+            <source>显示起始层</source>
+            <translation>显示起始层</translation>
+        </message>
+        <message>
+            <source>显示结束层</source>
+            <translation>显示结束层</translation>
+        </message>
+    
+        <message>
+            <source>当前配置不支持按层换色/换料</source>
+            <translation>当前配置不支持按层换色/换料</translation>
+        </message>
+        <message>
+            <source>逐件打印模式不支持按层插入指令</source>
+            <translation>逐件打印模式不支持按层插入指令</translation>
+        </message>
     </context>
     <context>
         <name>PreviewPage</name>
@@ -13511,6 +13703,11 @@ This permanently removes the plugin folder.</source>
         <message>
             <source>取消</source>
             <translation>取消</translation>
+        </message>
+    
+        <message>
+            <source>切片进行中，完成后可切换平板</source>
+            <translation>切片进行中，完成后可切换平板</translation>
         </message>
     </context>
     <context>
@@ -13903,6 +14100,23 @@ This permanently removes the plugin folder.</source>
             <location line="+46" />
             <source>切片完成，选择打印机后发送。</source>
             <translation type="unfinished" />
+        </message>
+    
+        <message>
+            <source>切片完成，点击「发送」即可开始打印。</source>
+            <translation>切片完成，点击「发送」即可开始打印。</translation>
+        </message>
+        <message>
+            <source>正在切片，完成后即可发送</source>
+            <translation>正在切片，完成后即可发送</translation>
+        </message>
+        <message>
+            <source>正在连接打印机…</source>
+            <translation>正在连接打印机…</translation>
+        </message>
+        <message>
+            <source>请先选择一台在线打印机</source>
+            <translation>请先选择一台在线打印机</translation>
         </message>
     </context>
     <context>
@@ -14349,6 +14563,11 @@ This permanently removes the plugin folder.</source>
             <location line="+29" />
             <source>无项目</source>
             <translation>无项目</translation>
+        </message>
+    
+        <message>
+            <source>请先导入模型后再导出</source>
+            <translation>请先导入模型后再导出</translation>
         </message>
     </context>
     <context>
@@ -15409,6 +15628,14 @@ This permanently removes the plugin folder.</source>
     </context>
     <context>
         <name>QObject</name>
+        <message>
+            <source>Preparing preview</source>
+            <translation>生成预览</translation>
+        </message>
+        <message>
+            <source>Generating G-code</source>
+            <translation>正在生成G-code</translation>
+        </message>
         <message>
             <source>Calibration plate slice failed</source>
             <translation>校准盘切片失败</translation>
@@ -17708,6 +17935,15 @@ Please note that saving will overwrite the current preset.</source>
             <source>删除</source>
             <translation>删除</translation>
         </message>
+    
+        <message>
+            <source>当前没有未保存的修改</source>
+            <translation>当前没有未保存的修改</translation>
+        </message>
+        <message>
+            <source>当前预设已保存</source>
+            <translation>当前预设已保存</translation>
+        </message>
     </context>
     <context>
         <name>SettingsViewModel</name>
@@ -18639,6 +18875,11 @@ Please note that saving will overwrite the current preset.</source>
             <location line="+5" />
             <source>导出成功</source>
             <translation type="unfinished" />
+        </message>
+    
+        <message>
+            <source>系统预设均为内置只读资源，当前已是干净状态。</source>
+            <translation>系统预设均为内置只读资源，当前已是干净状态。</translation>
         </message>
     </context>
     <context>
@@ -20628,6 +20869,24 @@ EmberSlice 支持空气净化和排气风扇控制。</translation>
             <source>AI 助手已就绪（%1）</source>
             <translation>AI 助手已就绪（%1）</translation>
         </message>
+    <message>
+        <source>%1
+（建模参考图 %2 张）</source>
+        <translation>%1
+（建模参考图 %2 张）</translation>
+    </message>
+    <message>
+        <source>一次最多添加 4 张参考图。</source>
+        <translation>一次最多添加 4 张参考图。</translation>
+    </message>
+    <message>
+        <source>无法读取参考图。请选择较小的本机图片（每张不超过 20 MB）。</source>
+        <translation>无法读取参考图。请选择较小的本机图片（每张不超过 20 MB）。</translation>
+    </message>
+    <message>
+        <source>请先选择 Codex CLI 或支持图片的 HTTP 模型。</source>
+        <translation>请先选择 Codex CLI 或支持图片的 HTTP 模型。</translation>
+    </message>
 </context>
     <context>
         <name>PrimitiveSizeDialog</name>
@@ -20651,6 +20910,22 @@ EmberSlice 支持空气净化和排气风扇控制。</translation>
             <source>取消</source>
             <translation>取消</translation>
         </message>
+        <message>
+            <source>模型尺寸</source>
+            <translation>模型尺寸</translation>
+        </message>
+        <message>
+            <source>请输入大于 0 的尺寸。</source>
+            <translation>请输入大于 0 的尺寸。</translation>
+        </message>
+        <message>
+            <source>下次添加</source>
+            <translation>下次添加</translation>
+        </message>
+        <message>
+            <source>添加</source>
+            <translation>添加</translation>
+        </message>
     </context>
     <context>
         <name>SendToHostDialog</name>
@@ -20662,9 +20937,62 @@ EmberSlice 支持空气净化和排气风扇控制。</translation>
             <source>取消</source>
             <translation>取消</translation>
         </message>
+    
+        <message>
+            <source>当前盘尚未切片，可直接在此触发切片。</source>
+            <translation>当前盘尚未切片，可直接在此触发切片。</translation>
+        </message>
+        <message>
+            <source>正在切片，完成后即可直接上传…</source>
+            <translation>正在切片，完成后即可直接上传…</translation>
+        </message>
+        <message>
+            <source>立即切片</source>
+            <translation>立即切片</translation>
+        </message>
     </context>
     <context>
         <name>SlicerEngine</name>
+        <message>
+            <source>Slicing mesh</source>
+            <translation>正在对网格切片</translation>
+        </message>
+        <message>
+            <source>Generating walls</source>
+            <translation>正在生成墙</translation>
+        </message>
+        <message>
+            <source>Generating infill regions</source>
+            <translation>正在生成填充区域</translation>
+        </message>
+        <message>
+            <source>Generating infill toolpath</source>
+            <translation>正在生成填充路径</translation>
+        </message>
+        <message>
+            <source>Z contouring</source>
+            <translation>Z 层抗锯齿</translation>
+        </message>
+        <message>
+            <source>Detect overhangs for auto-lift</source>
+            <translation>为自动抬升检测悬垂区域</translation>
+        </message>
+        <message>
+            <source>Checking support necessity</source>
+            <translation>正在检查支撑必要性</translation>
+        </message>
+        <message>
+            <source>Generating support</source>
+            <translation>正在生成支撑</translation>
+        </message>
+        <message>
+            <source>Optimizing toolpath</source>
+            <translation>正在优化工具路径</translation>
+        </message>
+        <message>
+            <source>Generating skirt &amp; brim</source>
+            <translation>正在生成裙边和brim</translation>
+        </message>
         <message>
             <source>Cannot separate painted regions. Check the model and repaint the affected areas.</source>
             <translation>无法分隔涂色区域。请检查模型并重新涂刷受影响的区域。</translation>
@@ -21085,6 +21413,10 @@ EmberSlice将自动限制加速度，以确保不超过打印机的速度限制�
             <source>正在本机生成建模代码…</source>
             <translation>正在本机生成建模代码…</translation>
         </message>
+    <message>
+        <source>模型拒绝了带图请求，请检查图片大小和模型视觉能力。</source>
+        <translation>模型拒绝了带图请求，请检查图片大小和模型视觉能力。</translation>
+    </message>
 </context>
 <context>
     <name>owzx::BambuLanClient</name>
@@ -21116,6 +21448,10 @@ EmberSlice将自动限制加速度，以确保不超过打印机的速度限制�
         <source>project_file start requires a device-side url</source>
         <translation>启动打印需要设备端文件路径 URL</translation>
     </message>
+        <message>
+            <source>无法通过 MQTT 发送启动命令</source>
+            <translation>无法通过 MQTT 发送启动命令</translation>
+        </message>
 </context>
 <context>
     <name>MonitorWebUiPanel</name>
@@ -22610,6 +22946,98 @@ EmberSlice将自动限制加速度，以确保不超过打印机的速度限制�
         <message>
             <source>造型需要 Node.js、Three.js 和 Manifold3D（约 220 MB）。</source>
             <translation>造型需要 Node.js、Three.js 和 Manifold3D（约 220 MB）。</translation>
+        </message>
+    </context>
+    <context>
+        <name>SliceProgressPanel</name>
+        <message>
+            <source>正在取消…</source>
+            <translation>正在取消…</translation>
+        </message>
+        <message>
+            <source>后台切片</source>
+            <translation>后台切片</translation>
+        </message>
+        <message>
+            <source>已处理 %1 / %2 盘</source>
+            <translation>已处理 %1 / %2 盘</translation>
+        </message>
+        <message>
+            <source>正在切片</source>
+            <translation>正在切片</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>切片进度</source>
+            <translation>切片进度</translation>
+        </message>
+        <message>
+            <source>盘 %1</source>
+            <translation>盘 %1</translation>
+        </message>
+    </context>
+    <context>
+        <name>WorkspaceProgress</name>
+        <message>
+            <source>正在取消…</source>
+            <translation>正在取消…</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>正在导入</source>
+            <translation>正在导入</translation>
+        </message>
+        <message>
+            <source>正在排列对象</source>
+            <translation>正在排列对象</translation>
+        </message>
+        <message>
+            <source>正在导出 G-code 3MF</source>
+            <translation>正在导出 G-code 3MF</translation>
+        </message>
+        <message>
+            <source>正在导出 3MF 工程</source>
+            <translation>正在导出 3MF 工程</translation>
+        </message>
+        <message>
+            <source>正在导出模型</source>
+            <translation>正在导出模型</translation>
+        </message>
+        <message>
+            <source>正在保存工程</source>
+            <translation>正在保存工程</translation>
+        </message>
+        <message>
+            <source>正在读取 G-code</source>
+            <translation>正在读取 G-code</translation>
+        </message>
+    </context>
+    <context>
+        <name>MoonrakerDeviceService</name>
+        <message>
+            <source>设备上传响应异常</source>
+            <translation>设备上传响应异常</translation>
+        </message>
+        <message>
+            <source>未收到有效的启动确认，请先检查打印机状态。</source>
+            <translation>未收到有效的启动确认，请先检查打印机状态。</translation>
+        </message>
+        <message>
+            <source>打印机连接已断开，未发送启动命令</source>
+            <translation>打印机连接已断开，未发送启动命令</translation>
+        </message>
+    </context>
+    <context>
+        <name>ModelDownloadService</name>
+        <message>
+            <source>下载的文件为空</source>
+            <translation>下载的文件为空</translation>
         </message>
     </context>
 </TS>

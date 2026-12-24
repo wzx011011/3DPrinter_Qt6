@@ -733,6 +733,7 @@ void EditorViewModel::endGizmoMoveDrag()
 
   const QList<GizmoMoveDragTarget> targets = std::move(m_gizmoMoveDragTargets);
   m_gizmoMoveDragActive = false;
+  emit sliceInteractionFinished();
   m_gizmoMoveDragCanvasType = 0;
   m_gizmoMoveDragIsMultiInstance = false;
   m_gizmoMoveDragPlatesInvalidated = false;
@@ -966,6 +967,7 @@ void EditorViewModel::endGizmoRotateDrag()
   const int volIdx = m_gizmoRotateDragVolumeIndex;
   const int instIdx = m_gizmoRotateDragInstanceIndex;
   m_gizmoRotateDragActive = false;
+  emit sliceInteractionFinished();
   m_gizmoRotateDragSourceIndex = -1;
   m_gizmoRotateDragVolumeIndex = -1;
   m_gizmoRotateDragInstanceIndex = -1;
@@ -1131,6 +1133,7 @@ void EditorViewModel::endGizmoScaleDrag()
   const int volIdx = m_gizmoScaleDragVolumeIndex;
   const int instIdx = m_gizmoScaleDragInstanceIndex;
   m_gizmoScaleDragActive = false;
+  emit sliceInteractionFinished();
   m_gizmoScaleDragSourceIndex = -1;
   m_gizmoScaleDragVolumeIndex = -1;
   m_gizmoScaleDragInstanceIndex = -1;

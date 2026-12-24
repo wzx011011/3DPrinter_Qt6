@@ -44,7 +44,7 @@ void OAuthCallbackServer::ensureServer()
         return;
     server_ = new QTcpServer(this);
     connect(server_, &QTcpServer::newConnection, this,
-            &OAuthCallbackServer::handleConnection);
+            [this, listener = server_] { handleConnection(listener); });
 }
 
 OAuthCallbackServer::~OAuthCallbackServer() = default;
@@ -65,15 +65,9 @@ void OAuthCallbackServer::stop()
 {
     if (!server_)
         return;
-    // OWzx: destroy the whole QTcpServer WITHOUT aborting the accepted
-    // child sockets — their queued responses (the 302 bounce) must flush
-    // first; each socket closes itself via disconnectFromHost ->
-    // deleteLater. Destroying the QTcpServer is the point: Qt 6.12/macOS
-    // close() inside the newConnection/readyRead activation flips
-    // isListening() but leaves the listen fd accepting (verified: a
-    // loopback connect reached ConnectedState one second after close()).
-    // The engine destructor actually closes the native socket. The next
-    // start() builds a fresh object.
+    // Close the port for immediate retries. Pending partial requests belong
+    // to this listener, while sockets flushing a redirect are detached.
+    server_->close();
     server_->deleteLater();
     server_ = nullptr;
     emit listeningChanged();
@@ -94,24 +88,17 @@ void OAuthCallbackServer::setFailureRedirectUrl(const QString &url)
     failureRedirectUrl_ = url;
 }
 
-void OAuthCallbackServer::handleConnection()
+void OAuthCallbackServer::handleConnection(QTcpServer *listener)
 {
-    if (codeCaptured_) {
-        // Capture-once: the port may still be answering at the TCP layer
-        // after stop() on macOS — refuse everything from here on.
-        while (QTcpSocket *stale = server_->nextPendingConnection())
-            stale->abort();
+    if (listener != server_)
         return;
-    }
-    while (QTcpSocket *socket = server_->nextPendingConnection()) {
-        // Reparent accepted sockets to this server wrapper so stop()'s
-        // server_->deleteLater() does not destroy an in-flight socket before
-        // its queued 302 response finishes flushing.
-        socket->setParent(this);
+    while (QTcpSocket *socket = listener->nextPendingConnection()) {
         connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
         // The request is complete when the blank line terminates the headers;
         // there is never a request body on this endpoint.
-        connect(socket, &QTcpSocket::readyRead, this, [this, socket]() {
+        connect(socket, &QTcpSocket::readyRead, listener, [this, socket, listener]() {
+            if (server_ != listener)
+                return;
             // C12: accumulate per socket -- a request line split across TCP
             // segments must not lose its first part.
             QByteArray raw = socket->property("owzxRequest").toByteArray();
@@ -142,13 +129,13 @@ void OAuthCallbackServer::handleConnection()
             const QString code = extractCodeFromTarget(target);
             const QByteArray &bounce =
                 code.isEmpty() ? failureRedirectUrl_.toUtf8() : successRedirectUrl_.toUtf8();
+            socket->setParent(this); // let the redirect flush after stop()
             socket->write(kRedirectHead, int(qstrlen(kRedirectHead)));
             socket->write(bounce);
             socket->write("\r\n\r\n", 4);
             socket->flush();
             socket->disconnectFromHost();
             if (!code.isEmpty()) {
-                codeCaptured_ = true;
                 // C12: one code per login attempt. The callback protocol
                 // carries no OAuth `state` (the public oauth page only
                 // echoes back_url), so the listener stops at the first code

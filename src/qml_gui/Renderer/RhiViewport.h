@@ -360,6 +360,7 @@ class RhiViewport : public QQuickRhiItem
   // (GLCanvas3D.cpp:5721-5722) and instead reserves space for other toolbars
   // (:7849-7857); the Qt6 plate bar overlays the viewport bottom, so the cube
   // stacks above it with the same 128+5 reserve.
+  Q_PROPERTY(qreal navigatorSize READ navigatorSize CONSTANT)
   Q_PROPERTY(int navigatorBottomOffset READ navigatorBottomOffset WRITE setNavigatorBottomOffset NOTIFY navigatorLabelsChanged)
   // v5.16 (NAVIGATOR): label overlay anchors for the navigator cube -- three
   // axis labels at 1.3x the axis directions plus the hovered-face label
@@ -947,6 +948,7 @@ public:
   // v5.16 (NAVIGATOR): bottom-left 3D navigator cube state.
   bool navigatorEnabled() const { return m_navigatorEnabled; }
   void setNavigatorEnabled(bool enabled);
+  qreal navigatorSize() const { return NavigatorCube::kRectSizePx; }
   int navigatorBottomOffset() const { return m_navigatorBottomOffset; }
   void setNavigatorBottomOffset(int offset)
   {

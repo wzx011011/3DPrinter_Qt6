@@ -283,8 +283,11 @@ QVariantList MonitorViewModel::discoveredPrinters() const
 
 void MonitorViewModel::selectDevice(int filteredIndex)
 {
-  if (deviceService_)
+  if (deviceService_) {
+    const auto oldIp = deviceService_->selectedDeviceIp();
     deviceService_->selectDevice(filteredIndex);
+    if (oldIp != deviceService_->selectedDeviceIp()) ++connectionAttempt_;
+  }
 }
 
 bool MonitorViewModel::selectDeviceByIdentity(const QString &ip, const QString &name)
@@ -341,6 +344,7 @@ void MonitorViewModel::connectDevice(int filteredIndex)
   }
   // v2.7 P2-A: 真实 MQTT 连接（当设备有 access code + IP）+ mock fallback。
   // 对齐上游 DeviceManager connect 逻辑：先设 Connecting，真实连接异步回调决定最终状态。
+  ++connectionAttempt_;
   setMonitorStateValue(Connecting);
 
   // 检查设备是否有 MQTT 连接参数（access code + IP）
@@ -357,8 +361,11 @@ void MonitorViewModel::connectDevice(int filteredIndex)
     QMetaObject::invokeMethod(deviceService_, "connectViaMqtt", Qt::QueuedConnection,
                               Q_ARG(QString, ip), Q_ARG(int, port), Q_ARG(QString, accessCode));
     // 监听 MQTT 连接状态（2.5s 超时决定最终状态，对齐 mock 的 1.5s + 网络 RTT）
-    QTimer::singleShot(2500, this, [this]() {
-      if (deviceService_ && deviceService_->isMqttConnected()) {
+    const auto attempt = connectionAttempt_;
+    QTimer::singleShot(2500, this, [this, attempt, ip]() {
+      if (attempt != connectionAttempt_ || !deviceService_ || deviceService_->selectedDeviceIp() != ip)
+        return;
+      if (deviceService_->isMqttConnected()) {
         setMonitorStateValue(Normal);
       } else {
         // MQTT 连接失败/超时 → fallback 到 mock（保留演示能力）或 Disconnected
@@ -380,6 +387,7 @@ void MonitorViewModel::connectDevice(int filteredIndex)
 void MonitorViewModel::disconnectDevice(int filteredIndex)
 {
   if (deviceService_) {
+    ++connectionAttempt_;
     deviceService_->disconnectDevice(filteredIndex);
     /// 断开后进入 Disconnected 状态（对齐上游 StatusPanel on_disconnect）
     setMonitorStateValue(Disconnected);
@@ -524,15 +532,11 @@ void MonitorViewModel::startCameraStream()
   if (!cameraService_)
     return;
   if (deviceService_) {
-    const QString existingUrl = cameraService_->cameraUrl().trimmed();
     cameraService_->updateForDevice(deviceService_->selectedDeviceIp(), deviceService_->selectedDeviceOnline());
-    if (!existingUrl.isEmpty() && cameraService_->cameraUrl().isEmpty())
-      cameraService_->setCameraUrl(existingUrl);
     // LAN 多品牌：Moonraker 自动发现的摄像头 URL 优先——真实流地址来自
     // /server/webcams/list，覆盖 updateForDevice 的 RTSP 推断。
     const QString discovered = deviceService_->selectedDeviceCameraUrl().trimmed();
-    if (!discovered.isEmpty())
-      cameraService_->setCameraUrl(discovered);
+    cameraService_->setDiscoveredCameraUrl(discovered);
   }
   cameraService_->startStream();
 }
@@ -565,8 +569,7 @@ void MonitorViewModel::retryCameraConnection()
   // URL（选中设备可能已切换，旧 URL 不能延续）。
   if (deviceService_) {
     const QString discovered = deviceService_->selectedDeviceCameraUrl().trimmed();
-    if (!discovered.isEmpty())
-      cameraService_->setCameraUrl(discovered);
+    cameraService_->setDiscoveredCameraUrl(discovered);
   }
   cameraService_->retryConnection();
 }

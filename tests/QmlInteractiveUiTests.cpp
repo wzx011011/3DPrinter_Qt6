@@ -27,7 +27,9 @@
 // committed baseline files.
 
 #include "GenericKlipperStub.h"
+#include "core/services/ModelDownloadService.h"
 #include "core/viewmodels/MonitorViewModel.h"
+#include "core/viewmodels/MultiMachineViewModel.h"
 #include <QtTest>
 #include <QtTest/qtestwheel.h>
 #include <QAccessible>
@@ -39,6 +41,8 @@
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QMimeData>
+#include <QClipboard>
+#include "core/viewmodels/AiViewModel.h"
 #include <QInputMethodEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -104,6 +108,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include "core/ai/NativeAiAgentRuntime.h"
+#include "core/ai/AiCliAdapter.h"
 #include "core/viewmodels/Vibe3DViewModel.h"
 #include "core/services/CadParametricService.h"
 #include "core/services/CadQuadViewRenderer.h"
@@ -408,11 +413,14 @@ private slots:
   void vibePlacement();
   void vibePartReplacement();
   void aiEntrySettingsAndKeyboardReturn();
+  void automaticSlicePreferences();
+  void preSlicedTopbarButtonJumpsDirectlyToPreview();
   void optionalLocalAiAndCloud();
   // 对话生命周期契约（docs/ai-control.md）：关闭 AI 即关闭并清除对话、
   // 迟到回调不得污染、离线切片医生报告独立可读（职责拆分到
   // SliceDoctorViewModel，不是对话行）。
   void sliceDoctorReportsIndependentOfAiLifecycle();
+  void sliceProgressDuringPlateBatch();
   void previewPlateSwitchRendersActiveResult();
   void previewDensePathsAcrossScales();
   void previewNinePlatePressure();
@@ -501,6 +509,8 @@ private slots:
   // thinking card streams then auto-collapses and toggles on click, and the
   // tool card upgrades draft -> executed as ONE card without resetting the
   // pinned scroll position; zero QML errors.
+  void aiReferenceComposer();
+  void aiCodexReferenceModeling();
   void aiLiveActivityThinkingAndDraftCardsFlow();
   // AI streaming coalescing (window level): a 250-event thinking burst lands
   // through the 50 ms flush timer with dataChanged far below the event count,
@@ -526,6 +536,8 @@ private slots:
   void topbarAccessibilityAndActionTriggering();
   void errorToastTitleContrastLightAndDark();
   void uiAuditFixesBehavioralRegressions();
+  void transferDialogsFollowActiveTask();
+  void fleetRowsRefreshOnSameSizePageChange();
 
 private:
   QQuickWindow *loadMainWindow();
@@ -1387,13 +1399,15 @@ void QmlInteractiveUiTests::previewSparseToolsFollowPlateAndPalette()
   prefix += "; CONFIG_BLOCK_END\nG90\nM83\nT0\n;LAYER_CHANGE\n;Z:0.2\n;HEIGHT:0.2\n"
             "G1 X10 Y10 Z0.2 F1800\n;TYPE:Outer wall\n";
   const auto loadPlate = [&](int plate, const QString &movesText) {
-    const auto path = tempDir_->filePath(QStringLiteral("preview-slots-%1.gcode").arg(plate));
+    const auto path = tempDir_->filePath(QStringLiteral("preview-slots-%1-%2.gcode")
+        .arg(plate).arg(QUuid::createUuid().toString(QUuid::Id128)));
     QVERIFY(writeTextFile(path, prefix + movesText));
     QVERIFY(project.setCurrentPlateIndex(plate));
     QSignalSpy completed(&slice, &SliceService::sliceFinished);
     QSignalSpy failed(&slice, &SliceService::sliceFailed);
     QVERIFY(slice.loadGCodeFromPrevious(path));
-    QTRY_VERIFY_WITH_TIMEOUT(!completed.isEmpty() || !failed.isEmpty(), 30000);
+    QTRY_VERIFY2_WITH_TIMEOUT(!completed.isEmpty() || !failed.isEmpty(),
+                             qPrintable(slice.statusLabel()), 30000);
     QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
     QCOMPARE(slice.resultPlateIndex(), plate);
     QCOMPARE(preview.toolChangePositionCount(), 1);
@@ -1422,10 +1436,14 @@ void QmlInteractiveUiTests::previewSparseToolsFollowPlateAndPalette()
     QCOMPARE(band->property("startMove").toInt(), preview.toolChangePositionAt(0));
     QCOMPARE(band->property("extruderId").toInt(), id);
     QCOMPARE(band->property("color").value<QColor>().name(), color);
-    QTRY_VERIFY(item("previewLayerBand0"));
+    const bool hasMultipleColors = color != base;
+    QTRY_COMPARE(item("previewLayerBand0") != nullptr, hasMultipleColors);
     auto *layerBand = item("previewLayerBand0");
-    QCOMPARE(layerBand->property("color").value<QColor>().name(), base);
-    QTRY_VERIFY(band->width() > 3 && layerBand->height() > 3);
+    if (layerBand) {
+      QCOMPARE(layerBand->property("color").value<QColor>().name(), base);
+      QVERIFY(layerBand->height() > 3);
+    }
+    QVERIFY(band->width() > 3);
     // Both strips used to be covered by the opaque selection at full range.
     // Read the actual frame so checking a stale or hidden property cannot pass.
     const QImage frame = window.grabWindow();
@@ -1437,7 +1455,8 @@ void QmlInteractiveUiTests::previewSparseToolsFollowPlateAndPalette()
       return frame.rect().contains(pixel) ? frame.pixelColor(pixel).name() : QString{};
     };
     QCOMPARE(centerColor(band), color);
-    QCOMPARE(centerColor(layerBand), base);
+    if (layerBand)
+      QCOMPARE(centerColor(layerBand), base);
   };
   const auto checkMenu = [&](const QString &name, int count, int lastId, const QString &color) {
     auto *menu = rail->findChild<QObject *>(name);
@@ -1460,7 +1479,16 @@ void QmlInteractiveUiTests::previewSparseToolsFollowPlateAndPalette()
   const int firstPos = preview.toolChangePositionAt(0);
   const QString firstTime = timeRow->property("value").toString();
   checkMenu("previewAddFilamentMenu", 3, 2, colors[2]);
-  loadPlate(1, "G1 X80 E40 F420\nG1 X95 E40\nT2\nG1 X100 E60\nG1 X150 E60\n");
+  // A tool move belongs to the horizontal timeline. The vertical color
+  // strip also needs a layer instruction, stored in the project per plate.
+  QVERIFY(project.rawModel());
+  project.rawModel()->plates_custom_gcodes[1].gcodes.push_back(
+      {0.4, Slic3r::CustomGCode::ToolChange, 3, {}, {}});
+  loadPlate(1, "G1 X80 E40 F420\nG1 X95 E40\n"
+               ";LAYER_CHANGE\n;Z:0.4\n;HEIGHT:0.2\nG1 Z0.4\n"
+               "T2\nG1 X100 E60\nG1 X150 E60\n");
+  QCOMPARE(preview.layerCount(), 2);
+  QCOMPARE(preview.layerRailBands().size(), 2);
   QVERIFY(preview.toolChangePositionAt(0) > firstPos);
   const int secondPos = preview.toolChangePositionAt(0);
   checkRow(0, colors[0], "0.08 m", "0.2 g");
@@ -1659,6 +1687,25 @@ void QmlInteractiveUiTests::previewKeyboardRouting()
   range->forceActiveFocus();
   press(Qt::Key_Up);
   QCOMPARE(preview.currentLayerMax(), 5);
+
+  QVERIFY(!namedVisualChild(pageItem, QStringLiteral("previewLayerBand0")));
+  auto *upper = namedVisualChild(pageItem, QStringLiteral("previewLayerUpperHandle"));
+  auto *lower = namedVisualChild(pageItem, QStringLiteral("previewLayerLowerHandle"));
+  auto *selection = namedVisualChild(pageItem, QStringLiteral("previewLayerSelection"));
+  QVERIFY(upper && lower && selection && selection->isVisible());
+  const auto center = [](QQuickItem *item) {
+    return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+  };
+  QVERIFY(center(lower).y() > center(upper).y());
+  if (!shotsDir_.isEmpty())
+    QVERIFY(window.grabWindow().save(QDir(shotsDir_).filePath(QStringLiteral("preview-layer-range.png"))));
+  const QPoint start = center(upper);
+  const QPoint stop(start.x(), (start.y() + center(lower).y()) / 2);
+  QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, start);
+  QTest::mouseMove(&window, stop);
+  QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, stop);
+  QTRY_VERIFY(preview.currentLayerMax() < 5);
+  QCOMPARE(preview.currentLayerMin(), 0);
 
   preview.setTopLayerOnly(false);
   auto *move = namedVisualChild(pageItem, QStringLiteral("previewMoveSlider"));
@@ -6321,6 +6368,15 @@ void QmlInteractiveUiTests::primitiveSizeDialogRealFlow()
   //    is taken after the dialog confirms, so a cancel leaves nothing).
   QVERIFY2(invokeAddFlow(0, -1), "the add-primitive flow must run");
   QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+  auto *body = dialog->property("contentItem").value<QQuickItem *>();
+  QVERIFY(body && body->x() > 0 && body->y() > 0);
+  auto *add = namedVisualChild(body, QStringLiteral("primitiveSizeAddButton"));
+  QVERIFY(add && add->isEnabled());
+  QVERIFY(body->boundingRect().contains(add->mapRectToItem(body, add->boundingRect())));
+  if (!shotsDir_.isEmpty()) {
+    QTest::qWait(180);
+    QVERIFY(win->grabWindow().save(QDir(shotsDir_).filePath(QStringLiteral("primitive-size-dialog.png"))));
+  }
   QQuickItem *cancelButton = findButtonByText(QStringLiteral("取消"));
   QVERIFY2(clickCenter(cancelButton), "the cancel button must be visible");
   QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
@@ -6377,7 +6433,7 @@ void QmlInteractiveUiTests::primitiveSizeDialogRealFlow()
     QVERIFY2(saveDefault != nullptr, "the save-as-default checkbox must exist");
     QVERIFY2(clickCenter(saveDefault), "the save-as-default checkbox must be clickable");
   }
-  QQuickItem *okButton = findButtonByText(QStringLiteral("确定"));
+  QQuickItem *okButton = namedVisualChild(win->contentItem(), QStringLiteral("primitiveSizeAddButton"));
   QVERIFY2(clickCenter(okButton), "the OK button must be visible");
   QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
   QTRY_COMPARE_WITH_TIMEOUT(project.modelCount(), 1, 30000);
@@ -6498,7 +6554,7 @@ void QmlInteractiveUiTests::primitiveSizeDialogRealFlow()
     QCOMPARE(seedFields[0]->property("text").toString(), QStringLiteral("60.00"));
     QCOMPARE(seedFields[1]->property("text").toString(), QStringLiteral("40.00"));
 
-    QQuickItem *okUniform = findButtonByText(QStringLiteral("确定"));
+    QQuickItem *okUniform = namedVisualChild(win->contentItem(), QStringLiteral("primitiveSizeAddButton"));
     QVERIFY2(clickCenter(okUniform), "the OK button must be visible");
     QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
     QTRY_COMPARE_WITH_TIMEOUT(project.modelCount(), 2, 30000);
@@ -6555,7 +6611,7 @@ void QmlInteractiveUiTests::primitiveSizeDialogRealFlow()
   QQuickItem *dontShow = findCheckBoxByText(QCoreApplication::translate("PrimitiveSizeDialog", "Don't show again"));
   QVERIFY2(dontShow != nullptr, "the don't-show-again checkbox must exist");
   QVERIFY2(clickCenter(dontShow), "the don't-show-again checkbox must be clickable");
-  QQuickItem *ok2 = findButtonByText(QStringLiteral("确定"));
+  QQuickItem *ok2 = namedVisualChild(win->contentItem(), QStringLiteral("primitiveSizeAddButton"));
   QVERIFY2(clickCenter(ok2), "the OK button must be visible");
   QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
   QTRY_COMPARE_WITH_TIMEOUT(project.objectVolumeCount(0), 2, 30000);
@@ -7929,6 +7985,9 @@ void QmlInteractiveUiTests::projectExportUsesLivePresetsAndWaitsForCompletion()
   QSignalSpy done(session.editor, &EditorViewModel::modelExportFinished);
   QVERIFY(session.editor->exportModel(path, "3mf"));
   QVERIFY(done.isEmpty());
+  auto *modelTask = namedVisualChild(window->contentItem(), "modelExportProgressPanel");
+  QVERIFY(modelTask && modelTask->isVisible());
+  QVERIFY(!QGuiApplication::overrideCursor());
   QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 30000);
   QVERIFY2(done.first().first().toBool(), qPrintable(done.first().last().toString()));
   QVERIFY(session.project->currentProjectPath().isEmpty());
@@ -8191,9 +8250,13 @@ void QmlInteractiveUiTests::desktopDocumentsRespectUnsavedChanges()
   QSignalSpy loaded(project, &ProjectService::loadFinished);
   QVERIFY(session.editor->addPrimitiveToPlate(0, {}, true));
   QVERIFY(backend_->topbarSaveProjectAs(path));
+  auto *saving = namedVisualChild(window->contentItem(), "projectSaveProgressPanel");
+  QVERIFY(saving && saving->isVisible());
+  QVERIFY(!QGuiApplication::overrideCursor());
   QVERIFY(!backend_->openExternalGcode(gcode));
   QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 30000);
   QVERIFY(saved.takeFirst().first().toBool());
+  QVERIFY(!saving->isVisible());
   QVERIFY(ProjectService::hasProjectSettings(path));
   // A profile alone must enter the real unsaved dialog, even before
   // the coalesced dirty comparison runs. Escape must leave it undoable.
@@ -11330,6 +11393,326 @@ void QmlInteractiveUiTests::mcpApprovalRequiresAnExplicitAnswer()
   QCOMPARE(count, 5);
   QVERIFY(!granted);
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join('\n')));
+}
+
+void QmlInteractiveUiTests::aiCodexReferenceModeling()
+{
+  // Live execution is opt-in per image and only when this slot is explicitly
+  // selected. Neither the offline gate nor a stray fixture can start Codex.
+  const bool live = qEnvironmentVariable("OWZX_REFERENCE_LIVE_CODEX") == "1"
+      && QCoreApplication::arguments().contains("aiCodexReferenceModeling");
+  QTemporaryDir temp;
+  QVERIFY(temp.isValid());
+  const QString path = live ? qEnvironmentVariable("OWZX_REFERENCE_IMAGE") : temp.filePath("sample.png");
+  if (!live) {
+    QImage fixture(48, 64, QImage::Format_RGB32);
+    fixture.fill(Qt::yellow);
+    QVERIFY(fixture.save(path));
+  }
+  QVERIFY(QFileInfo(path).isFile());
+  const QDir output(live ? qEnvironmentVariable("OWZX_REFERENCE_OUTPUT") : temp.path());
+  if (live) {
+    QVERIFY(!qEnvironmentVariableIsEmpty("OWZX_REFERENCE_OUTPUT"));
+    QVERIFY(output.exists() && output.isEmpty());
+  }
+  auto *settings = qobject_cast<SettingsViewModel *>(backend_->settingsViewModel());
+  auto *vm = qobject_cast<AiViewModel *>(backend_->aiViewModel());
+  auto *runtime = backend_->findChild<OWzx::NativeAiAgentRuntime *>();
+  auto *cad = qobject_cast<OWzx::CadParametricService *>(backend_->cadParametricService());
+  auto *project = backend_->findChild<ProjectService *>();
+  QVERIFY(settings && vm && runtime && cad && project);
+  const auto prevEnabled = settings->aiEnabled();
+  const auto prevLocal = settings->aiLocal();
+  const auto prevProtocol = settings->aiProtocol();
+  const auto prevUrl = settings->aiBaseUrl();
+  const auto prevModel = settings->aiModel();
+  const int prevChoice = backend_->dirtyProjectChoice();
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] {
+    vm->clearHistory();
+    settings->setAiEnabled(false);
+    runtime->setCliProcessRunnerForTest({});
+    window->setProperty("aiChatOpen", false);
+    backend_->topbarNewProject();
+    backend_->setDirtyProjectChoice(prevChoice);
+    settings->setAiLocal(prevLocal);
+    settings->setAiProtocol(prevProtocol);
+    settings->setAiBaseUrl(prevUrl);
+    settings->setAiModel(prevModel);
+    settings->setAiEnabled(prevEnabled);
+    releaseMainWindow(window);
+  });
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCOMPARE(project->modelCount(), 0);
+  settings->setAiEnabled(false);
+  settings->setAiLocal(false);
+  settings->setAiProtocol("codex-cli");
+  settings->setAiBaseUrl(live ? QString() : QCoreApplication::applicationFilePath());
+  settings->setAiModel("gpt-6.3-astra");
+  const bool testBuild = live || cad->isEnvironmentAvailable(nullptr, true);
+  QList<int> imageCounts;
+  bool privatePathLeaked = false;
+  if (!live) {
+    runtime->setCliProcessRunnerForTest([&](const OWzx::AiCliInvocation &inv, auto chunk, auto finish) {
+      imageCounts.append(inv.arguments.count("-i") + inv.arguments.count("--image"));
+      privatePathLeaked |= inv.stdinPayload.contains("stlPath") || inv.stdinPayload.contains("stepPath");
+      QJsonObject reply{{"name", "reply"}, {"title", ""}, {"script", ""},
+                        {"engine", "build123d"}, {"message", "ok"}};
+      if (testBuild && imageCounts.size() == 1) {
+        reply["name"] = "cad_build_parametric";
+        reply["title"] = "Test";
+        reply["message"] = "";
+        reply["script"] = "from build123d import *\nPARAMS = {\n"
+                          "    'width': 28.0,  # min=20, max=50, step=1, unit=mm\n"
+                          "    'depth': 14.0,  # min=10, max=20, step=1, unit=mm\n"
+                          "}\nRESULT = Box(PARAMS['width'], PARAMS['depth'], 12)\n";
+      }
+      const QJsonObject item{{"type", "agent_message"},
+                             {"text", QString::fromUtf8(QJsonDocument(reply).toJson(QJsonDocument::Compact))}};
+      // Codex 0.177.4 reports a startup warning as an error item, then
+      // successfully runs the requested turn.
+      chunk(R"({"type":"thread.started","thread_id":"test"}
+{"type":"item.completed","item":{"type":"error","message":"Under-development features enabled: skip_host_skill_discovery."}}
+{"type":"turn.started"}
+)");
+      chunk(QJsonDocument(QJsonObject{{"type", "item.completed"}, {"item", item}})
+                .toJson(QJsonDocument::Compact) + "\n{\"type\":\"turn.completed\"}\n");
+      finish(0, {});
+      return OWzx::NativeAiAgentRuntime::AbortCallback{};
+    });
+  }
+  settings->setAiEnabled(true);
+  QTRY_VERIFY(vm->available() && vm->referenceCapable());
+  QCOMPARE(runtime->resolvedProtocol(), OWzx::AiApiProtocol::CliCodex);
+  window->setProperty("aiChatOpen", true);
+  const auto find = [&](const QString &name) { return namedVisualChild(window->contentItem(), name); };
+  QTRY_VERIFY(find("aiAddReferenceImages") && find("aiAddReferenceImages")->isVisible());
+  pumpWindow(window);
+  auto *area = find("aiReferenceDropArea");
+  QVERIFY(area);
+  dropFiles(window, area->mapToScene(area->boundingRect().center()).toPoint(), {path});
+  QTRY_COMPARE(vm->referenceImages().size(), 1);
+  auto *input = find("aiComposerInput");
+  QVERIFY(input);
+  const QString prompt = QStringLiteral("按参考图制作图中主体的可打印参数化模型，高约 100 mm。保留主要轮廓、功能和辨识度高的细节，忽略截图边框、文字和背景。用单色一体成型的实体，平底，保留多个可调尺寸，检查四视图后简述设计。");
+  QVERIFY(input->setProperty("text", prompt));
+  const auto dest = find("aiReferenceDestination")->property("text").toString();
+  QVERIFY(dest.contains("Codex", Qt::CaseInsensitive) && dest.contains("gpt-6.3-astra"));
+  QVERIFY(dest.contains("High"));
+  QVERIFY(find("aiThinkingModeButton") && !find("aiThinkingModeButton")->isVisible());
+  QSignalSpy done(runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+  QSignalSpy errors(runtime, &OWzx::NativeAiAgentRuntime::chatError);
+  QSignalSpy staged(cad, &OWzx::CadParametricService::buildStaged);
+  QSignalSpy tools(runtime, &OWzx::NativeAiAgentRuntime::toolUseFinished);
+  QSignalSpy replies(runtime, &OWzx::NativeAiAgentRuntime::assistantTextChanged);
+  auto *send = find("aiSendReferenceImages");
+  QTRY_VERIFY(send && send->isVisible() && send->isEnabled());
+  pumpWindow(window);
+  if (!live && !shotsDir_.isEmpty())
+    QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath("codex-reference-composer.png")));
+  if (live) {
+    QVERIFY(window->grabWindow().save(output.filePath("composer.png")));
+    qInfo() << "Sending one reference via" << dest;
+    connect(runtime, &OWzx::NativeAiAgentRuntime::toolUseFinished, window,
+            [](const QString &, bool ok, const QString &summary) {
+              qInfo() << "CAD tool" << ok << summary.left(350);
+            });
+  }
+  QVERIFY(clickItemCenter(window, send));
+  QTRY_VERIFY_WITH_TIMEOUT(done.size() == 1, live ? 1200000 : 90000);
+  QVERIFY2(errors.isEmpty(), qPrintable(errors.isEmpty() ? QString() : errors.first().first().toString().left(500)));
+  QVERIFY(!done.first().first().toBool());
+  QVERIFY(vm->referenceImages().isEmpty());
+  QCOMPARE(project->modelCount(), 0);
+  if (!live) {
+    QVERIFY(!privatePathLeaked);
+    if (!testBuild) {
+      QCOMPARE(imageCounts, QList<int>({1}));
+      return;
+    }
+    QCOMPARE(imageCounts, QList<int>({1, 5}));
+  } else {
+    QVERIFY(imageCounts.isEmpty());
+  }
+  QVERIFY(!tools.isEmpty());
+  QVERIFY(!staged.isEmpty());
+  const auto id = staged.last().first().toString();
+  const auto preview = cad->stagedBuild(id);
+  QVERIFY(preview.has_value());
+  const auto &build = preview->build;
+  if (live) {
+    qInfo() << "model" << build.name << build.engine << build.geometry.sizeMm << build.params.keys();
+    const auto save = [&](const QString &name, const QByteArray &bytes) {
+      QFile file(output.filePath(name));
+      return !bytes.isEmpty() && file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+          && file.write(bytes) == bytes.size() && file.flush();
+    };
+    QVERIFY(save(build.engine == "threejs" ? "model.js" : "model.py", preview->script.toUtf8()));
+    QVERIFY(QFile::copy(build.stlPath, output.filePath("model.stl")));
+    if (QFileInfo::exists(build.stepPath))
+      QVERIFY(QFile::copy(build.stepPath, output.filePath("model.step")));
+    for (const auto &view : preview->quadView.views)
+      QVERIFY(save(view.viewName + ".png", view.pngBytes));
+    QJsonObject result{{"model", build.name}, {"engine", build.engine},
+                       {"params", QJsonObject::fromVariantMap(build.params)},
+                       {"geometry", build.geometry.toJson()}, {"toolCalls", tools.size()},
+                       {"durationMs", done.first().at(1).toInt()}, {"prompt", prompt},
+                       {"destination", dest}};
+    if (!replies.isEmpty())
+      result.insert("reply", replies.last().first().toString());
+    QVERIFY(save("result.json", QJsonDocument(result).toJson()));
+  }
+  QCOMPARE(preview->quadView.views.size(), 4);
+  QVERIFY(build.geometry.watertight && build.geometry.fitsBed);
+  QCOMPARE(build.geometry.openEdges, 0);
+  QVERIFY(build.params.size() >= 2);
+  pumpWindow(window);
+  if (live)
+    QVERIFY(window->grabWindow().save(output.filePath("preview.png")));
+  QVERIFY(vm->placeStagedCadModel(id, false));
+  QTRY_COMPARE(project->modelCount(), 1);
+  const auto record = cad->recordForObject(0);
+  QVERIFY(record.has_value());
+  QCOMPARE(record->params, build.params);
+  QCOMPARE(record->script, preview->script);
+  cad->ensureFinalGeometryActive();
+}
+
+void QmlInteractiveUiTests::aiReferenceComposer()
+{
+  dismissInheritedNotifications();
+  QmlScriptErrorCapture scriptErrors;
+  auto *settings = backend_->settingsViewModel();
+  auto *vm = qobject_cast<AiViewModel *>(backend_->aiViewModel());
+  auto *runtime = backend_->findChild<OWzx::NativeAiAgentRuntime *>();
+  QVERIFY(settings && vm && runtime);
+  const auto enabled = settings->property("aiEnabled");
+  const auto url = settings->property("aiBaseUrl");
+  const auto model = settings->property("aiModel");
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] {
+    vm->clearHistory();
+    runtime->setRequestSenderForTest({});
+    window->setProperty("aiChatOpen", false);
+    settings->setProperty("aiEnabled", enabled);
+    settings->setProperty("aiBaseUrl", url);
+    settings->setProperty("aiModel", model);
+    releaseMainWindow(window);
+  });
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString fixtures = qEnvironmentVariable("OWZX_REFERENCE_FIXTURES");
+  QStringList paths;
+  for (int i = 0; i < 2; ++i) {
+    if (!fixtures.isEmpty()) {
+      paths << QDir(fixtures).filePath(QString("%1.jpg").arg(i));
+    } else {
+      paths << dir.filePath(QString("%1.png").arg(i));
+      QImage image(120, 240, QImage::Format_RGB32);
+      image.fill(i ? Qt::blue : Qt::red);
+      image.setText("Comment", "private metadata");
+      QVERIFY(image.save(paths.last()));
+    }
+  }
+  QList<QByteArray> requests;
+  runtime->setRequestSenderForTest([&](auto, auto, const QByteArray &body, auto, auto finish) {
+    requests.append(body);
+    finish(422, "unsupported image");
+    return OWzx::NativeAiAgentRuntime::AbortCallback{};
+  });
+  settings->setProperty("aiBaseUrl", QStringLiteral("http://127.0.0.1:8080/v1"));
+  settings->setProperty("aiModel", QStringLiteral("test-vision"));
+  settings->setProperty("aiEnabled", true);
+  window->setProperty("aiChatWidth", 320);
+  window->setProperty("aiChatOpen", true);
+  auto find = [&](const QString &name) { return namedVisualChild(window->contentItem(), name); };
+  QTRY_VERIFY(find("aiComposerInput") && find("aiAddReferenceImages") && find("aiAddReferenceImages")->isVisible());
+  auto *input = find("aiComposerInput");
+  auto *area = find("aiReferenceDropArea");
+  QVERIFY(area);
+  QTRY_VERIFY(area->width() > 0 && area->height() > 0);
+  QTest::qWait(250);
+  QObject *picker = window->findChild<QObject *>("aiReferenceFileDialog");
+  QVERIFY(picker);
+  QCOMPARE(picker->property("fileMode").toInt(), 1);
+  // Qt Quick's offscreen picker initially selects the first directory entry.
+  // Isolate the pick from any previous replay output directories.
+  QTemporaryDir inbox;
+  QVERIFY(inbox.isValid());
+  const auto pick = QUrl::fromLocalFile(inbox.filePath(QFileInfo(paths.first()).fileName()));
+  QVERIFY(QFile::copy(paths.first(), pick.toLocalFile()));
+  QVERIFY(presetPick(picker, pick));
+  QVERIFY(clickItemCenter(window, find("aiAddReferenceImages")));
+  QVERIFY(acceptOpenDialog(picker, pick));
+  QTRY_COMPARE(vm->referenceImages().size(), 1);
+  QVERIFY(requests.isEmpty());
+  vm->clearReferenceImages();
+  window->requestActivate();
+  QTRY_VERIFY(window->isActive());
+  pumpWindow(window); // Wait for the modal overlay to release mouse events.
+  auto drop = [&](const QStringList &files) {
+    dropFiles(window, area->mapToScene(area->boundingRect().center()).toPoint(), files);
+  };
+  drop(paths);
+  QTRY_COMPARE(vm->referenceImages().size(), 2);
+  QTRY_VERIFY(find("aiReferenceThumbnail1"));
+  QVERIFY(find("aiReferenceDestination")->property("text").toString().contains("127.0.0.1:8080"));
+  QVERIFY(!find("aiSendTextMessage")->isVisible());
+  pumpWindow(window); // Flow positions its children on the next polish.
+  auto *remove = find("aiRemoveReferenceImage1");
+  QVERIFY(remove && remove->width() < find("aiReferenceThumbnail1")->width() / 2);
+  QVERIFY(clickItemCenter(window, remove));
+  QTRY_COMPARE(vm->referenceImages().size(), 1);
+  input->forceActiveFocus();
+  // Keep desktop clipboards untouched. The offscreen integration gate owns its clipboard.
+  if (QGuiApplication::platformName() == "offscreen") {
+    auto *clipboard = QGuiApplication::clipboard();
+    clipboard->setText("make both");
+    QTest::keySequence(window, QKeySequence::Paste);
+    QTRY_COMPARE(input->property("text").toString(), QString("make both"));
+    clipboard->setImage(QImage(paths.last()));
+    QTest::keySequence(window, QKeySequence::Paste);
+    clipboard->clear();
+  } else {
+    input->setProperty("text", "make both");
+    drop({paths.last()});
+  }
+  QTRY_COMPARE(vm->referenceImages().size(), 2);
+  QTest::keyClick(window, Qt::Key_Return);
+  QVERIFY(requests.isEmpty());
+  QVERIFY(!vm->sendMessage("bypass"));
+  auto *send = find("aiSendReferenceImages");
+  QTRY_VERIFY(send && send->isVisible() && send->isEnabled());
+  QVERIFY(send->mapToScene(send->boundingRect().topRight()).x() <= window->width());
+  if (!fixtures.isEmpty()) {
+    QTest::qWait(250);
+    QVERIFY(window->grabWindow().save(QDir(fixtures).filePath("composer.png")));
+  }
+  QVERIFY(clickItemCenter(window, send));
+  QTRY_COMPARE(requests.size(), 1);
+  QVERIFY(vm->referenceImages().isEmpty());
+  QVERIFY(!requests.first().contains("private metadata"));
+  const auto payload = QJsonDocument::fromJson(requests.first()).object();
+  const auto content = payload["messages"].toArray().last().toObject()["content"].toArray();
+  QCOMPARE(content.size(), 4);
+  QCOMPARE(content.first().toObject()["text"].toString(), QString("make both"));
+  for (int i = 0; i < 2; ++i) {
+    const auto data = content[i + 2].toObject()["image_url"].toObject()["url"].toString();
+    QVERIFY(data.startsWith("data:image/png;base64,"));
+    const auto decoded = QImage::fromData(QByteArray::fromBase64(data.section(',', 1).toLatin1()));
+    QVERIFY(!decoded.isNull());
+    QVERIFY(decoded.textKeys().isEmpty());
+    const QImage source(paths[i]);
+    QCOMPARE(decoded.size(), source.height() > 1536 ? source.size().scaled(1536, 1536, Qt::KeepAspectRatio) : source.size());
+    if (fixtures.isEmpty())
+      QCOMPARE(decoded.pixelColor(0, 0), source.pixelColor(0, 0));
+    else
+      QVERIFY(decoded.save(QDir(fixtures).filePath(QString("wire-%1.png").arg(i))));
+  }
+  QVERIFY2(scriptErrors.messages().isEmpty(), qPrintable(scriptErrors.messages().join("\n")));
 }
 
 void QmlInteractiveUiTests::aiLiveActivityThinkingAndDraftCardsFlow()
@@ -14566,6 +14949,216 @@ void QmlInteractiveUiTests::previewNinePlatePressure()
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join('\n')));
 }
 
+void QmlInteractiveUiTests::sliceProgressDuringPlateBatch()
+{
+  QmlScriptErrorCapture errors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->editorViewModel());
+  auto *slice = qobject_cast<SliceService *>(backend_->sliceService());
+  auto *settings = qobject_cast<SettingsViewModel *>(backend_->settingsViewModel());
+  QVERIFY(editor && slice && settings);
+  const bool autoSlice = settings->autoSliceEnabled();
+  const int choice = backend_->dirtyProjectChoice();
+  const auto cleanup = qScopeGuard([&] {
+    backend_->setDirtyProjectChoice(choice);
+    settings->setAutoSliceEnabled(autoSlice);
+    releaseMainWindow(window);
+  });
+  settings->setAutoSliceEnabled(false);
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  backend_->requestSelectTab(backend_->tp3DEditor());
+  auto *project = editor->projectService();
+  const auto find = [window](const QString &name) {
+    return namedVisualChild(window->contentItem(), name);
+  };
+  const QString replay = qEnvironmentVariable("OWZX_UI_BATCH_3MF");
+  if (replay.isEmpty()) {
+    const QString model = fixturePath("third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl");
+    QVERIFY(editor->loadFile(model));
+    auto *loading = find("loadProgressPanel");
+    QVERIFY(loading && loading->isVisible());
+    QVERIFY(!QGuiApplication::overrideCursor());
+    editor->cancelLoad();
+    QTRY_VERIFY_WITH_TIMEOUT(!editor->loading(), 30000);
+    QVERIFY(!loading->isVisible());
+    QCOMPARE(editor->modelCount(), 0);
+    QVERIFY(editor->loadFile(model));
+    QTRY_COMPARE_WITH_TIMEOUT(editor->modelCount(), 1, 30000);
+    QVERIFY(!loading->isVisible());
+    QVERIFY(editor->clonePlate(0));
+    editor->arrangeAllObjects();
+    auto *arranging = find("arrangeProgressPanel");
+    QVERIFY(arranging && arranging->isVisible());
+    QVERIFY(!QGuiApplication::overrideCursor());
+    // Lay out the newly visible stack before delivering the click, without
+    // running the event loop that can commit this tiny arrangement first.
+    arranging->parentItem()->ensurePolished();
+    QVERIFY(window->contentItem()->boundingRect().contains(arranging->mapRectToScene(arranging->boundingRect())));
+    QVERIFY(clickItemCenter(window, find("arrangeProgressPanelCancel")));
+    QTRY_VERIFY_WITH_TIMEOUT(!editor->arranging(), 30000);
+    QVERIFY(!arranging->isVisible());
+    QCOMPARE(editor->statusText(), EditorViewModel::tr("Arrangement cancelled"));
+    // A full-height rail used to put Slice All underneath Add Plate.
+    for (int i = 2; i < 9; ++i)
+      QVERIFY(editor->addPlate());
+    QVERIFY(editor->setCurrentPlateIndex(0));
+    auto *list = find("preparePlateList");
+    QVERIFY(list);
+    QTRY_VERIFY(list->height() > 0);
+    QVERIFY(editor->setCurrentPlateIndex(8));
+    QTRY_VERIFY(find("preparePlateCard8") && list->boundingRect().contains(
+        find("preparePlateCard8")->mapRectToItem(list, find("preparePlateCard8")->boundingRect())));
+    QPointer<QQuickItem> focused = find("preparePlateCard8");
+    focused->forceActiveFocus(Qt::TabFocusReason);
+    QTRY_COMPARE(window->activeFocusItem(), focused.data());
+    const auto scroll = list->property("contentY");
+    for (const auto &color : {Qt::red, Qt::blue}) {
+      QBuffer bytes;
+      QVERIFY(bytes.open(QIODevice::WriteOnly));
+      QImage icon(16, 16, QImage::Format_RGBA8888);
+      icon.fill(color);
+      QVERIFY(icon.save(&bytes, "PNG"));
+      QVERIFY(editor->setPlateThumbnailFromBase64(0, QString::fromLatin1(bytes.data().toBase64())));
+      const auto png = editor->plateThumbnailBase64(0);
+      QCOMPARE(QImage::fromData(QByteArray::fromBase64(png.toLatin1())).pixelColor(0, 0), QColor(color));
+      QCOMPARE(editor->plateThumbnailBase64(0), png);
+      QVERIFY(focused && find("preparePlateCard8") == focused.data());
+      QCOMPARE(window->activeFocusItem(), focused.data());
+      QCOMPARE(list->property("contentY"), scroll);
+    }
+    QVERIFY(editor->setCurrentPlateIndex(0));
+    QTRY_COMPARE(list->property("contentY").toReal(), 0.);
+  } else {
+    QSignalSpy loaded(project, &ProjectService::loadFinished);
+    QList<int> recorded;
+    QObject capture;
+    connect(project, &ProjectService::loadProgressChanged, &capture,
+            [project, &recorded] { recorded.append(project->loadProgress()); });
+    QVERIFY(backend_->topbarOpenProject(replay));
+    QVERIFY(find("loadProgressPanel")->isVisible() && !QGuiApplication::overrideCursor());
+    QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+    QVERIFY(loaded.last().first().toBool());
+    QVERIFY(!recorded.isEmpty() && std::is_sorted(recorded.cbegin(), recorded.cend()));
+    QCOMPARE(recorded.last(), 100);
+    editor->arrangeAllObjects();
+    QVERIFY(find("arrangeProgressPanel")->isVisible() && !QGuiApplication::overrideCursor());
+    QTRY_VERIFY_WITH_TIMEOUT(!editor->arranging(), 120000);
+    QCOMPARE(editor->checkObjectsOutsideBed(), 0);
+  }
+  dismissInheritedNotifications();
+  auto *panel = find("sliceProgressPanel");
+  auto *button = find("railSliceAll");
+  QVERIFY(panel && button);
+  QTRY_VERIFY(button->isVisible() && button->isEnabled());
+  auto *plateList = find("preparePlateList");
+  auto *canvas = window->findChild<RhiViewport *>();
+  QVERIFY(plateList && canvas);
+  if (canvas->navigatorEnabled())
+    QTRY_VERIFY(plateList->mapRectToScene(plateList->boundingRect()).bottom()
+                <= canvas->mapToScene({0, canvas->height() - canvas->navigatorBottomOffset()
+                                             - NavigatorCube::kRectSizePx}).y());
+  auto *toolbar = find("prepareToolbarViewport");
+  QVERIFY(toolbar);
+  QTRY_VERIFY(!toolbar->mapRectToScene(toolbar->boundingRect()).intersects(
+      button->mapRectToScene(button->boundingRect())));
+  if (!shotsDir_.isEmpty()) {
+    pumpWindow(window);
+    qInfo() << "Slice All at" << button->mapToScene(button->boundingRect().center());
+    QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath("before-batch.png")));
+  }
+  QSignalSpy cancelled(slice, &SliceService::sliceCancelRequested);
+  QVERIFY(clickItemCenter(window, button));
+  QVERIFY(slice->slicing() && panel->isVisible());
+  QVERIFY(!backend_->guiBusy() && backend_->isBusy());
+  QVERIFY(!find("preparePlateCard1")->isEnabled());
+  QVERIFY(!QGuiApplication::overrideCursor());
+  QVERIFY(!backend_->canSave());
+  panel->parentItem()->ensurePolished();
+  QVERIFY(window->contentItem()->boundingRect().contains(panel->mapRectToScene(panel->boundingRect())));
+  QVERIFY(clickItemCenter(window, find("cancelActiveSlice")));
+  QCOMPARE(cancelled.size(), 1);
+  QTRY_VERIFY_WITH_TIMEOUT(!slice->slicing(), 30000);
+  QCOMPARE(slice->sliceState(), SliceService::State::Cancelled);
+  QTRY_VERIFY(!panel->isVisible() && button->isEnabled());
+  dismissInheritedNotifications();
+
+  QSignalSpy done(slice, &SliceService::sliceAllCompleted);
+  QSignalSpy failed(slice, &SliceService::sliceFailed);
+  QSignalSpy updates(slice, &SliceService::progressUpdated);
+  QElapsedTimer clock;
+  clock.start();
+  QVector<qint64> gaps;
+  QTimer heartbeat;
+  heartbeat.setTimerType(Qt::PreciseTimer);
+  connect(&heartbeat, &QTimer::timeout, &heartbeat, [&] { gaps.append(clock.restart()); });
+  heartbeat.start(16);
+  QVERIFY(clickItemCenter(window, button));
+  QTRY_VERIFY_WITH_TIMEOUT(!slice->sliceActivity().value("rows").toList().isEmpty(), 5000);
+  const int total = slice->sliceActivity().value("total").toInt();
+  QVERIFY(total >= 2);
+  auto *track = find("sliceTotalTrack");
+  QVERIFY(panel->isVisible() && track && track->width() > 0);
+  if (!replay.isEmpty()) {
+    auto *view = window->findChild<RhiViewport *>();
+    QVERIFY(view && view->isVisible());
+    const QPoint anchor = view->mapToScene({view->width() * .26, view->height() * .68}).toPoint();
+    const auto eye = view->cameraEye();
+    QTest::mousePress(window, Qt::LeftButton, {}, anchor);
+    for (int i = 1; i <= 20; ++i)
+      QTest::mouseMove(window, anchor + QPoint(i * 3, i), 12);
+    QTest::mouseRelease(window, Qt::LeftButton, {}, anchor + QPoint(60, 20));
+    QVERIFY(view->cameraEye() != eye);
+    const auto projected = view->projectWorldToScreen(20, 0, -20);
+    QTest::wheelEvent(window, anchor, QPoint(0, 120));
+    QTRY_VERIFY(projected != view->projectWorldToScreen(20, 0, -20));
+    QVERIFY(slice->slicing() && !backend_->guiBusy());
+    if (!shotsDir_.isEmpty())
+      QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath("batch-progress.png")));
+    backend_->requestSelectTab(backend_->tpPreview());
+    QTRY_COMPARE(backend_->currentPage(), backend_->tpPreview());
+    QTRY_VERIFY(panel->isVisible() && slice->progress() >= 10);
+    if (!shotsDir_.isEmpty())
+      QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath("preview-progress.png")));
+  }
+  QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty() || !failed.isEmpty(), 180000);
+  heartbeat.stop();
+  QVERIFY2(failed.isEmpty(), qPrintable(slice->statusLabel()));
+  QCOMPARE(done.last().at(1).toInt(), 0);
+  QTRY_VERIFY(!panel->isVisible());
+  QVERIFY(slice->sliceActivity().isEmpty());
+  int previous = -1;
+  for (const auto &update : updates) {
+    const int percent = update.first().toInt();
+    QVERIFY(percent >= previous);
+    previous = percent;
+  }
+  QCOMPARE(previous, 100);
+  QTemporaryDir output;
+  QVERIFY(output.isValid());
+  auto *exportTask = find("exportProgressPanel");
+  QVERIFY(exportTask && !exportTask->isVisible());
+  const auto target = output.filePath("plate.gcode");
+  QVERIFY(editor->exportPlateGCodeToPath(0, target));
+  QVERIFY(exportTask->isVisible() && !QGuiApplication::overrideCursor());
+  QVERIFY(find("exportProgressPanelCancel")->isEnabled());
+  QTRY_VERIFY_WITH_TIMEOUT(!slice->exportBusy(), 30000);
+  QVERIFY(!exportTask->isVisible() && QFileInfo(target).size() > 0);
+  QVERIFY(editor->requestExportProject3mfCopy(output.filePath("copy.3mf")));
+  auto *copyTask = find("projectArchiveProgressPanel");
+  QVERIFY(copyTask && copyTask->isVisible() && !QGuiApplication::overrideCursor());
+  QVERIFY(find("projectArchiveProgressPanelCancel")->isEnabled());
+  QTRY_VERIFY_WITH_TIMEOUT(!copyTask->isVisible(), 30000);
+  QVERIFY(QFileInfo(output.filePath("copy.3mf")).size() > 0);
+  QVERIFY(!gaps.isEmpty());
+  std::sort(gaps.begin(), gaps.end());
+  qInfo() << "Batch plates" << total << "progress updates" << updates.size()
+          << "16ms timer samples" << gaps.size() << "p95 ms" << gaps[gaps.size() * 95 / 100]
+          << "max ms" << gaps.last();
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join('\n')));
+}
+
 void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
 {
   QmlScriptErrorCapture errors;
@@ -15109,13 +15702,20 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
   auto *rail = namedVisualChild(window->contentItem(), QStringLiteral("previewPlateCards"));
   auto *bar = namedVisualChild(window->contentItem(), QStringLiteral("previewMoveBar"));
   QVERIFY(rail && bar);
-  // QWindow reports the new size before Quick delivers the resize to
-  // the scene. The old 900px layout still fits all six cards.
+  // QWindow reports the new size before Quick delivers the resize to the scene.
   QTRY_COMPARE(window->contentItem()->size(), QSizeF(window->size()));
   const QRectF viewport(QPointF(), window->size());
   QTRY_VERIFY(viewport.contains(rail->mapRectToScene(rail->boundingRect())));
   QTRY_VERIFY(rail->mapRectToScene(rail->boundingRect()).bottom()
               <= bar->mapRectToScene(bar->boundingRect()).top());
+  if (view->navigatorEnabled()) {
+    const auto cubeBottom = [&] {
+      return view->mapToScene({0, view->height() - view->navigatorBottomOffset()}).y();
+    };
+    QTRY_VERIFY(cubeBottom() <= bar->mapRectToScene(bar->boundingRect()).top());
+    QTRY_VERIFY(rail->mapRectToScene(rail->boundingRect()).bottom()
+                <= cubeBottom() - NavigatorCube::kRectSizePx);
+  }
   for (int plate : {5, 0}) {
     const auto pos = rail->mapToScene(rail->boundingRect().center()).toPoint();
     const auto name = QStringLiteral("previewPlateCard%1").arg(plate);
@@ -15134,6 +15734,18 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
     QVERIFY2(card, qPrintable(QStringLiteral("card %1: scroll %2, height %3/%4")
         .arg(plate).arg(rail->property("contentY").toReal()).arg(rail->height())
         .arg(rail->property("contentHeight").toReal())));
+    if (plate == 0) {
+      // The last plate is still selected. Making space for the rail must
+      // not pull it back into view as the user reaches the first plate.
+      const qreal oldHeight = rail->height();
+      window->resize(1100, 740);
+      QTRY_VERIFY(rail->height() > oldHeight);
+      QVERIFY(visibleCard());
+      window->resize(1100, 700);
+      QTRY_COMPARE(window->contentItem()->size(), QSizeF(1100, 700));
+      QTRY_VERIFY(visibleCard());
+      card = visibleCard();
+    }
     QSignalSpy switched(view, &RhiViewport::previewToolpathFramePresented);
     QVERIFY(clickItemCenter(window, card));
     QTRY_COMPARE(editor->currentPlateIndex(), plate);
@@ -16162,6 +16774,115 @@ void QmlInteractiveUiTests::vibePartReplacement()
     QVERIFY(project->volumeMeshTriangleMesh(0,0)==broken);
     QCOMPARE(project->projectStateFingerprint(),before);
   }
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join('\n')));
+}
+
+void QmlInteractiveUiTests::automaticSlicePreferences()
+{
+  QmlScriptErrorCapture errors;
+  auto *settings = qobject_cast<SettingsViewModel *>(backend_->settingsViewModel());
+  QVERIFY(settings);
+  const auto previous = settings->prefCategory();
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] {
+    settings->setAutoSliceEnabled(true);
+    settings->setAutoSlicePrepare(true);
+    settings->setAutoSlicePreview(true);
+    settings->setAutoSliceDelayMs(1500);
+    settings->applyPreferences();
+    settings->setPrefCategory(previous);
+    releaseMainWindow(window);
+  });
+  const auto find = [&](const char *name) {
+    return namedVisualChild(window->contentItem(), QString::fromLatin1(name));
+  };
+  settings->setPrefCategory(0);
+  backend_->showPreferencesDialog();
+  QTRY_VERIFY(find("preferencesAutoSliceEnabledSwitch")
+              && find("preferencesAutoSliceEnabledSwitch")->isVisible());
+  auto *master = find("preferencesAutoSliceEnabledSwitch");
+  auto *prepare = find("preferencesAutoSlicePrepareSwitch");
+  auto *preview = find("preferencesAutoSlicePreviewSwitch");
+  auto *delay = find("preferencesAutoSliceDelayInput");
+  QVERIFY(prepare && preview && delay);
+  const auto press = [&](QQuickItem *item, Qt::Key key) {
+    item->forceActiveFocus();
+    QTest::keyClick(window, key);
+  };
+  QVERIFY(master->property("checked").toBool());
+  QVERIFY(prepare->property("checked").toBool());
+  QVERIFY(preview->property("checked").toBool());
+  QCOMPARE(delay->property("value").toInt(), 1500);
+  press(master, Qt::Key_Space);
+  QVERIFY(!settings->autoSliceEnabled());
+  QVERIFY(!prepare->isEnabled() && !preview->isEnabled() && !delay->isEnabled());
+  press(master, Qt::Key_Space);
+  press(prepare, Qt::Key_Space);
+  QVERIFY(!settings->autoSlicePrepare() && settings->autoSlicePreview());
+  press(delay, Qt::Key_Up);
+  QCOMPARE(settings->autoSliceDelayMs(), 2000);
+  settings->applyPreferences();
+  press(preview, Qt::Key_Space);
+  QVERIFY(!settings->autoSlicePreview());
+  press(delay, Qt::Key_Down);
+  QCOMPARE(settings->autoSliceDelayMs(), 1500);
+  settings->cancelPreferences();
+  QVERIFY(!prepare->property("checked").toBool() && preview->property("checked").toBool());
+  QCOMPARE(delay->property("value").toInt(), 2000);
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join('\n')));
+}
+
+void QmlInteractiveUiTests::preSlicedTopbarButtonJumpsDirectlyToPreview()
+{
+  QmlScriptErrorCapture errors;
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->editorViewModel());
+  auto *slice = qobject_cast<SliceService *>(backend_->sliceService());
+  auto *settings = qobject_cast<SettingsViewModel *>(backend_->settingsViewModel());
+  QVERIFY(editor && slice && settings);
+
+  const bool oldAutoEnabled = settings->autoSliceEnabled();
+  backend_->topbarNewProject();
+  backend_->requestSelectTab(backend_->tp3DEditor());
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] {
+    if (slice->slicing())
+      slice->cancelSlice();
+    settings->setAutoSliceEnabled(oldAutoEnabled);
+    backend_->topbarNewProject();
+    releaseMainWindow(window);
+  });
+
+  auto *sliceBtn = namedVisualChild(window->contentItem(), QStringLiteral("prepareSliceActionButton"));
+  auto *sliceGroup = namedVisualChild(window->contentItem(), QStringLiteral("prepareSliceButton"));
+  QVERIFY(sliceBtn && sliceGroup);
+
+  // Empty plate: topbar slice button must remain disabled.
+  QVERIFY(!sliceBtn->isEnabled());
+
+  // Populate plate and complete a background pre-slice without switching tabs.
+  settings->setAutoSliceEnabled(false);
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QTRY_VERIFY_WITH_TIMEOUT(editor->canRequestSlice(), 10000);
+  QSignalSpy finishedSpy(slice, &SliceService::sliceFinished);
+  QSignalSpy failedSpy(slice, &SliceService::sliceFailed);
+  QVERIFY(editor->requestPlateSlice(0, false, true));
+  QTRY_VERIFY_WITH_TIMEOUT(!finishedSpy.isEmpty() || !failedSpy.isEmpty(), 120000);
+  QVERIFY2(failedSpy.isEmpty(), qPrintable(slice->statusLabel()));
+  QVERIFY(editor->hasSliceResult());
+  QCOMPARE(backend_->currentPage(), backend_->tp3DEditor());
+
+  // Pre-slice finished: button stays enabled with preview tooltip; click jumps directly to Preview.
+  QTRY_VERIFY(sliceBtn->isEnabled());
+  QVERIFY2(sliceGroup->property("toolTipText").toString().contains(QStringLiteral("预览")),
+           qPrintable(sliceGroup->property("toolTipText").toString()));
+  const quint64 genBefore = slice->sliceGeneration();
+  QVERIFY(clickItemCenter(window, sliceBtn));
+  QTRY_COMPARE(backend_->currentPage(), backend_->tpPreview());
+  QVERIFY(!slice->slicing());
+  QCOMPARE(slice->sliceGeneration(), genBefore);
+  QCOMPARE(finishedSpy.count(), 1);
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join('\n')));
 }
 
@@ -19601,7 +20322,15 @@ void QmlInteractiveUiTests::topbarAccessibilityAndActionTriggering()
   QVERIFY(legend);
   QTRY_VERIFY_WITH_TIMEOUT(legend->isVisible(), 8000);
   QTRY_VERIFY_WITH_TIMEOUT(!exportIface->state().disabled, 5000);
-  QTRY_VERIFY_WITH_TIMEOUT(sliceIface->state().disabled, 5000);
+  // Pre-sliced / fresh plates keep Slice enabled so clicking it jumps straight
+  // to Preview rather than blocking with a disabled state.
+  QTRY_VERIFY_WITH_TIMEOUT(!sliceIface->state().disabled, 5000);
+  backend_->requestSelectTab(prepare);
+  QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentPage").toInt(), prepare, 3000);
+  sliceIface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+  QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentPage").toInt(),
+                            backend_->property("tpPreview").toInt(), 3000);
+  QTRY_VERIFY_WITH_TIMEOUT(legend->isVisible(), 3000);
 
   // Trigger Export via both accessibility pressAction and keyboard Space activation.
   if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
@@ -19967,10 +20696,14 @@ void QmlInteractiveUiTests::uiAuditFixesBehavioralRegressions()
   QVERIFY(editor->addPrimitiveToPlate(0));
   QTRY_COMPARE(editor->objectCount(), 1);
   editor->selectObject(0);
+  QObject *alignSubmenu = prepMenus->findChild<QObject *>(QStringLiteral("alignDistributeSubmenu"));
   QObject *alignAction = prepMenus->findChild<QObject *>(QStringLiteral("alignXMinAction"));
   QObject *alignParentAction = prepMenus->findChild<QObject *>(QStringLiteral("alignToParentXAction"));
   QObject *distAction = prepMenus->findChild<QObject *>(QStringLiteral("distributeXAction"));
-  QVERIFY(alignAction && alignParentAction && distAction);
+  QObject *invalidateCutAction = prepMenus->findChild<QObject *>(QStringLiteral("invalidateCutInfoAction"));
+  QVERIFY(alignSubmenu && alignAction && alignParentAction && distAction && invalidateCutAction);
+  QTRY_COMPARE(invalidateCutAction->property("visible").toBool(), false);
+  QTRY_COMPARE(alignSubmenu->property("enabled").toBool(), true);
   QTRY_COMPARE(alignAction->property("enabled").toBool(), false);
   QTRY_COMPARE(alignParentAction->property("enabled").toBool(), true);
   QTRY_COMPARE(distAction->property("enabled").toBool(), false);
@@ -20173,6 +20906,122 @@ void QmlInteractiveUiTests::uiAuditFixesBehavioralRegressions()
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+}
+
+void QmlInteractiveUiTests::transferDialogsFollowActiveTask()
+{
+  QmlScriptErrorCapture errors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto closeWindow = qScopeGuard([&] { releaseMainWindow(window); });
+  auto *downloads = qobject_cast<ModelDownloadService *>(backend_->modelDownloadService());
+  auto *monitor = qobject_cast<MonitorViewModel *>(backend_->monitorViewModel());
+  QVERIFY(downloads && monitor);
+  GenericKlipperStub server;
+  QVERIFY(server.start());
+  QTcpServer held;
+  QVERIFY(held.listen(QHostAddress::LocalHost));
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const auto oldRoot = downloads->downloadRoot();
+  const auto restore = qScopeGuard([&] {
+    downloads->cancel("slow");
+    downloads->forgetDownload("quick");
+    downloads->setDownloadRoot(oldRoot);
+  });
+  downloads->setDownloadRoot(dir.path());
+  downloads->startDownload(QStringLiteral("http://127.0.0.1:%1/server/info").arg(server.port()),
+                           "ui", "part", "quick", "stl", "first");
+  QTRY_VERIFY(!downloads->busy());
+  QCOMPARE(downloads->progressPercent(), 100);
+  auto *cloud = window->findChild<QObject *>("cloudDownloadDialog");
+  QVERIFY(cloud && cloud->property("visible").toBool());
+  downloads->startDownload(QStringLiteral("http://127.0.0.1:%1/file").arg(held.serverPort()),
+                           "ui", "part", "slow", "stl", "second");
+  QTRY_VERIFY(held.hasPendingConnections());
+  QTest::qWait(500); // exceed the first download's 400 ms auto-close delay
+  QVERIFY(cloud->property("visible").toBool());
+  auto *cancel = cloud->findChild<QQuickItem *>("cancelCloudDownload");
+  QVERIFY(cancel && clickItemCenter(window, cancel));
+  QTRY_VERIFY(!downloads->busy());
+  QTRY_VERIFY(cloud->property("lastCanceled").toBool());
+  QVERIFY(QMetaObject::invokeMethod(cloud, "close"));
+  QTRY_VERIFY(!cloud->property("visible").toBool());
+
+  server.holdUpload = true;
+  monitor->setSearchText({});
+  QVERIFY(monitor->addManualDevice("TransferDialog", "127.0.0.1", {}, server.port()));
+  monitor->setSearchText("TransferDialog");
+  const auto removeDevice = qScopeGuard([&] {
+    monitor->removeLanDevice(0);
+    monitor->setSearchText({});
+  });
+  monitor->selectDevice(0);
+  QTRY_VERIFY(monitor->selectedDeviceOnline());
+  auto *send = window->findChild<QObject *>("printDialogHarness");
+  QVERIFY(send);
+  QTemporaryFile file(dir.filePath("job-XXXXXX.gcode"));
+  QVERIFY(file.open());
+  file.write("G28\n");
+  file.close();
+  monitor->startPrint(0, file.fileName());
+  QTRY_COMPARE(server.uploadHits, 1);
+  QVERIFY(backend_->printSendUploadActive());
+  QVERIFY(QMetaObject::invokeMethod(send, "open"));
+  QTRY_COMPARE(send->property("sendState").toInt(), 1);
+  auto *stop = send->findChild<QQuickItem *>("cancelPrintUpload");
+  QTRY_VERIFY(stop && stop->isVisible());
+  pumpWindow(window);
+  QVERIFY(clickItemCenter(window, stop));
+  QTRY_VERIFY(!backend_->printSendUploadActive());
+  QCOMPARE(send->property("sendState").toInt(), 0);
+  QVERIFY(!send->property("sendFailed").toBool());
+  QCOMPARE(server.startHits, 0);
+  QVERIFY(QMetaObject::invokeMethod(send, "close"));
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join('\n')));
+}
+
+void QmlInteractiveUiTests::fleetRowsRefreshOnSameSizePageChange()
+{
+  QmlScriptErrorCapture errors;
+  MultiMachineViewModel fleet;
+  for (int i = 0; i < 20; ++i) {
+    MultiMachineViewModel::MachineEntry machine{};
+    machine.name = QStringLiteral("Device %1").arg(i);
+    machine.ip = QStringLiteral("192.0.2.%1").arg(i + 1);
+    fleet.m_machineEntries.append(machine);
+    MultiMachineViewModel::CloudTaskEntry task{};
+    task.projectName = QStringLiteral("Job %1").arg(i);
+    fleet.m_cloudTasks.append(task);
+  }
+  QQuickWindow window;
+  window.resize(1280, 800);
+  QQmlComponent component(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/pages/MultiMachinePage.qml")));
+  std::unique_ptr<QObject> page(component.createWithInitialProperties({
+      {"multiMachineVm", QVariant::fromValue<QObject *>(&fleet)}}));
+  auto *item = qobject_cast<QQuickItem *>(page.get());
+  QVERIFY2(item, qPrintable(component.errorString()));
+  item->setParentItem(window.contentItem());
+  item->setSize(window.size());
+  window.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&window));
+  QList<QQuickItem *> items;
+  collectItems(item, items);
+  QPointer<QQuickItem> device, cloud;
+  for (auto *row : items) {
+    if (row->property("_name").toString() == "Device 0") device = row;
+    if (row->property("_projectName").toString() == "Job 0") cloud = row;
+  }
+  QVERIFY(device && cloud);
+  fleet.setCurrentPage(1);
+  fleet.setCloudCurrentPage(1);
+  QTRY_VERIFY(device && device->property("_name").toString() == "Device 10");
+  QTRY_VERIFY(cloud && cloud->property("_projectName").toString() == "Job 10");
+  fleet.pauseCloudTask(0);
+  QTRY_VERIFY(cloud->property("_isPaused").toBool());
+  fleet.setMachineName(0, "Renamed");
+  QTRY_COMPARE(device->property("_name").toString(), QStringLiteral("Renamed"));
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join('\n')));
 }
 
 #include "QmlInteractiveUiTests.moc"

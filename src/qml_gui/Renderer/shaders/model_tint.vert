@@ -38,7 +38,7 @@ layout(std140, binding = 2) uniform TintBlock
 };
 
 layout(location = 0) out vec4 vColor;    // unused by the tint frag
-layout(location = 1) out vec3 vWorldPos; // unused by the tint frag
+layout(location = 1) centroid out vec3 vWorldPos; // unused by the tint frag
 layout(location = 2) out vec4 vTint;
 
 out gl_PerVertex

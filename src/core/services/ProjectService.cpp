@@ -36,6 +36,7 @@
 #include <QTemporaryFile>
 #include <QDataStream>
 #include <QImage>
+#include <QCache>
 #include <QPainter>
 #include <QBuffer>
 #include <QThread>
@@ -766,13 +767,22 @@ QString ProjectService::plateThumbnailBase64(int plateIndex) const
   if (!p || !p->hasThumbnail()) return {};  // empty -- no fake placeholder
   const QImage img = p->thumbnail();
   if (img.isNull()) return {};
+  // Rail and preview bindings often request the same PNG several times
+  // per frame. The image key follows the pixels across plate reorders and
+  // changes on mutation. Keep only bounded, encoded values on this thread.
+  static thread_local QCache<qint64, QString> encoded(4 * 1024 * 1024);
+  const auto key = img.cacheKey();
+  if (const auto *cached = encoded.object(key))
+    return *cached;
   QByteArray ba;
   QBuffer buf(&ba);
   buf.open(QIODevice::WriteOnly);
   // Phase 98 REVIEW W-1: guard the encode return so a failed PNG save returns
   // empty (no fake/broken base64 placeholder) -- honors the phase contract.
   if (!img.save(&buf, "PNG")) return {};
-  return QString::fromLatin1(ba.toBase64());
+  const QString payload = QString::fromLatin1(ba.toBase64());
+  encoded.insert(key, new QString(payload), payload.size() * sizeof(QChar));
+  return payload;
 }
 
 QImage ProjectService::plateThumbnailImage(int plateIndex) const

@@ -82,6 +82,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
       RhiViewport::assembleHiddenPairsFromKeys(viewport->m_assembleHiddenVolumeKeys);
   if (nextAssembleHiddenPairs != m_assembleHiddenPairs) {
     m_assembleHiddenPairs = nextAssembleHiddenPairs;
+    m_groundShadowDirty = true;
     m_instancedModelFrameDirty = true;
   }
   m_explosionRatio = viewport->m_explosionRatio;
@@ -269,6 +270,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     if (displayChanged && sceneSnap && !m_paintScene)
       m_prepareScene.setInstancePlates(sceneSnap->instancePlates);
     if (sceneSnap && incomingXformRev != m_syncedSceneTransformRevision) {
+      m_groundShadowDirty = true;
       m_syncedSceneTransformRevision = incomingXformRev;
       m_prepareScene.setInstanceTransforms(sceneSnap->extractWorldTransforms());
       m_instancedModelFrameDirty = true;
@@ -347,7 +349,10 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   const float aspect = pixelSize.height() > 0
       ? float(std::max(1, pixelSize.width())) / float(std::max(1, pixelSize.height()))
       : 1.0f;
-  m_cameraMvp = viewport->cameraMvp(aspect);
+  const QMatrix4x4 nextMvp = viewport->cameraMvp(aspect);
+  if (nextMvp != m_cameraMvp)
+    m_prepareScene.markDirty(PrepareSceneData::DirtyCameraUniform | PrepareSceneData::DirtyNavigator);
+  m_cameraMvp = nextMvp;
   // v5.15 (MODELLIT): raw world->eye matrix for the gouraud lighting in
   // model_lit.vert (no clip-space correction — lighting is view-relative).
   m_cameraView = viewport->m_camera.viewMatrix();

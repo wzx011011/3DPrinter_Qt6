@@ -44,6 +44,7 @@ Vibe3DViewModel::Vibe3DViewModel(ProjectService *p, EditorViewModel *e, SliceSer
   connect(p, &ProjectService::loadingChanged, this, invalidate);
   connect(e, &EditorViewModel::busyStateChanged, this, invalidate);
   connect(s, &SliceService::slicingChanged, this, invalidate);
+  connect(s, &SliceService::sliceAdopted, this, invalidate);
 }
 
 void Vibe3DViewModel::configure(NativeAiAgentRuntime::Config cfg)
@@ -256,7 +257,7 @@ void Vibe3DViewModel::close()
 
 bool Vibe3DViewModel::editableSelection() const
 {
-  return sourceObject_ >= 0 && !slice_->slicing() && !project_->loading()
+  return sourceObject_ >= 0 && !slice_->blocksEditing() && !project_->loading()
       && !editor_->importing() && !editor_->arranging() && !editor_->exporting()
       && editor_->selectedObjectCount() == 1 && editor_->selectedSourceObjectIndex() == sourceObject_
       && editor_->selectedVolumeIndex() == sourceVolume_

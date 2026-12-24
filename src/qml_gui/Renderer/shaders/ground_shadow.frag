@@ -4,23 +4,24 @@
 // Tight, rich contact ambient occlusion where models touch the bed (height ~ 0),
 // transitioning smoothly to a soft diffused penumbra for elevated geometry.
 
-layout(location = 0) in vec2 vUv;
+layout(location = 0) in vec3 vUvTexel;
 layout(location = 0) out vec4 fragColor;
 
 layout(binding = 1) uniform sampler2D shadowMap;
 
 void main()
 {
+  vec2 vUv = vUvTexel.xy;
   // Smooth border fade near shadow frustum edges so no quad seam ever appears.
-  float edgeX = smoothstep(0.0, 0.04, vUv.x) * smoothstep(1.0, 0.96, vUv.x);
-  float edgeY = smoothstep(0.0, 0.04, vUv.y) * smoothstep(1.0, 0.96, vUv.y);
+  float edgeX = smoothstep(0.0, 0.04, vUv.x) * (1.0 - smoothstep(0.96, 1.0, vUv.x));
+  float edgeY = smoothstep(0.0, 0.04, vUv.y) * (1.0 - smoothstep(0.96, 1.0, vUv.y));
   float borderMask = edgeX * edgeY;
   if (borderMask <= 0.001) {
     fragColor = vec4(0.0, 0.0, 0.0, 0.0);
     return;
   }
 
-  vec2 texel = vec2(1.0 / 512.0, 1.0 / 512.0);
+  vec2 texel = vec2(vUvTexel.z);
 
   // Estimate nearest caster elevation in a compact neighborhood for contact hardening.
   vec4 c0 = texture(shadowMap, vUv);
@@ -32,7 +33,7 @@ void main()
   probeOffsets[2] = vec2( 2.0,  2.0);
   probeOffsets[3] = vec2(-2.0,  2.0);
   for (int i = 0; i < 4; ++i) {
-    vec4 s = texture(shadowMap, clamp(vUv + probeOffsets[i] * texel, vec2(0.002), vec2(0.998)));
+    vec4 s = texture(shadowMap, clamp(vUv + probeOffsets[i] * texel, texel, 1.0 - texel));
     if (s.r > 0.35)
       minH = min(minH, s.g);
   }
@@ -58,7 +59,7 @@ void main()
 
   float occSum = c0.r;
   for (int i = 0; i < 12; ++i) {
-    vec2 suv = clamp(vUv + taps[i] * texel * radiusPx, vec2(0.002), vec2(0.998));
+    vec2 suv = clamp(vUv + taps[i] * texel * radiusPx, texel, 1.0 - texel);
     occSum += texture(shadowMap, suv).r;
   }
   float occ = occSum / 13.0;

@@ -1450,6 +1450,7 @@ bool ProjectService::loadProjectGuarded(const QString &filePath, bool recovery,
     const auto progress = [receiver, cancelFlag, current](int percent, const QString &stage) {
       if (!current() || cancelFlag->load())
         return;
+      percent = qBound(receiver->loadProgress_, percent, 99);
       if (receiver->loadProgress_ != percent) {
         receiver->loadProgress_ = percent;
         emit receiver->loadProgressChanged();
@@ -1460,8 +1461,10 @@ bool ProjectService::loadProjectGuarded(const QString &filePath, bool recovery,
     connect(watcher, &QFutureWatcherBase::started, this,
             [progress] { progress(10, QObject::tr("读取项目")); }, Qt::QueuedConnection);
     connect(watcher, &QFutureWatcherBase::progressValueChanged, this, [progress](int value) {
-      if (value > 0)
-        progress((value - 1) % stageSpan, importStageToText((value - 1) / stageSpan));
+      if (value > 0) {
+        const int stage = (value - 1) / stageSpan;
+        progress(archiveReadProgress(stage, (value - 1) % stageSpan), importStageToText(stage));
+      }
     }, Qt::QueuedConnection);
 
     // Queued slots run after the watcher's event returns. Synchronous signal

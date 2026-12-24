@@ -152,6 +152,14 @@ CxDialog {
         }
     }
 
+    Connections {
+        target: typeof Backend !== "undefined" && Backend ? Backend.editorViewModel : null
+        function onSliceReadinessChanged() {
+            if (root.visible && Backend.editorViewModel.canExportGCode && root.saveError.length > 0)
+                root.saveError = ""
+        }
+    }
+
     contentItem: ScrollView {
         clip: true
         contentWidth: availableWidth
@@ -233,6 +241,39 @@ CxDialog {
                 font.pixelSize: Theme.fontSizeSM
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
+            }
+
+            RowLayout {
+                id: unslicedQuickRow
+                readonly property var editorVm: typeof Backend !== "undefined" && Backend ? Backend.editorViewModel : null
+                readonly property bool needsSlice: !!editorVm && !editorVm.canExportGCode && editorVm.modelCount > 0
+                readonly property bool slicingNow: !!editorVm && editorVm.isSlicing()
+                visible: needsSlice
+                Layout.fillWidth: true
+                spacing: Theme.spacingSM
+
+                Text {
+                    Layout.fillWidth: true
+                    text: unslicedQuickRow.slicingNow
+                          ? qsTr("正在切片，完成后即可直接上传…")
+                          : qsTr("当前盘尚未切片，可直接在此触发切片。")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSizeXS
+                    wrapMode: Text.WordWrap
+                }
+
+                CxButton {
+                    objectName: "sendToHostSliceNowButton"
+                    visible: !unslicedQuickRow.slicingNow
+                    enabled: !!unslicedQuickRow.editorVm && unslicedQuickRow.editorVm.canRequestSlice
+                    text: qsTr("立即切片")
+                    compact: true
+                    cxStyle: CxButton.Style.Secondary
+                    onClicked: {
+                        if (unslicedQuickRow.editorVm)
+                            unslicedQuickRow.editorVm.requestSlice()
+                    }
+                }
             }
         }
     }

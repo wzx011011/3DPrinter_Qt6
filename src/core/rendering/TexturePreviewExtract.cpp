@@ -28,8 +28,7 @@ void PrepareSceneData::attachTexturePreviewPayload(
     return;
   m_texturePreviewPayload = payload;
   m_texturePreviewRevision = revision;
-  m_texturePreviewExtractedRevision = 0; // force re-extraction
-  extractTexturePreviewSurface();
+  extractTexturePreviewSurface(true);
   markDirty(DirtyGpu);
 }
 
@@ -40,11 +39,12 @@ void PrepareSceneData::setTexturePreviewSurface(int mode, const QVector<float> &
   if (m_texturePreviewMode == normalizedMode && m_texturePreviewUniforms == uniforms &&
       m_texturePreviewObject == objectIndex && m_texturePreviewVolume == volumeIndex)
     return;
+  const bool geometryChanged = normalizedMode != m_texturePreviewMode;
   m_texturePreviewMode = normalizedMode;
   m_texturePreviewUniforms = uniforms;
   m_texturePreviewObject = objectIndex;
   m_texturePreviewVolume = volumeIndex;
-  extractTexturePreviewSurface();
+  extractTexturePreviewSurface(geometryChanged);
   markDirty(DirtyGpu);
 }
 
@@ -75,7 +75,7 @@ void extractTexturePreviewVertices(
                        payload.worldGl[8], payload.worldGl[9], payload.worldGl[10], payload.worldGl[11],
                        payload.worldGl[12], payload.worldGl[13], payload.worldGl[14], payload.worldGl[15]);
   const float *corners = payload.triangles.constData();
-  const uint8_t *painted = payload.paintedPerTriangle.isEmpty()
+  const uint8_t *painted = payload.paintedPerTriangle.size() < triCount
                                ? nullptr
                                : payload.paintedPerTriangle.constData();
   const bool hasCornerUv = payload.cornerUv.size() == payload.triangles.size() / 3 * 2;
@@ -102,43 +102,28 @@ void extractTexturePreviewVertices(
 }
 } // namespace
 
-// Compose vertices + uniform block from the current mode/payload/uniforms.
-// Guarded by the payload revision + a signature of the light knobs, so a
-// steady frame costs nothing (mirrors the diff-guarded bed rebuilds).
-void PrepareSceneData::extractTexturePreviewSurface()
+// Both setters already compare their inputs. Track payload/mode changes
+// separately so a knob edit updates only the small uniform block.
+void PrepareSceneData::extractTexturePreviewSurface(bool geometryChanged)
 {
+  ++m_texturePreviewExtractedRevision;
+  if (geometryChanged)
+    ++m_texturePreviewGeometryGeneration;
   const bool active = m_texturePreviewMode != 0 &&
                       m_texturePreviewMode != int(OWzx::TexturePreviewMode::PaintMask) &&
                       m_texturePreviewPayload && !m_texturePreviewPayload->isEmpty();
-  quint64 signature = quint64(m_texturePreviewMode) << 32;
-  signature ^= quint64(m_texturePreviewObject) * 0x9E3779B97F4A7C15ull;
-  signature ^= quint64(m_texturePreviewVolume) << 8;
-  for (float u : m_texturePreviewUniforms) {
-    quint32 bits;
-    memcpy(&bits, &u, sizeof(bits));
-    signature = signature * 1099511628211ull ^ bits;
-  }
-  if (active) {
-    // Fold the payload identity into the signature so a republished payload
-    // (new preview, same revision chain) re-extracts.
-    signature ^= reinterpret_cast<quintptr>(m_texturePreviewPayload.get());
-    signature ^= m_texturePreviewRevision * 0xC2B2AE3D27D4EB4Full;
-  }
-  if (signature == m_texturePreviewExtractedRevision)
-    return;
-  m_texturePreviewExtractedRevision = signature;
-  m_texturePreviewVertices.clear();
-
   if (!active) {
     // Off / PaintMask / cleared / payload-void: the pass draws zero vertices
     // and a zeroed uniform block (the "no active preview" contract).
+    m_texturePreviewVertices.clear();
     m_texturePreviewUniformBlock = TexturePreviewUniformBlock{};
     m_texturePaletteBlock = TexturePaletteBlock{};
     return;
   }
 
   const auto &payload = *m_texturePreviewPayload;
-  extractTexturePreviewVertices(payload, m_texturePreviewMode, m_texturePreviewVertices);
+  if (geometryChanged)
+    extractTexturePreviewVertices(payload, m_texturePreviewMode, m_texturePreviewVertices);
 
   // Uniform block. The payload's patch frame + the volume's world origin are
   // already in the GL frame the vertices were carried into; the layer knobs

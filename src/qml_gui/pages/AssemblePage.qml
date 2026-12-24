@@ -571,12 +571,20 @@ Item {
             anchors.centerIn: parent
             spacing: 4
 
+            function assembleGizmoTip(label, mode) {
+                const avail = !!root.editorVm && ((root.gizmoMask & (1 << mode)) !== 0)
+                if (avail)
+                    return label
+                const reason = root.editorVm ? root.editorVm.gizmoStatusText(mode) : ""
+                return reason.length > 0 ? (label + " - " + reason) : label
+            }
+
             CxIconButton {
                 cxStyle: CxIconButton.Style.Ghost
                 buttonSize: 36
                 iconSize: 24
                 iconSource: "qrc:/qml/assets/icons/toolbar_move.svg"
-                toolTipText: qsTr("移动")
+                toolTipText: stripRow.assembleGizmoTip(qsTr("移动"), GLViewport.GizmoMove)
                 selected: !(root.editorVm && root.editorVm.assemblyMeasureGizmoActive)
                           && root.assembleTransformMode === GLViewport.GizmoMove
                 enabled: root.editorVm
@@ -588,7 +596,7 @@ Item {
                 buttonSize: 36
                 iconSize: 24
                 iconSource: "qrc:/qml/assets/icons/toolbar_rotate.svg"
-                toolTipText: qsTr("旋转")
+                toolTipText: stripRow.assembleGizmoTip(qsTr("旋转"), GLViewport.GizmoRotate)
                 selected: !(root.editorVm && root.editorVm.assemblyMeasureGizmoActive)
                           && root.assembleTransformMode === GLViewport.GizmoRotate
                 enabled: root.editorVm
@@ -601,7 +609,7 @@ Item {
                 iconSize: 24
                 objectName: "assemblyMeasureButton"
                 iconSource: "qrc:/qml/assets/icons/toolbar_measure.svg"
-                toolTipText: qsTr("测量")
+                toolTipText: stripRow.assembleGizmoTip(qsTr("测量"), GLViewport.GizmoMeasure)
                 selected: root.effectiveGizmoMode === GLViewport.GizmoMeasure
                 enabled: (root.gizmoMask & (1 << GLViewport.GizmoMeasure)) !== 0
                 onClicked: root.setAssembleGizmoIfAvailable(GLViewport.GizmoMeasure)
@@ -612,7 +620,7 @@ Item {
                 buttonSize: 36
                 iconSize: 24
                 iconSource: "qrc:/qml/assets/icons/toolbar_double_directional_arrow.svg"
-                toolTipText: qsTr("装配测量")
+                toolTipText: stripRow.assembleGizmoTip(qsTr("装配测量"), GLViewport.GizmoAssemblyMeasure)
                 selected: root.effectiveGizmoMode === GLViewport.GizmoAssemblyMeasure
                 enabled: (root.gizmoMask & (1 << GLViewport.GizmoAssemblyMeasure)) !== 0
                 onClicked: root.toggleAssemblyMeasure()
@@ -623,7 +631,7 @@ Item {
                 buttonSize: 36
                 iconSize: 24
                 iconSource: "qrc:/qml/assets/icons/toolbar_mmu_segmentation.svg"
-                toolTipText: qsTr("多色涂装")
+                toolTipText: stripRow.assembleGizmoTip(qsTr("多色涂装"), GLViewport.GizmoMmuSegmentation)
                 selected: root.effectiveGizmoMode === GLViewport.GizmoMmuSegmentation
                 enabled: (root.gizmoMask & (1 << GLViewport.GizmoMmuSegmentation)) !== 0
                 onClicked: root.setAssembleGizmoIfAvailable(GLViewport.GizmoMmuSegmentation)

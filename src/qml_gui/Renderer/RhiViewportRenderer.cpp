@@ -200,8 +200,10 @@ void RhiViewportRenderer::initialize(QRhiCommandBuffer *cb)
   // 5M-sphere scene. The wipe is only CORRECT when the render pass actually
   // changed (a real swapchain rebuild — exactly what the descriptor compare
   // above already detects), so gate it on that.
+  const int samples = renderTarget() ? renderTarget()->sampleCount() : 0;
   const bool renderPassChanged = m_renderPassDescriptor != nullptr
-      && currentRenderPass != m_renderPassDescriptor;
+      && (currentRenderPass != m_renderPassDescriptor || samples != m_renderSamples);
+  m_renderSamples = samples;
   if (renderPassChanged)
   {
     // QRhi graphics pipelines are render-pass compatible objects. A swapchain
@@ -290,15 +292,15 @@ quint32 RhiViewportRenderer::uploadPendingChannels(QRhiResourceUpdateBatch *upda
   frame.pendingChannels = channels;
 
   quint32 handled = 0;
-  for (const std::unique_ptr<OWzx::IRenderPass> &pass : m_passes) {
-    if (pass)
-      handled |= pass->prepare(frame, updates);
-  }
-
   // Camera uniform must be recorded before beginPass on the shared pre-pass batch.
   if ((channels & PrepareSceneData::DirtyCameraUniform)
       && uploadCameraUniform(updates)) {
     handled |= PrepareSceneData::DirtyCameraUniform;
+  }
+
+  for (const std::unique_ptr<OWzx::IRenderPass> &pass : m_passes) {
+    if (pass)
+      handled |= pass->prepare(frame, updates);
   }
 
   return handled;
@@ -329,6 +331,9 @@ void RhiViewportRenderer::render(QRhiCommandBuffer *cb)
 
   // Single upload-channel dispatch rule.
   QRhiResourceUpdateBatch *updates = nullptr;
+  // Same-aspect resizes and DPR changes leave the projection unchanged.
+  if (m_cameraPixelSize != renderTarget()->pixelSize())
+    m_prepareScene.markDirty(PrepareSceneData::DirtyCameraUniform | PrepareSceneData::DirtyNavigator);
   const quint32 dirtyFlags = m_prepareScene.peekDirtyFlags();
   if ((dirtyFlags & (PrepareSceneData::DirtyMesh
                      | PrepareSceneData::DirtyPlate
@@ -1314,17 +1319,19 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates)
   std::memset(unclipped.overhangParams, 0, sizeof(unclipped.overhangParams));
 
   // P15.8 (BOLDGRID) v2: bold-line params ride the camera gate — a viewport
-  // resize always changes the projection, so the pixel size stays fresh with
+  // resize explicitly re-arms this channel even at constant aspect with
   // the same dirty channel. Values mirror upstream render_grid: width
   // uniform 0.25 clamps to the 1px core, aa_radius 0.5
   // (PartPlate.cpp:1045, dashed_thick_lines.gs).
   if (ensureBuffer(m_boldLineParamBuffer, 256, m_boldLineParamBufferBytes,
                    QRhiBuffer::UniformBuffer)) {
-    const float boldParams[4] = {
+    m_cameraPixelSize = renderTarget()->pixelSize();
+    const float boldParams[8] = {
         float(renderTarget()->pixelSize().width()),
         float(renderTarget()->pixelSize().height()),
         1.0f,  // core width (px)
         0.5f,  // aa radius (px)
+        rhi()->isClipDepthZeroToOne() ? 0.0f : -1.0f, 0, 0, 0,
     };
     updates->updateDynamicBuffer(m_boldLineParamBuffer.get(), 0,
                                  sizeof(boldParams), boldParams);

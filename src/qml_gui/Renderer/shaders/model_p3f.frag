@@ -6,7 +6,7 @@
 // rhi_viewport fill draw cannot address volume-local vertices.
 
 layout(location = 0) in vec4 vColor;
-layout(location = 1) in vec3 vWorldPos; // unused here
+layout(location = 1) centroid in vec3 vWorldPos; // unused here
 
 layout(location = 0) out vec4 fragColor;
 

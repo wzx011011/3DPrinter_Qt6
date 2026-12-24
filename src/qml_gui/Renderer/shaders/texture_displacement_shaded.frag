@@ -1,4 +1,6 @@
 #version 440
+#extension GL_GOOGLE_include_directive : require
+#include "scene_lighting.glsl"
 
 // B5-B: texture-displacement SHADED preview, fragment stage. Port of upstream
 // resources/shaders/140/texture_displacement_shaded.fs, term for term where
@@ -27,7 +29,7 @@
 
 #define INTENSITY_CORRECTION 0.6
 #define PARALLAX_STEPS 24
-#define H_AT(uv) textureLod(heightTex, uv, 0.0).r
+#define H_AT(uv) textureLod(heightTex, uv, heightLod).r
 
 const vec3 LIGHT_TOP_DIR = vec3(-0.4574957, 0.4574957, 0.7624929);
 #define LIGHT_TOP_DIFFUSE    (0.8 * INTENSITY_CORRECTION)
@@ -68,7 +70,7 @@ layout(std140, binding = 3) uniform PaletteBlock
 {
   vec4 palette[64];
   float palette_count;
-  vec3 palette_pad;
+  float pad0, pad1, pad2;
 };
 
 layout(binding = 4) uniform sampler2D colorTex;
@@ -102,10 +104,10 @@ int nearestPaletteEntry(vec3 rgb)
   return best;
 }
 
-layout(location = 0) in vec3 vWorldPos;
-layout(location = 1) in vec3 vEyePos;
-layout(location = 2) in float vWeight;
-layout(location = 3) in vec2 vVertexUv;
+layout(location = 0) centroid in vec3 vWorldPos;
+layout(location = 1) centroid in vec3 vEyePos;
+layout(location = 2) centroid in float vWeight;
+layout(location = 3) centroid in vec2 vVertexUv;
 
 layout(location = 0) out vec4 fragColor;
 
@@ -201,7 +203,10 @@ vec2 projectUv(vec3 p, vec3 n)
 
 void main()
 {
-  vec3 triangleNormal = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
+  vec3 eyeView = eyeViewDirection(mvp, vEyePos);
+  // The camera view is rigid, so its transpose rotates the ray back to world space.
+  vec3 viewDir = eyeView * mat3(view);
+  vec3 triangleNormal = visibleSurfaceNormal(vWorldPos, viewDir);
   vec3 texPos = vWorldPos - texAnchorData.xyz;
 
   vec2 uv = vec2(0.0);
@@ -234,9 +239,14 @@ void main()
     vec2 unitsPerMm;
     projectionAxes(texPos, triangleNormal, t, b, unitsPerMm);
     float amp = (invert > 0.5 ? -1.0 : 1.0) * depthMm * clamp(vWeight, 0.0, 1.0);
-    vec3 viewDir = normalize(-vEyePos); // eye position is the view origin
     float vDotN = dot(viewDir, triangleNormal);
     vec2 baseUv = projectUv(texPos, triangleNormal);
+
+    // Freeze the footprint before the non-uniform march. At grazing
+    // angles sampling level zero here aliases even if the final normal is filtered.
+    vec2 dx = dFdx(baseUv) * miscData.xy;
+    vec2 dy = dFdy(baseUv) * miscData.xy;
+    float heightLod = 0.5 * log2(max(1.0, max(dot(dx, dx), dot(dy, dy))));
 
     // The displaced preview already carries the bake's relief, so the march
     // only sweeps the shading shell around it (see the header delta note).
@@ -263,10 +273,10 @@ void main()
         prevGap = gap;
       }
     }
-    float hL = texture(heightTex, uv - vec2(heightTexel.x, 0.0)).r;
-    float hR = texture(heightTex, uv + vec2(heightTexel.x, 0.0)).r;
-    float hD = texture(heightTex, uv - vec2(0.0, heightTexel.y)).r;
-    float hU = texture(heightTex, uv + vec2(0.0, heightTexel.y)).r;
+    float hL = H_AT(uv - vec2(heightTexel.x, 0.0));
+    float hR = H_AT(uv + vec2(heightTexel.x, 0.0));
+    float hD = H_AT(uv - vec2(0.0, heightTexel.y));
+    float hU = H_AT(uv + vec2(0.0, heightTexel.y));
     vec2 dhDuv = vec2((hR - hL) / (2.0 * heightTexel.x), (hU - hD) / (2.0 * heightTexel.y));
     float invTiling = (heightParams.y > 1e-6) ? (1.0 / heightParams.y) : 1.0;
     float amplitude = (invert > 0.5 ? -1.0 : 1.0) * depthMm * invTiling * clamp(vWeight, 0.0, 1.0);
@@ -283,7 +293,7 @@ void main()
   float NdotL = max(dot(eyeNormal, LIGHT_TOP_DIR), 0.0);
   vec2 intensity = vec2(0.0);
   intensity.x = INTENSITY_AMBIENT + NdotL * LIGHT_TOP_DIFFUSE;
-  intensity.y = LIGHT_TOP_SPECULAR * pow(max(dot(-normalize(vEyePos), reflect(-LIGHT_TOP_DIR, eyeNormal)), 0.0), LIGHT_TOP_SHININESS);
+  intensity.y = LIGHT_TOP_SPECULAR * pow(max(dot(eyeView, reflect(-LIGHT_TOP_DIR, eyeNormal)), 0.0), LIGHT_TOP_SHININESS);
   NdotL = max(dot(eyeNormal, LIGHT_FRONT_DIR), 0.0);
   intensity.x += NdotL * LIGHT_FRONT_DIFFUSE;
 

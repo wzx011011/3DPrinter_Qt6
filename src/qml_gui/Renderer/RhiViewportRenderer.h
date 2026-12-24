@@ -776,19 +776,14 @@ private:
   quint32 m_textureDispUniformBufferBytes = 0;
   quint32 m_textureDispVertexCount = 0;
   quint64 m_textureDispPayloadRevision = 0;
-  QByteArray m_textureDispHeightUpload; // grayscale pixels, revision-tagged
-  QSize m_textureDispHeightSize;
+  quint64 m_textureDispSignature = 0;
   std::unique_ptr<QRhiTexture> m_textureDispHeightTexture;
   std::unique_ptr<QRhiSampler> m_textureDispHeightSampler;
-  bool m_textureDispHeightTextureReady = false;
   // Colour mapping (upstream palette_count > 0): a 64-entry palette UBO and
   // an RGB888 texture carrying the source colour for the shaded preview.
   std::unique_ptr<QRhiBuffer> m_textureDispPaletteBuffer;
   quint32 m_textureDispPaletteBufferBytes = 0;
   std::unique_ptr<QRhiTexture> m_textureDispColorTexture;
-  std::unique_ptr<QRhiSampler> m_textureDispColorSampler;
-  QSize m_textureDispColorSize;
-  bool m_textureDispColorReady = false;
   bool m_bedTypeActive = false;
   bool m_bedCaliActive = false;
   QString m_bedTypeImagesDir;
@@ -941,6 +936,7 @@ private:
   // slic3r frame). Premultiplied into the sidebar hint vertices at upload.
   QVector3D m_hintLocalRotationDegrees{0.f, 0.f, 0.f};
   int m_coordinatesType = 0;
+  int m_renderSamples = 0;
   QRhiRenderPassDescriptor *m_renderPassDescriptor = nullptr;
   // S2: m_sceneBuffersUploaded and the m_frameCount force window are retired
   // — the DirtySceneBuffers registry channel plus initialize()'s
@@ -1047,6 +1043,7 @@ private:
   qint64 m_sceneGeneration = 0;
   qint64 m_modelGeneration = 0;
   PrepareSceneData m_prepareScene;
+  QSize m_cameraPixelSize;
   QMatrix4x4 m_cameraMvp;
   QMatrix4x4 m_cameraView;      // v5.15 (MODELLIT): world->eye for gouraud lighting
   QColor m_clearColor = QColor(14, 20, 28);

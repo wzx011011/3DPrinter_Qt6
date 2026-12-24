@@ -294,21 +294,22 @@ CxDialog {
     // Upstream EVT_PRINT_JOB_CANCEL -> on_print_job_cancel -> prepare_mode
     // (SendToPrinter.cpp:1055-1085).
     function cancelSend() {
+      if (typeof Backend !== "undefined" && Backend && Backend.printSendUploadActive) {
+        if (Backend.printSendCanCancel)
+          Backend.cancelPrintSend()
+        return
+      }
       sendAnim.stop()
       sendProgress = 0
       sendState = 0
-      // U11: cancelling a real upload must actually abort it -- otherwise
-      // the job would still land on the printer after the dialog returned
-      // to prepare, and the in-flight guard would then swallow the retry.
-      if (typeof Backend !== "undefined" && Backend && Backend.printSendUploadActive)
-        Backend.cancelPrintSend()
     }
 
     onOpened: {
       // Upstream Show() -> update_storage_list / set_default /
       // update_user_machine_list / Reset (SendToPrinter.cpp:1637-1658).
-      sendState = 0
-      sendProgress = 0
+      const uploading = typeof Backend !== "undefined" && Backend && Backend.printSendUploadActive
+      sendState = uploading ? 1 : 0
+      sendProgress = uploading ? Backend.printSendUploadProgress : 0
       sendAnim.stop()
       sendFailed = false
       failedCode = ""
@@ -322,6 +323,13 @@ CxDialog {
                                  ? root.editorVm.projectName : qsTr("未命名"))
       thumbTick++
       rebuildPrinterModel()
+      // Auto-select the sole online printer on initial open when no printer
+      // was previously selected; never silently jump if a selected printer
+      // went offline (rebuildPrinterModel keeps that guard).
+      if (root.monitorVm && !root.monitorVm.selectedDeviceIp && printerEntries.length === 1) {
+        printerCombo.currentIndex = 0
+        root.monitorVm.selectDevice(printerEntries[0].filteredIndex)
+      }
       rebuildStorages()
     }
 
@@ -531,7 +539,7 @@ CxDialog {
                     contentItem: Text {
                         leftPadding: 8
                         verticalAlignment: Text.AlignVCenter
-                        text: modelData
+                        text: printerDelegate.modelData
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontSizeMD
                         elide: Text.ElideRight
@@ -779,6 +787,13 @@ CxDialog {
                             cursorShape: parent.active ? Qt.PointingHandCursor : Qt.ForbiddenCursor
                             onClicked: root.startSend()
                         }
+                        HoverHandler { id: sendWrapHover }
+                        ToolTip.visible: sendWrapHover.hovered && !active && ToolTip.text.length > 0
+                        ToolTip.delay: 400
+                        ToolTip.text: root.slicingForPrint ? qsTr("正在切片，完成后即可发送")
+                            : root.connecting ? qsTr("正在连接打印机…")
+                            : !root.printerSelected ? qsTr("请先选择一台在线打印机")
+                            : ""
                     }
                 }
             }
@@ -826,6 +841,7 @@ CxDialog {
                         Item { Layout.fillWidth: true }
                         Rectangle {
                             Layout.preferredHeight: 24
+                            visible: !Backend || !Backend.printSendUploadActive || Backend.printSendCanCancel
                             Layout.preferredWidth: cancelLabel.implicitWidth + 16
                             radius: Theme.radiusSM
                             color: cancelMa.containsMouse ? Theme.bgHover : Theme.bgSurface
@@ -839,6 +855,7 @@ CxDialog {
                             }
                             MouseArea {
                                 id: cancelMa
+                                objectName: "cancelPrintUpload"
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
@@ -980,7 +997,9 @@ CxDialog {
             root.slicingSeen = false
             root.thumbTick++
             if (gcodePath)
-                root.showStatus(qsTr("切片完成，选择打印机后发送。"), false)
+                root.showStatus(root.printerSelected
+                                ? qsTr("切片完成，点击「发送」即可开始打印。")
+                                : qsTr("切片完成，选择打印机后发送。"), false)
         }
         // FB-R7-09: deterministic failure path (replaces the old
         // stateChanged polling, which raced the completion delivery and
@@ -1037,9 +1056,10 @@ CxDialog {
                 root.failedCode = ""
                 root.failedDesc = error
                 root.failedExtra = ""
+            } else {
+                root.sendProgress = 0
+                root.sendState = 0
             }
-            // error === "" is the user-cancel path: cancelSend already
-            // returned the dialog to prepare with no failure panel.
         }
     }
 

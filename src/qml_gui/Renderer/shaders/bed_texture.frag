@@ -4,7 +4,7 @@
 // Upstream renders it blended over the plate background/grid with depth
 // writes off (PartPlate::render_logo_texture: GL_BLEND + DepthMask(FALSE)).
 
-layout(location = 0) in vec2 vUv;
+layout(location = 0) centroid in vec2 vUv;
 layout(location = 0) out vec4 fragColor;
 
 layout(binding = 1) uniform sampler2D bedTexture;
@@ -33,7 +33,7 @@ vec4 anisoSample(vec2 uv, vec2 du, vec2 dv)
   // to match — otherwise high-frequency content aligned with the major axis
   // (the printed grid on the bed photo) aliases BETWEEN taps and strobes
   // while the camera orbits, even though the minor axis is properly averaged.
-  float lod = log2(max(minorFoot, majorFoot / float(taps)));
+  float lod = log2(max(1.0, max(minorFoot, majorFoot / float(taps))));
   vec4 sum = vec4(0.0);
   for (int i = 0; i < taps; ++i) {
     float t = (float(i) + 0.5) / float(taps) - 0.5;

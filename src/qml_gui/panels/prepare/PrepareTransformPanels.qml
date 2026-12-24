@@ -686,6 +686,7 @@ Item {
         compact: true
         opacity: enabled ? 1.0 : 0.55
         enabled: !!root.editorVm && root.editorVm.canAlignSelection
+        toolTipText: enabled ? text : qsTr("选中 2 个以上对象或部件后可对齐")
         onClicked: if (root.editorVm) root.editorVm.alignSelected(axis, mode, false)
     }
     component DistributeChip: CxButton {
@@ -694,6 +695,7 @@ Item {
         compact: true
         opacity: enabled ? 1.0 : 0.55
         enabled: !!root.editorVm && root.editorVm.canDistributeSelection
+        toolTipText: enabled ? text : qsTr("选中 3 个以上对象或部件后可均匀分布")
         onClicked: if (root.editorVm) root.editorVm.distributeSelected(axis)
     }
 

@@ -1064,7 +1064,7 @@ bool EditorViewModel::addHandyModelToPlate(int plateIndex, const QString &modelI
   if (!projectService_ || plateIndex < 0 || plateIndex >= plateCount()
       || loading() || projectService_->isSaving() || m_importing || m_archiveImportActive
       || m_pendingArrange || m_exporting || m_project3mfExporting || m_gcode3mfExporting
-      || (sliceService_ && (sliceService_->slicing() || sliceService_->exportBusy())))
+      || (sliceService_ && (sliceService_->blocksEditing() || sliceService_->exportBusy())))
     return false;
 
   const SyncBusyScope busy(this, &EditorViewModel::m_importing);

@@ -42,22 +42,15 @@ void CameraStream::startStream()
 
     m_running.store(true);
     start(LowPriority);  // QThread::run 在低优先级
-    qDebug("[Camera] starting stream: %s", m_url.toUtf8().constData());
+    qDebug("[Camera] starting stream");
 }
 
 void CameraStream::stopStream()
 {
-    // X1: 协作取消——置停标志后，解码线程内的 FFmpeg 阻塞点经
-    // interrupt_callback（openStream 里挂到 AVFormatContext）立即以错误返回，
-    // wait() 在秒级内自然汇合。不再 terminate()：强杀持 FFmpeg 内部锁的线程
-    // 会撕裂解码器状态并可能死锁在下次 av_* 调用上。
-    m_running.store(false);
-    if (isRunning()) {
-        if (!wait(3000))
-            qWarning("[Camera] decode thread still running after 3s "
-                     "(interrupt callback should have aborted blocking IO)");
-    }
-    emit streamStopped();
+    // Only final destruction or a caller explicitly requesting a join waits.
+    // Never release FFmpeg state while run() may still be using it.
+    requestStop();
+    wait();
 }
 
 int CameraStream::onInterruptCallback(void *ctx)
@@ -237,10 +230,10 @@ bool CameraStream::decodeFrame()
 
 void CameraStream::run()
 {
+    if (!m_running.load()) return;
     if (!openStream()) {
         closeStream();
-        emit errorOccurred(m_error);
-        m_running.store(false);
+        if (m_running.exchange(false)) emit errorOccurred(m_error);
         return;
     }
 

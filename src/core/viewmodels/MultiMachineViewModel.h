@@ -248,5 +248,9 @@ private:
 
   void recomputePagination();
   void recomputeCloudPagination();
-  static const MachineEntry *filteredMachineAt(const QList<MachineEntry> &list, int page, int pageSize, int i);
+  int machineIndex(int row) const;
+  const MachineEntry *filteredMachineAt(int row) const;
+  void applySearchFilter();
+  friend class ViewModelSmokeTests;
+  friend class QmlInteractiveUiTests;
 };

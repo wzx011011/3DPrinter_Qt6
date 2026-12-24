@@ -464,6 +464,7 @@ endif()
         src/core/viewmodels/editor/EditorAssembleActions.cpp
         src/core/viewmodels/editor/EditorCloneActions.cpp
         src/core/viewmodels/editor/EditorPlateCoordinator.cpp
+        src/core/viewmodels/editor/AutoSliceController.cpp
         src/core/viewmodels/editor/EditorMultiNozzleSurface.cpp
         src/core/viewmodels/editor/EditorBedCollisionVolumes.cpp
         # B5-A: the EditorViewModel texture-displacement surface (PHASE-E-SIZE
@@ -546,6 +547,10 @@ endif()
         src/core/rendering/ViewportContextHit.h
         src/core/theme/ThemeTokens.h
     )
+    qt_add_resources(owzx_app_core "slice_recommendations"
+        PREFIX "/" BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources"
+        FILES resources/ai/slice_recommendations.json)
+
     if(WIN32 AND EXISTS "${CMAKE_SOURCE_DIR}/src/core/debug/CrashHandlerWin.cpp")
         target_sources(owzx_app_core PRIVATE
             src/core/debug/CrashHandlerWin.cpp
@@ -703,6 +708,7 @@ endif()
         src/core/ai/AiSystemPrompt.cpp
         src/core/viewmodels/AiViewModel.h
         src/core/viewmodels/AiViewModel.cpp
+        src/core/viewmodels/AiReferenceImages.cpp
         src/core/viewmodels/SliceDoctorViewModel.h
         src/core/viewmodels/SliceDoctorViewModel.cpp
         # 切片医生 (pre-slice health check + post-slice G-code audit +

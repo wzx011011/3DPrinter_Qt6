@@ -87,6 +87,16 @@ using namespace OWzx::ProjectInternal;
 namespace OWzx::ProjectInternal
 {
 
+  // Plater::load_files assigns 70% to reading. Each 3MF stage starts a
+  // fresh local counter, so a completed early stage is not a finished load.
+  int archiveReadProgress(int stage, int percent)
+  {
+    constexpr int base[] = {5, 10, 30, 50, 60, 70, 80, 85, 90, 92, 95, 98, 99, 100};
+    stage = qBound(0, stage, int(std::size(base)) - 2);
+    const int within = qBound(0, percent, 100) * (base[stage + 1] - base[stage]);
+    return (100 * base[stage] + within) * 7 / 1000;
+  }
+
   QString importStageToText(int stage)
   {
     switch (stage)

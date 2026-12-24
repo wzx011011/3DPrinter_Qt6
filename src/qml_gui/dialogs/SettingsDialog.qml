@@ -532,7 +532,9 @@ ApplicationWindow {
                         bareBorder: true
                         iconSource: "qrc:/qml/assets/icons/orca_undo.svg"
                         enabled: root.tierDirty
-                        toolTipText: qsTr("点击以将所有设置还原到最后一次保存的版本。")
+                        toolTipText: root.tierDirty
+                                     ? qsTr("点击以将所有设置还原到最后一次保存的版本。")
+                                     : qsTr("当前没有未保存的修改")
                         onClicked: {
                             if (root.configVm)
                                 root.configVm.revertPresetForTier(root.presetTier)
@@ -613,7 +615,7 @@ ApplicationWindow {
                         objectName: "settingsSaveAction"
                         selected: root.tierDirty
                         enabled: root.tierDirty
-                        toolTipText: qsTr("保存")
+                        toolTipText: root.tierDirty ? qsTr("保存") : qsTr("当前预设已保存")
                         onClicked: root.requestSaveAndMaybeClose(false)
                     }
 

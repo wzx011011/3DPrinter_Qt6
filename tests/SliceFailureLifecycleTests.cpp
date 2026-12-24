@@ -5,6 +5,7 @@
 #include "core/services/doctor/SliceDoctorController.h"
 #include "core/viewmodels/AiViewModel.h"
 #include "core/viewmodels/ConfigViewModel.h"
+#include "core/viewmodels/EditorViewModel.h"
 #include "core/viewmodels/SliceDoctorViewModel.h"
 
 #include <libslic3r/Model.hpp>
@@ -167,6 +168,36 @@ private slots:
     QCOMPARE(s.store->reportAt(0), good);
     s.slice.clearResults();
     QCOMPARE(s.store->reportCount(), 0);
+  }
+
+  void railStateFollowsPlateIdentity()
+  {
+    Scene s;
+    EditorViewModel editor(&s.project, &s.slice);
+    QVERIFY(s.prepare());
+    QVERIFY(s.project.clonePlate(0));
+    QVERIFY(s.breakRange(1));
+    const auto failed = [&](int index) {
+      return editor.plateRailModel().at(index).toMap().value("failed").toBool();
+    };
+    const int goodKey = s.project.platePrintIndex(0);
+    QVERIFY(s.slice.startSliceAllPlates({0, 1}));
+    QTRY_VERIFY_WITH_TIMEOUT(!s.slice.slicing(), 30000);
+    QVERIFY(s.slice.hasPlateResult(0));
+    QVERIFY(!failed(0) && failed(1));
+    editor.invalidateSliceResultsForConfigChange(0);
+    QCOMPARE(editor.stalePlateIndices(), QVariantList{0});
+    QVERIFY(s.project.movePlate(0, 1));
+    QCOMPARE(s.project.platePrintIndex(1), goodKey);
+    QVERIFY(failed(0) && !failed(1));
+    QCOMPARE(editor.stalePlateIndices(), QVariantList{1});
+    QVERIFY(s.project.deletePlate(0));
+    QVERIFY(!failed(0));
+    QCOMPARE(editor.stalePlateIndices(), QVariantList{0});
+    s.slice.startSlicePlate(0);
+    QTRY_VERIFY_WITH_TIMEOUT(!s.slice.slicing(), 30000);
+    QVERIFY(s.slice.hasPlateResult(0));
+    QVERIFY(!editor.hasStaleSliceResults());
   }
 
   void allFailedFollowMovedPlates()

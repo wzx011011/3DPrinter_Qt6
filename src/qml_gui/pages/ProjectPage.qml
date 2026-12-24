@@ -137,6 +137,8 @@ Item {
                         // that can only fail. Gate it on real content.
                         enabled: modelData.action !== "export"
                                  || (root.editorVm && root.editorVm.modelCount > 0)
+                        toolTipText: modelData.action === "export" && !enabled
+                                     ? qsTr("请先导入模型后再导出") : ""
                         onClicked: {
                             switch (modelData.action) {
                                 case "new":

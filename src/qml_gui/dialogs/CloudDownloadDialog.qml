@@ -14,6 +14,7 @@ import OWzx
 //   import in BackendContext — upstream CallAfter parity).
 CxDialog {
     id: root
+    objectName: "cloudDownloadDialog"
 
     signal dismissed()
 
@@ -32,10 +33,7 @@ CxDialog {
     property string lastError: ""
     property bool lastCanceled: false
 
-    onOpened: {
-        lastError = ""
-        lastCanceled = false
-    }
+    onClosed: closeTimer.stop()
 
     onRejected: root.dismissed()
 
@@ -50,9 +48,12 @@ CxDialog {
             root.lastError = ""
         }
         function onStateChanged() {
-            if (root.downloads && !root.downloads.busy && root.visible) {
-                if (!root.lastError && !root.lastCanceled)
-                    closeTimer.restart()
+            if (root.downloads && root.downloads.busy) {
+                closeTimer.stop()
+                root.lastError = ""
+                root.lastCanceled = false
+            } else if (root.visible && !root.lastError && !root.lastCanceled) {
+                closeTimer.restart()
             }
         }
     }
@@ -61,6 +62,7 @@ CxDialog {
         id: closeTimer
         interval: 400
         onTriggered: {
+            if (root.busy || !root.visible) return
             root.close()
             root.dismissed()
         }
@@ -109,6 +111,7 @@ CxDialog {
             spacing: 8
 
             CxButton {
+                objectName: "cancelCloudDownload"
                 text: qsTr("取消下载")
                 cxStyle: CxButton.Style.Secondary
                 visible: root.downloads ? root.downloads.busy : false

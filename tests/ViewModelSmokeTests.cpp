@@ -80,6 +80,8 @@
 #include "core/util/LocalPath.h"
 #include "core/util/PrintableArea.h"
 #include "core/services/CameraService.h"
+#include "core/services/CameraStream.h"
+#include <QTcpServer>
 #include "core/services/CalibrationService.h"
 #include "core/services/DeviceServiceMock.h"
 #include "core/services/NetworkService.h"
@@ -115,6 +117,7 @@
 #include "core/rendering/SceneRaycaster.h"  // AU-3 review: volumeWorldTransform for expected projections
 #include "core/viewmodels/HomeViewModel.h"
 #include "core/viewmodels/MonitorViewModel.h"
+#include "core/viewmodels/MultiMachineViewModel.h"
 #include "core/viewmodels/PreviewViewModel.h"
 #include "core/viewmodels/ProjectViewModel.h"
 #include "core/viewmodels/SettingsViewModel.h"
@@ -380,6 +383,8 @@ private slots:
   // v2.6 Phase 4: INT 自回归（SSDP 发现解析 + Camera 状态机/帧令牌）
   void int01_SsdpDiscoveryParsesMockResponse();
   void int03_CameraStateMachineAndFrameToken();
+  void stoppedCameraDiscardsQueuedDecoderEvents();
+  void fleetActionsResolveDisplayedRows();
   // v2.7 P1: INT-02 校准自回归（PA/FlowRate/TempTower calib slice 生成 G-code）
   void calibrationPaLineUsesSelectedFilamentForSliceAndSave();
   void int02_CalibrationGeneratesCalibGcode();
@@ -512,6 +517,7 @@ private slots:
   void editor_import_model_updates_state();
   void editorLoadFileUndoRedo();
   void editorReadinessBlocksPreviewAndExportUntilCurrentPlateResultIsValid();
+  void preSlicedActionsStayEnabledAndJumpToPreview();
   // P3 (dev plan 2026-10-10 §6): FuzzySkin gizmo backend — the per-object
   // fuzzy_skin config channel (upstream GLGizmoFuzzySkin.cpp:326-359):
   // effective state = object override else global preset, the enable link
@@ -1793,6 +1799,93 @@ void ViewModelSmokeTests::editorReadinessBlocksPreviewAndExportUntilCurrentPlate
   editor.switchToPreview();
   QVERIFY2(editor.statusText().contains(QStringLiteral("尚未切片")),
            qPrintable(editor.statusText()));
+}
+
+void ViewModelSmokeTests::preSlicedActionsStayEnabledAndJumpToPreview()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("PreSlicedInstantPreview"));
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+
+  // Empty workspace remains disabled.
+  QVERIFY(!editor.canRequestSlice());
+  QVERIFY(!editor.canSliceAll());
+
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(loadSpy.isValid());
+  QVERIFY2(editor.loadFile(prusaStlPath()), "importing a model should start");
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY2(loadSpy.takeFirst().at(0).toBool(), "model import should complete successfully");
+
+  slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+  QHash<QString, QVariant> cfg;
+  cfg.insert(QStringLiteral("printable_height"), 250.0);
+  cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+  slice.setMergedPresetConfig(cfg);
+  project.arrangeObjects(5.0f, false, false, QStringLiteral("0,0,220,0,220,220,0,220"));
+
+  QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+  QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+  QSignalSpy allDoneSpy(&slice, &SliceService::sliceAllCompleted);
+  QSignalSpy previewSpy(&editor, &EditorViewModel::previewRequested);
+  QVERIFY(finishedSpy.isValid() && failedSpy.isValid() && allDoneSpy.isValid() && previewSpy.isValid());
+
+  // 1) Background automatic slice completes without hijacking preview.
+  QVERIFY(editor.requestPlateSlice(0, false, true));
+  QVERIFY(slice.slicing());
+  QVERIFY(slice.automaticSlice());
+  QVERIFY(editor.canRequestSlice());
+  QVERIFY(editor.canSliceAll());
+  QVERIFY2(editor.sliceActionHint().contains(QStringLiteral("预切片")),
+           qPrintable(editor.sliceActionHint()));
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 120000);
+  if (failedSpy.count() > 0)
+    QSKIP(QString("Auto-slice failed (env-dependent): %1").arg(failedSpy.first().at(0).toString()).toUtf8().constData());
+
+  QVERIFY(editor.hasSliceResult());
+  QCOMPARE(previewSpy.count(), 0);
+  QVERIFY2(editor.canRequestSlice(), "completed pre-slice must keep single-plate slice action enabled");
+  QVERIFY2(editor.canSliceAll(), "completed pre-slice must keep slice-all action enabled");
+  QVERIFY2(editor.sliceActionHint().contains(QStringLiteral("预览")),
+           qPrintable(editor.sliceActionHint()));
+
+  // 2) Clicking single-plate slice jumps directly to preview without re-running engine.
+  const quint64 genAfterAuto = slice.sliceGeneration();
+  const QString firstOutput = slice.outputPath();
+  QVERIFY(editor.requestPlateSlice(0, false));
+  QVERIFY(!slice.slicing());
+  QCOMPARE(slice.sliceGeneration(), genAfterAuto);
+  QCOMPARE(finishedSpy.count(), 1);
+  QCOMPARE(previewSpy.count(), 1);
+
+  // 3) Clicking slice-all when all eligible plates are fresh jumps directly to preview.
+  QVERIFY(editor.requestSliceAll());
+  QVERIFY(!slice.slicing());
+  QCOMPARE(slice.sliceGeneration(), genAfterAuto);
+  QCOMPARE(allDoneSpy.count(), 1);
+  QCOMPARE(previewSpy.count(), 2);
+
+  // 4) Clicking single-plate slice during an in-flight automatic slice adopts it seamlessly.
+  editor.setBedWidth(editor.bedWidth() + 1.0f);
+  QVERIFY(!editor.hasSliceResult());
+  QVERIFY(editor.requestPlateSlice(0, false, true));
+  QVERIFY(slice.slicing() && slice.automaticSlice());
+  const quint64 adoptedGen = slice.sliceGeneration();
+  QVERIFY(editor.requestPlateSlice(0, false));
+  QCOMPARE(slice.sliceGeneration(), adoptedGen);
+  QVERIFY(!slice.automaticSlice());
+  QVERIFY(editor.pendingPreviewAfterSlice());
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() >= 2 || failedSpy.count() > 0, 120000);
+  QVERIFY2(failedSpy.isEmpty(), qPrintable(slice.statusLabel()));
+  QCOMPARE(previewSpy.count(), 3);
+
+  const QString secondOutput = slice.outputPath();
+  if (!firstOutput.isEmpty() && QFileInfo::exists(firstOutput))
+    QFile::remove(firstOutput);
+  if (!secondOutput.isEmpty() && QFileInfo::exists(secondOutput))
+    QFile::remove(secondOutput);
 }
 
 // ── P3: FuzzySkin gizmo backend — per-object fuzzy_skin config channel ──────
@@ -6818,6 +6911,80 @@ void ViewModelSmokeTests::int01_SsdpDiscoveryParsesMockResponse()
 //   - 不可达 RTSP → Error(4)：序列单调、含 Error、无 Streaming，错误可读
 //   - stopStream 协作取消：及时回 Disconnected(0)，帧清零（不再 terminate）
 //   - 非 RTSP 源（真实相机后端未接入形态）→ 显式错误披露，不假直播
+void ViewModelSmokeTests::fleetActionsResolveDisplayedRows()
+{
+  MultiMachineViewModel fleet;
+  for (int i = 0; i < 12; ++i) {
+    MultiMachineViewModel::MachineEntry machine{};
+    machine.name = i == 0 ? QStringLiteral("excluded") : QStringLiteral("lab %1").arg(i);
+    machine.ip = QStringLiteral("192.0.2.%1").arg(i + 1);
+    fleet.m_machineEntries.append(machine);
+    fleet.m_cloudTasks.append(MultiMachineViewModel::CloudTaskEntry{});
+  }
+  fleet.setSearchText("lab");
+  fleet.setCurrentPage(1);
+  QCOMPARE(fleet.machineName(0), "lab 11");
+  fleet.setMachineName(0, "renamed");
+  QCOMPARE(fleet.currentPage(), 0);
+  QCOMPARE(fleet.filteredMachineCount(), 10);
+  fleet.removeDevice(0);
+  fleet.setSearchText({});
+  QCOMPARE(fleet.machineName(0), "excluded");
+  QCOMPARE(fleet.machineName(1), "lab 2");
+  fleet.setCurrentPage(1);
+  QCOMPARE(fleet.machineName(0), "renamed");
+  fleet.removeDevice(-1);
+  QCOMPARE(fleet.currentPage(), 1);
+  fleet.setCloudCurrentPage(1);
+  fleet.pauseCloudTask(0);
+  QCOMPARE(fleet.pagedCloudTaskStatus(0), 4);
+  QCOMPARE(fleet.cloudTaskStatus(0), 0);
+  fleet.selectCloudTask(0);
+  QVERIFY(fleet.pagedCloudTaskSelected(0));
+  fleet.resumeCloudTask(0);
+  QCOMPARE(fleet.pagedCloudTaskStatus(0), 0);
+  fleet.stopCloudTask(0);
+  QVERIFY(!fleet.pagedCloudTaskSelected(0));
+  QCOMPARE(fleet.pagedCloudTaskStatus(0), 2);
+  fleet.stopCloudTask(-1);
+  QCOMPARE(fleet.cloudTaskStatus(9), 0);
+}
+
+void ViewModelSmokeTests::stoppedCameraDiscardsQueuedDecoderEvents()
+{
+  QTcpServer server;
+  QVERIFY(server.listen(QHostAddress::LocalHost));
+  CameraService camera;
+  camera.setCameraUrl(QStringLiteral("rtsp://127.0.0.1:%1/test").arg(server.serverPort()));
+  camera.startStream();
+  auto *decoder = camera.findChild<owzx::CameraStream *>();
+  QVERIFY(decoder);
+  // A frame and an error are already queued on the GUI thread at stop.
+  emit decoder->streamStarted();
+  emit decoder->frameReady(QImage(8, 8, QImage::Format_RGB888));
+  emit decoder->errorOccurred("old source");
+  camera.stopStream();
+  QCoreApplication::sendPostedEvents(&camera, QEvent::MetaCall);
+  QCOMPARE(camera.streamStatus(), 0);
+  QVERIFY(camera.currentFrame().isNull());
+  QCOMPARE(camera.frameToken(), 0);
+  QVERIFY(camera.errorMessage().isEmpty());
+
+  connect(&camera, &CameraService::streamStatusChanged, &camera, [&] {
+    if (camera.streamStatus() == 1) camera.stopStream();
+  });
+  camera.startStream();
+  QCOMPARE(camera.streamStatus(), 0);
+  QTRY_VERIFY(camera.findChildren<owzx::CameraStream *>().isEmpty());
+  camera.updateForDevice("127.0.0.1", true);
+  camera.setDiscoveredCameraUrl("rtsp://127.0.0.1/source");
+  camera.updateForDevice("127.0.0.2", true);
+  QCOMPARE(camera.cameraUrl(), CameraService::defaultRtspUrlForDevice("127.0.0.2"));
+  camera.setCameraUrl("rtsp://127.0.0.1/manual");
+  camera.updateForDevice("127.0.0.3", true);
+  QCOMPARE(camera.cameraUrl(), "rtsp://127.0.0.1/manual");
+}
+
 void ViewModelSmokeTests::int03_CameraStateMachineAndFrameToken()
 {
   CameraService camera;

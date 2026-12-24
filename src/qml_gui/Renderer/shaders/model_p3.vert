@@ -20,7 +20,7 @@ layout(std140, binding = 0) uniform CameraBlock
 };
 
 layout(location = 0) out vec4 vColor;    // raw baked uniform_color (composition in frag)
-layout(location = 1) out vec3 vWorldPos; // for the derivative normal + print-volume test
+layout(location = 1) centroid out vec3 vWorldPos; // for the derivative normal + print-volume test
 
 out gl_PerVertex
 {

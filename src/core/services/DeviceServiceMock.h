@@ -117,6 +117,7 @@ public:
   virtual bool sendPrintViaFtp(int filteredIndex, const QString &gcodePath) = 0;
   virtual void cancelSendPrint() = 0;
   virtual bool sendPrintInFlight() const = 0;
+  virtual bool canCancelSendPrint() const { return sendPrintInFlight(); }
 
   // ── 遥测 ──
   virtual bool selectedDeviceOnline() const = 0;

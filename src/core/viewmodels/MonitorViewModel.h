@@ -304,6 +304,7 @@ private:
   CameraService *cameraService_ = nullptr;
 
   /// 监控页面状态机（对齐上游 StatusPanel / MonitorBasePanel 状态切换）
+  quint64 connectionAttempt_ = 0;
   int monitorState_ = NoPrinter;
 
   /// 根据设备列表更新监控状态

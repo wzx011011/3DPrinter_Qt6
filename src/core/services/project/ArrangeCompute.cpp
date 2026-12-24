@@ -291,7 +291,8 @@ double arrangeItemHeightMm(const Slic3r::ModelObject *obj,
 } // namespace
 
 ArrangeOutcome computeArrangeJob(const std::shared_ptr<ArrangeJob> &job,
-                                 const std::shared_ptr<std::atomic_bool> &cancel)
+                                 const std::shared_ptr<std::atomic_bool> &cancel,
+                                 const std::function<void(int)> &progress)
 {
   ArrangeOutcome outcome;
   if (!job || !job->valid)
@@ -515,6 +516,12 @@ ArrangeOutcome computeArrangeJob(const std::shared_ptr<ArrangeJob> &job,
     job->itemIds = arrangeIds;
 
     Slic3r::arrangement::ArrangeParams params = job->params;
+    if (progress && !job->input.empty()) {
+      params.progressind = [progress, total = job->input.size()](unsigned finished, const std::string &) {
+        // Reserve completion for the GUI-thread signature check and commit.
+        progress(int(std::min<size_t>(99, size_t(finished) * 100 / total)));
+      };
+    }
     if (job->kind == ArrangeJob::Kind::FillBed)
     {
       bool stop = false;

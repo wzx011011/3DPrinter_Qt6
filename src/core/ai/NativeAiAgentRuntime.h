@@ -32,6 +32,7 @@
 class QNetworkAccessManager;
 class QNetworkReply;
 class QProcess;
+class QTemporaryDir;
 
 namespace OWzx
 {
@@ -142,6 +143,9 @@ public:
   // Only the first HTTP call receives these images. Never store them in history.
   bool sendVisualMessage(const QString &text, const QList<VisualAttachment> &images);
 
+  QString referenceDestination() const;
+  bool sendReferenceMessage(const QString &text, const QList<VisualAttachment> &images);
+
 public slots:
   bool start();
   void stop();
@@ -153,6 +157,7 @@ public slots:
   void answerPermission(int callId, bool allow);
 
 signals:
+  void configurationChanged();
   void stateChanged();
   void conversationReset();
   void runtimeReady(const QString &versionInfo);
@@ -194,10 +199,12 @@ private:
     QList<ToolOutcome> toolResults;
   };
 
-  bool beginMessage(const QString &text, const QList<VisualAttachment> &images, bool localCad = false);
+  bool beginMessage(const QString &text, const QList<VisualAttachment> &images, bool localCad = false, bool reference = false);
   QByteArray localRequest() const;
   void dispatchNextModelCall(const QList<VisualAttachment> &images = {});
   void dispatchCliModelCall();
+  void startCliInvocation(const AiCliInvocation &invocation);
+  QByteArray buildReferenceCliPrompt(QList<VisualAttachment> &images) const;
   // Local CLI backends: serializes the system prompt, the EmberSlice tool
   // envelope contract (tool catalog) and the conversation transcript into one
   // prompt; the model answers with text and/or <emberslice_tool_call> blocks.
@@ -226,8 +233,9 @@ private:
   bool thinkingReplayActive() const;
   QJsonArray buildAnthropicTools() const;
   QJsonArray buildOpenAiTools() const;
-  QJsonArray buildAnthropicMessages() const;
-  QJsonArray buildOpenAiMessages() const;
+  int latestVisualToolTurn() const;
+  QJsonArray buildAnthropicMessages(qsizetype &promptIndex) const;
+  QJsonArray buildOpenAiMessages(qsizetype &promptIndex) const;
   QString effectiveSystemPrompt() const;
   // Backend identity used to decide whether a reconfigure invalidates the
   // conversation: HTTP endpoint URL, or the resolved CLI program path.
@@ -259,6 +267,8 @@ private:
   RequestSender m_testSender;
   CliProcessRunner m_testCliRunner;
   Config m_config;
+  // Only for the active CAD turn. The history holds text, never source pixels.
+  QList<VisualAttachment> m_referenceImages;
   // Sticky per-request deep-thinking choice (chat composer control, see
   // ThinkingChoice above); ModelDefault preserves the per-family defaults.
   ThinkingChoice m_thinkingChoice = ThinkingChoice::ModelDefault;
@@ -292,6 +302,7 @@ private:
   // CLI protocol parser (NDJSON); owned via unique_ptr so the header keeps a
   // forward declaration only (AiCliAdapter.h includes this header).
   std::unique_ptr<AiCliNdjsonParser> m_cliParser;
+  std::shared_ptr<QTemporaryDir> m_cliDirectory;
 
   QList<ConversationTurn> m_history;
 

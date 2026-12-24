@@ -49,6 +49,7 @@
 #include "core/services/PreviewRenderPackage.h"
 #include "core/viewmodels/PreviewViewModel.h"
 #include "qml_gui/Renderer/passes/PreviewGpuCache.h"
+#include "qml_gui/Renderer/passes/TextureDisplacementPipeline.h"
 #include "qml_gui/Renderer/passes/MetalPreviewPasses.h"
 #include "qml_gui/Renderer/passes/PreviewExtrusionTemplate.h"
 #include "qml_gui/Renderer/passes/GCodeToolpathPass.h"
@@ -265,6 +266,8 @@ private slots:
   void colorPrint_transmitsAllLayers();
   void gpuShaders_matchCpuColorsAndVisibility_data();
   void gpuShaders_matchCpuColorsAndVisibility();
+  void gpuSceneSurface_data();
+  void gpuSceneSurface();
   void gpuBeadLighting_filtersDenseProfiles_data();
   void gpuBeadLighting_filtersDenseProfiles();
   void metalPasses_preserveColorAndDepth();
@@ -1224,6 +1227,344 @@ void PreviewToolpathGeometryTests::gpuShaders_matchCpuColorsAndVisibility()
   opt.dimPreviousLayers = true;
   check(PreviewVT_Tool, opt.currentMove);
   QCOMPARE(cache.active()->extrusions.buffer.get(), initialBuffer);
+}
+
+void PreviewToolpathGeometryTests::gpuSceneSurface_data()
+{
+  QTest::addColumn<QString>("shader");
+  QTest::newRow("msaa-volume-edge") << QStringLiteral("model_p3");
+  QTest::newRow("world-parallax") << QStringLiteral("texture_displacement_shaded");
+  QTest::newRow("model_lit-ggx") << QStringLiteral("model_lit");
+  for (const char *name : {"model_lit", "model_p3", "model_p3i", "texture_displacement_uvcheck",
+                           "texture_displacement_shaded", "bold_line", "ground_shadow",
+                           "gcode_markers", "model_instanced", "bed_texture"})
+    QTest::newRow(name) << QString::fromLatin1(name);
+}
+
+void PreviewToolpathGeometryTests::gpuSceneSurface()
+{
+  QFETCH(QString, shader);
+  PreviewDevice device;
+  auto *rhi = device.rhi.get();
+  QVERIFY(rhi);
+#ifdef Q_OS_MACOS
+  QCOMPARE(rhi->backend(), QRhi::Metal);
+  QVERIFY(rhi->supportedSampleCounts().contains(4));
+#endif
+  const bool edge = QByteArray(QTest::currentDataTag()) == "msaa-volume-edge";
+  const bool bed = shader == "bed_texture";
+  const bool parallax = QByteArray(QTest::currentDataTag()) == "world-parallax";
+  const bool gloss = QByteArray(QTest::currentDataTag()) == "model_lit-ggx";
+  const bool marker = shader == "gcode_markers";
+  const bool mirror = shader == "model_instanced";
+  const bool shadow = shader == "ground_shadow";
+  const bool grid = shader == "bold_line";
+  const bool lit = shader == "model_lit";
+  const bool indexed = shader == "model_p3i";
+  const bool relief = shader.endsWith("shaded");
+  const bool checker = shader.endsWith("uvcheck");
+  const bool surface = checker || relief;
+  const QSize size(64, 64);
+  const int samples = rhi->supportedSampleCounts().contains(4) ? 4 : 1;
+  std::unique_ptr<QRhiTexture> image(rhi->newTexture(QRhiTexture::RGBA8, size, 1,
+      QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+  std::unique_ptr<QRhiRenderBuffer> msaa, depth(rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, size, samples));
+  QVERIFY(image->create() && depth->create());
+  QRhiColorAttachment attachment(image.get());
+  if (samples > 1) {
+    msaa.reset(rhi->newRenderBuffer(QRhiRenderBuffer::Color, size, samples, {}, QRhiTexture::RGBA8));
+    QVERIFY(msaa->create());
+    attachment = QRhiColorAttachment(msaa.get());
+    attachment.setResolveTexture(image.get());
+  }
+  std::unique_ptr<QRhiRenderPassDescriptor> pass;
+  std::unique_ptr<QRhiTextureRenderTarget> target(rhi->newTextureRenderTarget({attachment, depth.get()}));
+  pass.reset(target->newCompatibleRenderPassDescriptor());
+  target->setRenderPassDescriptor(pass.get());
+  QVERIFY(target->create());
+
+  using A = QRhiVertexInputAttribute;
+  QRhiVertexInputLayout layout;
+  QVector<float> data;
+  for (int corner : {0, 1, 2, 2, 1, 3}) {
+    const float u = float(corner & 1), v = float(corner >> 1);
+    if (gloss) {
+      // At the centre the interpolated normal bisects key light and view.
+      // Render the same arc three pixels wide and then fully resolved.
+      const auto half = (QVector3D(-.42f,.62f,.66f).normalized() + QVector3D(0,0,1)).normalized();
+      const auto tangent = QVector3D::crossProduct(half, QVector3D(0,1,0)).normalized();
+      const auto n = (half + tangent * (2*u-1)).normalized();
+      data << (2*u-1) << (2*v-1) << -1.f << 0.f << 0.f << 0.f << 1.f
+           << n.x() << n.y() << n.z();
+    } else if (marker) {
+      // Hold the probe coverage fixed while changing the physical diameter
+      // in PreviewBlock. Opposing normals expose under-resolved facet contrast.
+      data << (2*u-1) << (2*v-1) << 0.f << (2*u-1) << 0.f << .3f
+           << 0.f << 0.f << -1.f << 1.f << .6f << .6f << .6f << 0.f
+           << 0.f << 2.f << 0.f << 1.f;
+    } else if (mirror) {
+      data << (2*u-1) << (2*v-1) << -1.f << .95f << 0.f << .31225f
+           << -1.f << 0.f << 0.f << 0.f << 0.f << 1.f << 0.f << 0.f
+           << 0.f << 0.f << 1.f << 0.f << 0.f << 0.f << 0.f << 1.f
+           << .45f << .45f << .45f << 1.f << 0.f << 0.f << 0.f << 0.f;
+    } else if (bed) {
+      // More texels per pixel than the anisotropic tap budget, with zero
+      // minor-axis derivative. Sampling only level zero aliases these stripes.
+      data << (2*u-1) << (2*v-1) << -1.f << (32*u + .5f/64) << 0.f;
+    } else if (shadow) {
+      data << (2*u-1) << (2*v-1) << -1.f << u << v << (1.f/64);
+    } else if (grid) {
+      // One endpoint is on the eye plane (W=0). The visible portion starts at X=0.
+      data << -1.f << .25f << 0.f << 1.f << .25f << -2.f << u << (2*v-1)
+           << 1.f << 1.f << 1.f << 1.f << 10.f;
+    } else {
+      data << (edge && u > 0 ? 1.f/128 : 2*u-1) << (2*v-1) << -1.f;
+      if (surface)
+        data << u << v << 1.f;
+      else
+        data << .45f << .45f << .45f << 1.f;
+      if (lit)
+        data << .95f << 0.f << .31225f;
+    }
+  }
+  layout.setBindings({{quint32(data.size() / 6 * sizeof(float))}});
+  if (marker)
+    layout.setAttributes({{0,0,A::Float3,0}, {0,1,A::Float3,12}, {0,2,A::Float4,24},
+                          {0,3,A::Float4,40}, {0,4,A::Float4,56}});
+  else if (mirror)
+    layout.setAttributes({{0,0,A::Float3,0}, {0,7,A::Float3,12}, {0,1,A::Float4,24},
+                          {0,2,A::Float4,40}, {0,3,A::Float4,56}, {0,4,A::Float4,72},
+                          {0,5,A::Float4,88}, {0,6,A::Float4,104}});
+  else if (bed)
+    layout.setAttributes({{0,0,A::Float3,0}, {0,1,A::Float2,12}});
+  else if (shadow)
+    layout.setAttributes({{0,0,A::Float3,0}, {0,1,A::Float3,12}});
+  else if (grid)
+    layout.setAttributes({{0,0,A::Float3,0}, {0,1,A::Float3,12}, {0,2,A::Float2,24},
+                          {0,3,A::Float4,32}, {0,4,A::Float,48}});
+  else if (surface)
+    layout.setAttributes({{0,0,A::Float3,0}, {0,1,A::Float2,12}, {0,2,A::Float,20}});
+  else if (lit)
+    layout.setAttributes({{0,0,A::Float3,0}, {0,1,A::Float4,12}, {0,2,A::Float3,28}});
+  else
+    layout.setAttributes({{0,0,A::Float3,0}, {0,1,A::Float4,12}});
+  std::unique_ptr<QRhiBuffer> vb(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer,
+                                                data.size() * sizeof(float)));
+  auto uniform = [&](int bytes) {
+    return std::unique_ptr<QRhiBuffer>(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, bytes));
+  };
+  auto camera = uniform(256), params = uniform(kPreviewUboBytes), palette = uniform(1040);
+  QVERIFY(vb->create() && camera->create() && params->create() && palette->create());
+  const QSize textureSize = parallax ? QSize(16, 16) : QSize(1, 1);
+  const auto mipFlags = QRhiTexture::MipMapped | QRhiTexture::UsedWithGenerateMips;
+  std::unique_ptr<QRhiTexture> height(rhi->newTexture(QRhiTexture::R8, textureSize, 1, mipFlags));
+  std::unique_ptr<QRhiTexture> color(rhi->newTexture(QRhiTexture::RGBA8, (shadow || bed) ? size : textureSize, 1, mipFlags));
+  std::unique_ptr<QRhiSampler> sampler(rhi->newSampler(QRhiSampler::Linear, QRhiSampler::Linear,
+      QRhiSampler::Linear, QRhiSampler::Repeat, QRhiSampler::Repeat));
+  using B = QRhiShaderResourceBinding;
+  const auto both = B::VertexStage | B::FragmentStage;
+  std::unique_ptr<QRhiShaderResourceBindings> bindings(rhi->newShaderResourceBindings());
+  if (relief) {
+    QVERIFY(height->create() && color->create() && sampler->create());
+    bindDisplacementSurface(*bindings, camera.get(), params.get(), height.get(), palette.get(),
+                            color.get(), sampler.get());
+  } else if (shadow || bed) {
+    QVERIFY(color->create() && sampler->create());
+    bindings->setBindings({B::uniformBuffer(0, B::VertexStage, camera.get()),
+                           B::sampledTexture(1, B::FragmentStage, color.get(), sampler.get())});
+  } else if (grid || checker || indexed || marker) {
+    bindings->setBindings({B::uniformBuffer(0, both, camera.get()), B::uniformBuffer(1, both, params.get())});
+  } else {
+    bindings->setBindings({B::uniformBuffer(0, both, camera.get())});
+  }
+  QVERIFY(bindings->create());
+  std::unique_ptr<QRhiGraphicsPipeline> pipeline(rhi->newGraphicsPipeline());
+  pipeline->setSampleCount(samples);
+  if (surface)
+    configureDisplacementDepth(*pipeline);
+  pipeline->setVertexInputLayout(layout);
+  const QString path = QStringLiteral(":/rhi_viewport/shaders/") + shader;
+  pipeline->setShaderStages({{QRhiShaderStage::Vertex, device.context.loadShader(path + ".vert.qsb")},
+                             {QRhiShaderStage::Fragment, device.context.loadShader(path + ".frag.qsb")}});
+  pipeline->setShaderResourceBindings(bindings.get());
+  pipeline->setRenderPassDescriptor(pass.get());
+  QVERIFY(pipeline->create());
+
+  for (int iteration = 0; iteration < 2; ++iteration) {
+    QMatrix4x4 projection, view;
+    if (grid)
+      projection.frustum(-1, 1, -1, 1, 1, 10);
+    else
+      projection.ortho(-1, 1, -1, 1, 0, 2);
+    QMatrix4x4 flip;
+    flip.scale(1, iteration ? -1 : 1, 1);
+    if (parallax) {
+      // Keep the centre point fixed while orbiting in opposite directions.
+      view.translate(0, 0, -1);
+      view.rotate(iteration ? -30.f : 30.f, 0, 1, 0);
+      view.translate(0, 0, 1);
+    }
+    const auto mvp = flip * rhi->clipSpaceCorrMatrix() * projection * view;
+    std::array<float,64> cameraData{};
+    std::array<float,kPreviewUboBytes / sizeof(float)> block{};
+    std::copy_n(mvp.constData(), 16, cameraData.data());
+    std::copy_n(view.constData(), 16, cameraData.data() + 20);
+    cameraData[36] = -1;
+    if (edge) {
+      // The rightmost covered sample is inside the volume, but its pixel
+      // centre lies beyond both the mesh and the clipping plane.
+      cameraData[48] = 1;
+      cameraData[51] = -1.f/128;
+    }
+    if (marker) {
+      block[2] = 1;
+      block[11] = 2; // Retract
+      block[33*4+1] = iteration ? 64 : 4;
+    }
+    if (indexed)
+      std::copy_n(view.constData(), 16, block.data());
+    if (grid)
+      block = {64,64,1,.5f,rhi->isClipDepthZeroToOne() ? 0.f : -1.f};
+    if (surface) {
+      block[11] = 1;
+      block[19] = iteration ? 8 : 128;
+      if (parallax) {
+        block[11] = 0;
+        block[12] = .4f;
+        block[13] = block[15] = 1;
+        block[20] = block[21] = 16;
+      }
+    }
+    QRhiCommandBuffer *cb = nullptr;
+    QCOMPARE(rhi->beginOffscreenFrame(&cb), QRhi::FrameOpSuccess);
+    auto *updates = rhi->nextResourceUpdateBatch();
+    if (!iteration)
+      updates->uploadStaticBuffer(vb.get(), data.constData());
+    updates->updateDynamicBuffer(camera.get(), 0, sizeof(cameraData), cameraData.data());
+    updates->updateDynamicBuffer(params.get(), 0, sizeof(block), block.data());
+    if (bed) {
+      QImage stripes(size, QImage::Format_RGBA8888);
+      for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+          stripes.setPixelColor(x, y, x % 2 ? Qt::black : Qt::white);
+      updates->uploadTexture(color.get(), stripes);
+      updates->generateMips(color.get());
+    }
+    if (shadow) {
+      QImage mask(size, QImage::Format_RGBA8888);
+      mask.fill(Qt::red);
+      for (int y = 32; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+          mask.setPixelColor(x, y, Qt::green);
+      updates->uploadTexture(color.get(), mask);
+      updates->generateMips(color.get());
+    }
+    if (relief) {
+      QImage h(textureSize, QImage::Format_Grayscale8), c(textureSize, QImage::Format_RGBA8888);
+      h.fill(parallax ? 255 : 0);
+      c.fill(Qt::red);
+      if (parallax) {
+        for (int y = 0; y < 16; ++y)
+          for (int x = 0; x < 8; ++x)
+            c.setPixelColor(x, y, Qt::green);
+      }
+      updates->uploadTexture(height.get(), h);
+      updates->uploadTexture(color.get(), c);
+      updates->generateMips(height.get());
+      updates->generateMips(color.get());
+      std::array<float,260> colors{};
+      colors[0] = 1;
+      colors[5] = 1;
+      colors[256] = parallax ? 2.f : float(iteration);
+      updates->updateDynamicBuffer(palette.get(), 0, sizeof(colors), colors.data());
+    }
+    // The overlay coincides with the base depth exactly.
+    cb->beginPass(target.get(), Qt::transparent, {parallax ? 1.f : .5f, 0}, updates);
+    cb->setGraphicsPipeline(pipeline.get());
+    cb->setShaderResources(bindings.get());
+    const float span = gloss ? (iteration ? 63.f : 3.f) : 64.f;
+    cb->setViewport({0,0,span,64});
+    const QRhiCommandBuffer::VertexInput input(vb.get(), 0);
+    cb->setVertexInput(0, 1, &input);
+    cb->draw(6);
+    QRhiReadbackResult read;
+    auto *reads = rhi->nextResourceUpdateBatch();
+    reads->readBackTexture(QRhiReadbackDescription(image.get()), &read);
+    cb->endPass(reads);
+    QCOMPARE(rhi->endOffscreenFrame(), QRhi::FrameOpSuccess);
+    QCOMPARE(read.data.size(), 64*64*4);
+    QImage pixels(reinterpret_cast<const uchar *>(read.data.constData()), 64, 64, QImage::Format_RGBA8888);
+    if (edge) {
+      const auto fringe = pixels.pixelColor(32, 27);
+      qInfo() << rhi->backendName() << "clip edge" << samples << fringe;
+      QCOMPARE(pixels.pixelColor(31, 27).alpha(), 255);
+      if (samples == 4)
+        QVERIFY(fringe.alpha() > 0 && fringe.alpha() < 255);
+      QCOMPARE(pixels.pixelColor(33, 27).alpha(), 0);
+      continue;
+    }
+    if (parallax) {
+      // At the shell top the ray moves by ±0.4*tan(30°) in world X.
+      const auto hit = pixels.pixelColor(32, 32);
+      qInfo() << rhi->backendName() << "parallax" << iteration << hit;
+      QCOMPARE(hit.alpha(), 255);
+      QVERIFY(iteration ? hit.green() > hit.red() + 80 : hit.red() > hit.green() + 80);
+      continue;
+    }
+    if (gloss) {
+      const int peak = pixels.pixelColor(int(span)/2, 12).red();
+      qInfo() << rhi->backendName() << "GGX width/peak" << span << peak;
+      QVERIFY(iteration ? peak > 40 : (peak > 5 && peak < 32));
+      continue;
+    }
+    if (shadow) {
+      const int top = pixels.pixelColor(32, 12).alpha();
+      const int bottom = pixels.pixelColor(32, 51).alpha();
+      qInfo() << rhi->backendName() << shader << iteration << top << bottom;
+      QVERIFY(std::max(top, bottom) >= 110 && std::min(top, bottom) == 0);
+      QCOMPARE(top > bottom, rhi->isYUpInFramebuffer() != bool(iteration));
+      const int y = top > bottom ? 12 : 51;
+      QVERIFY(pixels.pixelColor(0, y).alpha() < 20);
+      QVERIFY(pixels.pixelColor(63, y).alpha() < 20);
+      continue;
+    }
+    int low = 255, high = 0, covered = 0;
+    for (int y = 0; y < 64; ++y) {
+      for (int x = 0; x < 64; ++x) {
+        const QColor pixel = pixels.pixelColor(x,y);
+        if (grid && pixel.alpha() > 16) {
+          QVERIFY(x >= 31 && x <= 49);
+          ++covered;
+        } else if (!grid && y == 27 && x >= 4 && x < 60) {
+          QCOMPARE(pixel.alpha(), 255);
+          low = std::min(low, pixel.red());
+          high = std::max(high, pixel.red());
+        }
+      }
+    }
+    qInfo() << rhi->backendName() << samples << shader << iteration << low << high << covered;
+    if (grid) {
+      QVERIFY(covered >= 12 && covered <= 50);
+    } else if (marker) {
+      if (iteration)
+        QVERIFY(high - low > 30);
+      else
+        QVERIFY(low >= 129 && high <= 131);
+    } else if (checker && iteration) {
+      QVERIFY(high - low > 100);
+    } else {
+      QVERIFY(high - low <= 2);
+      QVERIFY(low > 30);
+      if (bed)
+        QVERIFY(low >= 126 && high <= 129);
+      if (checker)
+        QVERIFY(low >= 103 && high <= 107);
+      if (relief) {
+        QVERIFY(low > 115);
+        QVERIFY(iteration ? pixels.pixelColor(32,32).green() < 10 : pixels.pixelColor(32,32).green() > 115);
+      }
+    }
+  }
 }
 
 void PreviewToolpathGeometryTests::gpuBeadLighting_filtersDenseProfiles_data()

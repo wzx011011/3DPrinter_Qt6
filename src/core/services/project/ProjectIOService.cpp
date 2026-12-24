@@ -485,44 +485,40 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
     QVariantList embeddedPayload;  // G-13: filled in the plate-data block below
     QVariantMap selectionPayload;  // C6: project preset selection + slot colours
 
-    Slic3r::Import3mfProgressFn progressFn = [receiver, cancelFlag](int import_stage, int current, int total, bool &cancel) {
-      cancel = cancelFlag && cancelFlag->load();
-
+    // A reset can retire this worker while its progress events are queued.
+    // Publish only for the current request, including after a reentrant reset.
+    const auto report = [receiver, cancelFlag](int percent, const QString &stage) {
+      if (!receiver || cancelFlag->load())
+        return;
+      QMetaObject::invokeMethod(receiver, [receiver, cancelFlag, percent, stage] {
+        const auto current = [&] {
+          return receiver && receiver->loading_ && receiver->activeCancelFlag_ == cancelFlag && !cancelFlag->load();
+        };
+        if (!current())
+          return;
+        const int value = qBound(receiver->loadProgress_, percent, 99);
+        if (receiver->loadProgress_ != value) {
+          receiver->loadProgress_ = value;
+          emit receiver->loadProgressChanged();
+        }
+        if (current())
+          emit receiver->loadProgressUpdated(value, stage);
+      }, Qt::QueuedConnection);
+    };
+    Slic3r::Import3mfProgressFn progressFn = [report, cancelFlag](int import_stage, int current, int total, bool &cancel) {
+      cancel = cancelFlag->load();
       int progress = 0;
       if (total > 0)
       {
         progress = int((double(current) * 100.0) / double(total));
       }
-      progress = qBound(0, progress, 100);
-
-      if (!receiver)
-        return;
-      const QString stageText = importStageToText(import_stage);
-      QMetaObject::invokeMethod(receiver, [receiver, progress, stageText]() {
-        if (!receiver)
-          return;
-        if (receiver->loadProgress_ != progress)
-        {
-          receiver->loadProgress_ = progress;
-          emit receiver->loadProgressChanged();
-        }
-        emit receiver->loadProgressUpdated(progress, stageText);
-      }, Qt::QueuedConnection);
+      report(archiveReadProgress(import_stage, progress), importStageToText(import_stage));
     };
 
     bool ok = false;
     try
     {
-      if (receiver)
-      {
-        QMetaObject::invokeMethod(receiver, [receiver]() {
-          if (!receiver)
-            return;
-          receiver->loadProgress_ = 10;
-          emit receiver->loadProgressChanged();
-          emit receiver->loadProgressUpdated(10, QObject::tr("读取数据"));
-        }, Qt::QueuedConnection);
-      }
+      report(10, QObject::tr("读取数据"));
 
       const Slic3r::LoadStrategy loadStrategy =
           Slic3r::LoadStrategy::AddDefaultInstances | Slic3r::LoadStrategy::LoadModel;
@@ -543,29 +539,17 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
         // within the stage (Plater.cpp step_percent), and the dialog's
         // Cancel answers through the callback's cancel flag.
         const Slic3r::ImportStepProgressFn stepProgressFn =
-            [receiver, cancelFlag](int stage, int current, int total, bool &cancel) {
+            [report, cancelFlag](int stage, int current, int total, bool &cancel) {
           cancel = cancelFlag && cancelFlag->load();
           static const int stageBase[] = {5, 30, 60, 100};
           const int clampedStage = qBound(0, stage, 2);
           int progress = stageBase[clampedStage];
           if (total > 0)
             progress += (stageBase[clampedStage + 1] - stageBase[clampedStage]) * current / total;
-          progress = qBound(0, progress, 100);
-          if (!receiver)
-            return;
           const QString stageText = clampedStage == 0 ? QObject::tr("读取 STEP 文件")
                                     : clampedStage == 1 ? QObject::tr("构建实体")
                                                         : QObject::tr("生成网格");
-          QMetaObject::invokeMethod(receiver, [receiver, progress, stageText]() {
-            if (!receiver)
-              return;
-            if (receiver->loadProgress_ != progress)
-            {
-              receiver->loadProgress_ = progress;
-              emit receiver->loadProgressChanged();
-            }
-            emit receiver->loadProgressUpdated(progress, stageText);
-          }, Qt::QueuedConnection);
+          report(progress * 7 / 10, stageText);
         };
         loaded = readStepModel(localPath, loadStrategy, stepPrompt, &stepCancelled, stepProgressFn);
       } else if (prepareScene && !calibration
@@ -853,16 +837,7 @@ bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene,
             loadedPlateInstancePairs.append(allPairs);
           }
 
-          if (receiver)
-          {
-            QMetaObject::invokeMethod(receiver, [receiver]() {
-              if (!receiver)
-                return;
-              receiver->loadProgress_ = 90;
-              emit receiver->loadProgressChanged();
-              emit receiver->loadProgressUpdated(90, QObject::tr("加载模型"));
-            }, Qt::QueuedConnection);
-          }
+          report(90, QObject::tr("加载模型"));
         }
       }
       else

@@ -84,6 +84,8 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QTimer>
+#include <QImage>
+#include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -169,6 +171,11 @@ class AiViewModel final : public QObject {
   Q_PROPERTY(QObject *sliceDoctorReports READ sliceDoctorReports CONSTANT)
   Q_PROPERTY(bool busy READ busy NOTIFY statusChanged)
   Q_PROPERTY(bool available READ available NOTIFY statusChanged)
+  Q_PROPERTY(bool referenceCapable READ referenceCapable NOTIFY referenceDestinationChanged)
+  Q_PROPERTY(QString referenceDestination READ referenceDestination NOTIFY referenceDestinationChanged)
+  Q_PROPERTY(QStringList referenceImages READ referenceImages NOTIFY referencesChanged)
+  Q_PROPERTY(QString referenceError READ referenceError NOTIFY referencesChanged)
+  Q_PROPERTY(bool referenceLoading READ referenceLoading NOTIFY referencesChanged)
   Q_PROPERTY(bool enabled READ enabled NOTIFY statusChanged)
   Q_PROPERTY(bool installed READ installed CONSTANT)
   // Honest photo-troubleshoot entry gate (打印失败照片排障): true only when a
@@ -231,10 +238,31 @@ class AiViewModel final : public QObject {
   void setThinkingChoice(const QString &choice);
   bool thinkingSupported() const;
 
+  bool referenceCapable() const { return !referenceDestination().isEmpty(); }
+  QString referenceDestination() const;
+  QStringList referenceImages() const { return referenceThumbnails_; }
+  QString referenceError() const { return referenceError_; }
+  bool referenceLoading() const { return referenceLoading_; }
+  Q_INVOKABLE bool addReferenceFiles(const QList<QUrl> &urls);
+  Q_INVOKABLE bool pasteReferenceImage();
+  Q_INVOKABLE void removeReferenceImage(int index);
+  Q_INVOKABLE void clearReferenceImages();
+  Q_INVOKABLE bool sendReferenceMessage(const QString &text);
+
   Q_INVOKABLE bool sendMessage(const QString &text);
   Q_INVOKABLE bool sendLocalCad(const QString &text);
 private:
   bool submit(const QString &text, bool localCad);
+  bool prepareReferences(const QList<QUrl> &urls, const QImage &clipboardImage);
+  bool referenceFailure(const QString &message);
+  QList<OWzx::NativeAiAgentRuntime::VisualAttachment> referenceAttachments_;
+  QStringList referenceThumbnails_;
+  QString referenceError_;
+  quint64 referenceGeneration_ = 0;
+  bool referenceLoading_ = false;
+signals:
+  void referencesChanged();
+  void referenceDestinationChanged();
 public:
   Q_INVOKABLE void cancelTurn();
   Q_INVOKABLE void clearHistory();

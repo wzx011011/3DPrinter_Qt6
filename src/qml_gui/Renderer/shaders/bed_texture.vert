@@ -14,7 +14,7 @@ layout(std140, binding = 0) uniform CameraBlock
   mat4 view;
 };
 
-layout(location = 0) out vec2 vUv;
+layout(location = 0) centroid out vec2 vUv;
 
 out gl_PerVertex
 {

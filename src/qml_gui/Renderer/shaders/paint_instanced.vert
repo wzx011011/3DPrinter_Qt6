@@ -15,7 +15,7 @@ layout(std140, binding = 0) uniform CameraBlock
 };
 
 layout(location = 0) out vec4 vColor;
-layout(location = 1) out vec3 vWorldPos;
+layout(location = 1) centroid out vec3 vWorldPos;
 
 out gl_PerVertex { vec4 gl_Position; };
 

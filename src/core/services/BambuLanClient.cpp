@@ -417,6 +417,7 @@ void BambuLanClient::connectToDevice(const QString &host, const QString &serial,
         return;
     }
 
+    cancelUpload();
     m_host = host;
     m_serial = serial;
     m_accessCode = accessCode;
@@ -429,7 +430,7 @@ void BambuLanClient::connectToDevice(const QString &host, const QString &serial,
 
 void BambuLanClient::disconnectFromDevice()
 {
-    m_printStartPending = false;
+    cancelUpload();
     m_mqtt->disconnectFromHost();
     m_host.clear();
     m_serial.clear();
@@ -579,13 +580,14 @@ bool BambuLanClient::printLocalFile(const QString &localPath, const QString &sub
 
 void BambuLanClient::onUploadFinished(bool success, const QString &error)
 {
-    emit uploadFinished(success, error); // 逐字转发
-    if (m_printStartPending)
-    {
-        m_printStartPending = false;
-        if (success)
-            startProjectFile(m_pendingProject); // MQTT 未连接时这里诚实报错
+    // Finish the original request before a listener can initiate a new job.
+    const bool startPending = m_printStartPending;
+    m_printStartPending = false;
+    if (success && startPending && !startProjectFile(m_pendingProject)) {
+        emit uploadFinished(false, tr("无法通过 MQTT 发送启动命令"));
+        return;
     }
+    emit uploadFinished(success, error);
 }
 
 void BambuLanClient::cancelUpload()

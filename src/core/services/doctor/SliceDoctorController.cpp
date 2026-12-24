@@ -19,6 +19,7 @@
 #include <algorithm>
 
 #include <memory>
+#include <string_view>
 #include <utility>
 
 namespace OWzx
@@ -682,6 +683,48 @@ bool SliceDoctorController::runPreflightNow(int plateIndex)
     return false;
   startPreflight(plateIndex, PreflightSource::Manual);
   return true;
+}
+
+void SliceDoctorController::assessRecommendationGeometry(
+    ProjectService &project, const Slic3r::DynamicPrintConfig &resolved,
+    int plateIndex, QObject *receiver, std::function<void(QVariantMap)> done)
+{
+  const auto objects = project.plateObjectIndices(plateIndex);
+  if (objects.size() != 1 || project.objectVolumeCount(objects.first()) != 1) {
+    done({});
+    return;
+  }
+  const auto payload = buildPreflightPayload(project, resolved, plateIndex);
+  if (payload->sources.size() != 1 || payload->sources.front().mesh->stats().open_edges != 0) {
+    done({});
+    return;
+  }
+  auto *watcher = new QFutureWatcher<QVariantMap>(receiver);
+  QObject::connect(watcher, &QFutureWatcher<QVariantMap>::finished, receiver,
+                  [watcher, done = std::move(done)] {
+    const auto evidence = watcher->result();
+    watcher->deleteLater();
+    done(evidence);
+  });
+  watcher->setFuture(QtConcurrent::run([payload]() -> QVariantMap {
+    SlicePreflight::ConfigSnapshot pilot;
+    pilot.enableSupport = false;
+    pilot.supportThresholdAngleDeg = 30.0;
+    pilot.brimWidthMm = 0.0;
+    pilot.raftLayers = 0;
+    const auto report = SlicePreflight::run(materializeObjects(payload->sources), pilot);
+    QVariantMap evidence{{QStringLiteral("overhang_risk"), false},
+                         {QStringLiteral("contact_insufficient"), false}};
+    for (const auto &finding : report.findings) {
+      if (finding.severity == SlicePreflight::Severity::Error)
+        return {};
+      if (finding.id == std::string_view(SlicePreflight::FindingId::unsupportedOverhang))
+        evidence[QStringLiteral("overhang_risk")] = true;
+      if (finding.id == std::string_view(SlicePreflight::FindingId::footprintSmall))
+        evidence[QStringLiteral("contact_insufficient")] = true;
+    }
+    return evidence;
+  }));
 }
 
 void SliceDoctorController::startPreflight(int plateIndex,

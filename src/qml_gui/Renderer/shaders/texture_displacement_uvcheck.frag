@@ -1,4 +1,6 @@
 #version 440
+#extension GL_GOOGLE_include_directive : require
+#include "scene_lighting.glsl"
 
 // B5-B: UV-check overlay fragment stage. Port of upstream
 // resources/shaders/140/texture_displacement_uvcheck.fs, term for term:
@@ -41,10 +43,10 @@ layout(std140, binding = 1) uniform PreviewBlock
   vec4 miscData;         // heightTexW, heightTexH, pad, pad
 };
 
-layout(location = 0) in vec3 vWorldPos;
-layout(location = 1) in vec3 vEyePos;
-layout(location = 2) in float vWeight;
-layout(location = 3) in vec2 vVertexUv;
+layout(location = 0) centroid in vec3 vWorldPos;
+layout(location = 1) centroid in vec3 vEyePos;
+layout(location = 2) centroid in float vWeight;
+layout(location = 3) centroid in vec2 vVertexUv;
 
 layout(location = 0) out vec4 fragColor;
 
@@ -106,7 +108,10 @@ vec3 heatmap(float t)
 
 void main()
 {
-  vec3 triangleNormal = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
+  vec3 eyeView = eyeViewDirection(mvp, vEyePos);
+  // The camera view is rigid, so its transpose rotates the ray back to world space.
+  vec3 viewDir = eyeView * mat3(view);
+  vec3 triangleNormal = visibleSurfaceNormal(vWorldPos, viewDir);
   vec3 texPos = vWorldPos - texAnchorData.xyz;
 
   vec3 base;
@@ -117,10 +122,16 @@ void main()
     base = heatmap(vWeight);
   } else {
     vec2 uv = (patchAxisData.w > 0.5) ? vVertexUv : projectUv(texPos, triangleNormal);
-    vec2 c = floor(uv * shadingParams.w);
-    float check = mod(c.x + c.y, 2.0);
+    // Integrate the alternating square wave across each pixel footprint.
+    // Its antiderivative is a period-two triangle wave, including negative UVs.
+    vec2 c = uv * shadingParams.w;
+    vec2 width = max(fwidth(c), vec2(1e-4));
+    vec2 lo = abs(mod(c - 0.5 * width, 2.0) - 1.0);
+    vec2 hi = abs(mod(c + 0.5 * width, 2.0) - 1.0);
+    vec2 wave = clamp((lo - hi) / width, -1.0, 1.0);
+    float check = 0.5 - 0.5 * wave.x * wave.y;
     // Two distinct greys + a faint tint on one set so orientation reads.
-    base = (check < 0.5) ? vec3(0.22, 0.23, 0.26) : vec3(0.82, 0.83, 0.86);
+    base = mix(vec3(0.22, 0.23, 0.26), vec3(0.82, 0.83, 0.86), check);
   }
 
   vec3 eyeNormal = normalize(mat3(view) * triangleNormal);

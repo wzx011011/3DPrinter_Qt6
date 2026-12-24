@@ -636,6 +636,9 @@ public:
   };
   const TexturePaletteBlock &texturePaletteBlock() const { return m_texturePaletteBlock; }
   quint64 texturePreviewRevision() const { return m_texturePreviewRevision; }
+  quint64 texturePreviewGeometryGeneration() const { return m_texturePreviewGeometryGeneration; }
+  quint64 texturePreviewSignature() const { return m_texturePreviewExtractedRevision; }
+  const auto &texturePreviewPayload() const { return m_texturePreviewPayload; }
   int texturePreviewMode() const { return m_texturePreviewMode; }
   // The resolved preview target (which bus sample to pull / payload bound).
   int texturePreviewTargetObject() const { return m_texturePreviewObject; }
@@ -977,7 +980,7 @@ private:
   QList<ModelVertex> m_collisionVolumeFaces;
   // B5-B: texture-displacement preview surface (C++-only payload; see the
   // setters above for the channel contract).
-  void extractTexturePreviewSurface();
+  void extractTexturePreviewSurface(bool geometryChanged);
   std::shared_ptr<const OWzx::TexturePreviewRenderData> m_texturePreviewPayload;
   quint64 m_texturePreviewRevision = 0;
   int m_texturePreviewMode = 0;          // TexturePreviewMode
@@ -987,6 +990,7 @@ private:
   QVector<float> m_texturePreviewVertices;
   TexturePreviewUniformBlock m_texturePreviewUniformBlock;
   TexturePaletteBlock m_texturePaletteBlock;
+  quint64 m_texturePreviewGeometryGeneration = 0;
   quint64 m_texturePreviewExtractedRevision = 0;
   QList<ModelVertex> m_collisionVolumeEdges;
   // PICK-BVH: lazily built ray over the model batches; dropped whenever the

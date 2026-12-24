@@ -23,10 +23,10 @@ layout(std140, binding = 0) uniform CameraBlock
   mat4 view;        // offset 80
 };
 
-layout(location = 0) out vec3 vWorldPos;
-layout(location = 1) out vec3 vEyePos;
-layout(location = 2) out float vWeight;
-layout(location = 3) out vec2 vVertexUv;
+layout(location = 0) centroid out vec3 vWorldPos;
+layout(location = 1) centroid out vec3 vEyePos;
+layout(location = 2) centroid out float vWeight;
+layout(location = 3) centroid out vec2 vVertexUv;
 
 out gl_PerVertex
 {

@@ -137,6 +137,11 @@ int BackendContext::percentile95(const QVector<int> &samples)
   return sorted[idx];
 }
 
+bool BackendContext::printSendCanCancel() const
+{
+  return deviceService_ && deviceService_->canCancelSendPrint();
+}
+
 void BackendContext::cancelPrintSend()
 {
   // U11: PrintDialog 发送页的取消按钮。真实上传必须真的中止——否则对话框

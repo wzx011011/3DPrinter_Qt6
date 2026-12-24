@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <QPointer>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -25,7 +26,9 @@ public:
     int filesListHits = 0;
     bool arrayFiles = false;
     int uploadHits = 0;
+    bool holdUpload = false;
     int startHits = 0;
+    std::function<void()> beforeStartReply;
     int pauseHits = 0;
     int resumeHits = 0;
     int cancelHits = 0;
@@ -141,11 +144,13 @@ private:
         }
         if (path.startsWith(QStringLiteral("/server/files/upload"))) {
             ++uploadHits;
+            if (holdUpload) return;
             respond(socket, "{\"result\":\"ok\"}");
             return;
         }
         if (path.startsWith(QStringLiteral("/printer/print/start"))) {
             ++startHits;
+            if (beforeStartReply) beforeStartReply();
             respond(socket, "{\"result\":\"ok\"}");
             return;
         }

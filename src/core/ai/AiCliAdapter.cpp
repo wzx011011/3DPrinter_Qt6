@@ -1,14 +1,19 @@
 #include "core/ai/AiCliAdapter.h"
 
+#include <QBuffer>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QNetworkProxyFactory>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QUrl>
 
 #include <string_view>
+#include <utility>
 
 namespace OWzx {
 
@@ -211,6 +216,116 @@ AiCliInvocation aiBuildCliInvocation(AiApiProtocol protocol, const QString &prog
   return inv;
 }
 
+namespace {
+
+// A single typed response avoids asking the model to quote an entire CAD
+// script inside an XML envelope, or to call a tool in Codex itself.
+constexpr char referenceSchema[] = R"({
+  "type":"object","additionalProperties":false,
+  "required":["name","engine","title","script","message"],
+  "properties":{
+    "name":{"type":"string","enum":["cad_build_parametric","reply"]},
+    "engine":{"type":"string","enum":["build123d","threejs"]},
+    "title":{"type":"string"},
+    "script":{"type":"string"},
+    "message":{"type":"string"}
+  }
+})";
+
+bool writePrivateFile(const QString &path, const QByteArray &bytes)
+{
+  QFile file(path);
+  return file.open(QIODevice::WriteOnly | QIODevice::NewOnly, QFile::ReadOwner | QFile::WriteOwner)
+      && file.write(bytes) == bytes.size() && file.flush();
+}
+
+bool writeReferencePng(const QString &path, const QString &base64)
+{
+  if (base64.isEmpty() || base64.size() > 12 * 1024 * 1024)
+    return false;
+  auto png = QByteArray::fromBase64(base64.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+  // Verify every raster before starting Codex. An unreadable attachment can
+  // otherwise be skipped by the CLI while it still submits the prompt.
+  QBuffer buffer(&png);
+  if (!buffer.open(QIODevice::ReadOnly))
+    return false;
+  QImageReader reader(&buffer, "png");
+  reader.setAutoDetectImageFormat(false);
+  const auto size = reader.size();
+  return !size.isEmpty() && size.width() <= 4096 && size.height() <= 4096
+      && !reader.read().isNull() && writePrivateFile(path, png);
+}
+
+SseTurnParseResult parseReferenceAnswer(const QString &text)
+{
+  const auto obj = QJsonDocument::fromJson(text.toUtf8()).object();
+  SseTurnParseResult result;
+  result.hasError = true;
+  if (obj.size() != 5 || !obj.value("title").isString() || !obj.value("message").isString()
+      || !obj.value("script").isString())
+    return result;
+  const auto engine = obj.value("engine").toString();
+  if (engine != "build123d" && engine != "threejs")
+    return result;
+  const auto name = obj.value("name").toString();
+  const auto script = obj.value("script").toString();
+  if (name == "cad_build_parametric" && !script.trimmed().isEmpty()) {
+    ParsedToolCall call;
+    call.id = QStringLiteral("cli_call_1");
+    call.name = name;
+    call.input = {{"engine", engine}, {"script", script}, {"name", obj.value("title")}};
+    result.toolCalls.append(std::move(call));
+  } else if (name == "reply" && script.isEmpty()) {
+    result.assistantText = obj.value("message").toString().trimmed();
+    if (result.assistantText.isEmpty())
+      return result;
+  } else {
+    return result;
+  }
+  result.hasError = false;
+  result.stopReason = QStringLiteral("end_turn");
+  return result;
+}
+
+} // namespace
+
+void aiPrepareCodexReference(QPromise<AiCliReferenceRequest> &job, AiCliInvocation invocation,
+                            const QList<NativeAiAgentRuntime::VisualAttachment> &images)
+{
+  if (job.isCanceled() || images.isEmpty() || images.size() > 8
+      || invocation.protocol != AiApiProtocol::CliCodex
+      || invocation.arguments.isEmpty() || invocation.arguments.last() != "-")
+    return;
+  auto dir = std::make_shared<QTemporaryDir>(QDir::temp().filePath("emberslice-XXXXXX"));
+  if (!dir->isValid())
+    return;
+  invocation.workingDirectory = dir->path();
+  const auto schema = dir->filePath("response.json");
+  if (!writePrivateFile(schema, QByteArray::fromRawData(referenceSchema, sizeof(referenceSchema) - 1)))
+    return;
+
+  auto &args = invocation.arguments;
+  args.removeLast();
+  args << "--ignore-user-config" << "--ignore-rules" << "--ephemeral" << "--sandbox" << "read-only"
+       << "-c" << "project_doc_max_bytes=0" << "-c" << "mcp_servers={}"
+       << "-c" << "web_search=\"disabled\"" << "-c" << "model_reasoning_effort=\"high\""
+       << "--enable" << "skip_host_skill_discovery" << "--output-schema" << schema;
+  for (const auto feature : {"shell_tool", "unified_exec", "apps", "plugins", "hooks",
+                             "multi_agent", "multi_agent_v2", "browser_use", "computer_use",
+                             "image_generation", "view_image", "memories", "unified_exec_tty",
+                             "shell_snapshot", "code_mode", "workspace_dependencies"})
+    args << "--disable" << feature;
+  int index = 0;
+  for (const auto &image : images) {
+    const auto path = dir->filePath(QStringLiteral("image%1.png").arg(++index));
+    if (job.isCanceled() || !writeReferencePng(path, image.base64Png))
+      return;
+    args << "-i" << path;
+  }
+  args << "-";
+  job.addResult(AiCliReferenceRequest{std::move(invocation), std::move(dir)});
+}
+
 // ── CLI subprocess environment (system proxy bridging) ──────────────────────
 
 QString aiFormatProxyUrl(const QNetworkProxy &proxy)
@@ -269,8 +384,10 @@ QProcessEnvironment aiBuildCliProcessEnvironment(const QProcessEnvironment &base
 
 // ── AiCliNdjsonParser ───────────────────────────────────────────────────────
 
-void AiCliNdjsonParser::reset()
+void AiCliNdjsonParser::reset(bool codexReference)
 {
+  m_codexReference = codexReference;
+  m_codexTurnStarted = false;
   m_buffer.clear();
   m_assistantText.clear();
   m_pendingText.clear();
@@ -312,6 +429,10 @@ void AiCliNdjsonParser::processLine(const QByteArray &rawLine, const SseStreamCa
   QJsonParseError parseErr{};
   const QJsonDocument doc = QJsonDocument::fromJson(line, &parseErr);
   if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+    if (m_codexReference) {
+      m_hasError = true;
+      return;
+    }
     // Graceful fallback: plain human-readable output before any JSON event is
     // collected as assistant text (some CLI builds / error paths print text).
     if (!m_sawJsonEvent) {
@@ -325,6 +446,40 @@ void AiCliNdjsonParser::processLine(const QByteArray &rawLine, const SseStreamCa
   m_sawJsonEvent = true;
   const QJsonObject obj = doc.object();
   const QString type = obj.value(QStringLiteral("type")).toString();
+
+  if (m_codexReference) {
+    // Only the last complete answer is authoritative. Never stream a draft
+    // script, a reasoning item or a CLI diagnostic into the conversation.
+    if (type == "turn.started") {
+      if (m_codexTurnStarted)
+        m_hasError = true;
+      m_codexTurnStarted = true;
+    } else if (type == "item.completed" || type == "item.started") {
+      const auto item = obj.value("item").toObject();
+      const auto kind = item.value("item_type").toString(item.value("type").toString());
+      // Codex 0.177 also emits startup notices (e.g. experimental feature
+      // notices) as completed error items before turn.started. They do not
+      // describe this turn. Still require its own start, answer and completion.
+      if (!m_codexTurnStarted && type == "item.completed" && kind == "error")
+        return;
+      if (!m_codexTurnStarted || !m_stopReason.isEmpty()) {
+        m_hasError = true;
+        return;
+      }
+      if (kind == "agent_message" || kind == "message") {
+        if (type == "item.completed")
+          m_assistantText = item.value("text").toString(textFromContent(item.value("content")));
+      } else if (kind != "reasoning") {
+        // Reject tool activity even if a different CLI version ignores a flag.
+        m_hasError = true;
+      }
+    } else if (type == "turn.completed") {
+      m_stopReason = QStringLiteral("end_turn");
+    } else if (type == "error" || type == "turn.failed") {
+      m_hasError = true;
+    }
+    return;
+  }
 
   // AGY dialect: "event"-keyed NDJSON frames (no "type"), e.g.
   // {"event":"result","result":{...}} / {"event":"delta",...}.
@@ -622,6 +777,9 @@ SseTurnParseResult AiCliNdjsonParser::finalize()
     processLine(m_buffer, {});
     m_buffer.clear();
   }
+  if (m_codexReference)
+    return parseReferenceAnswer(m_hasError || !m_codexTurnStarted || m_stopReason.isEmpty()
+                                    ? QString{} : m_assistantText);
   // Release everything still held by the envelope gate. An unclosed opening
   // marker is malformed model output — surface it honestly at finalize
   // instead of holding it (drainPendingText would keep it buffered forever).

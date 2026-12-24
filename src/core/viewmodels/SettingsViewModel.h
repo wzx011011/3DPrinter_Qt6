@@ -16,6 +16,11 @@ class SettingsViewModel : public QObject
   Q_PROPERTY(QString language READ language NOTIFY languageIndexChanged)
   Q_PROPERTY(bool showHomePage READ showHomePage WRITE setShowHomePage NOTIFY settingsChanged)
   Q_PROPERTY(int defaultPage READ defaultPage WRITE setDefaultPage NOTIFY settingsChanged)
+
+  Q_PROPERTY(bool autoSliceEnabled READ autoSliceEnabled WRITE setAutoSliceEnabled NOTIFY settingsChanged)
+  Q_PROPERTY(bool autoSlicePrepare READ autoSlicePrepare WRITE setAutoSlicePrepare NOTIFY settingsChanged)
+  Q_PROPERTY(bool autoSlicePreview READ autoSlicePreview WRITE setAutoSlicePreview NOTIFY settingsChanged)
+  Q_PROPERTY(int autoSliceDelayMs READ autoSliceDelayMs WRITE setAutoSliceDelayMs NOTIFY settingsChanged)
   /// Units: 0=Metric (mm), 1=Imperial (inch) — upstream app_config
   /// "use_inches" (Preferences.cpp:1110). Display-only conversion; storage
   /// stays in mm (Phase 241 PAGE-04).
@@ -147,6 +152,11 @@ public:
   bool freeCamera() const { return m_freeCamera; }
   bool reverseZoom() const { return m_reverseZoom; }
   bool previewDimPreviousLayers() const { return m_previewDimPreviousLayers; }
+
+  bool autoSliceEnabled() const { return m_autoSliceEnabled; }
+  bool autoSlicePrepare() const { return m_autoSlicePrepare; }
+  bool autoSlicePreview() const { return m_autoSlicePreview; }
+  int autoSliceDelayMs() const { return m_autoSliceDelayMs; }
   bool show3DNavigator() const { return m_show3DNavigator; }
   bool autoUpload() const { return m_autoUpload; }
   int updateChannel() const { return m_updateChannel; }
@@ -223,6 +233,10 @@ public slots:
   void setReverseZoom(bool on);
   void setShow3DNavigator(bool on);  // v5.16 (NAVIGATOR)
   void setPreviewDimPreviousLayers(bool on);  // v5.16 (P17.12)
+  void setAutoSliceEnabled(bool enabled);
+  void setAutoSlicePrepare(bool enabled);
+  void setAutoSlicePreview(bool enabled);
+  void setAutoSliceDelayMs(int delayMs);
   void setAutoUpload(bool v);
   void setUpdateChannel(int channel);
   void setNotificationsEnabled(bool v);
@@ -301,6 +315,12 @@ private:
   bool m_reverseZoom = false;
   bool m_show3DNavigator = true;  // upstream show_3d_navigator default
   bool m_previewDimPreviousLayers = false;  // upstream preview_dim_previous_layers default
+  static constexpr int kDefaultAutoSliceDelayMs = 1500;
+  static constexpr int kMaxAutoSliceDelayMs = 60000;
+  bool m_autoSliceEnabled = true;
+  bool m_autoSlicePrepare = true;
+  bool m_autoSlicePreview = true;
+  int m_autoSliceDelayMs = kDefaultAutoSliceDelayMs;
   bool m_autoUpload = false;    // auto upload after slicing
   int m_updateChannel = 0;      // 0=Stable, 1=Beta, 2=Dev
   bool m_notificationsEnabled = true;

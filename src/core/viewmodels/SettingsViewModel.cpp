@@ -84,6 +84,14 @@ void SettingsViewModel::loadFromSettings()
   m_reverseZoom      = s.value("reverseZoom", false).toBool();
   m_show3DNavigator  = s.value("show3DNavigator", true).toBool();
   m_previewDimPreviousLayers = s.value("previewDimPreviousLayers", false).toBool();
+  m_autoSliceEnabled = s.value(QStringLiteral("autoSliceEnabled"), true).toBool();
+  m_autoSlicePrepare = s.value(QStringLiteral("autoSlicePrepare"), true).toBool();
+  m_autoSlicePreview = s.value(QStringLiteral("autoSlicePreview"), true).toBool();
+  bool validAutoSliceDelay = false;
+  const int autoSliceDelayMs = s.value(QStringLiteral("autoSliceDelayMs"), kDefaultAutoSliceDelayMs)
+                                   .toInt(&validAutoSliceDelay);
+  m_autoSliceDelayMs = validAutoSliceDelay ? qBound(0, autoSliceDelayMs, kMaxAutoSliceDelayMs)
+                                          : kDefaultAutoSliceDelayMs;
   m_autoUpload       = s.value("autoUpload", false).toBool();
   m_updateChannel    = s.value("updateChannel", 0).toInt();
   m_notificationsEnabled = s.value("notificationsEnabled", true).toBool();
@@ -268,6 +276,10 @@ void SettingsViewModel::resetPreferences()
   setReverseZoom(false);
   setShow3DNavigator(true);
   setPreviewDimPreviousLayers(false);
+  setAutoSliceEnabled(true);
+  setAutoSlicePrepare(true);
+  setAutoSlicePreview(true);
+  setAutoSliceDelayMs(kDefaultAutoSliceDelayMs);
   setAutoUpload(false);
   setUpdateChannel(0);
   setNotificationsEnabled(true);
@@ -339,6 +351,10 @@ void SettingsViewModel::saveToSettings() const
   s.setValue(QStringLiteral("reverseZoom"), m_reverseZoom);
   s.setValue(QStringLiteral("show3DNavigator"), m_show3DNavigator);
   s.setValue(QStringLiteral("previewDimPreviousLayers"), m_previewDimPreviousLayers);
+  s.setValue(QStringLiteral("autoSliceEnabled"), m_autoSliceEnabled);
+  s.setValue(QStringLiteral("autoSlicePrepare"), m_autoSlicePrepare);
+  s.setValue(QStringLiteral("autoSlicePreview"), m_autoSlicePreview);
+  s.setValue(QStringLiteral("autoSliceDelayMs"), m_autoSliceDelayMs);
   s.setValue(QStringLiteral("autoUpload"), m_autoUpload);
   s.setValue(QStringLiteral("updateChannel"), m_updateChannel);
   s.setValue(QStringLiteral("notificationsEnabled"), m_notificationsEnabled);
@@ -486,6 +502,39 @@ void SettingsViewModel::setShow3DNavigator(bool on)
 void SettingsViewModel::setPreviewDimPreviousLayers(bool on)
 {
   if (m_previewDimPreviousLayers != on) { m_previewDimPreviousLayers = on; SAVE_SETTING("previewDimPreviousLayers", on); emit settingsChanged(); }
+}
+
+void SettingsViewModel::setAutoSliceEnabled(bool enabled)
+{
+  if (m_autoSliceEnabled == enabled)
+    return;
+  m_autoSliceEnabled = enabled;
+  emit settingsChanged();
+}
+
+void SettingsViewModel::setAutoSlicePrepare(bool enabled)
+{
+  if (m_autoSlicePrepare == enabled)
+    return;
+  m_autoSlicePrepare = enabled;
+  emit settingsChanged();
+}
+
+void SettingsViewModel::setAutoSlicePreview(bool enabled)
+{
+  if (m_autoSlicePreview == enabled)
+    return;
+  m_autoSlicePreview = enabled;
+  emit settingsChanged();
+}
+
+void SettingsViewModel::setAutoSliceDelayMs(int delayMs)
+{
+  const int boundedDelayMs = qBound(0, delayMs, kMaxAutoSliceDelayMs);
+  if (m_autoSliceDelayMs == boundedDelayMs)
+    return;
+  m_autoSliceDelayMs = boundedDelayMs;
+  emit settingsChanged();
 }
 
 void SettingsViewModel::setAutoUpload(bool v)
