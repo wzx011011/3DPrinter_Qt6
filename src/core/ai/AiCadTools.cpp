@@ -68,8 +68,15 @@ void AppToolRegistry::registerCadTools() {
         snap = *cached;
     }
     if (!snap.available && cad_) {
-      CadMeshQuadViewProvider provider(cad_);
-      snap = provider.captureObjectQuadViews(objectIndex, 320);
+      const auto rec = !cadId.isEmpty() ? cad_->recordByCadId(cadId)
+                                        : cad_->recordForObject(objectIndex);
+      if (rec && !rec->colorParts.isEmpty()) {
+        snap = renderColoredCadViews(rec->colorParts, rec->stlPath,
+                                     objectIndex, rec->stableId, 512);
+      } else {
+        CadMeshQuadViewProvider provider(cad_);
+        snap = provider.captureObjectQuadViews(objectIndex, 320);
+      }
       if (snap.available && !cadId.isEmpty())
         cad_->cacheQuadViewSnapshot(cadId, snap);
     }
@@ -94,7 +101,7 @@ void AppToolRegistry::registerCadTools() {
                                  CadBuildResult buildRes, const QString &script,
                                  int plate) -> AppToolResult {
     const int newIdx =
-        editor_->importCadParametricModel(buildRes.stlPath, buildRes.name, plate);
+        editor_->importCadParametricModel(buildRes.stlPath, buildRes.name, plate, buildRes.colorParts);
     if (newIdx < 0) {
       return AppToolResult::failure(QStringLiteral("Failed to import generated STL into plate: %1")
                                         .arg(project_->lastError()));

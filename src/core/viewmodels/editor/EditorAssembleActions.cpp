@@ -16,6 +16,7 @@
 #include "core/services/CadParametricService.h"
 #include "core/viewmodels/editor/CadTimelinePreview.h"
 
+#include <QColor>
 #include <QSignalBlocker>
 
 #include <limits>
@@ -158,15 +159,260 @@ void EditorViewModel::bindCadParametricService(OWzx::CadParametricService *cad)
   m_cadTimeline = new OWzx::CadTimelinePreview(*this, *cad);
 }
 
+QList<int> EditorViewModel::ensureFilamentSlotsForCadColors(
+    const QList<OWzx::CadColorPart> &colorParts, bool projectWasEmpty)
+{
+  QList<int> extruderIds;
+  extruderIds.reserve(colorParts.size());
+  if (colorParts.isEmpty())
+    return extruderIds;
+
+  const int maxExtruders = std::max(1, int(MAXIMUM_EXTRUDER_NUMBER));
+  if (!configViewModel_)
+  {
+    for (int i = 0; i < colorParts.size(); ++i)
+      extruderIds.append(std::min(i + 1, maxExtruders));
+    return extruderIds;
+  }
+
+  auto colorDist = [](const QColor &a, const QColor &b) -> double {
+    if (!a.isValid() || !b.isValid())
+      return 1e9;
+    const double dr = double(a.red() - b.red());
+    const double dg = double(a.green() - b.green());
+    const double db = double(a.blue() - b.blue());
+    return std::sqrt(dr * dr + dg * dg + db * db);
+  };
+  constexpr double kMatchThreshold = 28.0;
+
+  bool changed = false;
+
+  if (projectWasEmpty && colorParts.size() > 1)
+  {
+    // Pick the largest-volume (or first) part as slot 0 so we overwrite the
+    // default orange slot rather than leaving an unused slot behind.
+    int primaryPart = 0;
+    double maxVol = colorParts.at(0).volumeCm3;
+    for (int i = 1; i < colorParts.size(); ++i)
+    {
+      if (colorParts.at(i).volumeCm3 > maxVol)
+      {
+        maxVol = colorParts.at(i).volumeCm3;
+        primaryPart = i;
+      }
+    }
+
+    QList<int> order;
+    order.reserve(colorParts.size());
+    order.append(primaryPart);
+    for (int i = 0; i < colorParts.size(); ++i)
+    {
+      if (i != primaryPart)
+        order.append(i);
+    }
+
+    QList<QString> distinctHex;
+    QList<QColor> distinctQColors;
+    for (int idx : order)
+    {
+      const QString hex = colorParts.at(idx).color.trimmed().isEmpty()
+                              ? QStringLiteral("#CCCCCC")
+                              : colorParts.at(idx).color.trimmed();
+      const QColor qc(hex);
+      bool matched = false;
+      for (const QColor &existing : distinctQColors)
+      {
+        if (colorDist(qc, existing) < kMatchThreshold)
+        {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched && distinctHex.size() < maxExtruders)
+      {
+        distinctHex.append(hex);
+        distinctQColors.append(qc);
+      }
+    }
+
+    const int physicalCount = std::max(1, configViewModel_->physicalFilamentSlotCount());
+    const int totalCount = std::max(physicalCount, configViewModel_->filamentSlotCount());
+    const int neededPhysical = std::min(int(distinctHex.size()), maxExtruders);
+    if (neededPhysical > physicalCount)
+    {
+      const int canAdd = std::min(neededPhysical - physicalCount,
+                                  std::max(0, maxExtruders - totalCount));
+      if (canAdd > 0 && configViewModel_->insertPhysicalFilamentSlots(canAdd))
+        changed = true;
+    }
+
+    const int availablePhysical = std::max(1, configViewModel_->physicalFilamentSlotCount());
+    const int assignedSlots = std::min(int(distinctHex.size()), availablePhysical);
+    for (int s = 0; s < assignedSlots; ++s)
+    {
+      if (configViewModel_->setFilamentColourForSlot(s, distinctHex.at(s)))
+        changed = true;
+    }
+
+    QList<QColor> finalSlotColors;
+    finalSlotColors.reserve(assignedSlots);
+    for (int s = 0; s < assignedSlots; ++s)
+      finalSlotColors.append(QColor(configViewModel_->filamentColourForSlot(s)));
+
+    for (const OWzx::CadColorPart &part : colorParts)
+    {
+      const QColor pc(part.color);
+      int bestSlot = 0;
+      double bestDist = std::numeric_limits<double>::max();
+      for (int s = 0; s < finalSlotColors.size(); ++s)
+      {
+        const double d = colorDist(pc, finalSlotColors.at(s));
+        if (d < bestDist)
+        {
+          bestDist = d;
+          bestSlot = s;
+        }
+      }
+      extruderIds.append(bestSlot + 1);
+    }
+  }
+  else
+  {
+    const int initialPhysical = std::max(1, configViewModel_->physicalFilamentSlotCount());
+    const int initialTotal = std::max(initialPhysical, configViewModel_->filamentSlotCount());
+    QList<QColor> physicalColors;
+    physicalColors.reserve(initialPhysical + colorParts.size());
+    for (int s = 0; s < initialPhysical; ++s)
+      physicalColors.append(QColor(configViewModel_->filamentColourForSlot(s)));
+
+    QList<QString> newColorsToAdd;
+    for (const OWzx::CadColorPart &part : colorParts)
+    {
+      const QString hex = part.color.trimmed().isEmpty()
+                              ? QStringLiteral("#CCCCCC")
+                              : part.color.trimmed();
+      const QColor pc(hex);
+      int bestSlot = 0;
+      double bestDist = std::numeric_limits<double>::max();
+      for (int s = 0; s < physicalColors.size(); ++s)
+      {
+        const double d = colorDist(pc, physicalColors.at(s));
+        if (d < bestDist)
+        {
+          bestDist = d;
+          bestSlot = s;
+        }
+      }
+
+      if (bestDist < kMatchThreshold)
+      {
+        extruderIds.append(bestSlot + 1);
+      }
+      else if (initialTotal + newColorsToAdd.size() < maxExtruders)
+      {
+        newColorsToAdd.append(hex);
+        physicalColors.append(pc);
+        extruderIds.append(int(physicalColors.size()));  // 1-based index of new physical slot
+      }
+      else
+      {
+        extruderIds.append(bestSlot + 1);
+      }
+    }
+
+    if (!newColorsToAdd.isEmpty())
+    {
+      const int insertAt = configViewModel_->physicalFilamentSlotCount();
+      if (configViewModel_->insertPhysicalFilamentSlots(int(newColorsToAdd.size())))
+      {
+        changed = true;
+        for (int i = 0; i < newColorsToAdd.size(); ++i)
+          configViewModel_->setFilamentColourForSlot(insertAt + i, newColorsToAdd.at(i));
+      }
+      else
+      {
+        // Insertion failed: remap any newly assigned IDs back to closest existing physical slot.
+        const int existingPhysical = std::max(1, configViewModel_->physicalFilamentSlotCount());
+        for (int i = 0; i < extruderIds.size(); ++i)
+        {
+          if (extruderIds.at(i) > existingPhysical)
+          {
+            const QColor pc(colorParts.at(i).color);
+            int bestSlot = 0;
+            double bestDist = std::numeric_limits<double>::max();
+            for (int s = 0; s < existingPhysical && s < physicalColors.size(); ++s)
+            {
+              const double d = colorDist(pc, physicalColors.at(s));
+              if (d < bestDist)
+              {
+                bestDist = d;
+                bestSlot = s;
+              }
+            }
+            extruderIds[i] = bestSlot + 1;
+          }
+        }
+      }
+    }
+  }
+
+  if (changed)
+  {
+    syncFilamentColours();
+    emit paintDataChanged();
+    emit stateChanged();
+  }
+  return extruderIds;
+}
+
 int EditorViewModel::importCadParametricModel(const QString &stlPath,
                                               const QString &displayName,
-                                              int plateIndex)
+                                              int plateIndex,
+                                              const QList<OWzx::CadColorPart> &colorParts)
 {
-  if (!projectService_ || stlPath.isEmpty())
+  if (!projectService_ || (stlPath.isEmpty() && colorParts.size() <= 1))
     return -1;
   const int plate = plateIndex >= 0 ? plateIndex : currentPlateIndex();
   if (plate < 0 || plate >= plateCount() || !projectService_->setCurrentPlateIndex(plate))
     return -1;
+
+  if (colorParts.size() > 1)
+  {
+    const bool projectWasEmpty = (projectService_->modelCount() == 0);
+    const QList<int> extruderIds = ensureFilamentSlotsForCadColors(colorParts, projectWasEmpty);
+
+    auto *cmd = m_undoManager
+        ? new SceneSnapshotCommand(tr("CAD Build Parametric"), projectService_)
+        : nullptr;
+    const OWzx::EditorInternal::SyncBusyScope busy(this, &EditorViewModel::m_importing);
+    int newIdx = -1;
+    const QString trimmedName = displayName.trimmed();
+    if (!projectService_->importMultiVolumeCadObject(plate, trimmedName, colorParts, extruderIds, &newIdx)
+        || newIdx < 0)
+    {
+      delete cmd;
+      statusText_ = projectService_->lastError();
+      emit stateChanged();
+      return -1;
+    }
+
+    if (cmd)
+    {
+      cmd->setAfterState();
+      m_undoManager->push(cmd);
+    }
+
+    rebuildObjectEntriesFromService();
+    refreshMeshCacheAndFitHint();
+    invalidateSliceResultsForPlate(plate);
+    selectSourceObject(newIdx);
+    statusText_ = tr("已生成参数化模型：%1")
+                      .arg(trimmedName.isEmpty()
+                               ? projectService_->objectNames().value(newIdx)
+                               : trimmedName);
+    emit stateChanged();
+    return newIdx;
+  }
 
   auto *cmd = m_undoManager
       ? new SceneSnapshotCommand(tr("CAD Build Parametric"), projectService_)
@@ -208,14 +454,15 @@ int EditorViewModel::importCadParametricModel(const QString &stlPath,
 
 int EditorViewModel::placeCadModelOnPlate(const QString &stlPath,
                                           const QString &displayName,
-                                          int plateIndex, bool onNewPlate)
+                                          int plateIndex, bool onNewPlate,
+                                          const QList<OWzx::CadColorPart> &colorParts)
 {
-  if (!projectService_ || stlPath.isEmpty())
+  if (!projectService_ || (stlPath.isEmpty() && colorParts.size() <= 1))
     return -1;
 
   if (!onNewPlate && plateIndex >= 0 && plateIndex < plateCount())
   {
-    const int idx = importCadParametricModel(stlPath, displayName, plateIndex);
+    const int idx = importCadParametricModel(stlPath, displayName, plateIndex, colorParts);
     if (idx < 0)
       return -1;
     if (shiftObjectToFreeSpot(idx, plateIndex))
@@ -236,7 +483,7 @@ int EditorViewModel::placeCadModelOnPlate(const QString &stlPath,
   // (ProjectIOService platePlacementCenter), so the fresh last plate gets a
   // centered import; the free-spot shift only guards an odd authored offset.
   const int newIdx = importCadParametricModel(stlPath, displayName,
-                                              plateCount() - 1);
+                                              plateCount() - 1, colorParts);
   if (newIdx >= 0)
     shiftObjectToFreeSpot(newIdx, plateCount() - 1);
   return newIdx;
@@ -385,8 +632,69 @@ bool EditorViewModel::applyCadParametricMeshUpdate(
   if (!prepared.prepareEdit())
     return false;
   CadParametricUpdateCommand::State original(*projectService_, objectIndex, *before);
-  if (!original.mesh)
+  if (!original.mesh && !original.isMultiVolume)
     return false;
+
+  const bool useMultiColor = (prepared.editColorParts.size() > 1);
+  auto rollbackOriginal = [&]() {
+    if (original.isMultiVolume || projectService_->objectVolumeCount(objectIndex) > 1)
+    {
+      MultiVolumeUndoState restoreState = original.multiVolumeState;
+      if (restoreState.parts.empty() && original.mesh)
+      {
+        MultiVolumePartSnapshot single;
+        single.name = before->name;
+        single.mesh = original.mesh;
+        single.painting = original.state.painting;
+        restoreState.parts.push_back(std::move(single));
+        restoreState.instanceMatrices = original.state.instanceMatrices;
+      }
+      projectService_->restoreMultiVolumeUndoState(objectIndex, restoreState);
+    }
+    else
+    {
+      projectService_->restoreVolumeMeshHandleExact(objectIndex, 0, original.mesh, original.state);
+    }
+  };
+
+  std::shared_ptr<const Slic3r::TriangleMesh> expectedVol0Mesh = prepared.editMesh;
+  if (useMultiColor)
+  {
+    const QList<int> extruderIds = ensureFilamentSlotsForCadColors(
+        prepared.colorParts, /*projectWasEmpty=*/false);
+    const MultiVolumeUndoState poseState = original.isMultiVolume
+        ? original.multiVolumeState
+        : projectService_->captureMultiVolumeUndoState(objectIndex);
+    const QSignalBlocker block(projectService_);
+    if (!projectService_->replaceObjectVolumesExact(objectIndex, prepared.editColorParts,
+                                                    extruderIds, poseState))
+      return false;
+    if (!projectService_->dropObjectToBed(objectIndex))
+    {
+      rollbackOriginal();
+      return false;
+    }
+    expectedVol0Mesh = projectService_->volumeMeshTriangleMesh(objectIndex, 0);
+  }
+  else if (original.isMultiVolume)
+  {
+    MultiVolumeUndoState singleState;
+    MultiVolumePartSnapshot single;
+    single.name = before->name;
+    single.mesh = prepared.editMesh;
+    singleState.parts.push_back(std::move(single));
+    singleState.instanceMatrices = original.multiVolumeState.instanceMatrices;
+    const QSignalBlocker block(projectService_);
+    if (!projectService_->restoreMultiVolumeUndoState(objectIndex, singleState))
+      return false;
+    if (!projectService_->dropObjectToBed(objectIndex))
+    {
+      rollbackOriginal();
+      return false;
+    }
+    expectedVol0Mesh = projectService_->volumeMeshTriangleMesh(objectIndex, 0);
+  }
+  else
   {
     // Publish a single consistent document. A synchronous projectChanged
     // observer must never save the new mesh with the old parameters.
@@ -400,11 +708,11 @@ bool EditorViewModel::applyCadParametricMeshUpdate(
   }
   if (!service->updateRecordFromBuild(cadId, prepared, before->stableId, objectIndex)) {
     const QSignalBlocker block(projectService_);
-    projectService_->restoreVolumeMeshHandleExact(objectIndex, 0, original.mesh, original.state);
+    rollbackOriginal();
     return false;
   }
   if (!self || !service || service->projectEpoch() != epoch
-      || projectService_->volumeMeshTriangleMesh(objectIndex, 0) != prepared.editMesh)
+      || projectService_->volumeMeshTriangleMesh(objectIndex, 0) != expectedVol0Mesh)
     return false;
   const auto after = service->recordByCadId(cadId);
   if (!after || after->stableId != before->stableId)

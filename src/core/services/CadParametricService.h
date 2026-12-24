@@ -143,6 +143,24 @@ struct CadBuildStep {
   QVariantMap toVariantMap() const;
 };
 
+struct CadColorPart {
+  int index = 0;
+  QString name;
+  QString color;  // normalized "#RRGGBB"
+  QString stlPath;
+  int triangleCount = 0;
+  double volumeCm3 = 0.0;
+
+  QJsonObject toJson() const;
+  QVariantMap toVariantMap() const;
+};
+
+struct CadColorEditPart {
+  QString name;
+  QString color;
+  std::shared_ptr<const Slic3r::TriangleMesh> mesh;
+};
+
 struct CadBuildResult {
   bool ok = false;
   QString engine = QStringLiteral("build123d");  // "build123d" | "threejs"
@@ -161,12 +179,14 @@ struct CadBuildResult {
   QVariantMap params;
   QList<CadParamDescriptor> paramSchema;
   QList<CadBuildStep> buildSteps;
+  QList<CadColorPart> colorParts;
   CadGeometryCheck geometry;
   int elapsedMs = 0;
 
   // Built on the pool for an in-place edit. The undo command and the
   // document retain the same immutable mesh handle.
   std::shared_ptr<const Slic3r::TriangleMesh> editMesh;
+  QList<CadColorEditPart> editColorParts;
   CadQuadViewSnapshot editViews;
   bool prepareEdit();
 
@@ -187,6 +207,7 @@ struct CadParametricRecord {
   QVariantMap params;
   QList<CadParamDescriptor> paramSchema;
   QList<CadBuildStep> buildSteps;
+  QList<CadColorPart> colorParts;
   QString stepPath;
   QString stlPath;
   CadGeometryCheck geometry;
@@ -221,7 +242,8 @@ class ICadStagingHost {
   /// (ProjectService::lastError carries the reason).
   virtual int placeCadModelOnPlate(const QString &stlPath,
                                    const QString &displayName, int plateIndex,
-                                   bool onNewPlate) = 0;
+                                   bool onNewPlate,
+                                   const QList<CadColorPart> &colorParts = {}) = 0;
 };
 
 /// A completed sandbox build parked by stageBuildResult() awaiting explicit

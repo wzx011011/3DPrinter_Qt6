@@ -4562,7 +4562,20 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</transla
             <source>输入消息后可发送</source>
             <translation>Enter a message to send</translation>
         </message>
-    </context>
+    
+    <message>
+        <source>%1 色</source>
+        <translation>%1 colors</translation>
+    </message>
+    <message>
+        <source>早期草案</source>
+        <translation>Earlier draft</translation>
+    </message>
+    <message>
+        <source>第 %1 轮</source>
+        <translation>Round %1</translation>
+    </message>
+</context>
     <context>
         <name>CloneDialog</name>
         <message>
@@ -20464,7 +20477,36 @@ Note that saving will overwrite the current preset.</translation>
             <source>无法导出工程副本，请选择其他 3MF 文件名。</source>
             <translation>Cannot export a project copy. Choose a different 3MF filename.</translation>
         </message>
-    </context>
+    
+    <message>
+        <source>创建多色 CAD 模型对象失败</source>
+        <translation>Failed to create multi-color CAD model object</translation>
+    </message>
+    <message>
+        <source>加载多色 CAD 部件失败：%1</source>
+        <translation>Failed to load multi-color CAD part: %1</translation>
+    </message>
+    <message>
+        <source>加载或保存中，无法导入多色模型</source>
+        <translation>Cannot import multi-color model while loading or saving</translation>
+    </message>
+    <message>
+        <source>多色 CAD 导入参数无效</source>
+        <translation>Invalid multi-color CAD import parameters</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件 STL 缺失：%1</source>
+        <translation>Missing STL for multi-color CAD part: %1</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件无有效几何</source>
+        <translation>Multi-color CAD parts have no valid geometry</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件网格为空：%1</source>
+        <translation>Multi-color CAD part mesh is empty: %1</translation>
+    </message>
+</context>
     <context>
         <name>QObject</name>
         <message>
@@ -27747,6 +27789,19 @@ When changing filament, flush into supports, objects or infill to reduce waste.<
     <message>
         <source>模型拒绝了带图请求，请检查图片大小和模型视觉能力。</source>
         <translation>Image request rejected. Check image size and model vision support.</translation>
+    </message>
+
+    <message>
+        <source>第 %1 轮 · 正在视觉自检并优化模型...</source>
+        <translation>Round %1 · Inspecting views and refining model...</translation>
+    </message>
+    <message>
+        <source>第 %1 轮 · 正在进行多视角视觉自检...</source>
+        <translation>Round %1 · Running multi-angle visual self-check...</translation>
+    </message>
+    <message>
+        <source>第 1 轮 · 正在根据参考图生成模型...</source>
+        <translation>Round 1 · Generating model from reference images...</translation>
     </message>
 </context>
     <context>

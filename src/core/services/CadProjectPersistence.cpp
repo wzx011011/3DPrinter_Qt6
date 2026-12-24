@@ -226,6 +226,22 @@ QVariantMap CadBuildStep::toVariantMap() const {
   return toJson().toVariantMap();
 }
 
+QJsonObject CadColorPart::toJson() const {
+  QJsonObject o;
+  o.insert(QStringLiteral("index"), index);
+  o.insert(QStringLiteral("name"), name);
+  o.insert(QStringLiteral("color"), color);
+  if (!stlPath.isEmpty())
+    o.insert(QStringLiteral("stlPath"), stlPath);
+  o.insert(QStringLiteral("triangleCount"), triangleCount);
+  o.insert(QStringLiteral("volumeCm3"), volumeCm3);
+  return o;
+}
+
+QVariantMap CadColorPart::toVariantMap() const {
+  return toJson().toVariantMap();
+}
+
 QJsonObject CadBuildResult::toJson() const {
   QJsonObject o;
   o.insert(QStringLiteral("ok"), ok);
@@ -266,6 +282,12 @@ QJsonObject CadBuildResult::toJson() const {
       stepsArr.append(s.toJson());
     o.insert(QStringLiteral("buildSteps"), stepsArr);
   }
+  if (!colorParts.isEmpty()) {
+    QJsonArray colorsArr;
+    for (const CadColorPart &c : colorParts)
+      colorsArr.append(c.toJson());
+    o.insert(QStringLiteral("colorParts"), colorsArr);
+  }
   if (geometry.valid)
     o.insert(QStringLiteral("geometry"), geometry.toJson());
   o.insert(QStringLiteral("elapsedMs"), elapsedMs);
@@ -293,6 +315,12 @@ QJsonObject CadParametricRecord::toJson(int resolvedObjectIndex) const {
   for (const CadBuildStep &s : buildSteps)
     stepsArr.append(s.toJson());
   o.insert(QStringLiteral("buildSteps"), stepsArr);
+  if (!colorParts.isEmpty()) {
+    QJsonArray colorsArr;
+    for (const CadColorPart &c : colorParts)
+      colorsArr.append(c.toJson());
+    o.insert(QStringLiteral("colorParts"), colorsArr);
+  }
   o.insert(QStringLiteral("geometry"), geometry.toJson());
   return o;
 }
@@ -326,6 +354,19 @@ QByteArray serializeRecordsJson(const QList<CadParametricRecord> &records,
     for (const CadParamDescriptor &d : rec.paramSchema)
       schema.append(d.toJson());
     obj.insert(QStringLiteral("paramSchema"), schema);
+    if (!rec.colorParts.isEmpty()) {
+      QJsonArray colorsArr;
+      for (const CadColorPart &c : rec.colorParts) {
+        QJsonObject co;
+        co.insert(QStringLiteral("index"), c.index);
+        co.insert(QStringLiteral("name"), c.name);
+        co.insert(QStringLiteral("color"), c.color);
+        co.insert(QStringLiteral("triangleCount"), c.triangleCount);
+        co.insert(QStringLiteral("volumeCm3"), c.volumeCm3);
+        colorsArr.append(co);
+      }
+      obj.insert(QStringLiteral("colorParts"), colorsArr);
+    }
     obj.insert(QStringLiteral("geometry"), rec.geometry.toJson());
     obj.insert(QStringLiteral("revision"), rec.revision);
     arr.append(obj);
@@ -371,6 +412,21 @@ bool parseRecordsJson(const QByteArray &jsonBytes,
       const auto d = parseParamDescriptor(sv.toObject());
       if (!d.name.isEmpty())
         rec.paramSchema.append(d);
+    }
+
+    const QJsonArray colorArr = obj.value(QStringLiteral("colorParts")).toArray();
+    for (const QJsonValue &cv : colorArr) {
+      if (!cv.isObject())
+        continue;
+      const QJsonObject co = cv.toObject();
+      CadColorPart part;
+      part.index = co.value(QStringLiteral("index")).toInt(rec.colorParts.size());
+      part.name = co.value(QStringLiteral("name")).toString();
+      part.color = co.value(QStringLiteral("color")).toString();
+      part.triangleCount = co.value(QStringLiteral("triangleCount")).toInt(0);
+      part.volumeCm3 = co.value(QStringLiteral("volumeCm3")).toDouble(0.0);
+      if (!part.name.isEmpty() || !part.color.isEmpty())
+        rec.colorParts.append(std::move(part));
     }
 
     rec.geometry = parseGeometryCheck(obj.value(QStringLiteral("geometry")).toObject());

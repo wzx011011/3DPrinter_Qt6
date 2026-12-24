@@ -4566,7 +4566,20 @@ Aktivieren Sie die erforderlichen Optionen unter Druckereinstellungen → Bewegu
             <source>输入消息后可发送</source>
             <translation>Nachricht eingeben, um zu senden</translation>
         </message>
-    </context>
+    
+    <message>
+        <source>%1 色</source>
+        <translation>%1 Farben</translation>
+    </message>
+    <message>
+        <source>早期草案</source>
+        <translation>Früherer Entwurf</translation>
+    </message>
+    <message>
+        <source>第 %1 轮</source>
+        <translation>Runde %1</translation>
+    </message>
+</context>
     <context>
         <name>CloneDialog</name>
         <message>
@@ -11177,6 +11190,19 @@ Statt als einzelne Objekte als ein Objekt mit mehreren Teilen laden?</translatio
     <message>
         <source>模型拒绝了带图请求，请检查图片大小和模型视觉能力。</source>
         <translation>Bildanfrage abgelehnt. Bildgröße und Bildunterstützung des Modells prüfen.</translation>
+    </message>
+
+    <message>
+        <source>第 %1 轮 · 正在视觉自检并优化模型...</source>
+        <translation>Runde %1 · Ansichten werden geprüft und Modell verfeinert...</translation>
+    </message>
+    <message>
+        <source>第 %1 轮 · 正在进行多视角视觉自检...</source>
+        <translation>Runde %1 · Mehrwinkel-Sichtprüfung läuft...</translation>
+    </message>
+    <message>
+        <source>第 1 轮 · 正在根据参考图生成模型...</source>
+        <translation>Runde 1 · Modell wird aus Referenzbildern erzeugt...</translation>
     </message>
 </context>
     <context>
@@ -20647,7 +20673,36 @@ Note that saving wird overwrite der aktuell preset.</translation>
             <source>无法导出工程副本，请选择其他 3MF 文件名。</source>
             <translation>Projektkopie kann nicht exportiert werden. Anderen 3MF-Dateinamen wählen.</translation>
         </message>
-    </context>
+    
+    <message>
+        <source>创建多色 CAD 模型对象失败</source>
+        <translation>Mehrfarbiges CAD-Modellobjekt konnte nicht erstellt werden</translation>
+    </message>
+    <message>
+        <source>加载多色 CAD 部件失败：%1</source>
+        <translation>Mehrfarbiges CAD-Teil konnte nicht geladen werden: %1</translation>
+    </message>
+    <message>
+        <source>加载或保存中，无法导入多色模型</source>
+        <translation>Mehrfarbiges Modell kann während des Ladens oder Speicherns nicht importiert werden</translation>
+    </message>
+    <message>
+        <source>多色 CAD 导入参数无效</source>
+        <translation>Ungültige Importparameter für mehrfarbiges CAD-Modell</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件 STL 缺失：%1</source>
+        <translation>Fehlende STL-Datei für mehrfarbiges CAD-Teil: %1</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件无有效几何</source>
+        <translation>Mehrfarbige CAD-Teile enthalten keine gültige Geometrie</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件网格为空：%1</source>
+        <translation>Netz des mehrfarbigen CAD-Teils ist leer: %1</translation>
+    </message>
+</context>
     <context>
         <name>QObject</name>
         <message>

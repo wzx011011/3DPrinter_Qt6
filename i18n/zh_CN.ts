@@ -3659,7 +3659,20 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
             <source>输入消息后可发送</source>
             <translation>输入消息后可发送</translation>
         </message>
-    </context>
+    
+    <message>
+        <source>%1 色</source>
+        <translation>%1 色</translation>
+    </message>
+    <message>
+        <source>早期草案</source>
+        <translation>早期草案</translation>
+    </message>
+    <message>
+        <source>第 %1 轮</source>
+        <translation>第 %1 轮</translation>
+    </message>
+</context>
     <context>
         <name>CloudDownloadDialog</name>
         <message>
@@ -15625,7 +15638,36 @@ This permanently removes the plugin folder.</source>
             <source>无法导出工程副本，请选择其他 3MF 文件名。</source>
             <translation>无法导出工程副本，请选择其他 3MF 文件名。</translation>
         </message>
-    </context>
+    
+    <message>
+        <source>创建多色 CAD 模型对象失败</source>
+        <translation>创建多色 CAD 模型对象失败</translation>
+    </message>
+    <message>
+        <source>加载多色 CAD 部件失败：%1</source>
+        <translation>加载多色 CAD 部件失败：%1</translation>
+    </message>
+    <message>
+        <source>加载或保存中，无法导入多色模型</source>
+        <translation>加载或保存中，无法导入多色模型</translation>
+    </message>
+    <message>
+        <source>多色 CAD 导入参数无效</source>
+        <translation>多色 CAD 导入参数无效</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件 STL 缺失：%1</source>
+        <translation>多色 CAD 部件 STL 缺失：%1</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件无有效几何</source>
+        <translation>多色 CAD 部件无有效几何</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件网格为空：%1</source>
+        <translation>多色 CAD 部件网格为空：%1</translation>
+    </message>
+</context>
     <context>
         <name>QObject</name>
         <message>
@@ -21432,6 +21474,19 @@ EmberSlice将自动限制加速度，以确保不超过打印机的速度限制�
     <message>
         <source>模型拒绝了带图请求，请检查图片大小和模型视觉能力。</source>
         <translation>模型拒绝了带图请求，请检查图片大小和模型视觉能力。</translation>
+    </message>
+
+    <message>
+        <source>第 %1 轮 · 正在视觉自检并优化模型...</source>
+        <translation>第 %1 轮 · 正在视觉自检并优化模型...</translation>
+    </message>
+    <message>
+        <source>第 %1 轮 · 正在进行多视角视觉自检...</source>
+        <translation>第 %1 轮 · 正在进行多视角视觉自检...</translation>
+    </message>
+    <message>
+        <source>第 1 轮 · 正在根据参考图生成模型...</source>
+        <translation>第 1 轮 · 正在根据参考图生成模型...</translation>
     </message>
 </context>
 <context>

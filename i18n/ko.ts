@@ -4566,7 +4566,20 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
             <source>输入消息后可发送</source>
             <translation>메시지를 입력하면 보낼 수 있습니다</translation>
         </message>
-    </context>
+    
+    <message>
+        <source>%1 色</source>
+        <translation>%1색</translation>
+    </message>
+    <message>
+        <source>早期草案</source>
+        <translation>이전 초안</translation>
+    </message>
+    <message>
+        <source>第 %1 轮</source>
+        <translation>%1라운드</translation>
+    </message>
+</context>
     <context>
         <name>CloneDialog</name>
         <message>
@@ -20556,7 +20569,36 @@ Note that saving 합니다 overwrite  현재 preset.</translation>
             <source>无法导出工程副本，请选择其他 3MF 文件名。</source>
             <translation>프로젝트 사본을 내보낼 수 없습니다. 다른 3MF 파일 이름을 선택하세요.</translation>
         </message>
-    </context>
+    
+    <message>
+        <source>创建多色 CAD 模型对象失败</source>
+        <translation>다색 CAD 모델 개체를 생성하지 못했습니다</translation>
+    </message>
+    <message>
+        <source>加载多色 CAD 部件失败：%1</source>
+        <translation>다색 CAD 파트를 불러오지 못했습니다: %1</translation>
+    </message>
+    <message>
+        <source>加载或保存中，无法导入多色模型</source>
+        <translation>불러오기 또는 저장 중에는 다색 모델을 가져올 수 없습니다</translation>
+    </message>
+    <message>
+        <source>多色 CAD 导入参数无效</source>
+        <translation>다색 CAD 가져오기 매개변수가 잘못되었습니다</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件 STL 缺失：%1</source>
+        <translation>다색 CAD 파트의 STL 파일이 없습니다: %1</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件无有效几何</source>
+        <translation>다색 CAD 파트에 유효한 지오메트리가 없습니다</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件网格为空：%1</source>
+        <translation>다색 CAD 파트의 메시가 비어 있습니다: %1</translation>
+    </message>
+</context>
     <context>
         <name>QObject</name>
         <message>
@@ -27840,6 +27882,19 @@ ABS처럼 가장자리가 들뜨기 쉬운 재료를 출력할 때는 히팅 베
     <message>
         <source>模型拒绝了带图请求，请检查图片大小和模型视觉能力。</source>
         <translation>이미지 요청이 거부되었습니다. 이미지 크기와 모델의 이미지 지원 여부를 확인하세요.</translation>
+    </message>
+
+    <message>
+        <source>第 %1 轮 · 正在视觉自检并优化模型...</source>
+        <translation>%1라운드 · 시각 자체 점검 및 모델 개선 중...</translation>
+    </message>
+    <message>
+        <source>第 %1 轮 · 正在进行多视角视觉自检...</source>
+        <translation>%1라운드 · 다각도 시각 자체 점검 중...</translation>
+    </message>
+    <message>
+        <source>第 1 轮 · 正在根据参考图生成模型...</source>
+        <translation>1라운드 · 참고 이미지로 모델 생성 중...</translation>
     </message>
 </context>
     <context>

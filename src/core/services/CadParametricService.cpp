@@ -38,8 +38,15 @@ QVariantMap buildRecordInfo(const CadParametricService &service,
   map.insert(QStringLiteral("hasStep"),
              !rec.stepPath.isEmpty() && QFileInfo::exists(rec.stepPath));
   map.insert(QStringLiteral("editSerial"), QString::number(rec.editSerial));
+  bool hasColorStl = false;
+  for (const CadColorPart &p : rec.colorParts) {
+    if (!p.stlPath.isEmpty() && QFileInfo::exists(p.stlPath)) {
+      hasColorStl = true;
+      break;
+    }
+  }
   const bool hasQuadViews =
-      rec.quadView.available ||
+      rec.quadView.available || hasColorStl ||
       (!rec.stlPath.isEmpty() && QFileInfo::exists(rec.stlPath));
   map.insert(QStringLiteral("hasQuadViews"), hasQuadViews);
   QVariantList cachedViews;
@@ -280,8 +287,43 @@ bool CadBuildResult::prepareEdit() {
     return true;
   try {
     Slic3r::Model model;
-    if (!stlPath.isEmpty() && Slic3r::load_stl(stlPath.toStdString().c_str(), &model)) {
+    if (!stlPath.isEmpty() && Slic3r::load_stl(stlPath.toStdString().c_str(), &model) &&
+        !model.objects.empty() && !model.objects.front()->volumes.empty()) {
       editMesh = model.objects.front()->volumes.front()->mesh_ptr();
+      editColorParts.clear();
+      if (colorParts.size() > 1) {
+        try {
+          QList<CadColorEditPart> loadedParts;
+          loadedParts.reserve(colorParts.size());
+          bool allLoaded = true;
+          for (const CadColorPart &part : colorParts) {
+            if (part.stlPath.isEmpty() || !QFileInfo::exists(part.stlPath)) {
+              allLoaded = false;
+              break;
+            }
+            Slic3r::Model partModel;
+            if (!Slic3r::load_stl(part.stlPath.toStdString().c_str(), &partModel) ||
+                partModel.objects.empty() || partModel.objects.front()->volumes.empty()) {
+              allLoaded = false;
+              break;
+            }
+            const auto meshPtr = partModel.objects.front()->volumes.front()->mesh_ptr();
+            if (!meshPtr || meshPtr->its.vertices.empty() || meshPtr->its.indices.empty()) {
+              allLoaded = false;
+              break;
+            }
+            CadColorEditPart ep;
+            ep.name = part.name;
+            ep.color = part.color;
+            ep.mesh = meshPtr;
+            loadedParts.append(std::move(ep));
+          }
+          if (allLoaded && loadedParts.size() == colorParts.size())
+            editColorParts = std::move(loadedParts);
+        } catch (const std::exception &) {
+          editColorParts.clear();
+        }
+      }
       // Quad-view thumbnails are rendered lazily on demand in quadViewDataUris()
       // so interactive slider recomputes stay responsive without blocking on
       // 4x software rasterization + PNG encoding when the preview strip is closed.
@@ -289,6 +331,7 @@ bool CadBuildResult::prepareEdit() {
     }
   } catch (const std::exception &) {
     editMesh.reset();
+    editColorParts.clear();
   }
   ok = false;
   errorType = QStringLiteral("geometry_error");
@@ -364,6 +407,7 @@ QString CadParametricService::registerRecord(const CadBuildResult &buildResult,
   rec.params = buildResult.params;
   rec.paramSchema = buildResult.paramSchema;
   rec.buildSteps = buildResult.buildSteps;
+  rec.colorParts = buildResult.colorParts;
   rec.stepPath = buildResult.stepPath;
   rec.stlPath = buildResult.stlPath;
   rec.geometry = buildResult.geometry;
@@ -413,8 +457,10 @@ QString CadParametricService::stageBuildResult(const CadBuildResult &buildRes,
   // multimodal VLM self-check keeps working even though the model is NOT
   // imported onto any plate yet, and the confirmation card gets its
   // isometric thumbnail from the same snapshot.
-  if (!buildRes.stlPath.isEmpty() && QFileInfo::exists(buildRes.stlPath))
-    staged.quadView = renderStlQuadViews(buildRes.stlPath, -1, 0, 320);
+  if (!buildRes.colorParts.isEmpty()
+      || (!buildRes.stlPath.isEmpty() && QFileInfo::exists(buildRes.stlPath))) {
+    staged.quadView = renderColoredCadViews(buildRes.colorParts, buildRes.stlPath, -1, 0, 512);
+  }
   staged_.insert(staged.stagedId, staged);
   emit buildStaged(staged.stagedId, stagedBuildCard(staged.stagedId));
   return staged.stagedId;
@@ -444,6 +490,17 @@ QVariantMap StagedCadBuild::toCardMap() const {
   size.insert(QStringLiteral("y"), build.geometry.sizeMm.y());
   size.insert(QStringLiteral("z"), build.geometry.sizeMm.z());
   card.insert(QStringLiteral("sizeMm"), size);
+  if (!build.colorParts.isEmpty()) {
+    QVariantList colors;
+    colors.reserve(build.colorParts.size());
+    for (const CadColorPart &p : build.colorParts) {
+      QVariantMap entry;
+      entry.insert(QStringLiteral("name"), p.name);
+      entry.insert(QStringLiteral("color"), p.color);
+      colors.append(entry);
+    }
+    card.insert(QStringLiteral("colorParts"), colors);
+  }
   if (quadView.available && !quadView.views.isEmpty() &&
       !quadView.views.first().base64Png.isEmpty()) {
     card.insert(QStringLiteral("thumbnail"),
@@ -494,7 +551,7 @@ bool CadParametricService::placeStagedBuild(const QString &stagedId,
   }
   const int newIdx = stagingHost_->placeCadModelOnPlate(
       staged.build.stlPath, staged.build.name, target,
-      onNewPlate);
+      onNewPlate, staged.build.colorParts);
   if (newIdx < 0) {
     lastError_ = project_ ? project_->lastError()
                           : QStringLiteral("Staged CAD placement failed");
@@ -557,6 +614,7 @@ bool CadParametricService::updateRecordFromBuild(
   rec.params = buildResult.params;
   rec.paramSchema = buildResult.paramSchema;
   rec.buildSteps = buildResult.buildSteps;
+  rec.colorParts = buildResult.colorParts;
   rec.stepPath = buildResult.stepPath;
   rec.stlPath = buildResult.stlPath;
   rec.geometry = buildResult.geometry;
@@ -769,10 +827,14 @@ QVariantList CadParametricService::quadViewDataUris(const QString &cadId) const 
   const auto it = records_.constFind(cadId);
   if (it == records_.cend())
     return out;
-  if (!it->quadView.available && !it->stlPath.isEmpty() &&
-      QFileInfo::exists(it->stlPath)) {
-    CadQuadViewSnapshot rendered =
-        renderStlQuadViews(it->stlPath, it->lastObjectIndex, it->stableId, 320);
+  if (!it->quadView.available) {
+    CadQuadViewSnapshot rendered;
+    if (!it->colorParts.isEmpty()) {
+      rendered = renderColoredCadViews(it->colorParts, it->stlPath,
+                                       it->lastObjectIndex, it->stableId, 512);
+    } else if (!it->stlPath.isEmpty() && QFileInfo::exists(it->stlPath)) {
+      rendered = renderStlQuadViews(it->stlPath, it->lastObjectIndex, it->stableId, 320);
+    }
     if (rendered.available)
       it->quadView = std::move(rendered);
   }

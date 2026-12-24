@@ -38,6 +38,21 @@ Rectangle {
     // for every other state; the entry simply stays hidden here.
     readonly property bool isPhotoEntryAvailable: root.isAvailable
         && Boolean(root.aiVm && root.aiVm.photoTroubleshootCapable)
+    readonly property int turnDepth: (root.aiVm && root.aiVm.turnDepth !== undefined)
+        ? Number(root.aiVm.turnDepth) : 0
+    readonly property string latestPendingStageId: {
+        const msgs = root.aiVm ? root.aiVm.messages : null
+        if (!msgs || msgs.length === 0)
+            return ""
+        for (let i = msgs.length - 1; i >= 0; --i) {
+            const m = msgs[i]
+            if (m && String(m.kind || "") === "cad_stage"
+                    && String(m.stagedState || "pending") === "pending") {
+                return String(m.stagedId || "")
+            }
+        }
+        return ""
+    }
     // 忙碌起点（供底部活动条计时）；忙碌结束清零。
     property real busyStartedAtMs: 0
     onIsBusyChanged: {
@@ -122,13 +137,38 @@ Rectangle {
                     Layout.minimumWidth: 0
                     spacing: 0
 
-                    Text {
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: qsTr("AI 助手")
-                        color: Theme.textPrimary
-                        font.pixelSize: Theme.fontSizeLG
-                        font.bold: true
-                        wrapMode: Text.Wrap
+                        spacing: Theme.spacingXS
+
+                        Text {
+                            text: qsTr("AI 助手")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSizeLG
+                            font.bold: true
+                        }
+
+                        Rectangle {
+                            objectName: "aiTurnRoundBadge"
+                            visible: root.isBusy && root.turnDepth > 0
+                            implicitWidth: turnRoundText.implicitWidth + 10
+                            implicitHeight: 18
+                            radius: Theme.radiusSM
+                            color: Theme.bgInset
+                            border.width: 1
+                            border.color: Theme.borderSubtle
+
+                            Text {
+                                id: turnRoundText
+                                anchors.centerIn: parent
+                                text: qsTr("第 %1 轮").arg(root.turnDepth)
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontSizeXS
+                                font.bold: true
+                            }
+                        }
+
+                        Item { Layout.fillWidth: true }
                     }
 
                     Text {
@@ -431,7 +471,10 @@ Rectangle {
 
                     DelegateChoice {
                         roleValue: "cad_stage"
-                        delegate: AiCadStageCard { aiVm: root.aiVm }
+                        delegate: AiCadStageCard {
+                            aiVm: root.aiVm
+                            latestPendingStageId: root.latestPendingStageId
+                        }
                     }
 
                     // 打印失败照片排障: consent -> structured diagnosis ->

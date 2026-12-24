@@ -6,11 +6,16 @@
 #include "IsolatedTestProfile.h"
 #include "core/services/AutoSaveService.h"
 #include "core/services/CadParametricService.h"
+#include "core/services/CadQuadViewRenderer.h"
 #include "core/services/CadSandboxRunner.h"
+#include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
 #include "core/services/UndoRedoManager.h"
+#include "core/viewmodels/ConfigViewModel.h"
 #include "core/viewmodels/EditorViewModel.h"
+#include <QImage>
+#include <QSet>
 
 #include <libslic3r/GCodeReader.hpp>
 #include <libslic3r/TriangleMesh.hpp>
@@ -341,6 +346,148 @@ private slots:
     QCOMPARE(s.project.projectStateFingerprint(), state);
     QCOMPARE(s.undo.stack()->count(), count);
     s.verifyBox(0, id, 30, 1);
+  }
+
+  void multiColorCadImportUpdateUndoAndPersistence() {
+    PresetService presets;
+    Scene s;
+    ConfigViewModel config(&presets, &s.project);
+    s.editor.setConfigViewModel(&config);
+
+    const QString mcScript = QStringLiteral(R"JS(
+const PARAMS = {
+  length: 80, // min=50, max=120, step=5, unit=mm, label=长度
+};
+const group = new THREE.Group();
+const halfL = PARAMS.length / 2;
+const body = CAD.loft([
+  [[-12, 0, -halfL], [12, 0, -halfL], [10, 14, -halfL], [-10, 14, -halfL]],
+  [[-16, 0, 0], [16, 0, 0], [13, 18, 0], [-13, 18, 0]],
+  [[-12, 0, halfL], [12, 0, halfL], [10, 12, halfL], [-10, 12, halfL]],
+], { name: "Body", color: 0x1E222A });
+group.add(body);
+
+const stripe = CAD.part(
+  new THREE.Mesh(new THREE.BoxGeometry(26, 4, 16)),
+  "YellowTrim",
+  0xF0C91C
+);
+stripe.position.set(0, 18, 0);
+group.add(stripe);
+
+const tail = CAD.part(
+  new THREE.Mesh(new THREE.BoxGeometry(20, 4, 8)),
+  "TailBar",
+  0xE02439
+);
+tail.position.set(0, 10, -halfL - 2);
+group.add(tail);
+
+const RESULT = group;
+)JS");
+
+    const CadBuildResult build1 = s.cad.executeScript(
+        mcScript, QStringLiteral("MultiColorCar"), {}, 0.005, 0.1, false,
+        QStringLiteral("threejs"));
+    QVERIFY2(build1.ok, qPrintable(build1.error));
+    QVERIFY(build1.geometry.watertight);
+    QCOMPARE(build1.colorParts.size(), 3);
+
+    // Verify 6-angle 512px true-color views (Front 3/4, Rear 3/4, Front & Rear, Side & Top).
+    const OWzx::CadQuadViewSnapshot colored = OWzx::renderColoredCadViews(
+        build1.colorParts, build1.stlPath, -1, 0, 512);
+    QVERIFY2(colored.available, qPrintable(colored.unavailableReason));
+    QCOMPARE(colored.views.size(), 4);
+    QCOMPARE(colored.views.at(0).viewName, QStringLiteral("isometric"));
+    QCOMPARE(colored.views.at(1).viewName, QStringLiteral("rear_iso"));
+    QCOMPARE(colored.views.at(2).viewName, QStringLiteral("front_rear"));
+    QCOMPARE(colored.views.at(3).viewName, QStringLiteral("side_top"));
+    QCOMPARE(colored.views.at(0).width, 512);
+    QCOMPARE(colored.views.at(0).height, 512);
+    QImage isoImg;
+    QVERIFY(isoImg.loadFromData(colored.views.at(0).pngBytes, "PNG"));
+    int yellowPixels = 0;
+    for (int y = 0; y < isoImg.height(); y += 2) {
+      for (int x = 0; x < isoImg.width(); x += 2) {
+        const QColor c = isoImg.pixelColor(x, y);
+        if (c.red() > 140 && c.green() > 110 && c.blue() < 80)
+          ++yellowPixels;
+      }
+    }
+    QVERIFY2(yellowPixels > 20, "Expected visible yellow accent pixels in colored CAD iso view");
+
+    // Import onto empty plate: slot 0 overwritten + 2 new physical slots added,
+    // ONE ModelObject with 3 volumes and 3 distinct 1-based extruder IDs.
+    const int objIdx = s.editor.importCadParametricModel(
+        build1.stlPath, build1.name, 0, build1.colorParts);
+    QCOMPARE(objIdx, 0);
+    const QString cadId = s.cad.registerRecord(
+        build1, mcScript, s.project.undoObjectId(objIdx), objIdx);
+    QVERIFY(!cadId.isEmpty());
+    QCOMPARE(s.project.modelCount(), 1);
+    QCOMPARE(s.project.objectVolumeCount(0), 3);
+    QCOMPARE(config.physicalFilamentSlotCount(), 3);
+
+    QSet<QString> slotColors;
+    for (int slot = 0; slot < config.physicalFilamentSlotCount(); ++slot)
+      slotColors.insert(config.filamentColourForSlot(slot).toUpper());
+    QVERIFY(slotColors.contains(QStringLiteral("#1E222A")));
+    QVERIFY(slotColors.contains(QStringLiteral("#F0C91C")));
+    QVERIFY(slotColors.contains(QStringLiteral("#E02439")));
+
+    QSet<int> extsBefore;
+    for (int v = 0; v < 3; ++v)
+      extsBefore.insert(s.project.volumeExtruderId(0, v));
+    QCOMPARE(extsBefore.size(), 3);
+    QVERIFY(extsBefore.contains(1) && extsBefore.contains(2) && extsBefore.contains(3));
+
+    const float volBefore = s.project.objectVolume(0);
+    QVERIFY(volBefore > 1000.0f);
+    s.editor.clearUndoStack();
+
+    // Parametric update: length 80 -> 110 preserves 3 color volumes + extruders.
+    const CadBuildResult build2 = s.cad.executeScript(
+        mcScript, QStringLiteral("MultiColorCar"), {{QStringLiteral("length"), 110}},
+        0.005, 0.1, false, QStringLiteral("threejs"));
+    QVERIFY2(build2.ok, qPrintable(build2.error));
+    QCOMPARE(build2.colorParts.size(), 3);
+    QVERIFY(s.editor.applyCadParametricMeshUpdate(0, build2.stlPath, cadId, &s.cad, build2));
+    QCOMPARE(s.project.objectVolumeCount(0), 3);
+    const float volAfter = s.project.objectVolume(0);
+    QVERIFY(volAfter > volBefore + 2000.0f);
+    QSet<int> extsAfter;
+    for (int v = 0; v < 3; ++v)
+      extsAfter.insert(s.project.volumeExtruderId(0, v));
+    QCOMPARE(extsAfter, extsBefore);
+
+    // Undo / Redo restores exact multi-volume geometry and extruders.
+    s.editor.undo();
+    QCOMPARE(s.project.objectVolumeCount(0), 3);
+    QVERIFY(qAbs(s.project.objectVolume(0) - volBefore) < 5.0f);
+    QSet<int> extsUndone;
+    for (int v = 0; v < 3; ++v)
+      extsUndone.insert(s.project.volumeExtruderId(0, v));
+    QCOMPARE(extsUndone, extsBefore);
+
+    s.editor.redo();
+    QCOMPARE(s.project.objectVolumeCount(0), 3);
+    QVERIFY(qAbs(s.project.objectVolume(0) - volAfter) < 5.0f);
+
+    // Save + reload .3mf preserves colorParts metadata without trusting archive stlPath.
+    const QString savedPath = s.dir.filePath(QStringLiteral("multicolor.3mf"));
+    QVERIFY2(s.project.saveProjectAs(savedPath), qPrintable(s.project.lastError()));
+    Scene reopened;
+    reopened.load(savedPath);
+    if (QTest::currentTestFailed()) return;
+    QCOMPARE(reopened.project.modelCount(), 1);
+    QCOMPARE(reopened.project.objectVolumeCount(0), 3);
+    const auto rec = reopened.cad.recordByCadId(cadId);
+    QVERIFY(rec.has_value());
+    QCOMPARE(rec->colorParts.size(), 3);
+    for (const OWzx::CadColorPart &p : rec->colorParts) {
+      QVERIFY(!p.color.isEmpty());
+      QVERIFY2(p.stlPath.isEmpty(), "Archive stlPath must never be trusted on reload");
+    }
   }
 
 #ifdef OWZX_CAD_TEST_CLI

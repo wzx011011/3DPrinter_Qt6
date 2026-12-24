@@ -15,13 +15,18 @@ Rectangle {
 
     // Shell-provided view model (placeStagedCadModel / dismissStagedCadModel).
     property var aiVm
+    // Latest pending cad_stage stagedId in the chat stream (empty when standalone).
+    property string latestPendingStageId: ""
 
-    readonly property string stagedId: String(entry.stagedId || "")
-    readonly property string stagedState: String(entry.stagedState || "pending")
+    readonly property string stagedId: String(entry && entry.stagedId ? entry.stagedId : "")
+    readonly property string stagedState: String(entry && entry.stagedState ? entry.stagedState : "pending")
     readonly property bool isPending: stagedState === "pending"
-    readonly property int targetPlateIndex: entry.targetPlateIndex ?? -1
-    readonly property string modelName: String(entry.name || "")
-    readonly property var sizeMm: entry.sizeMm || {}
+    readonly property bool isSuperseded: isPending && latestPendingStageId.length > 0 && latestPendingStageId !== stagedId
+    readonly property int targetPlateIndex: (entry && entry.targetPlateIndex !== undefined && entry.targetPlateIndex !== null)
+                                            ? Number(entry.targetPlateIndex) : -1
+    readonly property string modelName: String(entry && entry.name ? entry.name : "")
+    readonly property var sizeMm: (entry && entry.sizeMm) ? entry.sizeMm : ({})
+    readonly property var colorParts: (entry && Array.isArray(entry.colorParts)) ? entry.colorParts : []
     readonly property string dimensionsText: {
         const w = Number(sizeMm.x || 0)
         const d = Number(sizeMm.y || 0)
@@ -30,10 +35,10 @@ Rectangle {
             return ""
         return w.toFixed(1) + " × " + d.toFixed(1) + " × " + h.toFixed(1) + " mm"
     }
-    readonly property bool isWatertight: Boolean(entry.watertight)
-    readonly property bool fitsBed: entry.fitsBed === undefined ? true : Boolean(entry.fitsBed)
-    readonly property string thumbnailSource: String(entry.thumbnail || "")
-    readonly property int buildStepCount: Number(entry.buildStepCount || 0)
+    readonly property bool isWatertight: Boolean(entry && entry.watertight)
+    readonly property bool fitsBed: (!entry || entry.fitsBed === undefined) ? true : Boolean(entry.fitsBed)
+    readonly property string thumbnailSource: String(entry && entry.thumbnail ? entry.thumbnail : "")
+    readonly property int buildStepCount: Number(entry && entry.buildStepCount ? entry.buildStepCount : 0)
 
     // Row width mirrors the pre-refactor delegate width (view width minus
     // the spacingSM gutter); the chooser is parent and carries the full
@@ -42,8 +47,9 @@ Rectangle {
     implicitHeight: stageCol.implicitHeight + Theme.spacingMD * 2
     radius: Theme.radiusMD
     color: Theme.bgCard
+    opacity: isSuperseded ? 0.82 : 1.0
     border.width: 1
-    border.color: isPending ? Theme.accent : Theme.borderSubtle
+    border.color: (isPending && !isSuperseded) ? Theme.accent : Theme.borderSubtle
 
     ColumnLayout {
         id: stageCol
@@ -73,6 +79,25 @@ Rectangle {
                 font.pixelSize: Theme.fontSizeMD
                 font.bold: true
                 elide: Text.ElideRight
+            }
+
+            Rectangle {
+                objectName: "cadStageSupersededBadge"
+                visible: stageCard.isSuperseded
+                implicitWidth: supersededLabel.implicitWidth + 10
+                implicitHeight: 18
+                radius: Theme.radiusSM
+                color: Theme.bgInset
+                border.width: 1
+                border.color: Theme.borderSubtle
+
+                Text {
+                    id: supersededLabel
+                    anchors.centerIn: parent
+                    text: qsTranslate("ChatSidebar", "早期草案")
+                    color: Theme.textTertiary
+                    font.pixelSize: Theme.fontSizeXS
+                }
             }
 
             Rectangle {
@@ -152,6 +177,44 @@ Rectangle {
                     font.pixelSize: Theme.fontSizeXS
                     font.bold: true
                 }
+
+                Flow {
+                    objectName: "cadStageColorSwatches"
+                    visible: stageCard.colorParts.length > 0
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    spacing: 4
+
+                    Repeater {
+                        model: stageCard.colorParts
+                        delegate: Rectangle {
+                            id: colorSwatch
+                            required property int index
+                            required property var modelData
+                            readonly property string swatchHex: (modelData && modelData.color)
+                                                                ? String(modelData.color) : "#888888"
+                            readonly property string swatchName: (modelData && modelData.name)
+                                                                 ? String(modelData.name) : ""
+                            visible: index < 8
+                            width: 12
+                            height: 12
+                            radius: 3
+                            color: Qt.color(swatchHex)
+                            border.width: 1
+                            border.color: Theme.borderSubtle
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: swatchName.length > 0 ? swatchName : swatchHex
+                        }
+                    }
+
+                    Text {
+                        text: qsTranslate("ChatSidebar", "%1 色").arg(stageCard.colorParts.length)
+                        color: Theme.textTertiary
+                        font.pixelSize: Theme.fontSizeXS
+                        verticalAlignment: Text.AlignVCenter
+                        height: 12
+                    }
+                }
             }
         }
 
@@ -180,7 +243,7 @@ Rectangle {
                 Layout.fillWidth: true
                 text: visible ? qsTranslate("ChatSidebar", "放入原打印盘（第 %1 盘）")
                                 .arg(stageCard.targetPlateIndex + 1) : ""
-                cxStyle: CxButton.Style.Primary
+                cxStyle: stageCard.isSuperseded ? CxButton.Style.Secondary : CxButton.Style.Primary
                 compact: true
                 onClicked: if (stageCard.aiVm) stageCard.aiVm.placeStagedCadModel(stageCard.stagedId, false)
             }

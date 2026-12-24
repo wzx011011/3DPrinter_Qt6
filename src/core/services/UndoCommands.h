@@ -459,6 +459,19 @@ struct SimplifyUndoState {
   quint64 volumeId = 0;
 };
 
+struct MultiVolumePartSnapshot {
+  QString name;
+  int extruderId = 0;  // 1-based extruder id (0 = inherit/unset)
+  std::shared_ptr<const Slic3r::TriangleMesh> mesh;
+  std::array<double, 16> volumeMatrix{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+  std::optional<Slic3r::TriangleSelector::SavedPainting> painting;
+};
+
+struct MultiVolumeUndoState {
+  std::vector<MultiVolumePartSnapshot> parts;
+  std::vector<std::array<double, 16>> instanceMatrices;
+};
+
 class SimplifyCommand : public QUndoCommand
 {
 public:
@@ -841,6 +854,8 @@ public:
     State(ProjectService &project, int index, const OWzx::CadParametricRecord &snapshot);
     std::shared_ptr<const Slic3r::TriangleMesh> mesh;
     SimplifyUndoState state;
+    MultiVolumeUndoState multiVolumeState;
+    bool isMultiVolume = false;
     std::shared_ptr<const OWzx::CadParametricRecord> record;
   };
 

@@ -205,10 +205,11 @@ private:
   void dispatchCliModelCall();
   void startCliInvocation(const AiCliInvocation &invocation);
   QByteArray buildReferenceCliPrompt(QList<VisualAttachment> &images) const;
+  QList<VisualAttachment> latestTurnToolImages() const;
   // Local CLI backends: serializes the system prompt, the EmberSlice tool
   // envelope contract (tool catalog) and the conversation transcript into one
   // prompt; the model answers with text and/or <emberslice_tool_call> blocks.
-  QByteArray buildCliPrompt() const;
+  QByteArray buildCliPrompt(bool hasAttachedImages = false) const;
   AbortCallback runCliProcess(const AiCliInvocation &invocation,
                               ChunkCallback onChunk, FinishedCallback onFinished);
   void onCliTurnCompleted(int exitCode, const QString &errorText);

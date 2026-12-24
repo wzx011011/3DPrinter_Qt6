@@ -8,9 +8,12 @@
 #include "core/ai/AppToolRegistry.h"
 #include "core/viewmodels/AiMessageDecorate.h"
 
+#include <QBuffer>
 #include <QDir>
+#include <QFile>
 #include <QFutureWatcher>
 #include <QHostAddress>
+#include <QImageReader>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
@@ -58,6 +61,64 @@ QString referenceInstructions()
       "threejs for organic shapes. Check the returned geometry and four views against the "
       "references. Builds are staged for confirmation even on an empty plate. Do not claim "
       "exact reconstruction, placement or colors you have not implemented.");
+}
+
+QString resolveCodexVisualSelfCheckEffort()
+{
+  const QString env = qEnvironmentVariable("OWZX_CODEX_CAD_EFFORT").trimmed().toLower();
+  if (env == QLatin1String("low") || env == QLatin1String("medium")
+      || env == QLatin1String("high"))
+    return env;
+  return QStringLiteral("medium");
+}
+
+void prepareCodexVisualAttachments(
+    QPromise<AiCliReferenceRequest> &job,
+    AiCliInvocation invocation,
+    const QList<NativeAiAgentRuntime::VisualAttachment> &images)
+{
+  if (job.isCanceled() || images.isEmpty() || images.size() > 8
+      || invocation.protocol != AiApiProtocol::CliCodex
+      || invocation.arguments.isEmpty() || invocation.arguments.last() != QLatin1String("-"))
+    return;
+
+  auto dir = std::make_shared<QTemporaryDir>(QDir::temp().filePath(QStringLiteral("emberslice-vis-XXXXXX")));
+  if (!dir->isValid())
+    return;
+
+  auto &args = invocation.arguments;
+  args.removeLast();
+  args << QStringLiteral("-c")
+       << QStringLiteral("model_reasoning_effort=\"%1\"").arg(resolveCodexVisualSelfCheckEffort());
+
+  int written = 0;
+  for (const auto &image : images) {
+    if (job.isCanceled() || image.base64Png.isEmpty() || image.base64Png.size() > 12 * 1024 * 1024)
+      continue;
+    auto png = QByteArray::fromBase64(image.base64Png.toLatin1(),
+                                      QByteArray::AbortOnBase64DecodingErrors);
+    QBuffer buffer(&png);
+    if (!buffer.open(QIODevice::ReadOnly))
+      continue;
+    QImageReader reader(&buffer, "png");
+    reader.setAutoDetectImageFormat(false);
+    const QSize sz = reader.size();
+    if (sz.isEmpty() || sz.width() > 4096 || sz.height() > 4096 || reader.read().isNull())
+      continue;
+    const QString path = dir->filePath(QStringLiteral("view%1.png").arg(++written));
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly,
+                   QFile::ReadOwner | QFile::WriteOwner)
+        || file.write(png) != png.size() || !file.flush()) {
+      --written;
+      continue;
+    }
+    args << QStringLiteral("-i") << path;
+  }
+  if (written == 0)
+    return;
+  args << QStringLiteral("-");
+  job.addResult(AiCliReferenceRequest{std::move(invocation), std::move(dir)});
 }
 
 } // namespace
@@ -1079,11 +1140,25 @@ void NativeAiAgentRuntime::dispatchCliModelCall()
 {
   m_cliParser->reset(!m_referenceImages.isEmpty());
   const auto beforeFeedback = m_requestToken;
-  if (m_turnDepth > 1)
+  const QList<VisualAttachment> toolImages =
+      (m_referenceImages.isEmpty() && m_activeProtocol == AiApiProtocol::CliCodex)
+          ? latestTurnToolImages()
+          : QList<VisualAttachment>{};
+
+  if (!m_referenceImages.isEmpty()) {
+    setActivityPhase(QStringLiteral("connecting"),
+                     m_turnDepth > 1
+                         ? tr("第 %1 轮 · 正在视觉自检并优化模型...").arg(m_turnDepth)
+                         : tr("第 1 轮 · 正在根据参考图生成模型..."));
+  } else if (!toolImages.isEmpty()) {
+    setActivityPhase(QStringLiteral("connecting"),
+                     tr("第 %1 轮 · 正在进行多视角视觉自检...").arg(m_turnDepth));
+  } else if (m_turnDepth > 1) {
     setActivityPhase(QStringLiteral("connecting"),
                      tr("第 %1 轮 · 正在分析结果...").arg(m_turnDepth));
-  else
+  } else {
     setActivityPhase(QStringLiteral("connecting"), tr("正在调用本机 CLI..."));
+  }
 
   if (!m_busy || beforeFeedback != m_requestToken)
     return;
@@ -1095,8 +1170,34 @@ void NativeAiAgentRuntime::dispatchCliModelCall()
     return;
   }
   if (m_referenceImages.isEmpty()) {
+    if (m_activeProtocol == AiApiProtocol::CliCodex && !toolImages.isEmpty()) {
+      auto invocation = aiBuildCliInvocation(
+          m_activeProtocol, resolved.program, m_config.model, buildCliPrompt(true));
+      const auto token = ++m_requestToken;
+      auto *watcher = new QFutureWatcher<AiCliReferenceRequest>(this);
+      connect(watcher, &QFutureWatcher<AiCliReferenceRequest>::finished, this,
+              [this, watcher, token, program = resolved.program] {
+                watcher->deleteLater();
+                if (token != m_requestToken || !m_busy)
+                  return;
+                m_activeAbort = nullptr;
+                if (!watcher->future().resultCount()) {
+                  // Graceful fallback to text-only CLI if temp PNG staging failed.
+                  startCliInvocation(aiBuildCliInvocation(
+                      m_activeProtocol, program, m_config.model, buildCliPrompt(false)));
+                  return;
+                }
+                auto request = watcher->future().takeResult();
+                m_cliDirectory = std::move(request.directory);
+                startCliInvocation(request.invocation);
+              });
+      m_activeAbort = [watcher] { watcher->cancel(); };
+      watcher->setFuture(QtConcurrent::run(
+          prepareCodexVisualAttachments, std::move(invocation), toolImages));
+      return;
+    }
     startCliInvocation(aiBuildCliInvocation(
-        m_activeProtocol, resolved.program, m_config.model, buildCliPrompt()));
+        m_activeProtocol, resolved.program, m_config.model, buildCliPrompt(false)));
     return;
   }
 
@@ -1258,7 +1359,7 @@ NativeAiAgentRuntime::AbortCallback NativeAiAgentRuntime::runCliProcess(
 
 void NativeAiAgentRuntime::onCliTurnCompleted(int exitCode, const QString &errorText)
 {
-  if (m_cliDirectory) {
+  if (m_cliDirectory && !m_referenceImages.isEmpty()) {
     const auto privateName = QDir(m_cliDirectory->path()).dirName();
     m_cliDirectory.reset();
     const auto parsed = m_cliParser->finalize();
@@ -1283,6 +1384,8 @@ void NativeAiAgentRuntime::onCliTurnCompleted(int exitCode, const QString &error
     handleParsedTurn(parsed);
     return;
   }
+  if (m_cliDirectory)
+    m_cliDirectory.reset();
   if (exitCode != 0 || !errorText.isEmpty()) {
     emit chatError(errorText.isEmpty()
                        ? QStringLiteral("本机 CLI 进程异常退出（exit code %1）").arg(exitCode)
@@ -1313,9 +1416,14 @@ QByteArray NativeAiAgentRuntime::buildReferenceCliPrompt(QList<VisualAttachment>
       "Make a printable watertight solid with overlapping joints and no floating pieces.\n"
       "build123d: Python, start with from build123d import *; only math may also be imported. "
       "Use PARAMS = {...}, Z up, base at Z=0, assign RESULT to a solid or BuildPart.part.\n"
-      "threejs: JavaScript, THREE provided, no imports. Use const PARAMS = {...}; "
-      "Y up, +Z front, base at Y=0. Add closed THREE.Mesh objects positioned via position.set "
-      "to a THREE.Group, finish with const RESULT = group; automatic solid union.\n"
+      "threejs: JavaScript, THREE and CAD helpers provided, no imports. Use const PARAMS = {...}; "
+      "Y up, +Z front, base at Y=0. Available CAD helpers for sculpted/organic/automotive forms: "
+      "CAD.spline, CAD.loft, CAD.sweep, CAD.smooth, CAD.subtract, CAD.intersect, CAD.hull, "
+      "CAD.mirrorX, CAD.part. Assign realistic multi-color THREE.MeshStandardMaterial({ color: 0xRRGGBB }) "
+      "materials (3-6 distinct print filament colors matching the reference photos) to each semantic part "
+      "so both the 6-angle true-color inspection views (Front 3/4, Rear 3/4, Front & Rear, Side & Top) "
+      "and the final multi-filament 3D print match the real colors. Add closed THREE.Mesh objects "
+      "positioned via position.set to a THREE.Group, finish with const RESULT = group; automatic solid union.\n"
       "Repair build errors or substantial visual mismatches with a complete corrected script. "
       "After verification, or if unable to build, set name=reply, engine=build123d, "
       "title and script empty, message to a concise answer in the user's language. "
@@ -1351,7 +1459,26 @@ QByteArray NativeAiAgentRuntime::buildReferenceCliPrompt(QList<VisualAttachment>
   return prompt.toUtf8() + QJsonDocument(context).toJson(QJsonDocument::Compact);
 }
 
-QByteArray NativeAiAgentRuntime::buildCliPrompt() const
+QList<NativeAiAgentRuntime::VisualAttachment> NativeAiAgentRuntime::latestTurnToolImages() const
+{
+  for (int i = m_history.size() - 1; i >= 0; --i) {
+    const auto &turn = m_history.at(i);
+    if (turn.role == QLatin1String("user"))
+      break;
+    QList<VisualAttachment> collected;
+    for (const auto &res : turn.toolResults) {
+      for (const auto &att : res.imageAttachments) {
+        if (!att.base64Png.isEmpty() && collected.size() < 8)
+          collected.append(att);
+      }
+    }
+    if (!collected.isEmpty())
+      return collected;
+  }
+  return {};
+}
+
+QByteArray NativeAiAgentRuntime::buildCliPrompt(bool hasAttachedImages) const
 {
   QString prompt;
   prompt += effectiveSystemPrompt();
@@ -1367,8 +1494,10 @@ QByteArray NativeAiAgentRuntime::buildCliPrompt() const
     }
     prompt += QLatin1Char('\n');
   }
+  const int lastVisualTurn = hasAttachedImages ? latestVisualToolTurn() : -1;
   prompt += QStringLiteral("# 对话记录\n");
-  for (const ConversationTurn &turn : m_history) {
+  for (int turnIdx = 0; turnIdx < m_history.size(); ++turnIdx) {
+    const ConversationTurn &turn = m_history.at(turnIdx);
     if (turn.role == QLatin1String("user")) {
       prompt += QStringLiteral("## User\n%1\n").arg(turn.text);
     } else if (turn.role == QLatin1String("assistant")) {
@@ -1389,10 +1518,15 @@ QByteArray NativeAiAgentRuntime::buildCliPrompt() const
           QStringList labels;
           for (const auto &att : res.imageAttachments)
             labels << att.label;
-          // CLI text transport cannot carry base64 image payloads; the model
-          // still sees the geometry checks in the JSON and the render labels.
-          prompt += QStringLiteral("[四视图渲染已生成：%1；CLI 文本模式不携带图像数据，请依据 JSON 中的几何检查判断]\n")
-                        .arg(labels.join(QLatin1String("、")));
+          if (hasAttachedImages && turnIdx == lastVisualTurn) {
+            prompt += QStringLiteral("[6视角彩色渲染图已随本轮通过 -i 附带：%1；请仔细检查正面、背面、侧面、顶面与颜色/比例，如有明显缺陷请调用 cad_build_parametric 或 cad_update_params 修正]\n")
+                          .arg(labels.join(QLatin1String("、")));
+          } else {
+            // CLI text transport without attached images: the model still sees
+            // the geometry checks in the JSON and the render labels.
+            prompt += QStringLiteral("[四视图渲染已生成：%1；CLI 文本模式不携带图像数据，请依据 JSON 中的几何检查判断]\n")
+                          .arg(labels.join(QLatin1String("、")));
+          }
         }
       }
     }

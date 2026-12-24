@@ -306,9 +306,22 @@ void aiPrepareCodexReference(QPromise<AiCliReferenceRequest> &job, AiCliInvocati
 
   auto &args = invocation.arguments;
   args.removeLast();
+  const auto resolveEffort = [&invocation]() -> QString {
+    const QString env = qEnvironmentVariable("OWZX_CODEX_CAD_EFFORT").trimmed().toLower();
+    if (env == QLatin1String("low") || env == QLatin1String("medium")
+        || env == QLatin1String("high"))
+      return env;
+    // Follow-up visual self-check / repair turns default to "medium" for fast
+    // multi-round iteration; initial reference turn 1 keeps "high" (matching
+    // referenceDestination() and AppToolTests).
+    const bool isFollowUp = invocation.stdinPayload.contains("\"previousBuild\":")
+                            || invocation.stdinPayload.contains("\"result\":");
+    return isFollowUp ? QStringLiteral("medium") : QStringLiteral("high");
+  };
+  const QString effortArg = QStringLiteral("model_reasoning_effort=\"%1\"").arg(resolveEffort());
   args << "--ignore-user-config" << "--ignore-rules" << "--ephemeral" << "--sandbox" << "read-only"
        << "-c" << "project_doc_max_bytes=0" << "-c" << "mcp_servers={}"
-       << "-c" << "web_search=\"disabled\"" << "-c" << "model_reasoning_effort=\"high\""
+       << "-c" << "web_search=\"disabled\"" << "-c" << effortArg
        << "--enable" << "skip_host_skill_discovery" << "--output-schema" << schema;
   for (const auto feature : {"shell_tool", "unified_exec", "apps", "plugins", "hooks",
                              "multi_agent", "multi_agent_v2", "browser_use", "computer_use",

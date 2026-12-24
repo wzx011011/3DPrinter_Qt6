@@ -1518,14 +1518,18 @@ public:
   /// SceneSnapshotCommand / CadParametricUpdateCommand undo parity, mesh cache
   /// refresh, and slice invalidation inside the ViewModel.
   void bindCadParametricService(OWzx::CadParametricService *cad);
+  QList<int> ensureFilamentSlotsForCadColors(const QList<OWzx::CadColorPart> &colorParts,
+                                             bool projectWasEmpty);
   int importCadParametricModel(const QString &stlPath, const QString &displayName,
-                               int plateIndex = -1);
+                               int plateIndex = -1,
+                               const QList<OWzx::CadColorPart> &colorParts = {});
   // ICadStagingHost (staged async CAD builds, 方案 1): imports via
   // importCadParametricModel so undo/selection/rebuild parity holds, shifting
   // X/Y onto a non-overlapping free spot for the current-plate case (or
   // falling back to a fresh plate when the bed has no room).
   int placeCadModelOnPlate(const QString &stlPath, const QString &displayName,
-                           int plateIndex, bool onNewPlate) override;
+                           int plateIndex, bool onNewPlate,
+                           const QList<OWzx::CadColorPart> &colorParts = {}) override;
   bool applyCadParametricMeshUpdate(int objectIndex, const QString &stlPath,
                                     const QString &cadId,
                                     OWzx::CadParametricService *cadService,

@@ -1357,6 +1357,11 @@ CadParametricUpdateCommand::State::State(
       state(project.captureSimplifyUndoState(index, 0)),
       record(std::make_shared<OWzx::CadParametricRecord>(snapshot))
 {
+  if (project.objectVolumeCount(index) > 1 || snapshot.colorParts.size() > 1)
+  {
+    multiVolumeState = project.captureMultiVolumeUndoState(index);
+    isMultiVolume = !multiVolumeState.parts.empty();
+  }
 }
 
 CadParametricUpdateCommand::CadParametricUpdateCommand(
@@ -1371,7 +1376,7 @@ CadParametricUpdateCommand::CadParametricUpdateCommand(
 
 void CadParametricUpdateCommand::applyState(const State &snapshot)
 {
-  if (!m_cadService || !m_viewModel || !snapshot.mesh
+  if (!m_cadService || !m_viewModel || (!snapshot.mesh && !snapshot.isMultiVolume)
       || m_cadService->projectEpoch() != m_projectEpoch)
     return;
   auto *project = m_cadService->projectService();
@@ -1385,10 +1390,29 @@ void CadParametricUpdateCommand::applyState(const State &snapshot)
   const int index = m_cadService->resolveObjectIndex(record);
   if (index < 0)
     return;
+  const bool useMulti = snapshot.isMultiVolume || project->objectVolumeCount(index) > 1;
   {
     const QSignalBlocker block(project);
-    if (!project->restoreVolumeMeshHandleExact(index, 0, snapshot.mesh, snapshot.state))
-      return;
+    if (useMulti)
+    {
+      MultiVolumeUndoState toRestore = snapshot.multiVolumeState;
+      if (toRestore.parts.empty() && snapshot.mesh)
+      {
+        MultiVolumePartSnapshot single;
+        single.name = record.name;
+        single.mesh = snapshot.mesh;
+        single.painting = snapshot.state.painting;
+        toRestore.parts.push_back(std::move(single));
+        toRestore.instanceMatrices = snapshot.state.instanceMatrices;
+      }
+      if (!project->restoreMultiVolumeUndoState(index, toRestore))
+        return;
+    }
+    else
+    {
+      if (!project->restoreVolumeMeshHandleExact(index, 0, snapshot.mesh, snapshot.state))
+        return;
+    }
   }
   if (!m_cadService->restoreRecordSnapshot(record.cadId, record))
     return;

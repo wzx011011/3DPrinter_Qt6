@@ -4566,7 +4566,20 @@ Activez les options nécessaires dans Paramètres de l’imprimante → Capacit�
             <source>输入消息后可发送</source>
             <translation>Saisissez un message pour l'envoyer</translation>
         </message>
-    </context>
+    
+    <message>
+        <source>%1 色</source>
+        <translation>%1 couleurs</translation>
+    </message>
+    <message>
+        <source>早期草案</source>
+        <translation>Brouillon précédent</translation>
+    </message>
+    <message>
+        <source>第 %1 轮</source>
+        <translation>Tour %1</translation>
+    </message>
+</context>
     <context>
         <name>CloneDialog</name>
         <message>
@@ -11177,6 +11190,19 @@ Le charger non pas comme objets séparés mais comme un seul objet à plusieurs 
     <message>
         <source>模型拒绝了带图请求，请检查图片大小和模型视觉能力。</source>
         <translation>Demande avec images refusée. Vérifiez leur taille et la prise en charge des images par le modèle.</translation>
+    </message>
+
+    <message>
+        <source>第 %1 轮 · 正在视觉自检并优化模型...</source>
+        <translation>Tour %1 · Inspection visuelle et affinage du modèle...</translation>
+    </message>
+    <message>
+        <source>第 %1 轮 · 正在进行多视角视觉自检...</source>
+        <translation>Tour %1 · Auto-vérification visuelle multi-angles...</translation>
+    </message>
+    <message>
+        <source>第 1 轮 · 正在根据参考图生成模型...</source>
+        <translation>Tour 1 · Génération du modèle à partir des images de référence...</translation>
     </message>
 </context>
     <context>
@@ -20647,7 +20673,36 @@ Note that saving va overwrite le actuel preset.</translation>
             <source>无法导出工程副本，请选择其他 3MF 文件名。</source>
             <translation>Impossible d’exporter une copie du projet. Choisissez un autre nom de fichier 3MF.</translation>
         </message>
-    </context>
+    
+    <message>
+        <source>创建多色 CAD 模型对象失败</source>
+        <translation>Échec de la création de l'objet modèle CAO multicolore</translation>
+    </message>
+    <message>
+        <source>加载多色 CAD 部件失败：%1</source>
+        <translation>Échec du chargement de la pièce CAO multicolore : %1</translation>
+    </message>
+    <message>
+        <source>加载或保存中，无法导入多色模型</source>
+        <translation>Impossible d'importer un modèle multicolore pendant le chargement ou l'enregistrement</translation>
+    </message>
+    <message>
+        <source>多色 CAD 导入参数无效</source>
+        <translation>Paramètres d'importation CAO multicolore invalides</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件 STL 缺失：%1</source>
+        <translation>Fichier STL manquant pour la pièce CAO multicolore : %1</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件无有效几何</source>
+        <translation>Les pièces CAO multicolores n'ont pas de géométrie valide</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件网格为空：%1</source>
+        <translation>Le maillage de la pièce CAO multicolore est vide : %1</translation>
+    </message>
+</context>
     <context>
         <name>QObject</name>
         <message>

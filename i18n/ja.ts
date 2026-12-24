@@ -4566,7 +4566,20 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
             <source>输入消息后可发送</source>
             <translation>メッセージを入力すると送信できます</translation>
         </message>
-    </context>
+    
+    <message>
+        <source>%1 色</source>
+        <translation>%1 色</translation>
+    </message>
+    <message>
+        <source>早期草案</source>
+        <translation>初期案</translation>
+    </message>
+    <message>
+        <source>第 %1 轮</source>
+        <translation>第 %1 ラウンド</translation>
+    </message>
+</context>
     <context>
         <name>CloneDialog</name>
         <message>
@@ -20556,7 +20569,36 @@ Note that saving します overwrite  現在 preset.</translation>
             <source>无法导出工程副本，请选择其他 3MF 文件名。</source>
             <translation>プロジェクトのコピーをエクスポートできません。別の 3MF ファイル名を指定してください。</translation>
         </message>
-    </context>
+    
+    <message>
+        <source>创建多色 CAD 模型对象失败</source>
+        <translation>マルチカラー CAD モデルオブジェクトの作成に失敗しました</translation>
+    </message>
+    <message>
+        <source>加载多色 CAD 部件失败：%1</source>
+        <translation>マルチカラー CAD パーツの読み込みに失敗しました: %1</translation>
+    </message>
+    <message>
+        <source>加载或保存中，无法导入多色模型</source>
+        <translation>読み込み中または保存中のためマルチカラーモデルを読み込めません</translation>
+    </message>
+    <message>
+        <source>多色 CAD 导入参数无效</source>
+        <translation>マルチカラー CAD インポートのパラメータが無効です</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件 STL 缺失：%1</source>
+        <translation>マルチカラー CAD パーツの STL が見つかりません: %1</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件无有效几何</source>
+        <translation>マルチカラー CAD パーツに有効なジオメトリがありません</translation>
+    </message>
+    <message>
+        <source>多色 CAD 部件网格为空：%1</source>
+        <translation>マルチカラー CAD パーツのメッシュが空です: %1</translation>
+    </message>
+</context>
     <context>
         <name>QObject</name>
         <message>
@@ -27840,6 +27882,19 @@ ABS など反りやすい材料を使うときは、ヒートベッドの温度�
     <message>
         <source>模型拒绝了带图请求，请检查图片大小和模型视觉能力。</source>
         <translation>画像付きのリクエストが拒否されました。画像サイズとモデルの画像対応を確認してください。</translation>
+    </message>
+
+    <message>
+        <source>第 %1 轮 · 正在视觉自检并优化模型...</source>
+        <translation>第 %1 ラウンド · 視覚チェックしてモデルを改善中...</translation>
+    </message>
+    <message>
+        <source>第 %1 轮 · 正在进行多视角视觉自检...</source>
+        <translation>第 %1 ラウンド · 多視点ビジュアルチェックを実行中...</translation>
+    </message>
+    <message>
+        <source>第 1 轮 · 正在根据参考图生成模型...</source>
+        <translation>第 1 ラウンド · 参考画像からモデルを生成中...</translation>
     </message>
 </context>
     <context>

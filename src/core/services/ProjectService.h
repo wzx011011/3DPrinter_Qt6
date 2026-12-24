@@ -30,6 +30,8 @@ class StepMeshPrompt;
 namespace OWzx
 {
 namespace ObjColor { struct Import; }
+struct CadColorPart;
+struct CadColorEditPart;
 class SliceOutput;
 class VolumeRemoval;
 struct SceneSnapshot;
@@ -824,6 +826,19 @@ public:
   bool restoreVolumeMeshHandleExact(int objectIndex, int volumeIndex,
                                     const std::shared_ptr<const Slic3r::TriangleMesh> &mesh,
                                     const SimplifyUndoState &state);
+  /// Multi-color parametric CAD import & exact multi-volume undo/redo helpers.
+  bool importMultiVolumeCadObject(int plateIndex, const QString &displayName,
+                                  const QList<OWzx::CadColorPart> &colorParts,
+                                  const QList<int> &extruderIds1Based,
+                                  int *outObjectIndex = nullptr);
+  using MultiVolumeUndoState = ::MultiVolumeUndoState;
+  MultiVolumeUndoState captureMultiVolumeUndoState(int objectIndex) const;
+  bool replaceObjectVolumesExact(int objectIndex,
+                                 const QList<OWzx::CadColorEditPart> &parts,
+                                 const QList<int> &extruderIds1Based,
+                                 const MultiVolumeUndoState &poseState);
+  bool restoreMultiVolumeUndoState(int objectIndex,
+                                   const MultiVolumeUndoState &state);
   /// 自动朝向指定对象（对齐上游 Slic3r::orientation::orient(ModelObject*)）
   /// HAS_LIBSLIC3R: 调用真实 orient API；Mock: 返回 false
   Q_INVOKABLE bool orientObject(int objectIndex);

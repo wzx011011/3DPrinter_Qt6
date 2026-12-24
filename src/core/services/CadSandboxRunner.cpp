@@ -1058,6 +1058,56 @@ CadBuildResult runSandboxProcess(const QString &engineRaw,
       res.buildSteps.append(step);
   }
 
+  auto normalizeHexColor = [](const QString &raw) -> QString {
+    QString c = raw.trimmed();
+    if (c.isEmpty())
+      return {};
+    if (c.startsWith(QLatin1Char('#')))
+      c = c.mid(1);
+    if (c.size() == 3) {
+      QString expanded;
+      expanded.reserve(6);
+      for (int i = 0; i < 3; ++i) {
+        expanded.append(c[i]);
+        expanded.append(c[i]);
+      }
+      c = expanded;
+    } else if (c.size() == 8) {
+      c = c.left(6);
+    }
+    if (c.size() != 6)
+      return {};
+    for (QChar ch : c) {
+      const ushort u = ch.unicode();
+      const bool isHex = (u >= '0' && u <= '9') ||
+                         (u >= 'a' && u <= 'f') ||
+                         (u >= 'A' && u <= 'F');
+      if (!isHex)
+        return {};
+    }
+    return QLatin1Char('#') + c.toUpper();
+  };
+
+  const QJsonArray colorPartsArr = payload.value(QStringLiteral("colorParts")).toArray();
+  for (const QJsonValue &v : colorPartsArr) {
+    if (!v.isObject())
+      continue;
+    const QJsonObject co = v.toObject();
+    CadColorPart part;
+    part.index = co.value(QStringLiteral("index")).toInt(res.colorParts.size());
+    part.name = co.value(QStringLiteral("name")).toString().trimmed();
+    if (part.name.isEmpty())
+      part.name = QStringLiteral("part_%1").arg(part.index + 1);
+    part.color = normalizeHexColor(co.value(QStringLiteral("color")).toString());
+    if (part.color.isEmpty())
+      part.color = QStringLiteral("#CCCCCC");
+    part.stlPath = co.value(QStringLiteral("stlPath")).toString();
+    part.triangleCount = co.value(QStringLiteral("triangleCount")).toInt(0);
+    part.volumeCm3 = co.value(QStringLiteral("volumeCm3")).toDouble(0.0);
+    if (!part.stlPath.isEmpty() && QFileInfo::exists(part.stlPath))
+      res.colorParts.append(std::move(part));
+  }
+
   if (payload.contains(QStringLiteral("geometry"))) {
     res.geometry = CadProjectPersistence::parseGeometryCheck(payload.value(QStringLiteral("geometry")).toObject());
     evaluateBedFit(res.geometry, bedWidthMm, bedDepthMm, bedHeightMm);

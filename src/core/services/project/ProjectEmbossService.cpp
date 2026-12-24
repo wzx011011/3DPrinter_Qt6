@@ -11,6 +11,8 @@
 
 #include "core/services/ProjectService.h"
 #include "core/services/project/ProjectServiceInternal.h"
+#include "core/model/PartPlateGridLayout.h"
+#include "core/services/CadParametricService.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/StepMeshPrompt.h"
 
@@ -990,6 +992,355 @@ bool ProjectService::restoreVolumeMeshHandleExact(
     inst->set_transformation(Slic3r::Geometry::Transformation(Slic3r::Transform3d(mat)));
     ++ii;
   }
+  lastError_.clear();
+  emit projectChanged();
+  return true;
+}
+
+bool ProjectService::importMultiVolumeCadObject(
+    int plateIndex, const QString &displayName,
+    const QList<OWzx::CadColorPart> &colorParts,
+    const QList<int> &extruderIds1Based, int *outObjectIndex)
+{
+  if (loading_ || saving_)
+  {
+    lastError_ = tr("加载或保存中，无法导入多色模型");
+    return false;
+  }
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount()
+      || colorParts.isEmpty())
+  {
+    lastError_ = tr("多色 CAD 导入参数无效");
+    return false;
+  }
+
+  std::vector<Slic3r::TriangleMesh> loadedMeshes;
+  loadedMeshes.reserve(size_t(colorParts.size()));
+  Slic3r::BoundingBoxf3 sharedBox;
+  try
+  {
+    for (const OWzx::CadColorPart &part : colorParts)
+    {
+      if (part.stlPath.isEmpty() || !QFileInfo::exists(part.stlPath))
+      {
+        lastError_ = tr("多色 CAD 部件 STL 缺失：%1").arg(part.name);
+        return false;
+      }
+      Slic3r::Model partModel;
+      if (!Slic3r::load_stl(part.stlPath.toStdString().c_str(), &partModel)
+          || partModel.objects.empty()
+          || partModel.objects.front()->volumes.empty())
+      {
+        lastError_ = tr("加载多色 CAD 部件失败：%1").arg(part.name);
+        return false;
+      }
+      Slic3r::TriangleMesh mesh = partModel.objects.front()->raw_mesh();
+      if (mesh.empty() || mesh.its.vertices.empty() || mesh.its.indices.empty())
+      {
+        lastError_ = tr("多色 CAD 部件网格为空：%1").arg(part.name);
+        return false;
+      }
+      sharedBox.merge(mesh.bounding_box());
+      loadedMeshes.push_back(std::move(mesh));
+    }
+  }
+  catch (const std::exception &e)
+  {
+    lastError_ = QString::fromUtf8(e.what());
+    return false;
+  }
+
+  if (!sharedBox.defined || loadedMeshes.empty())
+  {
+    lastError_ = tr("多色 CAD 部件无有效几何");
+    return false;
+  }
+
+  // Single shared centering shift across all color parts so every volume
+  // remains locked in exact sub-micron registration inside ONE ModelObject.
+  const Slic3r::Vec3f shift(
+      float(-0.5 * (sharedBox.min.x() + sharedBox.max.x())),
+      float(-0.5 * (sharedBox.min.y() + sharedBox.max.y())),
+      float(-sharedBox.min.z()));
+
+  if (!model_)
+    model_ = new Slic3r::Model();
+  if (m_plateList->plateWidth() <= 0 || m_plateList->plateDepth() <= 0)
+    m_plateList->setPlateSize(m_bedWidthMm, m_bedDepthMm, m_plateList->plateHeight());
+  m_plateList->setModel(model_);
+
+  auto *obj = model_->add_object();
+  if (!obj)
+  {
+    lastError_ = tr("创建多色 CAD 模型对象失败");
+    return false;
+  }
+  const QString trimmedName = displayName.trimmed();
+  obj->name = trimmedName.isEmpty() ? std::string("parametric_part") : trimmedName.toStdString();
+  obj->module_name = "default";
+
+  for (int i = 0; i < colorParts.size(); ++i)
+  {
+    loadedMeshes[size_t(i)].translate(shift.x(), shift.y(), shift.z());
+    auto *vol = obj->add_volume(std::move(loadedMeshes[size_t(i)]),
+                                Slic3r::ModelVolumeType::MODEL_PART,
+                                /*modify_to_center_geometry=*/false);
+    if (!vol)
+      continue;
+    const QString partName = colorParts.at(i).name.trimmed();
+    vol->name = partName.isEmpty()
+                    ? QStringLiteral("part_%1").arg(i + 1).toStdString()
+                    : partName.toStdString();
+    const int extId = (i < extruderIds1Based.size()) ? extruderIds1Based.at(i) : (i + 1);
+    if (extId > 0)
+      vol->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(extId));
+    vol->calculate_convex_hull();
+    vol->invalidate_convex_hull_2d();
+    vol->set_new_unique_id();
+  }
+  obj->invalidate_bounding_box();
+
+  auto *inst = obj->add_instance();
+  const double plateW = m_plateList->plateWidth() > 0 ? m_plateList->plateWidth() : double(m_bedWidthMm);
+  const double plateD = m_plateList->plateDepth() > 0 ? m_plateList->plateDepth() : double(m_bedDepthMm);
+  double gridOffX = 0.0, gridOffY = 0.0;
+  OWzx::PartPlateGridLayout::gridOffset(plateIndex, std::max(1, m_plateList->plateCount()),
+                                        plateW, plateD, &gridOffX, &gridOffY);
+  Slic3r::Vec2d center(gridOffX + plateW * 0.5, gridOffY + plateD * 0.5);
+  if (owzx::isValidPrintableArea(m_plateList->printableAreaPoints()))
+  {
+    const auto bounds = Slic3r::get_extents(m_plateList->printableAreaPoints());
+    if (std::lround(bounds.size().x()) == std::lround(plateW)
+        && std::lround(bounds.size().y()) == std::lround(plateD))
+    {
+      center = bounds.center() + Slic3r::Vec2d(gridOffX, gridOffY);
+    }
+  }
+  inst->set_offset(Slic3r::Vec3d(center.x(), center.y(), 0.0));
+  obj->ensure_on_bed();
+
+  const int objectIndex = int(model_->objects.size()) - 1;
+  if (auto *targetPlate = m_plateList->plate(plateIndex))
+    targetPlate->addInstance(objectIndex, 0);
+  syncObjectMetadataMirrors();
+  modelCount_ = objectNames_.size();
+  if (outObjectIndex)
+    *outObjectIndex = objectIndex;
+  lastError_.clear();
+  emit projectChanged();
+  return true;
+}
+
+ProjectService::MultiVolumeUndoState ProjectService::captureMultiVolumeUndoState(int objectIndex) const
+{
+  MultiVolumeUndoState st;
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)])
+    return st;
+  auto *obj = model_->objects[size_t(objectIndex)];
+  for (const auto *vol : obj->volumes)
+  {
+    if (!vol || !vol->is_model_part() || vol->is_text() || vol->is_svg())
+      continue;
+    MultiVolumePartSnapshot part;
+    part.name = QString::fromStdString(vol->name);
+    if (const auto *extOpt = static_cast<const Slic3r::ConfigOptionInt *>(
+            vol->config.option("extruder")))
+      part.extruderId = int(extOpt->getInt());
+    part.mesh = vol->mesh_ptr();
+    const double *vd = vol->get_transformation().get_matrix().matrix().data();
+    for (size_t k = 0; k < 16; ++k)
+      part.volumeMatrix[k] = vd[k];
+    part.painting = vol->save_painting();
+    st.parts.push_back(std::move(part));
+  }
+  for (const auto *inst : obj->instances)
+  {
+    if (!inst)
+      continue;
+    std::array<double, 16> m{};
+    const double *d = inst->get_transformation().get_matrix().matrix().data();
+    for (size_t k = 0; k < 16; ++k)
+      m[k] = d[k];
+    st.instanceMatrices.push_back(m);
+  }
+  return st;
+}
+
+bool ProjectService::replaceObjectVolumesExact(
+    int objectIndex, const QList<OWzx::CadColorEditPart> &parts,
+    const QList<int> &extruderIds1Based, const MultiVolumeUndoState &poseState)
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || parts.isEmpty())
+    return false;
+  auto *obj = model_->objects[size_t(objectIndex)];
+  if (!obj)
+    return false;
+
+  Slic3r::BoundingBoxf3 sharedBox;
+  for (const OWzx::CadColorEditPart &part : parts)
+  {
+    if (!part.mesh || part.mesh->its.vertices.empty() || part.mesh->its.indices.empty())
+      return false;
+    sharedBox.merge(part.mesh->bounding_box());
+  }
+  if (!sharedBox.defined)
+    return false;
+
+  const Slic3r::Vec3f shift(
+      float(-0.5 * (sharedBox.min.x() + sharedBox.max.x())),
+      float(-0.5 * (sharedBox.min.y() + sharedBox.max.y())),
+      float(-sharedBox.min.z()));
+
+  std::vector<Slic3r::TriangleMesh> shiftedMeshes;
+  shiftedMeshes.reserve(size_t(parts.size()));
+  for (const OWzx::CadColorEditPart &part : parts)
+  {
+    indexed_triangle_set itsCopy = part.mesh->its;
+    for (auto &v : itsCopy.vertices)
+    {
+      v.x() += shift.x();
+      v.y() += shift.y();
+      v.z() += shift.z();
+    }
+    shiftedMeshes.emplace_back(std::move(itsCopy));
+  }
+
+  std::vector<Slic3r::ModelVolume *> preserved;
+  std::vector<Slic3r::ModelVolume *> toDelete;
+  for (auto *v : obj->volumes)
+  {
+    if (!v)
+      continue;
+    if (v->is_model_part() && !v->is_text() && !v->is_svg())
+      toDelete.push_back(v);
+    else
+      preserved.push_back(v);
+  }
+  obj->volumes.clear();
+  for (auto *v : toDelete)
+    delete v;
+
+  for (int i = 0; i < parts.size(); ++i)
+  {
+    auto *vol = obj->add_volume(std::move(shiftedMeshes[size_t(i)]),
+                                Slic3r::ModelVolumeType::MODEL_PART,
+                                /*modify_to_center_geometry=*/false);
+    if (!vol)
+      continue;
+    const QString partName = parts.at(i).name.trimmed();
+    vol->name = partName.isEmpty()
+                    ? QStringLiteral("part_%1").arg(i + 1).toStdString()
+                    : partName.toStdString();
+    const int extId = (i < extruderIds1Based.size()) ? extruderIds1Based.at(i) : (i + 1);
+    if (extId > 0)
+      vol->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(extId));
+    vol->calculate_convex_hull();
+    vol->invalidate_convex_hull_2d();
+    vol->set_new_unique_id();
+  }
+  for (auto *v : preserved)
+    obj->volumes.push_back(v);
+
+  obj->invalidate_bounding_box();
+  size_t ii = 0;
+  for (auto *inst : obj->instances)
+  {
+    if (!inst || ii >= poseState.instanceMatrices.size())
+      continue;
+    Eigen::Matrix<double, 4, 4> mat;
+    for (size_t k = 0; k < 16; ++k)
+      mat.data()[k] = poseState.instanceMatrices[ii][k];
+    inst->set_transformation(Slic3r::Geometry::Transformation(Slic3r::Transform3d(mat)));
+    ++ii;
+  }
+  syncObjectMetadataMirrors();
+  lastError_.clear();
+  emit projectChanged();
+  return true;
+}
+
+bool ProjectService::restoreMultiVolumeUndoState(int objectIndex,
+                                                 const MultiVolumeUndoState &state)
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || state.parts.empty())
+    return false;
+  auto *obj = model_->objects[size_t(objectIndex)];
+  if (!obj)
+    return false;
+  for (const MultiVolumePartSnapshot &part : state.parts)
+  {
+    if (!part.mesh)
+      return false;
+  }
+
+  std::vector<Slic3r::ModelVolume *> preserved;
+  std::vector<Slic3r::ModelVolume *> toDelete;
+  for (auto *v : obj->volumes)
+  {
+    if (!v)
+      continue;
+    if (v->is_model_part() && !v->is_text() && !v->is_svg())
+      toDelete.push_back(v);
+    else
+      preserved.push_back(v);
+  }
+  obj->volumes.clear();
+  for (auto *v : toDelete)
+    delete v;
+
+  for (const MultiVolumePartSnapshot &part : state.parts)
+  {
+    auto *vol = obj->add_volume(Slic3r::TriangleMesh(),
+                                Slic3r::ModelVolumeType::MODEL_PART,
+                                /*modify_to_center_geometry=*/false);
+    if (!vol)
+      continue;
+    {
+      std::shared_ptr<const Slic3r::TriangleMesh> m = part.mesh;
+      vol->set_mesh(m);
+    }
+    vol->name = part.name.toStdString();
+    if (part.extruderId > 0)
+      vol->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(part.extruderId));
+    Eigen::Matrix<double, 4, 4> vmat;
+    for (size_t k = 0; k < 16; ++k)
+      vmat.data()[k] = part.volumeMatrix[k];
+    vol->set_transformation(Slic3r::Geometry::Transformation(Slic3r::Transform3d(vmat)));
+    if (part.painting && part.painting->mesh.its.vertices.size() == vol->mesh().its.vertices.size()
+        && part.painting->mesh.its.indices == vol->mesh().its.indices)
+    {
+      vol->supported_facets.set_data(Slic3r::TriangleSelector::TriangleSplittingData(part.painting->supported));
+      vol->seam_facets.set_data(Slic3r::TriangleSelector::TriangleSplittingData(part.painting->seam));
+      vol->mmu_segmentation_facets.set_data(Slic3r::TriangleSelector::TriangleSplittingData(part.painting->mmu));
+      vol->fuzzy_skin_facets.set_data(Slic3r::TriangleSelector::TriangleSplittingData(part.painting->fuzzy));
+    }
+    else if (part.painting)
+    {
+      vol->restore_painting(part.painting);
+    }
+    vol->calculate_convex_hull();
+    vol->invalidate_convex_hull_2d();
+    vol->set_new_unique_id();
+  }
+  for (auto *v : preserved)
+    obj->volumes.push_back(v);
+
+  obj->invalidate_bounding_box();
+  size_t ii = 0;
+  for (auto *inst : obj->instances)
+  {
+    if (!inst || ii >= state.instanceMatrices.size())
+      continue;
+    Eigen::Matrix<double, 4, 4> mat;
+    for (size_t k = 0; k < 16; ++k)
+      mat.data()[k] = state.instanceMatrices[ii][k];
+    inst->set_transformation(Slic3r::Geometry::Transformation(Slic3r::Transform3d(mat)));
+    ++ii;
+  }
+  syncObjectMetadataMirrors();
   lastError_.clear();
   emit projectChanged();
   return true;

@@ -1011,6 +1011,1069 @@ function collectMeshes(THREE, rootObj) {
   return meshes;
 }
 
+function getFirstMaterial(obj3d) {
+  if (!obj3d) return null;
+  if (obj3d.isMaterial) return obj3d;
+  if (obj3d.isMesh && obj3d.material) {
+    return Array.isArray(obj3d.material) ? obj3d.material[0] : obj3d.material;
+  }
+  let found = null;
+  if (typeof obj3d.traverse === "function") {
+    obj3d.traverse((node) => {
+      if (found) return;
+      if (node.isMesh && node.material) {
+        found = Array.isArray(node.material) ? node.material[0] : node.material;
+      }
+    });
+  }
+  return found;
+}
+
+function cloneMaterialOrDefault(THREE, source, fallbackColor) {
+  const mat = getFirstMaterial(source);
+  if (mat && typeof mat.clone === "function") {
+    return mat.clone();
+  }
+  return new THREE.MeshStandardMaterial({
+    color: fallbackColor !== undefined ? fallbackColor : 0xffffff,
+  });
+}
+
+function manifoldToThreeMesh(THREE, manifold, materialSource, name) {
+  const m = manifold.getMesh();
+  const numProp = m.numProp || 3;
+  const numVert = Math.floor(m.vertProperties.length / numProp);
+  const positions = new Float32Array(numVert * 3);
+  for (let i = 0; i < numVert; i++) {
+    positions[i * 3] = m.vertProperties[i * numProp];
+    positions[i * 3 + 1] = m.vertProperties[i * numProp + 1];
+    positions[i * 3 + 2] = m.vertProperties[i * numProp + 2];
+  }
+  const indices = new Uint32Array(m.triVerts);
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geom.setIndex(new THREE.BufferAttribute(indices, 1));
+  geom.computeVertexNormals();
+
+  const mat = cloneMaterialOrDefault(THREE, materialSource);
+  const mesh = new THREE.Mesh(geom, mat);
+  if (name) {
+    mesh.name = String(name);
+  } else if (materialSource && typeof materialSource.name === "string" && materialSource.name) {
+    mesh.name = materialSource.name;
+  }
+  return mesh;
+}
+
+function object3DToManifold(THREE, wasm, obj3d) {
+  if (!obj3d || !(obj3d instanceof THREE.Object3D)) {
+    throw new Error("Expected a THREE.Object3D / Mesh / Group");
+  }
+  const meshes = collectMeshes(THREE, obj3d);
+  if (meshes.length === 0) {
+    throw new Error("Object3D contains no visible Mesh with position geometry");
+  }
+  const manifolds = [];
+  try {
+    for (const mesh of meshes) {
+      const conv = convertMeshToManifoldOrFallback(THREE, wasm, mesh);
+      if (conv && conv.manifold) {
+        manifolds.push(conv.manifold);
+      }
+    }
+    if (manifolds.length === 0) {
+      throw new Error("Object3D could not be converted to a valid watertight Manifold");
+    }
+    if (manifolds.length === 1) {
+      return manifolds[0];
+    }
+    const unioned = wasm.Manifold.union(manifolds);
+    for (const m of manifolds) m.delete();
+    manifolds.length = 0;
+    if (unioned.status() !== "NoError") {
+      const st = unioned.status();
+      unioned.delete();
+      throw new Error(`Manifold.union failed with status: ${st}`);
+    }
+    return unioned;
+  } catch (err) {
+    for (const m of manifolds) {
+      try { m.delete(); } catch {}
+    }
+    throw err;
+  }
+}
+
+function normalizePoint3(p) {
+  if (Array.isArray(p)) {
+    return [Number(p[0]) || 0, Number(p[1]) || 0, Number(p[2]) || 0];
+  }
+  if (p && typeof p === "object") {
+    return [Number(p.x) || 0, Number(p.y) || 0, Number(p.z) || 0];
+  }
+  return [0, 0, 0];
+}
+
+function resampleClosedLoop3D(loop, targetCount) {
+  const pts = loop.map(normalizePoint3);
+  const n = pts.length;
+  if (n === targetCount) return pts;
+  const cumLen = [0];
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    total += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    cumLen.push(total);
+  }
+  if (total < 1e-12) {
+    return Array.from({ length: targetCount }, () => [...pts[0]]);
+  }
+  const out = [];
+  for (let k = 0; k < targetCount; k++) {
+    const dist = (k / targetCount) * total;
+    let seg = 0;
+    while (seg < n - 1 && cumLen[seg + 1] < dist) seg++;
+    const segLen = cumLen[seg + 1] - cumLen[seg];
+    const t = segLen > 1e-12 ? (dist - cumLen[seg]) / segLen : 0;
+    const a = pts[seg];
+    const b = pts[(seg + 1) % n];
+    out.push([
+      a[0] + (b[0] - a[0]) * t,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t,
+    ]);
+  }
+  return out;
+}
+
+function buildFritschCarlson1D(xs, ys) {
+  const n = xs.length;
+  if (n === 1) return () => ys[0];
+  if (n === 2) {
+    const dx = xs[1] - xs[0];
+    const slope = Math.abs(dx) > 1e-12 ? (ys[1] - ys[0]) / dx : 0;
+    return (x) => {
+      if (x <= xs[0]) return ys[0];
+      if (x >= xs[1]) return ys[1];
+      return ys[0] + slope * (x - xs[0]);
+    };
+  }
+
+  const deltas = new Array(n - 1);
+  for (let k = 0; k < n - 1; k++) {
+    const h = xs[k + 1] - xs[k];
+    deltas[k] = Math.abs(h) > 1e-12 ? (ys[k + 1] - ys[k]) / h : 0;
+  }
+
+  const m = new Array(n);
+  m[0] = deltas[0];
+  m[n - 1] = deltas[n - 2];
+  for (let k = 1; k < n - 1; k++) {
+    if (deltas[k - 1] * deltas[k] <= 0) {
+      m[k] = 0;
+    } else {
+      m[k] = 0.5 * (deltas[k - 1] + deltas[k]);
+    }
+  }
+
+  for (let k = 0; k < n - 1; k++) {
+    const d = deltas[k];
+    if (Math.abs(d) < 1e-12) {
+      m[k] = 0;
+      m[k + 1] = 0;
+    } else {
+      const a = m[k] / d;
+      const b = m[k + 1] / d;
+      const r2 = a * a + b * b;
+      if (r2 > 9) {
+        const tau = 3 / Math.sqrt(r2);
+        m[k] = tau * a * d;
+        m[k + 1] = tau * b * d;
+      }
+    }
+  }
+
+  return (x) => {
+    if (x <= xs[0]) return ys[0];
+    if (x >= xs[n - 1]) return ys[n - 1];
+    let lo = 0;
+    let hi = n - 2;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (x < xs[mid]) hi = mid - 1;
+      else if (x > xs[mid + 1]) lo = mid + 1;
+      else {
+        lo = mid;
+        break;
+      }
+    }
+    const k = Math.min(Math.max(lo, 0), n - 2);
+    const h = xs[k + 1] - xs[k];
+    if (Math.abs(h) < 1e-12) return ys[k];
+    const t = (x - xs[k]) / h;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const h00 = 2 * t3 - 3 * t2 + 1;
+    const h10 = t3 - 2 * t2 + t;
+    const h01 = -2 * t3 + 3 * t2;
+    const h11 = t3 - t2;
+    return h00 * ys[k] + h10 * h * m[k] + h01 * ys[k + 1] + h11 * h * m[k + 1];
+  };
+}
+
+function createCadNamespace(THREE, wasm) {
+  const cad = Object.create(null);
+
+  cad.spline = (points) => {
+    if (!Array.isArray(points) || points.length === 0) {
+      throw new Error("CAD.spline requires a non-empty array of [x, y] or [x, y, z] points");
+    }
+    const is3D = Array.isArray(points[0]) ? points[0].length >= 3 : (points[0] && points[0].z !== undefined);
+    const sorted = points
+      .map((p) =>
+        Array.isArray(p)
+          ? [Number(p[0]) || 0, Number(p[1]) || 0, is3D ? (Number(p[2]) || 0) : 0]
+          : [Number(p.x) || 0, Number(p.y) || 0, is3D ? (Number(p.z) || 0) : 0]
+      )
+      .sort((a, b) => a[0] - b[0]);
+
+    // Deduplicate identical x values (keep last entry at same x).
+    const dedup = [];
+    for (const pt of sorted) {
+      if (dedup.length > 0 && Math.abs(pt[0] - dedup[dedup.length - 1][0]) < 1e-9) {
+        dedup[dedup.length - 1] = pt;
+      } else {
+        dedup.push(pt);
+      }
+    }
+
+    const xs = dedup.map((p) => p[0]);
+    const ys = dedup.map((p) => p[1]);
+    const evalY = buildFritschCarlson1D(xs, ys);
+    if (!is3D) {
+      return (x) => evalY(Number(x));
+    }
+    const zs = dedup.map((p) => p[2]);
+    const evalZ = buildFritschCarlson1D(xs, zs);
+    return (x) => {
+      const nx = Number(x);
+      return [evalY(nx), evalZ(nx)];
+    };
+  };
+
+  cad.catmullRom = (points, samples = 48, closed = false) => {
+    if (!Array.isArray(points) || points.length < 2) {
+      throw new Error("CAD.catmullRom requires at least 2 points");
+    }
+    const vecs = points.map((p) => {
+      const [x, y, z] = normalizePoint3(p);
+      return new THREE.Vector3(x, y, z);
+    });
+    const curve = new THREE.CatmullRomCurve3(vecs, Boolean(closed), "centripetal");
+    const count = Math.max(2, Math.round(Number(samples) || 48));
+    if (closed) {
+      const out = [];
+      for (let i = 0; i < count; i++) {
+        const pt = curve.getPoint(i / count);
+        out.push([pt.x, pt.y, pt.z]);
+      }
+      return out;
+    }
+    return curve.getPoints(count).map((pt) => [pt.x, pt.y, pt.z]);
+  };
+
+  cad.smooth = (obj3d, opts = {}) => {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const angle = o.angle !== undefined ? Number(o.angle) : 35;
+    const refineN = o.refine !== undefined ? Math.round(Number(o.refine)) : 0;
+    const tolerance = o.tolerance !== undefined ? Number(o.tolerance) : 0.25;
+
+    let baseM = null;
+    let withNormals = null;
+    let smoothed = null;
+    let refined = null;
+    try {
+      baseM = object3DToManifold(THREE, wasm, obj3d);
+      withNormals = baseM.calculateNormals(angle);
+      smoothed = withNormals.smoothByNormals();
+      refined = refineN > 1 ? smoothed.refine(refineN) : smoothed.refineToTolerance(Math.max(1e-3, tolerance));
+      return manifoldToThreeMesh(THREE, refined, obj3d, o.name || (obj3d && obj3d.name));
+    } finally {
+      if (refined) try { refined.delete(); } catch {}
+      if (smoothed) try { smoothed.delete(); } catch {}
+      if (withNormals) try { withNormals.delete(); } catch {}
+      if (baseM) try { baseM.delete(); } catch {}
+    }
+  };
+
+  cad.loft = (sections, opts = {}) => {
+    if (!Array.isArray(sections) || sections.length < 2) {
+      throw new Error("CAD.loft requires at least 2 cross-section point loops");
+    }
+    const o = opts && typeof opts === "object" ? opts : {};
+    const closed = Boolean(o.closed);
+    let maxN = 0;
+    for (const sec of sections) {
+      if (!Array.isArray(sec) || sec.length < 3) {
+        throw new Error("Each section in CAD.loft must contain at least 3 points");
+      }
+      if (sec.length > maxN) maxN = sec.length;
+    }
+    const loops = sections.map((sec) => resampleClosedLoop3D(sec, maxN));
+    const M = loops.length;
+    const N = maxN;
+
+    const verts = [];
+    for (let s = 0; s < M; s++) {
+      for (let i = 0; i < N; i++) {
+        const p = loops[s][i];
+        verts.push(p[0], p[1], p[2]);
+      }
+    }
+
+    const tris = [];
+    const ringPairs = closed ? M : M - 1;
+    for (let s = 0; s < ringPairs; s++) {
+      const sNext = (s + 1) % M;
+      const baseA = s * N;
+      const baseB = sNext * N;
+      for (let i = 0; i < N; i++) {
+        const iNext = (i + 1) % N;
+        const a0 = baseA + i;
+        const a1 = baseA + iNext;
+        const b0 = baseB + i;
+        const b1 = baseB + iNext;
+        tris.push(a0, a1, b1);
+        tris.push(a0, b1, b0);
+      }
+    }
+
+    if (!closed) {
+      // Cap start section (s = 0)
+      let cx0 = 0, cy0 = 0, cz0 = 0;
+      for (let i = 0; i < N; i++) {
+        cx0 += loops[0][i][0];
+        cy0 += loops[0][i][1];
+        cz0 += loops[0][i][2];
+      }
+      const startCenter = verts.length / 3;
+      verts.push(cx0 / N, cy0 / N, cz0 / N);
+      for (let i = 0; i < N; i++) {
+        const iNext = (i + 1) % N;
+        tris.push(startCenter, iNext, i);
+      }
+
+      // Cap end section (s = M - 1)
+      let cx1 = 0, cy1 = 0, cz1 = 0;
+      const lastBase = (M - 1) * N;
+      for (let i = 0; i < N; i++) {
+        cx1 += loops[M - 1][i][0];
+        cy1 += loops[M - 1][i][1];
+        cz1 += loops[M - 1][i][2];
+      }
+      const endCenter = verts.length / 3;
+      verts.push(cx1 / N, cy1 / N, cz1 / N);
+      for (let i = 0; i < N; i++) {
+        const iNext = (i + 1) % N;
+        tris.push(endCenter, lastBase + i, lastBase + iNext);
+      }
+    }
+
+    // Ensure outward winding via signed volume.
+    let signedVol6 = 0;
+    for (let t = 0; t < tris.length; t += 3) {
+      const ia = tris[t] * 3;
+      const ib = tris[t + 1] * 3;
+      const ic = tris[t + 2] * 3;
+      const ax = verts[ia], ay = verts[ia + 1], az = verts[ia + 2];
+      const bx = verts[ib], by = verts[ib + 1], bz = verts[ib + 2];
+      const cx = verts[ic], cy = verts[ic + 1], cz = verts[ic + 2];
+      signedVol6 +=
+        ax * (by * cz - bz * cy) -
+        ay * (bx * cz - bz * cx) +
+        az * (bx * cy - by * cx);
+    }
+    if (signedVol6 < 0) {
+      for (let t = 0; t < tris.length; t += 3) {
+        const tmp = tris[t + 1];
+        tris[t + 1] = tris[t + 2];
+        tris[t + 2] = tmp;
+      }
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(verts), 3));
+    geom.setIndex(new THREE.BufferAttribute(new Uint32Array(tris), 1));
+    geom.computeVertexNormals();
+
+    const mat =
+      o.material && o.material.isMaterial
+        ? o.material
+        : new THREE.MeshStandardMaterial({ color: o.color !== undefined ? o.color : 0xffffff });
+    const mesh = new THREE.Mesh(geom, mat);
+    if (o.name) mesh.name = String(o.name);
+
+    const wantsSmooth = (o.smoothAngle !== undefined && Number(o.smoothAngle) > 0) ||
+                        (o.refine !== undefined && Number(o.refine) > 0);
+    if (wantsSmooth) {
+      return cad.smooth(mesh, {
+        angle: o.smoothAngle !== undefined ? Number(o.smoothAngle) : 35,
+        refine: o.refine !== undefined ? Number(o.refine) : 0,
+        tolerance: o.tolerance !== undefined ? Number(o.tolerance) : 0.2,
+        name: o.name,
+      });
+    }
+    return mesh;
+  };
+
+  cad.sweep = (curvePoints, profileFn, opts = {}) => {
+    if (!Array.isArray(curvePoints) || curvePoints.length < 2) {
+      throw new Error("CAD.sweep requires at least 2 spine points");
+    }
+    const o = opts && typeof opts === "object" ? opts : {};
+    const closed = Boolean(o.closed);
+    const spine = curvePoints.map((p) => {
+      const [x, y, z] = normalizePoint3(p);
+      return new THREE.Vector3(x, y, z);
+    });
+    const M = spine.length;
+
+    // Compute unit tangents along the spine.
+    const tangents = new Array(M);
+    for (let i = 0; i < M; i++) {
+      let prev, next;
+      if (closed) {
+        prev = spine[(i - 1 + M) % M];
+        next = spine[(i + 1) % M];
+      } else {
+        prev = i === 0 ? spine[0] : spine[i - 1];
+        next = i === M - 1 ? spine[M - 1] : spine[i + 1];
+      }
+      const t = next.clone().sub(prev);
+      if (t.lengthSq() < 1e-12) {
+        t.set(0, 0, 1);
+      } else {
+        t.normalize();
+      }
+      tangents[i] = t;
+    }
+
+    // Parallel-transport (rotation-minimizing) frames.
+    const normals = new Array(M);
+    const binormals = new Array(M);
+    const refAxis = Math.abs(tangents[0].y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+    const n0 = refAxis.clone().addScaledVector(tangents[0], -refAxis.dot(tangents[0])).normalize();
+    normals[0] = n0;
+    binormals[0] = new THREE.Vector3().crossVectors(tangents[0], n0).normalize();
+
+    const q = new THREE.Quaternion();
+    for (let i = 1; i < M; i++) {
+      q.setFromUnitVectors(tangents[i - 1], tangents[i]);
+      const ni = normals[i - 1].clone().applyQuaternion(q);
+      ni.addScaledVector(tangents[i], -ni.dot(tangents[i]));
+      if (ni.lengthSq() < 1e-12) {
+        ni.copy(normals[i - 1]);
+      } else {
+        ni.normalize();
+      }
+      normals[i] = ni;
+      binormals[i] = new THREE.Vector3().crossVectors(tangents[i], ni).normalize();
+    }
+
+    // If closed spine, distribute any closure twist smoothly across all frames.
+    if (closed && M >= 3) {
+      q.setFromUnitVectors(tangents[M - 1], tangents[0]);
+      const nBack = normals[M - 1].clone().applyQuaternion(q);
+      nBack.addScaledVector(tangents[0], -nBack.dot(tangents[0])).normalize();
+      const cosA = Math.max(-1, Math.min(1, nBack.dot(normals[0])));
+      const sinA = binormals[0].dot(nBack);
+      const twist = Math.atan2(sinA, cosA);
+      if (Math.abs(twist) > 1e-6) {
+        for (let i = 1; i < M; i++) {
+          const angle = -twist * (i / M);
+          q.setFromAxisAngle(tangents[i], angle);
+          normals[i].applyQuaternion(q).normalize();
+          binormals[i].crossVectors(tangents[i], normals[i]).normalize();
+        }
+      }
+    }
+
+    const sections = [];
+    for (let i = 0; i < M; i++) {
+      const tParam = closed ? i / M : i / (M - 1);
+      const prof = typeof profileFn === "function" ? profileFn(tParam, i) : profileFn;
+      if (!Array.isArray(prof) || prof.length < 3) {
+        throw new Error("CAD.sweep profileFn must return an array of at least 3 [u, v] points");
+      }
+      const p = spine[i];
+      const nVec = normals[i];
+      const bVec = binormals[i];
+      const ring = prof.map((uv) => {
+        const u = Array.isArray(uv) ? Number(uv[0]) || 0 : Number(uv.x) || 0;
+        const v = Array.isArray(uv) ? Number(uv[1]) || 0 : Number(uv.y) || 0;
+        return [
+          p.x + u * nVec.x + v * bVec.x,
+          p.y + u * nVec.y + v * bVec.y,
+          p.z + u * nVec.z + v * bVec.z,
+        ];
+      });
+      sections.push(ring);
+    }
+
+    return cad.loft(sections, o);
+  };
+
+  const flattenObjects = (items) => {
+    const out = [];
+    const walk = (arr) => {
+      for (const item of arr) {
+        if (Array.isArray(item)) walk(item);
+        else if (item !== undefined && item !== null) out.push(item);
+      }
+    };
+    walk(items);
+    return out;
+  };
+
+  cad.subtract = (base, ...cutters) => {
+    const cutterObjs = flattenObjects(cutters).filter((x) => x instanceof THREE.Object3D);
+    if (cutterObjs.length === 0) {
+      let baseM = null;
+      try {
+        baseM = object3DToManifold(THREE, wasm, base);
+        return manifoldToThreeMesh(THREE, baseM, base);
+      } finally {
+        if (baseM) try { baseM.delete(); } catch {}
+      }
+    }
+    let baseM = null;
+    const cutterMs = [];
+    let cutterUnion = null;
+    let diff = null;
+    try {
+      baseM = object3DToManifold(THREE, wasm, base);
+      for (const c of cutterObjs) {
+        cutterMs.push(object3DToManifold(THREE, wasm, c));
+      }
+      cutterUnion = cutterMs.length === 1 ? cutterMs[0] : wasm.Manifold.union(cutterMs);
+      diff = baseM.subtract(cutterUnion);
+      if (diff.isEmpty()) {
+        const empty = new THREE.Group();
+        if (base && base.name) empty.name = base.name;
+        return empty;
+      }
+      return manifoldToThreeMesh(THREE, diff, base);
+    } finally {
+      if (diff) try { diff.delete(); } catch {}
+      if (cutterUnion && cutterMs.length > 1) try { cutterUnion.delete(); } catch {}
+      for (const m of cutterMs) try { m.delete(); } catch {}
+      if (baseM) try { baseM.delete(); } catch {}
+    }
+  };
+
+  cad.intersect = (...objs) => {
+    const list = flattenObjects(objs).filter((x) => x instanceof THREE.Object3D);
+    if (list.length === 0) {
+      throw new Error("CAD.intersect requires at least 1 Object3D");
+    }
+    const ms = [];
+    let inter = null;
+    try {
+      for (const o of list) ms.push(object3DToManifold(THREE, wasm, o));
+      inter = ms.length === 1 ? ms[0] : wasm.Manifold.intersection(ms);
+      if (inter.isEmpty()) {
+        const empty = new THREE.Group();
+        if (list[0] && list[0].name) empty.name = list[0].name;
+        return empty;
+      }
+      return manifoldToThreeMesh(THREE, inter, list[0]);
+    } finally {
+      if (inter && ms.length > 1) try { inter.delete(); } catch {}
+      for (const m of ms) try { m.delete(); } catch {}
+    }
+  };
+
+  cad.union = (...objs) => {
+    const list = flattenObjects(objs).filter((x) => x instanceof THREE.Object3D);
+    if (list.length === 0) {
+      throw new Error("CAD.union requires at least 1 Object3D");
+    }
+    const ms = [];
+    let uni = null;
+    try {
+      for (const o of list) ms.push(object3DToManifold(THREE, wasm, o));
+      uni = ms.length === 1 ? ms[0] : wasm.Manifold.union(ms);
+      return manifoldToThreeMesh(THREE, uni, list[0]);
+    } finally {
+      if (uni && ms.length > 1) try { uni.delete(); } catch {}
+      for (const m of ms) try { m.delete(); } catch {}
+    }
+  };
+
+  cad.hull = (...objs) => {
+    const list = flattenObjects(objs);
+    if (list.length === 0) {
+      throw new Error("CAD.hull requires at least 1 Object3D or point array");
+    }
+    const ms = [];
+    const hullInputs = [];
+    let firstObj = null;
+    let hulled = null;
+    try {
+      for (const item of list) {
+        if (item instanceof THREE.Object3D) {
+          if (!firstObj) firstObj = item;
+          const m = object3DToManifold(THREE, wasm, item);
+          ms.push(m);
+          hullInputs.push(m);
+        } else if (Array.isArray(item) && item.length >= 3 && typeof item[0] === "number") {
+          hullInputs.push([Number(item[0]), Number(item[1]), Number(item[2])]);
+        }
+      }
+      if (hullInputs.length === 0) {
+        throw new Error("CAD.hull received no valid Object3D or 3D points");
+      }
+      hulled = wasm.Manifold.hull(hullInputs);
+      return manifoldToThreeMesh(THREE, hulled, firstObj);
+    } finally {
+      if (hulled) try { hulled.delete(); } catch {}
+      for (const m of ms) try { m.delete(); } catch {}
+    }
+  };
+
+  cad.mirrorX = (obj3d) => {
+    if (!obj3d || !(obj3d instanceof THREE.Object3D)) {
+      throw new Error("CAD.mirrorX requires a THREE.Object3D");
+    }
+    const meshes = collectMeshes(THREE, obj3d);
+    const buildMirroredMesh = (srcMesh) => {
+      const srcGeom = srcMesh.geometry;
+      const srcPos = srcGeom.attributes.position;
+      const srcIdx = srcGeom.index;
+      const matW = srcMesh.matrixWorld;
+      const flipByDet = matW.determinant() < 0;
+      const v = new THREE.Vector3();
+
+      const positions = new Float32Array(srcPos.count * 3);
+      for (let i = 0; i < srcPos.count; i++) {
+        v.fromBufferAttribute(srcPos, i).applyMatrix4(matW);
+        positions[i * 3] = -v.x;
+        positions[i * 3 + 1] = v.y;
+        positions[i * 3 + 2] = v.z;
+      }
+
+      const triCount = srcIdx ? Math.floor(srcIdx.count / 3) : Math.floor(srcPos.count / 3);
+      const indices = new Uint32Array(triCount * 3);
+      // Mirroring across X=0 reverses orientation, so flip winding unless determinant was already negative.
+      const shouldFlip = !flipByDet;
+      for (let t = 0; t < triCount; t++) {
+        const a = srcIdx ? srcIdx.getX(t * 3) : t * 3;
+        const b = srcIdx ? srcIdx.getX(t * 3 + 1) : t * 3 + 1;
+        const c = srcIdx ? srcIdx.getX(t * 3 + 2) : t * 3 + 2;
+        if (shouldFlip) {
+          indices[t * 3] = a;
+          indices[t * 3 + 1] = c;
+          indices[t * 3 + 2] = b;
+        } else {
+          indices[t * 3] = a;
+          indices[t * 3 + 1] = b;
+          indices[t * 3 + 2] = c;
+        }
+      }
+
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+      geom.setIndex(new THREE.BufferAttribute(indices, 1));
+      geom.computeVertexNormals();
+
+      const mesh = new THREE.Mesh(geom, cloneMaterialOrDefault(THREE, srcMesh));
+      mesh.name = srcMesh.name || "";
+      return mesh;
+    };
+
+    if (obj3d.isMesh && meshes.length === 1) {
+      return buildMirroredMesh(meshes[0]);
+    }
+    const grp = new THREE.Group();
+    grp.name = obj3d.name || "";
+    for (const m of meshes) {
+      grp.add(buildMirroredMesh(m));
+    }
+    return grp;
+  };
+
+  cad.warp = (obj3d, warpFn) => {
+    if (typeof warpFn !== "function") {
+      throw new Error("CAD.warp requires a warpFn(v) function");
+    }
+    let baseM = null;
+    let warped = null;
+    try {
+      baseM = object3DToManifold(THREE, wasm, obj3d);
+      warped = baseM.warp((v) => {
+        const ret = warpFn(v);
+        if (Array.isArray(ret) && ret.length >= 3) {
+          v[0] = Number(ret[0]);
+          v[1] = Number(ret[1]);
+          v[2] = Number(ret[2]);
+        }
+      });
+      return manifoldToThreeMesh(THREE, warped, obj3d);
+    } finally {
+      if (warped) try { warped.delete(); } catch {}
+      if (baseM) try { baseM.delete(); } catch {}
+    }
+  };
+
+  cad.part = (obj3d, name, hexColor) => {
+    if (!obj3d || !(obj3d instanceof THREE.Object3D)) {
+      throw new Error("CAD.part requires a THREE.Object3D");
+    }
+    if (name !== undefined && name !== null && String(name).trim()) {
+      obj3d.name = String(name).trim();
+    }
+    if (hexColor !== undefined && hexColor !== null) {
+      const mat = new THREE.MeshStandardMaterial({ color: hexColor });
+      obj3d.traverse((node) => {
+        if (node.isMesh) {
+          node.material = mat;
+        }
+      });
+    }
+    return obj3d;
+  };
+
+  return Object.freeze(cad);
+}
+
+function getMeshHexColor(mesh) {
+  const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+  if (mat && mat.color && typeof mat.color.getHexString === "function") {
+    return "#" + mat.color.getHexString().toUpperCase();
+  }
+  return "#FFFFFF";
+}
+
+function hexToRgb(hex) {
+  const clean = hex.replace(/^#/, "");
+  const num = parseInt(clean, 16);
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+function rgbToHex(r, g, b) {
+  const clamp = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  return (
+    "#" +
+    clamp(r).toString(16).padStart(2, "0") +
+    clamp(g).toString(16).padStart(2, "0") +
+    clamp(b).toString(16).padStart(2, "0")
+  ).toUpperCase();
+}
+
+function rgbSaturation(r, g, b) {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const mx = Math.max(rn, gn, bn);
+  const mn = Math.min(rn, gn, bn);
+  return mx > 1e-6 ? (mx - mn) / mx : 0;
+}
+
+function getMeshReadableName(mesh, rootObj) {
+  let curr = mesh;
+  while (curr && curr !== rootObj) {
+    if (typeof curr.name === "string" && curr.name.trim()) {
+      return curr.name.trim();
+    }
+    curr = curr.parent;
+  }
+  return "";
+}
+
+function clusterColorGroups(rawGroups, maxColorParts = 8, mergeDist = 22) {
+  // rawGroups: [{ hex, rgb, sat, volume, names: Set<string>, manifolds: Manifold[], rawFallbacks: [] }]
+  const clusters = rawGroups.map((g) => ({
+    members: [g],
+    rgb: [...g.rgb],
+    sat: g.sat,
+    volume: g.volume,
+  }));
+
+  const recomputeCluster = (c) => {
+    let totalVol = 0;
+    let wr = 0, wg = 0, wb = 0;
+    let maxSat = 0;
+    for (const m of c.members) {
+      const w = Math.max(m.volume, 1e-3);
+      totalVol += m.volume;
+      wr += m.rgb[0] * w;
+      wg += m.rgb[1] * w;
+      wb += m.rgb[2] * w;
+      if (m.sat > maxSat) maxSat = m.sat;
+    }
+    const wSum = c.members.reduce((acc, m) => acc + Math.max(m.volume, 1e-3), 0);
+    c.volume = totalVol;
+    c.rgb = [wr / wSum, wg / wSum, wb / wSum];
+    c.sat = maxSat;
+  };
+
+  const clusterDist = (a, b) => {
+    const d = Math.hypot(a.rgb[0] - b.rgb[0], a.rgb[1] - b.rgb[1], a.rgb[2] - b.rgb[2]);
+    // Keep vivid accents separate from dark/neutral shades unless forced by cap.
+    const aVivid = a.sat >= 0.35;
+    const bVivid = b.sat >= 0.35;
+    const aNeutral = a.sat < 0.15;
+    const bNeutral = b.sat < 0.15;
+    const penalty = (aVivid && bNeutral) || (bVivid && aNeutral) ? 45 : 0;
+    return { raw: d, eff: d + penalty };
+  };
+
+  // Phase 1: merge near-identical shades (< mergeDist).
+  while (clusters.length > 1) {
+    let bestI = -1, bestJ = -1, bestEff = Infinity;
+    for (let i = 0; i < clusters.length; i++) {
+      for (let j = i + 1; j < clusters.length; j++) {
+        const { raw, eff } = clusterDist(clusters[i], clusters[j]);
+        if (raw < mergeDist && eff < mergeDist && eff < bestEff) {
+          bestEff = eff;
+          bestI = i;
+          bestJ = j;
+        }
+      }
+    }
+    if (bestI < 0) break;
+    clusters[bestI].members.push(...clusters[bestJ].members);
+    recomputeCluster(clusters[bestI]);
+    clusters.splice(bestJ, 1);
+  }
+
+  // Phase 2: enforce maxColorParts cap.
+  while (clusters.length > maxColorParts) {
+    let bestI = 0, bestJ = 1, bestEff = Infinity;
+    for (let i = 0; i < clusters.length; i++) {
+      for (let j = i + 1; j < clusters.length; j++) {
+        const { eff } = clusterDist(clusters[i], clusters[j]);
+        if (eff < bestEff) {
+          bestEff = eff;
+          bestI = i;
+          bestJ = j;
+        }
+      }
+    }
+    clusters[bestI].members.push(...clusters[bestJ].members);
+    recomputeCluster(clusters[bestI]);
+    clusters.splice(bestJ, 1);
+  }
+
+  return clusters.map((c, idx) => {
+    // Representative color: highest-saturation member for vivid accents, else volume-weighted hex.
+    let repHex;
+    const vividMembers = c.members.filter((m) => m.sat >= 0.45);
+    if (vividMembers.length > 0) {
+      vividMembers.sort((a, b) => (b.sat - a.sat) || (b.volume - a.volume));
+      repHex = vividMembers[0].hex;
+    } else if (c.members.length === 1) {
+      repHex = c.members[0].hex;
+    } else {
+      repHex = rgbToHex(c.rgb[0], c.rgb[1], c.rgb[2]);
+    }
+
+    const nameCounts = new Map();
+    for (const m of c.members) {
+      for (const nm of m.names) {
+        if (nm) nameCounts.set(nm, (nameCounts.get(nm) || 0) + 1);
+      }
+    }
+    let name = `Color ${idx + 1}`;
+    if (nameCounts.size > 0) {
+      const sortedNames = [...nameCounts.entries()]
+        .sort((a, b) => (b[1] - a[1]) || (a[0].length - b[0].length));
+      name = sortedNames.slice(0, 2).map((x) => x[0]).join(" / ");
+    }
+
+    const manifolds = [];
+    const rawFallbacks = [];
+    for (const m of c.members) {
+      manifolds.push(...m.manifolds);
+      rawFallbacks.push(...m.rawFallbacks);
+    }
+    return {
+      color: repHex,
+      name,
+      manifolds,
+      rawFallbacks,
+    };
+  });
+}
+
+function buildSolidAndColorParts(THREE, wasm, rootObj, yUp) {
+  const meshes = collectMeshes(THREE, rootObj);
+  if (meshes.length === 0) {
+    return { ok: false, error: "Object3D contains no visible Mesh with position geometry." };
+  }
+
+  const rawByHex = new Map();
+  const allManifolds = [];
+  const allRawFallbacks = [];
+
+  for (const mesh of meshes) {
+    const conv = convertMeshToManifoldOrFallback(THREE, wasm, mesh);
+    if (!conv) continue;
+    const hex = getMeshHexColor(mesh);
+    let grp = rawByHex.get(hex);
+    if (!grp) {
+      const rgb = hexToRgb(hex);
+      grp = {
+        hex,
+        rgb,
+        sat: rgbSaturation(rgb[0], rgb[1], rgb[2]),
+        volume: 0,
+        names: new Set(),
+        manifolds: [],
+        rawFallbacks: [],
+      };
+      rawByHex.set(hex, grp);
+    }
+    const nm = getMeshReadableName(mesh, rootObj);
+    if (nm) grp.names.add(nm);
+    if (conv.manifold) {
+      grp.manifolds.push(conv.manifold);
+      grp.volume += Math.max(0, conv.manifold.volume());
+      allManifolds.push(conv.manifold);
+    } else if (conv.raw) {
+      grp.rawFallbacks.push(conv.raw);
+      allRawFallbacks.push(conv.raw);
+    }
+  }
+
+  if (allManifolds.length === 0 && allRawFallbacks.length === 0) {
+    return { ok: false, error: "All child meshes produced empty or invalid geometry." };
+  }
+
+  const distinctHexCount = rawByHex.size;
+  if (distinctHexCount < 2) {
+    let unioned = null;
+    if (allManifolds.length === 1) {
+      unioned = allManifolds[0];
+    } else if (allManifolds.length > 1) {
+      unioned = wasm.Manifold.union(allManifolds);
+      for (const m of allManifolds) m.delete();
+      if (unioned.status() !== "NoError" || unioned.isEmpty()) {
+        const st = unioned.status();
+        unioned.delete();
+        return { ok: false, error: `Manifold.union failed with status: ${st}` };
+      }
+    }
+    if (unioned && yUp) {
+      const rotated = unioned.rotate([90, 0, 0]);
+      unioned.delete();
+      unioned = rotated;
+    }
+    return {
+      ok: true,
+      manifold: unioned,
+      rawFallbacks: allRawFallbacks,
+      yUp,
+      disjointColorClusters: [],
+    };
+  }
+
+  // Multi-color path: cluster colors (max 8), union per cluster, order smallest -> largest,
+  // subtract higher-priority accents from larger underlying volumes so parts are strictly disjoint.
+  const clusters = clusterColorGroups([...rawByHex.values()], 8, 22);
+  const unionedClusters = [];
+  for (const cl of clusters) {
+    let m = null;
+    if (cl.manifolds.length === 1) {
+      m = cl.manifolds[0];
+    } else if (cl.manifolds.length > 1) {
+      m = wasm.Manifold.union(cl.manifolds);
+      for (const item of cl.manifolds) item.delete();
+      if (m.status() !== "NoError" || m.isEmpty()) {
+        m.delete();
+        m = null;
+      }
+    }
+    if (m || cl.rawFallbacks.length > 0) {
+      unionedClusters.push({
+        color: cl.color,
+        name: cl.name,
+        manifold: m,
+        rawFallbacks: cl.rawFallbacks,
+        volume: m ? Math.max(0, m.volume()) : 0,
+      });
+    }
+  }
+
+  // Smallest-volume fine accents first -> largest-volume main body last.
+  unionedClusters.sort((a, b) => a.volume - b.volume);
+
+  let acc = null;
+  const disjointColorClusters = [];
+  for (const cl of unionedClusters) {
+    let clean = null;
+    if (cl.manifold) {
+      if (!acc) {
+        clean = cl.manifold;
+        acc = clean.translate([0, 0, 0]);
+      } else {
+        clean = cl.manifold.subtract(acc);
+        cl.manifold.delete();
+        if (clean.status() === "NoError" && !clean.isEmpty() && clean.volume() > 1e-6) {
+          const nextAcc = acc.add(clean);
+          acc.delete();
+          acc = nextAcc;
+        } else {
+          clean.delete();
+          clean = null;
+        }
+      }
+      cl.manifold = null;
+    }
+    if (clean || cl.rawFallbacks.length > 0) {
+      disjointColorClusters.push({
+        color: cl.color,
+        name: cl.name,
+        manifold: clean,
+        rawFallbacks: cl.rawFallbacks,
+      });
+    }
+  }
+
+  // If clustering collapsed everything into <= 1 surviving part, drop colorParts splitting.
+  let finalDisjoint = disjointColorClusters;
+  if (disjointColorClusters.length < 2) {
+    for (const p of disjointColorClusters) {
+      if (p.manifold) p.manifold.delete();
+    }
+    finalDisjoint = [];
+  } else if (yUp) {
+    for (const p of finalDisjoint) {
+      if (p.manifold) {
+        const rot = p.manifold.rotate([90, 0, 0]);
+        p.manifold.delete();
+        p.manifold = rot;
+      }
+    }
+  }
+
+  let unioned = acc;
+  if (unioned && yUp) {
+    const rotated = unioned.rotate([90, 0, 0]);
+    unioned.delete();
+    unioned = rotated;
+  }
+
+  return {
+    ok: true,
+    manifold: unioned,
+    rawFallbacks: allRawFallbacks,
+    yUp,
+    disjointColorClusters: finalDisjoint,
+  };
+}
+
 function solidifyObject3D(THREE, wasm, rootObj, yUp) {
   const meshes = collectMeshes(THREE, rootObj);
   if (meshes.length === 0) {
@@ -1521,8 +2584,11 @@ async function main() {
     return group;
   };
 
+  const CAD = createCadNamespace(THREE, wasm);
+
   const sandbox = {
     THREE,
+    CAD,
     PARAMS: { ...effectiveParams },
     STEP: stepFn,
     manifoldUnion,
@@ -1614,7 +2680,7 @@ async function main() {
   const yUp = capturedBindings.Y_UP !== undefined
     ? Boolean(capturedBindings.Y_UP)
     : (sandbox.Y_UP !== undefined ? Boolean(sandbox.Y_UP) : true);
-  const finalSolid = solidifyObject3D(THREE, wasm, candidate, yUp);
+  const finalSolid = buildSolidAndColorParts(THREE, wasm, candidate, yUp);
   if (!finalSolid.ok) {
     cleanupSteps();
     writeResult(resultPath, {
@@ -1628,6 +2694,17 @@ async function main() {
     });
     process.exit(1);
   }
+
+  const cleanupColorClusters = () => {
+    if (finalSolid.disjointColorClusters) {
+      for (const cl of finalSolid.disjointColorClusters) {
+        if (cl.manifold) {
+          try { cl.manifold.delete(); } catch {}
+          cl.manifold = null;
+        }
+      }
+    }
+  };
 
   // Compute global print-bed alignment offset: center XY on origin, Z_min == 0.
   let minX = Infinity, minY = Infinity, minZ = Infinity;
@@ -1690,6 +2767,7 @@ async function main() {
   const writtenTris = writeBinaryStlFromBuffers(stlPath, vertSources);
   if (writtenTris <= 0 || !fs.existsSync(stlPath)) {
     if (alignedManifold) alignedManifold.delete();
+    cleanupColorClusters();
     cleanupSteps();
     writeResult(resultPath, {
       ok: false,
@@ -1739,6 +2817,56 @@ async function main() {
     alignedManifold.delete();
     alignedManifold = null;
   }
+
+  // Export strictly disjoint per-color STL parts in the exact same coordinate frame.
+  const colorParts = [];
+  if (finalSolid.disjointColorClusters && finalSolid.disjointColorClusters.length >= 2) {
+    const partsDir = path.join(outDir, "parts");
+    for (let idx = 0; idx < finalSolid.disjointColorClusters.length; idx++) {
+      const cl = finalSolid.disjointColorClusters[idx];
+      let alignedPart = null;
+      if (cl.manifold) {
+        alignedPart = cl.manifold.translate([dx, dy, dz]);
+        cl.manifold.delete();
+        cl.manifold = null;
+      }
+      const partSources = [];
+      if (alignedPart) {
+        const pm = alignedPart.getMesh();
+        partSources.push({
+          vertProperties: pm.vertProperties,
+          numProp: pm.numProp,
+          triVerts: pm.triVerts,
+        });
+      }
+      if (cl.rawFallbacks && cl.rawFallbacks.length > 0) {
+        const fb = transformRawFallbacks(cl.rawFallbacks, yUp, dx, dy, dz);
+        partSources.push({
+          vertProperties: new Float32Array(fb.verts),
+          numProp: 3,
+          triVerts: new Uint32Array(fb.tris),
+        });
+      }
+      const partStlPath = path.join(partsDir, `color_${String(colorParts.length + 1).padStart(2, "0")}.stl`);
+      const partTris = writeBinaryStlFromBuffers(partStlPath, partSources);
+      const partVolCm3 = alignedPart
+        ? Number((alignedPart.volume() / 1000.0).toFixed(4))
+        : Number((computeStatsFromBuffers(partSources).volumeMm3 / 1000.0).toFixed(4));
+      if (alignedPart) alignedPart.delete();
+
+      if (partTris > 0 && fs.existsSync(partStlPath)) {
+        colorParts.push({
+          index: colorParts.length,
+          name: cl.name,
+          color: cl.color,
+          stlPath: partStlPath,
+          triangleCount: partTris,
+          volumeCm3: partVolCm3,
+        });
+      }
+    }
+  }
+  cleanupColorClusters();
 
   // Write STEP() timeline snapshots in the exact same world alignment.
   // If a script transforms or scales the root RESULT group after calling
@@ -1873,6 +3001,7 @@ async function main() {
     engineVersion: `three@${threeVersion} + manifold-3d@${manifoldVersion}`,
     stepPath: "",
     stlPath,
+    colorParts,
     params: effectiveParams,
     paramSchema,
     buildSteps,
