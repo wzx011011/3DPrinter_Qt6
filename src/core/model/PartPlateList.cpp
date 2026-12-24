@@ -1,3 +1,4 @@
+#include "core/model/PlateDock.h"
 // PartPlateList implementation.
 // Source truth: third_party/OrcaSlicer/src/slic3r/GUI/PartPlate.hpp:559-937 (PartPlateList),
 // PartPlate.cpp:4407 (create_plate), :4554 (delete_plate).
@@ -498,11 +499,14 @@ void PartPlateList::restorePrintOrder(const QList<int> &order) {
 }
 
 Slic3r::Vec3d PartPlateList::dockOrigin() const {
-  // PartPlate.cpp:6069. A full square will grow a column at the next add.
-  const int square = m_plate_cols * m_plate_cols;
-  return plateCount() == square
-      ? computeOrigin(square + m_plate_cols - 1, m_plate_cols + 1)
-      : computeOrigin(plateCount(), m_plate_cols);
+  double x, y;
+  PartPlateGridLayout::PlateDock{plateCount(), double(m_plate_width), double(m_plate_depth)}.origin(x, y);
+  return {x, y, 0.};
+}
+
+bool PartPlateList::inDock(const Slic3r::Vec3d &center) const {
+  return PartPlateGridLayout::PlateDock{plateCount(), double(m_plate_width), double(m_plate_depth)}
+      .contains(center.x(), center.y());
 }
 
 PartPlate PartPlateList::parkedInstances() const {
@@ -519,10 +523,7 @@ PartPlate PartPlateList::parkedInstances() const {
       if (!inst) continue;
       const auto bounds = instanceWorldBounds(*object, ii);
       const Slic3r::Vec3d center = bounds.defined ? bounds.center() : inst->get_offset();
-      const Slic3r::Vec3d local = center - dock.origin();
-      if (std::abs(local.x() - m_plate_width * .5) <= plateStrideX() * .5 &&
-          std::abs(local.y() - m_plate_depth * .5) <= plateStrideY() * .5 &&
-          findInstance(oi, ii) < 0)
+      if (inDock(center) && findInstance(oi, ii) < 0)
         dock.addInstance(oi, ii);
     }
   }

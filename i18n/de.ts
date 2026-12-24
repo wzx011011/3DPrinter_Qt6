@@ -16392,8 +16392,8 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
             <translation>Ausgewählte Objekte löschen? Dies lässt sich rückgängig machen (%1).</translation>
         </message>
         <message>
-            <source>确定要删除该平板吗？其上对象将一并移除，可通过撤销（%1）恢复。</source>
-            <translation>Diese Platte löschen? Ihre Objekte werden mit entfernt; Rückgängig stellt sie wieder her (%1).</translation>
+            <source>删除这个平板？盘上的模型会保留在盘外，可以拖回其他平板。按 %1 可撤销。</source>
+            <translation>Diese Platte löschen? Die Modelle bleiben außerhalb der Platten erhalten. Sie können sie auf eine andere Platte ziehen. Mit %1 machen Sie das Löschen rückgängig.</translation>
         </message>
         <message>
             <source>确定要清空该平板上的全部对象吗？可通过撤销（%1）恢复。</source>

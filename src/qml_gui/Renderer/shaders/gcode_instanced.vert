@@ -27,19 +27,9 @@ layout(location = 7) in vec4 iScalars2;  // actual_speed, actual_flow, colorPrin
 #include "gcode_common.vert"
 
 layout(location = 0) out vec4 vColor;
-layout(location = 1) out vec2 vIntensity;
-layout(location = 2) out vec3 vWorldPos;
-layout(location = 3) out vec3 vEyeNormal;
-layout(location = 4) out vec3 vEyePos;
-layout(location = 5) out vec3 vWorldNormal;
-
-const vec3 LIGHT_TOP_DIR = vec3(-0.4574957, 0.4574957, 0.7624929);
-const vec3 LIGHT_FRONT_DIR = vec3(0.6985074, 0.1397015, 0.6985074);
-const float INTENSITY_AMBIENT = 0.3;
-const float LIGHT_TOP_DIFFUSE = 0.48;
-const float LIGHT_TOP_SPECULAR = 0.075;
-const float LIGHT_TOP_SHININESS = 20.0;
-const float LIGHT_FRONT_DIFFUSE = 0.18;
+layout(location = 1) flat out vec4 vBead; // horizontal normal (xz), width and height in pixels at clip w=1
+layout(location = 2) centroid out vec3 vWorldPos;
+layout(location = 3) centroid out vec3 vWorldNormal;
 
 out gl_PerVertex
 {
@@ -62,10 +52,8 @@ void main()
   if (hidden) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     vColor = vec4(0.0);
-    vIntensity = vec2(0.0);
+    vBead = vec4(0.0);
     vWorldPos = vec3(0.0);
-    vEyeNormal = vec3(0.0, 0.0, 1.0);
-    vEyePos = vec3(0.0, 0.0, -1.0);
     vWorldNormal = vec3(0.0, 1.0, 0.0);
     return;
   }
@@ -145,18 +133,14 @@ void main()
   vColor = vec4(rgb, 1.0);
   vWorldPos = position;
 
-  vec3 eyeNormal = normalize(mat3(view) * worldN);
-  vec4 eyePos = view * vec4(position, 1.0);
-  vEyeNormal = eyeNormal;
-  vEyePos = eyePos.xyz;
   vWorldNormal = worldN;
 
-  float NdotL = max(dot(eyeNormal, LIGHT_TOP_DIR), dot(-eyeNormal, LIGHT_TOP_DIR));
-  vIntensity.x = INTENSITY_AMBIENT + NdotL * LIGHT_TOP_DIFFUSE;
-  vIntensity.y = LIGHT_TOP_SPECULAR
-      * pow(max(dot(-normalize(eyePos.xyz), reflect(-LIGHT_TOP_DIR, eyeNormal)), 0.0),
-            LIGHT_TOP_SHININESS);
-
-  NdotL = max(dot(eyeNormal, LIGHT_FRONT_DIR), dot(-eyeNormal, LIGHT_FRONT_DIR));
-  vIntensity.x += NdotL * LIGHT_FRONT_DIFFUSE;
+  // Project a millimetre along camera up. Taking the dot product with
+  // view's up row removes the off-axis projection offset and the absolute
+  // value handles QRhi's clip-Y correction. Perspective division follows
+  // per fragment, including on long segments that recede into the plate.
+  vec3 clipY = vec3(mvp[0].y, mvp[1].y, mvp[2].y);
+  vec3 eyeUp = vec3(view[0].y, view[1].y, view[2].y);
+  float scale = 0.5 * extraParams.y * abs(dot(clipY, eyeUp));
+  vBead = vec4(perp.xz, vec2(width, height) * scale);
 }

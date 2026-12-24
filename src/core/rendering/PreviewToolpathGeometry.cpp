@@ -539,7 +539,7 @@ std::uint32_t previewKindVisibilityMask(const PreviewViewState &vs)
 
 void fillPreviewUbo(char *dstBytes, const PreviewViewState &vs,
                     int layerMin, int layerMax, int moveEnd,
-                    const QVector<bool> &roleVisibility)
+                    const QVector<bool> &roleVisibility, int targetHeightPx)
 {
   // The tool palette follows this std140 prefix in every preview shader.
   struct Header
@@ -592,6 +592,7 @@ void fillPreviewUbo(char *dstBytes, const PreviewViewState &vs,
     ubo.rangeColors[k][3] = 1.0f;
   }
   ubo.extraParams[0] = vs.stealthTime ? 1.0f : 0.0f;
+  ubo.extraParams[1] = float(targetHeightPx);
   std::copy_n(PreviewStyle::kTravelColor, 3, ubo.lineColors[0]);
   std::copy_n(PreviewStyle::kWipeColor, 3, ubo.lineColors[1]);
   std::memcpy(dstBytes, &ubo, sizeof(ubo));

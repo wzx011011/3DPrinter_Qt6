@@ -266,6 +266,8 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     ++m_parsedSceneContentKey;
   } else {
     m_modelGeneration = viewport->m_modelGeneration;
+    if (displayChanged && sceneSnap && !m_paintScene)
+      m_prepareScene.setInstancePlates(sceneSnap->instancePlates);
     if (sceneSnap && incomingXformRev != m_syncedSceneTransformRevision) {
       m_syncedSceneTransformRevision = incomingXformRev;
       m_prepareScene.setInstanceTransforms(sceneSnap->extractWorldTransforms());

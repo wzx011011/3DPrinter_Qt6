@@ -10,6 +10,8 @@
 #include <QVector>
 
 #include <memory>
+#include <optional>
+#include <QHash>
 
 class PickingRaycaster;
 namespace OWzx { struct SceneSnapshot; struct TexturePreviewRenderData; }
@@ -807,6 +809,8 @@ public:
   // 3DScene.cpp:1043-1171 / GLCanvas3D.cpp:7069-7090 — turns the viewport
   // background to the upstream error color).
   bool anyVolumeOutside() const;
+  using InstancePlates = QHash<QPair<int, int>, int>;
+  void setInstancePlates(const std::optional<InstancePlates> &plates);
   float printableHeight() const { return m_printableHeight; }
 
 private:
@@ -957,6 +961,7 @@ private:
   // P15.3 (OUTOFBED): print volume + per-instance outside state.
   PrintVolume m_printVolume;
   bool m_anyVolumeOutside = false;
+  std::optional<InstancePlates> m_instancePlates;
   float m_printableHeight = 0.0f; // 0 = unbounded top clamp
   QVariantList m_extruderPrintableAreas;
   QVector<float> m_extruderPrintableHeights;

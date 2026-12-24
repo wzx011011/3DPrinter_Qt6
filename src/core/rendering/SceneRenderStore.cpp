@@ -80,14 +80,25 @@ QList<QMatrix4x4> SceneSnapshot::extractWorldTransforms() const
   return result;
 }
 
+static bool acceptsPickBatch(const SceneSnapshot &scene, const SceneBatchSnapshot &batch,
+                             const QList<int> &activeSources, bool filterSources, int preparePlate)
+{
+  if (preparePlate >= 0 && scene.instancePlates) {
+    const int owner = scene.instancePlates->value({batch.sourceObjectIndex, batch.instanceIndex}, -1);
+    return owner < 0 || owner == preparePlate;
+  }
+  return !filterSources || activeSources.contains(batch.sourceObjectIndex);
+}
+
 QList<PrepareSceneData::ModelBatch> SceneSnapshot::toMetadataBatches(
     const QList<int> &activeSourceObjectIndices,
-    bool filterByActiveSources) const
+    bool filterByActiveSources,
+    int preparePlate) const
 {
   QList<PrepareSceneData::ModelBatch> result;
   result.reserve(batches.size());
   for (const SceneBatchSnapshot &batch : batches) {
-    if (filterByActiveSources && !activeSourceObjectIndices.contains(batch.sourceObjectIndex))
+    if (!acceptsPickBatch(*this, batch, activeSourceObjectIndices, filterByActiveSources, preparePlate))
       continue;
     PrepareSceneData::ModelBatch meta;
     meta.renderObjectId = batch.renderObjectId;
@@ -110,7 +121,8 @@ ObjectPicking::Hit SceneSnapshot::pick(
     const QVector3D &rayDirection,
     const QList<int> &activeSourceObjectIndices,
     bool filterByActiveSources,
-    bool allowAabbFallback) const
+    bool allowAabbFallback,
+    int preparePlate) const
 {
   if (batches.isEmpty())
     return {};
@@ -136,7 +148,7 @@ ObjectPicking::Hit SceneSnapshot::pick(
       continue;
     if (batch.sourceObjectIndex < 0 || batch.volumeIndex < 0 || batch.instanceIndex < 0)
       continue;
-    if (filterByActiveSources && !activeSourceObjectIndices.contains(batch.sourceObjectIndex))
+    if (!acceptsPickBatch(*this, batch, activeSourceObjectIndices, filterByActiveSources, preparePlate))
       continue;
     float boxT = 0.0f;
     if (!PickingPrimitives::rayAABB(rayOrigin, worldDir, batch.worldBounds, boxT))
@@ -350,6 +362,22 @@ bool SceneRenderStore::updateSceneTransforms(const QList<QMatrix4x4> &worldTrans
     sceneSnapshot_ = std::move(next);
   }
   emit sceneSnapshotChanged(rev, topoRev, xformRev);
+  return true;
+}
+
+bool SceneRenderStore::updateInstancePlates(SceneSnapshot::InstancePlates plates)
+{
+  std::shared_ptr<SceneSnapshot> next;
+  {
+    QMutexLocker lock(&mutex_);
+    if (!sceneSnapshot_ || sceneSnapshot_->isEmpty() || sceneSnapshot_->instancePlates == plates)
+      return false;
+    next = std::make_shared<SceneSnapshot>(*sceneSnapshot_);
+    next->instancePlates = std::move(plates);
+    next->revision = ++nextSceneRevision_;
+    sceneSnapshot_ = next;
+  }
+  emit sceneSnapshotChanged(next->revision, next->topologyRevision, next->transformRevision);
   return true;
 }
 

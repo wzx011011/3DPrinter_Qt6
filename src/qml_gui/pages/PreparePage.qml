@@ -79,7 +79,7 @@ Item {
     // Backend API (editorVm.deletePlate).
     function confirmDeletePlateAt(plateIdx) {
         deleteConfirm.dialogTitle = qsTr("删除平板")
-        deleteConfirm.message = qsTr("确定要删除该平板吗？其上对象将一并移除，可通过撤销（%1）恢复。").arg(root.undoKey)
+        deleteConfirm.message = qsTr("删除这个平板？盘上的模型会保留在盘外，可以拖回其他平板。按 %1 可撤销。").arg(root.undoKey)
         deleteConfirm.confirmText = qsTr("删除")
         deleteConfirm.openWithAction(function() {
             if (root.editorVm) root.editorVm.deletePlate(plateIdx)

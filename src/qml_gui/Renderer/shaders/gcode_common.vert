@@ -13,7 +13,7 @@ layout(std140, binding = 1) uniform PreviewBlock
   vec4 miscParams;         // .x = currentTopLayer, .y = fullColor, .z = isScrubbed, .w = kindVisibilityMask
   vec4 roleColors[20];     // .rgb = role color, .a = visible (1.0 / 0.0)
   vec4 rangeColors[10];    // .rgb = 10-stop gradient LUT
-  vec4 extraParams;        // .x = stealthTime
+  vec4 extraParams;        // .x = stealthTime, .y = physical target height in pixels
   vec4 lineColors[2];      // travel, wipe
   vec4 toolColors[255];    // GCodeProcessor T0..T254, alpha is visibility
 };

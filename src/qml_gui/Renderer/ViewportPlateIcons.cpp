@@ -811,7 +811,8 @@ void RhiViewport::updatePickingMetadata()
   m_pickScene.clearDirtyFlags();
 
   m_pickBatches = snap
-      ? snap->toMetadataBatches(activeObjectIndices, m_canvasType != CanvasAssembleView)
+      ? snap->toMetadataBatches(activeObjectIndices, m_canvasType != CanvasAssembleView,
+                                m_canvasType == CanvasView3D ? m_currentPlateIndex : -1)
       : QList<PrepareSceneData::ModelBatch>{};
   m_pickSnapshotRevision = snapRev;
   m_pickSceneGeneration = m_sceneGeneration;
@@ -824,12 +825,15 @@ ObjectPicking::Hit RhiViewport::pickSnapshotRay(const QVector3D &rayOrigin,
   const auto snap = currentSceneSnapshot();
   if (!snap || snap->isEmpty())
     return {};
+  const int preparePlate = m_canvasType == CanvasView3D ? m_currentPlateIndex : -1;
   QList<int> activeObjectIndices;
-  activeObjectIndices.reserve(m_activePlateObjectIndices.size());
-  for (const QVariant &value : m_activePlateObjectIndices)
-    activeObjectIndices.append(value.toInt());
+  if (m_canvasType != CanvasAssembleView && !(preparePlate >= 0 && snap->instancePlates)) {
+    activeObjectIndices.reserve(m_activePlateObjectIndices.size());
+    for (const QVariant &value : m_activePlateObjectIndices)
+      activeObjectIndices.append(value.toInt());
+  }
   return snap->pick(rayOrigin, rayDirection, activeObjectIndices,
-                    m_canvasType != CanvasAssembleView, allowAabbFallback);
+                    m_canvasType != CanvasAssembleView, allowAabbFallback, preparePlate);
 }
 
 ObjectPicking::Hit RhiViewport::pickHitAt(const QPointF &position, bool allowAabbFallback)
@@ -914,6 +918,11 @@ ViewportContextHit RhiViewport::classifyContextAt(const QPointF &position)
     result.volumeIndex = objectHit.volumeIndex;
     result.instanceIndex = objectHit.instanceIndex;
     result.plateIndex = m_pickScene.currentPlateIndex();
+    if (m_canvasType == CanvasView3D) {
+      const auto snap = currentSceneSnapshot();
+      if (snap && snap->instancePlates)
+        result.plateIndex = snap->instancePlates->value({result.sourceObjectIndex, result.instanceIndex}, -1);
+    }
     return result;
   }
 

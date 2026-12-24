@@ -762,9 +762,72 @@ void ProjectService::setObjectPlateForIndex(int objectIndex, int plateIndex)
   emit plateDataLoaded(m_plateList->plateCount());
 }
 
+bool ProjectService::relocateInstancesToPlate(const QList<QPair<int, int>> &instances,
+                                             int targetPlate, QSet<int> &affected)
+{
+  affected.clear();
+  if (loading_ || !model_ || !m_plateList || instances.isEmpty())
+    return false;
+  auto *dst = m_plateList->plate(targetPlate);
+  if (!dst || dst->isLocked() || !dst->isPrintable())
+    return false;
+
+  // A source can have instances on several beds and outside at once.
+  // Validate the entire selection before changing any of its instances.
+  struct Transfer { int object, instance, from; };
+  QList<Transfer> moves;
+  QSet<QPair<int, int>> seen;
+  for (const auto &pair : instances) {
+    if (seen.contains(pair)) continue;
+    seen.insert(pair);
+    const auto [index, row] = pair;
+    if (size_t(index) >= model_->objects.size()) return false;
+    const auto *obj = model_->objects[size_t(index)];
+    if (!obj || size_t(row) >= obj->instances.size() || !obj->instances[size_t(row)])
+      return false;
+    const int from = m_plateList->findInstance(index, row);
+    if (from == targetPlate) continue;
+    const auto *src = m_plateList->plate(from);
+    if (src && (src->isLocked() || !src->isPrintable())) return false;
+    moves.append({index, row, from});
+  }
+  if (moves.isEmpty()) return true;
+
+  const auto dock = m_plateList->dockOrigin();
+  for (const auto &[index, row, from] : std::as_const(moves)) {
+    auto *obj = model_->objects[size_t(index)];
+    auto *inst = obj->instances[size_t(row)];
+    auto *src = m_plateList->plate(from);
+    // Work in slic3r space throughout (viewport Z has the opposite sign).
+    Slic3r::Vec3d delta = dst->origin() - (src ? src->origin() : dock);
+    if (!src) {
+      const auto bounds = OWzx::instanceWorldBounds(*obj, row);
+      const Slic3r::Vec3d center = bounds.defined ? bounds.center() : inst->get_offset();
+      if (!m_plateList->inDock(center)) {
+        // Arbitrarily placed outside objects have no bed-local coordinates.
+        delta.x() = dst->origin().x() + m_plateList->plateWidth() * .5 - center.x();
+        delta.y() = dst->origin().y() + m_plateList->plateDepth() * .5 - center.y();
+      }
+    }
+    inst->set_offset(inst->get_offset() + delta);
+    obj->invalidate_bounding_box();
+    if (src) {
+      src->removeInstance(index, row);
+      affected.insert(from);
+    }
+    dst->addInstance(index, row);
+    if (row == 0 && index < objectPositions_.size())
+      objectPositions_[index] = objectPosition(index);
+  }
+  affected.insert(targetPlate);
+  emit projectChanged();
+  emit plateDataLoaded(plateCount());
+  return true;
+}
+
 bool ProjectService::reassignPlateByPosition(int objectIndex)
 {
-  if (!m_plateList || !model_ || m_plateList->plateCount() <= 1)
+  if (!m_plateList || !model_)
     return false;
   if (m_plateList->plateWidth() <= 0 || m_plateList->plateDepth() <= 0)
     return false;
@@ -773,7 +836,6 @@ bool ProjectService::reassignPlateByPosition(int objectIndex)
   const Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
   if (!obj)
     return false;
-  const int plateCount = m_plateList->plateCount();
   bool changed = false;
   for (size_t inst = 0; inst < obj->instances.size(); ++inst)
   {
@@ -781,29 +843,27 @@ bool ProjectService::reassignPlateByPosition(int objectIndex)
     if (!box.defined)
       continue;
     const Slic3r::Vec3d c = box.center();
-    // Grid slot decode with the SAME stride/dead-zone-free formula the arrange
-    // and load paths use (PartPlateList::computePlateIndex).
-    const int target = m_plateList->computePlateIndex(c.x(), c.y());
-    if (target < 0 || target >= plateCount)
-      continue;  // docked / gap / past the cap: keep the current owner
-    int current = -1;
-    for (int i = 0; i < plateCount; ++i)
-    {
-      const OWzx::PartPlate *p = m_plateList->plate(i);
-      if (p && p->containsInstance(objectIndex, int(inst)))
-      {
-        current = i;
-        break;
+    const int current = m_plateList->findInstance(objectIndex, int(inst));
+    auto *src = m_plateList->plate(current);
+    if (src && (src->isLocked() || !src->isPrintable())) continue;
+    // The dock is not a printable bed, even when only one real plate
+    // remains. Undoing a return drag must put the instance back there.
+    if (m_plateList->inDock(c)) {
+      if (src) {
+        src->removeInstance(objectIndex, int(inst));
+        changed = true;
       }
+      continue;
     }
-    if (current == target)
-      continue;
-    OWzx::PartPlate *dst = m_plateList->plate(target);
-    OWzx::PartPlate *src = current >= 0 ? m_plateList->plate(current) : nullptr;
-    if (!dst || dst->isLocked() || !dst->isPrintable())
-      continue;
-    if (src && (src->isLocked() || !src->isPrintable()))
-      continue;
+    const int target = m_plateList->computePlateIndex(c.x(), c.y());
+    if (current == target) continue;
+    auto *dst = m_plateList->plate(target);
+    if (!dst || dst->isLocked() || !dst->isPrintable()) continue;
+    // Reject the gap and a column past the right edge that would otherwise
+    // decode as the first cell in the following row.
+    const Slic3r::Vec3d local = c - dst->origin();
+    if (local.x() < 0 || local.x() > m_plateList->plateWidth()
+        || local.y() < 0 || local.y() > m_plateList->plateDepth()) continue;
     if (src)
       src->removeInstance(objectIndex, int(inst));
     dst->addInstance(objectIndex, int(inst));

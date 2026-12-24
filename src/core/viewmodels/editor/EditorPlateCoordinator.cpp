@@ -1,3 +1,4 @@
+#include "core/model/PlateDock.h"
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 #include "core/services/CadParametricService.h"
 #include "core/services/project/MeshExport.h"
@@ -463,112 +464,80 @@ bool EditorViewModel::isPlateSliced(int plateIndex) const
   return sliceService_ && sliceService_->plateResultSource(plateIndex) != int(SliceService::ResultSource::None);
 }
 
+namespace {
+QList<QPair<int, int>> wholeObjectInstances(const ProjectService *project, const QList<int> &sources)
+{
+  QList<QPair<int, int>> rows;
+  if (!project) return rows;
+  for (int source : sources) {
+    if (source < 0 || source >= project->modelCount()) return {};
+    const int count = project->objectInstanceCount(source);
+    if (count <= 0) return {};
+    for (int row = 0; row < count; ++row)
+      rows.append({source, row});
+  }
+  return rows;
+}
+}
+
+QList<QPair<int, int>> EditorViewModel::selectedPlateMoveInstances() const
+{
+  if (hasSelectedVolume()) return {};
+  if (m_selectedInstanceKeysSet.isEmpty())
+    return wholeObjectInstances(projectService_, m_selectedSourceIndices.values());
+  QList<QPair<int, int>> rows;
+  for (const auto &target : resolveGizmoMoveTargets())
+    rows.append({target.sourceIndex, target.instanceIndex});
+  return rows;
+}
+
 bool EditorViewModel::moveSelectedObjectToPlate(int targetPlateIndex)
 {
-  if (!canMoveSelectionToPlate(targetPlateIndex))
-    return false;
-
-  QSet<int> sourcePlates;
-  QList<int> selected = m_selectedSourceIndices.values();
-  std::sort(selected.begin(), selected.end());
-  for (int sourceIndex : selected)
-  {
-    const int sourcePlate = projectService_->plateIndexForObject(sourceIndex);
-    if (sourcePlate >= 0)
-      sourcePlates.insert(sourcePlate);
-    projectService_->setObjectPlateForIndex(sourceIndex, targetPlateIndex);
-  }
-
-  for (int sourcePlate : sourcePlates)
-    invalidateSliceResultsForPlate(sourcePlate);
-  invalidateSliceResultsForPlate(targetPlateIndex);
-  rebuildObjectEntriesFromService();
-  ensureValidObjectSelection(true);
-  // S3: moving objects BETWEEN plates is plate membership, not mesh
-  // topology -- the blob and per-batch tables are plate-independent and the
-  // viewport re-parses through the activePlateObjectIndices generation bump.
-  emit stateChanged();
-  return true;
+  return canMoveSelectionToPlate(targetPlateIndex)
+      && transferInstancesToPlate(selectedPlateMoveInstances(), targetPlateIndex);
 }
 
 bool EditorViewModel::canMoveSelectionToPlate(int targetPlateIndex) const
 {
-  if (!projectService_ || targetPlateIndex < 0 || targetPlateIndex >= plateCount())
+  if (!projectService_ || !projectService_->isPlatePrintable(targetPlateIndex)
+      || projectService_->isPlateLocked(targetPlateIndex))
     return false;
-  if (hasSelectedVolume() || m_selectedSourceIndices.isEmpty())
-    return false;
-  for (int sourceIndex : m_selectedSourceIndices)
-  {
-    if (sourceIndex < 0 || sourceIndex >= m_objects.size())
+  const auto *plates = projectService_->plateListConst();
+  bool movable = false;
+  for (const auto &[source, row] : selectedPlateMoveInstances()) {
+    const int from = plates->findInstance(source, row);
+    if (from == targetPlateIndex) continue;
+    if (from >= 0 && (projectService_->isPlateLocked(from) || !projectService_->isPlatePrintable(from)))
       return false;
-    if (projectService_->plateIndexForObject(sourceIndex) != targetPlateIndex)
-      return true;
+    movable = true;
   }
-  return false;
+  return movable;
 }
 
 bool EditorViewModel::moveObjectsToPlate(const QList<int> &sourceIndices, int targetPlateIndex)
 {
-  if (!projectService_ || targetPlateIndex < 0 || targetPlateIndex >= plateCount())
+  return transferInstancesToPlate(wholeObjectInstances(projectService_, sourceIndices), targetPlateIndex);
+}
+
+bool EditorViewModel::transferInstancesToPlate(const QList<QPair<int, int>> &instances, int targetPlateIndex)
+{
+  if (!projectService_ || instances.isEmpty()) return false;
+  auto command = m_undoManager
+      ? std::make_unique<PlateCommand>(PlateCommand::MovePlate, projectService_, this)
+      : nullptr;
+  QSet<int> affected;
+  if (!projectService_->relocateInstancesToPlate(instances, targetPlateIndex, affected))
     return false;
-
-  QList<int> indices;
-  QSet<int> seen;
-  for (int idx : sourceIndices)
-  {
-    if (idx < 0 || idx >= projectService_->modelCount())
-      return false;
-    if (!seen.contains(idx))
-    {
-      seen.insert(idx);
-      indices.append(idx);
-    }
+  if (affected.isEmpty()) return true;
+  if (command) {
+    command->setText(tr("Move objects"));
+    command->setAfterState();
+    m_undoManager->push(command.release());
   }
-  if (indices.isEmpty())
-    return false;
-
-  // Grid layout follows the shared PartPlateGridLayout formula (same one the
-  // renderer consumes), so a moved object lands inside the target plate's bed
-  // region. gridOffset's outputs are scene X/Z under the AXES-ROT mapping
-  // (PrepareSceneData::plateGridOffset uses them the same way). Bed extent:
-  // the VM's bedWidth/bedDepth (synced from the printer preset, same source
-  // the renderer grid uses); the plate-list copy only gets fed by arrange/3MF
-  // load, so a fresh session without an arrange still translates correctly.
-  const OWzx::PartPlateList *plates = projectService_->plateListConst();
-  double plateW = bedWidth();
-  double plateD = bedDepth();
-  if (plateW <= 0.0 && plates)
-    plateW = double(plates->plateWidth());
-  if (plateD <= 0.0 && plates)
-    plateD = double(plates->plateDepth());
-  const int plateTotal = projectService_->plateCount();
-
-  std::sort(indices.begin(), indices.end());
-  QSet<int> sourcePlates;
-  for (int idx : indices)
-  {
-    const int sourcePlate = projectService_->plateIndexForObject(idx);
-    if (sourcePlate == targetPlateIndex)
-      continue;  // already a member — idempotent no-op
-    if (sourcePlate >= 0)
-      sourcePlates.insert(sourcePlate);
-
-    double srcX = 0.0, srcY = 0.0, dstX = 0.0, dstY = 0.0;
-    OWzx::PartPlateGridLayout::gridOffset(sourcePlate, plateTotal, plateW, plateD, &srcX, &srcY);
-    OWzx::PartPlateGridLayout::gridOffset(targetPlateIndex, plateTotal, plateW, plateD, &dstX, &dstY);
-    const QVector3D pos = projectService_->objectPosition(idx);
-    projectService_->setObjectPosition(
-        idx, float(pos.x() + (dstX - srcX)), pos.y(), float(pos.z() + (dstY - srcY)));
-    projectService_->setObjectPlateForIndex(idx, targetPlateIndex);
-  }
-
-  for (int sourcePlate : sourcePlates)
-    invalidateSliceResultsForPlate(sourcePlate);
-  invalidateSliceResultsForPlate(targetPlateIndex);
+  invalidateSliceResultsForPlates(affected.values());
   rebuildObjectEntriesFromService();
   ensureValidObjectSelection(true);
-  // S3: cross-plate moves are plate membership, not mesh topology — same
-  // refresh posture as moveSelectedObjectToPlate above.
+  emit transformChanged();
   emit stateChanged();
   return true;
 }
@@ -1281,6 +1250,11 @@ EditorViewModel::BedOutsideScan EditorViewModel::scanObjectsAgainstBed(float mar
       const float absMaxX = float(box.value(QStringLiteral("maxX"), pos.x() + halfW).toDouble());
       const float absMinY = -float(box.value(QStringLiteral("maxZ"), pos.z() + halfD).toDouble());
       const float absMaxY = -float(box.value(QStringLiteral("minZ"), pos.z() - halfD).toDouble());
+      if (owner < 0 && instances > 0 && plates &&
+          OWzx::PartPlateGridLayout::PlateDock{plates->plateCount(), double(plates->plateWidth()),
+                                               double(plates->plateDepth())}
+              .fullyParked(absMinX, absMinY, absMaxX, absMaxY, originX, originY))
+        continue;
       const float objMinX = absMinX - float(offset.x()), objMaxX = absMaxX - float(offset.x());
       const float objMinY = absMinY - float(offset.y()), objMaxY = absMaxY - float(offset.y());
       bool outside = objMinX < originX - marginMm || objMaxX > originX + bedW + marginMm

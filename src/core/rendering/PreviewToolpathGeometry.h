@@ -226,11 +226,12 @@ inline constexpr std::uint32_t kPreviewUboBytes =
 std::uint32_t previewKindVisibilityMask(const PreviewViewState &vs);
 
 // Pack the std140 PreviewBlock shared by all three preview shaders. Pure
-// function of view state + slider range + role mask: dragging a slider re-runs
+// function of view state, slider range, role mask and target pixel height.
+// Dragging a slider or changing the device pixel ratio re-runs
 // exactly this packer into the dynamic UBO -- no geometry, no CPU vertex
 // rebuild anywhere in the path.
 void fillPreviewUbo(char *dstBytes, const PreviewViewState &vs,
                     int layerMin, int layerMax, int moveEnd,
-                    const QVector<bool> &roleVisibility);
+                    const QVector<bool> &roleVisibility, int targetHeightPx);
 
 } // namespace OWzx

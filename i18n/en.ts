@@ -16261,8 +16261,8 @@ This discards this preset's overrides and uses the global configuration.</transl
             <translation>Delete the selected objects? This can be undone (%1).</translation>
         </message>
         <message>
-            <source>确定要删除该平板吗？其上对象将一并移除，可通过撤销（%1）恢复。</source>
-            <translation>Delete this plate? Its objects are removed with it; undo restores them (%1).</translation>
+            <source>删除这个平板？盘上的模型会保留在盘外，可以拖回其他平板。按 %1 可撤销。</source>
+            <translation>Delete this plate? Its models will stay outside the plates. You can drag them onto another plate. Press %1 to undo.</translation>
         </message>
         <message>
             <source>确定要清空该平板上的全部对象吗？可通过撤销（%1）恢复。</source>

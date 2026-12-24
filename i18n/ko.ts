@@ -16305,8 +16305,8 @@ This permanently removes the plugin folder.</source>
             <translation>선택한 객체를 삭제할까요? 실행 취소로 복구할 수 있습니다(%1).</translation>
         </message>
         <message>
-            <source>确定要删除该平板吗？其上对象将一并移除，可通过撤销（%1）恢复。</source>
-            <translation>이 플레이트를 삭제할까요? 그 위의 객체도 함께 제거되며 실행 취소로 복구할 수 있습니다(%1).</translation>
+            <source>删除这个平板？盘上的模型会保留在盘外，可以拖回其他平板。按 %1 可撤销。</source>
+            <translation>이 플레이트를 삭제할까요? 모델은 플레이트 밖에 남으며 다른 플레이트로 드래그할 수 있습니다. %1 키로 실행을 취소할 수 있습니다.</translation>
         </message>
         <message>
             <source>确定要清空该平板上的全部对象吗？可通过撤销（%1）恢复。</source>

@@ -195,6 +195,12 @@ class PartPlateTests final : public QObject {
 #ifdef HAS_LIBSLIC3R
   void sliceServiceRejectsNotReadyPlate();
   void parallelMultiPlateSlicing();
+  void plateRemovalTopology_data();
+  void plateRemovalTopology();
+  void parkedObjectReturn_data();
+  void parkedObjectReturn();
+  void parkedObjectOverlappingBedStillWarns();
+  void consecutiveRemovalRecovery();
   void clearPlatePreservesOtherInstancesAndHistory();
   void reflowAndClonePreserveEveryInstance();
   void plateHistoryKeepsStagedTargetsBoundToTheirDocument();
@@ -2144,6 +2150,234 @@ void checkSlice(SliceService &slice, int plate, double centerX, double centerY, 
 }
 } // namespace
 
+// Exhaust all supported plate counts, current plates and removed slots.
+// No geometry required for the lifecycle invariant. Physical positioning,
+// history and interaction are checked separately on the real project.
+void PartPlateTests::plateRemovalTopology_data()
+{
+  QTest::addColumn<int>("count");
+  for (int n = 1; n <= OWzx::kMaxPlateCount; ++n)
+    QTest::addRow("%d-plates", n) << n;
+}
+
+void PartPlateTests::plateRemovalTopology()
+{
+  QFETCH(int, count);
+  for (int removed = 0; removed < count; ++removed) {
+    for (int active = 0; active < count; ++active) {
+      OWzx::PartPlateList list;
+      while (list.plateCount() < count) QVERIFY(list.createPlate());
+      list.setCurrentPlateIndex(active);
+      QList<int> ids;
+      for (int i = 0; i < count; ++i) {
+        list.plate(i)->addInstance(i, 0);
+        ids << list.plate(i)->printIndex();
+      }
+      QVERIFY(!list.deletePlate(-1));
+      QVERIFY(!list.deletePlate(count));
+      QCOMPARE(list.deletePlate(removed), count > 1);
+      if (count == 1) {
+        QCOMPARE(list.plateCount(), 1);
+        QCOMPARE(list.findInstance(0, 0), 0);
+        continue;
+      }
+      const auto label = QStringLiteral("count=%1 removed=%2 active=%3")
+                             .arg(count).arg(removed).arg(active);
+      const int expected = active < removed ? active : qMax(0, active - 1);
+      QVERIFY2(list.currentPlateIndex() == expected, qPrintable(label));
+      QCOMPARE(list.plateCount(), count - 1);
+      QCOMPARE(list.findInstance(removed, 0), -1);
+      for (int i = 0; i < count - 1; ++i) {
+        const int old = i < removed ? i : i + 1;
+        QVERIFY2(list.plate(i)->printIndex() == ids[old], qPrintable(label));
+        QVERIFY2(list.plate(i)->containsInstance(old, 0), qPrintable(label));
+      }
+    }
+  }
+}
+
+void PartPlateTests::parkedObjectReturn_data()
+{
+  QTest::addColumn<int>("count");
+  QTest::addColumn<int>("removed");
+  QTest::addColumn<int>("route");
+  for (const int count : {2, 3, 4, 5, 10, OWzx::kMaxPlateCount}) {
+    for (int i = 0; i < count; ++i) {
+      if (i != 0 && i != count / 2 && i != count - 1) continue;
+      for (int route = 0; route < 3; ++route)
+        QTest::addRow("%d-remove-%d-%s", count, i, route == 0 ? "menu" : route == 1 ? "batch" : "drag")
+            << count << i << route;
+    }
+  }
+}
+
+void PartPlateTests::parkedObjectReturn()
+{
+  QFETCH(int, count);
+  QFETCH(int, removed);
+  QFETCH(int, route);
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+  project.setPlateSize(190, 160, 200);
+  while (project.plateCount() < count) QVERIFY(project.addPlate());
+  QVERIFY(editor.setCurrentPlateIndex(removed));
+  QVERIFY(editor.addPrimitiveToPlate(0, {20., 20., 20.}, true));
+  const auto id = project.objectStableId(0);
+  auto *plates = project.plateListConst();
+  const auto offset = [&]() -> Slic3r::Vec3d {
+    return project.rawModel()->objects.front()->instances.front()->get_offset();
+  };
+  const Slic3r::Vec3d local = offset() - project.plateOrigin(removed);
+  QVERIFY(editor.deletePlate(removed));
+  const int target = count - 2;
+  QVERIFY(editor.setCurrentPlateIndex(target));
+  const auto parked = offset();
+  QCOMPARE(project.plateIndexForObject(0), -1);
+  QVERIFY(parked.isApprox(plates->dockOrigin() + local));
+  QVERIFY(project.plateObjectIndices(target).isEmpty());
+  QVERIFY(!editor.canRequestSlice());
+  QCOMPARE(editor.checkObjectsOutsideBed(), 0);
+  editor.clearObjectSelection();
+  QVERIFY(editor.selectSourceObject(0));
+  QCOMPARE(editor.selectedSourceObjectIndex(), 0);
+  const int steps = undo.stack()->index();
+  const Slic3r::Vec3d destination = project.plateOrigin(target) + local;
+  if (route == 0) {
+    QVERIFY(editor.canMoveSelectionToPlate(target));
+    QVERIFY(editor.moveSelectedObjectToPlate(target));
+  } else if (route == 1) {
+    QVERIFY(!editor.moveObjectsToPlate({0, 999}, target));
+    QVERIFY(!editor.moveObjectsToPlate({0}, count));
+    QVERIFY(project.setPlateLocked(target, true));
+    QVERIFY(!editor.canMoveSelectionToPlate(target));
+    QVERIFY(!editor.moveObjectsToPlate({0}, target));
+    QVERIFY(project.setPlateLocked(target, false));
+    QVERIFY(project.setPlatePrintable(target, false));
+    QVERIFY(!editor.moveObjectsToPlate({0}, target));
+    QVERIFY(project.setPlatePrintable(target, true));
+    QCOMPARE(undo.stack()->index(), steps);
+    QVERIFY(offset().isApprox(parked));
+    QVERIFY(editor.moveObjectsToPlate({0, 0}, target));
+    QVERIFY(editor.moveObjectsToPlate({0}, target)); // idempotent
+  } else {
+    const Slic3r::Vec3d delta = destination - parked;
+    editor.beginGizmoMoveDrag();
+    editor.applyGizmoMoveDelta(float(delta.x()), 0.f, -float(delta.y()));
+    editor.endGizmoMoveDrag();
+  }
+  const auto check = [&](int owner, const Slic3r::Vec3d &pos) {
+    QCOMPARE(project.modelCount(), 1);
+    QCOMPARE(project.objectStableId(0), id);
+    QCOMPARE(project.plateIndexForObject(0), owner);
+    QVERIFY((offset() - pos).norm() < .001);
+    for (int i = 0; i < project.plateCount(); ++i)
+      QCOMPARE(project.plateObjectIndices(i).contains(0), i == owner);
+  };
+  check(target, destination);
+  QCOMPARE(undo.stack()->index(), steps + 1);
+  QVERIFY(editor.canRequestSlice());
+  editor.undo();
+  check(-1, parked);
+  editor.undo();
+  check(removed, project.plateOrigin(removed) + local);
+  editor.redo();
+  check(-1, parked);
+  editor.redo();
+  check(target, destination);
+  project.rebuildPlateMembership();
+  check(target, destination);
+}
+
+void PartPlateTests::parkedObjectOverlappingBedStillWarns()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  project.setPlateSize(editor.bedWidth(), editor.bedDepth(), 200);
+  QVERIFY(project.addPlate());
+  QVERIFY(editor.setCurrentPlateIndex(1));
+  QVERIFY(editor.addPrimitiveToPlate(0, {100., 40., 20.}, true));
+  QVERIFY(editor.deletePlate(1));
+  QCOMPARE(editor.checkObjectsOutsideBed(), 0);
+  auto *object = project.rawModel()->objects.front();
+  auto *instance = object->instances.front();
+  const auto bounds = object->instance_bounding_box(0);
+  Slic3r::Vec3d center = bounds.center();
+  center.x() = editor.bedWidth() + bounds.size().x() * .35;
+  QVERIFY(project.plateListConst()->inDock(center));
+  instance->set_offset(instance->get_offset() + center - bounds.center());
+  object->invalidate_bounding_box();
+  QVERIFY(object->instance_bounding_box(0).min.x() < editor.bedWidth());
+  QCOMPARE(project.plateIndexForObject(0), -1);
+  QCOMPARE(editor.checkObjectsOutsideBed(), 1);
+}
+
+void PartPlateTests::consecutiveRemovalRecovery()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+  project.setBedSize(220, 220);
+  for (int i = 0; i < 3; ++i) {
+    if (i) QVERIFY(editor.addPlate());
+    QVERIFY(editor.setCurrentPlateIndex(i));
+    QVERIFY(editor.addPrimitiveToPlate(0, {18., 18., 18.}, true));
+    QVERIFY(editor.selectSourceObject(i));
+    editor.applyRelativeMove((i - 1) * 50.f, 0, 0);
+  }
+  const auto original = plateIds(project);
+  const auto first = project.objectStableId(0), last = project.objectStableId(2);
+  QVERIFY(editor.deletePlate(0));
+  QVERIFY(editor.deletePlate(1));
+  QVERIFY(!editor.deletePlate(0));
+  QCOMPARE(project.platePrintIndex(0), original.at(1));
+  checkMembers(project, 0, {{1, 0}});
+  const auto parked = project.objectPosition(0);
+  editor.selectAllOnPlate(0);
+  QCOMPARE(editor.selectedObjectCount(), 1);
+  QCOMPARE(editor.selectedSourceObjectIndex(), 1);
+  QVERIFY(editor.selectSourceObject(0));
+  editor.deleteSelectedObjects();
+  QCOMPARE(project.modelCount(), 2);
+  QCOMPARE(project.objectStableId(1), last);
+  checkMembers(project, 0, {{0, 0}});
+  editor.undo();
+  // Restored objects retain history identity but fence stale asynchronous jobs.
+  QVERIFY(project.objectStableId(0) != first);
+  QCOMPARE(project.undoObjectId(0), first);
+  QCOMPARE(project.objectStableId(2), last);
+  QCOMPARE(project.objectPosition(0), parked);
+  QCOMPARE(project.plateIndexForObject(0), -1);
+  editor.removeAllOnPlate(0);
+  QCOMPARE(project.modelCount(), 2);
+  QCOMPARE(project.undoObjectId(0), first);
+  QCOMPARE(project.objectStableId(1), last);
+  editor.undo();
+  checkMembers(project, 0, {{1, 0}});
+  QVERIFY(editor.addPlate());
+  QVERIFY(!undo.canRedo());
+  QCOMPARE(project.plateIndexForObject(0), -1);
+  QCOMPARE(project.plateIndexForObject(2), -1);
+  QVERIFY(editor.selectSourceObject(0));
+  editor.toggleSourceObjectSelection(2);
+  QCOMPARE(editor.selectedObjectCount(), 2);
+  QVERIFY(editor.moveSelectedObjectToPlate(1));
+  checkMembers(project, 1, {{0, 0}, {2, 0}});
+  QVERIFY(std::abs(project.objectPosition(2).x() - project.objectPosition(0).x() - 100.f) < .01f);
+  editor.undo();
+  editor.undo();
+  editor.undo();
+  editor.undo();
+  QCOMPARE(plateIds(project), original);
+  for (int i = 0; i < 3; ++i)
+    checkMembers(project, i, {{i, 0}});
+}
+
 void PartPlateTests::clearPlatePreservesOtherInstancesAndHistory()
 {
   ProjectService project;
@@ -2382,6 +2616,18 @@ void PartPlateTests::plateLayerInstructionsFollowIdentityThroughReslice()
   checkMembers(project, 0, {{0, 1}});
   checkSlice(slice, 0, 145., 120., false);
   checkArchiveMarker(project, files.filePath(QStringLiteral("deleted.3mf")), -1);
+  {
+    ProjectService reopened;
+    QSignalSpy loaded(&reopened, &ProjectService::loadFinished);
+    QVERIFY(reopened.loadProject(files.filePath(QStringLiteral("deleted.3mf"))));
+    QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 20000);
+    QVERIFY2(loaded.first().first().toBool(), qPrintable(reopened.lastError()));
+    QCOMPARE(reopened.plateCount(), 1);
+    QCOMPARE(reopened.modelCount(), 1);
+    QCOMPARE(reopened.objectInstanceCount(0), 2);
+    QCOMPARE(reopened.plateListConst()->findInstance(0, 0), -1);
+    checkMembers(reopened, 0, {{0, 1}});
+  }
   undo.undo();
   QCOMPARE(project.plateIndexForPrintIndex(a), 1);
   QVERIFY(obj->instances[0]->get_offset().isApprox(parkedBefore));
@@ -2396,6 +2642,29 @@ void PartPlateTests::plateLayerInstructionsFollowIdentityThroughReslice()
   checkMembers(project, 0, {{0, 1}});
   checkMembers(project, 1, {});
   QCOMPARE(project.plateCount(), 2);
+
+  // Returning the parked row must never pull its still-printable sibling
+  // off another plate, even if that sibling is locked.
+  const auto other = project.objectInstancePosition(0, 1);
+  QVERIFY(project.setPlateLocked(0, true));
+  QVERIFY(!editor.moveObjectsToPlate({0}, 1));
+  QCOMPARE(project.plateListConst()->findInstance(0, 0), -1);
+  editor.selectViewportInstance(0, 0, false, false);
+  QCOMPARE(editor.selectedInstanceIndex(), 0);
+  QVERIFY(editor.canMoveSelectionToPlate(1));
+  QVERIFY(editor.moveSelectedObjectToPlate(1));
+  checkMembers(project, 0, {{0, 1}});
+  checkMembers(project, 1, {{0, 0}});
+  QCOMPARE(project.objectInstancePosition(0, 1), other);
+  checkSlice(slice, 1, 60., 75., false);
+  editor.undo();
+  QCOMPARE(project.plateListConst()->findInstance(0, 0), -1);
+  QVERIFY(!slice.hasPlateResult(1));
+  checkMembers(project, 0, {{0, 1}});
+  editor.redo();
+  checkMembers(project, 1, {{0, 0}});
+  QCOMPARE(project.objectInstancePosition(0, 1), other);
+  checkSlice(slice, 1, 60., 75., false);
 }
 
 void PartPlateTests::plateHistoryKeepsStagedTargetsBoundToTheirDocument()

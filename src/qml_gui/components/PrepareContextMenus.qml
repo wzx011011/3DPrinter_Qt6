@@ -667,18 +667,28 @@ Item {
         // ObjectList "Extruder"-adjacent plate ops; API existed orphaned).
         CxMenu {
             title: qsTr("移动到盘")
-            enabled: root.editorVm && root.editorVm.selectedObjectCount > 0
-                     && root.editorVm.plateCount > 1
+            objectName: "prepareMoveToPlateMenu"
+            enabled: {
+                void root.menuRefreshTick
+                if (!root.editorVm || root.editorVm.selectedObjectCount === 0)
+                    return false
+                for (let i = 0; i < root.editorVm.plateCount; ++i)
+                    if (root.editorVm.canMoveSelectionToPlate(i))
+                        return true
+                return false
+            }
             onAboutToShow: ++root.menuRefreshTick
             Instantiator {
                 model: root.editorVm ? root.editorVm.plateCount : 0
                 delegate: CxMenuItem {
                     id: plateItem
                     required property int index
-                    readonly property bool _isCurrent: root.editorVm
-                        && root.editorVm.contextPlateIndex === index
+                    objectName: "prepareMoveToPlate" + index
                     text: qsTr("盘 %1").arg(index + 1)
-                    enabled: !_isCurrent
+                    enabled: {
+                        void root.menuRefreshTick
+                        return root.editorVm && root.editorVm.canMoveSelectionToPlate(index)
+                    }
                     onTriggered: if (root.editorVm)
                         root.editorVm.moveSelectedObjectToPlate(index)
                 }

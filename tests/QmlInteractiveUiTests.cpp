@@ -414,6 +414,7 @@ private slots:
   // SliceDoctorViewModel，不是对话行）。
   void sliceDoctorReportsIndependentOfAiLifecycle();
   void previewPlateSwitchRendersActiveResult();
+  void previewDensePathsAcrossScales();
   void previewNinePlatePressure();
   // Launch Wave 2: the first-run ConfigWizard is a real modal in the shell;
   // selecting vendor/printer/filament and finishing it must apply presets,
@@ -518,6 +519,8 @@ private slots:
   // OWZX_UI_NATIVE_METAL=1 adds Cocoa/Metal pixel assertions to this flow.
   void paintClippingViewport();
   void cadModelingTimelineAndProviderPresets();
+  void plateRemovalMouseRecovery_data();
+  void plateRemovalMouseRecovery();
   void multiModelLeftClickSelectionAndCheckboxAlignment();
   void comboBoxOpticalVerticalAlignment();
   void topbarAccessibilityAndActionTriggering();
@@ -14101,6 +14104,97 @@ void QmlInteractiveUiTests::translatedHintKeepsNotificationIdentity()
   backend_->removeHistoryById(hint);
 }
 
+// A dense set of curved perimeters and a flat raster stress different
+// aliasing patterns. The opt-in replay uses the same read-only preview path.
+void QmlInteractiveUiTests::previewDensePathsAcrossScales()
+{
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  backend_->setDirtyProjectChoice(2);
+  QVERIFY(backend_->topbarNewProject());
+  auto *preview = qobject_cast<PreviewViewModel *>(backend_->previewViewModel());
+  auto *view = window->findChild<RhiViewport *>();
+  QVERIFY(preview && view);
+  const bool native = qEnvironmentVariableIntValue("OWZX_UI_NATIVE_METAL") == 1;
+  if (native)
+    QCOMPARE(window->rendererInterface()->graphicsApi(), QSGRendererInterface::Metal);
+  const QString replay = QCoreApplication::arguments().contains("previewDensePathsAcrossScales")
+      ? qEnvironmentVariable("OWZX_PREVIEW_REPLAY_GCODE") : QString();
+  QString path = replay;
+  if (path.isEmpty()) {
+    path = tempDir_->filePath("dense-perimeters.gcode");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QTextStream out(&file);
+    out << "G90\nM83\nT0\n";
+    for (int layer = 1; layer <= 96; ++layer) {
+      const double z = layer * .2;
+      out << ";LAYER_CHANGE\n;Z:" << z << "\n;HEIGHT:0.2\n;WIDTH:0.42\nG1 Z" << z
+          << " F2400\n;TYPE:Outer wall\n";
+      for (int i = 0; i <= 180; ++i) {
+        const double a = i * 6.283185307179586 / 180, r = 32. - layer * .21;
+        out << "G1 X" << 80. + r * std::cos(a) << " Y" << 110. + r * std::sin(a)
+            << (i ? " E0.03\n" : "\n");
+      }
+      out << ";TYPE:Top surface\nG1 X130 Y80\n";
+      for (int j = 0; j < 150; ++j)
+        out << "G1 Y" << 80. + j * .4 << "\nG1 X" << (j % 2 ? 130 : 170) << " E1.3\n";
+    }
+    out.flush();
+    QVERIFY(file.flush());
+  }
+  QSignalSpy presented(view, &RhiViewport::previewToolpathFramePresented);
+  QVERIFY(backend_->openExternalGcode(path));
+  QTRY_VERIFY_WITH_TIMEOUT(preview->previewReady() && view->currentPreviewSnapshot()
+      && view->currentPreviewSnapshot()->package, 60000);
+  QTRY_VERIFY(view->isVisible() && view->width() > 1 && view->height() > 1);
+  if (native) QTRY_VERIFY_WITH_TIMEOUT(!presented.isEmpty(), 30000);
+  QVERIFY(preview->externalGcodeReadOnly());
+  const int layers = preview->layerCount();
+  if (replay.isEmpty()) QCOMPARE(layers, 96);
+  QVERIFY(layers > 1);
+  const auto initial = view->currentPreviewSnapshot();
+  const auto moves = preview->moveCountOfKind(PreviewViewModel::KindExtrude);
+  qInfo() << "dense toolpath layers" << layers << "extrusions" << moves;
+  QVERIFY(moves > 0);
+  dismissInheritedNotifications();
+  auto capture = [&](const QString &name) {
+    if (native) {
+      QSignalSpy swapped(window, &QQuickWindow::frameSwapped);
+      view->update();
+      QTRY_VERIFY_WITH_TIMEOUT(!swapped.isEmpty(), 10000);
+      if (!shotsDir_.isEmpty()) {
+        pumpWindow(window);
+        QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath(name + ".png")));
+      }
+    }
+    QCOMPARE(view->currentPreviewSnapshot()->package, initial->package);
+    QCOMPARE(preview->moveCountOfKind(PreviewViewModel::KindExtrude), moves);
+  };
+  capture("overview");
+  view->requestZoom(-3.f);
+  capture("far");
+  view->requestZoom(5.f);
+  capture("near");
+  preview->setLayerRange(0, layers / 2);
+  QTRY_COMPARE(view->layerMax(), layers / 2);
+  capture("partial");
+  preview->setLayerRange(0, layers - 1);
+  QTRY_COMPARE(view->layerMax(), layers - 1);
+  view->selectView(QStringLiteral("top"));
+  capture("top");
+  // Isolate changes in adjacent role colours from the lighting of the
+  // same geometry. Then zoom until individual rounded beads are visible.
+  preview->setViewModeIndex(PreviewViewModel::VT_Filament);
+  QTRY_COMPARE(preview->viewModeIndex(), int(PreviewViewModel::VT_Filament));
+  capture("filament");
+  preview->setViewModeIndex(PreviewViewModel::VT_LineType);
+  for (int i = 0; i < 4; ++i)
+    view->requestZoom(5.f);
+  capture("detail");
+}
+
 void QmlInteractiveUiTests::previewNinePlatePressure()
 {
   QmlScriptErrorCapture errors;
@@ -17698,6 +17792,175 @@ void QmlInteractiveUiTests::cadModelingTimelineAndProviderPresets()
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+}
+
+void QmlInteractiveUiTests::plateRemovalMouseRecovery_data()
+{
+  QTest::addColumn<int>("count");
+  QTest::addColumn<int>("removed");
+  QTest::addColumn<bool>("active");
+  for (const int count : {2, 3, 5}) {
+    for (int removed = 0; removed < count; ++removed) {
+      for (const bool active : {false, true})
+        QTest::addRow("%d-remove-%d-%s", count, removed, active ? "active" : "other")
+            << count << removed << active;
+    }
+  }
+}
+
+void QmlInteractiveUiTests::plateRemovalMouseRecovery()
+{
+  QFETCH(int, count);
+  QFETCH(int, removed);
+  QFETCH(bool, active);
+  QmlScriptErrorCapture errors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->editorViewModel());
+  auto *project = backend_->findChild<ProjectService *>();
+  auto *view = window->findChild<RhiViewport *>();
+  QVERIFY(editor && project && view);
+  QTRY_VERIFY(view->isVisible() && view->isEnabled() && view->width() > 0 && view->height() > 0);
+  const bool native = qEnvironmentVariableIntValue("OWZX_UI_NATIVE_METAL") == 1;
+  if (native)
+    QCOMPARE(window->rendererInterface()->graphicsApi(), QSGRendererInterface::Metal);
+  for (int i = 1; i < count; ++i)
+    QVERIFY(editor->addPlate());
+  const int survivor = (removed + 1) % count;
+  QVERIFY(editor->setCurrentPlateIndex(survivor));
+  QVERIFY(editor->addPrimitiveToPlate(0, {30., 30., 30.}, true));
+  QVERIFY(editor->setCurrentPlateIndex(removed));
+  QVERIFY(editor->addPrimitiveToPlate(0, {34., 34., 34.}, true));
+  if (!active)
+    QVERIFY(editor->setCurrentPlateIndex(survivor));
+  QCOMPARE(project->plateIndexForObject(1), removed);
+  const auto projectPoint = [&](float x, float y, float z) {
+    return view->mapToScene(view->projectWorldToScreen(x, y, z)).toPoint();
+  };
+  QPoint lastClick;
+  const auto click = [&](int source, Qt::MouseButton button = Qt::LeftButton,
+                         Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    QCoreApplication::processEvents();
+    const auto scene = view->currentSceneSnapshot();
+    QVERIFY(scene);
+    for (const auto &batch : scene->batches) {
+      if (batch.sourceObjectIndex != source) continue;
+      const auto &b = batch.worldBounds;
+      const float x = (b.minX + b.maxX) / 2, z = (b.minZ + b.maxZ) / 2;
+      view->requestFitView(x, 0, z, 95);
+      view->selectView(QStringLiteral("top"));
+      QCoreApplication::processEvents();
+      lastClick = projectPoint(x, b.maxY, z);
+      QVERIFY(window->contentItem()->boundingRect().contains(lastClick));
+      QTest::mouseClick(window, button, modifiers, lastClick);
+      QCoreApplication::processEvents();
+      return;
+    }
+    QFAIL("Visible model missing from scene snapshot");
+  };
+  if (count == 2 && active) {
+    // Exercise the actual ground-plane icon, cancel once then confirm.
+    QTRY_COMPARE(view->plateCount(), count);
+    const auto rect = PrepareSceneData::plateIconRect(
+        removed, count, RhiViewport::PlateIconDelete, view->bedWidth(), view->bedDepth(),
+        view->bedOriginX(), -(view->bedOriginY() + view->bedDepth()));
+    const float x = (rect.x0 + rect.x1) / 2, z = (rect.z0 + rect.z1) / 2;
+    auto *dialog = window->findChild<QObject *>("prepareDeleteConfirm");
+    QVERIFY(dialog);
+    for (bool accept : {false, true}) {
+      view->requestFitView(x, 0, z, 95);
+      view->selectView(QStringLiteral("top"));
+      QCoreApplication::processEvents();
+      QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, projectPoint(x, 0, z));
+      QTRY_VERIFY(dialog->property("visible").toBool());
+      QCOMPARE(project->plateCount(), count);
+      QCOMPARE(project->plateIndexForObject(1), removed);
+      QVERIFY(QMetaObject::invokeMethod(dialog, accept ? "runAction" : "reject"));
+      QTRY_VERIFY(!dialog->property("visible").toBool());
+    }
+  } else {
+    QVERIFY(editor->deletePlate(removed));
+  }
+  QCOMPARE(project->plateCount(), count - 1);
+  QCOMPARE(project->modelCount(), 2);
+  QCOMPARE(project->plateIndexForObject(1), -1);
+  const int current = project->currentPlateIndex();
+  editor->clearObjectSelection();
+  click(1);
+  QCOMPARE(editor->selectedSourceObjectIndex(), 1);
+  QCOMPARE(view->selectedSourceObjectIndex(), 1);
+  QCOMPARE(project->currentPlateIndex(), current);
+  QCOMPARE(project->plateIndexForObject(1), -1);
+  QCOMPARE(editor->checkObjectsOutsideBed(), 0);
+  QTRY_COMPARE(editor->viewportWarning(), 0);
+  if (native && !shotsDir_.isEmpty()) {
+    const auto mid = (project->objectPosition(0) + project->objectPosition(1)) * .5f;
+    view->requestFitView(mid.x(), 0, mid.z(), 320);
+    pumpWindow(window);
+    const auto path = QStringLiteral("parked-%1-%2-%3.png").arg(count).arg(removed).arg(active);
+    QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath(path)));
+  }
+  editor->undo();
+  QCOMPARE(project->plateIndexForObject(1), removed);
+  QVERIFY(editor->setCurrentPlateIndex(removed));
+  editor->clearObjectSelection();
+  click(1);
+  QCOMPARE(editor->selectedSourceObjectIndex(), 1);
+  editor->redo();
+  QCOMPARE(project->plateIndexForObject(1), -1);
+  QVERIFY(editor->setCurrentPlateIndex(project->plateIndexForObject(0)));
+  editor->clearObjectSelection();
+  click(0);
+  QCOMPARE(editor->selectedSourceObjectIndex(), 0);
+  click(1, Qt::LeftButton, Qt::ControlModifier);
+  QCOMPARE(editor->selectedObjectCount(), 2);
+  click(1, Qt::LeftButton, Qt::ControlModifier);
+  QCOMPARE(editor->selectedSourceObjectIndex(), 0);
+  editor->clearObjectSelection();
+  const auto sweep = [&](Qt::KeyboardModifiers keys) {
+    const QPoint start = lastClick - QPoint(100, 100), end = lastClick + QPoint(100, 100);
+    QTest::mousePress(window, Qt::LeftButton, keys, start);
+    QTest::mouseMove(window, end);
+    QTest::mouseRelease(window, Qt::LeftButton, keys, end);
+    QCoreApplication::processEvents();
+  };
+  sweep(Qt::ShiftModifier);
+  QCOMPARE(editor->selectedSourceObjectIndex(), 1);
+  sweep(Qt::ShiftModifier | Qt::AltModifier);
+  QCOMPARE(editor->selectedObjectCount(), 0);
+  if (count == 2 && !active) {
+    // Drag from the dock to a free spot on the only remaining bed.
+    const auto a = project->objectPosition(1), b = project->objectPosition(0);
+    const auto middle = (a + b) * .5f;
+    view->requestFitView(middle.x(), 0, middle.z(), 320);
+    view->selectView(QStringLiteral("top"));
+    QCoreApplication::processEvents();
+    const auto start = projectPoint(a.x(), 0, a.z());
+    const auto end = projectPoint(b.x(), 0, b.z() + 55);
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start);
+    QTest::mouseMove(window, start + QPoint(-7, 0));
+    QTest::mouseMove(window, end);
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, end);
+    QCOMPARE(project->plateIndexForObject(1), 0);
+    QCOMPARE(project->objectPosition(0), b);
+    editor->undo();
+    QCOMPARE(project->plateIndexForObject(1), -1);
+    QVERIFY((project->objectPosition(1) - a).length() < .001f);
+    editor->clearObjectSelection();
+  }
+  click(1, Qt::RightButton);
+  QCOMPARE(editor->contextSourceObjectIndex(), 1);
+  QCOMPARE(editor->selectedSourceObjectIndex(), 1);
+  QCOMPARE(editor->contextPlateIndex(), -1);
+  auto *menu = window->findChild<QObject *>("prepareMoveToPlateMenu");
+  QVERIFY(menu);
+  QTRY_VERIFY(menu->property("enabled").toBool());
+  QTest::keyClick(window, Qt::Key_Escape);
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join('\n')));
 }
 
 void QmlInteractiveUiTests::multiModelLeftClickSelectionAndCheckboxAlignment()

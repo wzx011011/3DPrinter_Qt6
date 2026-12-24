@@ -67,6 +67,9 @@ class PartPlateList {
   Slic3r::Vec2d computeShapePosition(int index, int cols) const;
   /// 3D world origin for plate index in a grid of `cols` columns (z=0).
   Slic3r::Vec3d computeOrigin(int index, int cols) const;
+  /// Grid slot reserved for instances parked outside the printable plates.
+  Slic3r::Vec3d dockOrigin() const;
+  bool inDock(const Slic3r::Vec3d &center) const;
 
   /// List-level raw exclude-area points (upstream Pointfs
   /// PartPlateList::m_exclude_areas). Stored UNTRANSLATED, exactly like the
@@ -287,7 +290,6 @@ class PartPlateList {
   /// Write the computed origin to every plate (PartPlate.cpp:4872-4892 core loop).
   void updatePlateOrigins(bool moveInstances = false);
   void translateMembers(const PartPlate &plate, const Slic3r::Vec3d &target);
-  Slic3r::Vec3d dockOrigin() const;
   PartPlate parkedInstances() const;
   bool containsInstanceFootprint(const PartPlate &plate, const Slic3r::BoundingBoxf3 &bounds) const;
   void remapCustomGcodes(const QList<int> &previous);

@@ -572,7 +572,7 @@ bool RhiViewportRenderer::updatePreviewUniformBuffer(QRhiResourceUpdateBatch *up
 
   std::array<char, kPreviewUboBytes> raw;
   OWzx::fillPreviewUbo(raw.data(), m_previewSnapshot->viewState, m_layerMin,
-                      m_layerMax, m_moveEnd, m_roleVisibility);
+                      m_layerMax, m_moveEnd, m_roleVisibility, renderTarget()->pixelSize().height());
 
   updates->updateDynamicBuffer(m_previewUniformBuffer.get(), 0, kPreviewUboBytes, raw.data());
   m_previewUniformDirty = false;
@@ -1303,6 +1303,13 @@ public:
     const quint32 channels = frame.pendingChannels;
     if (frame.canvasType == RhiViewport::CanvasPreview) {
       if (m_renderer.m_previewInstancedMode) {
+        // A resize or DPR change can leave both the camera aspect and the
+        // toolpath snapshot unchanged. Only the lighting footprint changes.
+        const int height = m_renderer.renderTarget()->pixelSize().height();
+        if (height != m_targetHeightPx) {
+          m_targetHeightPx = height;
+          m_renderer.m_previewUniformDirty = true;
+        }
         if ((channels & PrepareSceneData::DirtyPreviewSegment)
             || !m_renderer.m_previewGpuCache.active()
             || !m_renderer.m_previewTemplateUploaded
@@ -1588,6 +1595,7 @@ public:
 
 private:
   RhiViewportRenderer &m_renderer;
+  int m_targetHeightPx = 0;
 };
 
 std::unique_ptr<IRenderPass> createGCodeToolpathPass(RhiViewportRenderer &renderer)

@@ -262,6 +262,7 @@ private slots:
   // GizmoMath::gizmoWorldScale (pick bodies == rendered bodies).
   void gizmoWorldScaleFormulaSingleSourced();
   void sceneSnapshotZeroCopyPickingMatchesBruteForceAcrossTransforms();
+  void preparePicksParkedInstancesWithoutOpeningOtherBeds();
 };
 
 void ObjectPickingTests::aabbHitTriangleMissDoesNotPickObject()
@@ -940,6 +941,70 @@ void ObjectPickingTests::sceneSnapshotZeroCopyPickingMatchesBruteForceAcrossTran
   QVERIFY(movedHit.isValid());
   QCOMPARE(movedHit.sourceObjectIndex, 0);
   QVERIFY(std::abs(movedHit.distance - 40.0f) <= 1e-3f);
+}
+
+void ObjectPickingTests::preparePicksParkedInstancesWithoutOpeningOtherBeds()
+{
+  using namespace OWzx;
+  const PrepareSceneData::ModelBounds bounds{-1.f, -1.f, 0.f, 1.f, 1.f, 0.f};
+  const auto mesh = MeshChunk::create(42, nullptr, {}, false,
+      {-1.f, -1.f, 0.f, 1.f, -1.f, 0.f, 0.f, 1.f, 0.f}, {0, 1, 2}, bounds);
+  auto scene = std::make_shared<SceneSnapshot>();
+  auto add = [&](int source, int instance, float x, float z) {
+    SceneBatchSnapshot batch;
+    batch.sourceObjectIndex = source;
+    batch.instanceIndex = instance;
+    batch.volumeIndex = 0;
+    batch.chunk = mesh;
+    batch.worldTransform.translate(x, 0.f, z);
+    batch.worldBounds = SceneSnapshot::transformBounds(bounds, batch.worldTransform);
+    scene->batches.append(batch);
+  };
+  add(0, 0, 0.f, 0.f); // current bed
+  add(0, 1, 4.f, 2.f); // other bed, in front of a parked sibling
+  add(0, 2, 4.f, 0.f);
+  add(1, 0, 8.f, 0.f); // entirely outside, no current source index
+  scene->batches.last().printable = false; // the eye controls slicing, not picking
+  SceneSnapshot::InstancePlates owners{{{0, 0}, 0}, {{0, 1}, 1}};
+  scene->instancePlates = owners;
+  SceneRenderStore store;
+  store.publishSceneSnapshot(std::move(scene));
+  const auto before = store.sceneSnapshot();
+  const QVector3D down(0.f, 0.f, -1.f);
+  const QVector3D overlap(4.f, 0.f, 10.f);
+  const QVector3D outside(8.f, 0.f, 10.f);
+  QCOMPARE(before->pick(overlap, down, {0}, true, true, 0).instanceIndex, 2);
+  QCOMPARE(before->pick(overlap, down, {0}, true, false, 0).instanceIndex, 2);
+  QCOMPARE(before->pick(outside, down, {}, true, false, 2).sourceObjectIndex, 1);
+  QCOMPARE(before->pick(overlap, down, {0}, true, false, 1).instanceIndex, 1);
+  QCOMPARE(before->pick(overlap, down).instanceIndex, 1); // assembly
+  QVERIFY(!before->pick(outside, down, {0}, true).isValid()); // preview
+  const auto rectangle = before->toMetadataBatches({0}, true, 0);
+  QCOMPARE(rectangle.size(), 3);
+  QCOMPARE(rectangle.at(0).instanceIndex, 0);
+  QCOMPARE(rectangle.at(1).instanceIndex, 2);
+  QCOMPARE(rectangle.at(2).sourceObjectIndex, 1);
+
+  // The final drag frame already supplied the transform. Reassignment alone
+  // must invalidate cached bounds for selection without rebuilding the BVH.
+  QVERIFY(!store.updateInstancePlates(owners));
+  owners.insert({1, 0}, 1);
+  QVERIFY(store.updateInstancePlates(owners));
+  const auto after = store.sceneSnapshot();
+  QVERIFY(after->revision > before->revision);
+  QCOMPARE(after->topologyRevision, before->topologyRevision);
+  QCOMPARE(after->transformRevision, before->transformRevision);
+  QCOMPARE(after->batches.last().chunk.get(), mesh.get());
+  QVERIFY(!after->pick(outside, down, {0}, true, false, 0).isValid());
+  QCOMPARE(after->toMetadataBatches({0}, true, 0).size(), 2);
+  QCOMPARE(after->pick(outside, down, {0, 1}, true, false, 1).sourceObjectIndex, 1);
+  QVERIFY(before->pick(outside, down, {0}, true, false, 0).isValid());
+
+  // Deleting the only occupied bed leaves a valid but empty membership map.
+  QVERIFY(store.updateInstancePlates({}));
+  QCOMPARE(store.sceneSnapshot()->toMetadataBatches({}, true, 0).size(), 4);
+  QVERIFY(store.sceneSnapshot()->pick(outside, down, {}, true, false, 0).isValid());
+  QVERIFY(!store.sceneSnapshot()->pick(outside, down, {}, true).isValid());
 }
 
 QTEST_MAIN(ObjectPickingTests)

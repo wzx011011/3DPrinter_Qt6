@@ -20,6 +20,8 @@
 
 ## 交互验证边界
 
+准备页的删盘、选取、回盘、撤销和重做见[多盘交互回归清单](plate-interaction-cases.md)。
+
 - 业务逻辑优先用 CLI、服务或 ViewModel。QML 操作默认使用隔离配置和 `QT_QPA_PLATFORM=offscreen`，复用 `QmlInteractiveUiTests` 的生产窗口和已有场景。下例只运行一个离屏场景，不需要解锁桌面。
 - 声称“点击通过”时，确认控件可见、启用、尺寸有效，用 `mapToScene` 将命中点映射到所属窗口，通过 `QTest::mouseClick` 发送事件。键盘操作确认焦点并发送按键。等待实际状态、输出或恢复结果，不能只检查事件已发出。按风险覆盖禁用、遮挡或取消。直接调用槽、发射 `clicked`、设置属性或注入文件 URL 只证明对应入口之后的行为。
 - 离屏可以验证 Qt 场景内的事件路由，不能证明系统窗口无遮挡。原生面板、Finder 跨进程拖入、系统焦点、Metal 像素与呈现流畅度在真实桌面分项验收。开发期保留这些待验项，阶段集成时按影响合并操作，相关缺陷可提前实测。发布候选仍须验证同版安装包。后台控制原生窗口同样依赖桌面。
@@ -82,6 +84,12 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 ```
 
 检查首个可绘制视口的六盘构图、不同盘轨迹和选中框。把日志里的 plate、result、builds、uploads、residentBytes、evictions 与截图对应，重切后要换结果。设备释放、复建及读回见 `PreviewToolpathGeometryTests`。相机的偏移原点和圆床见 `ViewportContextMenuTests::previewReentryFitsPublishedPlateBeforeFirstFrame`。键鼠和原生手势测试使用合成事件。
+
+### 预览密集走线
+
+在上面的隔离环境中运行 `./build/QmlInteractiveUiTests previewDensePathsAcrossScales`。默认生成 96 层曲面与平面栅格。单独点名该用例时，可将 `OWZX_PREVIEW_REPLAY_GCODE` 指向本机 G-code 副本，按外部只读文件回放。核对层数和挤出数，检查缩放、裁层和切换配色时复用同一份几何。
+
+原生 Metal 窗口在 `OWZX_UI_SHOTS_DIR` 下保存整盘、远景、近景、局部层、顶视、耗材配色和局部放大图。比较同一角度的曲面明暗环，切换耗材配色区分内外墙颜色，放大确认走线细节。截图按原始像素查看，缩放图片本身也可能引入条纹。用 `./build/PreviewToolpathGeometryTests gpuBeadLighting_filtersDenseProfiles` 复查正交侧视、透视顶视的实际像素。
 
 ### 多盘预览与大文件
 

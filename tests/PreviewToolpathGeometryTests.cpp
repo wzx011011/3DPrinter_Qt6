@@ -265,6 +265,8 @@ private slots:
   void colorPrint_transmitsAllLayers();
   void gpuShaders_matchCpuColorsAndVisibility_data();
   void gpuShaders_matchCpuColorsAndVisibility();
+  void gpuBeadLighting_filtersDenseProfiles_data();
+  void gpuBeadLighting_filtersDenseProfiles();
   void metalPasses_preserveColorAndDepth();
   void gpuCache_reusesThreeStreamsAcrossPlateSwitches();
   void gpuCache_invalidatesResliceAndReleasesDevice();
@@ -666,8 +668,7 @@ void PreviewToolpathGeometryTests::line_template_spans_unit_parameter()
 
 void PreviewToolpathGeometryTests::ubo_updates_with_slider_drag_without_geometry()
 {
-  // Structural guarantee: the UBO packer takes ONLY view state + slider
-  // values + role mask -- no instance buffers, no span lists. Dragging the
+  // The UBO packer takes no instance buffers or span lists. Dragging the
   // layer slider or move slider therefore cannot rebuild anything on the
   // CPU; it only rewrites the UBO. Verify the encoded range fields.
   PreviewViewState vs;
@@ -679,8 +680,8 @@ void PreviewToolpathGeometryTests::ubo_updates_with_slider_drag_without_geometry
 
   std::array<char, kPreviewUboBytes> uboA{};
   std::array<char, kPreviewUboBytes> uboB{};
-  fillPreviewUbo(uboA.data(), vs, 0, 900, 900, roles);
-  fillPreviewUbo(uboB.data(), vs, 40, 41, 300, roles);
+  fillPreviewUbo(uboA.data(), vs, 0, 900, 900, roles, 720);
+  fillPreviewUbo(uboB.data(), vs, 40, 41, 300, roles, 720);
 
   struct Ubo
   {
@@ -702,7 +703,7 @@ void PreviewToolpathGeometryTests::ubo_updates_with_slider_drag_without_geometry
   QCOMPARE(b->miscParams[2], 1.f);
   // Layer bounds normalize transient inverted input (audit invariant).
   std::array<char, kPreviewUboBytes> uboC{};
-  fillPreviewUbo(uboC.data(), vs, 41, 40, 300, roles);
+  fillPreviewUbo(uboC.data(), vs, 41, 40, 300, roles, 720);
   const Ubo *c = reinterpret_cast<const Ubo *>(uboC.data());
   QCOMPARE(c->rangeParams[0], 40.f);
   QCOMPARE(c->rangeParams[1], 41.f);
@@ -713,7 +714,7 @@ void PreviewToolpathGeometryTests::ubo_kind_mask_follows_visibility_flags()
   PreviewViewState vs;
   QVector<bool> roles(20, true);
   std::array<char, kPreviewUboBytes> raw{};
-  fillPreviewUbo(raw.data(), vs, 0, 100, 100, roles);
+  fillPreviewUbo(raw.data(), vs, 0, 100, 100, roles, 720);
   float miscW = 0.f;
   // Layout: rangeParams(16B) + valueParams(16B) + miscParams(16B); the
   // mask lives in miscParams.w (offset 44).
@@ -733,7 +734,7 @@ void PreviewToolpathGeometryTests::ubo_kind_mask_follows_visibility_flags()
   vs.showWipeMoves = true;
   vs.showSeamMarks = false;
   vs.showToolChanges = false;
-  fillPreviewUbo(raw.data(), vs, 0, 100, 100, roles);
+  fillPreviewUbo(raw.data(), vs, 0, 100, 100, roles, 720);
   std::memcpy(&miscW, raw.data() + 44, sizeof(float));
   const quint32 mask2 = quint32(miscW + 0.5f);
   QCOMPARE(mask2 & (1u << 0), 1u << 0);
@@ -772,7 +773,7 @@ void PreviewToolpathGeometryTests::toolPalette_preservesEveryToolAndVisibilityAc
   const auto verify = [](const PreviewViewState &state, const QStringList &palette,
                          const QMap<int, bool> &visibility) {
     std::array<char, kPreviewUboBytes> raw{};
-    fillPreviewUbo(raw.data(), state, 0, 10, 42, {});
+    fillPreviewUbo(raw.data(), state, 0, 10, 42, {}, 720);
     // PreviewBlock: 3 parameter vectors, 20 roles, 10 stops, extraParams, two line colors.
     constexpr size_t toolOffset = (3 + 20 + 10 + 1 + 2) * 16;
     QVERIFY(raw.size() >= toolOffset + 255 * 16);
@@ -1157,7 +1158,7 @@ void PreviewToolpathGeometryTests::gpuShaders_matchCpuColorsAndVisibility()
     state.showToolChanges = opt.showToolChanges;
     state.configureTools(opt.configuredExtruderColors, opt.extruderVisibility);
     std::array<char, kPreviewUboBytes> raw;
-    fillPreviewUbo(raw.data(), state, 0, package->layerCount - 1, moveEnd, {});
+    fillPreviewUbo(raw.data(), state, 0, package->layerCount - 1, moveEnd, {}, size.height());
 
     QRhiCommandBuffer *cb = nullptr;
     QCOMPARE(rhi->beginOffscreenFrame(&cb), QRhi::FrameOpSuccess);
@@ -1223,6 +1224,154 @@ void PreviewToolpathGeometryTests::gpuShaders_matchCpuColorsAndVisibility()
   opt.dimPreviousLayers = true;
   check(PreviewVT_Tool, opt.currentMove);
   QCOMPARE(cache.active()->extrusions.buffer.get(), initialBuffer);
+}
+
+void PreviewToolpathGeometryTests::gpuBeadLighting_filtersDenseProfiles_data()
+{
+  QTest::addColumn<bool>("top");
+  QTest::newRow("wall-ortho") << false;
+  QTest::newRow("top-perspective") << true;
+}
+
+void PreviewToolpathGeometryTests::gpuBeadLighting_filtersDenseProfiles()
+{
+  QFETCH(bool, top);
+  // Parallel passes viewed head-on. At constant role and orientation the
+  // low-pass result should vary only slowly with the perspective view ray.
+  // Use binary-exact dimensions to avoid real gaps between adjacent beads.
+  constexpr int count = 151;
+  constexpr float width = 0.5f, height = 0.25f;
+  const float spacing = top ? width : height;
+  auto package = std::make_shared<PreviewRenderPackage>();
+  package->resultId = 1;
+  package->plateResultKey = 0;
+  package->moveCount = count;
+  package->layerCount = top ? 1 : count;
+  for (int i = 0; i < count; ++i) {
+    const float y = top ? (i - count / 2) * width : 0.f;
+    const float z = top ? height : (i + 1) * height;
+    const float x = i % 2 ? -40.f : 40.f;
+    auto segment = makeSeg(PreviewKindExtrude, x, y, z, -x, y, z, width, height, top ? 0 : i, i);
+    segment.role = 4;
+    package->segments.push_back(segment);
+  }
+
+  PreviewDevice device;
+  auto *rhi = device.rhi.get();
+  QVERIFY(rhi);
+  PreviewGpuCache cache;
+  QVERIFY(device.submit(cache, package));
+  const auto &stream = cache.active()->extrusions;
+  QCOMPARE(stream.count, quint32(count));
+  const auto mesh = previewExtrusionTemplateForUpload(rhi->backend());
+  const QSize size(64, 64);
+  const int samples = rhi->supportedSampleCounts().contains(4) ? 4 : 1;
+  std::unique_ptr<QRhiTexture> image(rhi->newTexture(QRhiTexture::RGBA8, size, 1,
+      QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+  std::unique_ptr<QRhiRenderBuffer> msaa, depth(rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, size, samples));
+  QVERIFY(image->create() && depth->create());
+  QRhiColorAttachment attachment(image.get());
+  if (samples > 1) {
+    msaa.reset(rhi->newRenderBuffer(QRhiRenderBuffer::Color, size, samples, {}, QRhiTexture::RGBA8));
+    QVERIFY(msaa->create());
+    attachment = QRhiColorAttachment(msaa.get());
+    attachment.setResolveTexture(image.get());
+  }
+  std::unique_ptr<QRhiRenderPassDescriptor> pass;
+  std::unique_ptr<QRhiTextureRenderTarget> target(rhi->newTextureRenderTarget({attachment, depth.get()}));
+  pass.reset(target->newCompatibleRenderPassDescriptor());
+  target->setRenderPassDescriptor(pass.get());
+  QVERIFY(target->create());
+
+  std::unique_ptr<QRhiBuffer> vertices(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, mesh.vertexBytes));
+  std::unique_ptr<QRhiBuffer> indices(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::IndexBuffer, mesh.indexBytes));
+  std::unique_ptr<QRhiBuffer> camera(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 256));
+  std::unique_ptr<QRhiBuffer> uniform(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, kPreviewUboBytes));
+  QVERIFY(vertices->create() && indices->create() && camera->create() && uniform->create());
+  std::unique_ptr<QRhiShaderResourceBindings> bindings(rhi->newShaderResourceBindings());
+  bindings->setBindings({
+      QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage
+          | QRhiShaderResourceBinding::FragmentStage, camera.get()),
+      QRhiShaderResourceBinding::uniformBuffer(1, QRhiShaderResourceBinding::VertexStage, uniform.get())});
+  QVERIFY(bindings->create());
+  std::unique_ptr<QRhiGraphicsPipeline> pipeline(rhi->newGraphicsPipeline());
+  pipeline->setSampleCount(samples);
+  pipeline->setDepthTest(true);
+  pipeline->setDepthWrite(true);
+  pipeline->setCullMode(QRhiGraphicsPipeline::Back);
+  pipeline->setVertexInputLayout(previewExtrusionInputLayout());
+  pipeline->setShaderStages({
+      {QRhiShaderStage::Vertex, device.context.loadShader(QStringLiteral(":/rhi_viewport/shaders/gcode_instanced.vert.qsb"))},
+      {QRhiShaderStage::Fragment, device.context.loadShader(QStringLiteral(":/rhi_viewport/shaders/gcode_instanced.frag.qsb"))}});
+  pipeline->setShaderResourceBindings(bindings.get());
+  pipeline->setRenderPassDescriptor(pass.get());
+  QVERIFY(pipeline->create());
+
+  QMatrix4x4 view;
+  if (top)
+    view.lookAt({0, 80, 0}, {0, 0, 0}, {0, 0, -1});
+  else
+    view.translate(0, -0.5f * count * height, -80);
+  std::array<char, kPreviewUboBytes> raw;
+  fillPreviewUbo(raw.data(), PreviewViewState{}, 0, count - 1, count, {}, size.height());
+  for (bool close : {false, true}) {
+    // Incommensurate sampling at 0.55 px per bead, then zoom to 16 px.
+    const float halfSpan = (close ? 2.f : 58.5f) * spacing;
+    QMatrix4x4 projection;
+    if (top) {
+      const float h = halfSpan / 80.f;
+      projection.frustum(-h, h, -h, h, 1.f, 200.f);
+    } else {
+      projection.ortho(-halfSpan, halfSpan, -halfSpan, halfSpan, 1.f, 200.f);
+    }
+    QMatrix4x4 flip;
+    flip.scale(1, -1, 1);
+    const auto mvp = flip * rhi->clipSpaceCorrMatrix() * projection * view;
+    std::array<float, 64> data{};
+    std::copy_n(mvp.constData(), 16, data.data());
+    std::copy_n(view.constData(), 16, data.data() + 20);
+    data[36] = -1.f; // No print-volume tint.
+    QRhiCommandBuffer *cb = nullptr;
+    QCOMPARE(rhi->beginOffscreenFrame(&cb), QRhi::FrameOpSuccess);
+    auto *updates = rhi->nextResourceUpdateBatch();
+    if (!close) {
+      updates->uploadStaticBuffer(vertices.get(), mesh.vertices);
+      updates->uploadStaticBuffer(indices.get(), mesh.indices);
+      updates->updateDynamicBuffer(uniform.get(), 0, kPreviewUboBytes, raw.data());
+    }
+    updates->updateDynamicBuffer(camera.get(), 0, sizeof(data), data.data());
+    cb->beginPass(target.get(), Qt::transparent, {1, 0}, updates);
+    cb->setGraphicsPipeline(pipeline.get());
+    cb->setShaderResources(bindings.get());
+    cb->setViewport({0, 0, float(size.width()), float(size.height())});
+    const QRhiCommandBuffer::VertexInput inputs[] = {{vertices.get(), 0}, {stream.buffer.get(), 0}};
+    cb->setVertexInput(0, 2, inputs, indices.get(), 0, QRhiCommandBuffer::IndexUInt16);
+    cb->drawIndexed(mesh.indexBytes / sizeof(std::uint16_t), stream.count);
+    QRhiReadbackResult read;
+    auto *reads = rhi->nextResourceUpdateBatch();
+    reads->readBackTexture(QRhiReadbackDescription(image.get()), &read);
+    cb->endPass(reads);
+    QCOMPARE(rhi->endOffscreenFrame(), QRhi::FrameOpSuccess);
+    QCOMPARE(read.pixelSize, size);
+    QCOMPARE(read.data.size(), size.width() * size.height() * 4);
+    const QImage pixels(reinterpret_cast<const uchar *>(read.data.constData()),
+                        size.width(), size.height(), QImage::Format_RGBA8888);
+    int minRed = 255, maxRed = 0, maxStep = 0;
+    for (int y = 8; y < size.height() - 8; ++y) {
+      const auto pixel = pixels.pixelColor(32, y);
+      QCOMPARE(pixel.alpha(), 255);
+      QVERIFY(pixel.red() > pixel.green());
+      minRed = std::min(minRed, pixel.red());
+      maxRed = std::max(maxRed, pixel.red());
+      maxStep = std::max(maxStep, std::abs(pixel.red() - pixels.pixelColor(32, y - 1).red()));
+    }
+    const QString metrics = QStringLiteral("%1x MSAA, red range %2..%3, max adjacent step %4")
+        .arg(samples).arg(minRed).arg(maxRed).arg(maxStep);
+    if (close)
+      QVERIFY2(maxRed - minRed > 10, qPrintable(metrics));
+    else
+      QVERIFY2(maxStep <= 3, qPrintable(metrics)); // Perspective gradient plus RGBA8 rounding.
+  }
 }
 
 void PreviewToolpathGeometryTests::metalPasses_preserveColorAndDepth()

@@ -562,7 +562,10 @@ public:
   Q_INVOKABLE QList<int> currentPlateObjectIndices() const;
   Q_INVOKABLE int plateObjectCount(int index) const;
   Q_INVOKABLE int plateIndexForObject(int objectIndex) const;
-  /// 移动对象到指定平板（对齐上游跨平板拖拽）
+  /// Transfer (object, instance) pairs atomically, preserving bed-local offsets.
+  bool relocateInstancesToPlate(const QList<QPair<int, int>> &instances, int targetPlate,
+                                QSet<int> &affected);
+  /// Update membership for objects whose transforms are already in place.
   void setObjectPlateForIndex(int objectIndex, int plateIndex);
   /// FB-R6 (cross-plate move): re-seat an object's plate membership from where
   /// its instances now sit (upstream Plater::priv::on_object_move ->

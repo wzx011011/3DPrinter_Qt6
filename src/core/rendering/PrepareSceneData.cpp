@@ -1,3 +1,4 @@
+#include "core/model/PlateDock.h"
 #include "PrepareSceneData.h"
 
 // Single source of the plate-grid layout formula shared with PartPlateList.
@@ -1199,6 +1200,7 @@ void PrepareSceneData::setSceneSnapshot(
     return;
   }
 
+  m_instancePlates = snapshot->instancePlates;
   if (metadataOnly)
     m_metadataOnlySnapshot = snapshot;
 
@@ -1786,6 +1788,13 @@ const PrepareSceneData::PrintVolume &PrepareSceneData::printVolume() const
   return m_printVolume;
 }
 
+void PrepareSceneData::setInstancePlates(const std::optional<InstancePlates> &plates)
+{
+  if (m_instancePlates == plates) return;
+  m_instancePlates = plates;
+  recomputeOutsideState();
+}
+
 bool PrepareSceneData::anyVolumeOutside() const
 {
   return m_anyVolumeOutside;
@@ -2198,6 +2207,7 @@ void PrepareSceneData::clearModelGeometry()
   // when a volume's mesh changes).
   m_pickingRaycaster.reset();
   m_metadataOnlySnapshot.reset();
+  m_instancePlates.reset();
   m_modelVertices.clear();
   m_modelIndices.clear();
   m_modelBatches.clear();
@@ -3123,13 +3133,11 @@ void PrepareSceneData::recomputeOutsideState()
     ModelBounds box;
     bool valid = false;
   };
-  QHash<qint64, InstanceBounds> instances;
+  QHash<QPair<int, int>, InstanceBounds> instances;
   for (const ModelBatch &batch : m_modelBatches) {
     if (batch.volumeType != 0)
       continue;
-    const qint64 key = (qint64(batch.sourceObjectIndex) << 32)
-        | quint32(batch.instanceIndex);
-    InstanceBounds &slot = instances[key];
+    InstanceBounds &slot = instances[{batch.sourceObjectIndex, batch.instanceIndex}];
     if (!slot.valid) {
       slot.box = batch.bounds;
       slot.valid = true;
@@ -3146,7 +3154,7 @@ void PrepareSceneData::recomputeOutsideState()
   // MP3 (dev plan 多盘 2026-10-20): the prepare canvas renders every
   // plate's objects, so "inside" = fully inside ANY plate's print volume
   // (upstream membership is intersect_instance against the plates;
-  // instances parked beyond every plate -- the dock -- warn). A
+  // unassigned instances fully in the parking slot are exempt). A
   // single-plate scene degenerates to the previous single-volume check.
   const int plateCount = m_plateCount > 0 ? m_plateCount : 1;
   struct PlateVolume
@@ -3178,6 +3186,13 @@ void PrepareSceneData::recomputeOutsideState()
 
   for (auto it = instances.constBegin(); it != instances.constEnd(); ++it) {
     const InstanceBounds &inst = it.value();
+    // Convert scene depth back to slic3r Y before sharing the editor's
+    // parking test. An absent layout must retain normal outside checks.
+    if (m_instancePlates && !m_instancePlates->contains(it.key())
+        && OWzx::PartPlateGridLayout::PlateDock{plateCount, m_bedWidth, m_bedDepth}
+               .fullyParked(inst.box.minX, -inst.box.maxZ, inst.box.maxX, -inst.box.minZ,
+                            m_bedOriginX, -m_bedOriginY - m_bedDepth))
+      continue;
     // Below the print bed (volume_state_bbox first clause).
     if (inst.box.maxY <= -kSceneEpsilon) {
       m_anyVolumeOutside = true;

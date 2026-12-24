@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QHash>
 #include <QList>
 #include <QMap>
 #include <QMatrix4x4>
@@ -16,6 +17,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 
 namespace OWzx
 {
@@ -54,18 +56,24 @@ struct SceneSnapshot final
   bool hasWorldBounds = false;
   QList<SceneBatchSnapshot> batches;
 
+  // Prepare owns a plate per (object, instance). An absent key in a published
+  // layout is parked outside all beds. A scene without a layout uses the
+  // source filter (e.g. standalone mesh previews).
+  using InstancePlates = PrepareSceneData::InstancePlates;
+  std::optional<InstancePlates> instancePlates;
+
   bool isEmpty() const { return batches.isEmpty(); }
 
   // Extracts the per-batch world transform vector aligned with batches.
   QList<QMatrix4x4> extractWorldTransforms() const;
 
   // Builds lightweight metadata-only ModelBatch entries (bounds + identities,
-  // zero vertex/index storage). When filterByActiveSources is true, only
-  // batches whose sourceObjectIndex appears in activeSourceObjectIndices are
-  // included (an empty list yields zero batches, matching PrepareSceneData).
+  // zero vertex/index storage). Prepare includes current and parked instances.
+  // Preview keeps its strict active-source filter. Assembly sees all batches.
   QList<PrepareSceneData::ModelBatch> toMetadataBatches(
       const QList<int> &activeSourceObjectIndices = {},
-      bool filterByActiveSources = false) const;
+      bool filterByActiveSources = false,
+      int preparePlate = -1) const;
 
   // Zero-copy BVH ray pick directly against each batch's shared volume-local
   // MeshChunk BVH by transforming the world ray into volume-local space.
@@ -79,7 +87,8 @@ struct SceneSnapshot final
       const QVector3D &rayDirection,
       const QList<int> &activeSourceObjectIndices = {},
       bool filterByActiveSources = false,
-      bool allowAabbFallback = false) const;
+      bool allowAabbFallback = false,
+      int preparePlate = -1) const;
 
   // Helper: computes conservative world AABB from a local box and matrix.
   static PrepareSceneData::ModelBounds transformBounds(
@@ -183,6 +192,9 @@ public:
   // vector while reusing every std::shared_ptr<const MeshChunk> and preserving
   // topologyRevision. No-op if transforms already match.
   bool updateSceneTransforms(const QList<QMatrix4x4> &worldTransforms);
+
+  // Membership may change at drag end without a new mesh or transform.
+  bool updateInstancePlates(SceneSnapshot::InstancePlates plates);
 
   void clearSceneSnapshot();
 

@@ -163,3 +163,120 @@ void EditorViewModel::selectInstance(int filteredObjectIndex, int instanceIndex)
     selectInstanceBySource(src, instanceIndex);
 }
 
+void EditorViewModel::ensureValidObjectSelection(bool preferFirstVisible)
+{
+  simplifyPreviewCancel();
+  QList<int> visibleIndices = visibleObjectIndices();
+  QSet<int> visibleSet;
+  visibleSet.reserve(visibleIndices.size());
+  for (int sourceIndex : std::as_const(visibleIndices))
+    visibleSet.insert(sourceIndex);
+
+  const auto *plates = !preferFirstVisible && m_activeCanvasType == PrepareSceneData::kCanvasView3D
+      && projectService_ ? projectService_->plateListConst() : nullptr;
+  const auto listCount = visibleIndices.size();
+  QSet<int> filteredSelection;
+  filteredSelection.reserve(m_selectedSourceIndices.size());
+  for (int sourceIndex : m_selectedSourceIndices)
+  {
+    if (visibleSet.contains(sourceIndex)) {
+      filteredSelection.insert(sourceIndex);
+    } else if (plates && sourceIndex >= 0 && sourceIndex < m_objects.size()) {
+      // Removing other objects from a mixed rectangle must not deselect a
+      // parked hit just because the current bed's filtered list omits it.
+      const int rows = objectInstanceCountForSource(sourceIndex);
+      for (int row = 0; row < rows; ++row) {
+        if (plates->findInstance(sourceIndex, row) < 0) {
+          filteredSelection.insert(sourceIndex);
+          visibleIndices.append(sourceIndex);
+          break;
+        }
+      }
+    }
+  }
+  // Keep the fallback primary stable when only Outside selections survive.
+  if (visibleIndices.size() > listCount + 1)
+    std::sort(visibleIndices.begin() + listCount, visibleIndices.end());
+  m_selectedSourceIndices = filteredSelection;
+
+  // PER-INSTANCE-SEL: prune the tree-instance selection to surviving objects
+  // (a deleted/reloaded object's keys must not keep an instance row targeted).
+  QSet<QString> prunedInstanceKeys;
+  prunedInstanceKeys.reserve(m_selectedInstanceKeysSet.size());
+  for (const QString &key : std::as_const(m_selectedInstanceKeysSet))
+  {
+    const int obj = key.section(QLatin1Char(':'), 0, 0).toInt();
+    const int row = key.section(':', 1, 1).toInt();
+    if (filteredSelection.contains(obj) && row >= 0 && row < objectInstanceCountForSource(obj))
+      prunedInstanceKeys.insert(key);
+  }
+  m_selectedInstanceKeysSet = prunedInstanceKeys;
+  if (m_primaryInstanceIndex >= 0 && m_primarySelectedSourceIndex >= 0
+      && !m_selectedInstanceKeysSet.contains(
+             QStringLiteral("%1:%2").arg(m_primarySelectedSourceIndex)
+                 .arg(m_primaryInstanceIndex)))
+    m_primaryInstanceIndex = -1;
+
+  if (visibleIndices.isEmpty())
+  {
+    m_selectedSourceIndices.clear();
+    m_primarySelectedSourceIndex = -1;
+    m_selectedVolumeObjectSourceIndex = -1;
+    m_selectedVolumeIndices.clear();
+    m_selectedVolumeIndex = -1;
+    return;
+  }
+
+  if (m_selectedSourceIndices.isEmpty())
+  {
+    if (preferFirstVisible)
+    {
+      m_primarySelectedSourceIndex = visibleIndices.front();
+      m_selectedSourceIndices.insert(m_primarySelectedSourceIndex);
+    }
+    else
+    {
+      m_primarySelectedSourceIndex = -1;
+    }
+    m_selectedVolumeObjectSourceIndex = -1;
+    m_selectedVolumeIndices.clear();
+    m_selectedVolumeIndex = -1;
+    return;
+  }
+
+  if (m_selectedSourceIndices.contains(m_primarySelectedSourceIndex))
+  {
+    if (!m_selectedSourceIndices.contains(m_selectedVolumeObjectSourceIndex))
+    {
+      m_selectedVolumeObjectSourceIndex = -1;
+      m_selectedVolumeIndices.clear();
+      m_selectedVolumeIndex = -1;
+    }
+    return;
+  }
+
+  for (int sourceIndex : std::as_const(visibleIndices))
+  {
+    if (m_selectedSourceIndices.contains(sourceIndex))
+    {
+      m_primarySelectedSourceIndex = sourceIndex;
+      if (!m_selectedSourceIndices.contains(m_selectedVolumeObjectSourceIndex))
+      {
+        m_selectedVolumeObjectSourceIndex = -1;
+        m_selectedVolumeIndices.clear();
+        m_selectedVolumeIndex = -1;
+      }
+      return;
+    }
+  }
+
+  m_primarySelectedSourceIndex = preferFirstVisible ? visibleIndices.front() : -1;
+  if (preferFirstVisible && m_primarySelectedSourceIndex >= 0)
+    m_selectedSourceIndices.insert(m_primarySelectedSourceIndex);
+  if (!m_selectedSourceIndices.contains(m_selectedVolumeObjectSourceIndex))
+  {
+    m_selectedVolumeObjectSourceIndex = -1;
+    m_selectedVolumeIndices.clear();
+    m_selectedVolumeIndex = -1;
+  }
+}

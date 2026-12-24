@@ -380,25 +380,18 @@ int EditorViewModel::synchronizeViewportContext(int targetKind,
 
   if (target == ViewportContextTarget::Object || target == ViewportContextTarget::Part) {
     const int currentPlate = projectService_->currentPlateIndex();
-    // 5.2 batch 3 (upstream Plater.cpp:14245-14256): on the assemble canvas
-    // the same hit predicates route into the three assemble menu families,
-    // and the prepare-canvas current-plate membership gate is SKIPPED --
-    // assemble view renders the whole scene, not just the current plate.
     const bool assembleCanvas = m_activeCanvasType == 2;
-    if (!assembleCanvas
-        && (sourceObjectIndex < 0 || sourceObjectIndex >= projectService_->modelCount()
-            || projectService_->plateIndexForObject(sourceObjectIndex) != currentPlate
-            || instanceIndex < 0
-            || instanceIndex >= projectService_->objectInstanceCount(sourceObjectIndex))) {
-      // S1: clearContextState() touched the context probes -- selection
-      // cluster.
+    if (sourceObjectIndex < 0 || sourceObjectIndex >= projectService_->modelCount()
+        || instanceIndex < 0 || instanceIndex >= projectService_->objectInstanceCount(sourceObjectIndex)) {
       emitSelectionClusterChanged();
       return int(m_contextMenuFamily);
     }
-    if (assembleCanvas
-        && (sourceObjectIndex < 0 || sourceObjectIndex >= projectService_->modelCount()
-            || instanceIndex < 0
-            || instanceIndex >= projectService_->objectInstanceCount(sourceObjectIndex))) {
+    // A parked instance can share its source object with a real bed. Keep
+    // its menu off that bed, including when another instance lives there.
+    const auto *plates = projectService_->plateListConst();
+    const int owner = plates ? plates->findInstance(sourceObjectIndex, instanceIndex) : -1;
+    const bool outside = m_activeCanvasType == PrepareSceneData::kCanvasView3D && owner < 0;
+    if (!assembleCanvas && owner != currentPlate && !outside) {
       emitSelectionClusterChanged();
       return int(m_contextMenuFamily);
     }
@@ -410,7 +403,7 @@ int EditorViewModel::synchronizeViewportContext(int targetKind,
     m_primarySelectedSourceIndex = sourceObjectIndex;
     m_contextSourceObjectIndex = sourceObjectIndex;
     m_contextInstanceIndex = instanceIndex;
-    m_contextPlateIndex = currentPlate;
+    m_contextPlateIndex = assembleCanvas ? currentPlate : owner;
 
     // A plain object with a single ordinary volume is not a "part" selection:
     // the viewport hit classifier reports its only volume as a Part target, but
@@ -628,7 +621,8 @@ bool EditorViewModel::contextActionAvailable(const QString &action) const
   {
     if (!projectService_ || !hasObject || hasPart || m_selectedSourceIndices.size() != 1)
       return false;
-    const int plateIndex = projectService_->plateIndexForObject(m_contextSourceObjectIndex);
+    const int plateIndex = m_activeCanvasType == PrepareSceneData::kCanvasView3D
+        ? m_contextPlateIndex : projectService_->plateIndexForObject(m_contextSourceObjectIndex);
     if (plateIndex < 0)
       return false;
     const QVariant primeTower = projectService_->plateConfigValue(
@@ -1282,17 +1276,14 @@ bool EditorViewModel::selectSourceObject(int sourceIndex)
   // object; a new object selection drops it.
   unselectAllCutConnectors();
 
-  // Phase 90 (ASMROUTE-01): selection on the AssembleView canvas routes through
-  // the same shared ProjectService model (90-CONTEXT.md decision 2 — no
-  // separate scene copy). This mirrors upstream Plater.cpp:11601 (snapshot
-  // selection routing) and Plater.cpp:11635 (gizmos manager selection on
-  // CanvasAssembleView), where the selection state is shared and not
-  // duplicated per canvas. Prepare (CanvasView3D) path below is unchanged.
-  // (No explicit branch needed here for Phase 90; the comment documents that
-  // the shared selection state is the AssembleView routing surface.)
-
-  const QList<int> activePlateObjects = projectService_->currentPlateObjectIndices();
-  if (m_activeCanvasType != 2 && !activePlateObjects.contains(sourceIndex)) {
+  // Assembly sees every object. Prepare also accepts the Outside group
+  // without treating its models as printable members of the active plate.
+  const auto *plates = projectService_->plateListConst();
+  const auto *current = plates ? plates->plate(plates->currentPlateIndex()) : nullptr;
+  const bool onCurrentPlate = current && current->hasObject(sourceIndex);
+  const bool outside = m_activeCanvasType == PrepareSceneData::kCanvasView3D && !onCurrentPlate
+      && plates && sourceIndex < projectService_->modelCount() && plates->plateIndexForObject(sourceIndex) < 0;
+  if (m_activeCanvasType != PrepareSceneData::kCanvasAssembleView && !onCurrentPlate && !outside) {
     if (m_primarySelectedSourceIndex >= 0) {
       m_selectedSourceIndices.clear();
       m_primarySelectedSourceIndex = -1;

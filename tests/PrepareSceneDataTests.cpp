@@ -1302,7 +1302,7 @@ void PrepareSceneDataTests::printVolumeUniformAndErrorBackgroundState()
 // MP3 (dev plan 多盘 2026-10-20): with every plate's objects rendered, the
 // error background classifies each instance against ANY plate's print
 // volume (upstream membership = intersect_instance over the plates); an
-// object parked beyond the whole grid warns like the dock does.
+// object beyond the grid warns unless explicitly unassigned and parked.
 void PrepareSceneDataTests::multiPlateOutsideStateClassifiesAgainstAnyPlate()
 {
   PrepareSceneData scene;
@@ -1325,7 +1325,7 @@ void PrepareSceneDataTests::multiPlateOutsideStateClassifiesAgainstAnyPlate()
   QVERIFY2(!scene.anyVolumeOutside(),
            "an instance parked on another plate is a member of that plate, not outside");
 
-  // Object beyond the whole grid -> error background (the dock warning).
+  // Object beyond the whole grid -> error background.
   setSingleObject(packedMeshWithBatches(
       QList<int>{1}, QList<QList<float>>{triangleAt(500.0f, -10.0f, 520.0f, -40.0f)}));
   QVERIFY2(scene.anyVolumeOutside(),
@@ -1335,6 +1335,27 @@ void PrepareSceneDataTests::multiPlateOutsideStateClassifiesAgainstAnyPlate()
   setSingleObject(packedMeshWithBatches(
       QList<int>{1}, QList<QList<float>>{triangleAt(10.0f, -10.0f, 30.0f, -40.0f)}));
   QVERIFY2(!scene.anyVolumeOutside(), "single-plate behavior must not regress");
+
+  // After a deletion leaves one plate the dock starts at X=264. Keep
+  // arbitrary outside scenes and assigned parts red at the same position.
+  scene.setPlateContext(0, 1, {});
+  setSingleObject(packedMeshWithBatches(
+      QList<int>{1}, QList<QList<float>>{triangleAt(280, -10, 300, -40)}));
+  QVERIFY(scene.anyVolumeOutside());
+  scene.setInstancePlates(PrepareSceneData::InstancePlates{});
+  QVERIFY(!scene.anyVolumeOutside());
+  scene.setInstancePlates(PrepareSceneData::InstancePlates{{{0, 0}, 0}});
+  QVERIFY(scene.anyVolumeOutside());
+  setSingleObject(packedMeshWithBatches(
+      QList<int>{1}, QList<QList<float>>{triangleAt(210, -10, 300, -40)}));
+  scene.setInstancePlates(PrepareSceneData::InstancePlates{});
+  QVERIFY(scene.anyVolumeOutside());
+  // With two plates the parking slot moves to the next grid row (+Z).
+  scene.setPlateContext(0, 2, {});
+  setSingleObject(packedMeshWithBatches(
+      QList<int>{1}, QList<QList<float>>{triangleAt(20, 60, 50, 90)}));
+  scene.setInstancePlates(PrepareSceneData::InstancePlates{});
+  QVERIFY(!scene.anyVolumeOutside());
 }
 
 // P15.5 (SINK): sinking batches (bbox dips under the bed without being fully

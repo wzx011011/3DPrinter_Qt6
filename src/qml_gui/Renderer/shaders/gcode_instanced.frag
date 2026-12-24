@@ -4,11 +4,11 @@
 // Shares exact CameraBlock layout and print-volume boundary evaluation with model_lit.frag.
 
 layout(location = 0) in vec4 vColor;
-layout(location = 1) in vec2 vIntensity;
-layout(location = 2) in vec3 vWorldPos;
-layout(location = 3) in vec3 vEyeNormal;
-layout(location = 4) in vec3 vEyePos;
-layout(location = 5) in vec3 vWorldNormal;
+layout(location = 1) flat in vec4 vBead;
+// Keep MSAA interpolation inside covered triangles. Tiny bead flanks
+// often cover a sample without covering the pixel centre.
+layout(location = 2) centroid in vec3 vWorldPos;
+layout(location = 3) centroid in vec3 vWorldNormal;
 
 layout(std140, binding = 0) uniform CameraBlock
 {
@@ -107,11 +107,45 @@ void main()
     color.rgb = in_band ? mix(color.rgb, ZERO, 0.7) : color.rgb;
   }
 
-  vec3 V = normalize(-vEyePos);
-  float enLen = length(vEyeNormal);
-  vec3 N = (enLen > 0.00001) ? (vEyeNormal / enLen) : vec3(0.0, 0.0, 1.0);
+  // A pixel may cover several layers. MSAA resolves their coverage but
+  // shades each triangle only once, aliasing the alternating top/flank
+  // normals into rings. Filter the lighting before sampling that profile.
+  vec3 clipW = vec3(mvp[0].w, mvp[1].w, mvp[2].w);
+  vec3 V = dot(clipW, clipW) > 0.0 ? normalize(-(view * vec4(vWorldPos, 1.0)).xyz) : vec3(0.0, 0.0, 1.0);
+  vec3 ray = V * mat3(view);
+  vec3 side = vec3(vBead.x, 0.0, vBead.y);
+  vec2 facing = vec2(ray.y, dot(ray, side));
+  // Project the elliptical section across the path. Seen from above its
+  // pitch is the bead width, from the side it is the layer height.
+  vec2 diameter = vBead.zw * gl_FragCoord.w;
+  float crossSq = dot(facing, facing);
+  float pitch = crossSq > 1e-6 ? length(diameter * facing) * inversesqrt(crossSq)
+                               : min(diameter.x, diameter.y);
+  // Below Nyquist use one broad diffuse response for the entire section.
+  // Restore full PBR once each rounded shoulder (~22% of width) spans a pixel.
+  // On a steep curved wall viewed from above only the outer shoulder
+  // may be visible. Its grazing facets can still be subpixel even when
+  // the full width is resolved. Account for that foreshortening as well.
+  float detail = smoothstep(2.0, 5.0, pitch * abs(dot(vWorldNormal, ray)));
+  vec3 filtered = ZERO;
+  if (detail < 1.0) {
+    // Project the view onto the section plane. Leaving this vector
+    // unnormalised fades directional contrast smoothly at end-on joins.
+    vec3 meanN = mat3(view) * (side * facing.y + vec3(0.0, facing.x, 0.0));
+    float diffuse = 0.50 + 0.60 * max(dot(meanN, KEY_DIR), 0.0)
+                         + 0.18 * max(dot(meanN, FILL_DIR), 0.0);
+    filtered = color.rgb * (diffuse + emissionFactor);
+    if (detail == 0.0) {
+      fragColor = vec4(filtered, color.a);
+      return;
+    }
+  }
+
   float wnLen = length(vWorldNormal);
   vec3 worldN = (wnLen > 0.00001) ? (vWorldNormal / wnLen) : vec3(0.0, 1.0, 0.0);
+  // Transform the interpolated normal once per resolved fragment. The
+  // rigid view matrix preserves its length. No duplicate eye-space varyings.
+  vec3 N = mat3(view) * worldN;
   if (dot(N, V) < 0.0) {
     N = -N;
     worldN = -worldN;
@@ -134,8 +168,8 @@ void main()
   float rim = pow(1.0 - NdotV, 3.0) * smoothstep(-0.2, 0.7, worldN.y) * 0.14;
   shaded += vec3(0.90, 0.95, 1.00) * rim;
 
-  shaded += color.rgb * (emissionFactor + vIntensity.x * 0.0);
+  shaded += color.rgb * emissionFactor;
 
   vec3 shoulder = shaded / (vec3(1.0) + max(shaded - vec3(0.88), ZERO) * 0.50);
-  fragColor = vec4(shoulder, color.a);
+  fragColor = vec4(mix(filtered, shoulder, detail), color.a);
 }
